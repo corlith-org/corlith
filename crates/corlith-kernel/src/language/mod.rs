@@ -586,7 +586,9 @@ pub async fn save_settings(
 
 /// The import checks of the languages document beyond its schema: no prefix taking a route
 /// and no language removed that content is written in (`archive` errors, as every import
-/// problem). Run under the gate's lock by the import.
+/// problem). Run under the gate's lock by the import. `documents` is what the store will hold
+/// after the import (`config_transfer::staged`: the archive plus the stored documents the
+/// importer does not administer), never the archive alone.
 pub(crate) async fn check_import(
     ctx: &AppContext,
     db: &Db,
@@ -616,8 +618,9 @@ pub(crate) async fn check_import(
 }
 
 /// The translate permissions an import retires (thirteenth review D19): those of the languages
-/// `stored` configures that `documents` no longer do. Their grants are revoked by the import,
-/// as saving the settings revokes them: a language added again later starts with no
+/// `stored` configures that `documents` — what the store will hold after the import, never the
+/// archive alone (fourteenth review E6) — no longer do. Their grants are revoked by the
+/// import, as saving the settings revokes them: a language added again later starts with no
 /// translators.
 pub(crate) fn retired_by_import(
     documents: &BTreeMap<String, Value>,

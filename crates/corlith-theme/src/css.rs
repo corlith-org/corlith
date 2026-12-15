@@ -382,6 +382,19 @@ const PROTECTED_PROPERTIES: &[(&str, &str)] = &[
     ("outline", "keyboard focus must stay visible"),
 ];
 
+/// Properties a rule about keyboard focus (`:focus`, `:focus-visible`, `:focus-within`) may
+/// not set: each could hide, clip, fade or hold back Corlith's focus ring, which the
+/// `corlith-protect` layer guarantees anyway (fourteenth review E2: defence in depth). Each
+/// name also refuses its longhands (`transition-delay`, `mask-image`).
+const FOCUS_HIDING: &[&str] = &[
+    "clip-path",
+    "filter",
+    "mask",
+    "opacity",
+    "transition",
+    "visibility",
+];
+
 /// Functions a value may use (lower case); `url()` is handled on its own.
 pub const FUNCTIONS: &[&str] = &[
     "abs",
@@ -1255,7 +1268,9 @@ impl Filter<'_> {
 
     // ---- declarations ----
 
-    fn declarations(&mut self, cvs: &[Cv], keyframe: bool) -> Option<String> {
+    /// The declarations of a block; `focus`: the block is a rule about keyboard focus
+    /// ([`FOCUS_HIDING`]).
+    fn declarations(&mut self, cvs: &[Cv], keyframe: bool, focus: bool) -> Option<String> {
         let mut out = Vec::new();
         let mut ok = true;
         for declaration in cvs.split(|cv| matches!(cv, Cv::Tok(Tok::Semicolon, _))) {
@@ -1264,7 +1279,7 @@ impl Filter<'_> {
             let Some(start) = start else {
                 continue;
             };
-            match self.declaration(&declaration[start..], keyframe) {
+            match self.declaration(&declaration[start..], keyframe, focus) {
                 Some(text) => out.push(text),
                 None => ok = false,
             }
@@ -1272,7 +1287,7 @@ impl Filter<'_> {
         ok.then(|| out.join(";"))
     }
 
-    fn declaration(&mut self, cvs: &[Cv], keyframe: bool) -> Option<String> {
+    fn declaration(&mut self, cvs: &[Cv], keyframe: bool, focus: bool) -> Option<String> {
         let line = cvs.first().map_or(0, Cv::line);
         let Some(Cv::Tok(Tok::Ident(name), _)) = cvs.first() else {
             match cvs.first() {
@@ -1324,6 +1339,20 @@ impl Filter<'_> {
             }
         } else if !PROPERTIES.contains(&property.as_str()) {
             self.refuse(line, format!("the property `{name}` is not allowed"));
+            return None;
+        }
+        if focus
+            && FOCUS_HIDING
+                .iter()
+                .any(|hiding| property == *hiding || property.starts_with(&format!("{hiding}-")))
+        {
+            self.refuse(
+                line,
+                format!(
+                    "`{name}` is not allowed in a rule about keyboard focus: the focus ring must \
+                     stay visible"
+                ),
+            );
             return None;
         }
         let mut value: Vec<Cv> = rest[1..].to_vec();
@@ -1968,7 +1997,7 @@ impl Filter<'_> {
                             }
                         }
                     }
-                    match self.declarations(declarations, true) {
+                    match self.declarations(declarations, true, false) {
                         Some(body) => {
                             let _ = write!(out, "{}{{{body}}}", stops.join(","));
                         }
@@ -2059,7 +2088,12 @@ impl Filter<'_> {
                         self.refuse(*line, "a block without a selector");
                     } else {
                         let selectors = self.scoped_selectors(&head);
-                        let declarations = self.declarations(block, false);
+                        // A rule about keyboard focus, wherever in its selectors (`:focus`,
+                        // `:focus-visible`, `:focus-within`, also inside `:is()` and `:has()`).
+                        let focus = selectors
+                            .as_deref()
+                            .is_some_and(|text| text.to_ascii_lowercase().contains(":focus"));
+                        let declarations = self.declarations(block, false, focus);
                         if let (Some(selectors), Some(declarations)) = (selectors, declarations)
                             && !declarations.is_empty()
                         {

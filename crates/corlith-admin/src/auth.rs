@@ -1,4 +1,4 @@
-//! `Auth/Login`: sign in and out.
+//! `Auth/Login`: sign in and out (the second step of a sign-in is in `two_step`).
 
 use std::time::Duration;
 
@@ -8,6 +8,7 @@ use corlith_auth::LoginOutcome;
 use corlith_core::{Error, ValidationErrors};
 use corlith_http::session::{self, Session};
 use corlith_http::{HttpError, Inertia};
+use corlith_kernel::two_step::AfterPassword;
 use corlith_kernel::{AppContext, Input};
 use serde::Deserialize;
 use serde_json::json;
@@ -81,7 +82,13 @@ pub async fn login(
             return Err(Error::invalid("identifier", throttled(retry_after)).into());
         }
     };
-    corlith_kernel::sign_in(&session, user.id, epoch).await?;
+    // An account with two-step sign-in is not signed in yet: the session holds only a pending
+    // sign-in (no user), and the second step's page completes it.
+    match corlith_kernel::two_step::after_password(&ctx, &session, user.id, epoch, ip).await? {
+        AfterPassword::SignedIn => {}
+        AfterPassword::Code => return Ok(inertia.redirect(crate::two_step::CODE)),
+        AfterPassword::Setup => return Ok(inertia.redirect(crate::two_step::SETUP)),
+    }
     let principal = ctx.access.principal_for(Some(user.id)).await?;
     let home = if principal.can(ADMIN_ACCESS) {
         "/admin"

@@ -17,7 +17,7 @@ use crate::view::Paginated;
 /// Records per page.
 pub const PAGE_SIZE: u64 = 50;
 /// The action families offered as a filter.
-pub const ACTIONS: [&str; 14] = [
+pub const ACTIONS: [&str; 15] = [
     "user.",
     "role.",
     "config.",
@@ -32,6 +32,7 @@ pub const ACTIONS: [&str; 14] = [
     "menu.",
     "media.",
     "display.",
+    "listing.",
 ];
 
 pub async fn index(

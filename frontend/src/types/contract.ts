@@ -194,6 +194,21 @@ export interface RoleRow {
   is_admin: boolean;
   /** Built in: cannot be deleted, and its administrator flag cannot change. */
   locked: boolean;
+  /** Members must sign in with an authenticator app as well as their password. */
+  two_step_required: boolean;
+}
+
+/**
+ * A new authenticator being set up: the secret (RFC 4648 base32, no padding), the
+ * `otpauth://totp/…` address an app reads, and that address as a QR code the page draws
+ * itself (`modules` are the rows of the symbol, "1" dark).
+ */
+export interface TwoStepEnrolment {
+  secret: string;
+  uri: string;
+  account: string;
+  issuer: string;
+  qr: { size: number; modules: string[] };
 }
 
 export interface ImportPreview {
@@ -775,8 +790,10 @@ export interface AuditIndexProps {
 }
 
 export interface PeopleFormProps {
-  user: Pick<UserSummary, "id" | "username" | "email" | "status" | "roles"> | null;
+  user: (Pick<UserSummary, "id" | "username" | "email" | "status" | "roles"> & { two_step_enrolled: boolean }) | null;
   roles: RoleOption[];
+  /** The visitor may remove another account's authenticator (`user.two_step.reset`, or an administrator). */
+  can_reset_two_step: boolean;
 }
 
 export interface PermissionsProps {
@@ -875,6 +892,46 @@ export interface LoginPayload {
   password: string;
 }
 
+/** `POST /login/two-step`, `/login/two-step/setup` and `/admin/account/security/two-step/confirm`. */
+export interface TwoStepPayload {
+  /** A six-digit authenticator code, or (sign-in only) a recovery code. */
+  otp: string;
+}
+
+/** A request that asks for the account's current password again (step-up). */
+export interface PasswordPayload {
+  password: string;
+}
+
+/** `Auth/TwoStep`: nothing but the form. */
+export type TwoStepProps = Record<string, never>;
+
+/** `Auth/TwoStepSetup`: the role requires two-step sign-in and the account has none yet. */
+export interface TwoStepSetupProps {
+  enrolment: TwoStepEnrolment;
+}
+
+/** `Auth/TwoStepCodes`: the answer to a completed setup. */
+export interface TwoStepCodesProps {
+  recovery_codes: string[];
+  continue_url: string;
+}
+
+/** `Admin/Account/Security`. */
+export interface AccountSecurityProps {
+  two_step: {
+    enrolled: boolean;
+    enrolled_at: string | null;
+    recovery_codes_left: number;
+    /** One of the account's roles requires two-step sign-in. */
+    required: boolean;
+  };
+  /** A new authenticator this browser started setting up. */
+  enrolment: TwoStepEnrolment | null;
+  /** New recovery codes, in the one response that made them. */
+  recovery_codes: string[] | null;
+}
+
 /** Which account links the login page offers (`Auth/Login`). */
 export interface LoginProps {
   accounts: { registration: boolean; password_reset: boolean };
@@ -966,6 +1023,8 @@ export interface RolePayload {
   label: string;
   weight: number;
   is_admin: boolean;
+  /** Not for `anonymous`. */
+  two_step_required?: boolean;
 }
 
 export interface EnablePluginPayload {
@@ -1782,6 +1841,183 @@ export interface SiteTermProps extends RenderContext {
   displays: Record<string, RenderTree>;
   layout?: Layout;
 }
+// ---------------------------------------------------------------------------------------
+// Listings (docs/PAGES.md, "Listings")
+// ---------------------------------------------------------------------------------------
+
+/** How a visitor filter is entered. */
+export type VisitorFilterInput = "text" | "number" | "date" | "boolean" | "choice" | "id";
+
+/** A listing as its page and pieces show it (`listings::describe` on the server). */
+export interface ListingDescription {
+  name: string;
+  title: string;
+  description: string;
+  entity_type: string;
+  show: { style: "presentation"; presentation: string } | { style: "fields"; layout: "table" | "list"; fields: { name: string; label: string }[] };
+  empty_text: string;
+  paging: "none" | "pages";
+  visitor_filters: { key: string; label: string; input: VisitorFilterInput; multiple: boolean; choices: { value: string; label: string }[] }[];
+  visitor_sorts: { key: string; label: string }[];
+  /** The page's address in the page's language, `null` without a page. */
+  path: string | null;
+  /** The feed's address, `null` without one. */
+  feed: string | null;
+}
+
+/** One page of a listing's results. */
+export interface ListingResultsPage {
+  items: Entity[];
+  /** `null` while access hooks decide (no total is given then). */
+  total: number | null;
+  /** From 1. */
+  page: number;
+  page_size: number;
+  pages: number | null;
+  more: boolean;
+}
+
+export type ListingParameter = { kind: "term"; id: string; title: string } | { kind: "author"; id: string };
+
+/** `Site/Listing`: one page of a listing's results, as the visitor may see them. */
+export interface SiteListingProps extends RenderContext {
+  listing: ListingDescription;
+  parameter: ListingParameter | null;
+  chosen: { filters: Record<string, string>; sort: string | null };
+  results: ListingResultsPage;
+  /** Item id → its render tree. */
+  displays: Record<string, RenderTree>;
+  layout?: Layout;
+}
+
+/** A listing's first results in a zone. */
+export interface ListingPiece {
+  kind: "listing";
+  id: string;
+  title: string | null;
+  listing: ListingDescription;
+  items: { id: string; title: string; bundle: string; langcode?: string }[];
+  displays: Record<string, RenderTree>;
+  markup: Record<string, SafeHtml>;
+  media: Record<string, FileView>;
+  urls: Record<string, string>;
+  more: boolean;
+}
+
+/** A condition operator of a listing's criteria. */
+export type ListingOp = "eq" | "ne" | "in" | "contains" | "gt" | "gte" | "lt" | "lte" | "is_null" | "is_not_null" | "within_days";
+/** What a condition is about. */
+export type ListingOn = "title" | "published" | "author" | "created" | "updated" | "language" | "field";
+export type ListingMatch = "all" | "any";
+
+/** One condition of a listing's criteria. */
+export interface ListingCondition {
+  kind: "condition";
+  on: ListingOn;
+  field?: string;
+  op: ListingOp;
+  value?: JsonValue;
+  quantifier?: "any" | "all" | "none";
+}
+
+export type ListingCriterion = ListingCondition | { kind: "group"; match: ListingMatch; items: ListingCriterion[] };
+
+export interface ListingSort {
+  by: "created" | "updated" | "title" | "field";
+  field?: string;
+  descending: boolean;
+}
+
+export interface ListingVisitorFilter {
+  key: string;
+  label: string;
+  on: ListingOn;
+  field?: string;
+  op: ListingOp;
+  choices: { value: string; label: string }[];
+}
+
+/** A listing definition (the stored `listing.<name>` document). */
+export interface ListingDefinition {
+  name: string;
+  label: string;
+  description: string;
+  entity_type: string;
+  bundles: string[];
+  criteria: { match: ListingMatch; items: ListingCriterion[] };
+  sort: ListingSort[];
+  page_size: number;
+  paging: "none" | "pages";
+  visitor_filters: ListingVisitorFilter[];
+  visitor_sorts: { key: string; label: string; sort: ListingSort[] }[];
+  parameter?: { kind: "term"; field: string; required: boolean } | { kind: "author"; required: boolean };
+  show: { style: "presentation"; presentation?: string } | { style: "fields"; fields: string[]; layout: "table" | "list" };
+  empty_text: string;
+  page?: { path: string; title: string; description: string; noindex: boolean; feed: "none" | "atom" | "rss" };
+  api: boolean;
+}
+
+export type ListingFieldKind = "text" | "integer" | "number" | "boolean" | "datetime" | "reference" | "opaque";
+
+export interface ListingFieldOption {
+  name: string;
+  label: string;
+  field_type: string;
+  kind: ListingFieldKind;
+  operators: ListingOp[];
+  sortable: boolean;
+  terms: boolean;
+}
+
+export interface ListingOptions {
+  entity_types: { name: string; label: string; bundles: { name: string; label: string; fields: ListingFieldOption[]; presentations: string[] }[] }[];
+  languages: { code: string; name: string }[];
+  properties: { name: Exclude<ListingOn, "field">; operators: ListingOp[] }[];
+  limits: {
+    max_bundles: number;
+    max_criteria: number;
+    max_depth: number;
+    max_sorts: number;
+    max_page_size: number;
+    max_visitor_filters: number;
+    max_visitor_sorts: number;
+    max_shown_fields: number;
+    max_within_days: number;
+  };
+}
+
+/** One row of `Admin/Listings/Index`. */
+export interface ListingRow {
+  name: string;
+  label: string;
+  entity_type: string;
+  bundles: string[];
+  path: string | null;
+  feed: "none" | "atom" | "rss";
+  api: boolean;
+}
+
+export interface ListingsIndexProps {
+  listings: ListingRow[];
+  max_listings: number;
+}
+
+export interface ListingFormProps {
+  listing: ListingDefinition | null;
+  options: ListingOptions;
+}
+
+/** The answer of `POST /admin/listings/preview`. */
+export interface ListingPreview {
+  problems: Record<string, string>;
+  unavailable: string | null;
+  results: {
+    items: { id: string; title: string; bundle: string; published: boolean; langcode: string; created_at: string; href: string | null }[];
+    total: number | null;
+    more: boolean;
+    checked: boolean;
+  } | null;
+}
 /** One API token of `Admin/Account/Tokens` (never its secret). */
 export interface ApiTokenRow {
   id: string;
@@ -1841,7 +2077,7 @@ export type ZoneName =
 export type Arrangement = "single" | "sidebar_start" | "sidebar_end" | "two_sidebars";
 
 /** The kinds of public page a theme arranges. */
-export type PageKind = "home" | "item" | "term" | "error" | "account";
+export type PageKind = "home" | "item" | "term" | "listing" | "error" | "account";
 
 export interface ThemeLogo {
   url: string;
@@ -1868,7 +2104,7 @@ export type Piece =
   | { kind: "text"; id: string; title: string | null; text: string }
   | ContentPiece
   | { kind: "terms"; id: string; title: string | null; terms: { id: string; title: string; href: string }[] }
-  | { kind: "listing"; id: string; title: string | null; label: string }
+  | ListingPiece
   | { kind: "plugin"; id: string; title: string | null; items: { text: string; href: string | null }[] };
 
 /** The `theme` shared prop. */
@@ -1960,7 +2196,7 @@ export type PieceSpec =
   | { kind: "text"; text: string }
   | { kind: "content"; item: string }
   | { kind: "terms"; set: string; limit: number }
-  | { kind: "listing"; label: string }
+  | { kind: "listing"; listing: string; limit: number }
   | { kind: "plugin"; plugin: string; name: string };
 
 export type PieceKind = PieceSpec["kind"];
@@ -2003,8 +2239,10 @@ export interface PlacementsIndexProps {
   /** The site's languages (`name`: the code), for the language condition. */
   languages: NamedChoice[];
   plugin_pieces: string[];
+  /** The listings a listing piece may show. */
+  listings: NamedChoice[];
   page_kinds: PageKind[];
-  limits: { max_placements: number; max_conditions: number };
+  limits: { max_placements: number; max_conditions: number; max_listing_items: number };
 }
 
 export interface PlacementsPayload {

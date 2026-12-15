@@ -147,8 +147,72 @@ const SEED_ROLES: Step = Step::Raw {
     ),
 };
 
+/// An account's authenticator (two-step sign-in, see `two_step`): at most one in force
+/// (`secret`, set once confirmed) and at most one being set up (`pending_secret`). Secrets
+/// are stored sealed (AES-256-GCM, bound to the account), never in the clear.
+const TWO_STEP_METHODS: Table = Table::new(crate::two_step::METHODS_TABLE)
+    .columns(&[
+        Column::new("user_id", Type::Uuid),
+        Column::new("secret", text(160)).nullable(),
+        Column::new("enrolled_at", Type::Timestamp).nullable(),
+        // The last time step a code was accepted for: never accepted again (replay).
+        Column::new("last_step", Type::BigInt).default(ColumnDefault::Int(0)),
+        Column::new("pending_secret", text(160)).nullable(),
+        Column::new("pending_at", Type::Timestamp).nullable(),
+    ])
+    .primary_key(&["user_id"])
+    .foreign_keys(&[ForeignKey::new(
+        "two_step_methods_user_id_fkey",
+        &["user_id"],
+        "users",
+        &["id"],
+    )
+    .on_delete(OnDelete::Cascade)]);
+
+/// One-time recovery codes: only a keyed digest (64 hex digits) of each is stored.
+const TWO_STEP_RECOVERY_CODES: Table = Table::new(crate::two_step::RECOVERY_TABLE)
+    .columns(&[
+        Column::new("id", Type::Uuid),
+        Column::new("user_id", Type::Uuid),
+        Column::new("digest", text(64)),
+        Column::new("created_at", Type::Timestamp),
+        Column::new("used_at", Type::Timestamp).nullable(),
+    ])
+    .primary_key(&["id"])
+    .uniques(&[Unique::new(
+        "two_step_recovery_codes_user_digest",
+        &["user_id", "digest"],
+    )])
+    .foreign_keys(&[ForeignKey::new(
+        "two_step_recovery_codes_user_id_fkey",
+        &["user_id"],
+        "users",
+        &["id"],
+    )
+    .on_delete(OnDelete::Cascade)]);
+
+/// Roles whose members must sign in with two steps (one row per marked role).
+const TWO_STEP_ROLES: Table = Table::new(crate::two_step::ROLES_TABLE)
+    .columns(&[Column::new("role", ROLE)])
+    .primary_key(&["role"])
+    .foreign_keys(&[
+        ForeignKey::new("two_step_roles_role_fkey", &["role"], "roles", &["name"])
+            .on_delete(OnDelete::Cascade),
+    ]);
+
 /// The auth schema, for [`corlith_db::Db::migrate`].
-pub const SCHEMA: &[Migration] = &[CREATE];
+pub const SCHEMA: &[Migration] = &[CREATE, TWO_STEP];
+
+/// Two-step sign-in: authenticators, recovery codes and the roles that require them.
+const TWO_STEP: Migration = Migration::new(
+    PROVIDER,
+    "0002_two_step",
+    &[
+        Step::CreateTable(TWO_STEP_METHODS),
+        Step::CreateTable(TWO_STEP_RECOVERY_CODES),
+        Step::CreateTable(TWO_STEP_ROLES),
+    ],
+);
 
 const CREATE: Migration = Migration::new(
     PROVIDER,
@@ -200,9 +264,9 @@ mod tests {
     #[test]
     fn renders_on_every_dialect() {
         for dialect in [Dialect::Postgres, Dialect::MySql, Dialect::Sqlite] {
-            let statements = render(&[CREATE], dialect).expect("valid");
-            assert_eq!(statements.len(), CREATE.steps.len(), "{dialect:?}");
-            render(SCHEMA, dialect).expect("the whole history is valid");
+            let statements = render(SCHEMA, dialect).expect("valid");
+            let steps: usize = SCHEMA.iter().map(|migration| migration.steps.len()).sum();
+            assert_eq!(statements.len(), steps, "{dialect:?}");
         }
     }
 }

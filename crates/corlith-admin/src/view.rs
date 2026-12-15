@@ -318,6 +318,9 @@ pub struct UserRow {
     pub roles: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_login_at: Option<Option<DateTime<Utc>>>,
+    /// Whether the account has an authenticator (the people form only).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub two_step_enrolled: Option<bool>,
 }
 
 impl UserRow {
@@ -329,6 +332,7 @@ impl UserRow {
             status: user.status,
             roles,
             last_login_at: with_last_login.then_some(user.last_login_at),
+            two_step_enrolled: None,
         }
     }
 }

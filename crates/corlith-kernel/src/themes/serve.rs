@@ -103,6 +103,7 @@ async fn tokens(
     let mut found = ctx.themes.tokens_file(&id, fingerprint);
     if found.is_none()
         && ctx.themes.may_compile_on_request(&theme).await
+        && ctx.themes.may_compute_missed_tokens()
         && ctx.themes.applied(&theme).await.is_ok()
     {
         found = ctx.themes.tokens_file(&id, fingerprint);

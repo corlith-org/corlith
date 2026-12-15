@@ -29,6 +29,7 @@ pub enum OperationId {
     ListMenus,
     GetMenu,
     ResolvePath,
+    ListListingItems,
 }
 
 impl OperationId {
@@ -55,6 +56,7 @@ impl OperationId {
             Self::ListMenus => "listMenus",
             Self::GetMenu => "getMenu",
             Self::ResolvePath => "resolvePath",
+            Self::ListListingItems => "listListingItems",
         }
     }
 }
@@ -544,6 +546,41 @@ pub const OPERATIONS: &[Operation] = &[
         request: None,
         success: (200, Some("PathResolution")),
         errors: &[Code::NotFound],
+    },
+    Operation {
+        id: OperationId::ListListingItems,
+        method: Method::Get,
+        path: "/api/v1/listings/{name}/items",
+        summary: "A listing's results",
+        description: "One page of a listing's results as the caller may see them: every item \
+                      passes the same view decision as reading it directly, with the caller's \
+                      field access. Only listings that offer the web API (otherwise not \
+                      found). The query takes the listing's own visitor filters by key, `sort` \
+                      (one of its sort orders), `param` (its address parameter's value) and \
+                      `cursor`; anything else is refused.",
+        needs_account: false,
+        params: &[
+            path("name", "", "The listing's machine name."),
+            CURSOR,
+            query(
+                "sort",
+                "string",
+                "One of the listing's visitor sort orders, by key.",
+            ),
+            query(
+                "param",
+                "string",
+                "The value of the listing's address parameter (a term or account id).",
+            ),
+            query(
+                "<filter key>",
+                "string",
+                "A visitor filter the listing declares, by its key.",
+            ),
+        ],
+        request: None,
+        success: (200, Some("ListingPage")),
+        errors: &[Code::NotFound, Code::InvalidCursor],
     },
 ];
 

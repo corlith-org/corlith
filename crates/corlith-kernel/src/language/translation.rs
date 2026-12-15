@@ -21,10 +21,10 @@
 //! its original as well (decided in [`crate::EntityAccess`]: a translation is visible,
 //! editable and listable only where its original is, for the same principal). A translation
 //! is shown *completed* ([`completed`]) with the original's shared values, under the item's
-//! identity (the original's id) and in its own language; each shared value only when the
-//! viewer may see that field *on the original*, each per-language value only when they may
-//! see it on the translation. Listings read originals only and replace each by its version
-//! ([`localize`]).
+//! identity (the original's id) and in its own language; a value — shared or per-language —
+//! only when the viewer may see that field on the translation *and* on the original (field
+//! access decides a translation on its original as well: [`crate::display::visible_fields`]).
+//! Listings read originals only and replace each by its version ([`localize`]).
 //!
 //! # State
 //!
@@ -457,21 +457,16 @@ pub async fn completed(
         .get(&original.entity_type, &original.bundle)
         .await?;
     let base = ctx.entities.get(original.id).await?;
-    // Shared values under field access on the original, per-language ones on the translation.
-    let on_original = ctx
-        .display
-        .visible_fields(principal, &original, &bundle)
-        .await?;
-    let on_version = ctx
+    // Field access on the translation, which is decided on its original as well (fourteenth
+    // review E1: one decision for shared and per-language fields alike).
+    let visible = ctx
         .display
         .visible_fields(principal, stored, &bundle)
         .await?;
     let mut shown = complete(version, &base, &bundle);
-    shown.fields.retain(|name, _| match bundle.field(name) {
-        Some(field) if field.per_language => on_version.contains(name),
-        Some(_) => on_original.contains(name),
-        None => false,
-    });
+    shown
+        .fields
+        .retain(|name, _| bundle.field(name).is_some() && visible.contains(name));
     Ok(Some(shown))
 }
 
@@ -522,11 +517,98 @@ pub async fn localize_in(
     Ok(out)
 }
 
-/// The address of item `id` in language `code`: the item's alias in that language, else its
-/// original alias, else `/content/<id>`, with the language's URL prefix — spelled for a link.
-pub async fn address(ctx: &AppContext, id: Uuid, code: &str) -> Result<String> {
+/// Whether `principal` may be shown item `id`'s alias in language `code`'s slot: only when the
+/// item has a translation into `code` that `principal` may view (fourteenth review E3: a
+/// translation's alias, generated from its title, would otherwise name an unpublished or
+/// hidden version to everyone). The site-wide slot (`und`) is not a language's.
+pub async fn slot_shown(
+    ctx: &AppContext,
+    principal: &Principal,
+    id: Uuid,
+    code: &str,
+) -> Result<bool> {
+    if code == corlith_paths::schema::NO_LANGUAGE {
+        return Ok(false);
+    }
+    let original = match ctx.entities.get_raw(id).await {
+        Ok(original) => original,
+        Err(Error::NotFound(_)) => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    let Some(translation) = translation_in(ctx, &original, code).await? else {
+        return Ok(false);
+    };
+    ctx.entity_access
+        .allows(principal, Operation::View, &Target::entity(&translation))
+        .await
+}
+
+/// The path of item `id` in language `code` for `principal`, decoded and without the
+/// language's URL prefix: its alias in that language when `principal` may see that version
+/// ([`slot_shown`]), else its site-wide alias, else `/content/<id>`. **Every address of an item
+/// in a language is built here** (links, menus, the switcher, `hreflang`, the sitemap,
+/// redirects, a page's own path and pieces' conditions).
+pub async fn path_for(
+    ctx: &AppContext,
+    principal: &Principal,
+    id: Uuid,
+    code: &str,
+) -> Result<String> {
+    Ok(alias_for(ctx, principal, id, code)
+        .await?
+        .unwrap_or_else(|| format!("/content/{}", id.hyphenated())))
+}
+
+/// The alias [`path_for`] answers, if the item has one `principal` may be shown.
+pub async fn alias_for(
+    ctx: &AppContext,
+    principal: &Principal,
+    id: Uuid,
+    code: &str,
+) -> Result<Option<String>> {
+    if code != corlith_paths::schema::NO_LANGUAGE
+        && let Some(alias) = ctx.paths.alias_of_in(id, code).await?
+        && slot_shown(ctx, principal, id, code).await?
+    {
+        return Ok(Some(alias));
+    }
+    ctx.paths.alias_of(id).await
+}
+
+/// The address of each of `ids` in language `code` for `principal`, as [`path_for`], spelled
+/// for a link (encoded) and without the language's prefix.
+pub async fn addresses_for(
+    ctx: &AppContext,
+    principal: &Principal,
+    ids: &[Uuid],
+    code: &str,
+) -> Result<std::collections::HashMap<Uuid, String>> {
+    let mut found = ctx.paths.addresses(ids).await?;
+    if code != corlith_paths::schema::NO_LANGUAGE {
+        let translated = ctx
+            .paths
+            .store()
+            .aliases_of(crate::CONTENT, ids, code)
+            .await?;
+        for (id, path) in translated {
+            if slot_shown(ctx, principal, id, code).await? {
+                found.insert(id, corlith_paths::encode(&path));
+            }
+        }
+    }
+    Ok(found)
+}
+
+/// The address of item `id` in language `code` for `principal` ([`path_for`]), with the
+/// language's URL prefix — spelled for a link.
+pub async fn address(
+    ctx: &AppContext,
+    principal: &Principal,
+    id: Uuid,
+    code: &str,
+) -> Result<String> {
     let settings = ctx.languages.settings().await?;
-    let path = ctx.paths.address_in(id, code).await?;
+    let path = corlith_paths::encode(&path_for(ctx, principal, id, code).await?);
     Ok(settings.localized_path(code, &path))
 }
 
@@ -549,7 +631,9 @@ pub async fn translation_page(
     ctx.entity_access
         .authorize(principal, Operation::View, &Target::entity(&stored))
         .await?;
-    Ok(Some(address(ctx, original, &stored.langcode).await?))
+    Ok(Some(
+        address(ctx, principal, original, &stored.langcode).await?,
+    ))
 }
 
 /// What the translation overview shows of one language.

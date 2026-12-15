@@ -326,6 +326,8 @@ fn every_configuration_writer_moves_the_decision_epoch() {
         "corlith-kernel/src/editorial/mod.rs",
         // The languages: written only under `governance.lock()` (`language::save_settings`).
         "corlith-kernel/src/language/mod.rs",
+        // Listings: `listing.*` through the authority gate.
+        "corlith-kernel/src/listings.rs",
         // The site's theme, theme settings and placements: written only under
         // `governance.lock()` (`themes::changes::use_theme`, `save_settings`,
         // `themes::placements::save`).

@@ -280,6 +280,9 @@ const FROZEN_KEYS: &[&str] = &[
     "bundle",
     "id",
     "original",
+    // `load`: the originals of the translations in the batch (fourteenth review E1); a later
+    // handler decides on them.
+    "originals",
     "field",
     "field_type",
     "settings",
@@ -1342,6 +1345,20 @@ mod tests {
         ] {
             assert!(class.accept_reply("h", &load, bad).is_err());
         }
+        // The originals a translation's handlers are told of stay as stored (fourteenth
+        // review E1: a later handler decides on them).
+        let with_originals = json!({
+            "entities": [{"entity_type": "content", "id": "1", "title": "a"}],
+            "originals": {"1": {"entity_type": "content", "id": "0", "fields": {"audience": "staff"}}},
+        });
+        let mut forged = with_originals.clone();
+        forged["originals"]["1"]["fields"]["audience"] = json!("public");
+        assert!(class.accept_reply("h", &with_originals, forged).is_err());
+        assert!(
+            class
+                .accept_reply("h", &with_originals, with_originals.clone())
+                .is_ok()
+        );
         assert_eq!(
             class
                 .accept_reply("h", &json!(1), json!(2))

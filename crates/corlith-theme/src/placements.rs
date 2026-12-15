@@ -28,6 +28,8 @@ pub const MAX_TITLE_CHARS: usize = 120;
 pub const MAX_TEXT_CHARS: usize = 2_000;
 /// Most terms a term list shows.
 pub const MAX_TERMS: u8 = 50;
+/// Most results a listing piece shows (never more than the listing's own page size).
+pub const MAX_LISTING_ITEMS: u8 = 50;
 
 /// The site's placements, in order (the order within a zone is the order here).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -80,10 +82,12 @@ pub enum PieceSpec {
         #[serde(default = "default_terms")]
         limit: u8,
     },
-    /// Reserved for the listing builder: shows its label until listings exist.
+    /// The first results of a listing (`listing.<name>`) as the viewer may see them: each item
+    /// through the listing's own view decision, shown as the listing shows results.
     Listing {
-        #[serde(default)]
-        label: String,
+        listing: MachineName,
+        #[serde(default = "default_listing_items")]
+        limit: u8,
     },
     /// A piece a plugin provides through its `<plugin id>.piece` hook, its reply held to a
     /// strict, markup-free shape.
@@ -95,6 +99,10 @@ pub enum PieceSpec {
 
 fn default_terms() -> u8 {
     10
+}
+
+fn default_listing_items() -> u8 {
+    5
 }
 
 impl PieceSpec {
@@ -304,14 +312,13 @@ impl Placements {
                         errors.add(format!("{at}.limit"), format!("must be 1 to {MAX_TERMS}"));
                     }
                 }
-                PieceSpec::Listing { label } => {
-                    plain(
-                        &mut errors,
-                        &format!("{at}.label"),
-                        label,
-                        MAX_TITLE_CHARS,
-                        false,
-                    );
+                PieceSpec::Listing { limit, .. } => {
+                    if !(1..=MAX_LISTING_ITEMS).contains(limit) {
+                        errors.add(
+                            format!("{at}.limit"),
+                            format!("must be 1 to {MAX_LISTING_ITEMS}"),
+                        );
+                    }
                 }
                 PieceSpec::Branding { .. } | PieceSpec::Menu { .. } | PieceSpec::Plugin { .. } => {}
             }
@@ -524,7 +531,8 @@ mod tests {
             { "id": "t", "zone": "sidebar_end", "piece": { "kind": "terms", "set": "topics", "limit": 0 } },
             { "id": "x", "zone": "feature", "title": "a\u{202e}b", "piece": { "kind": "text", "text": " " },
               "conditions": { "paths": ["nope"], "languages": ["english"], "exclude_paths": false } },
-            { "id": "e", "zone": "feature", "piece": { "kind": "listing" }, "conditions": { "exclude_paths": true } },
+            { "id": "e", "zone": "feature", "piece": { "kind": "listing", "listing": "news" }, "conditions": { "exclude_paths": true } },
+            { "id": "l", "zone": "feature", "piece": { "kind": "listing", "listing": "news", "limit": 0 } },
         ]}))
         .expect("shape");
         let errors = placements.check();
@@ -538,6 +546,7 @@ mod tests {
             "placements.x.conditions.paths",
             "placements.x.conditions.languages",
             "placements.e.conditions.paths",
+            "placements.l.limit",
         ] {
             assert!(!errors.get(field).is_empty(), "{field}: {errors:?}");
         }
@@ -554,6 +563,8 @@ mod tests {
             json!({ "placements": [{ "id": "a", "zone": "header", "piece": { "kind": "html", "html": "<script>" } }] }),
             json!({ "placements": [{ "id": "a", "zone": "header", "piece": { "kind": "text", "text": "x", "html": "<b>" } }] }),
             json!({ "placements": [{ "id": "a", "zone": "header", "piece": { "kind": "branding" }, "style": "x" }] }),
+            // The placeholder shape before listings existed names no listing.
+            json!({ "placements": [{ "id": "a", "zone": "header", "piece": { "kind": "listing", "label": "Soon" } }] }),
         ] {
             assert!(
                 serde_json::from_value::<Placements>(bad.clone()).is_err(),

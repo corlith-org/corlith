@@ -1,4 +1,5 @@
-//! `db harden`: the low-privilege runtime role (see `corlith_kernel::harden`).
+//! `db harden`: the low-privilege runtime role (see `corlith_kernel::harden`); `db
+//! check-paths`: paths that name two items (`corlith_paths::store::PathStore::collisions`).
 
 use corlith_core::{Error, Result};
 use corlith_db::Db;
@@ -8,6 +9,7 @@ use crate::{DbCommand, Environment, Io};
 
 pub async fn run(command: DbCommand, env: &Environment, io: &mut Io<'_>) -> Result<()> {
     match command {
+        DbCommand::CheckPaths => check_paths(env, io).await,
         DbCommand::Harden { role, password } => {
             // The schema first, as its owner (the role is granted what exists).
             drop(env.setup().await?);
@@ -42,4 +44,65 @@ pub async fn run(command: DbCommand, env: &Environment, io: &mut Io<'_>) -> Resu
             ))
         }
     }
+}
+
+/// `db check-paths`: one path names one item across the site-wide slot and the language slots
+/// it reaches (thirteenth review D4); a pair stored before that was enforced is listed, never
+/// resolved here — which item keeps the path is the site's decision (fourteenth review E8).
+/// Aliases and redirects a listing's page answers instead (listings resolve first) are listed
+/// too.
+async fn check_paths(env: &Environment, io: &mut Io<'_>) -> Result<()> {
+    let setup = env.setup().await?;
+    let ctx = setup.context();
+    let found = ctx.paths.store().collisions().await?;
+    let shadowed = corlith_kernel::listings::shadowed(ctx).await?;
+    if found.is_empty() && shadowed.is_empty() {
+        return io.line("No path names more than one item.");
+    }
+    let slot = |langcode: &str| {
+        if langcode == corlith_paths::schema::NO_LANGUAGE {
+            "site-wide".to_owned()
+        } else {
+            format!("language {langcode}")
+        }
+    };
+    for collision in &found {
+        io.line(collision.path.clone())?;
+        for held in &collision.held {
+            let slot = slot(&held.langcode);
+            match (&held.entity_type, held.entity_id) {
+                (Some(entity_type), Some(id)) => {
+                    io.line(format!("  {slot}: alias of {entity_type} {id}"))?;
+                }
+                _ => io.line(format!("  {slot}: a manually managed redirect"))?,
+            }
+        }
+    }
+    for hidden in &shadowed {
+        let slot = slot(&hidden.langcode);
+        let held = match &hidden.item {
+            Some((entity_type, id)) => format!("alias of {entity_type} {id}"),
+            None => "a redirect".to_owned(),
+        };
+        io.line(format!(
+            "{}\n  {slot}: {held}, answered by listing {} instead",
+            hidden.path, hidden.listing
+        ))?;
+    }
+    let mut problems = Vec::new();
+    if !found.is_empty() {
+        problems.push(format!(
+            "{} path(s) name more than one item: give each item its own alias (Paths → Aliases), \
+             or delete the redirect",
+            found.len()
+        ));
+    }
+    if !shadowed.is_empty() {
+        problems.push(format!(
+            "{} alias(es) or redirect(s) are answered by a listing's page: move the alias or \
+             the listing's page (Listings)",
+            shadowed.len()
+        ));
+    }
+    Err(Error::conflict(problems.join("; ")))
 }

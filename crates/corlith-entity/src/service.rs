@@ -975,7 +975,33 @@ impl EntityService {
             return Ok(());
         }
         let batch: Vec<&Entity> = indices.iter().filter_map(|&i| entities.get(i)).collect();
-        let payload = json!({ "entities": batch });
+        // A translation's handlers are told the item it is a version of, as stored (a module
+        // that keys on shared values or on the item's id decides on the original: fourteenth
+        // review E1), keyed by the translation's id.
+        let mut originals = serde_json::Map::new();
+        let wanted: Vec<(Uuid, Uuid)> = batch
+            .iter()
+            .filter_map(|entity| entity.translation_of.map(|original| (entity.id, original)))
+            .collect();
+        if !wanted.is_empty() {
+            let ids: Vec<Uuid> = wanted.iter().map(|(_, original)| *original).collect();
+            let found: BTreeMap<Uuid, Entity> = self
+                .storage
+                .load_many(&ids)
+                .await?
+                .into_iter()
+                .map(|original| (original.id, original))
+                .collect();
+            for (translation, original) in wanted {
+                if let Some(original) = found.get(&original) {
+                    originals.insert(
+                        translation.to_string(),
+                        serde_json::to_value(original).map_err(Error::internal)?,
+                    );
+                }
+            }
+        }
+        let payload = json!({ "entities": batch, "originals": originals });
         let result = self.hooks.try_filter(hook, payload).await?;
         let altered: Option<Vec<Entity>> = result
             .get("entities")

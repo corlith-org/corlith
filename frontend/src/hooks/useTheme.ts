@@ -1,5 +1,5 @@
 import { usePage } from "@inertiajs/react";
-import { useEffect } from "react";
+import { useEffect, useLayoutEffect } from "react";
 import { normaliseTheme, syncStyles } from "../lib/theme";
 import type { ThemeProp } from "../types/contract";
 
@@ -9,13 +9,18 @@ export function useTheme(): ThemeProp {
   return normaliseTheme(props.theme);
 }
 
+/** A layout effect in the browser (before paint); a plain effect, which never runs, on the server. */
+const useBeforePaint = typeof document === "undefined" ? useEffect : useLayoutEffect;
+
 /**
  * Keep the theme stylesheet links of the document `hrefs` (after client-side visits; a full page
- * load already carries them from the server). The admin passes none, which removes them.
+ * load already carries them from the server). The admin passes none, which removes them. Synced
+ * before the browser paints the new page, so no frame of a credential page shows the public
+ * pages' sheets (fourteenth review E12).
  */
 export function useThemeStyles(hrefs: readonly string[]): void {
   const key = hrefs.join("\n");
-  useEffect(() => {
+  useBeforePaint(() => {
     syncStyles(document, key === "" ? [] : key.split("\n"));
   }, [key]);
 }

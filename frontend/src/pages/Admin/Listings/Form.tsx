@@ -1,0 +1,480 @@
+import type { SubmitEvent } from "react";
+import { Button, ButtonLink } from "../../../components/Button";
+import { CheckboxField, Field, Fieldset } from "../../../components/Field";
+import { NumberInput, Select, TextArea, TextInput } from "../../../components/inputs";
+import { CriteriaEditor, SortList, VisitorFiltersEditor, VisitorSortsEditor } from "../../../components/ListingEditor";
+import { ListingPreview } from "../../../components/ListingPreview";
+import { PageHeader } from "../../../components/PageHeader";
+import { useAppForm } from "../../../hooks/useAppForm";
+import { countCriteria, emptyListing, fieldsOf, presentationsOf, without } from "../../../lib/listing";
+import { LISTINGS_URL, listingUrl } from "../../../lib/routes";
+import type { ListingDefinition, ListingFormProps } from "../../../types/contract";
+
+/** User-visible text of the page, in one place. */
+export const LISTING_FORM_TEXT = {
+  newTitle: "New listing",
+  editTitle: (label: string) => `Listing: ${label}`,
+  description: "What the listing selects, how it orders and pages, what visitors may change and where it is shown.",
+  back: "All listings",
+  basics: "The listing",
+  name: "Machine name",
+  nameHelp: "Lower case letters, digits and underscores. It cannot be changed later.",
+  label: "Name shown",
+  about: "Description (for site builders)",
+  entityType: "Items of",
+  bundles: "Content types",
+  criteria: "Criteria",
+  order: "Order and pages",
+  pageSize: "Results a page",
+  paging: "Pages",
+  pagingPages: "Numbered pages",
+  pagingNone: "One page only",
+  visitors: "What visitors may change",
+  visitorFilters: "Visitor filters",
+  visitorSorts: "Visitor sort orders",
+  parameter: "Value from the page address",
+  parameterNone: "None",
+  parameterTerm: "A term (its id after the page path)",
+  parameterAuthor: "An author (an account id after the page path)",
+  parameterField: "Term field",
+  required: "Required (the page without a value is not found)",
+  show: "How results are shown",
+  style: "Each result",
+  stylePresentation: "Through a presentation",
+  styleFields: "As chosen fields",
+  presentation: "Presentation",
+  fields: "Fields",
+  layout: "Layout",
+  table: "Table",
+  list: "List",
+  emptyText: "Text when nothing matches",
+  page: "Public page",
+  hasPage: "The listing has a page",
+  path: "Path",
+  pageTitle: "Page title",
+  pageDescription: "Page description",
+  noindex: "Ask search engines not to index it",
+  feed: "Feed",
+  feedNone: "None",
+  api: "Readable through the web API",
+  save: "Save the listing",
+  problems: "Problems",
+  choose: "Choose…",
+};
+
+/** Every problem the server reported, by key (the controls show theirs too). */
+function Problems({ errors }: { errors: Record<string, string> }) {
+  const entries = Object.entries(errors);
+  if (entries.length === 0) {
+    return null;
+  }
+  return (
+    <section className="notice notice--error" aria-labelledby="listing-problems">
+      <h2 id="listing-problems">{LISTING_FORM_TEXT.problems}</h2>
+      <ul>
+        {entries.map(([key, message]) => (
+          <li key={key}>
+            <code>{key}</code> {message}
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+/** Create or change a listing, with a live preview of its first page. */
+export default function ListingForm({ listing, options }: ListingFormProps) {
+  const existing = listing !== null;
+  const form = useAppForm<ListingDefinition>(listing ?? emptyListing(options));
+  const data = form.data;
+  const set = <K extends keyof ListingDefinition>(key: K, value: ListingDefinition[K]) => {
+    form.set(key, value);
+  };
+  const type = options.entity_types.find((candidate) => candidate.name === data.entity_type);
+  const fields = fieldsOf(options, data.entity_type, data.bundles);
+  const termFields = fields.filter((field) => field.terms);
+  const presentations = presentationsOf(options, data.entity_type, data.bundles);
+  const onSubmit = (event: SubmitEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (existing) {
+      form.submit("put", listingUrl(data.name));
+    } else {
+      form.submit("post", LISTINGS_URL);
+    }
+  };
+  const page = data.page;
+  const show = data.show;
+  const parameter = data.parameter;
+  return (
+    <>
+      <PageHeader
+        title={existing ? LISTING_FORM_TEXT.editTitle(listing.label) : LISTING_FORM_TEXT.newTitle}
+        description={LISTING_FORM_TEXT.description}
+        actions={<ButtonLink href={LISTINGS_URL}>{LISTING_FORM_TEXT.back}</ButtonLink>}
+      />
+      <Problems errors={form.errors} />
+      <form className="form" onSubmit={onSubmit}>
+        <section className="card" aria-labelledby="listing-basics">
+          <h2 id="listing-basics">{LISTING_FORM_TEXT.basics}</h2>
+          <Field id="listing-label" label={LISTING_FORM_TEXT.label} errors={form.error("label")} required>
+            {(control) => (
+              <TextInput
+                {...control}
+                value={data.label}
+                onValueChange={(label) => {
+                  set("label", label);
+                }}
+              />
+            )}
+          </Field>
+          <Field id="listing-name" label={LISTING_FORM_TEXT.name} description={LISTING_FORM_TEXT.nameHelp} errors={form.error("name")} required>
+            {(control) => (
+              <TextInput
+                {...control}
+                value={data.name}
+                readOnly={existing}
+                onValueChange={(name) => {
+                  set("name", name);
+                }}
+              />
+            )}
+          </Field>
+          <Field id="listing-description" label={LISTING_FORM_TEXT.about} errors={form.error("description")}>
+            {(control) => (
+              <TextArea
+                {...control}
+                rows={2}
+                value={data.description}
+                onValueChange={(description) => {
+                  set("description", description);
+                }}
+              />
+            )}
+          </Field>
+          <Field id="listing-entity-type" label={LISTING_FORM_TEXT.entityType} errors={form.error("entity_type")}>
+            {(control) => (
+              <Select
+                {...control}
+                value={data.entity_type}
+                options={options.entity_types.map((candidate) => ({ value: candidate.name, label: candidate.label }))}
+                onValueChange={(entityType) => {
+                  form.update((previous) => ({ ...previous, entity_type: entityType, bundles: [] }));
+                }}
+              />
+            )}
+          </Field>
+          <Fieldset id="listing-bundles" legend={LISTING_FORM_TEXT.bundles} errors={form.error("bundles")}>
+            {(type?.bundles ?? []).map((bundle) => (
+              <CheckboxField
+                key={bundle.name}
+                id={`listing-bundle-${bundle.name}`}
+                label={bundle.label}
+                checked={data.bundles.includes(bundle.name)}
+                onCheckedChange={(on) => {
+                  form.update((previous) => ({
+                    ...previous,
+                    bundles: on ? [...previous.bundles, bundle.name] : previous.bundles.filter((name) => name !== bundle.name),
+                  }));
+                }}
+              />
+            ))}
+          </Fieldset>
+        </section>
+        <section className="card" aria-labelledby="listing-criteria">
+          <h2 id="listing-criteria">{LISTING_FORM_TEXT.criteria}</h2>
+          <CriteriaEditor
+            matching={data.criteria.match}
+            items={data.criteria.items}
+            path={[]}
+            depth={1}
+            fields={fields}
+            options={options}
+            errors={form.error}
+            total={countCriteria(data.criteria.items)}
+            onChange={(match, items) => {
+              set("criteria", { match, items });
+            }}
+          />
+        </section>
+        <section className="card" aria-labelledby="listing-order">
+          <h2 id="listing-order">{LISTING_FORM_TEXT.order}</h2>
+          <SortList
+            id="listing-sort"
+            sorts={data.sort}
+            fields={fields}
+            max={options.limits.max_sorts}
+            errors={form.error("sort")}
+            onChange={(sort) => {
+              set("sort", sort);
+            }}
+          />
+          <Field id="listing-page-size" label={LISTING_FORM_TEXT.pageSize} errors={form.error("page_size")}>
+            {(control) => (
+              <NumberInput
+                {...control}
+                integer
+                min={1}
+                max={options.limits.max_page_size}
+                value={data.page_size}
+                onValueChange={(size) => {
+                  set("page_size", size ?? 1);
+                }}
+              />
+            )}
+          </Field>
+          <Field id="listing-paging" label={LISTING_FORM_TEXT.paging}>
+            {(control) => (
+              <Select
+                {...control}
+                value={data.paging}
+                options={[
+                  { value: "pages", label: LISTING_FORM_TEXT.pagingPages },
+                  { value: "none", label: LISTING_FORM_TEXT.pagingNone },
+                ]}
+                onValueChange={(paging) => {
+                  set("paging", paging as ListingDefinition["paging"]);
+                }}
+              />
+            )}
+          </Field>
+        </section>
+        <section className="card" aria-labelledby="listing-visitors">
+          <h2 id="listing-visitors">{LISTING_FORM_TEXT.visitors}</h2>
+          <Fieldset id="listing-visitor-filters" legend={LISTING_FORM_TEXT.visitorFilters} errors={form.error("visitor_filters")}>
+            <VisitorFiltersEditor
+              filters={data.visitor_filters}
+              fields={fields}
+              max={options.limits.max_visitor_filters}
+              errors={form.error}
+              onChange={(filters) => {
+                set("visitor_filters", filters);
+              }}
+            />
+          </Fieldset>
+          <Fieldset id="listing-visitor-sorts" legend={LISTING_FORM_TEXT.visitorSorts} errors={form.error("visitor_sorts")}>
+            <VisitorSortsEditor
+              sorts={data.visitor_sorts}
+              fields={fields}
+              options={options}
+              errors={form.error}
+              onChange={(sorts) => {
+                set("visitor_sorts", sorts);
+              }}
+            />
+          </Fieldset>
+          <Field id="listing-parameter" label={LISTING_FORM_TEXT.parameter} errors={form.error("parameter")}>
+            {(control) => (
+              <Select
+                {...control}
+                value={parameter?.kind ?? ""}
+                options={[
+                  { value: "", label: LISTING_FORM_TEXT.parameterNone },
+                  ...(termFields.length > 0 ? [{ value: "term", label: LISTING_FORM_TEXT.parameterTerm }] : []),
+                  { value: "author", label: LISTING_FORM_TEXT.parameterAuthor },
+                ]}
+                onValueChange={(kind) => {
+                  form.update((previous) => {
+                    const rest = without(previous, "parameter");
+                    if (kind === "term") {
+                      return { ...rest, parameter: { kind: "term", field: termFields[0]?.name ?? "", required: false } };
+                    }
+                    return kind === "author" ? { ...rest, parameter: { kind: "author", required: false } } : rest;
+                  });
+                }}
+              />
+            )}
+          </Field>
+          {parameter?.kind === "term" && (
+            <Field id="listing-parameter-field" label={LISTING_FORM_TEXT.parameterField} errors={form.error("parameter.field")}>
+              {(control) => (
+                <Select
+                  {...control}
+                  value={parameter.field}
+                  options={termFields.map((field) => ({ value: field.name, label: field.label }))}
+                  onValueChange={(field) => {
+                    set("parameter", { ...parameter, field });
+                  }}
+                />
+              )}
+            </Field>
+          )}
+          {parameter !== undefined && (
+            <CheckboxField
+              id="listing-parameter-required"
+              label={LISTING_FORM_TEXT.required}
+              checked={parameter.required}
+              onCheckedChange={(required) => {
+                set("parameter", { ...parameter, required });
+              }}
+            />
+          )}
+        </section>
+        <section className="card" aria-labelledby="listing-show">
+          <h2 id="listing-show">{LISTING_FORM_TEXT.show}</h2>
+          <Field id="listing-style" label={LISTING_FORM_TEXT.style}>
+            {(control) => (
+              <Select
+                {...control}
+                value={show.style}
+                options={[
+                  { value: "presentation", label: LISTING_FORM_TEXT.stylePresentation },
+                  { value: "fields", label: LISTING_FORM_TEXT.styleFields },
+                ]}
+                onValueChange={(style) => {
+                  set("show", style === "fields" ? { style: "fields", fields: [], layout: "table" } : { style: "presentation" });
+                }}
+              />
+            )}
+          </Field>
+          {show.style === "presentation" ? (
+            <Field id="listing-presentation" label={LISTING_FORM_TEXT.presentation} errors={form.error("show.presentation")}>
+              {(control) => (
+                <Select
+                  {...control}
+                  value={show.presentation ?? "summary"}
+                  options={presentations.map((name) => ({ value: name, label: name }))}
+                  onValueChange={(presentation) => {
+                    set("show", { style: "presentation", presentation });
+                  }}
+                />
+              )}
+            </Field>
+          ) : (
+            <>
+              <Fieldset id="listing-shown-fields" legend={LISTING_FORM_TEXT.fields} errors={form.error("show.fields")}>
+                {fields.map((field) => (
+                  <CheckboxField
+                    key={field.name}
+                    id={`listing-shown-${field.name}`}
+                    label={field.label}
+                    checked={show.fields.includes(field.name)}
+                    disabled={!show.fields.includes(field.name) && show.fields.length >= options.limits.max_shown_fields}
+                    onCheckedChange={(on) => {
+                      set("show", { ...show, fields: on ? [...show.fields, field.name] : show.fields.filter((name) => name !== field.name) });
+                    }}
+                  />
+                ))}
+              </Fieldset>
+              <Field id="listing-layout" label={LISTING_FORM_TEXT.layout}>
+                {(control) => (
+                  <Select
+                    {...control}
+                    value={show.layout}
+                    options={[
+                      { value: "table", label: LISTING_FORM_TEXT.table },
+                      { value: "list", label: LISTING_FORM_TEXT.list },
+                    ]}
+                    onValueChange={(layout) => {
+                      set("show", { ...show, layout: layout as "table" | "list" });
+                    }}
+                  />
+                )}
+              </Field>
+            </>
+          )}
+          <Field id="listing-empty-text" label={LISTING_FORM_TEXT.emptyText} errors={form.error("empty_text")}>
+            {(control) => (
+              <TextInput
+                {...control}
+                value={data.empty_text}
+                onValueChange={(text) => {
+                  set("empty_text", text);
+                }}
+              />
+            )}
+          </Field>
+        </section>
+        <section className="card" aria-labelledby="listing-page">
+          <h2 id="listing-page">{LISTING_FORM_TEXT.page}</h2>
+          <CheckboxField
+            id="listing-has-page"
+            label={LISTING_FORM_TEXT.hasPage}
+            checked={page !== undefined}
+            onCheckedChange={(on) => {
+              form.update((previous) => {
+                const rest = without(previous, "page");
+                return on ? { ...rest, page: { path: "", title: previous.label, description: "", noindex: false, feed: "none" } } : rest;
+              });
+            }}
+          />
+          {page !== undefined && (
+            <>
+              <Field id="listing-path" label={LISTING_FORM_TEXT.path} errors={form.error("page.path")} required>
+                {(control) => (
+                  <TextInput
+                    {...control}
+                    value={page.path}
+                    onValueChange={(path) => {
+                      set("page", { ...page, path });
+                    }}
+                  />
+                )}
+              </Field>
+              <Field id="listing-page-title" label={LISTING_FORM_TEXT.pageTitle} errors={form.error("page.title")} required>
+                {(control) => (
+                  <TextInput
+                    {...control}
+                    value={page.title}
+                    onValueChange={(title) => {
+                      set("page", { ...page, title });
+                    }}
+                  />
+                )}
+              </Field>
+              <Field id="listing-page-description" label={LISTING_FORM_TEXT.pageDescription} errors={form.error("page.description")}>
+                {(control) => (
+                  <TextArea
+                    {...control}
+                    rows={2}
+                    value={page.description}
+                    onValueChange={(description) => {
+                      set("page", { ...page, description });
+                    }}
+                  />
+                )}
+              </Field>
+              <CheckboxField
+                id="listing-noindex"
+                label={LISTING_FORM_TEXT.noindex}
+                checked={page.noindex}
+                onCheckedChange={(noindex) => {
+                  set("page", { ...page, noindex });
+                }}
+              />
+              <Field id="listing-feed" label={LISTING_FORM_TEXT.feed} errors={form.error("page.feed")}>
+                {(control) => (
+                  <Select
+                    {...control}
+                    value={page.feed}
+                    options={[
+                      { value: "none", label: LISTING_FORM_TEXT.feedNone },
+                      { value: "atom", label: "Atom" },
+                      { value: "rss", label: "RSS" },
+                    ]}
+                    onValueChange={(feed) => {
+                      set("page", { ...page, feed: feed as "none" | "atom" | "rss" });
+                    }}
+                  />
+                )}
+              </Field>
+            </>
+          )}
+          <CheckboxField
+            id="listing-api"
+            label={LISTING_FORM_TEXT.api}
+            checked={data.api}
+            onCheckedChange={(api) => {
+              set("api", api);
+            }}
+          />
+        </section>
+        <div className="form__actions">
+          <Button type="submit" variant="primary" disabled={form.processing}>
+            {LISTING_FORM_TEXT.save}
+          </Button>
+        </div>
+      </form>
+      <ListingPreview listing={data} />
+    </>
+  );
+}

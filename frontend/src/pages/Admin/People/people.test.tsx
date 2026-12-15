@@ -1,4 +1,4 @@
-import { fireEvent, screen, within } from "@testing-library/react";
+import { act, fireEvent, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import { ADMIN, renderPage, spyVisits, visit } from "../../../test/harness";
@@ -73,7 +73,7 @@ const roles = [
 describe("Admin/People/Form", () => {
   it("creates a user with roles and password", async () => {
     const visits = spyVisits();
-    renderPage(PeopleForm, { user: null, roles });
+    renderPage(PeopleForm, { user: null, roles, can_reset_two_step: false });
     expect(document.title).toBe("Add user");
     await userEvent.type(screen.getByRole("textbox", { name: /Username/ }), "carol");
     await userEvent.type(screen.getByRole("textbox", { name: /Email/ }), "carol@example.com");
@@ -95,7 +95,7 @@ describe("Admin/People/Form", () => {
     const visits = spyVisits();
     renderPage(
       PeopleForm,
-      { user: { id: "u2", username: "bob", email: "bob@example.com", status: "active", roles: ["editor"] }, roles },
+      { user: { id: "u2", username: "bob", email: "bob@example.com", status: "active", roles: ["editor"], two_step_enrolled: false }, roles, can_reset_two_step: false },
       { errors: { email: "Already used." } },
     );
     expect(document.title).toBe("Edit bob");
@@ -107,6 +107,93 @@ describe("Admin/People/Form", () => {
     const sent = visit(visits);
     expect(sent).toMatchObject({ url: "/admin/people/u2", method: "put" });
     expect(sent.data).toEqual({ username: "bob", email: "bob@example.com", status: "active", roles: ["editor"] });
+  });
+});
+
+describe("Admin/People/Form two-step sign-in", () => {
+  const bob = { id: "u2", username: "bob", email: "bob@example.com", status: "active" as const, roles: [], two_step_enrolled: true };
+
+  it("shows nothing about two-step sign-in on a new user", () => {
+    renderPage(PeopleForm, { user: null, roles, can_reset_two_step: true });
+    expect(screen.queryByText(/Two-step sign-in/)).not.toBeInTheDocument();
+  });
+
+  it("shows the status without a reset for an account with no authenticator or without the right", () => {
+    const { unmount } = renderPage(PeopleForm, { user: { ...bob, two_step_enrolled: false }, roles, can_reset_two_step: true });
+    expect(screen.getByText("off")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Reset two-step sign-in" })).not.toBeInTheDocument();
+    unmount();
+    renderPage(PeopleForm, { user: bob, roles, can_reset_two_step: false });
+    expect(screen.getByText("on")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Reset two-step sign-in" })).not.toBeInTheDocument();
+  });
+
+  it("resets after the acting user's own password, and clears it afterwards", async () => {
+    const visits = spyVisits();
+    renderPage(PeopleForm, { user: bob, roles, can_reset_two_step: true }, { errors: { password: "That password is not right." } });
+    await userEvent.click(screen.getByRole("button", { name: "Reset two-step sign-in" }));
+    const dialog = screen.getByRole("dialog", { name: "Reset two-step sign-in for bob?" });
+    const reset = within(dialog).getByRole("button", { name: "Reset" });
+    expect(reset).toBeDisabled();
+    const password = within(dialog).getByLabelText(/Your current password/);
+    expect(password).toHaveAccessibleDescription("That password is not right.");
+    await userEvent.type(password, "my password");
+    await userEvent.click(reset);
+    const sent = visit(visits);
+    expect(sent).toMatchObject({ url: "/admin/people/u2/two-step/reset", method: "post", data: { password: "my password" } });
+    await act(async () => {
+      sent.options.onSuccess?.({} as never);
+      sent.options.onFinish?.({} as never);
+      await Promise.resolve();
+    });
+    expect(password).toHaveValue("");
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("cancelling the reset sends nothing and forgets the password", async () => {
+    const visits = spyVisits();
+    renderPage(PeopleForm, { user: bob, roles, can_reset_two_step: true });
+    await userEvent.click(screen.getByRole("button", { name: "Reset two-step sign-in" }));
+    const dialog = screen.getByRole("dialog");
+    await userEvent.type(within(dialog).getByLabelText(/Your current password/), "typed");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(visits).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole("button", { name: "Reset two-step sign-in" }));
+    expect(within(screen.getByRole("dialog")).getByLabelText(/Your current password/)).toHaveValue("");
+  });
+});
+
+describe("Admin/People/RoleForm two-step requirement", () => {
+  it("sends the requirement when it is ticked", async () => {
+    const visits = spyVisits();
+    renderPage(RoleForm, {
+      role: { name: "editor", label: "Editor", weight: 0, is_admin: false, locked: false, two_step_required: false },
+      can_set_admin: true,
+    });
+    const box = screen.getByRole("checkbox", { name: "Require two-step sign-in" });
+    expect(box).toBeEnabled();
+    expect(box).toHaveAccessibleDescription(/Members must sign in with an authenticator app as well as their password/);
+    await userEvent.click(box);
+    await userEvent.click(screen.getByRole("button", { name: "Save role" }));
+    expect(visit(visits).data).toEqual({ label: "Editor", weight: 0, is_admin: false, two_step_required: true });
+  });
+
+  it("is off, disabled and left out for the anonymous role", async () => {
+    const visits = spyVisits();
+    renderPage(RoleForm, {
+      role: { name: "anonymous", label: "Anonymous", weight: 0, is_admin: false, locked: true, two_step_required: false },
+      can_set_admin: true,
+    });
+    const box = screen.getByRole("checkbox", { name: "Require two-step sign-in" });
+    expect(box).toBeDisabled();
+    expect(box).not.toBeChecked();
+    await userEvent.click(screen.getByRole("button", { name: "Save role" }));
+    expect(visit(visits).data).toEqual({ label: "Anonymous", weight: 0, is_admin: false });
+  });
+
+  it("shows an error from the server", () => {
+    renderPage(RoleForm, { role: null, can_set_admin: true }, { errors: { two_step_required: "Only administrators can change this." } });
+    expect(screen.getByRole("checkbox", { name: "Require two-step sign-in" })).toHaveAccessibleDescription(/Only administrators/);
   });
 });
 
@@ -192,9 +279,9 @@ describe("Admin/People/Permissions", () => {
 
 describe("Admin/People/Roles", () => {
   const roles: RoleRow[] = [
-    { name: "anonymous", label: "Anonymous", weight: 0, is_admin: false, locked: true },
-    { name: "editor", label: "Editor", weight: 5, is_admin: false, locked: false },
-    { name: "administrator", label: "Administrator", weight: 10, is_admin: true, locked: true },
+    { name: "anonymous", label: "Anonymous", weight: 0, is_admin: false, locked: true, two_step_required: false },
+    { name: "editor", label: "Editor", weight: 5, is_admin: false, locked: false, two_step_required: true },
+    { name: "administrator", label: "Administrator", weight: 10, is_admin: true, locked: true, two_step_required: false },
   ];
 
   it("lists roles, protects the built-in ones and deletes others after confirmation", async () => {
@@ -210,6 +297,14 @@ describe("Admin/People/Roles", () => {
     await userEvent.click(screen.getByRole("button", { name: "Delete role Editor" }));
     await userEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Delete" }));
     expect(visit(visits)).toMatchObject({ url: "/admin/people/roles/editor", method: "delete" });
+  });
+
+  it("shows which roles require two-step sign-in", () => {
+    renderPage(Roles, { roles, can_set_admin: true });
+    const table = screen.getByRole("table", { name: "Roles" });
+    expect(within(table).getAllByText("Required")).toHaveLength(1);
+    expect(within(screen.getByRole("row", { name: /Editor/ })).getByText("Required")).toBeInTheDocument();
+    expect(within(screen.getByRole("row", { name: /Anonymous/ })).getByText("Not required")).toBeInTheDocument();
   });
 
   it("has an empty state", () => {
@@ -233,7 +328,7 @@ describe("Admin/People/RoleForm", () => {
     expect(visit(visits)).toMatchObject({
       url: "/admin/people/roles",
       method: "post",
-      data: { name: "site_editor", label: "Site Editor", weight: 3, is_admin: true },
+      data: { name: "site_editor", label: "Site Editor", weight: 3, is_admin: true, two_step_required: false },
     });
   });
 
@@ -249,13 +344,13 @@ describe("Admin/People/RoleForm", () => {
     expect(admin).toBeDisabled();
     expect(admin).toHaveAccessibleDescription("Only administrators can change this.");
     await userEvent.click(screen.getByRole("button", { name: "Save role" }));
-    expect(visit(visits).data).toEqual({ name: "custom", label: "Other", weight: 0, is_admin: false });
+    expect(visit(visits).data).toEqual({ name: "custom", label: "Other", weight: 0, is_admin: false, two_step_required: false });
   });
 
   it("edits a built-in role without its machine name or administrator flag", async () => {
     const visits = spyVisits();
     renderPage(RoleForm, {
-      role: { name: "administrator", label: "Administrator", weight: 10, is_admin: true, locked: true },
+      role: { name: "administrator", label: "Administrator", weight: 10, is_admin: true, locked: true, two_step_required: false },
       can_set_admin: true,
     });
     expect(document.title).toBe("Edit role Administrator");
@@ -270,11 +365,11 @@ describe("Admin/People/RoleForm", () => {
     await userEvent.click(screen.getByRole("button", { name: "Save role" }));
     const sent = visit(visits);
     expect(sent).toMatchObject({ url: "/admin/people/roles/administrator", method: "put" });
-    expect(sent.data).toEqual({ label: "Admins", weight: 10, is_admin: true });
+    expect(sent.data).toEqual({ label: "Admins", weight: 10, is_admin: true, two_step_required: false });
   });
 
   it("describes the administrator flag for administrators", () => {
-    renderPage(RoleForm, { role: { name: "editor", label: "Editor", weight: 0, is_admin: false, locked: false }, can_set_admin: true });
+    renderPage(RoleForm, { role: { name: "editor", label: "Editor", weight: 0, is_admin: false, locked: false, two_step_required: false }, can_set_admin: true });
     expect(screen.getByRole("checkbox", { name: "Administrator role" })).toHaveAccessibleDescription(
       "Holds every permission, including restricted ones.",
     );

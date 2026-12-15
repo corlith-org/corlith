@@ -23,6 +23,7 @@ describe("pageKind", () => {
     expect(pageKind("Site/Entity")).toBe("item");
     expect(pageKind("Site/Preview")).toBe("item");
     expect(pageKind("Site/Term")).toBe("term");
+    expect(pageKind("Site/Listing")).toBe("listing");
     expect(pageKind("Error")).toBe("error");
     expect(pageKind("Auth/Login")).toBe("account");
     expect(pageKind("Admin/Dashboard")).toBeNull();
@@ -101,7 +102,7 @@ describe("normaliseTheme", () => {
       logo: null,
       pieces: {},
     });
-    expect(theme.arrangements).toEqual({ home: "single", item: "sidebar_end", term: "single", error: "single", account: "single" });
+    expect(theme.arrangements).toEqual({ home: "single", item: "sidebar_end", term: "single", listing: "single", error: "single", account: "single" });
     expect(normaliseTheme({ zones: "x" }).zones).toEqual(BUILT_IN_THEME.zones);
     expect(normaliseTheme({ stylesheets: "x", classes: "y" })).toMatchObject({ stylesheets: [], classes: [] });
   });

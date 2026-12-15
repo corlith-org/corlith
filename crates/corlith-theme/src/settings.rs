@@ -29,6 +29,8 @@ pub const TEXT_PAIRS: &[(&str, &str)] = &[
     ("muted", "background"),
     ("muted", "surface"),
     ("link", "background"),
+    // Links sit on the surface too (the header band; fourteenth review E4).
+    ("link", "surface"),
     ("accent_text", "accent"),
 ];
 
@@ -258,11 +260,83 @@ const APP_COLOURS: [(&str, &str); 5] = [
     ("link", "link"),
 ];
 
+/// Corlith's own state colours (the frontend's `tokens.css`) as (variable, on a light page, on
+/// a dark page): borders, buttons, and each notice's text and fill (the focus ring takes the
+/// theme's checked `accent`). Each
+/// scheme's pairs (`*-fg` on `*-bg`, `on-primary` on `primary`, `on-danger` on `danger`) reach
+/// WCAG AA among themselves.
+const STATE_COLOURS: [(&str, &str, &str); 13] = [
+    ("border", "#c9ced6", "#3c434d"),
+    ("primary", "#0b57d0", "#8ab4f8"),
+    ("on-primary", "#ffffff", "#0b1d3a"),
+    ("danger", "#b3261e", "#f2b8b5"),
+    ("on-danger", "#ffffff", "#3c0d0a"),
+    ("success-bg", "#e6f4ea", "#0f2e1a"),
+    ("success-fg", "#13652e", "#81c995"),
+    ("info-bg", "#e8f0fe", "#0f2240"),
+    ("info-fg", "#0b4aa8", "#aecbfa"),
+    ("warning-bg", "#fef7e0", "#3a2a05"),
+    ("warning-fg", "#7a4a00", "#fdd663"),
+    ("danger-bg", "#fce8e6", "#3c1412"),
+    ("danger-fg", "#a1221a", "#f6aea9"),
+];
+
+/// State colours written straight on the page (field errors, the required marker, invalid
+/// inputs, `.text-danger`, `.text-success`), each with the fill it also sits on in notices.
+const ON_PAGE: [(&str, &str); 2] = [("danger-fg", "danger-bg"), ("success-fg", "success-bg")];
+
+/// Corlith's state colours for a page in `tokens`' colours (fourteenth review E4): the scheme
+/// that fits the background (light colours for a dark one), and each colour written on the
+/// page itself held to [`MIN_TEXT_CONTRAST`] on the background and on the surface — one that
+/// falls short is replaced by the theme's `text` (which the contrast checks hold on both), and
+/// its notice fill by the background when they would no longer reach it together. Without
+/// this the frontend's defaults, which follow the visitor's colour scheme rather than the
+/// theme, could leave an error message unreadable on a theme's background.
+pub fn state_colours(tokens: &Tokens) -> Vec<(&'static str, String)> {
+    let (Some(background), Some(surface), Some(text)) = (
+        tokens.get("background"),
+        tokens.get("surface"),
+        tokens.get("text"),
+    ) else {
+        return Vec::new();
+    };
+    let ratio = |a: &str, b: &str| contrast(a, b).unwrap_or(0.0);
+    let dark = ratio(background, "#ffffff") > ratio(background, "#000000");
+    let mut chosen: BTreeMap<&'static str, String> = STATE_COLOURS
+        .iter()
+        .map(|(variable, light, night)| (*variable, (if dark { night } else { light }).to_string()))
+        .collect();
+    for (fg, fill) in ON_PAGE {
+        let Some(colour) = chosen.get(fg).cloned() else {
+            continue;
+        };
+        let readable = |colour: &str| {
+            ratio(colour, background) >= MIN_TEXT_CONTRAST
+                && ratio(colour, surface) >= MIN_TEXT_CONTRAST
+        };
+        let colour = if readable(&colour) {
+            colour
+        } else {
+            text.to_owned()
+        };
+        if chosen
+            .get(fill)
+            .is_none_or(|filled| ratio(&colour, filled) < MIN_TEXT_CONTRAST)
+        {
+            chosen.insert(fill, background.to_owned());
+        }
+        chosen.insert(fg, colour);
+    }
+    chosen.into_iter().collect()
+}
+
 /// The colour declarations of `tokens` (each a checked `#rrggbb`): the `--corlith-*` custom
-/// properties of [`COLOUR_TOKENS`], and the frontend's own colour variables they stand for
+/// properties of [`COLOUR_TOKENS`], the frontend's own colour variables they stand for
 /// ([`APP_COLOURS`]), so Corlith's own components inside the site use the theme's colours in
 /// every colour scheme (the frontend's light and dark defaults would otherwise mix with the
-/// theme's). Every pair among them that carries text is held to the contrast checks.
+/// theme's), and Corlith's state colours chosen for them ([`state_colours`]). Every colour
+/// Corlith paints on the theme's background is either one of the theme's, held to the contrast
+/// checks, or chosen and checked against them.
 fn colour_declarations(css: &mut String, tokens: &Tokens) {
     for name in COLOUR_TOKENS {
         if let Some(value) = tokens.get(name)
@@ -275,6 +349,11 @@ fn colour_declarations(css: &mut String, tokens: &Tokens) {
         if let Some(value) = tokens.get(token)
             && is_colour(value)
         {
+            let _ = write!(css, "--color-{variable}:{value};");
+        }
+    }
+    for (variable, value) in state_colours(tokens) {
+        if is_colour(&value) {
             let _ = write!(css, "--color-{variable}:{value};");
         }
     }

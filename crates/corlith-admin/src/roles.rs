@@ -3,6 +3,8 @@
 //! invariants (last administrator, self-lockout, who may change the administrator flag)
 //! are the kernel's `governance` rules.
 
+use std::collections::BTreeSet;
+
 use axum::extract::{Path, State};
 use axum::response::Response;
 use corlith_auth::{NewRole, Role, RoleUpdate};
@@ -26,21 +28,23 @@ pub struct RoleRow {
     weight: i32,
     is_admin: bool,
     locked: bool,
+    two_step_required: bool,
 }
 
-impl From<&Role> for RoleRow {
-    fn from(role: &Role) -> Self {
+impl RoleRow {
+    fn new(role: &Role, marked: &BTreeSet<String>) -> Self {
         Self {
             name: role.name.clone(),
             label: role.label.clone(),
             weight: role.weight,
             is_admin: role.is_admin,
             locked: role.locked,
+            two_step_required: marked.contains(&role.name),
         }
     }
 }
 
-/// `{ name?, label, weight, is_admin }` (`name` only on create).
+/// `{ name?, label, weight, is_admin, two_step_required? }` (`name` only on create).
 #[derive(Debug, Deserialize)]
 pub struct RoleInput {
     #[serde(default)]
@@ -51,6 +55,9 @@ pub struct RoleInput {
     weight: i32,
     #[serde(default)]
     is_admin: bool,
+    /// Members must sign in with two steps; absent: unchanged.
+    #[serde(default)]
+    two_step_required: Option<bool>,
 }
 
 /// A role named in the path; an unknown one is simply not found.
@@ -64,7 +71,14 @@ pub async fn index(
     inertia: Inertia,
 ) -> Result<Response, HttpError> {
     admin(&principal, ROLE_ADMINISTER)?;
-    let roles: Vec<RoleRow> = ctx.roles.list().await?.iter().map(RoleRow::from).collect();
+    let marked = ctx.roles.two_step_roles().await?;
+    let roles: Vec<RoleRow> = ctx
+        .roles
+        .list()
+        .await?
+        .iter()
+        .map(|role| RoleRow::new(role, &marked))
+        .collect();
     inertia
         .render(
             "Admin/People/Roles",
@@ -103,7 +117,8 @@ pub async fn edit_form(
 ) -> Result<Response, HttpError> {
     admin(&principal, ROLE_ADMINISTER)?;
     let role = role(&ctx, &name).await?;
-    form(&principal, inertia, Some(RoleRow::from(&role))).await
+    let marked = ctx.roles.two_step_roles().await?;
+    form(&principal, inertia, Some(RoleRow::new(&role, &marked))).await
 }
 
 pub async fn create(
@@ -126,6 +141,16 @@ pub async fn create(
         },
     )
     .await?;
+    if input.two_step_required == Some(true) {
+        governance::update_role_with(
+            &ctx,
+            &principal.actor(),
+            &created.name,
+            RoleUpdate::default(),
+            Some(true),
+        )
+        .await?;
+    }
     done(
         &inertia,
         &session,
@@ -146,7 +171,7 @@ pub async fn update(
     admin(&principal, ROLE_ADMINISTER)?;
     let current = role(&ctx, &name).await?;
     let input: RoleInput = input.parse()?;
-    let updated = governance::update_role(
+    let updated = governance::update_role_with(
         &ctx,
         &principal.actor(),
         &current.name,
@@ -155,6 +180,7 @@ pub async fn update(
             weight: Some(input.weight),
             is_admin: Some(input.is_admin),
         },
+        input.two_step_required,
     )
     .await?;
     done(

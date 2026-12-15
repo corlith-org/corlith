@@ -58,6 +58,14 @@ const DISTINCTIVE: &[&str] = &[
     "prune_sign_ups",
     "import_from_dir",
     "import_from_dir_deferred",
+    // Two-step sign-in: what proves an account's identity.
+    "start_two_step",
+    "confirm_two_step",
+    "cancel_two_step_setup",
+    "replace_recovery_codes",
+    "remove_two_step",
+    "end_sessions_without_two_step",
+    "set_two_step_required",
 ];
 /// Raw mutators with a common name: flagged on users/roles receivers or with a witness.
 const GENERIC: &[&str] = &["create", "update", "delete", "grant", "revoke", "bound_to"];
@@ -89,9 +97,23 @@ const TABLES: &[&str] = &[
     "authority_audit",
     "plugin_ledger",
     "plugin_state",
+    "two_step_methods",
+    "two_step_recovery_codes",
+    "two_step_roles",
 ];
 /// Constants naming those tables.
-const TABLE_CONSTANTS: &[&str] = &["AUDIT_TABLE", "LEDGER_TABLE", "STATE_TABLE", "TOKENS_TABLE"];
+const TABLE_CONSTANTS: &[&str] = &[
+    "AUDIT_TABLE",
+    "LEDGER_TABLE",
+    "STATE_TABLE",
+    "TOKENS_TABLE",
+    "METHODS_TABLE",
+    "RECOVERY_TABLE",
+    "ROLES_TABLE",
+    "TWO_STEP_METHODS_TABLE",
+    "TWO_STEP_RECOVERY_TABLE",
+    "TWO_STEP_ROLES_TABLE",
+];
 /// Statement builders whose argument is a table.
 const TABLE_CALLS: &[&str] = &["table", "into_table", "from_table"];
 

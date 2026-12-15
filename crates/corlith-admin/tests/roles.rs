@@ -35,7 +35,14 @@ async fn roles_are_listed_created_edited_and_deleted(db: Db) {
     let roles = page.props["roles"].as_array().expect("roles");
     assert_keys(
         &roles[0],
-        &["name", "label", "weight", "is_admin", "locked"],
+        &[
+            "name",
+            "label",
+            "weight",
+            "is_admin",
+            "locked",
+            "two_step_required",
+        ],
     );
     let names: Vec<&str> = roles.iter().filter_map(|r| r["name"].as_str()).collect();
     assert_eq!(names, ["anonymous", "authenticated", "administrator"]);
@@ -86,7 +93,7 @@ async fn roles_are_listed_created_edited_and_deleted(db: Db) {
     let edit = page_of(&mut client, "/admin/people/roles/editor/edit").await;
     assert_eq!(
         edit.props["role"],
-        json!({ "name": "editor", "label": "Editor", "weight": 5, "is_admin": false, "locked": false })
+        json!({ "name": "editor", "label": "Editor", "weight": 5, "is_admin": false, "locked": false, "two_step_required": false })
     );
     let response = send(
         &mut client,

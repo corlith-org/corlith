@@ -40,7 +40,8 @@ export const PLACEMENTS_TEXT = {
   item: "Custom content piece (an item of the block type)",
   set: "Term set",
   limit: "How many terms",
-  label: "Label",
+  listing: "Listing",
+  listingLimit: "How many results",
   plugin: "Plugin",
   pieceName: "The plugin's piece",
   choose: "Choose…",
@@ -53,7 +54,7 @@ export const KIND_LABELS: Record<PieceKind, string> = {
   text: "Text",
   content: "Custom content",
   terms: "Term list",
-  listing: "Listing (coming with the listing builder)",
+  listing: "Listing",
   plugin: "Plugin piece",
 };
 
@@ -81,7 +82,7 @@ function defaultPiece(kind: PieceKind): PieceSpec {
     case "terms":
       return { kind, set: "", limit: 10 };
     case "listing":
-      return { kind, label: "" };
+      return { kind, listing: "", limit: 5 };
     case "plugin":
       return { kind, plugin: "", name: "" };
   }
@@ -152,7 +153,7 @@ function ListText({
 }
 
 export default function PlacementsIndex(props: PlacementsIndexProps) {
-  const { zones, site_theme, menus, term_sets, content_types, blocks, roles, languages, plugin_pieces, page_kinds, limits } = props;
+  const { zones, site_theme, menus, term_sets, content_types, blocks, roles, languages, plugin_pieces, listings, page_kinds, limits } = props;
   const zoneNames = zones.map((zone) => zone.name);
   const form = useAppForm<PlacementsPayload>({ placements: inZoneOrder(props.placements, zoneNames) });
   const [announcement, setAnnouncement] = useState("");
@@ -287,17 +288,35 @@ export default function PlacementsIndex(props: PlacementsIndexProps) {
         );
       case "listing":
         return (
-          <Field id={`${id}-label`} label={PLACEMENTS_TEXT.label} errors={field(placement, "label")}>
-            {(control) => (
-              <TextInput
-                {...control}
-                value={piece.label}
-                onValueChange={(label) => {
-                  setPiece(placement.id, { ...piece, label });
-                }}
-              />
-            )}
-          </Field>
+          <>
+            <Field id={`${id}-listing`} label={PLACEMENTS_TEXT.listing} errors={field(placement, "listing")}>
+              {(control) => (
+                <Select
+                  {...control}
+                  value={piece.listing}
+                  placeholder={PLACEMENTS_TEXT.choose}
+                  options={listings.map((listing) => ({ value: listing.name, label: listing.label }))}
+                  onValueChange={(listing) => {
+                    setPiece(placement.id, { ...piece, listing });
+                  }}
+                />
+              )}
+            </Field>
+            <Field id={`${id}-listing-limit`} label={PLACEMENTS_TEXT.listingLimit} errors={field(placement, "limit")}>
+              {(control) => (
+                <NumberInput
+                  {...control}
+                  integer
+                  min={1}
+                  max={limits.max_listing_items}
+                  value={piece.limit}
+                  onValueChange={(limit) => {
+                    setPiece(placement.id, { ...piece, limit: limit ?? 1 });
+                  }}
+                />
+              )}
+            </Field>
+          </>
         );
       case "plugin":
         return (

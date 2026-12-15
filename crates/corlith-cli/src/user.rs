@@ -1,4 +1,4 @@
-//! `user create|password|block|unblock`.
+//! `user create|password|block|unblock|two-step-reset`.
 
 use corlith_auth::{User, UserStatus};
 use corlith_core::{Error, Result};
@@ -13,7 +13,9 @@ pub async fn run(command: UserCommand, env: &Environment, io: &mut Io<'_>) -> Re
         UserCommand::Create { password, .. } | UserCommand::Password { password, .. } => {
             Some(read_password(password, env, io)?)
         }
-        UserCommand::Block { .. } | UserCommand::Unblock { .. } => None,
+        UserCommand::Block { .. }
+        | UserCommand::Unblock { .. }
+        | UserCommand::TwoStepReset { .. } => None,
     };
     let setup = env.setup().await?;
     let ctx = setup.context();
@@ -36,6 +38,7 @@ pub async fn run(command: UserCommand, env: &Environment, io: &mut Io<'_>) -> Re
         (UserCommand::Unblock { username }, _) => {
             set_status(ctx, &username, UserStatus::Active, io).await
         }
+        (UserCommand::TwoStepReset { username }, _) => reset_two_step(ctx, &username, io).await,
         (_, None) => Err(Error::internal("password was not read")),
     }
 }
@@ -125,4 +128,18 @@ pub async fn set_status(
     // Under the site-wide lock: the last active administrator cannot be blocked.
     let user = governance::set_user_status(ctx, &Actor::operator(), user.id, status).await?;
     io.line(format!("{} is now {}", user.username, user.status.as_str()))
+}
+
+/// Remove an account's two-step sign-in (the operator: no password needed; audited).
+pub async fn reset_two_step(ctx: &AppContext, username: &str, io: &mut Io<'_>) -> Result<()> {
+    let user = find(ctx, username).await?;
+    let (user, had) = governance::two_step::reset(ctx, &Actor::operator(), user.id, None).await?;
+    if had {
+        io.line(format!(
+            "Two-step sign-in of {} was reset: the next sign-in needs the password only (or sets up a new authenticator where a role requires one).",
+            user.username
+        ))
+    } else {
+        io.line(format!("{} had no two-step sign-in.", user.username))
+    }
 }

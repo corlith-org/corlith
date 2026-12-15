@@ -66,6 +66,18 @@ async fn pieces_follow_their_conditions_and_their_order(db: Db) {
     role(ctx, "editor", &["admin.access", "content.view_published"]).await;
     user(ctx, "eddie", &["editor"]).await;
     let item = article(ctx, "Hello", true, None).await;
+    // The listing piece shows a listing's first results (`corlith_kernel::listings`).
+    corlith_kernel::listings::save(
+        ctx,
+        &corlith_kernel::governance::Actor::operator(),
+        serde_json::from_value(json!({
+            "name": "latest", "label": "Latest", "entity_type": "content", "bundles": ["article"],
+        }))
+        .expect("a listing"),
+        true,
+    )
+    .await
+    .expect("listing");
     let mut root = login(&app, "root").await;
     let response = save(
         &mut root,
@@ -79,7 +91,7 @@ async fn pieces_follow_their_conditions_and_their_order(db: Db) {
             { "id": "off", "zone": "feature", "enabled": false, "piece": { "kind": "text", "text": "Off" } },
             { "id": "brand", "zone": "header", "piece": { "kind": "branding", "show_logo": false } },
             { "id": "foot_menu", "zone": "sidebar_end", "title": "More", "piece": { "kind": "menu", "menu": "footer" } },
-            { "id": "soon", "zone": "after_content", "title": "Latest", "piece": { "kind": "listing", "label": "" } },
+            { "id": "soon", "zone": "after_content", "title": "Latest", "piece": { "kind": "listing", "listing": "latest", "limit": 3 } },
         ]),
     )
     .await;
@@ -119,10 +131,9 @@ async fn pieces_follow_their_conditions_and_their_order(db: Db) {
         ids(&pieces(&mut visitor, &item_path, "Site/Entity", "footer").await),
         ["not_home"]
     );
-    assert_eq!(
-        pieces(&mut visitor, &item_path, "Site/Entity", "after_content").await[0]["kind"],
-        json!("listing")
-    );
+    let latest = pieces(&mut visitor, &item_path, "Site/Entity", "after_content").await;
+    assert_eq!(latest[0]["kind"], json!("listing"));
+    assert_eq!(latest[0]["items"][0]["title"], json!("Hello"));
 
     // A role condition: the editor sees the staff piece; visitors never do, before or after.
     let mut eddie = login(&app, "eddie").await;
@@ -281,6 +292,7 @@ async fn placements_are_checked_and_need_their_permission(db: Db) {
             "roles",
             "languages",
             "plugin_pieces",
+            "listings",
             "page_kinds",
             "limits",
         ],
@@ -298,6 +310,10 @@ async fn placements_are_checked_and_need_their_permission(db: Db) {
         (
             json!([{ "id": "p", "zone": "header", "piece": { "kind": "plugin", "plugin": "nope", "name": "x" } }]),
             "placements.p.plugin",
+        ),
+        (
+            json!([{ "id": "l", "zone": "header", "piece": { "kind": "listing", "listing": "nope" } }]),
+            "placements.l.listing",
         ),
         (
             json!([{ "id": "x", "zone": "header", "piece": { "kind": "text", "text": "a\u{0007}b" } }]),

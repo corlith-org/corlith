@@ -31,13 +31,13 @@
 use chrono::{DateTime, Utc};
 use corlith_api::shape::TokenRecord;
 use corlith_api::token::{self, Presented, TokenKey, TokenText};
-use corlith_core::{Error, MachineName, Result};
+use corlith_core::{Error, Result};
 use corlith_db::schema::{
     Column, ForeignKey, Index, Migration, OnDelete, Step, Table, Type, Unique,
 };
 use corlith_db::sea_query::{Expr, ExprTrait, Func, Order, Query};
 use corlith_db::{Db, Timestamp};
-use serde_json::{Value, json};
+use serde_json::json;
 use uuid::Uuid;
 
 use super::{Actor, Authority, NO_AUTHORITY, Plan, Target, authority};
@@ -148,26 +148,15 @@ const KEY_NAME: &str = "token_key";
 /// The site's token digest key: random, made once (under the gate's lock, so two instances
 /// starting at once agree) and kept in the kernel's key/value store.
 pub async fn token_key(ctx: &AppContext) -> Result<TokenKey> {
-    let namespace = MachineName::new(KEY_NAMESPACE)?;
-    if let Some(Value::String(key)) = ctx.kv.namespace(namespace.clone()).get(KEY_NAME).await?
-        && let Some(key) = TokenKey::from_hex(&key)
-    {
-        return Ok(key);
-    }
-    let lock = ctx.governance.lock().await?;
-    let stored = ctx.kv.on(lock.db()).namespace(namespace);
-    let key = match stored.get(KEY_NAME).await? {
-        Some(Value::String(text)) if TokenKey::from_hex(&text).is_some() => {
-            TokenKey::from_hex(&text).ok_or_else(|| Error::internal("token key"))?
-        }
-        _ => {
-            let key = TokenKey::generate();
-            stored.set(KEY_NAME, &Value::String(key.to_hex())).await?;
-            key
-        }
-    };
-    lock.release().await?;
-    Ok(key)
+    super::site_key(
+        ctx,
+        KEY_NAMESPACE,
+        KEY_NAME,
+        TokenKey::from_hex,
+        TokenKey::generate,
+        TokenKey::to_hex,
+    )
+    .await
 }
 
 /// What [`create`] makes.

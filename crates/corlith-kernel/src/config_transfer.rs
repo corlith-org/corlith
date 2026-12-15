@@ -19,6 +19,7 @@
 //! | `presentation.*`, `entry_form.*` | `structure.administer` | known presenters and inputs with valid settings, named like their document; against the bundle (imported or stored): its fields, types that fit, no required field hidden from a form (`crate::display::check_import`) |
 //! | `theme.placements` | `placements.administer` | placements of a fixed shape (kinds, zones, conditions, bounds); what a piece names is checked when saved through the admin and tolerated when missing (the piece is left out) |
 //! | `theme.site`, `theme.settings.*` | `themes.administer` | the site's theme by id; settings with the settings' shape, against the theme's declaration when it is running (`crate::themes::DocumentSchema`) |
+//! | `listing.*` | `listings.administer` | a listing of a fixed shape (bounded criteria, typed values, allow-listed visitor filters); against the bundles it covers (imported or stored) and the presentation it names; a page path no alias, redirect, reserved prefix or other listing holds (`crate::listings::check_import`) |
 //! | `system.module.*` | site-local: never exported, imported or deleted by an import | — |
 //!
 //! Documents of no registered namespace are neither exported nor imported, and an import
@@ -172,6 +173,12 @@ pub const NAMESPACES: &[Namespace] = &[
         prefix: crate::language::SETTINGS_DOCUMENT,
         exact: true,
         owner: Owner::Permission(crate::language::LANGUAGES_ADMINISTER),
+    },
+    // Listings: saved queries with their pages, feeds and web API reads.
+    Namespace {
+        prefix: corlith_listing::DOCUMENT_PREFIX,
+        exact: false,
+        owner: Owner::Permission(crate::listings::LISTINGS_ADMINISTER),
     },
 ];
 
@@ -458,19 +465,31 @@ pub(crate) fn restore_secrets(
     }
 }
 
-/// A directory holding exactly what the store should contain after the import: the
-/// documents, plus every stored document the actor does not administer (site-local and
-/// unregistered ones included), unchanged.
+/// Exactly what the store should contain after the import: the documents, plus every stored
+/// document the actor does not administer (site-local and unregistered ones included),
+/// unchanged. **An import's effects are decided on this**, never on the archive alone
+/// (fourteenth review E6: a document the actor does not administer is kept, not deleted).
+pub(crate) fn staged(
+    authority: &Authority,
+    documents: &Documents,
+    stored: &BTreeMap<String, Value>,
+) -> BTreeMap<String, Value> {
+    stored
+        .iter()
+        .filter(|(name, _)| !administers(authority, name))
+        .chain(documents.0.iter())
+        .map(|(name, value)| (name.clone(), value.clone()))
+        .collect()
+}
+
+/// A directory holding exactly what the store should contain after the import ([`staged`]).
 pub(crate) fn stage(
     authority: &Authority,
     documents: &Documents,
     stored: &BTreeMap<String, Value>,
 ) -> Result<tempfile::TempDir> {
     let dir = tempfile::tempdir().map_err(Error::storage)?;
-    let kept = stored
-        .iter()
-        .filter(|(name, _)| !administers(authority, name));
-    for (name, value) in kept.chain(documents.0.iter()) {
+    for (name, value) in &staged(authority, documents, stored) {
         let yaml = serde_yaml_ng::to_string(value).map_err(Error::internal)?;
         // `name` passed `validate_config_name`: a plain file name.
         std::fs::write(dir.path().join(format!("{name}{EXTENSION}")), yaml)

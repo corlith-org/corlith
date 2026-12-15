@@ -663,6 +663,30 @@ anything in it. The audit chain and the append-only checks still help you detect
 removed from the middle, or added outside the chain, and it prints the head. Note the head
 somewhere outside the database, so you can later detect a rewrite of the whole log.
 
+## Two-step sign-in
+
+Accounts can add an authenticator app as a second sign-in step, and roles can require it (see
+the [site-builder guide](site-builders.md#two-step-sign-in)). Nothing needs configuring. What
+an operator should know:
+
+- **Lock-out recovery.** When someone has lost both their phone and their recovery codes, and no
+  administrator with the reset permission can sign in, run
+  `corlith user two-step-reset <USERNAME>` on the server. It is audited as the command-line
+  operator.
+- **Clocks.** Codes change every 30 seconds and one step either side is accepted, so the
+  server's clock must be right within about 30 seconds: run NTP (or your platform's time sync).
+- **Secrets at rest.** Authenticator secrets are stored encrypted (AES-256-GCM, each bound to
+  its account) under a per-site key that Corlith makes on first use and keeps in the database's
+  key/value store (namespace `auth`, like the API token key). Encryption therefore protects
+  copies of the two-step tables alone (an export, a log, a partial dump), not a full copy of the
+  database: protect database backups as you would the accounts themselves. Recovery codes are
+  stored only as keyed digests.
+- **Backups.** Restore the database as a whole: secrets sealed under one site key do not open
+  under another, so mixing tables from different backups locks those accounts out (reset them
+  with the command above).
+- **Proxies.** Wrong codes are limited per client address and network like passwords, so set
+  `http.trusted_proxies` correctly (see `[http]`).
+
 ## Backups
 
 Corlith has no backup tool yet. Back up these things yourself:

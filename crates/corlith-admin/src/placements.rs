@@ -10,7 +10,7 @@ use corlith_http::{HttpError, Inertia, Props};
 use corlith_kernel::themes::BUILT_IN_ZONES;
 use corlith_kernel::themes::placements::{self, BLOCK, PLACEMENTS_ADMINISTER, piece_hook};
 use corlith_kernel::{AppContext, Input, Principal};
-use corlith_theme::placements::{MAX_CONDITIONS, MAX_PLACEMENTS};
+use corlith_theme::placements::{MAX_CONDITIONS, MAX_LISTING_ITEMS, MAX_PLACEMENTS};
 use corlith_theme::{PageKind, Placements, Zone};
 use serde_json::{Value, json};
 
@@ -106,6 +106,11 @@ pub async fn index(
         })
         .map(|plugin| plugin.id.to_string())
         .collect();
+    let listings: Vec<Value> = corlith_kernel::listings::stored(&ctx)
+        .await?
+        .into_iter()
+        .map(|listing| json!({ "name": listing.name, "label": listing.label }))
+        .collect();
     inertia
         .render(
             "Admin/Placements/Index",
@@ -120,6 +125,7 @@ pub async fn index(
                 .value("roles", roles)
                 .value("languages", languages)
                 .value("plugin_pieces", plugin_pieces)
+                .value("listings", listings)
                 .value(
                     "page_kinds",
                     PageKind::ALL
@@ -129,7 +135,11 @@ pub async fn index(
                 )
                 .value(
                     "limits",
-                    json!({ "max_placements": MAX_PLACEMENTS, "max_conditions": MAX_CONDITIONS }),
+                    json!({
+                        "max_placements": MAX_PLACEMENTS,
+                        "max_conditions": MAX_CONDITIONS,
+                        "max_listing_items": MAX_LISTING_ITEMS,
+                    }),
                 ),
         )
         .await

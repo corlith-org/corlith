@@ -44,6 +44,7 @@ corlith-api = { path = "crates/corlith-api" }
 corlith-display = { path = "crates/corlith-display" }
 corlith-composition = { path = "crates/corlith-composition" }
 corlith-theme = { path = "crates/corlith-theme" }
+corlith-listing = { path = "crates/corlith-listing" }
 
 # Shared third-party crates: every crate takes versions from here (`dep.workspace = true`).
 argon2 = "0.6"
@@ -95,6 +96,10 @@ tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc
 zstd = { version = "0.14", default-features = false }
 bytes = "1.12.2"
 hmac = "0.13.0"
+# AES-256-GCM and HMAC-SHA-1 for two-step sign-in (corlith-auth); already in the graph through rustls.
+aws-lc-rs = { version = "1.19", features = ["prebuilt-nasm"] }
+# QR codes of authenticator secrets, drawn by the admin page itself (corlith-admin).
+qrcodegen = "1.8"
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "gif", "webp"] }
 object_store = { version = "0.14.2", default-features = false, features = ["aws"] }
 quick-xml = "0.41"

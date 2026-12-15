@@ -109,6 +109,7 @@ pub async fn index(
 
 async fn form(
     ctx: &AppContext,
+    principal: &Principal,
     inertia: Inertia,
     user: Option<UserRow>,
 ) -> Result<Response, HttpError> {
@@ -118,7 +119,13 @@ async fn form(
     inertia
         .render(
             "Admin/People/Form",
-            Props::new().value("user", user).value("roles", roles),
+            Props::new()
+                .value("user", user)
+                .value("roles", roles)
+                .value(
+                    "can_reset_two_step",
+                    principal.can(corlith_auth::TWO_STEP_RESET),
+                ),
         )
         .await
 }
@@ -129,7 +136,7 @@ pub async fn create_form(
     inertia: Inertia,
 ) -> Result<Response, HttpError> {
     admin(&principal, USER_ADMINISTER)?;
-    form(&ctx, inertia, None).await
+    form(&ctx, &principal, inertia, None).await
 }
 
 pub async fn edit_form(
@@ -141,7 +148,9 @@ pub async fn edit_form(
     admin(&principal, USER_ADMINISTER)?;
     let user = ctx.users.get(parse_id(&id)?).await?;
     let roles = ctx.users.roles_of(user.id).await?;
-    form(&ctx, inertia, Some(UserRow::new(&user, roles, false))).await
+    let mut row = UserRow::new(&user, roles, false);
+    row.two_step_enrolled = Some(ctx.users.two_step_status(user.id).await?.enrolled());
+    form(&ctx, &principal, inertia, Some(row)).await
 }
 
 pub async fn create(

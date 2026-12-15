@@ -12,11 +12,17 @@ import { SiteLayout } from "./layouts/SiteLayout";
 import { AuthLayout } from "./layouts/AuthLayout";
 import { contrast } from "./lib/theme";
 import ErrorPage from "./pages/Error";
+import { AdminLayout } from "./layouts/AdminLayout";
+import AccountSecurity from "./pages/Admin/Account/Security";
 import Login from "./pages/Auth/Login";
+import TwoStep from "./pages/Auth/TwoStep";
+import TwoStepCodes from "./pages/Auth/TwoStepCodes";
+import TwoStepSetup from "./pages/Auth/TwoStepSetup";
 import SiteEntity from "./pages/Site/Entity";
+import SiteListing from "./pages/Site/Listing";
 import Home from "./pages/Site/Home";
-import { bundle, entity, renderTree } from "./test/fixtures";
-import { ANONYMOUS, renderWithPage } from "./test/harness";
+import { bundle, enrolment, entity, listingDescription, renderTree } from "./test/fixtures";
+import { ADMIN, ANONYMOUS, renderWithPage } from "./test/harness";
 import type { Layout, ThemeProp } from "./types/contract";
 
 /** The default theme (`themes/harbour`) as the server sends it, with pieces in several zones. */
@@ -28,7 +34,7 @@ const HARBOUR: ThemeProp = {
   tokens: "/theme-tokens/harbour/0123456789abcdef.css",
   classes: ["theme-banded_header", "theme-density-comfortable"],
   zones: ["announcement", "header", "navigation", "feature", "before_content", "after_content", "sidebar_end", "footer"],
-  arrangements: { home: "single", item: "sidebar_end", term: "sidebar_end", error: "single", account: "single" },
+  arrangements: { home: "single", item: "sidebar_end", term: "sidebar_end", listing: "sidebar_end", error: "single", account: "single" },
   logo: { url: "/files/logo", width: 40, height: 40 },
 };
 
@@ -88,9 +94,58 @@ describe("the default theme's pages have no automated accessibility violations",
     expect(await violations(<AuthLayout><Login {...props} /></AuthLayout>, props)).toEqual([]);
   });
 
+  it("the second step of signing in", async () => {
+    expect(await violations(<AuthLayout><TwoStep /></AuthLayout>, {})).toEqual([]);
+  });
+
+  it("setting up the second step at sign-in", async () => {
+    const setup = { enrolment: enrolment() };
+    expect(await violations(<AuthLayout><TwoStepSetup {...setup} /></AuthLayout>, setup)).toEqual([]);
+  });
+
+  it("the recovery codes shown after setting up", async () => {
+    const codes = { recovery_codes: ["AAAA-BBBB-CCCC-DDDD", "EEEE-FFFF-GGGG-HHHH"], continue_url: "/admin" };
+    expect(await violations(<AuthLayout><TwoStepCodes {...codes} /></AuthLayout>, codes)).toEqual([]);
+  });
+
+  it("the sign-in security page, with an authenticator being set up and new codes", async () => {
+    const props = {
+      two_step: { enrolled: true, enrolled_at: "2026-03-01T10:00:00Z", recovery_codes_left: 7, required: true },
+      enrolment: enrolment(),
+      recovery_codes: ["AAAA-BBBB-CCCC-DDDD"],
+    };
+    expect(await violations(<AdminLayout><AccountSecurity {...props} /></AdminLayout>, { ...props, auth: ADMIN })).toEqual([]);
+  });
+
   it("an error page", async () => {
     const props = { status: 404, message: "The page does not exist." };
     expect(await violations(<SiteLayout><ErrorPage {...props} /></SiteLayout>, props)).toEqual([]);
+  });
+
+  it("a listing page with visitor filters, a table of fields and a listing piece", async () => {
+    const listing = listingDescription({
+      visitor_filters: [
+        { key: "q", label: "Search", input: "text", multiple: false, choices: [] },
+        { key: "kind", label: "Kind", input: "choice", multiple: false, choices: [{ value: "a", label: "A" }] },
+      ],
+      visitor_sorts: [{ key: "best", label: "Best first" }],
+      show: { style: "fields", layout: "table", fields: [{ name: "body", label: "Body" }] },
+      feed: "/news/feed",
+    });
+    const piece = { kind: "listing" as const, id: "latest", title: "Latest", listing: listingDescription(), items: [{ id: "x", title: "Elsewhere", bundle: "article" }], displays: {}, markup: {}, media: {}, urls: { x: "/x" }, more: true };
+    const layout = { ...LAYOUT, zones: { ...LAYOUT.zones, after_content: [piece] } };
+    const props = {
+      listing,
+      parameter: null,
+      chosen: { filters: {}, sort: null },
+      results: { items: [entity()], total: 3, page: 1, page_size: 1, pages: 3, more: true },
+      displays: {},
+      markup: {},
+      media: {},
+      urls: {},
+      layout,
+    };
+    expect(await violations(<SiteLayout><SiteListing {...props} /></SiteLayout>, props)).toEqual([]);
   });
 
   it("finds what it looks for (the checks run)", async () => {

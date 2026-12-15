@@ -108,6 +108,7 @@ use crate::context::AppContext;
 pub mod api_tokens;
 pub mod audit;
 pub mod plugins;
+pub mod two_step;
 
 pub use audit::{
     AUDIT_TABLE, AuditEntry, AuditPage, AuditQuery, ChainReport, audit_log, verify_audit_chain,
@@ -214,6 +215,8 @@ pub const WRITERS: &[&str] = &[
     "paths::set_alias, paths::delete_alias, paths::enqueue_regenerate (audit records)",
     "paths::save_redirect, paths::delete_redirect, paths::prune_redirects (audit records)",
     "governance::api_tokens::create, governance::api_tokens::revoke (API tokens: credentials)",
+    "governance::two_step::{start, confirm, cancel, replace_recovery_codes, remove, reset, start_at_sign_in, confirm_at_sign_in} (two-step sign-in: credentials)",
+    "governance::update_role_with (two-step requirement of a role)",
     "editorial::save_settings (configuration: audit records)",
     "language::save_settings (configuration: audit records)",
     "editorial::schedule::set, editorial::schedule::run_due (scheduled publishing: audit records)",
@@ -228,6 +231,9 @@ pub const AUTHORITY_TABLES: &[&str] = &[
     "role_permissions",
     "user_tokens",
     api_tokens::TOKENS_TABLE,
+    corlith_auth::TWO_STEP_METHODS_TABLE,
+    corlith_auth::TWO_STEP_RECOVERY_TABLE,
+    corlith_auth::TWO_STEP_ROLES_TABLE,
     audit::AUDIT_TABLE,
     crate::plugins::LEDGER_TABLE,
     crate::plugins::STATE_TABLE,
@@ -266,6 +272,39 @@ pub(crate) async fn write_site(ctx: &AppContext, site: &crate::SiteConfig) -> Re
         .set_as(crate::SITE_CONFIG, site)
         .await?;
     lock.release().await
+}
+
+/// A per-site key kept as hex under `name` in the kernel's key/value namespace `namespace`:
+/// random, made once under the gate's lock (so two instances starting at once agree). The
+/// one scheme of the site's keys (API token digests, two-step secrets).
+pub(crate) async fn site_key<K>(
+    ctx: &AppContext,
+    namespace: &str,
+    name: &str,
+    parse: fn(&str) -> Option<K>,
+    generate: fn() -> K,
+    to_hex: fn(&K) -> String,
+) -> Result<K> {
+    let namespace = MachineName::new(namespace)?;
+    if let Some(Value::String(text)) = ctx.kv.namespace(namespace.clone()).get(name).await?
+        && let Some(key) = parse(&text)
+    {
+        return Ok(key);
+    }
+    let lock = ctx.governance.lock().await?;
+    let stored = ctx.kv.on(lock.db()).namespace(namespace);
+    let key = match stored.get(name).await? {
+        Some(Value::String(text)) if parse(&text).is_some() => {
+            parse(&text).ok_or_else(|| Error::internal("site key"))?
+        }
+        _ => {
+            let key = generate();
+            stored.set(name, &Value::String(to_hex(&key))).await?;
+            key
+        }
+    };
+    lock.release().await?;
+    Ok(key)
 }
 
 /// Hash `password` before the gate's lock is taken (fifth review V5), for an actor that could
@@ -2129,6 +2168,20 @@ pub async fn update_role(
     name: &str,
     update: RoleUpdate,
 ) -> Result<Role> {
+    update_role_with(ctx, actor, name, update, None).await
+}
+
+/// [`update_role`], also marking the role as requiring two-step sign-in or not
+/// (`two_step_required`, `None` leaves it), in the same transaction and under the same rules
+/// (only administrators change it on an administrator role). Errors are also keyed
+/// `two_step_required`.
+pub async fn update_role_with(
+    ctx: &AppContext,
+    actor: &Actor,
+    name: &str,
+    update: RoleUpdate,
+    two_step_required: Option<bool>,
+) -> Result<Role> {
     let lock = ctx.governance.lock().await?;
     let g = &lock;
     let role = g.roles.get(name).await?;
@@ -2173,6 +2226,9 @@ pub async fn update_role(
         json!({ "before": role, "after": updated }),
     )
     .await?;
+    if let Some(required) = two_step_required {
+        two_step::set_role_requirement(g, actor, name, required).await?;
+    }
     lock.release().await?;
     Ok(updated)
 }
@@ -2475,7 +2531,7 @@ pub async fn import_config(
     dry_run: bool,
 ) -> Result<corlith_entity::ImportSummary> {
     use crate::config_transfer::{
-        check_namespaces, check_plugin_settings, on_archive, restore_secrets, stage,
+        check_namespaces, check_plugin_settings, on_archive, restore_secrets, stage, staged,
     };
     // Who may import what is decided first (and again under the lock).
     check_namespaces(&authority_now(ctx, actor).await?, &documents)?;
@@ -2494,8 +2550,13 @@ pub async fn import_config(
     crate::text::check_import(&authority, &documents.0, &stored)?;
     // Presentations and entry forms against the bundles they describe (imported or stored).
     crate::display::check_import(&ctx.display, &documents.0, &stored)?;
-    // Languages: no prefix taking a route, no language removed that content is written in.
-    crate::language::check_import(ctx, &g.db(), &documents.0, &stored).await?;
+    // Languages: no prefix taking a route, no language removed that content is written in —
+    // decided on what the store will hold, so a document the actor does not administer is
+    // kept, never read as removed (fourteenth review E6).
+    let after = staged(&authority, &documents, &stored);
+    crate::language::check_import(ctx, &g.db(), &after, &stored).await?;
+    // Listings: against the bundles they cover and the site's paths.
+    crate::listings::check_import(ctx, &g.db(), &documents.0, &stored).await?;
     restore_secrets(ctx, &mut documents, &stored)?;
     let dir = stage(&authority, &documents, &stored)?;
     if dry_run {
@@ -2567,7 +2628,7 @@ pub async fn import_config(
         .await?;
     }
     // Grants of removed languages' translate permissions too (thirteenth review D19).
-    let retired_languages = crate::language::retired_by_import(&documents.0, &stored);
+    let retired_languages = crate::language::retired_by_import(&after, &stored);
     if !retired_languages.is_empty() {
         lock.revoke_retired(
             actor,

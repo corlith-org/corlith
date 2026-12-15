@@ -50,7 +50,8 @@ use corlith_display::replies::{FormOffer, apply_form, apply_present, present_ite
 use corlith_display::tree::{Node, RenderTree};
 use corlith_display::{EntryForm, Presentation, Registry, SettingsContext};
 use corlith_entity::{
-    Bundle, BundleStore, ConfigSchema, ConfigStore, Entity, EntityQuery, FormattedText, Restriction,
+    Bundle, BundleStore, ConfigSchema, ConfigStore, Entity, EntityQuery, EntityService,
+    FormattedText, Restriction,
 };
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
@@ -143,6 +144,8 @@ struct Inner {
     config: ConfigStore,
     bundles: BundleStore,
     hooks: Arc<HookBus>,
+    /// The originals a translation's field access is decided on as well.
+    entities: EntityService,
     bin: CacheBin,
 }
 
@@ -150,6 +153,7 @@ struct Inner {
 pub(crate) struct DisplayWiring {
     pub config: ConfigStore,
     pub bundles: BundleStore,
+    pub entities: EntityService,
     pub hooks: Arc<HookBus>,
     pub bin: CacheBin,
     /// The image styles of `[media]`.
@@ -253,6 +257,7 @@ impl DisplayService {
                 config: wiring.config,
                 bundles: wiring.bundles,
                 hooks: wiring.hooks,
+                entities: wiring.entities,
                 bin: wiring.bin,
             }),
         }
@@ -434,7 +439,14 @@ impl DisplayService {
         entity: &Entity,
         bundle: &Bundle,
     ) -> Result<BTreeSet<String>> {
-        visible_fields(&self.inner.hooks, principal, entity, bundle).await
+        visible_fields(
+            &self.inner.hooks,
+            &self.inner.entities,
+            principal,
+            entity,
+            bundle,
+        )
+        .await
     }
 
     /// `entity` with only the fields `principal` may see (decided on `stored`, the item as
@@ -480,8 +492,16 @@ pub fn field_access_hooked(hooks: &HookBus, bundle: &Bundle) -> bool {
 /// working copies and their previews, and
 /// listings (no selection, sort or count on the fields of a bundle with handlers:
 /// [`field_access_hooked`]).
+///
+/// **A translation's fields are decided on its original as well** (fourteenth review E1): a
+/// field is visible on a translation only when it is visible on the translation *and* on its
+/// original (as stored), hide wins — a translation has its own id and none of the shared
+/// values a module may key on, so a field hidden on the item is hidden in every language,
+/// per-language fields included. The hooks of a translation (or of an unsaved one) receive
+/// its `original` beside `entity`; a translation whose original is gone shows no field.
 pub async fn visible_fields(
     hooks: &HookBus,
+    entities: &EntityService,
     principal: &Principal,
     entity: &Entity,
     bundle: &Bundle,
@@ -493,17 +513,41 @@ pub async fn visible_fields(
         Ok(false) => {}
         Err(_) => return Ok(BTreeSet::new()),
     }
+    let Some(original_id) = entity.translation_of else {
+        return hooked_fields(hooks, &names, principal, entity, None, &all).await;
+    };
+    let original = match entities.get_raw(original_id).await {
+        Ok(original) => original,
+        Err(Error::NotFound(_)) => return Ok(BTreeSet::new()),
+        Err(error) => return Err(error),
+    };
+    let on_original = hooked_fields(hooks, &names, principal, &original, None, &all).await?;
+    let on_version = hooked_fields(hooks, &names, principal, entity, Some(&original), &all).await?;
+    Ok(on_original.intersection(&on_version).cloned().collect())
+}
+
+/// The fields of `all` the `view_fields` handlers of `names` leave visible on `entity`
+/// (`original`: the item a translation is a version of).
+async fn hooked_fields(
+    hooks: &HookBus,
+    names: &[String],
+    principal: &Principal,
+    entity: &Entity,
+    original: Option<&Entity>,
+    all: &BTreeSet<String>,
+) -> Result<BTreeSet<String>> {
     let payload = json!({
         "entity_type": entity.entity_type,
         "bundle": entity.bundle,
         "id": entity.id,
         "entity": entity,
+        "original": original,
         "fields": all,
         "context": query_context(principal, &entity.entity_type),
         "principal_class": crate::access::principal_class(principal),
     });
     let mut hidden = BTreeSet::new();
-    for name in &names {
+    for name in names {
         for outcome in hooks.dispatch(name, &payload).await {
             let Ok(reply) = outcome.result else {
                 tracing::warn!(hook = %name, "a field access handler failed; every field is hidden");
@@ -547,8 +591,24 @@ impl DisplayService {
         visible: &BTreeSet<String>,
     ) -> Result<RenderTree> {
         let presentation = self.presentation(bundle, name).await?;
+        self.render_presentation(ctx, principal, entity, bundle, &presentation, visible)
+            .await
+    }
+
+    /// [`render`](Self::render) through `presentation` itself rather than a stored one (a
+    /// listing's table of chosen fields): the same field access, reference resolution and
+    /// `present` hooks.
+    pub async fn render_presentation(
+        &self,
+        ctx: &AppContext,
+        principal: &Principal,
+        entity: &Entity,
+        bundle: &Bundle,
+        presentation: &Presentation,
+        visible: &BTreeSet<String>,
+    ) -> Result<RenderTree> {
         let mut tree = build(
-            &presentation,
+            presentation,
             bundle,
             &self.inner.registry,
             entity.id,

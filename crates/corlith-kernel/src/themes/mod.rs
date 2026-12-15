@@ -73,6 +73,62 @@ pub const BUILT_IN_ZONES: [Zone; 3] = [Zone::Header, Zone::Navigation, Zone::Foo
 const MAX_COMPILED: usize = 4;
 /// Token stylesheets kept in memory.
 const MAX_TOKENS: usize = 16;
+/// How long a theme whose files could not be read stays unused before they are read again (a
+/// compile failure is kept: it is the same for the same contents).
+const READ_RETRY: std::time::Duration = std::time::Duration::from_secs(30);
+/// At most one computation of a missed token stylesheet per this interval per process.
+const TOKEN_MISS_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// Why theme identities failed: a compile failure for good, a read failure until it may be
+/// retried (a transient error must not pin the built-in look until a restart: thirteenth review
+/// D15, fourteenth review E12). Bounded: past `MAX_COMPILED * 4` entries it starts afresh.
+#[derive(Debug, Default)]
+struct Failures(BTreeMap<String, (Vec<String>, Option<std::time::Instant>)>);
+
+impl Failures {
+    fn remember(
+        &mut self,
+        identity: String,
+        problems: Vec<String>,
+        retry_after: Option<std::time::Instant>,
+    ) {
+        if self.0.len() >= MAX_COMPILED * 4 {
+            self.0.clear();
+        }
+        self.0.insert(identity, (problems, retry_after));
+    }
+
+    /// The problems of `identity` while they stand at `now`; a read failure whose time is up is
+    /// forgotten (so the files are read again).
+    fn known(&mut self, identity: &str, now: std::time::Instant) -> Option<Vec<String>> {
+        match self.0.get(identity) {
+            Some((_, Some(retry_after))) if now >= *retry_after => {
+                self.0.remove(identity);
+                None
+            }
+            Some((problems, _)) => Some(problems.clone()),
+            None => None,
+        }
+    }
+
+    fn clear(&mut self) {
+        self.0.clear();
+    }
+}
+
+/// Whether something last run at `last` may run again at `now` (at most once per
+/// `interval`); if so, `now` is recorded.
+fn may_run(
+    last: &mut Option<std::time::Instant>,
+    now: std::time::Instant,
+    interval: std::time::Duration,
+) -> bool {
+    if last.is_some_and(|last| now.duration_since(last) < interval) {
+        return false;
+    }
+    *last = Some(now);
+    true
+}
 /// Logos kept in memory, and for how long (a logo changes only with the settings, which give
 /// another file; a file deleted meanwhile is shown as missing for at most this long).
 const MAX_LOGOS: usize = 8;
@@ -222,7 +278,9 @@ struct Inner {
     tokens: Mutex<Vec<Tokens>>,
     /// Why an identity did not compile or could not be read (so it is not tried again per
     /// request).
-    failures: Mutex<BTreeMap<String, Vec<String>>>,
+    failures: Mutex<Failures>,
+    /// When a request last made this process compute a token stylesheet it did not hold.
+    token_misses: Mutex<Option<std::time::Instant>>,
     /// One compile at a time: concurrent first requests wait for it and then find it compiled
     /// (thirteenth review D15).
     compiling: tokio::sync::Mutex<()>,
@@ -249,7 +307,8 @@ impl ThemeService {
                 bin,
                 compiled: Mutex::new(Vec::new()),
                 tokens: Mutex::new(Vec::new()),
-                failures: Mutex::new(BTreeMap::new()),
+                failures: Mutex::new(Failures::default()),
+                token_misses: Mutex::new(None),
                 compiling: tokio::sync::Mutex::new(()),
                 logos: Mutex::new(Vec::new()),
             }),
@@ -331,7 +390,7 @@ impl ThemeService {
                 return Some(Ok(theme));
             }
             lock(&self.inner.failures)
-                .get(&identity)
+                .known(&identity, std::time::Instant::now())
                 .map(|problems| Err(Error::invalid("theme", problems.join("\n"))))
         };
         if let Some(known) = known() {
@@ -347,7 +406,11 @@ impl ThemeService {
                 // Unreadable or changed on disk: remembered like a compile failure, so a broken
                 // theme is not read again on every page view (thirteenth review D15).
                 tracing::error!(theme = %id, %error, "the theme's files cannot be read; it is not used");
-                self.remember_failure(identity, vec![error.to_string()]);
+                lock(&self.inner.failures).remember(
+                    identity,
+                    vec![error.to_string()],
+                    Some(std::time::Instant::now() + READ_RETRY),
+                );
                 return Err(error);
             }
         };
@@ -379,18 +442,23 @@ impl ThemeService {
             }
             Err(problems) => {
                 tracing::error!(theme = %id, problems = %problems.join("; "), "the theme does not compile; it is not used");
-                self.remember_failure(files.identity, problems.clone());
+                lock(&self.inner.failures).remember(files.identity, problems.clone(), None);
                 Err(Error::invalid("theme", problems.join("\n")))
             }
         }
     }
 
-    fn remember_failure(&self, identity: String, problems: Vec<String>) {
-        let mut failures = lock(&self.inner.failures);
-        if failures.len() >= MAX_COMPILED * 4 {
-            failures.clear();
-        }
-        failures.insert(identity, problems);
+    /// Whether a request for a token stylesheet this process does not hold may compute the
+    /// site theme's now: at most once per [`TOKEN_MISS_INTERVAL`], so requests naming ever new
+    /// fingerprints cost one settings read and token computation a second at most (thirteenth
+    /// review D15, the tokens residual: fourteenth review E12). A page rendered by this process
+    /// holds its own sheet already; this is for sheets another instance rendered.
+    pub(crate) fn may_compute_missed_tokens(&self) -> bool {
+        may_run(
+            &mut lock(&self.inner.token_misses),
+            std::time::Instant::now(),
+            TOKEN_MISS_INTERVAL,
+        )
     }
 
     /// Whether a request for a file of theme `id` that this process has not compiled may
@@ -773,6 +841,38 @@ impl corlith_entity::ConfigSchema for DocumentSchema {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// D15 residuals (fourteenth review E12): a read failure is retried after a while, a
+    /// compile failure is not; missed token sheets are computed at most once a second.
+    #[test]
+    fn read_failures_expire_and_token_misses_are_rate_limited() {
+        let now = std::time::Instant::now();
+        let mut failures = Failures::default();
+        failures.remember("read".into(), vec!["gone".into()], Some(now + READ_RETRY));
+        failures.remember("compile".into(), vec!["bad".into()], None);
+        assert_eq!(failures.known("read", now), Some(vec!["gone".to_owned()]));
+        assert_eq!(failures.known("read", now + READ_RETRY), None);
+        assert_eq!(failures.known("read", now), None, "forgotten once retried");
+        let later = now + READ_RETRY * 100;
+        assert_eq!(
+            failures.known("compile", later),
+            Some(vec!["bad".to_owned()])
+        );
+
+        let mut last = None;
+        assert!(may_run(&mut last, now, TOKEN_MISS_INTERVAL));
+        assert!(!may_run(&mut last, now, TOKEN_MISS_INTERVAL));
+        assert!(!may_run(
+            &mut last,
+            now + TOKEN_MISS_INTERVAL / 2,
+            TOKEN_MISS_INTERVAL
+        ));
+        assert!(may_run(
+            &mut last,
+            now + TOKEN_MISS_INTERVAL,
+            TOKEN_MISS_INTERVAL
+        ));
+    }
 
     #[test]
     fn admin_paths_are_never_themed_but_the_live_preview_is() {

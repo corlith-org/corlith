@@ -54,6 +54,14 @@ export const VERIFY_URL = "/verify";
 export const FORGOT_PASSWORD_URL = "/forgot-password";
 export const RESET_PASSWORD_URL = "/reset-password";
 export const LOGIN_URL = "/login";
+export const TWO_STEP_URL = "/login/two-step";
+export const TWO_STEP_CANCEL_URL = "/login/two-step/cancel";
+export const TWO_STEP_SETUP_URL = "/login/two-step/setup";
+export const ACCOUNT_SECURITY_URL = "/admin/account/security";
+export const ACCOUNT_TWO_STEP_URL = "/admin/account/security/two-step";
+export const ACCOUNT_TWO_STEP_CONFIRM_URL = "/admin/account/security/two-step/confirm";
+export const ACCOUNT_TWO_STEP_CANCEL_URL = "/admin/account/security/two-step/cancel";
+export const ACCOUNT_RECOVERY_CODES_URL = "/admin/account/security/recovery-codes";
 export const MAIL_URL = "/admin/mail";
 export const MAIL_SUPPRESS_URL = "/admin/mail/suppress";
 export const MAIL_UNSUPPRESS_URL = "/admin/mail/unsuppress";
@@ -176,4 +184,12 @@ export function themeAdminUrl(id?: string, ...rest: string[]): string {
 /** `/admin/placements` or a path below it. */
 export function placementsUrl(...rest: string[]): string {
   return ["/admin/placements", ...rest.map(seg)].join("/");
+}
+
+export const LISTINGS_URL = "/admin/listings";
+export const NEW_LISTING_URL = "/admin/listings/new";
+export const LISTING_PREVIEW_URL = "/admin/listings/preview";
+
+export function listingUrl(name: string): string {
+  return `${LISTINGS_URL}/${seg(name)}`;
 }

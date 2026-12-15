@@ -213,6 +213,7 @@ async fn run(call: Call) -> Outcome {
         OperationId::ListMenus => list_menus(&call).await,
         OperationId::GetMenu => get_menu(&call).await,
         OperationId::ResolvePath => resolve_path(&call).await,
+        OperationId::ListListingItems => list_listing_items(&call).await,
     }
 }
 
@@ -777,6 +778,114 @@ async fn list_items(call: &Call) -> Outcome {
             "total": page.total,
             "next_cursor": request.next_cursor(page.items.len(), page.total),
             "expanded": expanded,
+        }),
+    ))
+}
+
+/// `GET /api/v1/listings/{name}/items`: one page of a listing's results for the caller, run
+/// exactly as its page runs it (`crate::listings::run`: restricted in the database, each item
+/// through the full view decision, the caller's field access on every item). Only listings
+/// that offer the API; the visitor filters and sorts the listing declares (strictly: anything
+/// else is refused), `param` for its address parameter, `cursor` for the page.
+async fn list_listing_items(call: &Call) -> Outcome {
+    let ctx = call.ctx();
+    let principal = call.principal();
+    let listing = match crate::listings::get(ctx, call.param("name")).await {
+        Ok(listing) if listing.api => listing,
+        Ok(_) | Err(Error::NotFound(_)) => return Err(ApiError::not_found()),
+        Err(error) => return Err(framework_error(error)),
+    };
+    if call.query.iter().any(|(key, _)| key == "page") {
+        return Err(ApiError::query("page through the results with `cursor`"));
+    }
+    let prepared = crate::listings::prepare(ctx, &listing)
+        .await
+        .map_err(framework_error)?;
+    let mut input = corlith_listing::VisitorInput::parse(
+        &prepared.listing,
+        &prepared.fields,
+        &call.query,
+        true,
+        &["cursor", "param"],
+    )
+    .map_err(|errors| {
+        let message = errors
+            .iter()
+            .next()
+            .map(|(key, messages)| format!("`{key}` {}", messages.join("; ")))
+            .unwrap_or_else(|| "the query is not valid".to_owned());
+        ApiError::query(message)
+    })?;
+    let single = |key: &str| -> std::result::Result<Option<&str>, ApiError> {
+        let mut values = call.query.iter().filter(|(name, _)| name == key);
+        match (values.next(), values.next()) {
+            (None, _) => Ok(None),
+            (Some((_, value)), None) => Ok(Some(value.as_str())),
+            (Some(_), Some(_)) => Err(ApiError::query(format!("`{key}` may be given only once"))),
+        }
+    };
+    let fingerprint = corlith_api::cursor::fingerprint(&call.query);
+    input.page = match single("cursor")? {
+        Some(cursor) => {
+            let page = corlith_api::cursor::decode(cursor, &fingerprint)?;
+            if page >= corlith_listing::MAX_PAGES {
+                return Err(ApiError::new(Code::InvalidCursor));
+            }
+            page
+        }
+        None => 0,
+    };
+    let parameter = match (single("param")?, &prepared.listing.parameter) {
+        (None, Some(parameter)) if parameter.required() => {
+            return Err(ApiError::query("`param` is required by this listing"));
+        }
+        (None, _) => None,
+        (Some(_), None) => return Err(ApiError::query("this listing takes no `param`")),
+        (Some(raw), Some(parameter)) => {
+            let id = Uuid::try_parse(raw).map_err(|_| ApiError::query("`param` is an id"))?;
+            match parameter {
+                corlith_listing::AddressParameter::Term { .. } => {
+                    // A term the caller may not view is not found, like the term itself.
+                    crate::listings::term_parameter(ctx, principal, &prepared, id)
+                        .await
+                        .map_err(framework_error)?
+                        .ok_or_else(ApiError::not_found)?;
+                    Some(id)
+                }
+                corlith_listing::AddressParameter::Author { .. } => Some(id),
+            }
+        }
+    };
+    let request = crate::listings::Request {
+        input: &input,
+        parameter,
+        limit: None,
+        language: None,
+    };
+    let results = crate::listings::run(ctx, principal, &prepared, &request)
+        .await
+        .map_err(framework_error)?;
+    let bundles: BTreeMap<(String, String), Bundle> = prepared
+        .bundles
+        .iter()
+        .map(|bundle| {
+            (
+                (bundle.entity_type.to_string(), bundle.name.to_string()),
+                bundle.clone(),
+            )
+        })
+        .collect();
+    let (items, _) = present(ctx, principal, &bundles, &results.items, None).await?;
+    let next_cursor = results
+        .more
+        .then(|| corlith_api::cursor::encode(input.page + 1, &fingerprint));
+    Ok(json(
+        StatusCode::OK,
+        &json!({
+            "listing": listing.name,
+            "items": items,
+            "total": results.total,
+            "next_cursor": next_cursor,
         }),
     ))
 }

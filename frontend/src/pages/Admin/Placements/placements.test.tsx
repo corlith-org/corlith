@@ -41,8 +41,9 @@ function props(overrides: Partial<PlacementsIndexProps> = {}): PlacementsIndexPr
       { name: "fr", label: "Français" },
     ],
     plugin_pieces: ["events"],
-    page_kinds: ["home", "item", "term", "error", "account"],
-    limits: { max_placements: 100, max_conditions: 20 },
+    listings: [{ name: "news", label: "News" }],
+    page_kinds: ["home", "item", "term", "listing", "error", "account"],
+    limits: { max_placements: 100, max_conditions: 20, max_listing_items: 50 },
     ...overrides,
   };
 }
@@ -125,7 +126,8 @@ describe("Admin/Placements/Index", () => {
     expect(feature.getByRole("option", { name: "Draft (unpublished)" })).toBeInTheDocument();
     fireEvent.change(feature.getByRole("combobox", { name: "Term set" }), { target: { value: "topics" } });
     fireEvent.change(feature.getByRole("spinbutton", { name: "How many terms" }), { target: { value: "5" } });
-    fireEvent.change(feature.getByRole("textbox", { name: "Label" }), { target: { value: "Latest news" } });
+    fireEvent.change(feature.getByRole("combobox", { name: "Listing" }), { target: { value: "news" } });
+    fireEvent.change(feature.getByRole("spinbutton", { name: "How many results" }), { target: { value: "3" } });
     fireEvent.change(feature.getByRole("combobox", { name: "Plugin" }), { target: { value: "events" } });
     fireEvent.change(feature.getByRole("textbox", { name: "The plugin's piece" }), { target: { value: "upcoming" } });
     await userEvent.click(screen.getByRole("button", { name: "Save the pieces" }));
@@ -133,7 +135,7 @@ describe("Admin/Placements/Index", () => {
     expect(saved.map((p) => p.id)).toEqual(["branding", "menu", "listing", "content", "terms", "plugin"]);
     expect(nth(saved, 0).piece).toEqual({ kind: "branding", show_logo: false });
     expect(nth(saved, 1).piece).toEqual({ kind: "menu", menu: "main" });
-    expect(nth(saved, 2).piece).toEqual({ kind: "listing", label: "Latest news" });
+    expect(nth(saved, 2).piece).toEqual({ kind: "listing", listing: "news", limit: 3 });
     expect(nth(saved, 3).piece).toEqual({ kind: "content", item: "b2" });
     expect(nth(saved, 4).piece).toEqual({ kind: "terms", set: "topics", limit: 5 });
     expect(nth(saved, 5).piece).toEqual({ kind: "plugin", plugin: "events", name: "upcoming" });
@@ -178,7 +180,7 @@ describe("Admin/Placements/Index", () => {
         site_theme: null,
         content_types: [],
         placements: [placement("m", "header", { kind: "menu", menu: "gone" })],
-        limits: { max_placements: 1, max_conditions: 20 },
+        limits: { max_placements: 1, max_conditions: 20, max_listing_items: 50 },
       }),
       { errors: { "placements.m.menu": "`gone` is not a menu", placements: "at most 1 placements", "placements.m": "is used twice" } },
     );

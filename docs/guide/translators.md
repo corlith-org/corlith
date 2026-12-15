@@ -56,7 +56,10 @@ like any item. A translation that has not been saved yet has none of them.
 
 Each language has a URL prefix (`/fr/…`); the site language usually has none. A translation
 may have its own alias, entered in its form (`/fr/bonjour` for the alias `/bonjour`); without
-one, the original's alias is used under the language's prefix. The item's address without a
+one, the original's alias is used under the language's prefix. A translation's alias is shown
+— in links, the language switcher, the sitemap — and answers only for people who may see that
+translation: while it is unpublished, visitors are given the original's address in your
+language, and its own alias is an unknown page to them. The item's address without a
 prefix shows the original (or, for visitors of another language, see below).
 
 ## What visitors see

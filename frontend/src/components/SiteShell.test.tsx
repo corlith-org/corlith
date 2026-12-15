@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it } from "vitest";
 import { AdminLayout } from "../layouts/AdminLayout";
 import { BUILT_IN_THEME } from "../lib/theme";
+import { listingDescription } from "../test/fixtures";
 import { ANONYMOUS, renderWithPage, spyVisits, visit } from "../test/harness";
 import type { Layout, NavLink, Piece, ThemeProp } from "../types/contract";
 import { menuLinks, PieceView } from "./Pieces";
@@ -28,7 +29,7 @@ function theme(overrides: Partial<ThemeProp> = {}): ThemeProp {
     tokens: "/theme-tokens/harbour/0123456789abcdef.css",
     classes: ["theme-density-compact"],
     zones: ["announcement", "header", "navigation", "feature", "before_content", "after_content", "sidebar_start", "sidebar_end", "footer"],
-    arrangements: { home: "single", item: "sidebar_end", term: "two_sidebars", error: "single", account: "single" },
+    arrangements: { home: "single", item: "sidebar_end", term: "two_sidebars", listing: "single", error: "single", account: "single" },
     ...overrides,
   };
 }
@@ -188,11 +189,16 @@ describe("PieceView", () => {
   });
 
   it("shows listings, plugin items and content pieces", () => {
-    const { unmount } = show({ kind: "listing", id: "l", title: "Latest", label: "" });
-    expect(screen.getByText("A listing will be shown here.")).toBeInTheDocument();
+    const piece = { kind: "listing" as const, id: "l", title: "Latest", listing: listingDescription(), displays: {}, markup: {}, media: {}, urls: { a: "/news/a" } };
+    const { unmount } = show({ ...piece, items: [{ id: "a", title: "First", bundle: "article" }], more: true });
+    expect(screen.getByRole("heading", { level: 3, name: "First" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "First" })).toHaveAttribute("href", "/news/a");
+    expect(screen.getByRole("link", { name: "More: News" })).toHaveAttribute("href", "/news");
     unmount();
-    const second = show({ kind: "listing", id: "l", title: null, label: "Recent news" });
-    expect(screen.getByText("Recent news")).toBeInTheDocument();
+    // Without more results, or without a page to go to, there is no "More" link.
+    const second = show({ ...piece, title: null, listing: listingDescription({ path: null }), items: [{ id: "a", title: "First", bundle: "article" }], more: true });
+    expect(screen.getByRole("region", { name: "News" })).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: /More/ })).not.toBeInTheDocument();
     second.unmount();
     const third = show({ kind: "plugin", id: "p", title: "Events", items: [{ text: "Fair", href: "/events/1" }, { text: "Plain", href: null }] });
     expect(screen.getByRole("link", { name: "Fair" })).toHaveAttribute("href", "/events/1");

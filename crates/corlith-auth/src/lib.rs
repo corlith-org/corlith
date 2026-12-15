@@ -10,6 +10,9 @@
 //!   ([`UserService::start_registration`], [`UserService::start_password_reset`]) use
 //!   single-use hashed tokens delivered through an [`AccountNotifier`]. With feature
 //!   `testing`, `testing::RecordingNotifier` records them for tests.
+//! * Two-step sign-in ([`UserService::check_second_step`] and the writers beside it): RFC 6238
+//!   authenticator codes and one-time recovery codes, secrets sealed under a [`TwoStepKey`],
+//!   and the roles that require it ([`RoleService::set_two_step_required`]).
 //!
 //! The threat model (enumeration, throttling, lockout, tokens) is written up in the
 //! crate's `README.md`.
@@ -30,6 +33,7 @@ mod schema;
 pub mod testing;
 mod throttle;
 mod token;
+mod two_step;
 mod user;
 
 use corlith_core::Permission;
@@ -49,6 +53,13 @@ pub use crate::password::{
 pub use crate::role::{NewRole, PermissionMatrix, Role, RoleService, RoleUpdate};
 pub use crate::schema::SCHEMA;
 pub use crate::token::{SecretToken, TokenPurpose};
+pub use crate::two_step::{
+    DIGITS as TWO_STEP_DIGITS, INVALID_CODE as TWO_STEP_INVALID_CODE,
+    METHODS_TABLE as TWO_STEP_METHODS_TABLE, NO_SETUP as TWO_STEP_NO_SETUP, RECOVERY_CODE_COUNT,
+    RECOVERY_TABLE as TWO_STEP_RECOVERY_TABLE, ROLES_TABLE as TWO_STEP_ROLES_TABLE, RecoveryCodes,
+    SETUP_LIFETIME as TWO_STEP_SETUP_LIFETIME, SecondStep, SecondStepProof, Secret, TwoStepKey,
+    TwoStepSetup, TwoStepStatus, normalise_recovery_code, time_step,
+};
 pub use crate::user::{
     AuthConfig, Confirmation, LOGIN_BUSY_RETRY, LoginOutcome, NewUser, PreparedPassword,
     RESERVED_USERNAME_PREFIX, ThrottleConfig, USERNAME_MAX_LEN, USERNAME_MIN_LEN, User, UserList,
@@ -65,6 +76,9 @@ pub const ANONYMOUS_ROLE: &str = "anonymous";
 pub const AUTHENTICATED_ROLE: &str = "authenticated";
 /// Built-in role that holds every permission.
 pub const ADMINISTRATOR_ROLE: &str = "administrator";
+
+/// Who may reset another account's two-step sign-in (restricted).
+pub const TWO_STEP_RESET: &str = "user.two_step.reset";
 
 /// The permissions this module declares.
 pub fn permissions() -> Vec<Permission> {
@@ -88,6 +102,17 @@ pub fn permissions() -> Vec<Permission> {
         )
         .restricted(),
         Permission::new(PROVIDER, "admin.access", "Use the administration interface"),
+        Permission::new(
+            PROVIDER,
+            TWO_STEP_RESET,
+            "Reset another account's two-step sign-in",
+        )
+        .description(
+            "Remove another account's authenticator and recovery codes, so that it can sign \
+             in with its password alone (and set up a new authenticator) — limited to accounts \
+             whose roles the holder could assign.",
+        )
+        .restricted(),
     ]
 }
 
@@ -108,7 +133,10 @@ mod tests {
             .filter(|p| p.restricted)
             .map(|p| p.id)
             .collect();
-        assert_eq!(restricted, ["role.administer", "user.administer"]);
+        assert_eq!(
+            restricted,
+            ["role.administer", "user.administer", TWO_STEP_RESET]
+        );
         assert!(registry.contains("user.view") && registry.contains("admin.access"));
     }
 

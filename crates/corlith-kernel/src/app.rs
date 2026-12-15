@@ -693,6 +693,7 @@ impl AppBuilder {
             Arc::new(crate::editorial::EditorialModule),
             Arc::new(crate::language::LanguageModule),
             Arc::new(crate::themes::ThemesModule),
+            Arc::new(crate::listings::ListingsModule),
         ];
         crate::module::reject_reserved(&self.modules)?;
         modules.extend(self.modules);
@@ -771,6 +772,7 @@ impl AppBuilder {
         config.register_schema(Arc::new(crate::context::SiteSchema));
         config.register_schema(Arc::new(crate::editorial::SettingsSchema));
         config.register_schema(Arc::new(crate::language::SettingsSchema));
+        config.register_schema(Arc::new(crate::listings::ListingSchema));
         let kv = KvStore::new(db.clone());
         let bundles = BundleStore::new(
             config.clone(),
@@ -926,6 +928,7 @@ impl AppBuilder {
         let display = crate::display::DisplayService::new(crate::display::DisplayWiring {
             config: config.clone(),
             bundles: bundles.clone(),
+            entities: entities.clone(),
             hooks: Arc::clone(&hooks),
             bin: pages.kernel_bin().clone(),
             image_styles: media_settings

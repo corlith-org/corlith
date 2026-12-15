@@ -54,3 +54,28 @@ describe("Corlith's accessibility protections (thirteenth review D8)", () => {
     }
   });
 });
+
+describe("the focus ring is painted whatever a theme does (fourteenth review E2)", () => {
+  const layered = protectLayers(css).join("\n");
+  const focusRule = /\.corlith-site :focus-visible\s*\{([^}]*)\}/.exec(layered)?.[1] ?? "";
+
+  it("cannot be clipped, faded, filtered or held back by a transition", () => {
+    for (const declaration of [
+      "clip-path: none !important",
+      "transition: none !important",
+      "opacity: 1 !important",
+      "visibility: visible !important",
+      "filter: none !important",
+    ]) {
+      expect(focusRule).toContain(declaration);
+    }
+  });
+
+  it("stops motion on every pseudo-element a theme may style, delays included", () => {
+    for (const pseudo of ["before", "after", "marker", "first-letter", "first-line", "placeholder", "selection"]) {
+      expect(layered).toContain(`.corlith-site *::${pseudo}`);
+    }
+    expect(layered).toContain("animation-delay: 0s !important");
+    expect(layered).toContain("transition-delay: 0s !important");
+  });
+});

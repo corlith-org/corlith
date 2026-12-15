@@ -116,7 +116,7 @@ pub fn capability_permissions(
 
 /// Check the re-entered password of a signed-in user (the operator and the installer need
 /// none; anyone else is refused by the authority check that follows).
-async fn step_up(ctx: &AppContext, actor: &Actor, password: Option<&str>) -> Result<()> {
+pub(super) async fn step_up(ctx: &AppContext, actor: &Actor, password: Option<&str>) -> Result<()> {
     let Some(user) = actor.user_id() else {
         return Ok(());
     };

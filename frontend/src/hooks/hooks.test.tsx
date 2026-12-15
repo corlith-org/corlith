@@ -1,10 +1,12 @@
-import { act, renderHook, screen } from "@testing-library/react";
+import { act, render, renderHook, screen } from "@testing-library/react";
+import { useLayoutEffect } from "react";
 import { describe, expect, it } from "vitest";
 import { Can } from "../components/Can";
 import { renderWithPage, setPage, spyVisits, userAuth, visit } from "../test/harness";
 import { useAppForm, withOld } from "./useAppForm";
 import { useListKeys } from "./useListKeys";
 import { useCan, useCurrentUrl, useShared } from "./useShared";
+import { useThemeStyles } from "./useTheme";
 
 describe("withOld", () => {
   it("takes known keys of a compatible shape only", () => {
@@ -115,5 +117,41 @@ describe("useListKeys", () => {
     expect(new Set(result.current.keys).size).toBe(3);
     rerender({ length: 0 });
     expect(result.current.keys).toEqual([]);
+  });
+});
+
+describe("useThemeStyles", () => {
+  it("syncs the theme's stylesheet links before the page is painted (fourteenth review E12)", () => {
+    const seen: string[][] = [];
+    function Styled({ hrefs }: { hrefs: string[] }) {
+      useThemeStyles(hrefs);
+      return null;
+    }
+    // A later sibling's layout effect runs after the hook's own and before paint: it must
+    // already see the links the page wants.
+    function Painter() {
+      useLayoutEffect(() => {
+        seen.push(Array.from(document.head.querySelectorAll("link[data-theme-style]")).map((link) => link.getAttribute("href") ?? ""));
+      });
+      return null;
+    }
+    const { rerender, unmount } = render(
+      <>
+        <Styled hrefs={["/theme-tokens/t/0000000000000001.css"]} />
+        <Painter />
+      </>,
+    );
+    expect(seen.at(-1)).toEqual(["/theme-tokens/t/0000000000000001.css"]);
+    rerender(
+      <>
+        <Styled hrefs={["/theme-tokens/t/0000000000000002.css"]} />
+        <Painter />
+      </>,
+    );
+    expect(seen.at(-1)).toEqual(["/theme-tokens/t/0000000000000002.css"]);
+    unmount();
+    for (const link of Array.from(document.head.querySelectorAll("link[data-theme-style]"))) {
+      link.remove();
+    }
   });
 });

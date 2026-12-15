@@ -88,6 +88,7 @@ async fn login_redirects_admins_to_the_dashboard_and_others_home(db: Db) {
             "Themes",
             "Pieces",
             "People",
+            "Listings",
             "Plugins",
             "Assistant",
             "Configuration",
@@ -97,7 +98,8 @@ async fn login_redirects_admins_to_the_dashboard_and_others_home(db: Db) {
             "Caches",
             "Text formats",
             "Languages",
-            "API tokens"
+            "API tokens",
+            "Sign-in security",
         ]
     );
     assert_eq!(

@@ -400,9 +400,18 @@ impl Grants {
             } else if let Some(account) = self.account
                 && (can("edit_own") || can("delete_own"))
             {
+                // "Own" is the item's current owner: an original's own, a translation's
+                // original's (its stored owner is the one it was added under; thirteenth review
+                // D23, the list form: fourteenth review E12).
                 visible.push(Restriction::AllOf(vec![
                     Restriction::Bundles(vec![bundle.clone()]),
-                    Restriction::Owner(account),
+                    Restriction::AnyOf(vec![
+                        Restriction::AllOf(vec![
+                            Restriction::Translation(false),
+                            Restriction::Owner(account),
+                        ]),
+                        Restriction::Original(Box::new(Restriction::Owner(account))),
+                    ]),
                 ]));
             }
             // A translator sees the translations into their languages (`permitted`'s set form;
@@ -648,14 +657,21 @@ impl EntityAccess {
         if let Some(original) = &original {
             target.owner = original.owner_id;
         }
-        if grants.permitted(Operation::Delete, &target)
+        let class = context_class(context);
+        // Deleting a version of an item is a change of the item: its original's `update` hooks
+        // are asked, as for a direct delete of the version (thirteenth review D5; the cascade
+        // path, fourteenth review E12).
+        let item_consents = match &original {
+            Some(original) => {
+                self.hooks_allow(Operation::Update, &Target::entity(original), None, class)
+                    .await
+            }
+            None => true,
+        };
+        if item_consents
+            && grants.permitted(Operation::Delete, &target)
             && self
-                .hooks_allow(
-                    Operation::Delete,
-                    &target,
-                    original.as_ref(),
-                    context_class(context),
-                )
+                .hooks_allow(Operation::Delete, &target, original.as_ref(), class)
                 .await
         {
             return Ok(());
@@ -1327,8 +1343,14 @@ impl EntityAccess {
         entity: &Entity,
         bundle: &corlith_entity::Bundle,
     ) -> Result<std::collections::BTreeSet<String>> {
-        let visible =
-            crate::display::visible_fields(&self.inner.hooks, principal, entity, bundle).await?;
+        let visible = crate::display::visible_fields(
+            &self.inner.hooks,
+            &self.inner.entities,
+            principal,
+            entity,
+            bundle,
+        )
+        .await?;
         Ok(bundle
             .fields
             .iter()
@@ -1751,6 +1773,10 @@ mod tests {
             Restriction::AllOf(list) => list.iter().all(|r| matches(r, bundle, owner, published)),
             Restriction::AnyOf(list) => list.iter().any(|r| matches(r, bundle, owner, published)),
             Restriction::Not(inner) => !matches(inner, bundle, owner, published),
+            // The rows this decides on are originals (the single-entity rule's targets): not a
+            // translation, so no original of theirs matches anything.
+            Restriction::Translation(translation) => !*translation,
+            Restriction::Original(_) => false,
             other => panic!("unexpected restriction {other:?}"),
         }
     }

@@ -246,6 +246,10 @@ pub enum DbCommand {
         #[command(flatten)]
         password: PasswordArgs,
     },
+    /// List every path that names more than one item across the site-wide and a language's
+    /// alias slot (or an alias and a manual redirect), stored before such writes were refused.
+    /// Fails while there is one; nothing is changed.
+    CheckPaths,
 }
 
 /// `ai …`: the assistant's commands ([`AiCommand`]) and building a draft.
@@ -317,6 +321,10 @@ pub enum UserCommand {
     Block { username: String },
     /// Unblock a user.
     Unblock { username: String },
+    /// Remove a user's authenticator and recovery codes (lock-out recovery): they sign in
+    /// with their password alone, or set up a new authenticator if a role requires one.
+    /// Audited; ends the account's sessions.
+    TwoStepReset { username: String },
 }
 
 #[derive(Debug, Subcommand)]
@@ -868,20 +876,20 @@ mod tests {
         command.build();
         let mut seen = 0;
         walk(&mut command, &mut Vec::new(), &mut seen);
-        // corlith, serve, healthcheck, migrate, user(4), role(2), plugin(19, with `ledger-key` and its `generate`), config(2),
-        // ai(3: draft, qualify, build), audit(1: verify), db(1: harden), jobs(5: work, list,
+        // corlith, serve, healthcheck, migrate, user(5), role(2), plugin(19, with `ledger-key` and its `generate`), config(2),
+        // ai(3: draft, qualify, build), audit(1: verify), db(2: harden, check-paths), jobs(5: work, list,
         // retry, cancel, prune), cache(1: clear), mail(4: test, suppress, unsuppress, suppressions), api(token: create, list, revoke),
         // theme(4: check, list, use, settings) and their groups.
         assert_eq!(
             seen,
             1 + 3
-                + (1 + 4)
+                + (1 + 5)
                 + (1 + 2)
                 + (1 + 19 + 1)
                 + (1 + 2)
                 + (1 + 3)
                 + (1 + 1)
-                + (1 + 1)
+                + (1 + 2)
                 + (1 + 5)
                 + (1 + 1)
                 + (1 + 4)

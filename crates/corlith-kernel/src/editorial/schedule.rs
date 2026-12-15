@@ -25,7 +25,12 @@
 //! happen, leaves it behind. No clock decides this: revision ids are compared, never times.
 //! Otherwise it is skipped ("changed since it was scheduled") and audited; to publish the
 //! current version, someone sets (or re-saves) the schedule again. An unpublish schedule
-//! unpublishes whatever the item holds (taking it offline needs no review of its content).
+//! unpublishes whatever the item holds (taking it offline needs no review of its content),
+//! also when someone published the item by hand after it was set: whether a manual publish
+//! should cancel a pending unpublish is an **open owner decision** (thirteenth review D13,
+//! fourteenth review E12; `docs/ROADMAP.md`), so until it is made the behaviour is kept and
+//! made explicit — the content form tells whoever saves the item published that the unpublish
+//! still stands ([`pending_unpublish_notice`]).
 //!
 //! **A run is performed once** (thirteenth review D13). The save a run makes records the
 //! schedule in its revision's log message, in the same write; a run that takes over a
@@ -340,6 +345,35 @@ pub async fn set(
     )
     .await?;
     Ok(created)
+}
+
+/// What the author of a manual save that leaves item `entity` published must be told about
+/// a pending unpublish of it (thirteenth review D13): the unpublish still runs and takes the
+/// item offline whatever it holds then, a republish just made included. Whether a manual
+/// publish should cancel a pending unpublish is an open owner decision (`docs/ROADMAP.md`);
+/// until then the behaviour stands and is said, never silent. `None` when the item is not
+/// published or no unpublish is pending.
+pub async fn pending_unpublish_notice(
+    ctx: &AppContext,
+    entity: &corlith_entity::Entity,
+) -> Result<Option<String>> {
+    if !entity.status {
+        return Ok(None);
+    }
+    let Some(unpublish) = pending_for(ctx, entity.id)
+        .await?
+        .into_iter()
+        .find(|schedule| schedule.action == Action::Unpublish)
+    else {
+        return Ok(None);
+    };
+    let settings = super::settings(ctx).await?;
+    Ok(Some(format!(
+        "It is still scheduled to be unpublished at {} ({}): that schedule stands and will take \
+         it offline; cancel it in the schedule section to keep it published.",
+        settings.local(unpublish.run_at).replace('T', " "),
+        settings.time_zone
+    )))
 }
 
 /// The pending schedules of item `id`, soonest first.

@@ -297,6 +297,22 @@ pub fn schemas() -> Map<String, Value> {
             ),
         ),
         (
+            "ListingPage",
+            object(
+                json!({
+                    "listing": string(),
+                    "items": { "type": "array", "items": reference("Item") },
+                    "total": {
+                        "type": ["integer", "null"],
+                        "minimum": 0,
+                        "description": "Null while access hooks decide which items each caller may view.",
+                    },
+                    "next_cursor": nullable(string()),
+                }),
+                &["listing", "items", "total", "next_cursor"],
+            ),
+        ),
+        (
             "NewItem",
             object(
                 json!({

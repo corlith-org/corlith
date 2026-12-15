@@ -15,7 +15,7 @@ function row(overrides: Partial<ThemeRow> = {}, packageOverrides: Parameters<typ
     usable: true,
     problems: [],
     zones: ["header", "navigation", "footer"],
-    arrangements: { home: "single", item: "sidebar_end", term: "single", error: "single", account: "single" },
+    arrangements: { home: "single", item: "sidebar_end", term: "single", listing: "single", error: "single", account: "single" },
     stylesheets: ["theme.css"],
     fonts: [],
     options: [],

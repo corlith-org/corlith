@@ -7,9 +7,11 @@ import type {
   FieldDefinition,
   FileView,
   InputControl,
+  ListingDescription,
   PluginCandidate,
   PluginInfo,
   RenderTree,
+  TwoStepEnrolment,
   UploadRules,
 } from "../types/contract";
 
@@ -222,6 +224,34 @@ export function entryForm(of: Bundle = bundle(), overrides: Partial<EntryFormOff
     }),
     sections: [],
     choices: [{ name: "default" }],
+    ...overrides,
+  };
+}
+/** A listing as its page and pieces describe it: a page, summaries, no visitor choices. */
+export function listingDescription(overrides: Partial<ListingDescription> = {}): ListingDescription {
+  return {
+    name: "news",
+    title: "News",
+    description: "",
+    entity_type: "content",
+    show: { style: "presentation", presentation: "summary" },
+    empty_text: "",
+    paging: "pages",
+    visitor_filters: [],
+    visitor_sorts: [],
+    path: "/news",
+    feed: null,
+    ...overrides,
+  };
+}
+/** A new authenticator being set up (`TwoStepEnrolment`), with a tiny symbol. */
+export function enrolment(overrides: Partial<TwoStepEnrolment> = {}): TwoStepEnrolment {
+  return {
+    secret: "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP",
+    uri: "otpauth://totp/Corlith:admin?secret=JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP&issuer=Corlith",
+    account: "admin",
+    issuer: "Corlith",
+    qr: { size: 3, modules: ["101", "010", "111"] },
     ...overrides,
   };
 }

@@ -67,6 +67,7 @@ corlith migrate
 | `user password <USERNAME> [--password-stdin]` | Set a user's password. |
 | `user block <USERNAME>` | Block an account. It can no longer log in. |
 | `user unblock <USERNAME>` | Unblock an account. |
+| `user two-step-reset <USERNAME>` | Remove an account's authenticator and recovery codes (lock-out recovery). The account then signs in with its password alone, or sets up a new authenticator if a role requires one. Audited; ends the account's sessions and API tokens. |
 
 Passwords must be at least 12 characters. Without `--password-stdin`, the password comes from
 `CORLITH_PASSWORD`.
@@ -177,6 +178,7 @@ Changes are audited as the operator.
 | Command | Purpose |
 |---|---|
 | `db harden --role <ROLE> [--password-stdin]` | Postgres, MySQL and MariaDB only. Create the low-privilege runtime role (or set its password) and grant it what it needs. Run it as the schema owner. The role has no schema changes and cannot change or delete audit records or ledger entries. It then prints the settings that make the site run as that role. Fails on SQLite, which has no roles. `ROLE` is 1 to 32 lowercase letters, digits or underscores, starting with a letter. |
+| `db check-paths` | List every path that names more than one item across the site-wide alias slot and a language's (or an alias and a manually managed redirect), stored before such writes were refused. Fails while there is one. Also lists every alias or redirect a listing's page answers instead (listings resolve first: an alias created at a listing's path, its feed or, when it takes an address parameter, one segment below it). Nothing is changed: give each item its own alias on the Paths page, delete the redirect, or move the listing's page. Run it after upgrading a site that had translations. |
 
 ```sh
 printf '%s\n' 'the role password' | corlith db harden --role corlith_app --password-stdin

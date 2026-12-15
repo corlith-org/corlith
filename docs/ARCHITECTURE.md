@@ -38,6 +38,7 @@ Dependencies point downward only.
 | `corlith-display` | Presentations and entry forms: the presenter and input registry with typed settings, the documents and their checks, render trees, and the strict checks of `present` / `prepare_form` hook replies (wired by the kernel's `display` module; term sets by its `terms` module). |
 | `corlith-composition` | Compositions: the `composition` field type (a bounded, typed tree of parts stored as data, never markup), the part kind registry with typed settings, the strict checks, and the `composition` presenter and `composer` input (wired by the kernel's `composition` module; working copies, preview and scheduling by its `editorial` module). |
 | `corlith-theme` | Themes: the declarative `[theme]` section of a theme package's manifest, the allow-list CSS filter (parse, check, scope, re-serialise), the checks of a theme's files, typed theme settings with WCAG contrast checks, placements (pieces in zones, visibility conditions, plugin piece replies) and the fixed zone, arrangement and page-kind vocabulary. Pure (wired by the kernel's `themes` module). |
+| `corlith-listing` | Listings: the definition (`listing.<name>`) with its checks alone and against bundles, criteria and sorts compiled into `corlith_entity` restrictions and sort keys, visitor input read from an allow-list, the address parameter, Atom and RSS feeds. Pure (wired by the kernel's `listings` module). |
 | `corlith-api` | The web API's logic: the operation table (routes and the OpenAPI document are both built from it), the error envelope, strict bodies, list queries and cursors, resource shapes, API token text, digests and scope narrowing, CORS and rate-limit rules (wired by the kernel's `api` module). |
 | `corlith` (bin, `crates/corlith-cli`) | `serve`, `healthcheck`, `migrate`, `user`, `role`, `plugin`, `config`, `ai`, `audit`, `db`, `jobs`, `cache`, `mail`, `api` commands (the `Command` enum in `crates/corlith-cli/src/lib.rs` is the list). |
 | `xtask` | Developer automation: build guest plugins, run every test suite, coverage. |
@@ -95,9 +96,18 @@ Outside the Cargo workspace: `sdk/` (guest-side plugin SDK, targets `wasm32-wasi
 | **theme** | A package of kind `theme`: stylesheets, images, fonts, design-token defaults, options and the choice of zones and arrangements, from a fixed vocabulary that Corlith's own components render. It runs no code. The site uses one theme (or the **built-in look**); an administrator may **preview** another in their own session. |
 | **design token** | One of a theme's typed settings that Corlith's components and the theme's stylesheets read: colours (`text`, `muted`, `background`, `surface`, `accent`, `accent_text`, `link`, held to WCAG AA contrast) and fonts (`body_font`, `heading_font`). |
 | **zone** | A named area of a public page that pieces can be placed into (`announcement`, `header`, `navigation`, `feature`, `before_content`, `after_content`, `sidebar_start`, `sidebar_end`, `footer`); a theme says which it has. The page's own content is not a zone. |
-| **arrangement** | How a page's main area is laid out (`single`, `sidebar_start`, `sidebar_end`, `two_sidebars`), chosen by the theme per **page kind** (`home`, `item`, `term`, `error`, `account`). |
-| **piece** | One placeable unit of a zone, of a fixed set of kinds: the site's branding, a menu, plain text, a custom content piece (an item of the `block` type), a term list, a listing placeholder, a plugin piece. Never markup. |
+| **arrangement** | How a page's main area is laid out (`single`, `sidebar_start`, `sidebar_end`, `two_sidebars`), chosen by the theme per **page kind** (`home`, `item`, `term`, `listing`, `error`, `account`). |
+| **piece** | One placeable unit of a zone, of a fixed set of kinds: the site's branding, a menu, plain text, a custom content piece (an item of the `block` type), a term list, a listing's first results, a plugin piece. Never markup. |
+| **listing** | A saved query over the items of one entity type and how its results are shown, defined as configuration (`listing.<name>`): its criteria, sort order, page size and paging, visitor filters and sorts, address parameter, result style, and its outputs (a page with an optional feed, a piece, a web API read). |
+| **criteria**, **condition**, **group** | What a listing selects: conditions on an item's own properties (title, published, author, created, updated, language) or on a field, combined in groups whose items must *all* or *any* hold. |
+| **sort order** | Up to three sort keys of a listing (created, updated, title, a sortable field), each ascending or descending; ties fall back to the item's id. |
+| **visitor filter**, **visitor sort** | A condition or sort order a visitor may choose through the page address's query, from the allow-list the listing declares (`?<key>=…`, `?sort=<key>`); nothing undeclared is read. |
+| **address parameter** | One value a listing takes from its page address (`/<path>/<value>`): a term (through a term reference field) or an author. |
+| **result style** | How a listing shows each result: through a presentation (its render tree), or as a table or list of the title and chosen fields. |
+| **feed** | A listing page's Atom or RSS document (`<path>/feed`): titles, addresses and times of what a visitor who is not signed in may view. |
 | **placement** | A piece put into a zone, in order, with visibility conditions (paths, page kinds, content types, roles, languages) evaluated on the server for each viewer. |
+| **two-step sign-in** | Signing in with a password and then a code: from an **authenticator** (an app holding a per-account secret, RFC 6238 codes) or a **recovery code** (one of ten one-time codes shown when the authenticator is set up). A role can **require** it of its members. |
+| **pending sign-in** | What a correct password leaves in the browser's session of an account that still owes a second step: the account, its credential epoch, what is needed, when it started. Not a session of the account; it grants nothing and expires after ten minutes. |
 
 ## Extension model
 
@@ -236,6 +246,41 @@ none of this; what binds the database itself is the hardened runtime role
 MySQL/MariaDB it has no DDL and cannot change, delete or truncate audit records or ledger
 entries. SQLite has no roles and no equivalent. Sandboxed plugins are not trusted at all:
 they reach the site only through their granted capabilities.
+
+### Two-step sign-in
+
+Authenticators, recovery codes and the roles that require them are authority tables
+(`two_step_methods`, `two_step_recovery_codes`, `two_step_roles`), changed only through the
+gate (`governance::two_step`, audited `user.two_step.*` and `role.two_step`). The design:
+
+- **Codes** (`corlith_auth::two_step`): RFC 6238, HMAC-SHA-1, six digits, 30-second steps, the
+  steps either side accepted; a step is accepted only if later than the last one accepted for
+  the account, moved by compare-and-swap (replay, also concurrent). Recovery codes are 80-bit,
+  stored as keyed digests, used up by a conditional update (once, also concurrently).
+- **Secrets at rest** are sealed with AES-256-GCM under a key derived (HMAC-SHA-256 with a
+  purpose label) from the site's two-step key, with the account id as associated data. The
+  site key follows the one scheme of per-site keys (`governance::site_key`: random, made once
+  under the gate's lock, kept in the kernel's key/value store, like the API token key; the
+  unused `app.secret_key` is not involved). A secret is shown only while it is set up.
+- **The pending sign-in** (`corlith_kernel::two_step`): a correct password of an account with
+  an authenticator, or of one a role requires it of, replaces the session id and stores only a
+  pending sign-in; the session has no user, so every principal resolution sees an anonymous
+  visitor. It is single-purpose (a code, or a setup), expires after ten minutes, lives in the
+  browser's session only, and is void once the account's credential epoch moves. Completing it
+  goes through `sign_in`, which replaces the session id again.
+- **Attempts** count per account, per client address and per network in a budget of their own
+  (`throttle::TWO_STEP`), with the same admission as passwords (`throttle::admit_client`): a
+  correct password and a password reset clear the login failures, never these.
+- **Changes** to one's own authenticator need the password again (step-up) — the confirmation
+  of a setup needs the binding the browser that started it keeps —, move the credential epoch
+  (other sessions and API tokens end; the browser that made the change is signed in again), and
+  are audited. A role newly marked as requiring it ends the sessions of its members without an
+  authenticator, and a new role assignment moves the epoch anyway, so no session of a member
+  outlives the requirement without a second step. Resetting someone else's needs the
+  restricted `user.two_step.reset` (or full authority), the takeover rule and the actor's own
+  password; `corlith user two-step-reset` is the operator's lock-out recovery.
+- **Not covered:** API tokens authenticate without a second step (made from a session with the
+  password again; ended by two-step changes); passkeys and single sign-on (open items).
 
 ## Content model
 
@@ -834,7 +879,8 @@ SQLite or several instances against one server behave the same.
 `corlith_kernel::paths` (module `paths`, a reserved name) wires them in.
 
 - **Resolution order.** Routes first; the router's fallback then resolves, for `GET`/`HEAD`
-  only: an **alias** (the request is re-dispatched to `/content/<id>` with the visitor's
+  only: a **listing's page** (see "Listings": its path was checked against every alias and
+  redirect when saved), then an **alias** (the request is re-dispatched to `/content/<id>` with the visitor's
   address kept as the page URL, so the item's own access check and page cache apply; a 404
   from it becomes the same 404 as an unknown path), then a **redirect** (an item target is
   checked for visibility first), then 404. Lookups use only the canonical form
@@ -905,11 +951,18 @@ applies them; `corlith_kernel::terms` (module `terms`) builds classification on 
   Plugins contribute none (see the open items).
 - **Field access**: `entity.view_fields`, `entity.<type>.view_fields`,
   `entity.<type>.<bundle>.view_fields` — *collect*, hide wins: payload `{entity_type, bundle, id,
-  entity (as stored), fields, context (the viewer, as list queries carry it), principal_class}`,
+  entity (as stored), original (for a translation, the item it is a version of, as stored;
+  else `null`), fields, context (the viewer, as list queries carry it), principal_class}`,
   reply `{"hidden": [field…]}`; a failing handler, a closed bus or a malformed reply hides every
   field. **Field access is a confidentiality boundary**, decided by one function
   (`display::visible_fields`, on the item as stored; for a new item on an unsaved one) that
-  every reader and writer goes through (eleventh review B2, B3, B5, B6): a hidden field is
+  every reader and writer goes through (eleventh review B2, B3, B5, B6). **A translation is
+  decided on its original as well** (fourteenth review E1): a field is visible on a
+  translation only where it is visible on the translation *and* on its original, hide wins,
+  per-language fields included — so a module keying on a shared value or the item's id hides
+  the field in every language, on pages, through the API, in files (`/files/<id>`), pieces,
+  previews and forms alike; a translation whose original is gone shows no field. A hidden
+  field is
   removed from the item before any prop of a page, any web API response (items, `expand`,
   revisions) or any file description and signed URL is built; entry forms do not offer it (so
   the edit form neither shows it nor takes a value for it, and the API answers 422 for one);
@@ -1060,7 +1113,11 @@ frontend's `Composer` are the editor.
   later saves move it along (a compare-and-swap on `entity.updated` from the revision each save
   replaced), and when due it publishes only if the item's revision is still the bound one —
   revision ids are compared, never clocks (thirteenth review D12). A manual unpublish of an item
-  cancels its pending publishes and its translations'. Setting, cancelling, performing and skipping are audited
+  cancels its pending publishes and its translations'. A pending **unpublish** runs whatever the
+  item holds then, also after a manual publish made since it was set; whether a manual publish
+  should cancel it is an open owner decision (thirteenth review D13, see the roadmap), so until
+  then the content form says so to whoever saves the item published
+  (`schedule::pending_unpublish_notice`). Setting, cancelling, performing and skipping are audited
   (`content.schedule.set|cancel|run|skip`). Times are stored in UTC and shown and entered in the
   site's time zone, the configuration document `editorial.settings` (`time_zone`, an IANA name;
   owned by `publishing.administer`, changed through the authority gate, audited
@@ -1133,8 +1190,13 @@ reserved name; `corlith-entity`'s `translation_of`; admin `Admin/Languages/Index
   the principal must be able to **view the original** (role permissions, `restrict_query` and
   the access hooks, as for the original itself); changing, adding or deleting a translation is a
   **change of the item**, so the original's `update` access hooks are asked; the hooks of a
-  translation receive `original` (as stored) beside `entity` (with its `langcode`); "own" is the
-  **original's current owner** (in lists `Original(Owner(account))`); and only someone who may
+  translation receive `original` (as stored) beside `entity` (with its `langcode`) — and so do
+  its field access hooks (`view_fields`, decided on the original as well: fourteenth review E1)
+  and `load` hooks (`{"entities": […], "originals": {translation id: original}}`; plugin
+  replies may not change `originals`); "own" is the
+  **original's current owner** (in lists `Original(Owner(account))`, for `edit_own` and
+  `delete_own` as for `translate_own`); deleting a translation, directly or in an original's
+  cascade, asks the original's `update` hooks; and only someone who may
   **edit the original** may publish a translation of an unpublished original. A translator never
   gains anything on the original. **What a translator sees of an unpublished original:
   nothing** — neither its values nor its translations nor their previews — unless they may view
@@ -1153,8 +1215,9 @@ reserved name; `corlith-entity`'s `translation_of`; admin `Admin/Languages/Index
   original — never a version the visitor may not view. A translation is shown *completed*
   (`translation::completed`, the only way to fill in shared values: the admin's live preview of
   a translation uses it too) with the original's shared values, under the item's id and creation
-  time, in its own language; each shared value only if the viewer may see that field **on the
-  original**, each per-language value only if they may see it on the translation. Public item
+  time, in its own language; each value — shared or per-language — only if the viewer may see
+  that field on the translation **and on the original** (one field access decision:
+  `display::visible_fields`). Public item
   pages, term pages, the
   front page and term listings (`localize`), menus and breadcrumbs use it; a translation's own
   `/content/<id>` answers with a 301 to its item's address in its language, once the visitor may
@@ -1167,7 +1230,18 @@ reserved name; `corlith-entity`'s `translation_of`; admin `Admin/Languages/Index
   language's (thirteenth review D4): an alias in a language's slot is unique against that slot
   and the site-wide one (another item's site-wide path is suffixed, never taken), a site-wide
   alias against every slot, and a manually managed redirect is refused at a path that is a page
-  in a slot that answers first.
+  in a slot that answers first. No single unique key holds that rule, so every alias and
+  redirect write first updates the `path_write_lock` row in its transaction: writes that take
+  a path are serialized across processes on every backend (fourteenth review E7). Pairs stored
+  before the rule are listed by `corlith db check-paths` (it fails while there is one; nothing
+  is changed: fourteenth review E8). **A language's alias names a version only to whoever may
+  view it** (fourteenth review E3): every address of an item in a language — links, menus, the
+  switcher, `hreflang`, the sitemap, the front page, redirects, `/fr/content/<id>`, a page's
+  own path and the pieces' conditions — is built by `translation::path_for`/`addresses_for`,
+  which use a translation's alias only for a principal who may view that translation (else the
+  item's site-wide alias); and a request for a language's alias resolves only for such a
+  principal (for anyone else it is an unknown path). An alias is still generated for an
+  unpublished translation, but shown to nobody who may not see it.
 - **Page cache.** `PageCache::render` keys every page by the task's language and declares its
   context with its source (`langcode@url`, or `langcode@header:accept-language`, which puts
   `Accept-Language` in `Vary` — whenever `Accept-Language` may choose, also when it chose
@@ -1275,7 +1349,16 @@ for the publisher-ledger rule at start.
   root and everything in it) and its keyboard focus outline (offset included) are `!important`
   inside the cascade layer `corlith-protect` (`app.css`). An important declaration in a layer
   beats every unlayered one, and theme stylesheets are unlayered (`@layer` is refused), so no
-  selector, specificity or order of a theme rule can beat them (thirteenth review D8). Custom
+  selector, specificity or order of a theme rule can beat them (thirteenth review D8). The
+  ring is also **painted** (fourteenth review E2): the focused element gets `clip-path: none`,
+  `filter: none`, `opacity: 1`, `visibility: visible` and `transition: none` in that layer
+  (transitions outrank even layered important declarations, so the focused element starts
+  none), and a rule about focus (`:focus`, `:focus-visible`, `:focus-within`, anywhere in its
+  selectors) may not set `clip-path`, `filter`, `mask`, `opacity`, `transition*` or
+  `visibility`. Reduced motion covers every pseudo-element a theme may style (`::marker`,
+  `::first-letter`, `::first-line`, `::placeholder`, `::selection`, `::before`, `::after`) and
+  resets animation and transition delays. Not covered: an ancestor's `overflow: hidden`
+  clipping a ring at its edge, or a theme hiding the focused element altogether. Custom
   properties named `--corlith-…` are the settings' and cannot be declared.
 
 ### Serving, and the content security policy
@@ -1291,7 +1374,10 @@ with `Cache-Control: public, max-age=31536000, immutable`, `X-Content-Type-Optio
 sandbox`. A file changed on disk after install fails its install digest and is not served. A
 miss compiles only the **site's** theme, one compile at a time per process, and a theme that
 cannot be read or compiled is remembered as such, so requests naming the other installed themes
-cannot make a process compile them in turn (thirteenth review D15); a previewed theme is
+cannot make a process compile them in turn (thirteenth review D15); a theme whose files could
+not be *read* is tried again after 30 s (a compile failure stands for those contents), and a
+request for a token stylesheet this process does not hold computes the site theme's at most
+once a second (fourteenth review E12); a previewed theme is
 compiled when its preview page is rendered (on another instance its files answer not found
 until then).
 
@@ -1321,12 +1407,17 @@ the frontend keeps the same links (`syncStyles`), removing them in the admin.
   (thirteenth review D17).
 - Settings are typed: colours `#rrggbb`, fonts from the theme's families or four generic stacks,
   options from the declared values, a logo that is a public raster image of the media library.
-  Every text pair (`text`/`background`, `text`/`surface`, `muted` on both, `link`/`background`,
+  Every text pair (`text`/`background`, `text`/`surface`, `muted` on both, `link` on both,
   `accent_text`/`accent`) must reach WCAG 2.2 AA (4.5:1), and the accent, which colours the
   keyboard focus ring, 3:1 on `background` and on `surface` (thirteenth review D24), when saved
   (refused below, not merely warned), and when applied (a stored document that fails, after an import or a theme upgrade,
   is not applied: the theme's own checked defaults stand). The theme's defaults are held to the
-  same rule at install.
+  same rule at install. **Corlith's own state colours** (field errors, the required marker,
+  invalid inputs, notices, buttons, borders) are written into the token sheets too, chosen for
+  the theme's background (`settings::state_colours`: the light or dark set by the background,
+  and each colour painted straight on the page held to 4.5:1 on the background and the surface,
+  else the theme's `text`), so a theme's background can never hide an error message on a
+  credential page (fourteenth review E4).
 - A **preview** is a session key (`theme_preview`) set by `POST /admin/themes/{id}/preview` for
   an account holding `themes.administer`, honoured only while it still holds it; visitors and
   other sessions never see it. Signed-in pages are never stored in or served from the page
@@ -1344,7 +1435,7 @@ The site's placements are one configuration document (`theme.placements`, owner
 the credential pages too; thirteenth review D10), independent of the theme: zones are a fixed vocabulary, so a piece in
 a zone the theme lacks is simply not shown. A placement has an id, a zone, an optional heading,
 a piece (`branding`, `menu`, `text`, `content` — an item of the `block` entity type in its
-`full` presentation —, `terms`, `listing` — a placeholder for the listing builder —, `plugin`),
+`full` presentation —, `terms`, `listing` — a listing's first results, see "Listings" —, `plugin`),
 an enabled flag and conditions (path patterns `/about` or `/blog/*`, optionally inverted; page
 kinds; content types of item pages; the viewer's roles; languages — the request's language,
 `RequestLanguage`, each named language one of the site's). Checked on save (shapes, bounds,
@@ -1361,7 +1452,10 @@ shown everywhere else), a term list restricted in its query and each term in the
 language (`translation::localize`), linked with that language's prefix, like the menus. A page's
 path, for the conditions and the cache, is its address without the language's URL prefix
 (`language::resolve::page_path`; an item page's: its address in the page's language), so `/fr/admin`
-is the admin and gets no theme. They reach a page in its `layout`
+is the admin and gets no theme. The page path is the path the router routed (`RoutedPath`,
+recorded by `resolve` before anything else runs), never derived from where the language came
+from: with an account's admin language preference `/fr/admin/…` is still the admin, error
+pages included (fourteenth review E5). They reach a page in its `layout`
 prop (`layout.zones`), and on sign-in and error pages in the `theme` shared prop
 (`theme.pieces`, for which the HTTP layer tells the shared props the page's component:
 `SharedProps::shared_for`); both are built per response, so pieces never enter the page cache.
@@ -1412,6 +1506,87 @@ other builds running): home page 135 151 bytes gzip in all (478 827 raw; the HTM
 133 037 bytes gzip (453 160 raw; the HTML document 2 285 gzip), render 15.2 ms and 15.9 ms.
 The theme's own stylesheet is 823 bytes gzip of that; the rest is the frontend's entry script,
 React and the page's chunk.
+
+## Listings (`corlith-listing`)
+
+*Written, awaiting independent verification.* The crate holds the definition, its checks, the
+compilation of criteria and visitor input and the feed documents (pure); `corlith_kernel::listings`
+(module `listings`, a reserved name) stores, checks, routes and runs listings; the admin's
+`Admin/Listings/*` pages, the public `Site/Listing` page and its feed, the `listing` piece and the
+web API's `/api/v1/listings/{name}/items` are their outputs. Guide: [guide/site-builders.md](guide/site-builders.md#listings-saved-queries-over-content).
+
+- **Definitions are configuration**: `listing.<name>` (`corlith_listing::Listing`), owned by the
+  restricted `listings.administer` (a listing's page takes a site path and its criteria decide
+  what is published together), changed only through the authority gate in one transaction with
+  the audit record (`listing.update` with before and after, `listing.delete`), exported and
+  imported. Every object refuses unknown keys. Checked alone by `ListingSchema` on every import
+  (bounds: 1–10 bundles, 30 criteria, groups 3 deep, 50 values in an `in`, 256 characters a text,
+  3 sort keys, pages of 1–50, at most 50 pages, 8 visitor filters with 50 choices, 6 visitor
+  sorts, 12 shown fields; plain-text labels; types `content` and `term` only), and against its
+  bundles — the import's or the stored ones — on save and import (every field named exists with
+  one type in all the listed bundles; a condition's operator and value suit the field's kind,
+  `corlith_entity::FieldKind`, the one classification the web API's filters share: formatted
+  text, JSON, files and images are never selected or sorted on; a term parameter names a term
+  reference field; the presentation exists for every bundle). The page path is held to the alias
+  rules (cleaned, canonical, no reserved prefix — `/listing` included —, not an alias in any
+  language's slot, not a redirect source, not another listing's path: the last re-checked under
+  the gate's lock); an import runs these on the gate's own connection.
+- **Criteria compile to restrictions, never to SQL text** (`corlith_listing::compile`): properties
+  to `Status`, `Owner`, `TitleContains`, `Created`/`Updated` (`TimeBound`, compared as the
+  backend's timestamps, clamped to what a column holds) and `Langcodes` (the original's language;
+  `page` is the request's, and the site language includes items written before languages,
+  `und`); fields to `Field` restrictions with typed values (numbers as numbers, ids as lower-case
+  hyphenated ids, times as RFC 3339) under their quantifier; groups to `AllOf`/`AnyOf`. The query
+  builder binds every value and every field name. The listing's bundles limit the query; the
+  criteria, the visitor's filters and the parameter are ANDed onto it with `restrict`.
+- **Visitor input** (`corlith_listing::input`): only the keys the definition declares (each a
+  machine name, never `page` or `sort`), each at most 100 characters (20 values for an `in`),
+  held to its choices, typed like a criterion; `sort` names a declared sort order; `page` is 1–50.
+  Pages read leniently — anything undeclared or invalid is dropped, never passed on — and the page
+  cache's key is the canonical form of what was used; the web API reads strictly (400 for
+  anything else).
+- **Every result passes the item's own view decision** (`listings::run`). The query runs through
+  `EntityAccess::query` (restricted in the database by role permissions and every
+  `restrict_query` handler), then each row, re-read as stored, goes through
+  `translation::shown`: `EntityAccess::allows` (the access hooks, deny wins; a translation only
+  where its original is visible) and the version the viewer sees in the page's language, with
+  the original's shared values only where the viewer may see them. Rows it refuses are left
+  out. While no `entity.access` handler is subscribed at any scope of the listing's bundles, the
+  database restriction *is* the decision and `total` counts exactly the visible rows; while one
+  is, rows are read in batches and checked one by one (at most `MAX_SCANNED`, 500, per request)
+  and no total is given (`null`: the database's count could include rows a hook denies; pages
+  then offer only previous and next).
+- **Field access** (the eleventh review's B3 rule, applied): `listings::prepare` refuses to run a
+  listing whose own criteria, sort or parameter use a field of a bundle with `view_fields`
+  handlers (it shows nothing; the preview says why), and withdraws visitor filters and sorts on
+  such fields (not offered; the web API refuses them). Each result is presented with the
+  viewer's field access like every item (`presented::present`, or `present_through` an ad-hoc
+  presentation of the chosen fields with their types' default presenters: the same field access,
+  reference resolution and `present` hooks).
+- **Outputs.** The page: the router's fallback resolves a listing's page path *before* aliases
+  (`listings::route`: the path, `<path>/<value>` when it takes a parameter, `<path>/feed` when it
+  has a feed) and re-dispatches to `/listing/<name>[/<value>|/feed]` with `ViaPath`; a direct visit
+  of the internal address answers 301 to the path (a spelling variant of the path too). A term
+  parameter must name a term of the field's sets the visitor may view (anything else 404, as its
+  page); an author parameter is any id (an unknown one lists nothing: whether an account exists is
+  not revealed). `Site/Listing` is built through `PageCache::render` (anonymous visitors only;
+  keyed by the path, the canonical input and the language; tagged with the listing, its bundles,
+  their lists, its items and the authority tag; the decision epoch moved by every entity write and
+  gate change keys it), with the layout of page kind `listing` (`LayoutPage::Listing`: the page's
+  title, description and `noindex`). Past the last page is the last page. The piece
+  (`themes::placements`, `PieceSpec::Listing { listing, limit }`) runs the listing for the viewer
+  in the page's language, no visitor input, at most `limit` results. The feed
+  (`listings::feed`) is built for the anonymous principal whatever the requester, carries titles,
+  addresses and times only, and is cached for anonymous visitors keyed by the epoch and language.
+  The web API read (`ListListingItems`) is the page's run for the token's or session's principal.
+- **Time-relative criteria** (`within_days`) are evaluated when the page is built: a cached page or
+  piece shows them as of then, for at most the page cache's lifetime (pieces: an hour).
+- **Not done** (open items): aggregation (counts, sums, grouping), relationships (conditions,
+  sorts or shown fields of the items a reference names, across entity types: a condition compares
+  a reference's ids only), map and calendar outputs, "available in
+  this language" criteria, listings of entity types other than content and terms, keyset paging,
+  batched access decisions, bundle renames carried into listings, configuration translation of a
+  listing's labels.
 
 ## Web API (`corlith-api`)
 

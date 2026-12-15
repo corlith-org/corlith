@@ -139,6 +139,8 @@ pub enum PageKind {
     Item,
     /// A term's page.
     Term,
+    /// A listing's page.
+    Listing,
     /// Error pages (not found, access denied, server errors).
     Error,
     /// Sign-in, sign-up and password pages. The theme's stylesheets are never loaded on
@@ -147,10 +149,11 @@ pub enum PageKind {
 }
 
 impl PageKind {
-    pub const ALL: [PageKind; 5] = [
+    pub const ALL: [PageKind; 6] = [
         PageKind::Home,
         PageKind::Item,
         PageKind::Term,
+        PageKind::Listing,
         PageKind::Error,
         PageKind::Account,
     ];
@@ -160,6 +163,7 @@ impl PageKind {
             PageKind::Home => "home",
             PageKind::Item => "item",
             PageKind::Term => "term",
+            PageKind::Listing => "listing",
             PageKind::Error => "error",
             PageKind::Account => "account",
         }
@@ -176,6 +180,7 @@ impl PageKind {
             "Site/Home" => Some(PageKind::Home),
             "Site/Entity" | "Site/Preview" => Some(PageKind::Item),
             "Site/Term" => Some(PageKind::Term),
+            "Site/Listing" => Some(PageKind::Listing),
             "Error" => Some(PageKind::Error),
             _ if component.starts_with("Auth/") => Some(PageKind::Account),
             _ => None,
@@ -230,6 +235,10 @@ mod tests {
             Some(PageKind::Account)
         );
         assert_eq!(PageKind::of_component("Error"), Some(PageKind::Error));
+        assert_eq!(
+            PageKind::of_component("Site/Listing"),
+            Some(PageKind::Listing)
+        );
         assert_eq!(PageKind::of_component("Admin/Dashboard"), None);
         assert_eq!(PageKind::of_component("Admin/Plugins/Page"), None);
         assert!(!PageKind::Account.themed_styles());

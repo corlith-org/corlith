@@ -18,7 +18,7 @@ use crate::db::{self, UniqueField, built, stamp};
 use crate::fair::HashClaim;
 use crate::notify::AccountNotifier;
 use crate::password::{PasswordHashing, Verification, check_password};
-use crate::throttle::{self, Admission, Limit};
+use crate::throttle::{self, Admission, ClientAdmission, Limit};
 use crate::{ANONYMOUS_ROLE, AUTHENTICATED_ROLE};
 
 /// Columns selected into a [`User`].
@@ -1187,7 +1187,6 @@ impl UserService {
         client_ip: Option<IpAddr>,
     ) -> Result<LoginOutcome> {
         let typed = fold(identifier.trim());
-        let ip = client_ip.map(throttle::ip_bucket);
         let mut select = select_users();
         let found: Option<Credentials> = self
             .db
@@ -1207,37 +1206,19 @@ impl UserService {
         };
 
         let now = Utc::now();
-        let limit = self.login_limit();
-        let attempt = match throttle::admit(&self.db, &limit, &key, ip.as_deref(), now).await? {
-            Admission::Admitted(attempt) => attempt,
-            Admission::Throttled(retry_after) => {
-                tracing::warn!(key = %key, ip = ?ip, "login throttled");
-                return Ok(LoginOutcome::Throttled { retry_after });
-            }
-        };
-        // The client's network as a whole (ninth review Z4), counted like the rest: a failure
-        // stays, anything else is forgotten.
-        let network = client_ip.map(throttle::network_bucket);
-        let network_limit = self.network_limit();
-        let network_attempt = match &network {
-            Some(network) => {
-                match throttle::admit(&self.db, &network_limit, network, None, now).await? {
-                    Admission::Admitted(id) => Some(id),
-                    Admission::Throttled(retry_after) => {
-                        throttle::forget(&self.db, attempt).await?;
-                        tracing::warn!(network = %network, "login throttled for the network");
-                        return Ok(LoginOutcome::Throttled { retry_after });
-                    }
+        let limit = self.credential_limit(throttle::LOGIN);
+        // The client's network as a whole too (ninth review Z4), counted like the rest: a
+        // failure stays, anything else is forgotten.
+        let network_limit = self.network_limit(throttle::LOGIN_NETWORK);
+        let attempt =
+            match throttle::admit_client(&self.db, &limit, &network_limit, &key, client_ip, now)
+                .await?
+            {
+                ClientAdmission::Admitted(attempt) => attempt,
+                ClientAdmission::Throttled(retry_after) => {
+                    return Ok(LoginOutcome::Throttled { retry_after });
                 }
-            }
-            None => None,
-        };
-        let forget_network = || async {
-            match network_attempt {
-                Some(id) => throttle::forget(&self.db, id).await,
-                None => Ok(()),
-            }
-        };
+            };
 
         let hashing = &self.config.hashing;
         // The client, its network and the account each hold only their share of hashing,
@@ -1261,8 +1242,7 @@ impl UserService {
             // an account or an unknown name alike, so the attempt counts against nobody and
             // the answer is the same: retry shortly.
             Err(error) if crate::password::is_hashing_busy(&error) => {
-                throttle::forget(&self.db, attempt).await?;
-                forget_network().await?;
+                attempt.forget(&self.db).await?;
                 tracing::warn!("login answered busy: password hashing is saturated");
                 return Ok(LoginOutcome::Throttled {
                     retry_after: LOGIN_BUSY_RETRY,
@@ -1274,15 +1254,15 @@ impl UserService {
             Some(found) if verified != Verification::Invalid && found.may_log_in() => found,
             _ => {
                 // The attempt stays recorded: it is the failure.
-                throttle::prune(&self.db, &limit, now).await?;
-                throttle::prune(&self.db, &network_limit, now).await?;
+                attempt
+                    .failed(&self.db, &limit, &network_limit, now)
+                    .await?;
                 return Ok(LoginOutcome::Failed);
             }
         };
 
         let id = found.user.id;
-        throttle::clear(&self.db, throttle::LOGIN, &key).await?;
-        forget_network().await?;
+        attempt.succeeded(&self.db, throttle::LOGIN, &key).await?;
         if verified == Verification::ValidNeedsRehash {
             // A busy rehash is left for a later login: the password was checked.
             match hashing
@@ -1326,11 +1306,11 @@ impl UserService {
         })
     }
 
-    /// The per-network budget of login failures (ninth review Z4).
-    fn network_limit(&self) -> Limit {
+    /// The per-network budget of failures of `action` (ninth review Z4).
+    pub(crate) fn network_limit(&self, action: &'static str) -> Limit {
         let throttle = &self.config.throttle;
         Limit {
-            action: throttle::LOGIN_NETWORK,
+            action,
             max_per_key: std::cmp::max(
                 throttle.max_failures_per_network,
                 throttle.max_failures_per_ip,
@@ -1340,10 +1320,12 @@ impl UserService {
         }
     }
 
-    fn login_limit(&self) -> Limit {
+    /// The per-key and per-client budget of failed credential checks of `action` (passwords
+    /// at login, second-step codes).
+    pub(crate) fn credential_limit(&self, action: &'static str) -> Limit {
         let throttle = &self.config.throttle;
         Limit {
-            action: throttle::LOGIN,
+            action,
             max_per_key: throttle.max_failures_per_identifier,
             max_per_ip: throttle.max_failures_per_ip,
             window: throttle.window,

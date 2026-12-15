@@ -78,6 +78,7 @@ async fn check_references(ctx: &AppContext, placements: &Placements) -> Result<V
         .map(|menu| menu.name.to_string())
         .collect();
     let installed = ctx.plugins.list().await?;
+    let listings = crate::listings::stored(ctx).await?;
     for placement in &placements.placements {
         let at = format!("placements.{}", placement.id);
         // A language condition names one of the site's languages (codes are stored lower case).
@@ -140,7 +141,18 @@ async fn check_references(ctx: &AppContext, placements: &Placements) -> Result<V
                     );
                 }
             }
-            PieceSpec::Branding { .. } | PieceSpec::Text { .. } | PieceSpec::Listing { .. } => {}
+            PieceSpec::Listing { listing, .. } => {
+                if !listings
+                    .iter()
+                    .any(|known| known.name.as_str() == listing.as_str())
+                {
+                    errors.add(
+                        format!("{at}.listing"),
+                        format!("`{listing}` is not a listing"),
+                    );
+                }
+            }
+            PieceSpec::Branding { .. } | PieceSpec::Text { .. } => {}
         }
     }
     Ok(errors)
@@ -208,9 +220,9 @@ async fn resolve_piece(
         PieceSpec::Text { text } => {
             shared(json!({ "kind": "text", "id": id, "title": title(placement), "text": text }))
         }
-        PieceSpec::Listing { label } => shared(
-            json!({ "kind": "listing", "id": id, "title": title(placement), "label": label }),
-        ),
+        PieceSpec::Listing { listing, limit } => {
+            listing_piece(ctx, principal, page, placement, listing, *limit).await
+        }
         PieceSpec::Menu { menu } => {
             if menus.is_none() {
                 *menus = Some(crate::paths::resolved_menus(ctx, principal).await?);
@@ -349,6 +361,89 @@ async fn resolve_piece(
     }
 }
 
+/// A listing piece: the first `limit` results of listing `name` for `principal` in the page's
+/// language — each through the listing's own view decision and the viewer's field access
+/// (`crate::listings::run`), shown as the listing shows results — linked in that language.
+/// Left out when the listing is gone, cannot run or has nothing to show the viewer.
+async fn listing_piece(
+    ctx: &AppContext,
+    principal: &Principal,
+    page: &PageContext<'_>,
+    placement: &Placement,
+    name: &MachineName,
+    limit: u8,
+) -> Result<Option<Resolved>> {
+    let listing = match crate::listings::get(ctx, name.as_str()).await {
+        Ok(listing) => listing,
+        Err(Error::NotFound(_)) => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let prepared = crate::listings::prepare(ctx, &listing).await?;
+    if prepared.unavailable.is_some() {
+        return Ok(None);
+    }
+    let input = corlith_listing::VisitorInput::default();
+    let request = crate::listings::Request {
+        input: &input,
+        parameter: None,
+        limit: Some(u32::from(limit)),
+        language: Some(page.language),
+    };
+    let results = crate::listings::run(ctx, principal, &prepared, &request).await?;
+    if results.items.is_empty() {
+        return Ok(None);
+    }
+    let shown = crate::listings::show(ctx, principal, &prepared, &results).await?;
+    let trees: Vec<corlith_display::tree::RenderTree> = shown
+        .trees
+        .values()
+        .filter_map(|tree| serde_json::from_value(tree.clone()).ok())
+        .collect();
+    let fields: std::collections::BTreeMap<uuid::Uuid, Map<String, Value>> = shown
+        .items
+        .iter()
+        .map(|item| (item.id, item.fields.clone()))
+        .collect();
+    let (markup, mut urls) = crate::presented::finish(ctx, &trees, &fields).await?;
+    // The items' own addresses, in the page's language.
+    let ids: Vec<uuid::Uuid> = shown.items.iter().map(|item| item.id).collect();
+    let own = crate::listings::addresses(
+        ctx,
+        principal,
+        listing.entity_type.as_str(),
+        &ids,
+        page.language,
+    )
+    .await?;
+    if let Value::Object(urls) = &mut urls {
+        urls.extend(own);
+    }
+    let languages = ctx.languages.settings().await?;
+    let items: Vec<Value> = shown
+        .items
+        .iter()
+        .map(|item| {
+            json!({ "id": item.id, "title": item.title, "bundle": item.bundle, "langcode": item.langcode })
+        })
+        .collect();
+    Ok(Some(Resolved {
+        piece: json!({
+            "kind": "listing",
+            "id": placement.id,
+            "title": title(placement),
+            "listing": crate::listings::describe(&prepared, page.language, &languages),
+            "items": items,
+            "displays": shown.trees,
+            "markup": markup,
+            "media": Value::Object(shown.media.files.clone()),
+            "urls": urls,
+            "more": results.more,
+        }),
+        // A private file is shown only after an access check, per viewer.
+        shareable: !shown.media.private,
+    }))
+}
+
 /// The pieces of every zone for `page` and `principal`, by zone name, in order, and whether
 /// the result may be shared between anonymous visitors.
 async fn compute(
@@ -481,6 +576,15 @@ pub(crate) async fn for_layout(
             };
             pieces(ctx, principal, &page_context(&path, kind, None, code)).await
         }
+        LayoutPage::Listing { path, .. } => {
+            let path = path.to_lowercase();
+            pieces(
+                ctx,
+                principal,
+                &page_context(&path, PageKind::Listing, None, code),
+            )
+            .await
+        }
         LayoutPage::Entity { entity } => {
             let bundle = entity.get("bundle").and_then(Value::as_str);
             let id = entity
@@ -489,7 +593,7 @@ pub(crate) async fn for_layout(
                 .and_then(|id| uuid::Uuid::parse_str(id).ok());
             // The item's address in the page's language (as the visitor reached it).
             let path = match id {
-                Some(id) => crate::paths::item_address(ctx, id, code)
+                Some(id) => crate::language::translation::path_for(ctx, principal, id, code)
                     .await?
                     .to_lowercase(),
                 None => "/".to_owned(),

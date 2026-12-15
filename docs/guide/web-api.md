@@ -237,6 +237,37 @@ curl -X DELETE -H "Authorization: Bearer $T" \
 - An item you may not even see answers `404` to a change, delete or history request — never
   `403`, which would reveal it exists. `403` means you can see it but not change it.
 
+## Listings
+
+A [listing](site-builders.md#listings-saved-queries-over-content) whose definition offers the
+web API (*Web API* in its form, `api: true`) is read at `GET /api/v1/listings/{name}/items`;
+any other name answers `404 not_found`.
+
+```sh
+curl -H "Authorization: Bearer $T" \
+  "https://site.example/api/v1/listings/news/items?topic=0193a1b2-c3d4-7e8f-9a0b-1c2d3e4f5a6b&sort=newest"
+```
+
+| Parameter | |
+|---|---|
+| `<filter key>` | a visitor filter the listing declares, by its key, with the value its page takes (text; a number; `true`/`false`; a date `YYYY-MM-DD` or an RFC 3339 time; an id; for a filter of several values, comma-separated, at most 20) |
+| `sort` | one of the listing's visitor sort orders, by key (default: the listing's own order) |
+| `param` | the value of its address parameter (a term or account id); required when the listing requires one, refused when it has none |
+| `cursor` | the previous page's `next_cursor`, with the same other parameters |
+
+Anything else — another parameter, `page`, `limit`, a filter or sort the listing does not
+declare, a value that does not fit — is refused with `400 invalid_query`, never ignored. The page
+size is the listing's.
+
+The answer is `{"listing", "items", "total", "next_cursor"}`, items in the shape of
+`/types/{type}/items` (with your field access). The listing runs exactly as its page does for
+you: restricted in the database to what you may view, then every item through the same decision
+as `GET …/items/{id}` (access hooks included), in the version you see in the request's language.
+`total` is `null` while a module or plugin decides access on single items of the listing's types
+(the database's count could include items it hides). A term parameter you may not view answers
+`404`. Visitor filters and sorts on a field some callers may not see are not offered: naming one
+is `400`.
+
 ## Accounts, menus and paths
 
 | Operation | Path |

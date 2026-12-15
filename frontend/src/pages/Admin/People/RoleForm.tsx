@@ -15,10 +15,16 @@ export default function RoleForm({ role, can_set_admin }: RoleFormProps) {
     label: role?.label ?? "",
     weight: role?.weight ?? 0,
     is_admin: role?.is_admin ?? false,
+    two_step_required: role?.two_step_required ?? false,
   });
   // The machine name follows the label until edited by hand (new roles only).
   const [nameTouched, setNameTouched] = useState(false);
-  form.transform(({ name, ...rest }): RolePayload => (role ? rest : { name, ...rest }));
+  const anonymous = role?.name === "anonymous";
+  // The visitor role cannot sign in, so it takes no requirement: leave it out of the request.
+  form.transform(({ name, two_step_required, ...rest }): RolePayload => {
+    const body: RolePayload = anonymous ? rest : { ...rest, two_step_required };
+    return role ? body : { name, ...body };
+  });
   const onSubmit = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (role) {
@@ -95,6 +101,17 @@ export default function RoleForm({ role, can_set_admin }: RoleFormProps) {
           disabled={adminLocked}
           onCheckedChange={(checked) => {
             form.set("is_admin", checked);
+          }}
+        />
+        <CheckboxField
+          id="two_step_required"
+          label="Require two-step sign-in"
+          description="Members must sign in with an authenticator app as well as their password; members without one set it up at their next sign-in."
+          errors={form.error("two_step_required")}
+          checked={form.data.two_step_required}
+          disabled={anonymous}
+          onCheckedChange={(checked) => {
+            form.set("two_step_required", checked);
           }}
         />
         <div className="form__actions">

@@ -77,9 +77,9 @@ impl PermissionMatrix {
 /// Roles and their permission grants. Grants are validated against the registry.
 #[derive(Debug, Clone)]
 pub struct RoleService {
-    db: Db,
+    pub(crate) db: Db,
     registry: Arc<PermissionRegistry>,
-    mint: Option<crate::gate::MintId>,
+    pub(crate) mint: Option<crate::gate::MintId>,
 }
 
 impl RoleService {

@@ -45,6 +45,14 @@ pub enum LayoutPage<'a> {
     Entity { entity: &'a Value },
     /// Another public page at `path` (canonical, internal), titled `title` (a term's page).
     Page { path: &'a str, title: &'a str },
+    /// A listing's page at `path` (canonical, as the visitor reached it), with its own page
+    /// metadata.
+    Listing {
+        path: &'a str,
+        title: &'a str,
+        description: &'a str,
+        noindex: bool,
+    },
 }
 
 /// What a visible item shows in a menu.
@@ -74,13 +82,12 @@ async fn visible_items(
             .query(principal, ids_query(chunk.to_vec())?)
             .await?;
         let found: Vec<Uuid> = page.items.iter().map(|item| item.id).collect();
-        let addresses: HashMap<Uuid, String> = ctx
-            .paths
-            .addresses_in(&found, &code)
-            .await?
-            .into_iter()
-            .map(|(id, path)| (id, languages.localized_path(&code, &path)))
-            .collect();
+        let addresses: HashMap<Uuid, String> =
+            crate::language::translation::addresses_for(ctx, principal, &found, &code)
+                .await?
+                .into_iter()
+                .map(|(id, path)| (id, languages.localized_path(&code, &path)))
+                .collect();
         let items = crate::language::translation::localize(ctx, principal, page.items).await?;
         for item in items {
             if let Some(href) = addresses.get(&item.id) {
@@ -258,18 +265,6 @@ fn crumb(title: &str, href: Option<&str>) -> Value {
     json!({ "title": title, "href": href })
 }
 
-/// The address of item `id` in language `code` (decoded: an alias as stored, else
-/// `/content/<id>`), without the language's prefix.
-pub(crate) async fn address(ctx: &AppContext, id: Uuid, code: &str) -> Result<String> {
-    Ok(match ctx.paths.alias_of_in(id, code).await? {
-        Some(alias) => alias,
-        None => match ctx.paths.alias_of(id).await? {
-            Some(alias) => alias,
-            None => format!("/content/{}", id.hyphenated()),
-        },
-    })
-}
-
 /// Breadcrumbs from the alias hierarchy: every proper prefix of `alias` that is an alias of an
 /// item the visitor may view.
 async fn path_crumbs(ctx: &AppContext, principal: &Principal, alias: &str) -> Result<Vec<Value>> {
@@ -335,7 +330,9 @@ async fn layout_without_zones(
     let (name, bundle) = match page {
         LayoutPage::Home => ("home".to_owned(), None),
         // Titled by the caller: built per request.
-        LayoutPage::Page { .. } => return build_layout(ctx, principal, page).await,
+        LayoutPage::Page { .. } | LayoutPage::Listing { .. } => {
+            return build_layout(ctx, principal, page).await;
+        }
         LayoutPage::Entity { entity } => (
             entity
                 .get("id")
@@ -402,19 +399,27 @@ async fn build_layout(
     let (code, languages) = language_now(ctx).await?;
     let mut menus = resolved_menus(ctx, principal).await?;
     let page_title = match page {
-        LayoutPage::Page { title, .. } => Some(clean_text(title, MAX_TITLE_CHARS)),
+        LayoutPage::Page { title, .. } | LayoutPage::Listing { title, .. } => {
+            Some(clean_text(title, MAX_TITLE_CHARS))
+        }
         _ => None,
     };
     let (path, item, entity) = match page {
         LayoutPage::Home => ("/".to_owned(), None, None),
-        LayoutPage::Page { path, .. } => (path.to_owned(), None, None),
+        LayoutPage::Page { path, .. } | LayoutPage::Listing { path, .. } => {
+            (path.to_owned(), None, None)
+        }
         LayoutPage::Entity { entity } => {
             let id = entity
                 .get("id")
                 .and_then(Value::as_str)
                 .and_then(|id| Uuid::parse_str(id).ok())
                 .ok_or_else(|| Error::internal("an entity page without an id"))?;
-            (address(ctx, id, &code).await?, Some(id), Some(entity))
+            (
+                crate::language::translation::path_for(ctx, principal, id, &code).await?,
+                Some(id),
+                Some(entity),
+            )
         }
     };
     let spelled = languages.localized_path(&code, &corlith_paths::encode(&path));
@@ -447,7 +452,8 @@ async fn build_layout(
         breadcrumbs.push(crumb(title, None));
     }
     let canonical_url = ctx.paths.absolute(&spelled);
-    let (alternates, switcher) = language_links(ctx, &languages, &code, &path, item).await?;
+    let (alternates, switcher) =
+        language_links(ctx, principal, &languages, &code, &path, item).await?;
     let (title, description, noindex, kind) = match (entity, item) {
         (Some(entity), Some(id)) => {
             let meta = ctx.paths.item_meta(id).await?;
@@ -514,7 +520,19 @@ async fn build_layout(
             (title, description, meta.noindex, "article")
         }
         _ => match page_title {
-            Some(title) => (title, String::new(), false, "website"),
+            Some(title) => match page {
+                LayoutPage::Listing {
+                    description,
+                    noindex,
+                    ..
+                } => (
+                    title,
+                    clean_text(description, MAX_DESCRIPTION_CHARS),
+                    noindex,
+                    "website",
+                ),
+                _ => (title, String::new(), false, "website"),
+            },
             None => (
                 clean_text(&site.name, MAX_TITLE_CHARS),
                 String::new(),
@@ -550,10 +568,14 @@ async fn build_layout(
 
 /// The `hreflang` alternates of a page at `path` (decoded, unprefixed) and the language
 /// switcher's links. An item's alternates name only the languages it has a published version
-/// in that a visitor who is not signed in may view (its original's, its translations'); every
-/// other page exists in every enabled language. `x-default` is the site language's address.
+/// in that a visitor who is not signed in may view (its original's, its translations'), at
+/// the addresses such a visitor is shown; every other page exists in every enabled language.
+/// `x-default` is the site language's address. The switcher links each language at the
+/// address `principal` is shown there: a translation's own alias only to whoever may view it
+/// (fourteenth review E3).
 async fn language_links(
     ctx: &AppContext,
+    principal: &Principal,
     languages: &crate::language::LanguageSettings,
     code: &str,
     path: &str,
@@ -563,14 +585,17 @@ async fn language_links(
         return Ok((Vec::new(), Vec::new()));
     }
     let mut versions: Option<Vec<String>> = None;
-    if let Some(id) = item {
-        let anonymous = ctx.access.principal_for_session(None, 0).await?;
+    let anonymous = match item {
+        Some(_) => Some(ctx.access.principal_for_session(None, 0).await?),
+        None => None,
+    };
+    if let (Some(id), Some(anonymous)) = (item, &anonymous) {
         let original = ctx.entities.get_raw(id).await?;
         let mut found = Vec::new();
         if ctx
             .entity_access
             .allows(
-                &anonymous,
+                anonymous,
                 crate::Operation::View,
                 &crate::Target::entity(&original),
             )
@@ -584,7 +609,7 @@ async fn language_links(
             if ctx
                 .entity_access
                 .allows(
-                    &anonymous,
+                    anonymous,
                     crate::Operation::View,
                     &crate::Target::entity(&translation),
                 )
@@ -598,12 +623,15 @@ async fn language_links(
     let mut alternates = Vec::new();
     let mut switcher = Vec::new();
     for language in languages.enabled() {
-        let target = match item {
-            Some(id) => languages.localized_path(
-                &language.code,
-                &ctx.paths.address_in(id, &language.code).await?,
+        let (target, public) = match (item, &anonymous) {
+            (Some(id), Some(anonymous)) => (
+                crate::language::translation::address(ctx, principal, id, &language.code).await?,
+                crate::language::translation::address(ctx, anonymous, id, &language.code).await?,
             ),
-            None => languages.localized_path(&language.code, &corlith_paths::encode(path)),
+            _ => {
+                let target = languages.localized_path(&language.code, &corlith_paths::encode(path));
+                (target.clone(), target)
+            }
         };
         let available = versions
             .as_ref()
@@ -611,12 +639,12 @@ async fn language_links(
         if available {
             alternates.push(json!({
                 "hreflang": language.code,
-                "href": ctx.paths.absolute(&target),
+                "href": ctx.paths.absolute(&public),
             }));
             if language.code == languages.default {
                 alternates.push(json!({
                     "hreflang": "x-default",
-                    "href": ctx.paths.absolute(&target),
+                    "href": ctx.paths.absolute(&public),
                 }));
             }
         }
@@ -632,8 +660,13 @@ async fn language_links(
     Ok((alternates, switcher))
 }
 
-/// `Site/Home`'s `urls` prop: each listed item's address (alias, else `/content/<id>`).
-pub async fn home_urls(ctx: &AppContext, props: &Map<String, Value>) -> Result<Value> {
+/// `Site/Home`'s `urls` prop: each listed item's address for `principal` (alias, else
+/// `/content/<id>`).
+pub async fn home_urls(
+    ctx: &AppContext,
+    principal: &Principal,
+    props: &Map<String, Value>,
+) -> Result<Value> {
     let ids: Vec<Uuid> = props
         .get("items")
         .and_then(|items| items.get("items"))
@@ -647,7 +680,8 @@ pub async fn home_urls(ctx: &AppContext, props: &Map<String, Value>) -> Result<V
         })
         .unwrap_or_default();
     let (code, languages) = language_now(ctx).await?;
-    let addresses = ctx.paths.addresses_in(&ids, &code).await?;
+    let addresses =
+        crate::language::translation::addresses_for(ctx, principal, &ids, &code).await?;
     Ok(Value::Object(
         addresses
             .into_iter()

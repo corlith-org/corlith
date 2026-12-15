@@ -259,7 +259,10 @@ carries and what a handler's reply can do. The rule (enforced in one place,
   refused (through a vetoing hook, that fails the operation).
 - Displaying and editing items have three entity events of their own (see
   `docs/ARCHITECTURE.md`, "Display"): `entity.<type>[.<bundle>].view_fields` (*collect*: reply
-  `{"hidden": ["field", …]}` to hide fields from the viewer; a failure hides every field),
+  `{"hidden": ["field", …]}` to hide fields from the viewer; a failure hides every field; for a
+  translation the payload carries its `original`, and a field hidden on the original is hidden
+  on every translation whatever the reply about the translation; `entity.load` payloads carry
+  `originals`, keyed by translation id, which a reply may not change),
   `entity.<type>[.<bundle>].present` (*alter*: the reply's `items` may be reordered, left out,
   and given a plain-text `label` or `note`, a `label_position` and an `emphasis` from a fixed
   set; any other change — a key not offered, a value list, markup — refuses the reply and the

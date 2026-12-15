@@ -306,6 +306,14 @@ pub async fn resolve(State(ctx): State<AppContext>, mut request: Request, next: 
         Ok(decided) => decided,
         Err(Unroutable) => return HttpError::from(Error::not_found("page")).into_response(),
     };
+    // The path the site's routes see, whatever later decides the language (an admin
+    // preference) or rewrites the URI (an alias): what [`page_path`] answers.
+    let routed = RoutedPath(
+        stripped
+            .clone()
+            .unwrap_or_else(|| request.uri().path().to_owned()),
+    );
+    request.extensions_mut().insert(routed);
     if let Some(path) = stripped {
         let original = request.uri().clone();
         let rewritten = match original.query() {
@@ -350,9 +358,21 @@ pub fn unprefixed<'a>(language: &RequestLanguage, path: &'a str) -> std::borrow:
     }
 }
 
+/// The path of a request as the site's routes see it: the visitor's path without the URL
+/// prefix of the language it named (`/fr/admin` → `/admin`), recorded by [`resolve`] before
+/// anything else may change the request's language or rewrite its URI.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RoutedPath(pub String);
+
 /// The path of the page `parts` asks for, as the visitor spelled it but without the language's
-/// URL prefix (an alias stays an alias: the original URI where routing rewrote it).
+/// URL prefix (an alias stays an alias: the original URI where routing rewrote it). Decided on
+/// the path the router routed ([`RoutedPath`]), never on the language's source: with an admin
+/// language preference the language comes from the account, yet `/fr/admin` is still the
+/// admin (fourteenth review E5).
 pub fn page_path(parts: &Parts) -> String {
+    if let Some(RoutedPath(path)) = parts.extensions.get::<RoutedPath>() {
+        return path.clone();
+    }
     let path = parts
         .extensions
         .get::<OriginalUri>()
@@ -597,6 +617,25 @@ mod tests {
             .expect("request")
             .into_parts();
         assert_eq!(page_path(&bare), "/fr/x");
+
+        // Whatever chose the language afterwards (an admin preference), the routed path holds.
+        let mut request = axum::http::Request::builder()
+            .uri("/admin/nope")
+            .body(())
+            .expect("request");
+        request
+            .extensions_mut()
+            .insert(OriginalUri("/fr/admin/nope".parse().expect("uri")));
+        request
+            .extensions_mut()
+            .insert(RoutedPath("/admin/nope".to_owned()));
+        let (preferred, _) = decide(&settings, "/x", &HeaderMap::new()).expect("ok");
+        request.extensions_mut().insert(RequestLanguage {
+            source: LanguageSource::Preference,
+            ..preferred
+        });
+        let (parts, ()) = request.into_parts();
+        assert_eq!(page_path(&parts), "/admin/nope");
     }
 
     #[test]

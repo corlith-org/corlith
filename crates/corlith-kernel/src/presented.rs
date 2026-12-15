@@ -57,16 +57,70 @@ pub async fn present_as(
     bundle: &Bundle,
     name: &str,
 ) -> Result<Presented> {
+    present_with(
+        ctx,
+        principal,
+        entity,
+        decided_on,
+        bundle,
+        Through::Named(name),
+    )
+    .await
+}
+
+/// `entity` through `presentation` itself (not a stored one): a listing's table or list of
+/// chosen fields. Field access decided on the item as stored, as [`present`] does.
+pub async fn present_through(
+    ctx: &AppContext,
+    principal: &corlith_auth::Principal,
+    entity: &Entity,
+    bundle: &Bundle,
+    presentation: &corlith_display::Presentation,
+) -> Result<Presented> {
+    let stored = ctx.entities.get_raw(entity.id).await?;
+    present_with(
+        ctx,
+        principal,
+        entity,
+        &stored,
+        bundle,
+        Through::Given(presentation),
+    )
+    .await
+}
+
+/// Which presentation an item is shown through.
+enum Through<'a> {
+    Named(&'a str),
+    Given(&'a corlith_display::Presentation),
+}
+
+async fn present_with(
+    ctx: &AppContext,
+    principal: &corlith_auth::Principal,
+    entity: &Entity,
+    decided_on: &Entity,
+    bundle: &Bundle,
+    through: Through<'_>,
+) -> Result<Presented> {
     let visible = ctx
         .display
         .visible_fields(principal, decided_on, bundle)
         .await?;
     let mut shown = entity.clone();
     shown.fields.retain(|field, _| visible.contains(field));
-    let tree = ctx
-        .display
-        .render(ctx, principal, &shown, bundle, name, &visible)
-        .await?;
+    let tree = match through {
+        Through::Named(name) => {
+            ctx.display
+                .render(ctx, principal, &shown, bundle, name, &visible)
+                .await?
+        }
+        Through::Given(presentation) => {
+            ctx.display
+                .render_presentation(ctx, principal, &shown, bundle, presentation, &visible)
+                .await?
+        }
+    };
     // Only what the tree shows goes into the page.
     let in_tree: BTreeSet<&str> = tree.field_names().into_iter().collect();
     shown

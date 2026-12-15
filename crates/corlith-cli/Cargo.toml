@@ -24,6 +24,7 @@ corlith-theme.workspace = true
 corlith-ai.workspace = true
 corlith-kernel.workspace = true
 corlith-mail.workspace = true
+corlith-paths.workspace = true
 corlith-admin.workspace = true
 serde_json.workspace = true
 uuid.workspace = true
@@ -41,6 +42,7 @@ corlith-auth = { workspace = true, features = ["testing"] }
 corlith-ai = { workspace = true, features = ["testing"] }
 corlith-kernel = { workspace = true, features = ["testing"] }
 corlith-db.workspace = true
+corlith-listing.workspace = true
 corlith-mail = { workspace = true, features = ["auth", "testing"] }
 corlith-plugin = { workspace = true, features = ["testing"] }
 ed25519-dalek.workspace = true

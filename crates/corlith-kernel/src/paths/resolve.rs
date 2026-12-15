@@ -133,11 +133,63 @@ async fn resolve(ctx: &AppContext, direct: Router, request: Request) -> Result<R
         return Ok(not_found());
     }
 
-    if let Some(alias) = ctx
+    // A listing's page (its path was checked against every alias and redirect when saved).
+    if let Some(routed) = crate::listings::route(ctx, &found.canonical).await? {
+        if found.variant {
+            let spelled = match &routed.rest {
+                crate::listings::Rest::Page => routed.path.clone(),
+                crate::listings::Rest::Value(value) => format!("{}/{value}", routed.path),
+                crate::listings::Rest::Feed => {
+                    format!("{}/{}", routed.path, crate::listings::FEED_SEGMENT)
+                }
+            };
+            return Ok(redirect(
+                StatusCode::MOVED_PERMANENTLY,
+                &localized(ctx, &language, &encode(&spelled)).await?,
+            ));
+        }
+        let internal = match parts.uri.query() {
+            Some(query) => format!("{}?{query}", routed.internal()),
+            None => routed.internal(),
+        };
+        let original = parts.uri.clone();
+        parts.uri = internal
+            .parse::<Uri>()
+            .map_err(|_| Error::internal("an internal path did not parse"))?;
+        if parts.extensions.get::<OriginalUri>().is_none() {
+            parts.extensions.insert(OriginalUri(original));
+        }
+        parts
+            .extensions
+            .insert(crate::listings::ViaPath(found.canonical.clone()));
+        let response = direct
+            .oneshot(Request::from_parts(parts, body))
+            .await
+            .unwrap_or_else(|never| match never {});
+        if response.status() == StatusCode::NOT_FOUND {
+            return Ok(not_found());
+        }
+        return Ok(response);
+    }
+
+    // A language's own alias (a translation's) answers only for a visitor who may view that
+    // translation; for anyone else it is an unknown path (fourteenth review E3: its slug comes
+    // from a title that may be under embargo).
+    let in_slot = ctx
         .paths
-        .alias_at_in(&found.canonical, &language.code)
-        .await?
+        .alias_in_slot(&found.canonical, &language.code)
+        .await?;
+    if let Some(hit) = &in_slot
+        && !crate::language::translation::slot_shown(ctx, &principal, hit.entity_id, &language.code)
+            .await?
     {
+        return Ok(not_found());
+    }
+    let alias = match in_slot {
+        Some(hit) => Some(hit),
+        None => ctx.paths.alias_at(&found.canonical).await?,
+    };
+    if let Some(alias) = alias {
         if alias.entity_type != crate::CONTENT {
             return Ok(not_found());
         }
@@ -208,7 +260,7 @@ async fn resolve(ctx: &AppContext, direct: Router, request: Request) -> Result<R
                     return Ok(not_found());
                 }
                 // The item's address in the request's language (its prefix and alias).
-                crate::language::translation::address(ctx, *id, &language.code).await?
+                crate::language::translation::address(ctx, &principal, *id, &language.code).await?
             }
         };
         ctx.paths.count_hit(stored.id);
@@ -235,18 +287,20 @@ pub fn moved_to(location: &str) -> Response {
     redirect(StatusCode::MOVED_PERMANENTLY, location)
 }
 
-/// `/content/<id>` of an item that has an alias: 301 to the alias, unless the request came
-/// through the alias (call after the item's page was rendered, so access was checked).
-pub async fn internal_redirect(ctx: &AppContext, via: &Via, id: Uuid) -> Result<Option<Response>> {
+/// `/content/<id>` of an item that has an alias: 301 to the alias (its alias in the request's
+/// language only when `principal` may view that version), unless the request came through the
+/// alias (call after the item's page was rendered, so access was checked).
+pub async fn internal_redirect(
+    ctx: &AppContext,
+    principal: &Principal,
+    via: &Via,
+    id: Uuid,
+) -> Result<Option<Response>> {
     if via.0.is_some() {
         return Ok(None);
     }
     let language = &via.1;
-    let alias = match ctx.paths.alias_of_in(id, &language.code).await? {
-        Some(alias) => Some(alias),
-        None => ctx.paths.alias_of(id).await?,
-    };
-    match alias {
+    match crate::language::translation::alias_for(ctx, principal, id, &language.code).await? {
         Some(alias) => Ok(Some(redirect(
             StatusCode::MOVED_PERMANENTLY,
             &localized(ctx, language, &encode(&alias)).await?,
@@ -472,7 +526,8 @@ async fn sitemap_document(
             .map(corlith_entity::Entity::item_id)
             .collect();
         let hidden = ctx.paths.store().noindexed(&ids).await?;
-        let addresses = ctx.paths.addresses_in(&ids, code).await?;
+        let addresses =
+            crate::language::translation::addresses_for(ctx, principal, &ids, code).await?;
         for item in batch
             .items
             .iter()

@@ -487,10 +487,15 @@ pub async fn update(
         Some(saved.id),
     )
     .await;
+    // A pending unpublish still runs over this save (thirteenth review D13: said, not silent).
+    let unpublish = corlith_kernel::editorial::schedule::pending_unpublish_notice(&ctx, &saved)
+        .await?
+        .map(|notice| format!(" {notice}"))
+        .unwrap_or_default();
     done(
         &inertia,
         &session,
-        format!("Saved \u{201c}{}\u{201d}.{address}", saved.title),
+        format!("Saved \u{201c}{}\u{201d}.{address}{unpublish}", saved.title),
         &index_path(&entity_type),
     )
     .await

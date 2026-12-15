@@ -1364,6 +1364,7 @@ fn binary_help_and_error_reporting() {
         &["user", "password"],
         &["user", "block"],
         &["user", "unblock"],
+        &["user", "two-step-reset"],
         &["role"],
         &["role", "create"],
         &["role", "list"],

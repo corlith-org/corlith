@@ -9,9 +9,13 @@
 //!   `automatic` marks those made when an alias changed; `hits` and `last_used_at` are
 //!   updated in batches.
 //! * `page_metadata`: the page title, description and `noindex` an item sets for itself.
+//! * `path_write_lock`: one row every alias and redirect write updates first, inside its own
+//!   transaction, so writes that check whether a path is free and then take it are serialized
+//!   across processes on every backend (fourteenth review E7: a path is unique across the
+//!   site-wide slot and the language slot it reaches, which no single unique key expresses).
 
 use corlith_db::schema::{
-    Check, Column, ColumnDefault, Index, Migration, Step, Table, Type, Unique,
+    Check, Column, ColumnDefault, Index, Migration, Sql, Step, Table, Type, Unique,
 };
 
 use crate::PROVIDER;
@@ -24,6 +28,7 @@ const fn text(max: u32) -> Type {
 pub const ALIASES: &str = "path_aliases";
 pub const REDIRECTS: &str = "path_redirects";
 pub const METADATA: &str = "page_metadata";
+pub const WRITE_LOCK: &str = "path_write_lock";
 
 /// The language slot of everything until translations exist.
 pub const NO_LANGUAGE: &str = "und";
@@ -90,21 +95,46 @@ const METADATA_TABLE: Table = Table::new(METADATA)
     ])
     .primary_key(&["entity_id"]);
 
+const WRITE_LOCK_TABLE: Table = Table::new(WRITE_LOCK)
+    .columns(&[
+        Column::new("id", Type::Int),
+        Column::new("writes", Type::BigInt),
+    ])
+    .primary_key(&["id"])
+    .checks(&[Check::new("path_write_lock_single_row", "id = 1")]);
+
+/// The lock row exists from the start, so locking is a plain row update everywhere.
+const SEED_WRITE_LOCK: &str = "INSERT INTO path_write_lock (id, writes) VALUES (1, 0)";
+
 /// The paths schema.
-pub const SCHEMA: &[Migration] = &[Migration::new(
-    PROVIDER,
-    "0001_create_paths",
-    &[
-        Step::CreateTable(ALIAS_TABLE),
-        Step::CreateTable(REDIRECT_TABLE),
-        Step::CreateTable(METADATA_TABLE),
-        Step::CreateIndex(Index::new(
-            "path_redirects_entity_idx",
-            REDIRECTS,
-            &["entity_id"],
-        )),
-    ],
-)];
+pub const SCHEMA: &[Migration] = &[
+    Migration::new(
+        PROVIDER,
+        "0001_create_paths",
+        &[
+            Step::CreateTable(ALIAS_TABLE),
+            Step::CreateTable(REDIRECT_TABLE),
+            Step::CreateTable(METADATA_TABLE),
+            Step::CreateIndex(Index::new(
+                "path_redirects_entity_idx",
+                REDIRECTS,
+                &["entity_id"],
+            )),
+        ],
+    ),
+    Migration::new(
+        PROVIDER,
+        "0002_path_write_lock",
+        &[
+            Step::CreateTable(WRITE_LOCK_TABLE),
+            Step::Raw {
+                postgres: Sql::Run(SEED_WRITE_LOCK),
+                mysql: Sql::Run(SEED_WRITE_LOCK),
+                sqlite: Sql::Run(SEED_WRITE_LOCK),
+            },
+        ],
+    ),
+];
 
 #[cfg(test)]
 mod tests {
@@ -116,7 +146,8 @@ mod tests {
     #[test]
     fn schema_renders_on_every_dialect() {
         for dialect in [Dialect::Postgres, Dialect::MySql, Dialect::Sqlite] {
-            assert_eq!(render(SCHEMA, dialect).expect("valid").len(), 4);
+            // Four statements for the tables, two for the write lock and its row.
+            assert_eq!(render(SCHEMA, dialect).expect("valid").len(), 6);
         }
     }
 }

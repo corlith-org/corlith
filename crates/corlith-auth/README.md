@@ -151,6 +151,25 @@ Nothing a public caller sees may depend on whether an account exists.
   `AccessService::principal_for_session(user_id, epoch)` stops being authenticated once
   the epoch moves on. `UserService::end_sessions` bumps it explicitly.
 
+## Two-step sign-in
+
+- **Codes.** `two_step.rs`: RFC 6238 (HMAC-SHA-1, six digits, 30 s, one step of skew) checked
+  against the RFC vectors; the last accepted step is stored and moved by compare-and-swap, so a
+  code is never accepted twice. Recovery codes (ten, 80 bits each) are stored as keyed digests
+  and used up by a conditional update.
+- **Secrets** are sealed (AES-256-GCM, account id as associated data) under a key derived from
+  the application's `TwoStepKey`; the crate never stores or returns them in the clear after
+  setup. A setup is confirmed only with a current code and the binding of the browser that
+  started it, within ten minutes.
+- **Attempts** at sign-in (`check_second_step`) use the login throttle's admission
+  (`throttle::admit_client`: per account, per client address, per network) with an action of
+  their own: a password success or reset clears only login failures. Unknown codes, used codes,
+  wrong codes and accounts without an authenticator are one outcome.
+- **Writers** (`start_two_step`, `confirm_two_step`, `cancel_two_step_setup`,
+  `replace_recovery_codes`, `remove_two_step`, `end_sessions_without_two_step`,
+  `RoleService::set_two_step_required`) take the gate's witness and move the credential epoch
+  where what proves the account changes.
+
 ## Password hashing
 
 - **Algorithm.** Argon2id v19 with injectable costs. Tests use the minimum cost.

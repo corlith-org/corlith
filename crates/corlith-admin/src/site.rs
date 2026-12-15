@@ -209,7 +209,7 @@ pub async fn home(
     )
     .await?;
     page.props.insert("markup".to_owned(), markup);
-    let mut urls = paths::home_urls(&ctx, &page.props).await?;
+    let mut urls = paths::home_urls(&ctx, &principal, &page.props).await?;
     if let (Value::Object(urls), Value::Object(linked)) = (&mut urls, linked) {
         for (id, href) in linked {
             urls.entry(id).or_insert(href);
@@ -280,7 +280,7 @@ pub async fn entity(
         .await?;
     // An item with an alias is at its alias: the internal path redirects there (only now,
     // once the page showed the visitor may view it).
-    if let Some(redirect) = paths::internal_redirect(&ctx, &via, id).await? {
+    if let Some(redirect) = paths::internal_redirect(&ctx, &principal, &via, id).await? {
         return Ok(redirect);
     }
     let mut page = page;

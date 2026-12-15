@@ -62,7 +62,6 @@ pub use changes::{
     prune_redirects, regenerate, regenerate_status, save_menu, save_pattern, save_redirect,
     save_settings, set_alias,
 };
-pub(crate) use layout::address as item_address;
 pub use layout::{LayoutPage, home_urls, layout, resolved_menus};
 pub(crate) use resolve::fallback;
 pub use resolve::{Resolved, Via, internal_redirect, moved_to};
@@ -651,29 +650,27 @@ impl PathsService {
         }
     }
 
-    /// The alias at the canonical path `path` for a request in language `code`: an alias the
-    /// item has in that language (a translation's), else an item's original alias.
-    pub async fn alias_at_in(&self, path: &str, code: &str) -> Result<Option<AliasHit>> {
-        if code != NO_LANGUAGE {
-            let found = self
-                .found(&format!("alias:{code}:{path}"), &[ALIASES_TAG], || async {
-                    Ok(self
-                        .inner
-                        .store
-                        .alias_at(code, path)
-                        .await?
-                        .map(|alias| AliasHit {
-                            entity_type: alias.entity_type,
-                            entity_id: alias.entity_id,
-                            path: alias.path,
-                        }))
-                })
-                .await?;
-            if found.is_some() {
-                return Ok(found);
-            }
+    /// The alias at the canonical path `path` in language `code`'s own slot (a translation's
+    /// alias), if any; `None` for the site-wide slot. It names a version that may be hidden:
+    /// a request resolves it only for a principal `translation::slot_shown` allows
+    /// (fourteenth review E3).
+    pub async fn alias_in_slot(&self, path: &str, code: &str) -> Result<Option<AliasHit>> {
+        if code == NO_LANGUAGE {
+            return Ok(None);
         }
-        self.alias_at(path).await
+        self.found(&format!("alias:{code}:{path}"), &[ALIASES_TAG], || async {
+            Ok(self
+                .inner
+                .store
+                .alias_at(code, path)
+                .await?
+                .map(|alias| AliasHit {
+                    entity_type: alias.entity_type,
+                    entity_id: alias.entity_id,
+                    path: alias.path,
+                }))
+        })
+        .await
     }
 
     /// The alias item `id` has in language `code` (a translation's alias slot), if any.
@@ -704,36 +701,6 @@ impl PathsService {
                 read().await
             }
         }
-    }
-
-    /// The address path of item `id` in language `code`, without the language's URL prefix:
-    /// its alias in that language, else its original alias, else `/content/<id>` — spelled
-    /// for a link.
-    pub async fn address_in(&self, id: Uuid, code: &str) -> Result<String> {
-        let path = match self.alias_of_in(id, code).await? {
-            Some(path) => path,
-            None => match self.alias_of(id).await? {
-                Some(path) => path,
-                None => format!("/content/{}", id.hyphenated()),
-            },
-        };
-        Ok(corlith_paths::encode(&path))
-    }
-
-    /// The address of each of `ids` in language `code`, as [`address_in`](Self::address_in).
-    pub async fn addresses_in(&self, ids: &[Uuid], code: &str) -> Result<HashMap<Uuid, String>> {
-        let mut found = self.addresses(ids).await?;
-        if code != NO_LANGUAGE {
-            let translated = self
-                .inner
-                .store
-                .aliases_of(crate::CONTENT, ids, code)
-                .await?;
-            for (id, path) in translated {
-                found.insert(id, corlith_paths::encode(&path));
-            }
-        }
-        Ok(found)
     }
 
     /// The redirect at the canonical path `source` for a request in language `code`: one in

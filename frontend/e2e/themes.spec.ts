@@ -34,18 +34,26 @@ async function useDefaultTheme(page: Page): Promise<void> {
   }
 }
 
+function described(results: Awaited<ReturnType<AxeBuilder["analyze"]>>): string[] {
+  return results.violations.map(
+    (violation) => `${violation.id}: ${violation.help} (${violation.nodes.map((node) => node.target.join(" ")).join(", ")})`,
+  );
+}
+
 async function scan(page: Page, path: string): Promise<void> {
   await page.goto(path);
   // Authors' own markup (formatted text: the text-formats spec saves hostile markup on purpose,
-  // an image without `alt` among it) is the author's, not the theme's: the scan covers the rest.
+  // an image without `alt` among it) is the author's, not the theme's: the full scan covers the
+  // rest.
   const results = await new AxeBuilder({ page })
     .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"])
     .exclude(".formatted-text")
     .analyze();
-  expect(
-    results.violations.map((violation) => `${violation.id}: ${violation.help} (${violation.nodes.map((node) => node.target.join(" ")).join(", ")})`),
-    path,
-  ).toEqual([]);
+  expect(described(results), path).toEqual([]);
+  // The colours of formatted text are the theme's, not the author's: contrast is scanned
+  // everywhere, formatted text included (fourteenth review E11).
+  const contrast = await new AxeBuilder({ page }).withRules(["color-contrast"]).analyze();
+  expect(described(contrast), `${path} (contrast)`).toEqual([]);
 }
 
 test.describe("themes", () => {

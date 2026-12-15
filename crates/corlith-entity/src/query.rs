@@ -208,6 +208,84 @@ pub enum Quantifier {
     None,
 }
 
+/// How the values of a field type may be selected and ordered in listings (the web API's
+/// conditions and the listing builder's criteria share it).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FieldKind {
+    Text,
+    Number {
+        integer: bool,
+    },
+    Boolean,
+    DateTime,
+    Reference,
+    /// Not selectable or sortable: formatted text (its source is not what every reader is
+    /// shown), JSON, files and field types this crate does not know.
+    Opaque,
+}
+
+impl FieldKind {
+    /// The kind of field type `name`.
+    pub fn of(field_type: &str) -> Self {
+        match field_type {
+            "text" | "long_text" | "email" | "url" | "list" => Self::Text,
+            "integer" => Self::Number { integer: true },
+            "decimal" => Self::Number { integer: false },
+            "boolean" => Self::Boolean,
+            "datetime" => Self::DateTime,
+            "entity_reference" => Self::Reference,
+            _ => Self::Opaque,
+        }
+    }
+
+    /// Whether values of this kind may be sorted on.
+    pub fn sortable(self) -> bool {
+        !matches!(self, Self::Opaque | Self::Reference)
+    }
+
+    /// The condition operators values of this kind take (the names of [`Condition`]'s JSON
+    /// form).
+    pub fn operators(self) -> &'static [&'static str] {
+        match self {
+            Self::Text => &["eq", "ne", "in", "contains", "is_null", "is_not_null"],
+            Self::Number { .. } => &[
+                "eq",
+                "ne",
+                "in",
+                "gt",
+                "gte",
+                "lt",
+                "lte",
+                "is_null",
+                "is_not_null",
+            ],
+            Self::Boolean => &["eq", "ne", "is_null", "is_not_null"],
+            Self::DateTime => &["gt", "gte", "lt", "lte", "is_null", "is_not_null"],
+            Self::Reference => &["eq", "ne", "in", "is_null", "is_not_null"],
+            Self::Opaque => &[],
+        }
+    }
+}
+
+/// An ordering comparison with a moment, on the row's own creation or change time (inside a
+/// [`Restriction`]). JSON form: `{"op": "gte", "at": "<RFC 3339>"}`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TimeBound {
+    pub op: TimeOp,
+    pub at: DateTime<Utc>,
+}
+
+/// The comparison of a [`TimeBound`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TimeOp {
+    Gt,
+    Gte,
+    Lt,
+    Lte,
+}
+
 /// A condition on one field, inside a [`Restriction`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -232,15 +310,23 @@ pub struct FieldRestriction {
 /// `{"field": {"name": "rating", "quantifier": "all", "condition": {"op": "gt", "value": 3}}}`,
 /// `{"langcodes": ["fr"]}` (the row's language), `{"translation": true}` (the row is a
 /// translation of another item; `false`: an original), `{"original": {...}}` (the row is a
-/// translation whose original matches the inner restriction),
+/// translation whose original matches the inner restriction), `{"title_contains": "x"}`
+/// (case-insensitive, as [`EntityQuery::title_contains`]), `{"created": {"op": "gte", "at":
+/// "<RFC 3339>"}}` and `{"updated": {...}}` (the row's own times, see [`TimeBound`]),
 /// `{"all_of": [...]}`, `{"any_of": [...]}`, `{"not": {...}}`. Empty `bundles`, `ids`,
 /// `langcodes` and `any_of` match nothing; an empty `all_of` matches everything.
 ///
 /// **Translations answer to their original's restrictions too** (thirteenth review D2): a
-/// translation row is returned only if its original passes every handler's restrictions as
-/// well — a translation holds no shared values and has its own id, so a restriction on a shared
-/// field or on an item's id is decided on the original. A restriction meant to pick languages
-/// belongs in the query's own filters, not in `restrict_query`.
+/// translation row is returned only if **both** the row and its original pass every handler's
+/// restrictions — a translation holds no shared values and has its own id, so a restriction on
+/// a shared field or on an item's id must hold on the original. Because the row must pass as
+/// well, an *allow-list* restriction (`{"field": …}` on a shared field, `{"ids": […]}`) is false
+/// on every translation row and hides every translation, even of the items it allows: this
+/// fails closed (fourteenth review E9). A handler that means to allow items in every language
+/// says so for the rows, for example `{"any_of": [{"translation": true}, {"ids": […]}]}` (a
+/// translation row passes; its original must still be one of the ids), or writes the rule as
+/// a deny-list (`{"not": …}`), which a row without the value passes. A restriction meant to
+/// pick languages belongs in the query's own filters, not in `restrict_query`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Restriction {
@@ -252,6 +338,9 @@ pub enum Restriction {
     Langcodes(Vec<String>),
     Translation(bool),
     Original(Box<Restriction>),
+    TitleContains(String),
+    Created(TimeBound),
+    Updated(TimeBound),
     AllOf(Vec<Restriction>),
     AnyOf(Vec<Restriction>),
     Not(Box<Restriction>),
@@ -265,7 +354,12 @@ impl Restriction {
     /// Nodes plus list items: the statement size this restriction contributes.
     pub fn size(&self) -> usize {
         match self {
-            Self::Status(_) | Self::Owner(_) | Self::Translation(_) => 1,
+            Self::Status(_)
+            | Self::Owner(_)
+            | Self::Translation(_)
+            | Self::TitleContains(_)
+            | Self::Created(_)
+            | Self::Updated(_) => 1,
             Self::Langcodes(items) => 1 + items.len(),
             Self::Bundles(items) => 1 + items.len(),
             Self::Ids(items) => 1 + items.len(),
@@ -698,6 +792,9 @@ fn restriction_expr(json: &dyn JsonDialect, restriction: &Restriction) -> Result
         Restriction::Field(field) => {
             quantified(json, &field.name, field.quantifier, &field.condition)?
         }
+        Restriction::TitleContains(text) => json.contains(col("title_folded"), &fold(text))?,
+        Restriction::Created(bound) => time_expr(col("created_at"), *bound),
+        Restriction::Updated(bound) => time_expr(col("updated_at"), *bound),
         Restriction::AllOf(items) => all(items
             .iter()
             .map(|item| restriction_expr(json, item))
@@ -724,6 +821,30 @@ fn restriction_expr(json: &dyn JsonDialect, restriction: &Restriction) -> Result
         ),
     })
 }
+
+/// `column` (a row's own creation or change time, never NULL) compared with `bound`, which is
+/// bound as a [`Timestamp`] so every backend compares in time order. The bound is clamped into
+/// [`ROW_TIMES`]: every row's own times lie inside it (they are the times rows were written), so
+/// the answer is the same, and MySQL and MariaDB bind the value as a `TIMESTAMP`, which they
+/// compare wrongly outside that range (MariaDB answered nothing for bounds in the years 1000 and
+/// 9999).
+fn time_expr(column: Expr, bound: TimeBound) -> Expr {
+    let (earliest, latest) = ROW_TIMES;
+    let at = corlith_db::Timestamp::saturating(bound.at.clamp(
+        DateTime::from_timestamp(earliest, 0).unwrap_or(DateTime::UNIX_EPOCH),
+        DateTime::from_timestamp(latest, 0).unwrap_or(DateTime::UNIX_EPOCH),
+    ));
+    match bound.op {
+        TimeOp::Gt => column.gt(at),
+        TimeOp::Gte => column.gte(at),
+        TimeOp::Lt => column.lt(at),
+        TimeOp::Lte => column.lte(at),
+    }
+}
+
+/// The range time bounds on rows' own times are clamped into, in seconds since the epoch: a day
+/// after the start of a `TIMESTAMP`'s range to a day before its end (1970-01-02 to 2038-01-18).
+const ROW_TIMES: (i64, i64) = (86_400, 2_147_397_247);
 
 /// A field condition under its quantifier; never NULL.
 fn quantified(
@@ -965,8 +1086,17 @@ mod tests {
                 quantifier: Quantifier::All,
                 condition: Condition::In(vec![json!(evil), json!(1)]),
             })]),
+            Restriction::TitleContains(evil.to_owned()),
+            Restriction::Created(TimeBound {
+                op: TimeOp::Gte,
+                at: Utc::now(),
+            }),
+            Restriction::Updated(TimeBound {
+                op: TimeOp::Lt,
+                at: Utc::now(),
+            }),
         ]);
-        assert_eq!(restriction.size(), 1 + 1 + 3 + 1 + 2 + (1 + 3));
+        assert_eq!(restriction.size(), 1 + 1 + 3 + 1 + 2 + (1 + 3) + 3);
         let json = serde_json::to_value(&restriction).expect("ser");
         assert_eq!(
             serde_json::from_value::<Restriction>(json).expect("de"),
@@ -976,7 +1106,7 @@ mod tests {
             .restrict(restriction)
             .with_context(json!({ "who": evil }));
         query.restrict_access(Some(name("page")), Restriction::Status(true));
-        assert_eq!(query.restriction_size(), 13);
+        assert_eq!(query.restriction_size(), 16);
         assert_eq!(query.context()["who"], json!(evil));
         for (backend, sql, _) in both(&query) {
             assert!(!sql.contains("DROP"), "{backend:?}: {sql}");
@@ -989,6 +1119,64 @@ mod tests {
         let described = query.describe();
         assert_eq!(described["limit"], json!(DEFAULT_LIMIT));
         assert!(described["conditions"].as_array().expect("list").is_empty());
+    }
+
+    #[test]
+    fn field_kinds_say_what_may_be_selected_and_sorted() {
+        assert_eq!(FieldKind::of("text"), FieldKind::Text);
+        assert_eq!(
+            FieldKind::of("integer"),
+            FieldKind::Number { integer: true }
+        );
+        assert_eq!(
+            FieldKind::of("decimal"),
+            FieldKind::Number { integer: false }
+        );
+        assert_eq!(FieldKind::of("boolean"), FieldKind::Boolean);
+        assert_eq!(FieldKind::of("datetime"), FieldKind::DateTime);
+        assert_eq!(FieldKind::of("entity_reference"), FieldKind::Reference);
+        for opaque in [
+            "formatted_text",
+            "json",
+            "file",
+            "image",
+            "composition",
+            "x",
+        ] {
+            assert_eq!(FieldKind::of(opaque), FieldKind::Opaque, "{opaque}");
+            assert!(FieldKind::of(opaque).operators().is_empty());
+            assert!(!FieldKind::of(opaque).sortable());
+        }
+        assert!(!FieldKind::Reference.sortable());
+        assert!(FieldKind::DateTime.sortable());
+        assert!(!FieldKind::DateTime.operators().contains(&"eq"));
+        assert!(FieldKind::Boolean.operators().contains(&"ne"));
+    }
+
+    #[test]
+    fn time_bounds_parse_strictly() {
+        let bound: TimeBound =
+            serde_json::from_value(json!({ "op": "lte", "at": "2026-01-01T00:00:00Z" }))
+                .expect("valid");
+        assert_eq!(bound.op, TimeOp::Lte);
+        for bad in [
+            json!({ "op": "eq", "at": "2026-01-01T00:00:00Z" }),
+            json!({ "op": "gt", "at": "yesterday" }),
+            json!({ "op": "gt", "at": "2026-01-01T00:00:00Z", "x": 1 }),
+        ] {
+            assert!(
+                serde_json::from_value::<TimeBound>(bad.clone()).is_err(),
+                "{bad}"
+            );
+        }
+        // Far-off moments are clamped into what every backend stores, never an error.
+        let query = EntityQuery::new(name("content")).restrict(Restriction::Created(TimeBound {
+            op: TimeOp::Gt,
+            at: DateTime::<Utc>::MIN_UTC,
+        }));
+        for backend in Backend::ALL {
+            assert!(query.select_statement(json::for_backend(backend)).is_ok());
+        }
     }
 
     #[test]

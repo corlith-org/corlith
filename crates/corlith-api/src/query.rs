@@ -62,59 +62,9 @@ pub const ALWAYS: [&str; 4] = ["id", "type", "revision", "editable"];
 /// The item's own members `select` may name.
 pub const PROPERTIES: [&str; 5] = ["title", "published", "owner", "created_at", "updated_at"];
 
-/// How a field type may be filtered and sorted.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Kind {
-    Text,
-    Number {
-        integer: bool,
-    },
-    Boolean,
-    DateTime,
-    Reference,
-    /// Not filterable or sortable (formatted text, JSON, files, unknown types).
-    Opaque,
-}
-
-impl Kind {
-    /// The kind of field type `name`.
-    pub fn of(field_type: &str) -> Self {
-        match field_type {
-            "text" | "long_text" | "email" | "url" | "list" => Self::Text,
-            "integer" => Self::Number { integer: true },
-            "decimal" => Self::Number { integer: false },
-            "boolean" => Self::Boolean,
-            "datetime" => Self::DateTime,
-            "entity_reference" => Self::Reference,
-            _ => Self::Opaque,
-        }
-    }
-
-    fn sortable(self) -> bool {
-        !matches!(self, Self::Opaque | Self::Reference)
-    }
-
-    fn operators(self) -> &'static [&'static str] {
-        match self {
-            Self::Text => &["eq", "ne", "in", "contains", "is_null", "is_not_null"],
-            Self::Number { .. } => &[
-                "eq",
-                "ne",
-                "in",
-                "gt",
-                "gte",
-                "lt",
-                "lte",
-                "is_null",
-                "is_not_null",
-            ],
-            Self::Boolean => &["eq", "ne", "is_null", "is_not_null"],
-            Self::DateTime => &["gt", "gte", "lt", "lte", "is_null", "is_not_null"],
-            Self::Reference => &["eq", "ne", "in", "is_null", "is_not_null"],
-            Self::Opaque => &[],
-        }
-    }
-}
+/// How a field type may be filtered and sorted: the one classification the listing builder
+/// shares (`corlith_entity::FieldKind`).
+pub use corlith_entity::FieldKind as Kind;
 
 /// One condition of a listing.
 #[derive(Debug, Clone, PartialEq)]

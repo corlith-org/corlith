@@ -10,7 +10,7 @@ export const BUILT_IN_THEME: ThemeProp = {
   account_tokens: null,
   classes: [],
   zones: ["header", "navigation", "footer"],
-  arrangements: { home: "single", item: "single", term: "single", error: "single", account: "single" },
+  arrangements: { home: "single", item: "single", term: "single", listing: "single", error: "single", account: "single" },
   logo: null,
 };
 
@@ -38,6 +38,9 @@ export function pageKind(component: string): PageKind | null {
   }
   if (component === "Site/Term") {
     return "term";
+  }
+  if (component === "Site/Listing") {
+    return "listing";
   }
   if (component === "Error") {
     return "error";

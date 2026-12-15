@@ -1,0 +1,24 @@
+[package]
+name = "corlith-listing"
+description = "Listings: saved, exportable queries over items and how their results are shown; the definition and its checks, criteria compiled to entity query restrictions, visitor filters and sorts from an allow-list, the page address parameter, and feeds."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+chrono.workspace = true
+corlith-core.workspace = true
+corlith-display.workspace = true
+corlith-entity.workspace = true
+corlith-paths.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true

@@ -76,6 +76,97 @@ async fn seeded(db: Db) -> Fixture {
     f
 }
 
+/// The restrictions the listing builder composes: a title substring and the row's own times,
+/// inside `any_of` / `not` like any other, identical on every backend.
+#[corlith_db::test]
+async fn title_and_time_restrictions_compose(db: Db) {
+    use corlith_entity::{Restriction, TimeBound, TimeOp};
+    let f = seeded(db).await;
+    let all = titles(&f, articles()).await;
+    assert_eq!(all.len(), 4);
+    assert_eq!(
+        titles(
+            &f,
+            articles().restrict(Restriction::TitleContains("ALPHA".to_owned()))
+        )
+        .await,
+        ["Alpha 100%"]
+    );
+    // Metacharacters are literal here too.
+    assert_eq!(
+        titles(
+            &f,
+            articles().restrict(Restriction::TitleContains("_".to_owned()))
+        )
+        .await,
+        ["beta_test"]
+    );
+    assert_eq!(
+        titles(
+            &f,
+            articles().restrict(Restriction::AnyOf(vec![
+                Restriction::TitleContains("gam".to_owned()),
+                Restriction::TitleContains("del".to_owned()),
+            ]))
+        )
+        .await,
+        ["Delta", "Gamma"]
+    );
+    let created = |op, at| Restriction::Created(TimeBound { op, at });
+    let updated = |op, at| Restriction::Updated(TimeBound { op, at });
+    let past = at("2000-01-01T00:00:00Z");
+    let future = Utc::now() + chrono::TimeDelta::days(1);
+    for (restriction, expected) in [
+        (created(TimeOp::Gte, past), 4),
+        (created(TimeOp::Gt, future), 0),
+        (created(TimeOp::Lt, future), 4),
+        (created(TimeOp::Lte, past), 0),
+        (updated(TimeOp::Gte, past), 4),
+        (updated(TimeOp::Lt, past), 0),
+        // Far beyond what a column holds: clamped, still compared in time order.
+        (created(TimeOp::Gt, DateTime::<Utc>::MIN_UTC), 4),
+        (created(TimeOp::Lt, DateTime::<Utc>::MAX_UTC), 4),
+        (Restriction::Not(Box::new(created(TimeOp::Gte, past))), 0),
+    ] {
+        assert_eq!(
+            titles(&f, articles().restrict(restriction.clone()))
+                .await
+                .len(),
+            expected,
+            "{restriction:?}"
+        );
+    }
+    // The newest item only, by its own creation time.
+    let newest = f
+        .entities
+        .query(
+            &articles()
+                .sort(SortKey::CreatedAt, Direction::Desc)
+                .limit(1),
+        )
+        .await
+        .expect("query")
+        .items
+        .remove(0);
+    assert_eq!(
+        titles(
+            &f,
+            articles().restrict(created(TimeOp::Gte, newest.created_at))
+        )
+        .await,
+        std::slice::from_ref(&newest.title)
+    );
+    assert_eq!(
+        titles(
+            &f,
+            articles().restrict(created(TimeOp::Lt, newest.created_at))
+        )
+        .await
+        .len(),
+        3
+    );
+}
+
 #[corlith_db::test]
 async fn filters_by_type_bundle_status_owner_and_title(db: Db) {
     let f = seeded(db).await;

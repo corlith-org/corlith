@@ -75,6 +75,37 @@ lists them.
 - You can create your own roles, for example `editor`. A role has a machine name, a label and
   a weight that orders the lists. Only administrators can mark a role as an administrator role.
 
+### Two-step sign-in
+
+Two-step sign-in asks for a code from an authenticator app (any app for time-based one-time
+codes, RFC 6238) after the password. Without the code the password alone signs nobody in.
+
+- **Set it up** on **Sign-in security** (`/admin/account/security`): enter your password, scan
+  the QR code with the app (or type the secret shown beside it), and enter the code the app
+  shows. You then get ten **recovery codes**, shown once: keep them somewhere safe. Each works
+  once, instead of an app code, if you lose your phone. You can make new ones (the old ones
+  stop working) or remove the authenticator, both with your password again.
+- **Signing in** then takes two steps: the password, then a code from the app or a recovery
+  code. The second step has to follow within ten minutes, in the same browser. Wrong codes are
+  limited like wrong passwords (five per account per 15 minutes, and per address and network),
+  and a code once used is never accepted again.
+- **Require it for a role**: tick **Require two-step sign-in** on the role's form. Members
+  without an authenticator are signed out at once, and at their next sign-in they must set one
+  up before they reach anything else. Tick it on `authenticated` to require it of everyone who
+  signs in. Only administrators change it on an administrator role.
+- **Locked out?** Someone holding the restricted permission **Reset another account's two-step
+  sign-in** (`user.two_step.reset`), or an administrator, can reset it on the person's edit page
+  (with their own password again), for accounts whose roles they could assign. The person then
+  signs in with the password alone, or sets up a new authenticator if a role requires one. On a
+  self-hosted site the operator can also run `corlith user two-step-reset <USERNAME>`.
+- Setting up, replacing codes, removing and resetting are recorded in the audit log, and end the
+  account's other sessions and its API tokens (like a new password). A password reset by mail
+  does **not** remove the second step.
+- **API tokens** do not take a second step: a token is made from a signed-in session with the
+  password again, and stops when two-step sign-in changes.
+
+Passkeys and single sign-on are not available yet.
+
 ### Permissions
 
 **Permissions** (`/admin/people/permissions`) is one grid: a row for each permission and a
@@ -86,7 +117,7 @@ Every module and plugin declares its own permissions. Each content type adds
 own and delete any.
 
 Some permissions are marked **restricted**, because they reach far. These are: administer users,
-administer roles, administer content structure, administer site configuration, use the assistant,
+administer roles, reset another account's two-step sign-in, administer content structure, administer site configuration, use the assistant,
 administer plugins, administer jobs, administer the cache, administer mail and view the audit
 log. Restricted permissions are never granted to `anonymous`. Granting one to `authenticated`
 (everybody who signs in) needs an explicit confirmation.
@@ -460,12 +491,12 @@ you place **pieces** into them:
 | Text | plain text (no markup) |
 | Custom content | an item of the `block` type in its full presentation |
 | Term list | the terms of a term set, linking to their pages |
-| Listing | a placeholder until the listing builder exists |
+| Listing | the first results of a [listing](#listings-saved-queries-over-content), up to a number you choose |
 | Plugin piece | a list of links a plugin offers through its `<plugin>.piece` hook |
 
 Add a piece (kind and zone), give it an optional heading, and say where it shows: pages
-(`/about`, `/blog/*`, or *every page but those*), kinds of page (home, item, term, error,
-account), content types of item pages, visitors with certain roles, languages. Move pieces up and
+(`/about`, `/blog/*`, or *every page but those*), kinds of page (home, item, term, listing,
+error, account), content types of item pages, visitors with certain roles, languages. Move pieces up and
 down with the buttons (keyboard only is enough); a zone with no pieces shows its default (the
 site's name and logo, the main menu, the footer menu). *Save the pieces* stores them all at once,
 on the audit log (`theme.placements.update`).
@@ -478,6 +509,76 @@ have are kept and shown again under a theme that has it.
 
 To make a custom content piece: add a content type of the `block` entity type under
 **Structure**, then create the item under **Content**.
+
+## Listings: saved queries over content
+
+**Administration → Listings** (`listings.administer`, a restricted permission: only
+administrators grant it). A **listing** is a saved query over the items of one entity type
+(content or terms) and how its results are shown — "the ten newest published articles", "events
+in the next 30 days, soonest first", "stories filed under a topic" — defined without code and
+kept as configuration (`listing.<name>`), so it is exported and imported with the rest.
+
+A listing has:
+
+- **Content types**: the bundles it covers (one to ten).
+- **Criteria**: conditions that must *all* or *any* hold, in groups up to three deep. A condition
+  is on one of the item's own properties — *title* contains, *published* is (or is not),
+  *author* is (an account, or *the viewer*), *created* or *updated* before, after or within the
+  last so many days, *language* is (codes, or *the page's language*: the language the item was
+  written in) — or on a field, with the comparisons its type takes: text (is, is not, one of,
+  contains, empty, not empty), numbers (also greater and less than), yes/no, dates and times
+  (before, after, within the last so many days), references (is, one of: for a term reference,
+  the terms). Formatted text, JSON, files and images cannot be selected on.
+- **Sort order**: up to three keys (created, updated, title, or a field that can be sorted);
+  none: newest first.
+- **Page size** (1 to 50) and **paging** (numbered pages, at most 50; or one page).
+- **Visitor filters** and **visitor sorts**: the only things a visitor may change, each with a
+  key used in the page's address (`?topic=…`, `?sort=newest`). A visitor filter is on the title
+  (contains), the author, the created or updated date (from, until), the language, or a field,
+  optionally with a fixed list of choices. Nothing else a visitor sends is read.
+- **Address parameter** (optional): a value taken from the page's address, after its path:
+  a term (`/topics/<term id>` lists the items filed under it through the field you name; a term
+  the visitor may not view is *not found*, as its own page would be) or an author
+  (`/by/<account id>`). It can be required.
+- **How results are shown**: through a presentation of the items' content types (`summary` by
+  default, or one you made under *Display*), or as a table or list of the title and chosen
+  fields.
+- **Text when empty**, and a **page** (optional): its address (a path like `/news`, which must
+  not be an item's address, a redirect, another listing's page or one of the site's own routes),
+  title, description, *hide from search engines*, and a **feed** (Atom or RSS, at
+  `<path>/feed`).
+- **Web API**: whether `/api/v1/listings/<name>/items` reads it (see the [web API
+  guide](web-api.md#listings)).
+
+The form shows a **live preview** of the first page as *you* would see it, and the problems
+that keep the listing from saving. Saving checks it against its content types and the site's
+addresses, and is on the audit log (`listing.update`, `listing.delete`).
+
+**What visitors see.** A listing never shows anyone something they could not open directly:
+every result passes the same check as the item's own page — the visitor's permissions, every
+access rule modules and plugins add, published state, and for translations the original's
+visibility (a translation is never more visible than its original). Each result is shown in
+the version the visitor reads in the page's language, with only the fields they may see. Page
+counts count only what the visitor may see; while an access rule of a module or plugin decides
+on single items, the page shows *previous* and *next* without a total.
+
+**Fields some visitors may not see.** While a module or plugin hides fields of a content type
+from some visitors, a listing of that type cannot select, sort or count on its fields (which
+items match would tell the hidden values): a listing whose own criteria, sort or parameter use
+such a field shows nothing (the preview says why), and visitor filters and sorts on one are not
+offered.
+
+**Feeds** list what a visitor who is not signed in may view — whoever asks — with each item's
+title, address and dates only.
+
+**Caching.** Pages of visitors who are not signed in are cached like every public page, per
+address, choice of filters, sort, page and language, and every change of content or of the
+listing is seen at once. Criteria such as *within the last 7 days* change with time alone: a
+cached page shows them as of when it was built, for at most the page cache's lifetime
+(`cache.page_ttl_secs`).
+
+**In zones**, a *Listing* piece shows the first results of a listing (as many as you choose, at
+most its page size), with a link to its page when it has one.
 
 ## Text formats
 

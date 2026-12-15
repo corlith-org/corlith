@@ -46,6 +46,11 @@ export default function Roles({ roles }: RolesIndexProps) {
             ),
           },
           {
+            key: "two_step",
+            header: "Two-step sign-in",
+            render: (row) => (row.two_step_required ? <Badge tone="info">Required</Badge> : <span className="visually-hidden">Not required</span>),
+          },
+          {
             key: "actions",
             header: <span className="visually-hidden">Actions</span>,
             className: "table__actions",

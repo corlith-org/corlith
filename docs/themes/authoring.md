@@ -153,9 +153,14 @@ every reason and its line number (`corlith theme check` prints them).
   `counter()`, `cubic-bezier()`, `steps()`. No `expression()`, `behavior`, `-moz-binding`,
   `attr()`, `image-set()`, `element()`, `paint()`. No nested rules.
 - **Reserved for accessibility:** `!important` on `animation…`, `transition…`, `scroll-behavior`
-  and `outline…` is refused — visitors who ask for reduced motion get it, and keyboard focus
-  stays visible whatever your stylesheet says (style focus with `outline-offset`, colours via
-  the `accent` token, or a focus ring that does not replace the outline).
+  and `outline…` is refused — visitors who ask for reduced motion get it (on every element and
+  pseudo-element, delays included), and keyboard focus stays visible whatever your stylesheet
+  says (style focus with `outline-offset`, colours via the `accent` token, or a focus ring that
+  does not replace the outline). The focused element is never clipped, filtered, faded, hidden
+  or transitioned (Corlith resets `clip-path`, `filter`, `opacity`, `visibility` and
+  `transition` on it), and a rule about focus (`:focus`, `:focus-visible`, `:focus-within`) may
+  not set `clip-path`, `filter`, `opacity`, `visibility` or `transition…` at all: the stylesheet
+  is refused.
 - **Custom properties** of your own are fine (`--wave-height: 3rem`); `--corlith-…` ones are
   the settings' and cannot be declared.
 - **Limits:** 256 KiB a stylesheet, 5 000 rules, plain identifiers (letters, digits, `_`, `-`).
@@ -170,9 +175,11 @@ settings (or your defaults):
 | `text`, `muted`, `background`, `surface`, `accent`, `accent_text`, `link` | `--corlith-text`, `--corlith-muted`, `--corlith-background`, `--corlith-surface`, `--corlith-accent`, `--corlith-accent-text`, `--corlith-link` |
 | `body_font`, `heading_font` | `--corlith-font-body`, `--corlith-font-heading` |
 
-Every text pair must reach WCAG AA contrast (4.5:1): `text` and `muted` on `background` and on
-`surface`, `link` on `background`, `accent_text` on `accent`. Your defaults are checked at
-install; a site builder's settings are checked when saved.
+Every text pair must reach WCAG AA contrast (4.5:1): `text`, `muted` and `link` on `background`
+and on `surface`, `accent_text` on `accent`. Your defaults are checked at install; a site
+builder's settings are checked when saved. Corlith's own error, success and notice colours follow
+your `background` (its light or dark set, and your `text` where its own colour would not reach
+4.5:1), so error messages stay readable on any background you choose.
 
 Options become classes on the root: a choice `density = "compact"` is `theme-density-compact`, a
 boolean that is on is `theme-banded_header`. A selector that starts with option classes only

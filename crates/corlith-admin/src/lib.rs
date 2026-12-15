@@ -18,6 +18,7 @@ mod display;
 mod editor;
 mod jobs;
 mod languages;
+mod listings;
 mod mail;
 mod media;
 mod menus;
@@ -36,6 +37,7 @@ mod terms;
 mod text_formats;
 mod themes;
 mod translations;
+pub mod two_step;
 pub mod view;
 
 use axum::extract::DefaultBodyLimit;
@@ -158,10 +160,17 @@ impl Module for AdminModule {
                 .icon("layout-grid")
                 .requires(corlith_kernel::themes::placements::PLACEMENTS_ADMINISTER)
                 .weight(29),
+            MenuItem::new("listings", "Listings", listings::INDEX)
+                .icon("list")
+                .requires(corlith_kernel::listings::LISTINGS_ADMINISTER)
+                .weight(30),
             MenuItem::new("languages", "Languages", languages::INDEX)
                 .icon("languages")
                 .requires(corlith_kernel::language::LANGUAGES_ADMINISTER)
                 .weight(96),
+            MenuItem::new("security", "Sign-in security", two_step::SECURITY)
+                .icon("shield")
+                .weight(98),
             MenuItem::new("api_tokens", "API tokens", api_tokens::INDEX)
                 .icon("key")
                 .requires(corlith_kernel::governance::api_tokens::API_TOKENS_OWN)
@@ -187,6 +196,15 @@ impl Module for AdminModule {
             .post("/forgot-password", account::forgot)
             .get("/reset-password", account::reset_page)
             .post("/reset-password", account::reset)
+            // The second step of a sign-in, and setting up an authenticator a role requires.
+            .get(two_step::CODE, two_step::code_page)
+            .post(two_step::CODE, two_step::code)
+            .post(two_step::CODE_CANCEL, two_step::cancel_sign_in)
+            .get(two_step::SETUP, two_step::setup_page)
+            .post(two_step::SETUP, two_step::setup)
+            .no_store(two_step::CODE)
+            .no_store(two_step::CODE_CANCEL)
+            .no_store(two_step::SETUP)
             // Never stored by any cache, whatever the answer (seventh review X9).
             .no_store("/login")
             .no_store("/logout")
@@ -198,6 +216,17 @@ impl Module for AdminModule {
             .page("/", site::home)
             .page("/content/{id}", site::entity)
             .page("/term/{id}", terms::page)
+            // Listing pages, reached at their own paths through the router's fallback.
+            .page("/listing/{name}", listings::page)
+            .get("/listing/{name}/feed", listings::feed)
+            .page("/listing/{name}/{value}", listings::page_with)
+            .get(listings::INDEX, listings::index)
+            .post(listings::INDEX, listings::create)
+            .get("/admin/listings/new", listings::create_form)
+            .post("/admin/listings/preview", listings::preview)
+            .get("/admin/listings/{name}", listings::edit_form)
+            .put("/admin/listings/{name}", listings::update)
+            .delete("/admin/listings/{name}", listings::delete)
             .get("/admin", dashboard::index)
             // Term sets and their trees (`terms`); terms themselves are edited as items.
             .get("/admin/terms", terms::index)
@@ -307,6 +336,8 @@ impl Module for AdminModule {
                 "/admin/people/{id}/resend-verification",
                 people::resend_verification,
             )
+            .post("/admin/people/{id}/two-step/reset", two_step::reset)
+            .no_store("/admin/people/{id}/two-step/reset")
             .put("/admin/people/{id}", people::update)
             .delete("/admin/people/{id}", people::delete)
             .get("/admin/people/{id}/edit", people::edit_form)
@@ -356,6 +387,21 @@ impl Module for AdminModule {
             .post(api_tokens::INDEX, api_tokens::create)
             .delete("/admin/account/tokens/{id}", api_tokens::revoke)
             .no_store(api_tokens::INDEX)
+            // The account's own sign-in security; secrets and codes in one response only.
+            .get(two_step::SECURITY, two_step::security_page)
+            .get(two_step::SECURITY_TWO_STEP, two_step::to_security)
+            .post(two_step::SECURITY_TWO_STEP, two_step::begin)
+            .delete(two_step::SECURITY_TWO_STEP, two_step::remove)
+            .get(two_step::SECURITY_CONFIRM, two_step::to_security)
+            .post(two_step::SECURITY_CONFIRM, two_step::confirm)
+            .post(two_step::SECURITY_CANCEL, two_step::cancel_setup)
+            .get(two_step::SECURITY_CODES, two_step::to_security)
+            .post(two_step::SECURITY_CODES, two_step::recovery_codes)
+            .no_store(two_step::SECURITY)
+            .no_store(two_step::SECURITY_TWO_STEP)
+            .no_store(two_step::SECURITY_CONFIRM)
+            .no_store(two_step::SECURITY_CANCEL)
+            .no_store(two_step::SECURITY_CODES)
             .no_store("/admin/account/tokens/{id}")
             .get("/admin/media", media::index)
             // The request body limit of the whole stack bounds uploads; axum's smaller

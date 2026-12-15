@@ -502,7 +502,8 @@ async fn the_audit_log_lists_authority_changes(db: Db) {
             "redirect.",
             "menu.",
             "media.",
-            "display."
+            "display.",
+            "listing."
         ])
     );
     // Unknown filters are ignored rather than trusted.

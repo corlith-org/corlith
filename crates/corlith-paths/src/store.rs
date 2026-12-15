@@ -15,6 +15,13 @@
 //!   through the existing ones before it is stored ([`check_chain`]): a loop or a chain of
 //!   more than [`MAX_HOPS`](crate::redirect::MAX_HOPS) redirects is refused.
 //!
+//! **Writes that take a path are serialized** (fourteenth review E7): [`assign_alias`] and
+//! [`save_redirect`] first update the `path_write_lock` row in their transaction, so on every
+//! backend a second writer waits for the first to commit and its check of which paths are
+//! taken sees the first's write (the database runs at read committed). One path names one item
+//! across the site-wide slot and the language slots it reaches — a rule no single unique key
+//! holds — and [`PathStore::collisions`] reports pairs stored before it was enforced.
+//!
 //! Callers check what this module cannot see: that a path is clean and not reserved by the
 //! site's routes, that a target is allowed ([`crate::target`]), and who may make the change.
 
@@ -29,7 +36,7 @@ use uuid::Uuid;
 
 use crate::config::ItemMeta;
 use crate::redirect::{ChainError, ChainWalk, Status};
-use crate::schema::{ALIASES, METADATA, NO_LANGUAGE, REDIRECTS};
+use crate::schema::{ALIASES, METADATA, NO_LANGUAGE, REDIRECTS, WRITE_LOCK};
 use crate::slug::with_suffix;
 
 /// How many suffixed candidates an alias tries (`-2` … `-<n>`).
@@ -324,6 +331,108 @@ impl PathStore {
         Ok(found)
     }
 
+    /// Every path that names more than one item in slots a request reaches from one another
+    /// (the site-wide slot and a language's, or a manually managed redirect and an alias in
+    /// such slots), at most [`MAX_COLLISIONS`] of them, by path. Writes have refused these
+    /// since the thirteenth review (D4); this finds the ones stored before (fourteenth review
+    /// E8). Nothing is changed: which item a path should name is the site's decision.
+    pub async fn collisions(&self) -> Result<Vec<Collision>> {
+        let shared: Vec<(String,)> = self
+            .db
+            .fetch_all(
+                &Query::select()
+                    .column("path")
+                    .from(ALIASES)
+                    .group_by_col("path")
+                    .and_having(Func::count(Expr::col("id")).gt(1))
+                    .order_by("path", Order::Asc)
+                    .limit(u64::from(MAX_COLLISIONS) * 4)
+                    .to_owned(),
+            )
+            .await?;
+        let redirected: Vec<(String,)> = self
+            .db
+            .fetch_all(
+                &Query::select()
+                    .distinct()
+                    .column("source")
+                    .from(REDIRECTS)
+                    .and_where(Expr::col("automatic").eq(false))
+                    .and_where(
+                        Expr::col("source")
+                            .in_subquery(Query::select().column("path").from(ALIASES).to_owned()),
+                    )
+                    .order_by("source", Order::Asc)
+                    .limit(u64::from(MAX_COLLISIONS) * 4)
+                    .to_owned(),
+            )
+            .await?;
+        let mut paths: Vec<String> = shared
+            .into_iter()
+            .chain(redirected)
+            .map(|(path,)| path)
+            .collect();
+        paths.sort_unstable();
+        paths.dedup();
+        let mut found = Vec::new();
+        for chunk in paths.chunks(200) {
+            let aliases: Vec<(String, String, String, Uuid)> = self
+                .db
+                .fetch_all(
+                    &Query::select()
+                        .columns(["path", "langcode", "entity_type", "entity_id"])
+                        .from(ALIASES)
+                        .and_where(Expr::col("path").is_in(chunk.iter().map(String::as_str)))
+                        .to_owned(),
+                )
+                .await?;
+            let redirects: Vec<(String, String)> = self
+                .db
+                .fetch_all(
+                    &Query::select()
+                        .columns(["source", "langcode"])
+                        .from(REDIRECTS)
+                        .and_where(Expr::col("automatic").eq(false))
+                        .and_where(Expr::col("source").is_in(chunk.iter().map(String::as_str)))
+                        .to_owned(),
+                )
+                .await?;
+            for path in chunk {
+                let mut held: Vec<Held> = aliases
+                    .iter()
+                    .filter(|(at, ..)| at == path)
+                    .map(|(_, langcode, entity_type, entity_id)| Held {
+                        langcode: langcode.clone(),
+                        entity_type: Some(entity_type.clone()),
+                        entity_id: Some(*entity_id),
+                    })
+                    .collect();
+                held.extend(
+                    redirects
+                        .iter()
+                        .filter(|(at, _)| at == path)
+                        .map(|(_, langcode)| Held {
+                            langcode: langcode.clone(),
+                            entity_type: None,
+                            entity_id: None,
+                        }),
+                );
+                if crosses(&held) {
+                    held.sort();
+                    found.push(Collision {
+                        path: path.clone(),
+                        held,
+                    });
+                }
+            }
+            if found.len() >= MAX_COLLISIONS as usize {
+                found.truncate(MAX_COLLISIONS as usize);
+                break;
+            }
+        }
+        Ok(found)
+    }
+
     pub async fn alias(&self, id: Uuid) -> Result<Option<Alias>> {
         let row: Option<AliasRow> = self
             .db
@@ -497,6 +606,40 @@ pub struct AliasRequest {
     pub manual: bool,
 }
 
+/// At most how many collisions [`PathStore::collisions`] reports.
+pub const MAX_COLLISIONS: u32 = 500;
+
+/// One path that names more than one thing in slots that reach one another.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Collision {
+    pub path: String,
+    pub held: Vec<Held>,
+}
+
+/// Who holds a colliding path: an alias (its item) or a manually managed redirect (no item).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+pub struct Held {
+    pub langcode: String,
+    pub entity_type: Option<String>,
+    pub entity_id: Option<Uuid>,
+}
+
+/// Whether two of `held` (one path) collide: different holders in the same slot, or in a
+/// language's slot and the site-wide one ([`reaching`]).
+fn crosses(held: &[Held]) -> bool {
+    held.iter().enumerate().any(|(at, one)| {
+        held.iter().skip(at + 1).any(|other| {
+            let reach = one.langcode == other.langcode
+                || one.langcode == NO_LANGUAGE
+                || other.langcode == NO_LANGUAGE;
+            let same_item = one.entity_id.is_some()
+                && one.entity_id == other.entity_id
+                && one.entity_type == other.entity_type;
+            reach && !same_item
+        })
+    })
+}
+
 /// What [`assign_alias`] did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AliasChange {
@@ -526,6 +669,24 @@ fn in_reaching(select: &mut SelectStatement, langcode: &str) {
     if let Some(slots) = reaching(langcode) {
         select.and_where(Expr::col("langcode").is_in(slots));
     }
+}
+
+/// Wait for every other write that takes a path, and hold them off until `tx` ends (see the
+/// module documentation). Run first in the transaction, before anything is read.
+pub async fn lock_writes(tx: &mut Tx) -> Result<()> {
+    let locked = tx
+        .execute(
+            &Query::update()
+                .table(WRITE_LOCK)
+                .value("writes", Expr::col("writes").add(1))
+                .and_where(Expr::col("id").eq(1))
+                .to_owned(),
+        )
+        .await?;
+    if locked != 1 {
+        return Err(Error::internal("the path write lock row is missing"));
+    }
+    Ok(())
 }
 
 /// The candidates among `candidates` that another item's alias or a manually managed
@@ -645,6 +806,7 @@ async fn insert_redirect(
 /// Give an item the alias `request.path`, or the first free suffixed form of it (see the
 /// module documentation). The previous path, if it differs, redirects to the item.
 pub async fn assign_alias(tx: &mut Tx, request: &AliasRequest) -> Result<AliasChange> {
+    lock_writes(tx).await?;
     let previous: Option<Alias> = tx
         .fetch_optional::<AliasRow>(&alias_of_query(
             &request.entity_type,
@@ -886,6 +1048,7 @@ pub async fn check_chain(
 /// that is an alias, or that another redirect already answers. Loops and long chains are
 /// refused, keyed `target`.
 pub async fn save_redirect(tx: &mut Tx, write: &RedirectWrite) -> Result<Redirect> {
+    lock_writes(tx).await?;
     // An alias in any slot a request for this source reaches answers before the redirect
     // (thirteenth review D4).
     let mut aliases = alias_select()

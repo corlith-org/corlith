@@ -3,14 +3,10 @@ import type { ReactNode } from "react";
 import { useShared } from "../hooks/useShared";
 import { contentLanguageAttributes } from "../lib/language";
 import { safeExternalUrl } from "../lib/url";
-import type { ContentPiece, NavLink, Piece, ThemeLogo } from "../types/contract";
+import type { ContentPiece, ListingPiece, NavLink, Piece, ThemeLogo } from "../types/contract";
+import { LISTING_TEXT, ListingResults } from "./ListingResults";
 import { NavTree } from "./NavTree";
 import { RenderTreeView } from "./RenderTree";
-
-/** User-visible text of the pieces, in one place. */
-export const PIECE_TEXT = {
-  listingSoon: "A listing will be shown here.",
-};
 
 /** The site's name and logo, linking home. */
 export function Branding({ site, logo, showLogo = true }: { site: string; logo: ThemeLogo | null; showLogo?: boolean }) {
@@ -68,6 +64,30 @@ function ContentView({ piece }: { piece: ContentPiece }) {
   );
 }
 
+/** A listing's first results, shown as its page shows them, with a link to the rest. */
+function ListingView({ piece }: { piece: ListingPiece }) {
+  const path = piece.listing.path;
+  return (
+    <Titled piece={piece} label={piece.listing.title}>
+      <ListingResults
+        listing={piece.listing}
+        items={piece.items}
+        displays={piece.displays}
+        context={{ markup: piece.markup, media: piece.media, urls: piece.urls }}
+        level={3}
+      />
+      {piece.more && path !== null && (
+        <p className="piece-more">
+          <Link href={path}>
+            {LISTING_TEXT.more}
+            <span className="visually-hidden">: {piece.listing.title}</span>
+          </Link>
+        </p>
+      )}
+    </Titled>
+  );
+}
+
 /**
  * One placed piece, by kind: a fixed set of components. Every text is text (React escapes it);
  * links go through {@link PieceLink}; an item's content only through its render tree.
@@ -99,11 +119,7 @@ export function PieceView({ piece, site, logo }: { piece: Piece; site: string; l
         </Titled>
       );
     case "listing":
-      return (
-        <Titled piece={piece}>
-          <p className="piece-placeholder">{piece.label || PIECE_TEXT.listingSoon}</p>
-        </Titled>
-      );
+      return <ListingView piece={piece} />;
     case "plugin":
       return (
         <Titled piece={piece}>

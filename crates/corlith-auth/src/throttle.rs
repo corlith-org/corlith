@@ -41,6 +41,11 @@ pub(crate) const PASSWORD_RESET: &str = "password_reset";
 pub(crate) const REDEMPTION: &str = "token_redemption";
 /// The `action` of step-up re-authentication attempts.
 pub(crate) const STEP_UP: &str = "step_up";
+/// The `action` of second-step codes at sign-in (per account and client address): a budget
+/// of its own, which a successful password or a password reset does not clear.
+pub(crate) const TWO_STEP: &str = "two_step";
+/// The `action` of second-step codes counted by the client's network.
+pub(crate) const TWO_STEP_NETWORK: &str = "two_step_network";
 
 const TABLE: &str = "login_attempts";
 
@@ -193,6 +198,92 @@ pub(crate) async fn admit(
         ));
     }
     Ok(Admission::Throttled(whole_seconds(wait)))
+}
+
+/// An attempt admitted by [`admit_client`]: recorded against its key (and client address) and
+/// against the client's network. What happens to the records depends on the outcome
+/// ([`ClientAttempt::succeeded`], [`ClientAttempt::failed`], [`ClientAttempt::forget`]).
+#[derive(Debug)]
+pub(crate) struct ClientAttempt {
+    attempt: Uuid,
+    network: Option<Uuid>,
+}
+
+/// Outcome of [`admit_client`].
+#[derive(Debug)]
+pub(crate) enum ClientAdmission {
+    Admitted(ClientAttempt),
+    Throttled(Duration),
+}
+
+/// Admit one credential check from `client_ip` for `key` under `limit` (per key and per
+/// client address) and `network_limit` (per network of the client, ninth review Z4): the one
+/// admission of password logins and of second-step codes. A refusal records nothing.
+pub(crate) async fn admit_client(
+    db: &Db,
+    limit: &Limit,
+    network_limit: &Limit,
+    key: &str,
+    client_ip: Option<IpAddr>,
+    now: DateTime<Utc>,
+) -> Result<ClientAdmission> {
+    let ip = client_ip.map(ip_bucket);
+    let attempt = match admit(db, limit, key, ip.as_deref(), now).await? {
+        Admission::Admitted(attempt) => attempt,
+        Admission::Throttled(retry_after) => {
+            tracing::warn!(action = limit.action, key = %key, ip = ?ip, "attempt throttled");
+            return Ok(ClientAdmission::Throttled(retry_after));
+        }
+    };
+    let network = match client_ip.map(network_bucket) {
+        Some(network) => match admit(db, network_limit, &network, None, now).await? {
+            Admission::Admitted(id) => Some(id),
+            Admission::Throttled(retry_after) => {
+                forget(db, attempt).await?;
+                tracing::warn!(action = network_limit.action, network = %network, "attempt throttled for the network");
+                return Ok(ClientAdmission::Throttled(retry_after));
+            }
+        },
+        None => None,
+    };
+    Ok(ClientAdmission::Admitted(ClientAttempt {
+        attempt,
+        network,
+    }))
+}
+
+impl ClientAttempt {
+    /// Nothing was checked (hashing was busy): the attempt counts against nobody.
+    pub(crate) async fn forget(self, db: &Db) -> Result<()> {
+        forget(db, self.attempt).await?;
+        self.forget_network(db).await
+    }
+
+    /// The check succeeded: the key's failures of `action` are cleared and the network's
+    /// record of this attempt is forgotten (a success is no failure).
+    pub(crate) async fn succeeded(self, db: &Db, action: &str, key: &str) -> Result<()> {
+        clear(db, action, key).await?;
+        self.forget_network(db).await
+    }
+
+    /// The check failed: the records stay (they are the failure); old ones are pruned.
+    pub(crate) async fn failed(
+        self,
+        db: &Db,
+        limit: &Limit,
+        network_limit: &Limit,
+        now: DateTime<Utc>,
+    ) -> Result<()> {
+        prune(db, limit, now).await?;
+        prune(db, network_limit, now).await
+    }
+
+    async fn forget_network(&self, db: &Db) -> Result<()> {
+        match self.network {
+            Some(id) => forget(db, id).await,
+            None => Ok(()),
+        }
+    }
 }
 
 /// Forget the one attempt `id` recorded by [`admit`]: it was never checked (password hashing
