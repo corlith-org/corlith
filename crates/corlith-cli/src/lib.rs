@@ -17,6 +17,7 @@ mod logging;
 pub mod mail;
 pub mod plugin;
 pub mod role;
+pub mod search;
 pub mod serve;
 pub mod theme;
 pub mod user;
@@ -92,6 +93,9 @@ pub enum Command {
     /// The web API: make, list and revoke API tokens.
     #[command(subcommand)]
     Api(ApiCommand),
+    /// Site search: rebuild the index, show its status.
+    #[command(subcommand)]
+    Search(SearchCommand),
     /// Themes: check a theme, list installed ones, choose the site's, change its settings.
     /// Theme packages are installed, reviewed, enabled and rolled back with `plugin …`.
     #[command(subcommand)]
@@ -229,6 +233,15 @@ pub enum CacheCommand {
 }
 
 #[derive(Debug, Subcommand)]
+pub enum SearchCommand {
+    /// Index every searched item again, in this process, and forget what is no longer
+    /// searched (audited). Searching keeps working meanwhile.
+    Rebuild,
+    /// The index in use, how many documents it holds and the last rebuild.
+    Status,
+}
+
+#[derive(Debug, Subcommand)]
 pub enum AuditCommand {
     /// Recompute the audit log's hash chain: fails if a record was changed, removed from
     /// the middle or added outside the chain, and prints the head to note elsewhere.
@@ -250,6 +263,28 @@ pub enum DbCommand {
     /// alias slot (or an alias and a manual redirect), stored before such writes were refused.
     /// Fails while there is one; nothing is changed.
     CheckPaths,
+    /// Replace a site key that is stored but can no longer be read (a damaged restore or a
+    /// manual change): the site refuses to replace it by itself, because what it protects
+    /// stops working. `two-step` removes every authenticator, recovery code and enrolment
+    /// code (members of roles that require two-step sign-in set one up again, with an
+    /// enrolment code); `api-token` revokes every API token; `listing-continuation` only
+    /// voids the links to later listing pages visitors hold. Audited.
+    SiteKeyReset {
+        /// Which key.
+        #[arg(long, value_enum)]
+        key: SiteKeyArg,
+        /// Confirm: what the old key protected is removed.
+        #[arg(long)]
+        yes: bool,
+    },
+}
+
+/// The site keys `db site-key-reset` replaces.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum SiteKeyArg {
+    TwoStep,
+    ApiToken,
+    ListingContinuation,
 }
 
 /// `ai …`: the assistant's commands ([`AiCommand`]) and building a draft.
@@ -325,6 +360,10 @@ pub enum UserCommand {
     /// with their password alone, or set up a new authenticator if a role requires one.
     /// Audited; ends the account's sessions.
     TwoStepReset { username: String },
+    /// Issue an account the enrolment code it enters at its next sign-in, before it sets up
+    /// the authenticator a role requires (for an account without a confirmed address, or a
+    /// site that sends no mail). Printed once, valid for a day, used once. Audited.
+    TwoStepEnrolmentCode { username: String },
 }
 
 #[derive(Debug, Subcommand)]
@@ -711,6 +750,7 @@ pub async fn run(command: Command, env: &Environment, io: &mut Io<'_>) -> Result
         Command::Mail(command) => Box::pin(mail::run(command, env, io)).await,
         Command::Api(command) => Box::pin(api::run(command, env, io)).await,
         Command::Theme(command) => Box::pin(theme::run(command, env, io)).await,
+        Command::Search(command) => Box::pin(search::run(command, env, io)).await,
         Command::Ai(AiCommands::Assistant(command)) => Box::pin(ai::run(command, env, io)).await,
         Command::Ai(AiCommands::Build {
             dir,
@@ -876,25 +916,26 @@ mod tests {
         command.build();
         let mut seen = 0;
         walk(&mut command, &mut Vec::new(), &mut seen);
-        // corlith, serve, healthcheck, migrate, user(5), role(2), plugin(19, with `ledger-key` and its `generate`), config(2),
-        // ai(3: draft, qualify, build), audit(1: verify), db(2: harden, check-paths), jobs(5: work, list,
+        // corlith, serve, healthcheck, migrate, user(6), role(2), plugin(19, with `ledger-key` and its `generate`), config(2),
+        // ai(3: draft, qualify, build), audit(1: verify), db(3: harden, check-paths, site-key-reset), jobs(5: work, list,
         // retry, cancel, prune), cache(1: clear), mail(4: test, suppress, unsuppress, suppressions), api(token: create, list, revoke),
-        // theme(4: check, list, use, settings) and their groups.
+        // theme(4: check, list, use, settings), search(2: rebuild, status) and their groups.
         assert_eq!(
             seen,
             1 + 3
-                + (1 + 5)
+                + (1 + 6)
                 + (1 + 2)
                 + (1 + 19 + 1)
                 + (1 + 2)
                 + (1 + 3)
                 + (1 + 1)
-                + (1 + 2)
+                + (1 + 3)
                 + (1 + 5)
                 + (1 + 1)
                 + (1 + 4)
                 + (1 + (1 + 3))
                 + (1 + 4)
+                + (1 + 2)
         );
     }
 

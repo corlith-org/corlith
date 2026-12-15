@@ -152,7 +152,7 @@ async fn check_references(ctx: &AppContext, placements: &Placements) -> Result<V
                     );
                 }
             }
-            PieceSpec::Branding { .. } | PieceSpec::Text { .. } => {}
+            PieceSpec::Branding { .. } | PieceSpec::Text { .. } | PieceSpec::Search {} => {}
         }
     }
     Ok(errors)
@@ -222,6 +222,16 @@ async fn resolve_piece(
         }
         PieceSpec::Listing { listing, limit } => {
             listing_piece(ctx, principal, page, placement, listing, *limit).await
+        }
+        PieceSpec::Search {} => {
+            // The search page in the page's language; the same for every viewer.
+            let languages = ctx.languages.settings().await?;
+            shared(json!({
+                "kind": "search",
+                "id": id,
+                "title": title(placement),
+                "action": languages.localized_path(page.language, crate::search::PAGE_PATH),
+            }))
         }
         PieceSpec::Menu { menu } => {
             if menus.is_none() {
@@ -388,6 +398,7 @@ async fn listing_piece(
         parameter: None,
         limit: Some(u32::from(limit)),
         language: Some(page.language),
+        after: None,
     };
     let results = crate::listings::run(ctx, principal, &prepared, &request).await?;
     if results.items.is_empty() {
@@ -582,6 +593,15 @@ pub(crate) async fn for_layout(
                 ctx,
                 principal,
                 &page_context(&path, PageKind::Listing, None, code),
+            )
+            .await
+        }
+        LayoutPage::Search { path, .. } => {
+            let path = path.to_lowercase();
+            pieces(
+                ctx,
+                principal,
+                &page_context(&path, PageKind::Search, None, code),
             )
             .await
         }

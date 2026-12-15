@@ -200,8 +200,34 @@ const TWO_STEP_ROLES: Table = Table::new(crate::two_step::ROLES_TABLE)
             .on_delete(OnDelete::Cascade),
     ]);
 
+/// Enrolment codes (`two_step::ENROLMENT_TABLE`): at most one per account, a keyed digest
+/// (64 hex digits) of it, where it came from (`mail` or `issued`) and until when it works.
+const TWO_STEP_ENROLMENT_CODES: Table = Table::new(crate::two_step::ENROLMENT_TABLE)
+    .columns(&[
+        Column::new("user_id", Type::Uuid),
+        Column::new("digest", text(64)),
+        Column::new("source", text(16)),
+        Column::new("expires_at", Type::Timestamp),
+    ])
+    .primary_key(&["user_id"])
+    .foreign_keys(&[ForeignKey::new(
+        "two_step_enrolment_codes_user_id_fkey",
+        &["user_id"],
+        "users",
+        &["id"],
+    )
+    .on_delete(OnDelete::Cascade)]);
+
 /// The auth schema, for [`corlith_db::Db::migrate`].
-pub const SCHEMA: &[Migration] = &[CREATE, TWO_STEP];
+pub const SCHEMA: &[Migration] = &[CREATE, TWO_STEP, ENROLMENT_CODES];
+
+/// Enrolment codes: the proof beyond the password before a first authenticator is set up at
+/// sign-in (fifteenth review F2).
+const ENROLMENT_CODES: Migration = Migration::new(
+    PROVIDER,
+    "0003_two_step_enrolment_codes",
+    &[Step::CreateTable(TWO_STEP_ENROLMENT_CODES)],
+);
 
 /// Two-step sign-in: authenticators, recovery codes and the roles that require them.
 const TWO_STEP: Migration = Migration::new(

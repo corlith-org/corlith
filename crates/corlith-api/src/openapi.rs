@@ -258,6 +258,7 @@ pub fn schemas() -> Map<String, Value> {
                     "owner": nullable(string()),
                     "created_at": time(),
                     "updated_at": time(),
+                    "stage": reference("ItemStage"),
                     "fields": {
                         "type": "object",
                         "description": "Field values by field name, as stored; formatted text as FormattedTextOut (or a list of them); a composition as Composition.",
@@ -272,6 +273,68 @@ pub fn schemas() -> Map<String, Value> {
                     },
                 }),
                 &["id", "type", "revision", "editable"],
+            ),
+        ),
+        (
+            "Stage",
+            object(
+                json!({
+                    "name": string(),
+                    "label": string(),
+                    "live": { "type": "boolean", "description": "Items whose current version is in it are published." },
+                }),
+                &["name", "label", "live"],
+            ),
+        ),
+        (
+            "ItemStage",
+            object(
+                json!({
+                    "set": string(),
+                    "set_label": string(),
+                    "stage": reference("Stage"),
+                    "pending": {
+                        "description": "The item's pending version (newer than what it shows), only for callers who may view the item unpublished.",
+                        "anyOf": [
+                            { "type": "null" },
+                            object(json!({ "revision_id": uuid(), "stage": reference("Stage") }), &["revision_id", "stage"]),
+                        ],
+                    },
+                    "latest_revision_id": { "type": "string", "format": "uuid", "description": "What `If-Match` names to change the latest version." },
+                    "moves": {
+                        "type": "array",
+                        "items": object(
+                            json!({
+                                "name": string(),
+                                "label": string(),
+                                "to": reference("Stage"),
+                                "version": { "type": "string", "enum": ["latest", "live"] },
+                                "note_required": { "type": "boolean" },
+                                "own_work": { "type": "boolean", "description": "The caller changed this version, so the move is someone else's." },
+                            }),
+                            &["name", "label", "to", "version", "note_required", "own_work"],
+                        ),
+                    },
+                }),
+                &[
+                    "set",
+                    "set_label",
+                    "stage",
+                    "pending",
+                    "latest_revision_id",
+                    "moves",
+                ],
+            ),
+        ),
+        (
+            "MoveRequest",
+            object(
+                json!({
+                    "move": string(),
+                    "version": { "type": "string", "enum": ["latest", "live"], "default": "latest" },
+                    "note": string(),
+                }),
+                &["move"],
             ),
         ),
         (
@@ -313,11 +376,62 @@ pub fn schemas() -> Map<String, Value> {
             ),
         ),
         (
+            "SearchSegment",
+            object(
+                json!({
+                    "text": string(),
+                    "mark": { "type": "boolean", "description": "The text holds a searched word." },
+                }),
+                &["text"],
+            ),
+        ),
+        (
+            "SearchResult",
+            object(
+                json!({
+                    "id": { "type": "string", "format": "uuid", "description": "The item." },
+                    "entity_type": string(),
+                    "bundle": string(),
+                    "langcode": string(),
+                    "title": { "type": "array", "items": reference("SearchSegment") },
+                    "snippet": { "type": "array", "items": reference("SearchSegment") },
+                    "href": string(),
+                }),
+                &[
+                    "id",
+                    "entity_type",
+                    "bundle",
+                    "langcode",
+                    "title",
+                    "snippet",
+                    "href",
+                ],
+            ),
+        ),
+        (
+            "SearchPage",
+            object(
+                json!({
+                    "terms": { "type": "array", "items": string() },
+                    "items": { "type": "array", "items": reference("SearchResult") },
+                    "total": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "description": "Results the caller may see among the rows examined.",
+                    },
+                    "next_cursor": nullable(string()),
+                }),
+                &["terms", "items", "total", "next_cursor"],
+            ),
+        ),
+        (
             "NewItem",
             object(
                 json!({
                     "title": string(),
-                    "published": { "type": "boolean", "default": false },
+                    "published": { "type": "boolean", "default": false, "description": "Not for content types with review stages (their stage decides): use `move`." },
+                    "move": { "type": "string", "description": "A move to make as the item is created (content types with review stages)." },
+                    "note": string(),
                     "fields": {
                         "type": "object",
                         "description": "Field values by field name; formatted text as {\"value\", \"format\"}.",
@@ -331,7 +445,9 @@ pub fn schemas() -> Map<String, Value> {
             object(
                 json!({
                     "title": string(),
-                    "published": { "type": "boolean" },
+                    "published": { "type": "boolean", "description": "For content types with review stages only its current value is accepted: use `move`." },
+                    "move": { "type": "string", "description": "A move to make with the change (content types with review stages)." },
+                    "note": string(),
                     "fields": {
                         "type": "object",
                         "description": "The fields to change; null empties a field.",
@@ -351,6 +467,8 @@ pub fn schemas() -> Map<String, Value> {
                     "message": string(),
                     "created_at": time(),
                     "current": { "type": "boolean" },
+                    "stage": nullable(string()),
+                    "pending": { "type": "boolean" },
                 }),
                 &[
                     "id",

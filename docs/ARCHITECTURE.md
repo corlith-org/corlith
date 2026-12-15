@@ -39,8 +39,9 @@ Dependencies point downward only.
 | `corlith-composition` | Compositions: the `composition` field type (a bounded, typed tree of parts stored as data, never markup), the part kind registry with typed settings, the strict checks, and the `composition` presenter and `composer` input (wired by the kernel's `composition` module; working copies, preview and scheduling by its `editorial` module). |
 | `corlith-theme` | Themes: the declarative `[theme]` section of a theme package's manifest, the allow-list CSS filter (parse, check, scope, re-serialise), the checks of a theme's files, typed theme settings with WCAG contrast checks, placements (pieces in zones, visibility conditions, plugin piece replies) and the fixed zone, arrangement and page-kind vocabulary. Pure (wired by the kernel's `themes` module). |
 | `corlith-listing` | Listings: the definition (`listing.<name>`) with its checks alone and against bundles, criteria and sorts compiled into `corlith_entity` restrictions and sort keys, visitor input read from an allow-list, the address parameter, Atom and RSS feeds. Pure (wired by the kernel's `listings` module). |
+| `corlith-search` | Site search: folding text into words and a query into terms (bounded, letters and digits only), bounded index documents, the `SearchIndex` trait with each database's own full-text facility and a bounded term table of its own, the check, score and snippet of a result from visible text, the search settings and the schema (wired by the kernel's `search` module). |
 | `corlith-api` | The web API's logic: the operation table (routes and the OpenAPI document are both built from it), the error envelope, strict bodies, list queries and cursors, resource shapes, API token text, digests and scope narrowing, CORS and rate-limit rules (wired by the kernel's `api` module). |
-| `corlith` (bin, `crates/corlith-cli`) | `serve`, `healthcheck`, `migrate`, `user`, `role`, `plugin`, `config`, `ai`, `audit`, `db`, `jobs`, `cache`, `mail`, `api` commands (the `Command` enum in `crates/corlith-cli/src/lib.rs` is the list). |
+| `corlith` (bin, `crates/corlith-cli`) | `serve`, `healthcheck`, `migrate`, `user`, `role`, `plugin`, `config`, `ai`, `audit`, `db`, `jobs`, `cache`, `mail`, `api`, `theme`, `search` commands (the `Command` enum in `crates/corlith-cli/src/lib.rs` is the list). |
 | `xtask` | Developer automation: build guest plugins, run every test suite, coverage. |
 
 Outside the Cargo workspace: `sdk/` (guest-side plugin SDK, targets `wasm32-wasip2`),
@@ -106,7 +107,18 @@ Outside the Cargo workspace: `sdk/` (guest-side plugin SDK, targets `wasm32-wasi
 | **result style** | How a listing shows each result: through a presentation (its render tree), or as a table or list of the title and chosen fields. |
 | **feed** | A listing page's Atom or RSS document (`<path>/feed`): titles, addresses and times of what a visitor who is not signed in may view. |
 | **placement** | A piece put into a zone, in order, with visibility conditions (paths, page kinds, content types, roles, languages) evaluated on the server for each viewer. |
+| **search**, **search term** | Finding items by the words of their text: a visitor's query is cut into **terms** (words of three or more letters or digits, folded: case and accents do not matter), and a result holds every term as the start of one of its words. |
+| **search index**, **index document** | What is kept to find items quickly: per entity row (an original or a translation) the bounded plain text of its title and of the fields the **search settings** name, and its words. It only proposes rows; a result is decided on what the searcher may see. |
+| **snippet** | A short quote of a result's visible text around its first hit, the words holding a term marked; plain text, never markup. |
+| **title-only bundle** | A content type with field access or load handlers: it is indexed and matched by its title alone, so a field some viewer may not see never decides a result. |
+| **operational event** | A record of something operators should know — a warning, an error, a failed job or mail, a plugin fault, a throttled sign-in — kept redacted and bounded for the **events page**. Not an authority change: those are the **audit log**'s. |
 | **two-step sign-in** | Signing in with a password and then a code: from an **authenticator** (an app holding a per-account secret, RFC 6238 codes) or a **recovery code** (one of ten one-time codes shown when the authenticator is set up). A role can **require** it of its members. |
+| **stage set**, **stage** | Configuration (`stage_set.<name>`) for content types: the stages an item passes through before and after it is public, each **live** (its items are published) or not. |
+| **starting stage** | The stage (never live) new items and the next version of a published item begin in. |
+| **move** | An allowed step from one or more stages to one other, with a generated permission (`stage_move.<set>.<move>`), optionally needing a **note** and under the **own-work rule** (nobody who changed the version since it was last live may make it). |
+| **current version**, **pending version**, **latest version** | The row of an item (what every reader shows); a newer revision waiting in a stage that is not live while a published item stays public; the pending version when there is one, else the current one. |
+| **live version** | The current version of a published item; a move of it (such as retiring) leaves a pending version as it is. |
+| **review queue** | *Awaiting review*: the items whose latest version waits in a stage the account may move it out of, and may see. |
 | **pending sign-in** | What a correct password leaves in the browser's session of an account that still owes a second step: the account, its credential epoch, what is needed, when it started. Not a session of the account; it grants nothing and expires after ten minutes. |
 
 ## Extension model
@@ -249,38 +261,61 @@ they reach the site only through their granted capabilities.
 
 ### Two-step sign-in
 
-Authenticators, recovery codes and the roles that require them are authority tables
-(`two_step_methods`, `two_step_recovery_codes`, `two_step_roles`), changed only through the
-gate (`governance::two_step`, audited `user.two_step.*` and `role.two_step`). The design:
+Authenticators, recovery codes, enrolment codes and the roles that require them are authority
+tables (`two_step_methods`, `two_step_recovery_codes`, `two_step_enrolment_codes`,
+`two_step_roles`), changed only through the gate (`governance::two_step`, audited
+`user.two_step.*` and `role.two_step`). The design:
 
 - **Codes** (`corlith_auth::two_step`): RFC 6238, HMAC-SHA-1, six digits, 30-second steps, the
   steps either side accepted; a step is accepted only if later than the last one accepted for
-  the account, moved by compare-and-swap (replay, also concurrent). Recovery codes are 80-bit,
-  stored as keyed digests, used up by a conditional update (once, also concurrently).
+  the account, moved by compare-and-swap (replay, also concurrent). Recovery codes and enrolment
+  codes are 80-bit, stored as keyed digests (one key per purpose), used up by a conditional
+  update or delete (once, also concurrently).
 - **Secrets at rest** are sealed with AES-256-GCM under a key derived (HMAC-SHA-256 with a
-  purpose label) from the site's two-step key, with the account id as associated data. The
-  site key follows the one scheme of per-site keys (`governance::site_key`: random, made once
-  under the gate's lock, kept in the kernel's key/value store, like the API token key; the
-  unused `app.secret_key` is not involved). A secret is shown only while it is set up.
+  purpose label) from the site's two-step key, with the account id as associated data
+  (`corlith_auth::SealingKey`, the one sealing mechanism: listing continuations use it too).
+  The site key follows the one scheme of per-site keys (`governance::site_key`: random, made
+  once under the gate's lock, kept in the kernel's key/value store, like the API token key;
+  the unused `app.secret_key` is not involved). A key is made only when nothing is stored: a
+  stored key that does not parse is a configuration error, never replaced by itself (what it
+  sealed would stop opening); `corlith db site-key-reset` replaces it explicitly, audited
+  `site.key_reset`, removing what the old key protected (fifteenth review F6).
 - **The pending sign-in** (`corlith_kernel::two_step`): a correct password of an account with
   an authenticator, or of one a role requires it of, replaces the session id and stores only a
   pending sign-in; the session has no user, so every principal resolution sees an anonymous
-  visitor. It is single-purpose (a code, or a setup), expires after ten minutes, lives in the
-  browser's session only, and is void once the account's credential epoch moves. Completing it
-  goes through `sign_in`, which replaces the session id again.
+  visitor. It is single-purpose (a code, a proof, or a setup), expires after ten minutes, lives
+  in the browser's session only, and is void once the account's credential epoch moves.
+  Completing it goes through `sign_in` (crate-private), which replaces the session id again.
+- **First enrolment needs more than the password** (fifteenth review F2): an account that must
+  set up its first authenticator at sign-in first enters an **enrolment code** — mailed to its
+  confirmed address by that sign-in, or issued by an administrator (`user.two_step.reset`) or
+  the operator (`corlith user two-step-enrolment-code`). Only then is a secret made, shown in
+  the one response to that proof. Whoever only knows the password cannot enrol an
+  authenticator of their own; a site that sends no mail issues codes.
 - **Attempts** count per account, per client address and per network in a budget of their own
   (`throttle::TWO_STEP`), with the same admission as passwords (`throttle::admit_client`): a
-  correct password and a password reset clear the login failures, never these.
-- **Changes** to one's own authenticator need the password again (step-up) — the confirmation
-  of a setup needs the binding the browser that started it keeps —, move the credential epoch
-  (other sessions and API tokens end; the browser that made the change is signed in again), and
-  are audited. A role newly marked as requiring it ends the sessions of its members without an
-  authenticator, and a new role assignment moves the epoch anyway, so no session of a member
-  outlives the requirement without a second step. Resetting someone else's needs the
-  restricted `user.two_step.reset` (or full authority), the takeover rule and the actor's own
-  password; `corlith user two-step-reset` is the operator's lock-out recovery.
+  correct password and a password reset clear the login failures, never these. Each wrong
+  second step is audited `user.two_step.failed` and counted over a day: the account is mailed at
+  three, and after ten in a day its authenticator's codes are no longer checked — only a
+  recovery code signs it in until the day has passed (F8). Reaching that needs the password.
+- **Changes** to one's own authenticator need the password again and, while one is in force, a
+  current code of it or a recovery code (step-up, F10); confirming a new one needs the password
+  as well as its code, and the binding the browser that started it keeps (F4: a copied session
+  cookie alone confirms nothing); the secret is in the response to the start only. They move the
+  credential epoch (other sessions and API tokens end; the browser that made the change is
+  signed in again), are audited and are mailed to the account. While a role requires it an
+  account replaces its authenticator but cannot remove it. A role newly marked as requiring it
+  ends the sessions of its members without an authenticator (who then enrol with an enrolment
+  code), and only full authority changes the mark of a role an administrator holds
+  (`authenticated` included, F11). Resetting someone else's needs the restricted
+  `user.two_step.reset` (or full authority), the takeover rule and the actor's own step-up;
+  `corlith user two-step-reset` is the operator's lock-out recovery.
+- **In the browser** the pages that carry a secret, recovery codes or a token's text are kept
+  encrypted in Inertia's history (`encryptHistory`), and every sign-in and sign-out clears the
+  history's key (`clearHistory`, `corlith_http::session::clear_history`; fifteenth review F5).
 - **Not covered:** API tokens authenticate without a second step (made from a session with the
-  password again; ended by two-step changes); passkeys and single sign-on (open items).
+  password and the second factor; ended by two-step changes); passkeys and single sign-on (open
+  items).
 
 ## Content model
 
@@ -336,6 +371,17 @@ gate (`governance::two_step`, audited `user.two_step.*` and `role.two_step`). Th
   for `load`, `normalize_field`); notifications run after commit and are isolated. Nested
   entity operations from handlers are limited to `MAX_HOOK_DEPTH` (8) levels. The full
   payload table is the rustdoc of `corlith_entity::hooks`.
+- **Stages and pending revisions** (migration `0003_stages`). A row and each revision may carry
+  a `stage` label (opaque to the entity crate), a revision names the revision it was made from
+  (`parent_id`), and a row may record one **pending revision** (`pending_revision_id`,
+  `pending_stage`): a revision newer than the row whose values live in `entity_revisions`
+  only. The row stays the current revision — every reader, query, search, cache and public page
+  reads it — so a pending revision changes nothing anyone sees. Only `save_pending` writes one
+  (the full save pipeline up to `validate`, then a compare-and-swap on the row's current and
+  pending revision; no save notification) and only `promote` makes it current (an ordinary
+  update that also clears it, compare-and-swap on both); every other save writes the row and
+  leaves a pending revision as it is. The stage is not part of `EntityData`, and hook replies
+  may not change `stage` or `pending` (`corlith_plugin::hook_policy`). See "Review stages".
 - **Reference integrity.** Each reference field has an `on_delete` setting: `restrict`
   (default; refuse while referenced), `set_null` (save referrers without the reference) or
   `cascade` (delete referrers), applied through the normal pipeline with hooks, cycle-safe
@@ -1132,6 +1178,83 @@ frontend's `Composer` are the editor.
   a live region; focus kept on the control used. Autosave runs a few seconds after the last
   change, once the user has decided about a kept copy.
 
+## Review stages (`corlith_kernel::stages`)
+
+*Written, awaiting independent verification* (kernel module `stages`, a reserved name; admin
+`Admin/Stages/*`, the content form's stage section, `Admin/Content/Revisions`; the web API's
+`stage` member and `moveItem`; guide: site builders, "Review stages").
+
+- **Design.** The published flag stays the one source of truth for visibility; a stage maps
+  onto it. Forward revisions are modelled in the entity crate, not beside it: an item's row is
+  its **current** version and may record one **pending** revision (see "Content model"). No
+  security invariant of the row changes: every reader decides on, and shows, the row; a pending
+  revision is reachable only through the revision readers (each gated, below) and the stages
+  module. Alternatives rejected: a second table of drafts (a parallel mechanism beside
+  revisions and working copies), and moving the row to the newest revision (every reader would
+  have to learn which revision is public).
+- **Stage sets** (`stage_set.<name>`, [`StageSet`]): stages (2–20, at least one live and one not),
+  a starting stage that is not live, moves (≤ 60; from stages to one stage; a move may stay in a
+  live stage — republishing changes — never in one that is not), the `content` bundles covered
+  (each by one set), the moves schedules make (`scheduled_publish` into a live stage,
+  `scheduled_unpublish` out of it). Owned by the restricted `stages.administer`; checked alone
+  ([`StageSetSchema`]) and against the site and the items on save, delete and import
+  (`stages::config`): no stage in use (current or pending) removed or made live or not live, no
+  bundle with pending versions unassigned, no set in use deleted, bundles that exist and are
+  covered once. Changes go through the authority gate (audited `stage_set.update|delete`); a
+  newly covered bundle's items are **settled** into the set in the change's transaction
+  (published ones into the first live stage, others into the starting stage; no published state
+  changes); a removed move's grants are retired. Move permissions (`stage_move.<set>.<move>`,
+  provider `stage_moves`) are declared from the stored sets at start, after each change and
+  whenever the sets are read (another instance's change reaches a process when its cached sets
+  expire with the authority tag; not under the gate's lock: open item).
+- **The effective stage** of an item is its stored stage when that is a stage of the set agreeing
+  with its published state, else the first live stage (published) or the starting stage: a
+  stage never contradicts the published state.
+- **The save guard** (`entity.validate`, every save of an item of a staged bundle, drafts
+  excepted): without a **ticket** a save keeps the effective stage and the published state (a
+  new item: the starting stage, unpublished); with one, it writes exactly the stage and published
+  state the ticket names. Tickets are task-local, issued only by the stages module after it
+  authorised a move, and — like the text formats' author — valid only for the operation started
+  at the depth they were issued at, so a hook's nested save never inherits one. So no path
+  publishes or unpublishes without a move: the content form, autosave and preview (drafts are
+  never written), the web API, `EntityAccess::update`/`update_many`/`revert`, translations, a
+  plugin's host write, a `presave` reply, a nested save, a schedule.
+- **Saves and moves** (`stages::items`, on `EntityAccess`). A save acts on the latest version
+  (`expected_revision` is the latest revision; `published` is not read): without a move it stays
+  in its stage — a published item's first edit begins a pending version in the starting stage;
+  with a move, the move must exist from the version's stage, its permission be held, its note
+  given, and under the own-work rule the principal must not be among the version's **content
+  authors** (accounts whose revisions changed its title or fields since it was last live,
+  walked through `parent_id`, at most 1000 revisions, failing closed; this save's own changes
+  count) — an administrator included, and a revert counts as a change. A move into a live stage
+  promotes a pending version (or updates the row); a move into a stage that is not live keeps a
+  published item's row and writes a pending version. **Live-version moves** (out of a live stage,
+  such as retiring) write a new current revision of the live values and leave a pending version
+  as it is. A pending version's values are judged against the latest version as `original`
+  (values carried over were checked when their author saved them: the author rules attribute
+  them to that author, eleventh review B1), and a promotion against the pending version.
+  Moves are audited (`content.stage.move`) after their write; the history is derived from the
+  revisions (stage, parent's stage, author, time, log — a move's note is its log).
+- **Who sees a pending version**: whoever may view the item **unpublished**
+  (`EntityAccess::may_view_unpublished`: the full view decision on the item as if unpublished —
+  role permissions, `restrict_query`, the access hooks). Readers that can reach one check it:
+  the edit form and saves (`load_latest`, `stage_save`), the item's stage in the admin and the
+  web API, the revision list and a revision's values (admin and API: `hidden_revisions`), a
+  revert, the history, the review queue, the content list's pending-stage filter (only for
+  holders of `<type>.view_unpublished`). Public pages, lists, listings, feeds, pieces, searches,
+  sitemaps, menus and caches read the row.
+- **Translations** carry their own stage (they begin in the starting stage); the original's rules
+  stand: a translation shows only where its original does, and only an editor of the original
+  publishes a translation of an unpublished one (`check_version_publish`, now for moves too).
+- **Schedules** (`editorial::schedule`): for a staged item a publish schedule makes the set's
+  `scheduled_publish` move of the latest version, an unpublish schedule its `scheduled_unpublish`
+  move of the live version. Setting one needs that move to be one the scheduler may make then;
+  running it makes the move as the account is **then** (permission, starting stage, own-work
+  rule, all checked again, like a move by hand); the schedule binds to the latest revision.
+- **Not done** (open items): a stage criterion in the listing builder, list members' `stage` in
+  the web API's lists, file usage of files only a pending version names, stage sets for entity
+  types other than `content`.
+
 ## Languages and translations
 
 *Written, awaiting independent verification* (`corlith_kernel::language`, module `language`, a
@@ -1528,9 +1651,18 @@ web API's `/api/v1/listings/{name}/items` are their outputs. Guide: [guide/site-
   `corlith_entity::FieldKind`, the one classification the web API's filters share: formatted
   text, JSON, files and images are never selected or sorted on; a term parameter names a term
   reference field; the presentation exists for every bundle). The page path is held to the alias
-  rules (cleaned, canonical, no reserved prefix — `/listing` included —, not an alias in any
-  language's slot, not a redirect source, not another listing's path: the last re-checked under
-  the gate's lock); an import runs these on the gate's own connection.
+  rules (cleaned, canonical, no reserved prefix — `/listing` included). Every path the page
+  answers — the path, one segment below it when the listing takes an address parameter,
+  `<path>/feed` when it has a feed — is **claimed** in the paths store
+  (`corlith_paths::store::Claim`, table `path_claims`) under the paths' write lock, inside the
+  gate's transaction: a claim over an alias (any language's slot), a redirect or another
+  listing's claim is refused, and the alias and redirect writers — manual, generated and
+  imported — count claims in their one "is this path taken" check (`store::taken`), so a
+  generated alias steps to a free suffix and a manual one or a redirect is refused (fifteenth
+  review F7). An import re-claims every stored listing's paths, checked, in its transaction;
+  the start adopts the claims of listings stored before claims existed (what they shadow, `db
+  check-paths` reports). An import checks every listing the store will hold against the
+  bundles it will hold (F14).
 - **Criteria compile to restrictions, never to SQL text** (`corlith_listing::compile`): properties
   to `Status`, `Owner`, `TitleContains`, `Created`/`Updated` (`TimeBound`, compared as the
   backend's timestamps, clamped to what a column holds) and `Langcodes` (the original's language;
@@ -1553,9 +1685,17 @@ web API's `/api/v1/listings/{name}/items` are their outputs. Guide: [guide/site-
   the original's shared values only where the viewer may see them. Rows it refuses are left
   out. While no `entity.access` handler is subscribed at any scope of the listing's bundles, the
   database restriction *is* the decision and `total` counts exactly the visible rows; while one
-  is, rows are read in batches and checked one by one (at most `MAX_SCANNED`, 500, per request)
-  and no total is given (`null`: the database's count could include rows a hook denies; pages
-  then offer only previous and next).
+  is, rows are read in batches and checked one by one and no total is given (`null`: the
+  database's count could include rows a hook denies). **The cost of a request is bounded**
+  whatever page or cursor it names (fifteenth review F1): it checks at most `scan_budget` rows
+  (four pages' worth, at most `MAX_SCANNED`, 200), starting where the page before it stopped. That
+  position travels as a sealed **continuation** (`listings::seal`/`resume`: AES-256-GCM under a
+  per-site key, bound to the listing, the canonical input, the parameter, the language and the
+  viewer), the page's `?after=` and the web API's `next_cursor`: it cannot be forged or read (a
+  visitor never learns how many hidden rows a page skipped), and anything else is the first page
+  (the web API: `400 invalid_cursor`). A page whose budget ran out early is shown short with a
+  "more" marker. Pages then offer the first page and the next one. Visitor filters on a
+  reference hold only ids of items the viewer may view (a hidden item's id matches nothing, F13).
 - **Field access** (the eleventh review's B3 rule, applied): `listings::prepare` refuses to run a
   listing whose own criteria, sort or parameter use a field of a bundle with `view_fields`
   handlers (it shows nothing; the preview says why), and withdraws visitor filters and sorts on
@@ -1588,6 +1728,104 @@ web API's `/api/v1/listings/{name}/items` are their outputs. Guide: [guide/site-
   batched access decisions, bundle renames carried into listings, configuration translation of a
   listing's labels.
 
+## Search (`corlith-search`)
+
+*Written, awaiting independent verification.* The crate holds words, documents, the index trait
+and its implementations, ranking and the settings (statements only through `corlith_db`'s typed
+API and `frag`); `corlith_kernel::search` (module `search`, a reserved name) keeps the index and
+runs searches; the admin's `Site/Search`, `Admin/Search/Index` and the content list's `text`
+filter, the web API's `/api/v1/search`, the `search` piece and `corlith search` are its outputs.
+Guides: [guide/site-builders.md](guide/site-builders.md#search),
+[guide/self-hosting.md](guide/self-hosting.md#search).
+
+- **Words** (`corlith_search::text`). One function cuts text into words (runs of letters, digits
+  and combining marks) and folds them (compatibility decomposition, combining marks removed, lower
+  case): the index, the query and the check of every result use it, so every database sees the
+  same words. Words of fewer than three or more than 64 characters and InnoDB's default stopwords
+  are not index words. A query is read up to 200 characters; its index words, distinct, at most
+  8, are its terms; a result must hold every term as the start of a word.
+- **Index documents.** One per entity row of a searched bundle of `content` or `term` (originals
+  and translations, each in its language): the title (512 characters) and the plain text of the
+  fields `search.settings` names (32 KiB, words only until 4096 distinct ones) — text as written,
+  formatted text rendered by its format and reduced to plain text by the sanitiser
+  (`SafeHtml::plain_text`), compositions to their words —, a translation completed with its
+  original's shared values, and the row's revision (and its original's). A **title-only
+  bundle** (field access or `load` handlers at any scope) stores no field text at all.
+- **The index behind one trait** (`SearchIndex`: store, remove, candidates). `NativeIndex` uses
+  each database's own facility over the folded words: Postgres GIN indexes over
+  `to_tsvector('simple', …)` with `to_tsquery` prefix terms (`term:*`), MySQL/MariaDB InnoDB
+  `FULLTEXT` in boolean mode (`+term*`), SQLite an FTS5 table without content of its own
+  (`"term"*`, its rowid the document's explicit `seq`, since `VACUUM` may renumber implicit ones).
+  `TermIndex` is a bounded table of each document's distinct words matched by prefix; it is
+  chosen at start where the database's facility would miss words (MySQL/MariaDB with
+  `innodb_ft_min_token_size` above 3 or a stopword table of their own; SQLite without FTS5). An
+  external engine can be added as another implementation answering `(id, revision)` pairs. The
+  same tests run against both on all four databases (`crates/corlith-search/tests/index.rs`):
+  an index may propose more than matches, never fewer.
+- **Kept up to date by jobs.** Every `entity.content|term.saved` and `deleted` notification queues
+  `search.index` for the row (no unique key: a save during a running update must not be folded
+  into it); the job indexes the row as stored (an original with its translations), again while it
+  changed meanwhile, and forgets a row that is gone. `search.rebuild` (the admin's action,
+  `corlith search rebuild` in process, and after every settings change) indexes every row with
+  progress in the key/value store and then forgets documents it did not write.
+- **Every result passes the item's own view decision** (`search::run`). The index's candidate
+  statement selects `(entity_id, revision_id)` and is joined into an `EntityQuery` of the
+  searched type (`EntityQuery::rows_at`: an entry written for an older revision matches nothing)
+  that runs through `EntityAccess::query` — role permissions and every `restrict_query` handler,
+  in the database; translations only where their original passes them too — newest changes
+  first, at most 500 rows per type; each row then goes through `EntityAccess::allows` (the access
+  hooks, deny wins; a translation only where its original is visible). In a language, rows are
+  the originals written in it (and, for the site language, those written before languages) and
+  translations into it, so a row is a result only as the version the searcher is shown there.
+- **Nothing the searcher cannot see decides anything.** Whether a row is a result, its score
+  (title hits weigh more, repeats bounded), its order (score, then last change, then id) and its
+  snippet are computed in Rust from the text the searcher may see: the stored document of the
+  row's current revision (and settings, and original revision) for an open bundle — every field
+  of it is visible to whoever may view the item —, else the title and the fields field access
+  leaves the searcher, read through the load hooks, matched on the title only. The total is the
+  number of results so decided; no database count, relevance or highlight is ever shown. There
+  are no query suggestions (an open item).
+- **Input and cost.** Terms are letters and digits only, rendered into each database's syntax by
+  the index and bound as one value; the SQL text is static (`frag`). Each search with terms takes
+  from a per-process budget (`SearchService::admit`: 30 a minute per client address, 60 per
+  signed-in account); the page answers 429, the API `rate_limited`.
+- **Pages.** `Site/Search` is built through `PageCache::render` for visitors who are not signed
+  in, keyed by the canonical terms, the page and the language (and the decision epoch), tagged
+  with the settings, the searched types' lists, the results and the authority tag; addresses and
+  the echo of what was typed are added per response. Its layout is the page kind `search`
+  (`LayoutPage::Search`, `noindex`).
+- **Configuration**: `search.settings` (`SearchSettings`), owned by the restricted
+  `search.administer`, changed through the authority gate (audited `search.settings.update`;
+  `search.rebuild` audits rebuilds), exported and imported (checked alone by `SettingsSchema` and
+  against the imported or stored bundles: `search::check_import`). Installing the module searches
+  the `body` of content types that have a text one.
+
+## Operational events
+
+*Written, awaiting independent verification* (`corlith_kernel::events`, module `events`, a
+reserved name; admin `Admin/Events/*`).
+
+- **One API**: `EventLog::record(Event)` — severity (`info`, `warning`, `error`), source, a
+  machine-readable code, a message and a flat map of details. It never fails its caller.
+- **Sources.** `job.failed` and `job.dead` (the jobs crate's redacted error; `mail.*` jobs under
+  the source `mail`); throttled sign-ins (the client's /24 or /48 network, never the address or
+  the identifier tried); and warnings and errors of Corlith's own crates captured from the logs
+  (`CaptureLayer`, installed by the command line's logging: the message and an allow-list of
+  fields such as `plugin`, `job_type`, `error` — never other fields), queued (1000 at most) and
+  stored every two seconds by `serve` and `jobs work`. Plugin faults (a breaker opening) arrive
+  this way.
+- **Nothing secret is stored.** Every string is redacted before it is written: control and
+  invisible formatting characters removed; values named like credentials, tokens, keys,
+  sessions, cookies or signatures (`name=value`, `name: value`, `Bearer …`), a URL's user and
+  password, mail addresses and long opaque strings replaced; bounded (a message 1000 characters,
+  16 details of 500). Request bodies are never recorded. The frontend renders every stored
+  string as text.
+- **Bounded.** At most 30 records per source and code and 600 in all per minute and process; what
+  is held back is counted into one summary record. The hourly `events.prune` keeps at most 10 000
+  records, none older than 30 days.
+- **Who.** The events page needs the restricted `events.view`. Authority changes stay the audit
+  log's (hash-chained, `audit.view`); the events page links to it and copies nothing of it.
+
 ## Web API (`corlith-api`)
 
 *Written, awaiting independent verification.* Guide: [guide/web-api.md](guide/web-api.md).
@@ -1612,6 +1850,9 @@ web API's `/api/v1/listings/{name}/items` are their outputs. Guide: [guide/site-
   with the credential epoch the token was made under), cut to its scope, never the
   administrator flag. The API offers no authority change: the only gate entry it calls is
   revoking the request's own token (audit source `api`).
+- **Search** (`GET /api/v1/search`) is the search page's run for the token's or session's
+  principal in the request's language (`search::run`, `search::describe`), strict about its
+  parameters (`q`, `type`, `cursor`), and takes from the caller's search budget besides the API's.
 - **Cookie access** needs the site's CSRF check on writes (`corlith_http::csrf::verify`).
   Bodies: size limit, depth scan before parsing, unknown members refused. Budgets: token
   buckets per client address and per credential (per process). CORS: exact listed origins,

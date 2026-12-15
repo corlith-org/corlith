@@ -41,7 +41,6 @@ use std::fmt;
 use std::net::IpAddr;
 use std::time::Duration;
 
-use aws_lc_rs::aead::{AES_256_GCM, Aad, Nonce, RandomizedNonceKey};
 use aws_lc_rs::hmac;
 use chrono::{DateTime, TimeDelta, Utc};
 use corlith_core::{Error, Result};
@@ -50,6 +49,7 @@ use corlith_db::sea_query::{Expr, ExprTrait, Func, Query};
 use uuid::Uuid;
 
 use crate::db::{built, stamp};
+use crate::sealing::SealingKey;
 use crate::throttle::{self, ClientAdmission};
 use crate::user::{UserService, UserStatus, account_key, end_credentials};
 use crate::{AUTHENTICATED_ROLE, RoleService};
@@ -60,6 +60,9 @@ pub const METHODS_TABLE: &str = "two_step_methods";
 pub const RECOVERY_TABLE: &str = "two_step_recovery_codes";
 /// Roles whose members must sign in with two steps.
 pub const ROLES_TABLE: &str = "two_step_roles";
+/// Enrolment codes: the proof beyond the password an account gives before it sets up its
+/// first authenticator at sign-in (one per account; digests only).
+pub const ENROLMENT_TABLE: &str = "two_step_enrolment_codes";
 
 /// Seconds per time step (RFC 6238 `X`).
 pub const STEP_SECONDS: i64 = 30;
@@ -77,6 +80,18 @@ pub const RECOVERY_CODE_LEN: usize = 16;
 pub const RECOVERY_ALPHABET: &[u8; 32] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 /// How long an authenticator being set up may wait for its confirming code.
 pub const SETUP_LIFETIME: Duration = Duration::from_secs(10 * 60);
+/// How long an enrolment code sent by mail at sign-in may be used.
+pub const MAILED_ENROLMENT_LIFETIME: Duration = Duration::from_secs(15 * 60);
+/// How long an enrolment code an administrator or the operator issued may be used.
+pub const ISSUED_ENROLMENT_LIFETIME: Duration = Duration::from_secs(24 * 60 * 60);
+/// Wrong second steps of an account within [`FAILURE_DAY`] after which its authenticator's
+/// codes are no longer checked: only a recovery code signs it in until the day has passed.
+pub const MAX_AUTHENTICATOR_FAILURES_PER_DAY: i64 = 10;
+/// The window of [`MAX_AUTHENTICATOR_FAILURES_PER_DAY`].
+pub const FAILURE_DAY: Duration = Duration::from_secs(24 * 60 * 60);
+/// The message of an authenticator code refused because of [`MAX_AUTHENTICATOR_FAILURES_PER_DAY`].
+pub const AUTHENTICATOR_LOCKED: &str = "Too many wrong codes were entered for this account today. \
+     Sign in with one of your recovery codes, or try again tomorrow.";
 /// The one message of a code that is not accepted (wrong, reused, expired, malformed).
 pub const INVALID_CODE: &str = "This code is not valid.";
 /// The message of a confirmation with no authenticator being set up (or another browser's).
@@ -87,16 +102,15 @@ const OTPAUTH_PARAMETERS: &str = "algorithm=SHA1&digits=6&period=30";
 /// Labels of the keys derived from the site's two-step key.
 const SEAL_LABEL: &[u8] = b"corlith-two-step-seal-v1";
 const RECOVERY_LABEL: &[u8] = b"corlith-two-step-recovery-v1";
+const ENROLMENT_LABEL: &[u8] = b"corlith-two-step-enrolment-v1";
 /// Prefix of a sealed secret (the format's version).
 const SEALED_PREFIX: &str = "v1.";
-const NONCE_BYTES: usize = 12;
-const TAG_BYTES: usize = 16;
 
 /// The site's two-step key: 32 random bytes, kept by the application (made once, like its
-/// other per-site keys). Keys for sealing secrets and for recovery-code digests are derived
-/// from it, one per purpose. `Debug` never shows it.
+/// other per-site keys). Keys for sealing secrets, recovery-code digests and enrolment-code
+/// digests are derived from it, one per purpose ([`SealingKey`]). `Debug` never shows it.
 #[derive(Clone, PartialEq, Eq)]
-pub struct TwoStepKey([u8; 32]);
+pub struct TwoStepKey(SealingKey);
 
 impl fmt::Debug for TwoStepKey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -107,73 +121,56 @@ impl fmt::Debug for TwoStepKey {
 impl TwoStepKey {
     /// A new random key.
     pub fn generate() -> Self {
-        Self(rand::random())
+        Self(SealingKey::generate())
     }
 
     /// The key stored as hex; `None` unless it is exactly 32 bytes.
     pub fn from_hex(text: &str) -> Option<Self> {
-        let mut bytes = [0_u8; 32];
-        hex::decode_to_slice(text.trim(), &mut bytes).ok()?;
-        Some(Self(bytes))
+        SealingKey::from_hex(text).map(Self)
     }
 
     pub fn to_hex(&self) -> String {
-        hex::encode(self.0)
-    }
-
-    /// The key for one purpose: HMAC-SHA-256(key, label).
-    fn derive(&self, label: &[u8]) -> Vec<u8> {
-        let key = hmac::Key::new(hmac::HMAC_SHA256, &self.0);
-        hmac::sign(&key, label).as_ref().to_vec()
-    }
-
-    fn sealing(&self) -> Result<RandomizedNonceKey> {
-        RandomizedNonceKey::new(&AES_256_GCM, &self.derive(SEAL_LABEL))
-            .map_err(|_| Error::internal("the two-step sealing key could not be made"))
+        self.0.to_hex()
     }
 
     /// `secret` sealed for account `user`: `v1.` and the hex of nonce, ciphertext and tag.
     pub fn seal(&self, user: Uuid, secret: &Secret) -> Result<String> {
-        let mut in_out = secret.0.clone();
-        let nonce = self
-            .sealing()?
-            .seal_in_place_append_tag(Aad::from(associated(user)), &mut in_out)
+        let sealed = self
+            .0
+            .seal(SEAL_LABEL, &associated(user), &secret.0)
             .map_err(|_| Error::internal("a two-step secret could not be sealed"))?;
-        Ok(format!(
-            "{SEALED_PREFIX}{}{}",
-            hex::encode(nonce.as_ref()),
-            hex::encode(&in_out)
-        ))
+        Ok(format!("{SEALED_PREFIX}{}", hex::encode(sealed)))
     }
 
     /// The secret `sealed` holds for account `user`; an error when it was sealed under
     /// another key, for another account, or changed.
     pub fn open(&self, user: Uuid, sealed: &str) -> Result<Secret> {
-        let unreadable = || Error::internal("a stored two-step secret cannot be read");
-        let bytes = sealed
+        sealed
             .strip_prefix(SEALED_PREFIX)
             .and_then(|text| hex::decode(text).ok())
-            .filter(|bytes| bytes.len() > NONCE_BYTES + TAG_BYTES)
-            .ok_or_else(unreadable)?;
-        let (nonce, sealed) = bytes.split_at(NONCE_BYTES);
-        let nonce = Nonce::try_assume_unique_for_key(nonce).map_err(|_| unreadable())?;
-        let mut in_out = sealed.to_vec();
-        let plain = self
-            .sealing()?
-            .open_in_place(nonce, Aad::from(associated(user)), &mut in_out)
-            .map_err(|_| unreadable())?;
-        Ok(Secret(plain.to_vec()))
+            .and_then(|bytes| self.0.open(SEAL_LABEL, &associated(user), &bytes))
+            .map(Secret)
+            .ok_or_else(|| Error::internal("a stored two-step secret cannot be read"))
     }
 
     /// The stored digest of recovery code `code` (normalised) of account `user`.
     pub fn recovery_digest(&self, user: Uuid, code: &str) -> String {
-        let key = hmac::Key::new(hmac::HMAC_SHA256, &self.derive(RECOVERY_LABEL));
-        let mut context = hmac::Context::with_key(&key);
-        context.update(b"corlith-recovery-code-v1\0");
-        context.update(user.as_bytes());
-        context.update(b"\0");
-        context.update(code.as_bytes());
-        hex::encode(context.sign().as_ref())
+        self.digest(RECOVERY_LABEL, b"corlith-recovery-code-v1\0", user, code)
+    }
+
+    /// The stored digest of enrolment code `code` (normalised) of account `user`.
+    pub fn enrolment_digest(&self, user: Uuid, code: &str) -> String {
+        self.digest(ENROLMENT_LABEL, b"corlith-enrolment-code-v1\0", user, code)
+    }
+
+    fn digest(&self, label: &[u8], context: &[u8], user: Uuid, code: &str) -> String {
+        let key = hmac::Key::new(hmac::HMAC_SHA256, &self.0.derive(label));
+        let mut signer = hmac::Context::with_key(&key);
+        signer.update(context);
+        signer.update(user.as_bytes());
+        signer.update(b"\0");
+        signer.update(code.as_bytes());
+        hex::encode(signer.sign().as_ref())
     }
 }
 
@@ -307,32 +304,12 @@ impl fmt::Debug for RecoveryCodes {
 
 impl RecoveryCodes {
     fn generate() -> Self {
-        Self(
-            (0..RECOVERY_CODE_COUNT)
-                .map(|_| {
-                    let bytes: [u8; RECOVERY_CODE_LEN] = rand::random();
-                    // 256 is a multiple of 32: no symbol is more likely than another.
-                    bytes
-                        .iter()
-                        .map(|byte| char::from(RECOVERY_ALPHABET[usize::from(byte % 32)]))
-                        .collect()
-                })
-                .collect(),
-        )
+        Self((0..RECOVERY_CODE_COUNT).map(|_| random_code()).collect())
     }
 
     /// The codes as shown: four groups of four, joined by hyphens.
     pub fn shown(&self) -> Vec<String> {
-        self.0
-            .iter()
-            .map(|code| {
-                code.as_bytes()
-                    .chunks(4)
-                    .map(|group| String::from_utf8_lossy(group).into_owned())
-                    .collect::<Vec<_>>()
-                    .join("-")
-            })
-            .collect()
+        self.0.iter().map(|code| grouped(code)).collect()
     }
 }
 
@@ -379,6 +356,8 @@ pub enum SecondStepProof {
     Authenticator,
     /// A recovery code, now used up; this many are left.
     RecoveryCode { left: u32 },
+    /// An enrolment code (mailed or issued), now used up ([`UserService::check_enrolment_code`]).
+    EnrolmentCode,
 }
 
 /// The outcome of [`UserService::check_second_step`].
@@ -387,11 +366,102 @@ pub enum SecondStep {
     Verified(SecondStepProof),
     /// Wrong, reused, malformed, or the account has no authenticator: not told apart.
     Failed,
+    /// An authenticator code, not checked: the account had
+    /// [`MAX_AUTHENTICATOR_FAILURES_PER_DAY`] wrong second steps within [`FAILURE_DAY`], so
+    /// only a recovery code signs it in until then. Nothing was recorded.
+    AuthenticatorLocked,
     /// Too many recent failures for the account, the client address or its network; the
     /// code was not checked.
     Throttled {
         retry_after: Duration,
     },
+}
+
+/// Where an enrolment code came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EnrolmentSource {
+    /// Mailed to the account's confirmed address by its sign-in.
+    Mail,
+    /// Issued by an administrator or the operator, who hands it over.
+    Issued,
+}
+
+impl EnrolmentSource {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Mail => "mail",
+            Self::Issued => "issued",
+        }
+    }
+
+    fn parse(text: &str) -> Option<Self> {
+        match text {
+            "mail" => Some(Self::Mail),
+            "issued" => Some(Self::Issued),
+            _ => None,
+        }
+    }
+
+    /// How long a code of this source may be used.
+    pub fn lifetime(self) -> Duration {
+        match self {
+            Self::Mail => MAILED_ENROLMENT_LIFETIME,
+            Self::Issued => ISSUED_ENROLMENT_LIFETIME,
+        }
+    }
+}
+
+/// A new enrolment code, mailed or shown once. `Debug` never shows it.
+#[derive(Clone, PartialEq, Eq)]
+pub struct EnrolmentCode(String);
+
+impl fmt::Debug for EnrolmentCode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("EnrolmentCode([redacted])")
+    }
+}
+
+impl EnrolmentCode {
+    /// The code as shown: four groups of four, joined by hyphens.
+    pub fn shown(&self) -> String {
+        grouped(&self.0)
+    }
+}
+
+/// A code of [`RECOVERY_CODE_LEN`] symbols of [`RECOVERY_ALPHABET`] (80 bits).
+fn random_code() -> String {
+    let bytes: [u8; RECOVERY_CODE_LEN] = rand::random();
+    // 256 is a multiple of 32: no symbol is more likely than another.
+    bytes
+        .iter()
+        .map(|byte| char::from(RECOVERY_ALPHABET[usize::from(byte % 32)]))
+        .collect()
+}
+
+/// `code` in four-symbol groups joined by hyphens.
+fn grouped(code: &str) -> String {
+    code.as_bytes()
+        .chunks(4)
+        .map(|group| String::from_utf8_lossy(group).into_owned())
+        .collect::<Vec<_>>()
+        .join("-")
+}
+
+/// `input` without spaces and hyphens.
+fn compact(input: &str) -> String {
+    input
+        .chars()
+        .filter(|c| !c.is_whitespace() && *c != '-')
+        .collect()
+}
+
+/// What a throttled check redeems.
+#[derive(Clone, Copy)]
+enum Redeem<'a> {
+    /// An authenticator code or a recovery code.
+    SecondStep(&'a str),
+    /// An enrolment code.
+    Enrolment(&'a str),
 }
 
 /// The binding of a pending secret as stored.
@@ -602,6 +672,14 @@ impl UserService {
         )
         .await?;
         let codes = replace_codes(&mut tx, id, key, now).await?;
+        // Enrolled: an enrolment code has nothing left to prove.
+        tx.execute(
+            &Query::delete()
+                .from_table(ENROLMENT_TABLE)
+                .and_where(Expr::col("user_id").eq(id))
+                .to_owned(),
+        )
+        .await?;
         end_credentials(&mut tx, id).await?;
         tx.commit().await?;
         Ok(codes)
@@ -729,11 +807,57 @@ impl UserService {
     /// Check the second step of a sign-in of account `id` that passed its password: `input`
     /// is a current authenticator code or an unused recovery code (see the module
     /// documentation). Throttled per account, client address and network like passwords, in
-    /// a budget of its own; a success clears the account's second-step failures.
+    /// a budget of its own; a success clears the account's second-step failures. After
+    /// [`MAX_AUTHENTICATOR_FAILURES_PER_DAY`] failures within [`FAILURE_DAY`] an
+    /// authenticator code is not checked at all ([`SecondStep::AuthenticatorLocked`]).
     pub async fn check_second_step(
         &self,
         id: Uuid,
         input: &str,
+        key: &TwoStepKey,
+        client_ip: Option<IpAddr>,
+    ) -> Result<SecondStep> {
+        let compact = compact(input);
+        if parse_code(&compact).is_some()
+            && self.second_step_failures_today(id).await? >= MAX_AUTHENTICATOR_FAILURES_PER_DAY
+        {
+            return Ok(SecondStep::AuthenticatorLocked);
+        }
+        self.admitted(id, Redeem::SecondStep(&compact), key, client_ip)
+            .await
+    }
+
+    /// Check an enrolment code of account `id` at sign-in ([`issue_enrolment_code`](Self::issue_enrolment_code)),
+    /// under the second-step budget: a right code is used up.
+    pub async fn check_enrolment_code(
+        &self,
+        id: Uuid,
+        input: &str,
+        key: &TwoStepKey,
+        client_ip: Option<IpAddr>,
+    ) -> Result<SecondStep> {
+        let compact = compact(input);
+        self.admitted(id, Redeem::Enrolment(&compact), key, client_ip)
+            .await
+    }
+
+    /// Wrong second steps (and enrolment codes) of account `id` within [`FAILURE_DAY`].
+    pub async fn second_step_failures_today(&self, id: Uuid) -> Result<i64> {
+        throttle::recent(
+            &self.db,
+            throttle::TWO_STEP_DAY,
+            &account_key(id),
+            FAILURE_DAY,
+            Utc::now(),
+        )
+        .await
+    }
+
+    /// One throttled check of `redeem` for account `id`.
+    async fn admitted(
+        &self,
+        id: Uuid,
+        redeem: Redeem<'_>,
         key: &TwoStepKey,
         client_ip: Option<IpAddr>,
     ) -> Result<SecondStep> {
@@ -756,7 +880,11 @@ impl UserService {
                 return Ok(SecondStep::Throttled { retry_after });
             }
         };
-        match self.redeem_code(id, input, key, now).await? {
+        let proof = match redeem {
+            Redeem::SecondStep(input) => self.redeem_code(id, input, key, now).await?,
+            Redeem::Enrolment(input) => self.redeem_enrolment_code(id, input, key, now).await?,
+        };
+        match proof {
             Some(proof) => {
                 attempt
                     .succeeded(&self.db, throttle::TWO_STEP, &account)
@@ -767,9 +895,145 @@ impl UserService {
                 attempt
                     .failed(&self.db, &limit, &network_limit, now)
                     .await?;
+                // The day's count: recorded whatever the window's limits say, pruned to a day.
+                let day = throttle::Limit {
+                    action: throttle::TWO_STEP_DAY,
+                    max_per_key: i64::MAX,
+                    max_per_ip: i64::MAX,
+                    window: FAILURE_DAY,
+                };
+                throttle::admit(&self.db, &day, &account, None, now).await?;
+                throttle::prune(&self.db, &day, now).await?;
                 Ok(SecondStep::Failed)
             }
         }
+    }
+
+    /// Make a new enrolment code for active account `id`, replacing any it had: what it
+    /// proves beyond its password before it sets up its first authenticator at sign-in.
+    /// Valid for [`EnrolmentSource::lifetime`], used once. Raw: the gate's witness.
+    pub async fn issue_enrolment_code(
+        &self,
+        gate: &crate::Authorized,
+        id: Uuid,
+        key: &TwoStepKey,
+        source: EnrolmentSource,
+    ) -> Result<EnrolmentCode> {
+        gate.admitted_by(self.mint.as_ref())?;
+        let user = self.get(id).await?;
+        if user.status != UserStatus::Active {
+            return Err(Error::conflict(
+                "only an active account is given an enrolment code",
+            ));
+        }
+        let code = random_code();
+        let now = Utc::now();
+        let until = TimeDelta::from_std(source.lifetime())
+            .ok()
+            .and_then(|lifetime| now.checked_add_signed(lifetime))
+            .unwrap_or(now);
+        let mut tx = self.db.begin_write().await?;
+        tx.execute(
+            &Query::delete()
+                .from_table(ENROLMENT_TABLE)
+                .and_where(Expr::col("user_id").eq(id))
+                .to_owned(),
+        )
+        .await?;
+        tx.execute(
+            &Query::insert()
+                .into_table(ENROLMENT_TABLE)
+                .columns(["user_id", "digest", "source", "expires_at"])
+                .values([
+                    id.into(),
+                    key.enrolment_digest(id, &code).into(),
+                    source.as_str().into(),
+                    stamp(until).into(),
+                ])
+                .map_err(built)?
+                .to_owned(),
+        )
+        .await?;
+        tx.commit().await?;
+        Ok(EnrolmentCode(code))
+    }
+
+    /// Where the account's enrolment code that may still be used came from, if it has one.
+    pub async fn enrolment_code_source(&self, id: Uuid) -> Result<Option<EnrolmentSource>> {
+        let row: Option<(String,)> = self
+            .db
+            .fetch_optional(
+                &Query::select()
+                    .column("source")
+                    .from(ENROLMENT_TABLE)
+                    .and_where(Expr::col("user_id").eq(id))
+                    .and_where(Expr::col("expires_at").gt(stamp(Utc::now())))
+                    .to_owned(),
+            )
+            .await?;
+        Ok(row.and_then(|(source,)| EnrolmentSource::parse(&source)))
+    }
+
+    /// Use `input` as the enrolment code of `id`: removed by a delete that succeeds only for
+    /// the right, unexpired code, so it works once whatever runs concurrently.
+    async fn redeem_enrolment_code(
+        &self,
+        id: Uuid,
+        input: &str,
+        key: &TwoStepKey,
+        now: DateTime<Utc>,
+    ) -> Result<Option<SecondStepProof>> {
+        let Some(code) = normalise_recovery_code(input) else {
+            return Ok(None);
+        };
+        let used = self
+            .db
+            .execute(
+                &Query::delete()
+                    .from_table(ENROLMENT_TABLE)
+                    .and_where(Expr::col("user_id").eq(id))
+                    .and_where(Expr::col("digest").eq(key.enrolment_digest(id, &code)))
+                    .and_where(Expr::col("expires_at").gt(stamp(now)))
+                    .to_owned(),
+            )
+            .await?;
+        Ok((used == 1).then_some(SecondStepProof::EnrolmentCode))
+    }
+
+    /// Remove every account's authenticator, recovery codes and enrolment code, ending the
+    /// credentials of the accounts that had one: after the site's two-step key was replaced
+    /// (none of them can be read any more). Returns how many accounts had one. Raw.
+    pub async fn remove_all_two_step(&self, gate: &crate::Authorized) -> Result<u64> {
+        gate.admitted_by(self.mint.as_ref())?;
+        let holders = || {
+            Query::select()
+                .column("user_id")
+                .from(METHODS_TABLE)
+                .to_owned()
+        };
+        let mut tx = self.db.begin_write().await?;
+        let affected = tx
+            .execute(
+                &Query::update()
+                    .table("users")
+                    .value("credential_epoch", Expr::col("credential_epoch").add(1))
+                    .and_where(Expr::col("id").in_subquery(holders()))
+                    .to_owned(),
+            )
+            .await?;
+        tx.execute(
+            &Query::delete()
+                .from_table("user_tokens")
+                .and_where(Expr::col("user_id").in_subquery(holders()))
+                .to_owned(),
+        )
+        .await?;
+        for table in [RECOVERY_TABLE, ENROLMENT_TABLE, METHODS_TABLE] {
+            tx.execute(&Query::delete().from_table(table).to_owned())
+                .await?;
+        }
+        tx.commit().await?;
+        Ok(affected)
     }
 
     /// Use `input` as a second step of `id`: an authenticator code for a step later than the
@@ -781,15 +1045,12 @@ impl UserService {
         key: &TwoStepKey,
         now: DateTime<Utc>,
     ) -> Result<Option<SecondStepProof>> {
-        let compact: String = input
-            .chars()
-            .filter(|c| !c.is_whitespace() && *c != '-')
-            .collect();
+        let compact = input;
         let Some((Some(sealed), Some(_), last_step, ..)) = self.method_row(id).await? else {
             return Ok(None);
         };
-        if parse_code(&compact).is_some() {
-            let Some(step) = key.open(id, &sealed)?.matching_step(&compact, now) else {
+        if parse_code(compact).is_some() {
+            let Some(step) = key.open(id, &sealed)?.matching_step(compact, now) else {
                 return Ok(None);
             };
             if step <= last_step {
@@ -810,7 +1071,7 @@ impl UserService {
                 .await?;
             return Ok((moved == 1).then_some(SecondStepProof::Authenticator));
         }
-        let Some(code) = normalise_recovery_code(&compact) else {
+        let Some(code) = normalise_recovery_code(compact) else {
             return Ok(None);
         };
         let used = self

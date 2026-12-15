@@ -7,6 +7,7 @@ import { Badge, Notice, Time } from "../../../components/display";
 import { Field } from "../../../components/Field";
 import { Checkbox, NumberInput, TextInput } from "../../../components/inputs";
 import { PageHeader } from "../../../components/PageHeader";
+import { SecondStepField } from "../../../components/SecondStepField";
 import { useAppForm } from "../../../hooks/useAppForm";
 import { API_TOKENS_URL, apiTokenUrl } from "../../../lib/routes";
 import type { ApiTokenPayload, ApiTokenRow, ApiTokensProps } from "../../../types/contract";
@@ -16,11 +17,16 @@ const STATE_TONE = { active: "success", expired: "neutral", revoked: "danger" } 
 interface CreateFormProps {
   scopes: ApiTokensProps["scopes"];
   lifetime: ApiTokensProps["lifetime"];
+  /** The account has an authenticator: a code of it is asked for as well. */
+  secondStep: boolean;
 }
 
-/** Make a token: a name, a lifetime, optionally a narrower scope, and the password again. */
-function CreateForm({ scopes, lifetime }: CreateFormProps) {
-  const form = useAppForm<ApiTokenPayload>({ name: "", expires_in_days: lifetime.default_days, scopes: null, password: "" });
+/**
+ * Make a token: a name, a lifetime, optionally a narrower scope, and the password again (and a
+ * code of the account's authenticator, when it has one).
+ */
+function CreateForm({ scopes, lifetime, secondStep }: CreateFormProps) {
+  const form = useAppForm<ApiTokenPayload>({ name: "", expires_in_days: lifetime.default_days, scopes: null, password: "", otp: "" });
   const narrowed = form.data.scopes !== null;
   const chosen = form.data.scopes ?? [];
   const onSubmit = (event: SubmitEvent<HTMLFormElement>) => {
@@ -29,6 +35,7 @@ function CreateForm({ scopes, lifetime }: CreateFormProps) {
       preserveState: "errors",
       onFinish: () => {
         form.set("password", "");
+        form.set("otp", "");
       },
     });
   };
@@ -119,8 +126,18 @@ function CreateForm({ scopes, lifetime }: CreateFormProps) {
           />
         )}
       </Field>
+      {secondStep && (
+        <SecondStepField
+          id="token-otp"
+          value={form.data.otp ?? ""}
+          onValueChange={(otp) => {
+            form.set("otp", otp);
+          }}
+          errors={form.error("otp")}
+        />
+      )}
       <div className="form__actions">
-        <Button type="submit" variant="primary" disabled={form.processing || form.data.password === ""}>
+        <Button type="submit" variant="primary" disabled={form.processing || form.data.password === "" || (secondStep && !form.data.otp)}>
           Make token
         </Button>
       </div>
@@ -151,7 +168,7 @@ function CreatedToken({ token, record }: NonNullable<ApiTokensProps["created"]>)
 }
 
 /** The signed-in account's API tokens: make, list and revoke. */
-export default function ApiTokens({ tokens, scopes, can_create, api_enabled, lifetime, created }: ApiTokensProps) {
+export default function ApiTokens({ tokens, scopes, can_create, api_enabled, lifetime, created, second_step }: ApiTokensProps) {
   return (
     <>
       <PageHeader title="API tokens" description="Tokens let programs use the web API as you. Each is shown once, when it is made." />
@@ -164,7 +181,7 @@ export default function ApiTokens({ tokens, scopes, can_create, api_enabled, lif
       {can_create ? (
         <>
           <h2>Make a token</h2>
-          <CreateForm scopes={scopes} lifetime={lifetime} />
+          <CreateForm scopes={scopes} lifetime={lifetime} secondStep={second_step} />
         </>
       ) : (
         <p>Your account may not make API tokens.</p>

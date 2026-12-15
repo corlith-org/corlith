@@ -256,7 +256,18 @@ async fn resolve(ctx: &AppContext, direct: Router, request: Request) -> Result<R
             StoredTarget::Path { path } => path.clone(),
             StoredTarget::Url { url } => url.clone(),
             StoredTarget::Item { id, .. } => {
-                if !visible(ctx, &principal, *id).await {
+                // A redirect in a language's slot was left by that translation's alias: it
+                // answers only a visitor who may view that translation (fifteenth review F9:
+                // otherwise it confirms an unpublished translation's old slug).
+                let slot_hidden = stored.langcode != corlith_paths::NO_LANGUAGE
+                    && !crate::language::translation::slot_shown(
+                        ctx,
+                        &principal,
+                        *id,
+                        &stored.langcode,
+                    )
+                    .await?;
+                if slot_hidden || !visible(ctx, &principal, *id).await {
                     return Ok(not_found());
                 }
                 // The item's address in the request's language (its prefix and alias).

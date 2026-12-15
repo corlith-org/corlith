@@ -116,6 +116,13 @@ impl Failures {
     }
 }
 
+/// Whether the token sheets of theme `id` were computed at decision epoch `epoch` (`known`).
+fn known_at(known: &Option<(String, i64)>, id: &str, epoch: i64) -> bool {
+    known
+        .as_ref()
+        .is_some_and(|(theme, at)| theme == id && *at == epoch)
+}
+
 /// Whether something last run at `last` may run again at `now` (at most once per
 /// `interval`); if so, `now` is recorded.
 fn may_run(
@@ -281,6 +288,9 @@ struct Inner {
     failures: Mutex<Failures>,
     /// When a request last made this process compute a token stylesheet it did not hold.
     token_misses: Mutex<Option<std::time::Instant>>,
+    /// The theme and decision epoch this process last computed the site theme's token sheets
+    /// at: a miss at that same epoch names no sheet of the site (fifteenth review F15).
+    tokens_known: Mutex<Option<(String, i64)>>,
     /// One compile at a time: concurrent first requests wait for it and then find it compiled
     /// (thirteenth review D15).
     compiling: tokio::sync::Mutex<()>,
@@ -309,6 +319,7 @@ impl ThemeService {
                 tokens: Mutex::new(Vec::new()),
                 failures: Mutex::new(Failures::default()),
                 token_misses: Mutex::new(None),
+                tokens_known: Mutex::new(None),
                 compiling: tokio::sync::Mutex::new(()),
                 logos: Mutex::new(Vec::new()),
             }),
@@ -453,12 +464,31 @@ impl ThemeService {
     /// fingerprints cost one settings read and token computation a second at most (thirteenth
     /// review D15, the tokens residual: fourteenth review E12). A page rendered by this process
     /// holds its own sheet already; this is for sheets another instance rendered.
-    pub(crate) fn may_compute_missed_tokens(&self) -> bool {
+    ///
+    /// A miss for theme `id` at decision epoch `epoch` the process already computed the sheets
+    /// at is answered without spending the slot (fifteenth review F15): computing again would
+    /// give the same fingerprints, so requests naming random ones cost nothing and cannot use
+    /// the slot up for the sheets another instance made after a change (a new epoch).
+    pub(crate) fn may_compute_missed_tokens(&self, id: &MachineName, epoch: i64) -> bool {
+        // (Only while the sheets computed then are still held: one evicted is computed again.)
+        let held = self.running(id.as_str()).is_some_and(|running| {
+            lock(&self.inner.tokens)
+                .iter()
+                .any(|entry| entry.theme == id.as_str() && entry.identity == running)
+        });
+        if held && known_at(&lock(&self.inner.tokens_known), id.as_str(), epoch) {
+            return false;
+        }
         may_run(
             &mut lock(&self.inner.token_misses),
             std::time::Instant::now(),
             TOKEN_MISS_INTERVAL,
         )
+    }
+
+    /// Record that the site theme `id`'s token sheets were computed at decision epoch `epoch`.
+    pub(crate) fn tokens_computed(&self, id: &MachineName, epoch: i64) {
+        *lock(&self.inner.tokens_known) = Some((id.to_string(), epoch));
     }
 
     /// Whether a request for a file of theme `id` that this process has not compiled may
@@ -872,6 +902,17 @@ mod tests {
             now + TOKEN_MISS_INTERVAL,
             TOKEN_MISS_INTERVAL
         ));
+    }
+
+    /// F15: once the site theme's sheets are computed at an epoch, misses at that epoch cost
+    /// nothing; a new epoch or another theme may compute again.
+    #[test]
+    fn misses_at_an_epoch_already_computed_spend_nothing() {
+        let known = Some(("site".to_owned(), 7));
+        assert!(known_at(&known, "site", 7));
+        assert!(!known_at(&known, "site", 8));
+        assert!(!known_at(&known, "other", 7));
+        assert!(!known_at(&None, "site", 7));
     }
 
     #[test]

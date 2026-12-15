@@ -39,9 +39,38 @@ describe("Auth/TwoStep", () => {
 });
 
 describe("Auth/TwoStepSetup", () => {
+  it("asks for the mailed enrolment code first, and shows no key", async () => {
+    const visits = spyVisits();
+    renderPage(TwoStepSetup, { stage: "proof", mailed: true, enrolment: null }, { errors: { otp: "This code is not valid." } });
+    expect(screen.queryByRole("img", { name: /QR code/ })).not.toBeInTheDocument();
+    const field = screen.getByRole("textbox", { name: /Enrolment code/ });
+    expect(field).toHaveAccessibleDescription(/We sent a code to your email address\..*This code is not valid\./);
+    await userEvent.type(field, "abcd-efgh");
+    await userEvent.click(screen.getByRole("button", { name: "Continue" }));
+    const sent = visit(visits);
+    expect(sent).toMatchObject({ url: "/login/two-step/setup", method: "post", data: { otp: "abcd-efgh" } });
+    await act(async () => {
+      sent.options.onError?.({});
+      await Promise.resolve();
+    });
+    expect(field).toHaveValue("");
+  });
+
+  it("asks for an administrator's code when none was mailed", () => {
+    renderPage(TwoStepSetup, { stage: "proof", mailed: false, enrolment: null });
+    expect(screen.getByRole("textbox", { name: /Enrolment code/ })).toHaveAccessibleDescription(/Ask an administrator/);
+  });
+
+  it("asks only for the code once the key was shown", () => {
+    renderPage(TwoStepSetup, { stage: "setup", mailed: false, enrolment: null });
+    expect(screen.queryByLabelText("Setup key")).not.toBeInTheDocument();
+    expect(screen.getByText("A new authenticator is being set up")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Turn on and sign in" })).toBeInTheDocument();
+  });
+
   it("explains the requirement and posts the confirming code", async () => {
     const visits = spyVisits();
-    renderPage(TwoStepSetup, { enrolment: enrolment() });
+    renderPage(TwoStepSetup, { stage: "setup", mailed: true, enrolment: enrolment() });
     expect(document.title).toBe("Set up two-step sign-in");
     expect(screen.getByText(/requires two-step sign-in for your account/)).toBeInTheDocument();
     expect(screen.getByRole("img", { name: /QR code/ })).toBeInTheDocument();
@@ -52,7 +81,7 @@ describe("Auth/TwoStepSetup", () => {
 
   it("can start over", async () => {
     const post = vi.spyOn(router, "post").mockImplementation(() => undefined);
-    renderPage(TwoStepSetup, { enrolment: enrolment() });
+    renderPage(TwoStepSetup, { stage: "setup", mailed: false, enrolment: enrolment() });
     await userEvent.click(screen.getByRole("button", { name: "Cancel and start over" }));
     expect(post).toHaveBeenCalledWith("/login/two-step/cancel");
   });

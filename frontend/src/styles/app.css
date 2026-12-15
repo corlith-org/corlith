@@ -284,10 +284,55 @@ main:focus {
     opacity: 1 !important;
     visibility: visible !important;
     transition: none !important;
+    /* Nothing moves the focused element away from where its ring is (fifteenth review F3). */
+    transform: none !important;
+    translate: none !important;
+    scale: none !important;
+    rotate: none !important;
+  }
+
+  /* The themed root is its own stacking context at level 0: whatever a theme paints stays
+   * below Corlith's focus indicator, drawn beside it (`.corlith-focus-ring`). */
+  .corlith-site {
+    isolation: isolate !important;
+    z-index: 0 !important;
   }
 
   .corlith-site main:focus {
     outline: none !important;
+  }
+}
+
+/* Corlith's keyboard focus indicator on public pages (`FocusRing`): beside the themed root, so
+ * no theme rule selects, clips or covers it (fifteenth review F3, F16). White inside black: one
+ * of the two contrasts with any colour under it. */
+.corlith-focus-ring {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: 2147483647;
+  box-sizing: border-box;
+  pointer-events: none;
+  border-radius: 2px;
+  box-shadow:
+    0 0 0 2px #fff,
+    0 0 0 4px #000;
+}
+
+.corlith-focus-ring[hidden] {
+  display: none;
+}
+
+@media (forced-colors: active) {
+  .corlith-focus-ring {
+    outline: 3px solid CanvasText;
+    outline-offset: 5px;
+  }
+}
+
+@media print {
+  .corlith-focus-ring {
+    display: none;
   }
 }
 

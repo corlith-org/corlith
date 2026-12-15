@@ -23,6 +23,19 @@ export default function ContentRevisions({ entity, revisions }: ContentRevisions
           { key: "created", header: "Saved", rowHeader: true, render: (row) => <Time value={row.created_at} /> },
           { key: "title", header: "Title", render: (row) => row.title },
           { key: "author", header: "Author", render: (row) => row.author ?? "—" },
+          ...(revisions.some((row) => row.stage != null || row.pending === true)
+            ? [
+                {
+                  key: "stage",
+                  header: "Stage",
+                  render: (row: Revision) => (
+                    <>
+                      {row.stage ?? "—"} {row.pending === true && <Badge tone="info">Pending version</Badge>}
+                    </>
+                  ),
+                },
+              ]
+            : []),
           { key: "message", header: "Log message", render: (row) => row.message || "—" },
           {
             key: "actions",

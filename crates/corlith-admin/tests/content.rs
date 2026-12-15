@@ -35,11 +35,14 @@ async fn index_lists_filters_and_paginates(db: Db) {
     let mut client = login(&app, "root").await;
 
     let page = page(&mut client, "/admin/content/content", "Admin/Content/Index").await;
-    assert_props(&page, &["entity_type", "bundles", "items", "filters"]);
+    assert_props(
+        &page,
+        &["entity_type", "bundles", "items", "filters", "stages"],
+    );
     assert_eq!(page.props["entity_type"], json!("content"));
     assert_eq!(
         page.props["filters"],
-        json!({ "bundle": "", "status": "", "q": "" })
+        json!({ "bundle": "", "status": "", "stage": "", "q": "", "text": "" })
     );
     let bundles = page.props["bundles"].as_array().expect("bundles");
     assert_eq!(bundles.len(), 2);
@@ -66,7 +69,7 @@ async fn index_lists_filters_and_paginates(db: Db) {
     assert_eq!(titles(&filtered), ["Alpha news"]);
     assert_eq!(
         filtered.props["filters"],
-        json!({ "bundle": "article", "status": "published", "q": "alpha" })
+        json!({ "bundle": "article", "status": "published", "stage": "", "q": "alpha", "text": "" })
     );
     assert_eq!(filtered.props["items"]["items"][0]["owner"], json!("root"));
     let drafts = page_of(&mut client, "/admin/content/content?status=unpublished").await;
@@ -79,7 +82,7 @@ async fn index_lists_filters_and_paginates(db: Db) {
     .await;
     assert_eq!(
         unknown.props["filters"],
-        json!({ "bundle": "", "status": "", "q": "" })
+        json!({ "bundle": "", "status": "", "stage": "", "q": "", "text": "" })
     );
     let offset = page_of(&mut client, "/admin/content/content?offset=1").await;
     assert_eq!(offset.props["items"]["offset"], json!(1));
@@ -109,6 +112,7 @@ async fn create_form_create_and_validation(db: Db) {
     assert_props(
         &form,
         &[
+            "stages",
             "bundle",
             "entity",
             "entry_form",
@@ -236,6 +240,7 @@ async fn edit_update_and_stale_revision(db: Db) {
     assert_props(
         &form,
         &[
+            "stages",
             "bundle",
             "entity",
             "entry_form",
@@ -340,7 +345,16 @@ async fn revisions_and_revert(db: Db) {
     assert_eq!(revisions.len(), 2);
     assert_keys(
         &revisions[0],
-        &["id", "title", "author", "message", "created_at", "current"],
+        &[
+            "id",
+            "title",
+            "author",
+            "message",
+            "created_at",
+            "current",
+            "pending",
+            "stage",
+        ],
     );
     assert_eq!(revisions[0]["title"], json!("Second"));
     assert_eq!(revisions[0]["current"], json!(true));

@@ -28,7 +28,9 @@ pub use crate::bundle::{Bundle, BundleStore, Cardinality, FieldDefinition};
 pub use crate::config::{
     ConfigSchema, ConfigStore, ImportEvents, ImportSummary, REDACTED, validate_config_name,
 };
-pub use crate::entity::{DEFAULT_LANGCODE, Entity, EntityData, NewEntity, Revision, RevisionMeta};
+pub use crate::entity::{
+    DEFAULT_LANGCODE, Entity, EntityData, NewEntity, Pending, Revision, RevisionMeta,
+};
 pub use crate::entity_type::{EntityTypeDef, EntityTypeRegistry};
 pub use crate::field_type::{
     Embedded, EmbeddedFile, FORMATTED_TEXT, FieldType, FieldTypeRegistry, FormattedText,

@@ -39,6 +39,18 @@
 //! since. Recording the outcome is a compare-and-swap on the run's own claim, so two runs
 //! never both record (nor audit) one schedule.
 //!
+//! **Items in review stages** (`crate::stages`). For an item of a staged content type a
+//! schedule makes a **move**: a publish schedule the stage set's `scheduled_publish` move of the
+//! item's latest version (its pending version, when it has one), an unpublish schedule the set's
+//! `scheduled_unpublish` move of its live version. Setting one needs, beyond the above, the
+//! move's permission and the move to be possible from where the version is then; running it
+//! makes the move as the scheduling account is **then** — the move's permission, the stage it
+//! starts from and the own-work rule are all checked again, exactly as a move by hand, so a
+//! schedule never makes a move its account could not make at that moment. A publish schedule is
+//! bound to the latest revision its author saw (the pending one); the account's own later
+//! saves of the row move it along as above, but its saves of a pending version do not (they
+//! leave the schedule behind: set it again).
+//!
 //! **A manual unpublish cancels pending publishes**, of the item and of its translations (a
 //! translation is shown only where its original is, so a takedown takes every language down,
 //! and stays down). When an item goes from published to unpublished by any save other than a
@@ -58,7 +70,7 @@ use serde_json::json;
 use uuid::Uuid;
 
 use super::{PUBLISHING_SCHEDULE, SCHEDULES, db_now};
-use crate::access::{EntityEdit, Operation};
+use crate::access::EntityEdit;
 use crate::context::AppContext;
 use crate::governance::{Actor, Governance, Source, Target as AuditTarget};
 use corlith_core::{HookBus, handler_fn};
@@ -236,23 +248,23 @@ pub async fn set(
         return Err(Error::access_denied("you may not schedule publishing"));
     }
     let account = principal.user_id().ok_or(Error::Unauthenticated)?;
-    let stored = ctx
-        .entity_access
-        .load(principal, id, Operation::Update)
-        .await?;
+    let (stored, _) = ctx.entity_access.load_latest(principal, id).await?;
     if &stored.entity_type != entity_type {
         return Err(Error::not_found("page"));
     }
+    if run_at.is_some() {
+        staged_schedule_problem(ctx, principal, &stored, action).await?;
+    }
     // A schedule is a decision about the revision its author saw (thirteenth review D11).
     let base = match (run_at, seen_revision) {
-        (None, _) => stored.revision_id,
+        (None, _) => stored.latest_revision_id(),
         (Some(_), None) => {
             return Err(Error::invalid(
                 "revision_id",
                 "is required: a schedule is set on the version you saw",
             ));
         }
-        (Some(_), Some(seen)) if seen != stored.revision_id => {
+        (Some(_), Some(seen)) if seen != stored.latest_revision_id() => {
             return Err(Error::invalid(
                 "revision_id",
                 "the item changed since you opened it; reload it and set the schedule again",
@@ -345,6 +357,63 @@ pub async fn set(
     )
     .await?;
     Ok(created)
+}
+
+/// The move a schedule of `action` makes on `stored` when its content type has stages, and
+/// the version it acts on (`None`: no stages, an ordinary save).
+async fn scheduled_move(
+    ctx: &AppContext,
+    stored: &Entity,
+    action: Action,
+) -> Result<Option<(String, crate::stages::items::Version)>> {
+    let Some(set) = ctx.entity_access.stage_set_of(stored).await? else {
+        return Ok(None);
+    };
+    let (chosen, version) = match action {
+        Action::Publish => (
+            &set.scheduled_publish,
+            crate::stages::items::Version::Latest,
+        ),
+        Action::Unpublish => (
+            &set.scheduled_unpublish,
+            crate::stages::items::Version::Live,
+        ),
+    };
+    let name = chosen.as_ref().ok_or_else(|| {
+        Error::invalid(
+            format!("{}_at", action.as_str()),
+            "this content type's review stages name no move for this schedule",
+        )
+    })?;
+    Ok(Some((name.to_string(), version)))
+}
+
+/// Why `principal` may not schedule `action` on `stored` (of a staged content type), if they
+/// may not: the move it would make must be one they may make now from where the version is.
+async fn staged_schedule_problem(
+    ctx: &AppContext,
+    principal: &Principal,
+    stored: &Entity,
+    action: Action,
+) -> Result<()> {
+    let Some((name, version)) = scheduled_move(ctx, stored, action).await? else {
+        return Ok(());
+    };
+    let state = ctx.entity_access.item_stage(principal, stored).await?;
+    let offered = state.is_some_and(|state| {
+        state
+            .moves
+            .iter()
+            .any(|mv| mv.name.as_str() == name && mv.version == version && !mv.own_work)
+    });
+    if offered {
+        Ok(())
+    } else {
+        Err(Error::invalid(
+            format!("{}_at", action.as_str()),
+            "you may not make the move this schedule would make, from the stage the item is in",
+        ))
+    }
 }
 
 /// What the author of a manual save that leaves item `entity` published must be told about
@@ -582,7 +651,10 @@ async fn perform(ctx: &AppContext, schedule: &Scheduled) -> Outcome {
             }
             Err(error) => return Outcome::Failed(format!("could not read the item: {error}")),
         };
-        if stored.status == wanted {
+        // A published item whose pending version a publish schedule is to publish is not done.
+        if stored.status == wanted
+            && (schedule.action == Action::Unpublish || stored.pending.is_none())
+        {
             return Outcome::Done(format!("the item was already {}", state_word(wanted)));
         }
         // Taken over after an earlier run of it saved the change: someone changed the item by
@@ -603,6 +675,30 @@ async fn perform(ctx: &AppContext, schedule: &Scheduled) -> Outcome {
             && let Some(reason) = unconfirmed_change(schedule, &stored)
         {
             return Outcome::Skipped(reason);
+        }
+        // An item in review stages: the schedule's move, made as its account is now.
+        match scheduled_move(ctx, &stored, schedule.action).await {
+            Ok(None) => {}
+            Ok(Some((name, version))) => {
+                let expected = match version {
+                    crate::stages::items::Version::Latest => stored.latest_revision_id(),
+                    crate::stages::items::Version::Live => stored.revision_id,
+                };
+                let request = crate::stages::items::MoveRequest::new(name, run_log(schedule));
+                let moved = RUNNING
+                    .scope(
+                        (),
+                        ctx.entity_access
+                            .make_move(&principal, stored.id, expected, version, &request),
+                    )
+                    .await;
+                match moved {
+                    Ok(_) => return Outcome::Done(state_word(wanted).to_owned()),
+                    Err(Error::Conflict(_)) => continue,
+                    Err(error) => return refused(error),
+                }
+            }
+            Err(error) => return refused(error),
         }
         let edit = EntityEdit {
             title: stored.title.clone(),
@@ -627,21 +723,31 @@ async fn perform(ctx: &AppContext, schedule: &Scheduled) -> Outcome {
         match saved {
             Ok(_) => return Outcome::Done(state_word(wanted).to_owned()),
             Err(Error::Conflict(_)) => continue,
-            Err(Error::NotFound(_) | Error::AccessDenied(_) | Error::Unauthenticated) => {
-                return Outcome::Skipped(
-                    "the account that scheduled it may no longer edit the item".to_owned(),
-                );
-            }
-            Err(Error::Validation(errors)) => {
-                return Outcome::Failed(format!(
-                    "the item does not pass validation ({} problem(s))",
-                    errors.iter().count()
-                ));
-            }
-            Err(error) => return Outcome::Failed(format!("the save failed: {error}")),
+            Err(error) => return refused(error),
         }
     }
     Outcome::Failed("the item kept changing while it was being saved".to_owned())
+}
+
+/// The outcome of a scheduled save or move refused with `error`.
+fn refused(error: Error) -> Outcome {
+    match error {
+        Error::NotFound(_) | Error::AccessDenied(_) | Error::Unauthenticated => {
+            Outcome::Skipped("the account that scheduled it may no longer edit the item".to_owned())
+        }
+        Error::Validation(errors)
+            if !errors.get("move").is_empty() || !errors.get("note").is_empty() =>
+        {
+            Outcome::Skipped(
+                "the schedule's move cannot be made from the stage the item is in now".to_owned(),
+            )
+        }
+        Error::Validation(errors) => Outcome::Failed(format!(
+            "the item does not pass validation ({} problem(s))",
+            errors.iter().count()
+        )),
+        error => Outcome::Failed(format!("the save failed: {error}")),
+    }
 }
 
 tokio::task_local! {
@@ -657,7 +763,7 @@ fn unconfirmed_change(schedule: &Scheduled, stored: &Entity) -> Option<String> {
     let Some(base) = schedule.base_revision else {
         return Some(format!("it records no revision it was scheduled on{AGAIN}"));
     };
-    (stored.revision_id != base)
+    (stored.latest_revision_id() != base)
         .then(|| format!("the item was changed since it was scheduled{AGAIN}"))
 }
 

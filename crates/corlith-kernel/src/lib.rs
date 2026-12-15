@@ -47,6 +47,10 @@
 //!   feeds, pieces and web API reads, every result through the item's own view decision.
 //! * [`two_step`]: the pending sign-in between a password and a session (two-step sign-in)
 //!   and a signed-in account's own authenticator changes.
+//! * [`events`]: operational events (warnings, errors, failed jobs and mail, plugin faults,
+//!   throttled sign-ins) in a bounded store, redacted, for the admin's events page.
+//! * [`search`]: site search (`corlith-search`): the index kept by background jobs, every
+//!   result through the item's own view decision and checked on text the searcher may see.
 //! * [`language`]: the site's languages, the language of each request (URL prefix, host,
 //!   `Accept-Language`, the account's choice) and the translations of items.
 
@@ -63,6 +67,7 @@ mod context;
 pub mod display;
 pub mod docs;
 pub mod editorial;
+pub mod events;
 pub mod extract;
 pub mod governance;
 pub mod harden;
@@ -80,8 +85,10 @@ pub mod plugins;
 pub mod presented;
 mod principal;
 pub mod routes;
+pub mod search;
 pub mod shared;
 pub mod ssr;
+pub mod stages;
 pub mod step_up;
 pub mod system;
 pub mod terms;
@@ -107,8 +114,9 @@ pub use crate::module::{
     order_modules,
 };
 pub use crate::plugins::Plugins;
+pub(crate) use crate::principal::sign_in;
 pub use crate::principal::{
-    CREDENTIAL_EPOCH_KEY, Principal, cache_layer, resolve as resolve_principal, sign_in,
+    CREDENTIAL_EPOCH_KEY, Principal, cache_layer, resolve as resolve_principal,
 };
 pub use crate::routes::{RouteMethod, Routes};
 pub use crate::shared::{HOOK_PAGE_PROPS, KernelSharedProps};

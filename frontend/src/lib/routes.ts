@@ -193,3 +193,16 @@ export const LISTING_PREVIEW_URL = "/admin/listings/preview";
 export function listingUrl(name: string): string {
   return `${LISTINGS_URL}/${seg(name)}`;
 }
+
+export const STAGES_URL = "/admin/stages";
+export const NEW_STAGE_SET_URL = "/admin/stages/new";
+export const REVIEW_URL = "/admin/review";
+
+export function stageSetUrl(name: string): string {
+  return `${STAGES_URL}/${seg(name)}`;
+}
+
+/** Where a move of an item is made without editing it. */
+export function movesUrl(entityType: string, id: string): string {
+  return contentUrl(entityType, id, "moves");
+}

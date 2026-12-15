@@ -8,6 +8,7 @@ import { FieldInput } from "../../../components/FieldInput";
 import { Select, TextInput } from "../../../components/inputs";
 import { ContentPathFields } from "../../../components/ContentPathFields";
 import { PageHeader } from "../../../components/PageHeader";
+import { latestMoves, LiveMoves, liveRevisionId, StageHistory, StageMoveFields, StageSummary } from "../../../components/ReviewStages";
 import { useAppForm } from "../../../hooks/useAppForm";
 import { useAutosave } from "../../../hooks/useAutosave";
 import { extrasPayload, initialExtras, type ContentExtras } from "../../../lib/content-extras";
@@ -25,6 +26,9 @@ interface ContentFormData {
   revision_id?: string;
   extras: ContentExtras;
   keep_outdated: boolean;
+  /** Review stages: the move to make with the save ("" for none) and its note. */
+  move: string;
+  note: string;
 }
 
 /** The offered components in order, grouped into their sections where the first of a section is. */
@@ -61,6 +65,7 @@ export default function ContentForm({
   composition = {},
   schedule = null,
   translation = null,
+  stages = null,
 }: ContentFormProps) {
   // Adding a translation: the form starts from the original's values but is a new item, so
   // there is no working copy, preview or schedule until it is saved.
@@ -71,11 +76,13 @@ export default function ContentForm({
     fields: initialValues(bundle, entity),
     extras: initialExtras({ path, meta, menus, menu_link }),
     keep_outdated: false,
+    move: "",
+    note: "",
     ...(entity && !adding ? { revision_id: entity.revision_id } : {}),
   });
   const offered = entry_form.components;
   // Only the fields the entry form offers are sent: the others keep their stored values.
-  form.transform(({ extras, keep_outdated, ...data }): ContentPayload => {
+  form.transform(({ extras, keep_outdated, move, note, ...data }): ContentPayload => {
     const fields: Record<string, JsonValue> = {};
     for (const component of offered) {
       const definition = bundle.fields.find((field) => field.name === component.field);
@@ -88,6 +95,7 @@ export default function ContentForm({
       fields,
       entry_form: entry_form.name,
       ...(translation?.mode === "edit" && keep_outdated ? { keep_outdated } : {}),
+      ...(stages !== null && move !== "" ? { move, note } : {}),
       ...extrasPayload(extras, menu_link, data.title),
     };
   });
@@ -269,6 +277,7 @@ export default function ContentForm({
           </Button>
         </Notice>
       )}
+      {stages !== null && <StageSummary stages={stages} creating={entity === null || adding} />}
       <form className="form" onSubmit={onSubmit} {...(translation ? { lang: translation.language.code, dir: translation.language.dir } : {})}>
         <Field id="title" label="Title" errors={form.error("title")} required>
           {(control) => (
@@ -311,15 +320,30 @@ export default function ContentForm({
             }}
           />
         )}
-        <CheckboxField
-          id="published"
-          label="Published"
-          errors={form.error("published")}
-          checked={form.data.published}
-          onCheckedChange={(published) => {
-            form.set("published", published);
-          }}
-        />
+        {stages === null ? (
+          <CheckboxField
+            id="published"
+            label="Published"
+            errors={form.error("published")}
+            checked={form.data.published}
+            onCheckedChange={(published) => {
+              form.set("published", published);
+            }}
+          />
+        ) : (
+          <StageMoveFields
+            moves={latestMoves(stages)}
+            move={form.data.move}
+            note={form.data.note}
+            errors={(key) => (key === "move" ? [...form.error("move"), ...form.error("published")] : form.error(key))}
+            onMoveChange={(move) => {
+              form.set("move", move);
+            }}
+            onNoteChange={(note) => {
+              form.set("note", note);
+            }}
+          />
+        )}
         <div className="form__actions">
           <Button type="submit" variant="primary" disabled={form.processing}>
             Save
@@ -341,6 +365,12 @@ export default function ContentForm({
           </span>
         </div>
       </form>
+      {entity && !adding && stages !== null && (
+        <>
+          <LiveMoves stages={stages} entityType={entity.entity_type} id={entity.id} revisionId={liveRevisionId(stages, entity.revision_id)} />
+          <StageHistory history={stages.history} />
+        </>
+      )}
       {entity && !adding && schedule !== null && <ScheduleFields entityType={entity.entity_type} id={entity.id} schedule={schedule} />}
     </>
   );

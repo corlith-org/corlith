@@ -51,6 +51,19 @@ describe("Admin/Content/Index", () => {
     expect(visit(visits)).toMatchObject({ url: "/admin/content/content?bundle=article&status=published&q=hello", method: "get" });
   });
 
+  it("searches the indexed text, keeping it in the page links", async () => {
+    const visits = spyVisits();
+    renderPage(ContentIndex, page({ items: { items: [summary()], total: 50, limit: 20, offset: 0 }, filters: { bundle: "", status: "", q: "", text: "garden" } }));
+    const box = screen.getByRole("searchbox", { name: "Search text" });
+    expect(box).toHaveValue("garden");
+    expect(screen.getByRole("link", { name: "Reset" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Next" })).toHaveAttribute("href", "/admin/content/content?text=garden&offset=20");
+    await userEvent.clear(box);
+    await userEvent.type(box, "rakes");
+    await userEvent.click(screen.getByRole("button", { name: "Filter" }));
+    expect(visit(visits)).toMatchObject({ url: "/admin/content/content?text=rakes", method: "get" });
+  });
+
   it("shows a filtered empty state with reset", () => {
     renderPage(ContentIndex, page({ items: { items: [], total: 0, limit: 20, offset: 0 }, filters: { bundle: "page", status: "", q: "" } }));
     expect(screen.getByText("No content matches these filters.")).toBeInTheDocument();

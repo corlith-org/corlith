@@ -88,8 +88,14 @@ pub struct Services {
     pub editorial: crate::editorial::EditorialService,
     /// The site's languages ([`crate::language`]).
     pub languages: crate::language::LanguageService,
+    /// Review stages: stage sets, moves and the save guard ([`crate::stages`]).
+    pub stages: crate::stages::StageService,
     /// Themes: the site's theme, settings, previews and their files.
     pub themes: crate::themes::ThemeService,
+    /// Site search: the index and the search budgets ([`crate::search`]).
+    pub search: crate::search::SearchService,
+    /// Operational events for the admin's events page ([`crate::events`]).
+    pub events: crate::events::EventLog,
 }
 
 /// Shared application state handed to every handler (`State<AppContext>`).

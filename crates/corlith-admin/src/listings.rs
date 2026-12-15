@@ -289,6 +289,7 @@ pub async fn preview(
         parameter: None,
         limit: None,
         language: None,
+        after: None,
     };
     let results = listings::run(&ctx, &principal, &prepared, &request).await?;
     let ids: Vec<uuid::Uuid> = results.items.iter().map(|item| item.id).collect();
@@ -422,15 +423,40 @@ async fn render(
     // neither the query nor the cache key).
     let mut input = VisitorInput::parse(&prepared.listing, &prepared.fields, pairs, false, &[])
         .unwrap_or_default();
-    // Only a real page becomes part of the key: past the last page is the last page.
-    if input.page > 0 {
-        let request = Request {
-            input: &input,
-            parameter,
-            limit: None,
-            language: None,
-        };
-        if let Some(total) = listings::count(ctx, principal, &prepared, &request).await? {
+    // What a continuation is bound to: the visitor's choices, whatever the page.
+    let scope = {
+        let mut first = input.clone();
+        first.page = 0;
+        first.canonical(&prepared.listing)
+    };
+    let base = Request {
+        input: &input,
+        parameter,
+        limit: None,
+        language: None,
+        after: None,
+    };
+    let after = if prepared.checked {
+        // While access hooks decide, a later page is reached only through the continuation
+        // the page before it gave (fifteenth review F1); anything else is the first page.
+        let token = pairs
+            .iter()
+            .find(|(key, _)| key == corlith_listing::AFTER_KEY)
+            .map(|(_, token)| token.as_str());
+        match token {
+            Some(token) => {
+                listings::resume(ctx, principal, &prepared, &base, &scope, token).await?
+            }
+            None => None,
+        }
+    } else {
+        None
+    };
+    if prepared.checked {
+        input.page = after.map_or(0, |after| after.page);
+    } else if input.page > 0 {
+        // Only a real page becomes part of the key: past the last page is the last page.
+        if let Some(total) = listings::count(ctx, principal, &prepared, &base).await? {
             input.page = input
                 .page
                 .min(listings::last_page(total, prepared.listing.page_size));
@@ -449,9 +475,18 @@ async fn render(
                 parameter,
                 limit: None,
                 language: None,
+                after,
             };
             let results = listings::run(ctx, principal, &prepared, &request).await?;
             let shown = listings::show(ctx, principal, &prepared, &results).await?;
+            // While access hooks decide the next page is linked by its sealed continuation
+            // (pages are numbered, but reached only one after the other).
+            let next = match results.next {
+                Some(next) if prepared.checked => {
+                    Some(listings::seal(ctx, principal, &prepared, &request, &scope, next).await?)
+                }
+                _ => None,
+            };
             let mut metadata = CacheMetadata::new()
                 .with_max_age(ctx.pages.max_age())
                 .with_context(Context::new(Context::URL_PATH)?)
@@ -470,6 +505,7 @@ async fn render(
                     "page_size": results.page_size,
                     "pages": results.pages(),
                     "more": results.more,
+                    "next": next,
                 }),
             );
             props.insert("displays".to_owned(), Value::Object(shown.trees));

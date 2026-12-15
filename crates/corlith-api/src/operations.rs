@@ -25,11 +25,13 @@ pub enum OperationId {
     DeleteItem,
     ListRevisions,
     GetRevision,
+    MoveItem,
     GetFile,
     ListMenus,
     GetMenu,
     ResolvePath,
     ListListingItems,
+    Search,
 }
 
 impl OperationId {
@@ -52,11 +54,13 @@ impl OperationId {
             Self::DeleteItem => "deleteItem",
             Self::ListRevisions => "listRevisions",
             Self::GetRevision => "getRevision",
+            Self::MoveItem => "moveItem",
             Self::GetFile => "getFile",
             Self::ListMenus => "listMenus",
             Self::GetMenu => "getMenu",
             Self::ResolvePath => "resolvePath",
             Self::ListListingItems => "listListingItems",
+            Self::Search => "search",
         }
     }
 }
@@ -494,6 +498,32 @@ pub const OPERATIONS: &[Operation] = &[
         errors: &[Code::Forbidden, Code::NotFound],
     },
     Operation {
+        id: OperationId::MoveItem,
+        method: Method::Post,
+        path: "/api/v1/types/{type}/items/{id}/moves",
+        summary: "Move an item to another review stage",
+        description: "Makes one of the item's moves (listed in its `stage.moves`) on its latest \
+                      version or, with `version: live`, on its published one, under the same \
+                      checks as the admin: the move's permission, the stage it starts from, \
+                      its note and the own-work rule. Needs `If-Match` naming the version's \
+                      revision (`stage.latest_revision_id`, or `revision` for the live one).",
+        needs_account: true,
+        params: &[TYPE, ITEM, IF_MATCH],
+        request: Some("MoveRequest"),
+        success: (200, Some("ItemResult")),
+        errors: &[
+            Code::Forbidden,
+            Code::NotFound,
+            Code::PreconditionFailed,
+            Code::PreconditionRequired,
+            Code::InvalidBody,
+            Code::PayloadTooLarge,
+            Code::UnsupportedMediaType,
+            Code::CsrfFailed,
+            Code::ValidationFailed,
+        ],
+    },
+    Operation {
         id: OperationId::GetFile,
         method: Method::Get,
         path: "/api/v1/files/{id}",
@@ -581,6 +611,32 @@ pub const OPERATIONS: &[Operation] = &[
         request: None,
         success: (200, Some("ListingPage")),
         errors: &[Code::NotFound, Code::InvalidCursor],
+    },
+    Operation {
+        id: OperationId::Search,
+        method: Method::Get,
+        path: "/api/v1/search",
+        summary: "Search the site",
+        description: "Items whose text holds every word of `q` (each as the start of a word), as \
+                      the caller may see them, in the request's language: every result passes \
+                      the same view decision as reading the item directly, and its title, \
+                      snippet, order and the total come only from text the caller may see. `q` \
+                      is read up to 200 characters and 8 words of three or more letters or \
+                      digits; searches are limited per client and per account like the search \
+                      page.",
+        needs_account: false,
+        params: &[
+            query("q", "string", "What to search for."),
+            query(
+                "type",
+                "string",
+                "Only items of this entity type (`content` or `term`).",
+            ),
+            CURSOR,
+        ],
+        request: None,
+        success: (200, Some("SearchPage")),
+        errors: &[Code::InvalidCursor],
     },
 ];
 

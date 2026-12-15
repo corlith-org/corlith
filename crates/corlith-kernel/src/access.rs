@@ -500,6 +500,9 @@ struct Inner {
     languages: OnceLock<crate::language::LanguageService>,
     /// The entry forms: a revert writes only what the form offers ([`Self::attach_display`]).
     display: OnceLock<crate::display::DisplayService>,
+    /// The review stages: saves of staged content types go through them
+    /// ([`Self::attach_stages`]).
+    stages: OnceLock<crate::stages::StageService>,
 }
 
 impl EntityAccess {
@@ -519,6 +522,7 @@ impl EntityAccess {
                 plugins: OnceLock::new(),
                 languages: OnceLock::new(),
                 display: OnceLock::new(),
+                stages: OnceLock::new(),
             }),
         }
     }
@@ -585,6 +589,39 @@ impl EntityAccess {
     /// Hold reverts to the entry form's offer (set once, when the application is built).
     pub(crate) fn attach_display(&self, display: crate::display::DisplayService) {
         let _ = self.inner.display.set(display);
+    }
+
+    /// Save items of staged content types through their stages (set once, when the
+    /// application is built).
+    pub(crate) fn attach_stages(&self, stages: crate::stages::StageService) {
+        let _ = self.inner.stages.set(stages);
+    }
+
+    /// The review stages, once attached.
+    pub(crate) fn stages(&self) -> Option<&crate::stages::StageService> {
+        self.inner.stages.get()
+    }
+
+    /// The unchecked entity service.
+    pub(crate) fn entity_service(&self) -> &EntityService {
+        &self.inner.entities
+    }
+
+    /// The authority gate (audit records).
+    pub(crate) fn governance(&self) -> &Governance {
+        &self.inner.governance
+    }
+
+    /// The stage set of content type `bundle` of `entity_type`, if it has one.
+    async fn staged(
+        &self,
+        entity_type: &MachineName,
+        bundle: &MachineName,
+    ) -> Result<Option<crate::stages::StageSet>> {
+        match self.stages() {
+            Some(stages) => stages.for_bundle(entity_type, bundle).await,
+            None => Ok(None),
+        }
     }
 
     /// Whether plugin `plugin` runs with `entity:write:<entity_type>` granted.
@@ -1046,7 +1083,7 @@ impl EntityAccess {
     /// unpublished, unless `principal` may edit the original: whoever may not publish the
     /// item may not publish its shared values in another language either (thirteenth review
     /// D1). Nothing to check for an original, or when nothing is published.
-    async fn check_version_publish(
+    pub(crate) async fn check_version_publish(
         &self,
         principal: &Principal,
         stored: &Entity,
@@ -1146,13 +1183,28 @@ impl EntityAccess {
             .await
     }
 
-    /// Create an entity owned by the principal.
+    /// Create an entity owned by the principal. An item of a staged content type is created in
+    /// its set's starting stage, not published ([`create_moving`](Self::create_moving) makes a
+    /// move as it creates one).
     pub async fn create(
         &self,
         principal: &Principal,
         entity_type: MachineName,
         bundle: MachineName,
         edit: EntityEdit,
+    ) -> Result<Entity> {
+        self.create_moving(principal, entity_type, bundle, edit, None)
+            .await
+    }
+
+    /// [`create`](Self::create), making move `request` too (an item of a staged content type).
+    pub async fn create_moving(
+        &self,
+        principal: &Principal,
+        entity_type: MachineName,
+        bundle: MachineName,
+        edit: EntityEdit,
+        request: Option<&crate::stages::items::MoveRequest>,
     ) -> Result<Entity> {
         self.authorize(
             principal,
@@ -1184,6 +1236,20 @@ impl EntityAccess {
             langcode,
             fields,
         };
+        if let Some(set) = self.staged(&entity_type, &bundle).await? {
+            return self
+                .stage_create(
+                    principal,
+                    &set,
+                    NewEntity::new(entity_type, bundle, data),
+                    request,
+                    "Created",
+                )
+                .await;
+        }
+        if request.is_some() {
+            return Err(Error::invalid("move", "this content type has no stages"));
+        }
         // The principal is the author of its formatted text (checked on `entity.validate`).
         crate::text::as_author(
             principal,
@@ -1276,6 +1342,19 @@ impl EntityAccess {
             langcode: langcode.to_owned(),
             fields,
         };
+        // A translation of a staged item carries its own stage: it begins in the starting one.
+        if let Some(set) = self.staged(&original.entity_type, &original.bundle).await? {
+            return self
+                .stage_create(
+                    principal,
+                    &set,
+                    NewEntity::new(original.entity_type.clone(), original.bundle.clone(), data)
+                        .translating(original.id),
+                    None,
+                    &format!("Translated into {langcode}"),
+                )
+                .await;
+        }
         crate::text::as_author(
             principal,
             self.inner.entities.create(
@@ -1311,7 +1390,52 @@ impl EntityAccess {
         edit: EntityEdit,
         log: &str,
     ) -> Result<Entity> {
+        self.update_moving_logged(principal, id, expected_revision, edit, None, log)
+            .await
+    }
+
+    /// [`update`](Self::update) of an item of a staged content type, making move `request` too.
+    /// For such an item `expected_revision` is its latest revision (the pending one when there
+    /// is one), the edit applies to its latest version and `edit.published` is not read: the
+    /// stage decides (see [`crate::stages::items`]).
+    pub async fn update_moving(
+        &self,
+        principal: &Principal,
+        id: Uuid,
+        expected_revision: Uuid,
+        edit: EntityEdit,
+        request: Option<&crate::stages::items::MoveRequest>,
+    ) -> Result<Entity> {
+        self.update_moving_logged(principal, id, expected_revision, edit, request, "Updated")
+            .await
+    }
+
+    async fn update_moving_logged(
+        &self,
+        principal: &Principal,
+        id: Uuid,
+        expected_revision: Uuid,
+        edit: EntityEdit,
+        request: Option<&crate::stages::items::MoveRequest>,
+        log: &str,
+    ) -> Result<Entity> {
         let stored = self.load(principal, id, Operation::Update).await?;
+        if let Some(set) = self.staged(&stored.entity_type, &stored.bundle).await? {
+            return self
+                .stage_save(
+                    principal,
+                    stored,
+                    &set,
+                    expected_revision,
+                    edit,
+                    request,
+                    log,
+                )
+                .await;
+        }
+        if request.is_some() {
+            return Err(Error::invalid("move", "this content type has no stages"));
+        }
         self.check_version_publish(principal, &stored, edit.published)
             .await?;
         // A field the principal may not see keeps its stored value, whatever the caller
@@ -1337,7 +1461,7 @@ impl EntityAccess {
     }
 
     /// The fields of `bundle` that `principal` may not see on `entity` (as stored).
-    async fn hidden_fields(
+    pub(crate) async fn hidden_fields(
         &self,
         principal: &Principal,
         entity: &Entity,
@@ -1375,8 +1499,15 @@ impl EntityAccess {
     /// field the entry form does not offer them (thirteenth review D14): a revert is a write
     /// like any other, and no write by a principal changes a field the form and the API would
     /// refuse them.
+    ///
+    /// An item of a staged content type keeps its stage and published state: the restored
+    /// values are saved as its latest version (a pending one while it is published), never
+    /// published or unpublished by the revert ([`crate::stages::items`]).
     pub async fn revert(&self, principal: &Principal, id: Uuid, revision: Uuid) -> Result<Entity> {
         let stored = self.load(principal, id, Operation::Update).await?;
+        if let Some(set) = self.staged(&stored.entity_type, &stored.bundle).await? {
+            return self.stage_revert(principal, stored, &set, revision).await;
+        }
         if stored.is_translation() {
             let restored = self.inner.entities.get_revision(revision).await?;
             self.check_version_publish(principal, &stored, restored.status)
@@ -1418,6 +1549,82 @@ impl EntityAccess {
                 RevisionMeta::new(principal.user_id(), ""),
                 &kept,
             ),
+        )
+        .await
+    }
+
+    /// [`revert`](Self::revert) of an item of a staged content type: the revision's title and
+    /// the fields the principal may see and the entry form offers, over the latest version.
+    async fn stage_revert(
+        &self,
+        principal: &Principal,
+        stored: Entity,
+        set: &crate::stages::StageSet,
+        revision: Uuid,
+    ) -> Result<Entity> {
+        let restored = self.inner.entities.get_revision(revision).await?;
+        if restored.entity_id != stored.id {
+            return Err(Error::not_found(format!(
+                "revision {revision} of entity {}",
+                stored.id
+            )));
+        }
+        // A revision of a pending version the principal may not see is not theirs to restore.
+        let revisions = self.inner.entities.revisions(stored.id).await?;
+        if self
+            .hidden_revisions(principal, &stored, &revisions)
+            .await?
+            .contains(&revision)
+        {
+            return Err(Error::not_found(format!(
+                "revision {revision} of entity {}",
+                stored.id
+            )));
+        }
+        let latest = self.inner.entities.latest(&stored).await?;
+        let bundle = self
+            .bundles()
+            .get(&stored.entity_type, &stored.bundle)
+            .await?;
+        let display = self
+            .inner
+            .display
+            .get()
+            .ok_or_else(|| Error::internal("reverts need the entry forms"))?;
+        let offered = display
+            .offer(
+                principal,
+                &bundle,
+                Some(&stored),
+                corlith_display::DEFAULT_FORM,
+            )
+            .await?
+            .fields();
+        let mut fields = restored.fields.clone();
+        for field in &bundle.fields {
+            let name = field.name.to_string();
+            if offered.contains(&name) {
+                continue;
+            }
+            match latest.fields.get(&name) {
+                Some(value) => fields.insert(name, value.clone()),
+                None => fields.remove(&name),
+            };
+        }
+        let edit = EntityEdit {
+            title: restored.title.clone(),
+            published: latest.status,
+            fields,
+        };
+        let expected = stored.latest_revision_id();
+        self.stage_save(
+            principal,
+            stored,
+            set,
+            expected,
+            edit,
+            None,
+            &format!("Reverted to revision {revision}"),
         )
         .await
     }
@@ -1493,7 +1700,7 @@ impl EntityAccess {
 
 /// `data` (stored) with `edit` applied, except that the fields in `hidden` keep their stored
 /// values (or stay empty) whatever the edit says (field access; eleventh review B5).
-fn merge_edit(data: &mut EntityData, edit: EntityEdit, hidden: &BTreeSet<String>) {
+pub(crate) fn merge_edit(data: &mut EntityData, edit: EntityEdit, hidden: &BTreeSet<String>) {
     let kept = std::mem::replace(&mut data.fields, edit.fields);
     for name in hidden {
         match kept.get(name) {
@@ -1700,6 +1907,8 @@ mod tests {
             created_at: chrono::Utc::now(),
             updated_at: chrono::Utc::now(),
             translation_of: translation.then(Uuid::now_v7),
+            stage: None,
+            pending: None,
         };
         for (action, owned_only) in [("translate_any", false), ("translate_own", true)] {
             let grants = Grants {

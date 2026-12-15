@@ -428,6 +428,35 @@ travel with configuration export and import. Three things concern the operator:
   frontend assets, `/theme-assets`, `/theme-tokens`, the health check), so it is repeated on
   every save and import.
 
+### Search
+
+Search needs no service of its own: it uses the database's own full-text facility — Postgres
+`tsvector` (GIN indexes), MySQL/MariaDB InnoDB `FULLTEXT`, SQLite FTS5 (part of the bundled
+SQLite) — over words Corlith folds itself, so all four answer alike. `corlith search status`
+names the index in use.
+
+- **MySQL and MariaDB** must index words of three characters: `innodb_ft_min_token_size` at most
+  3 (the default) and no stopword table of your own (`innodb_ft_server_stopword_table`,
+  `innodb_ft_user_stopword_table` unset). Otherwise Corlith uses a term table of its own (slower
+  on large sites) and logs why at start. Changing these server settings needs a restart of the
+  database, then `corlith search rebuild`.
+- **SQLite** must have FTS5: the bundled library does; a build against a system SQLite without
+  it fails the search migration.
+- The index is kept by background jobs (`search.index`, on the `default` queue): run workers
+  ([Background workers](#background-workers)). `corlith search rebuild` re-indexes in place after
+  a restore or a change of the database's full-text settings.
+- Searches are limited to 30 a minute per client address and 60 per signed-in account, per
+  process; behind a reverse proxy, configure `http.trusted_proxies` so the client address is
+  the visitor's.
+
+### Operational events
+
+Warnings and errors of Corlith's own code, failed jobs and mail, plugin faults and throttled
+sign-ins are kept for the admin's Events page (`events.view`): at most 10 000 records, 30 days,
+redacted (no passwords, tokens, keys, session ids or mail addresses). `serve` and `jobs work`
+store the warnings and errors they log every two seconds; the standard error log is unchanged
+and remains the complete record.
+
 ## Start-up checks in production
 
 When `app.environment` is `production`, Corlith checks its settings before it starts and
@@ -673,6 +702,11 @@ an operator should know:
   administrator with the reset permission can sign in, run
   `corlith user two-step-reset <USERNAME>` on the server. It is audited as the command-line
   operator.
+- **Enrolment codes.** An account a role requires two-step sign-in of sets up its first
+  authenticator only after an enrolment code: Corlith mails one to its confirmed address when
+  mail is configured. Without mail (or for an account without a confirmed address), give the
+  person a code from `corlith user two-step-enrolment-code <USERNAME>` (printed once, works
+  once, for 24 hours). After a reset of someone a role requires it of, they need one too.
 - **Clocks.** Codes change every 30 seconds and one step either side is accepted, so the
   server's clock must be right within about 30 seconds: run NTP (or your platform's time sync).
 - **Secrets at rest.** Authenticator secrets are stored encrypted (AES-256-GCM, each bound to
@@ -684,6 +718,13 @@ an operator should know:
 - **Backups.** Restore the database as a whole: secrets sealed under one site key do not open
   under another, so mixing tables from different backups locks those accounts out (reset them
   with the command above).
+- **A damaged key.** Corlith never replaces a stored site key it cannot read (a truncated
+  restore, a manual change): two-step sign-in (or the web API's tokens) stops with an error
+  naming the key, so nothing is lost silently. Restore the key from a backup, or replace it with
+  `corlith db site-key-reset --key two-step --yes` (every authenticator, recovery code and
+  enrolment code is removed; members of roles that require two-step sign-in enrol again), `--key
+  api-token` (every API token is revoked) or `--key listing-continuation` (links to later
+  listing pages stop working). Each is audited.
 - **Proxies.** Wrong codes are limited per client address and network like passwords, so set
   `http.trusted_proxies` correctly (see `[http]`).
 

@@ -101,6 +101,8 @@ describe("layoutFor", () => {
     expect(layoutFor("Admin/Plugins/Page")).toBe(AdminLayout);
     expect(layoutFor("Auth/Login")).toBe(AuthLayout);
     expect(layoutFor("Site/Home")).toBe(SiteLayout);
+    expect(layoutFor("Site/Listing")).toBe(SiteLayout);
+    expect(layoutFor("Site/Search")).toBe(SiteLayout);
     expect(layoutFor("Error")).toBe(SiteLayout);
   });
 });

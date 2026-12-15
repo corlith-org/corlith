@@ -25,7 +25,7 @@ use axum::http::header::{CONTENT_TYPE, ETAG, IF_MATCH, LOCATION};
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
-use corlith_api::input::{ItemChanges, NewItem, known_fields, merge};
+use corlith_api::input::{ItemChanges, MoveBody, NewItem, known_fields, merge};
 use corlith_api::operations::{Operation, OperationId};
 use corlith_api::query::{ListRequest, Selection};
 use corlith_api::shape::{self, ItemView};
@@ -71,6 +71,8 @@ struct Call {
     query: Vec<(String, String)>,
     headers: HeaderMap,
     body: Bytes,
+    /// The client's address (behind trusted proxies, the forwarded one).
+    client: Option<std::net::IpAddr>,
 }
 
 impl Call {
@@ -180,6 +182,7 @@ async fn prepare(
             "This operation takes no body.",
         ));
     }
+    let client = crate::client::request_client_ip(&state.ctx, &parts.extensions, &parts.headers);
     Ok(Call {
         state,
         caller,
@@ -188,6 +191,7 @@ async fn prepare(
         query,
         headers: parts.headers,
         body: bytes,
+        client,
     })
 }
 
@@ -209,11 +213,13 @@ async fn run(call: Call) -> Outcome {
         OperationId::DeleteItem => delete_item(&call).await,
         OperationId::ListRevisions => list_revisions(&call).await,
         OperationId::GetRevision => get_revision(&call).await,
+        OperationId::MoveItem => move_item(&call).await,
         OperationId::GetFile => get_file(&call).await,
         OperationId::ListMenus => list_menus(&call).await,
         OperationId::GetMenu => get_menu(&call).await,
         OperationId::ResolvePath => resolve_path(&call).await,
         OperationId::ListListingItems => list_listing_items(&call).await,
+        OperationId::Search => search(&call).await,
     }
 }
 
@@ -801,7 +807,7 @@ async fn list_listing_items(call: &Call) -> Outcome {
     let prepared = crate::listings::prepare(ctx, &listing)
         .await
         .map_err(framework_error)?;
-    let mut input = corlith_listing::VisitorInput::parse(
+    let input = corlith_listing::VisitorInput::parse(
         &prepared.listing,
         &prepared.fields,
         &call.query,
@@ -824,17 +830,6 @@ async fn list_listing_items(call: &Call) -> Outcome {
             (Some(_), Some(_)) => Err(ApiError::query(format!("`{key}` may be given only once"))),
         }
     };
-    let fingerprint = corlith_api::cursor::fingerprint(&call.query);
-    input.page = match single("cursor")? {
-        Some(cursor) => {
-            let page = corlith_api::cursor::decode(cursor, &fingerprint)?;
-            if page >= corlith_listing::MAX_PAGES {
-                return Err(ApiError::new(Code::InvalidCursor));
-            }
-            page
-        }
-        None => 0,
-    };
     let parameter = match (single("param")?, &prepared.listing.parameter) {
         (None, Some(parameter)) if parameter.required() => {
             return Err(ApiError::query("`param` is required by this listing"));
@@ -856,12 +851,28 @@ async fn list_listing_items(call: &Call) -> Outcome {
             }
         }
     };
-    let request = crate::listings::Request {
+    // The cursor is a sealed continuation (fifteenth review F1): bound to this listing, query,
+    // parameter, language and caller, so a forged or borrowed one is refused for the cost of
+    // one decryption, and it never says how many hidden rows a page skipped.
+    let fingerprint = corlith_api::cursor::fingerprint(&call.query);
+    let base = crate::listings::Request {
         input: &input,
         parameter,
         limit: None,
         language: None,
+        after: None,
     };
+    let after = match single("cursor")? {
+        Some(cursor) => Some(
+            crate::listings::resume(ctx, principal, &prepared, &base, &fingerprint, cursor)
+                .await
+                .map_err(framework_error)?
+                .ok_or_else(|| ApiError::new(Code::InvalidCursor))?,
+        ),
+        None => None,
+    };
+    // (`page` is refused above: the page is the continuation's.)
+    let request = crate::listings::Request { after, ..base };
     let results = crate::listings::run(ctx, principal, &prepared, &request)
         .await
         .map_err(framework_error)?;
@@ -876,15 +887,100 @@ async fn list_listing_items(call: &Call) -> Outcome {
         })
         .collect();
     let (items, _) = present(ctx, principal, &bundles, &results.items, None).await?;
-    let next_cursor = results
-        .more
-        .then(|| corlith_api::cursor::encode(input.page + 1, &fingerprint));
+    let next_cursor = match results.next {
+        Some(next) => Some(
+            crate::listings::seal(ctx, principal, &prepared, &request, &fingerprint, next)
+                .await
+                .map_err(framework_error)?,
+        ),
+        None => None,
+    };
     Ok(json(
         StatusCode::OK,
         &json!({
             "listing": listing.name,
             "items": items,
             "total": results.total,
+            "next_cursor": next_cursor,
+        }),
+    ))
+}
+
+/// `GET /api/v1/search`: one page of search results for the caller, run exactly as the search
+/// page runs it (`crate::search::run`: restricted in the database, each row through the full
+/// view decision, checked, ranked and quoted on text the caller may see), in the request's
+/// language. `q` (required), `type` and `cursor`; anything else is refused. Searches take from
+/// the caller's search budget (`crate::search::SearchService::admit`).
+async fn search(call: &Call) -> Outcome {
+    let ctx = call.ctx();
+    let principal = call.principal();
+    let mut q = None;
+    let mut entity_type = None;
+    let mut cursor = None;
+    for (key, value) in &call.query {
+        let slot = match key.as_str() {
+            "q" => &mut q,
+            "type" => &mut entity_type,
+            "cursor" => &mut cursor,
+            other => {
+                return Err(ApiError::query(format!(
+                    "unknown query parameter `{other}`"
+                )));
+            }
+        };
+        if slot.replace(value.as_str()).is_some() {
+            return Err(ApiError::query(format!("`{key}` may be given only once")));
+        }
+    }
+    let q = q.ok_or_else(|| ApiError::query("`q` is required"))?;
+    if let Some(wanted) = entity_type
+        && !corlith_search::settings::SEARCHED_TYPES.contains(&wanted)
+    {
+        return Err(ApiError::query("`type` is `content` or `term`"));
+    }
+    let fingerprint = corlith_api::cursor::fingerprint(&call.query);
+    let page = match cursor {
+        Some(cursor) => {
+            let page = corlith_api::cursor::decode(cursor, &fingerprint)?;
+            if page >= crate::search::MAX_PAGES {
+                return Err(ApiError::new(Code::InvalidCursor));
+            }
+            page
+        }
+        None => 0,
+    };
+    ctx.search
+        .admit(principal, call.client)
+        .map_err(|wait| ApiError::rate_limited(wait.as_secs().saturating_add(1)))?;
+    let (code, _) = crate::language::translation::now(ctx)
+        .await
+        .map_err(framework_error)?;
+    let found = crate::search::run(
+        ctx,
+        principal,
+        &crate::search::Request {
+            text: q,
+            page,
+            page_size: None,
+            languages: crate::search::Languages::One(&code),
+            entity_type,
+            bundle: None,
+            status: None,
+        },
+    )
+    .await
+    .map_err(framework_error)?;
+    let items = crate::search::describe(ctx, principal, &found, &code)
+        .await
+        .map_err(framework_error)?;
+    let next_cursor = (found.more && found.page == page)
+        .then(|| corlith_api::cursor::encode(page + 1, &fingerprint));
+    Ok(json(
+        StatusCode::OK,
+        &json!({
+            "terms": found.terms.as_slice(),
+            "items": items,
+            "total": found.total,
             "next_cursor": next_cursor,
         }),
     ))
@@ -908,7 +1004,26 @@ async fn item_response(
         select,
     )
     .await?;
-    let item = items.pop().ok_or_else(|| ApiError::new(Code::Internal))?;
+    let mut item = items.pop().ok_or_else(|| ApiError::new(Code::Internal))?;
+    // An item of a staged content type carries its stage (its pending version only for
+    // callers who may view it unpublished) and the moves the caller may make.
+    let stored = ctx
+        .entities
+        .get_raw(entity.id)
+        .await
+        .map_err(framework_error)?;
+    if let Some(stage) = ctx
+        .entity_access
+        .item_stage(principal, &stored)
+        .await
+        .map_err(framework_error)?
+        && let Value::Object(item) = &mut item
+    {
+        item.insert(
+            "stage".to_owned(),
+            serde_json::to_value(stage).map_err(|error| framework_error(Error::internal(error)))?,
+        );
+    }
     let expanded = expanded(ctx, principal, &shown, expand).await?;
     Ok(with_etag(
         json(status, &json!({ "item": item, "expanded": expanded })),
@@ -1112,9 +1227,10 @@ async fn create_item(call: &Call) -> Outcome {
         }
         None => None,
     };
+    let request = move_request(input.stage_move.as_deref(), input.note.as_deref());
     let created = ctx
         .entity_access
-        .create(
+        .create_moving(
             principal,
             bundle.entity_type.clone(),
             bundle.name.clone(),
@@ -1123,6 +1239,7 @@ async fn create_item(call: &Call) -> Outcome {
                 published: input.published,
                 fields,
             },
+            request.as_ref(),
         )
         .await;
     let entity = match created {
@@ -1244,22 +1361,49 @@ async fn update_item(call: &Call) -> Outcome {
     if let Some(fields) = &changes.fields {
         known_fields(&bundle, fields)?;
     }
-    if expected != stored.revision_id {
+    // An item with review stages is changed in its latest version (the pending one when the
+    // caller may see it), whose revision `If-Match` names; its stage decides whether it is
+    // published, so `published` may only repeat what it is.
+    let staged = ctx
+        .entity_access
+        .stage_set_of(&stored)
+        .await
+        .map_err(framework_error)?
+        .is_some();
+    let base = if staged {
+        if changes
+            .published
+            .is_some_and(|published| published != stored.status)
+        {
+            return Err(framework_error(Error::invalid(
+                "published",
+                crate::stages::NEEDS_A_MOVE,
+            )));
+        }
+        ctx.entity_access
+            .load_latest(principal, id)
+            .await
+            .map_err(framework_error)?
+            .1
+    } else {
+        stored.clone()
+    };
+    if expected != base.revision_id {
         return Err(ApiError::new(Code::PreconditionFailed));
     }
+    let request = move_request(changes.stage_move.as_deref(), changes.note.as_deref());
     let changed = changes.fields.unwrap_or_default();
     let named: Vec<String> = changed.keys().cloned().collect();
-    let merged = merge(&stored.fields, changed);
-    let fields =
-        offered_fields(ctx, principal, &bundle, Some(&stored), named.iter(), merged).await?;
+    let merged = merge(&base.fields, changed);
+    let fields = offered_fields(ctx, principal, &bundle, Some(&base), named.iter(), merged).await?;
     let edit = crate::EntityEdit {
-        title: changes.title.unwrap_or_else(|| stored.title.clone()),
+        title: changes.title.unwrap_or_else(|| base.title.clone()),
         published: changes.published.unwrap_or(stored.status),
         fields,
     };
     let saved = ctx
         .entity_access
-        .update(principal, id, expected, edit)
+        .update_moving(principal, id, expected, edit, request.as_ref())
         .await
         .map_err(|error| match error {
             Error::Conflict(_) => ApiError::new(Code::PreconditionFailed),
@@ -1327,21 +1471,31 @@ async fn list_revisions(call: &Call) -> Outcome {
     let ctx = call.ctx();
     let bundle = visible_type(call).await?;
     let id = call.id("id")?;
-    // As in the admin: an item's history is for those who may edit it.
+    // As in the admin: an item's history is for those who may edit it, and its pending
+    // version's revisions for those who may view it unpublished.
     let stored = changeable(ctx, call.principal(), &bundle, id, Access::Update).await?;
-    let revisions = ctx.entities.revisions(id).await.map_err(framework_error)?;
+    let mut revisions = ctx.entities.revisions(id).await.map_err(framework_error)?;
+    let hidden = ctx
+        .entity_access
+        .hidden_revisions(call.principal(), &stored, &revisions)
+        .await
+        .map_err(framework_error)?;
+    revisions.retain(|revision| !hidden.contains(&revision.id));
+    let pending = stored.pending.as_ref().map(|pending| pending.revision_id);
     let authors = usernames(ctx, revisions.iter().map(|r| r.author_id)).await?;
     let items: Vec<Value> = revisions
         .iter()
         .map(|revision| {
-            shape::revision_summary(
+            let mut summary = shape::revision_summary(
                 revision,
                 revision
                     .author_id
                     .and_then(|a| authors.get(&a))
                     .map(String::as_str),
                 revision.id == stored.revision_id,
-            )
+            );
+            summary["pending"] = json!(Some(revision.id) == pending);
+            summary
         })
         .collect();
     Ok(json(StatusCode::OK, &json!({ "items": items })))
@@ -1360,6 +1514,16 @@ async fn get_revision(call: &Call) -> Outcome {
         .await
         .map_err(hidden)?;
     if revision.entity_id != id {
+        return Err(ApiError::not_found());
+    }
+    let revisions = ctx.entities.revisions(id).await.map_err(framework_error)?;
+    if ctx
+        .entity_access
+        .hidden_revisions(call.principal(), &stored, &revisions)
+        .await
+        .map_err(framework_error)?
+        .contains(&revision.id)
+    {
         return Err(ApiError::not_found());
     }
     let authors = usernames(ctx, [revision.author_id]).await?;
@@ -1388,6 +1552,47 @@ async fn get_revision(call: &Call) -> Outcome {
             &rendered,
         ),
     ))
+}
+
+/// The move named in a body, if one is (an empty name is none).
+fn move_request(
+    name: Option<&str>,
+    note: Option<&str>,
+) -> Option<crate::stages::items::MoveRequest> {
+    let name = name.map(str::trim).filter(|name| !name.is_empty())?;
+    Some(crate::stages::items::MoveRequest::new(
+        name,
+        note.unwrap_or_default(),
+    ))
+}
+
+/// `POST /types/{type}/items/{id}/moves`: one of the item's moves, under the admin's checks.
+async fn move_item(call: &Call) -> Outcome {
+    call.no_query()?;
+    let ctx = call.ctx();
+    let principal = call.principal();
+    let bundle = visible_type(call).await?;
+    let id = call.id("id")?;
+    changeable(ctx, principal, &bundle, id, Access::Update).await?;
+    may_write(principal)?;
+    let expected = if_match(&call.headers, true)?.ok_or(Code::PreconditionRequired)?;
+    let body: MoveBody = body::decode(&call.body)?;
+    let version = crate::stages::items::Version::parse(body.version.as_deref().unwrap_or(""))
+        .ok_or_else(|| framework_error(Error::invalid("version", "is `latest` or `live`")))?;
+    let request =
+        crate::stages::items::MoveRequest::new(body.stage_move, body.note.unwrap_or_default());
+    let moved = ctx
+        .entity_access
+        .make_move(principal, id, expected, version, &request)
+        .await
+        .map_err(|error| match error {
+            Error::Conflict(_) => ApiError::new(Code::PreconditionFailed),
+            other => framework_error(other),
+        })?;
+    let shown = viewable(ctx, principal, &bundle, moved.id)
+        .await
+        .unwrap_or(moved);
+    item_response(ctx, principal, &bundle, &shown, None, &[], StatusCode::OK).await
 }
 
 // ---------------------------------------------------------------------------------------

@@ -163,6 +163,12 @@ Grants, for exactly entity type `<type>`:
 Saves run the normal entity pipeline, including the `entity.presave` and `entity.saved`
 hooks and field validation.
 
+For a content type with **review stages** (`stage_set.*`, see the site builders guide) a
+plugin's save never changes the item's published state or stage: only a move does, and plugins
+make none. Such a save writes the item's current (published) version as it is; it fails with
+a validation error on `status` if it tries to publish or unpublish, and it leaves a pending
+version (a newer version waiting for review) as it is.
+
 Does not grant: `entity::get` or `entity::query` (those need `entity:read:<type>`), or any
 other entity type.
 
@@ -254,7 +260,8 @@ carries and what a handler's reply can do. The rule (enforced in one place,
   is then decided entirely by its manifest, and an entity type created later can never
   reach a plugin. A payload about another entity type is never delivered on a type's hook.
 - An altering reply keeps the identity of what it alters: `entity_type`, `bundle`, `id`,
-  `original` (and for field normalisation `field`, `field_type`, `settings`) may not change,
+  `original`, `stage`, `pending` (and for field normalisation `field`, `field_type`,
+  `settings`) may not change,
   and `entity.<type>.load` may not add, drop or reorder entities. A reply that tries is
   refused (through a vetoing hook, that fails the operation).
 - Displaying and editing items have three entity events of their own (see
@@ -270,6 +277,14 @@ carries and what a handler's reply can do. The rule (enforced in one place,
   reply's `components` may be reordered, left out when not required, given a plain-text
   `label`, `help` or `placeholder`, and made `required`, never optional; anything else
   refuses the form). Plugins cannot add presenters or inputs.
+- Entity payloads carry `stage` (the review stage of the current revision, when the content
+  type has stages) and `pending` (`{revision_id, stage}` of a newer version waiting for review);
+  revision payloads carry `stage` and `parent_id` (the revision it was made from). A pending
+  version's save runs `presave`, `normalize_field` and `validate` like any save (the payload is
+  the new version, `original` the latest one before it) but sends no `inserted`, `updated`,
+  `saved` or `revision_created` notification: the item as stored did not change. Making it
+  current is an ordinary update. `validate` refuses (key `status`) any save that would change a
+  staged item's stage or published state without a move.
 - The administrator's consent screen lists every hook with what it lets the plugin see and
   change (`PluginManager::review`), including what it learns about the visitor.
 - Notifications and read-only deliveries (whose reply cannot change anything) run off the

@@ -228,7 +228,8 @@ curl -X DELETE -H "Authorization: Bearer $T" \
   checks, file usage, alias generation from the content type's pattern, reference integrity.
 - `PATCH` changes only what you send; a field set to `null` is emptied. It needs `If-Match`
   with the item's current `ETag` (the revision): without it `428`, with a stale one `412`.
-- `published` follows the admin's rule: whoever may edit an item may publish it.
+- `published` follows the admin's rule: whoever may edit an item may publish it — except for
+  content types with **review stages** (below).
 - `Idempotency-Key` (1–64 of letters, digits, `-_.:`) on a create: the same key with the same
   body from the same credential (token, or your session) within 24 hours answers with the
   item the first request created, read again as you may see it now
@@ -236,6 +237,30 @@ curl -X DELETE -H "Authorization: Bearer $T" \
   idempotency_mismatch`. Keys of one token are not seen by another token of the account.
 - An item you may not even see answers `404` to a change, delete or history request — never
   `403`, which would reveal it exists. `403` means you can see it but not change it.
+
+### Review stages
+
+An item of a content type with review stages (see the site builders guide) carries `stage` in
+single-item answers: `{set, set_label, stage: {name, label, live}, pending, latest_revision_id,
+moves}`. `pending` (the item's **pending version**: a newer version waiting while the published
+one stays public, with its revision and stage) is given only to callers who may view the item
+unpublished, and `null` for everyone else; `moves` lists the moves you may make now (empty if
+you may not edit the item), each with the `version` it acts on (`latest` or `live`), whether it
+needs a `note`, and `own_work: true` when you changed the version and someone else must make it.
+
+- Its `published` is decided by its stage: a create with `"published": true`, or a change of
+  `published`, is refused (`422`) — make a move instead.
+- `PATCH` changes the **latest** version: `If-Match` names `stage.latest_revision_id` (the
+  pending revision when there is one). Changing a published item makes a pending version; what
+  readers see does not change until a move publishes it.
+- A create or change may also name a move: `{"title": …, "move": "submit", "note": "…"}`.
+- `POST /api/v1/types/{type}/items/{id}/moves` with `{"move": "<name>", "version":
+  "latest"|"live", "note": "…"}` and `If-Match` (the latest revision, or `revision` for the
+  published version) makes one move without changing the item, under the admin's checks: the
+  move's permission, the stage it starts from, its note and the own-work rule (`403`/`422`).
+- The revision list and a revision's values leave out a pending version's revisions for callers
+  who may not view the item unpublished; revisions show their `stage` and whether they are the
+  `pending` one.
 
 ## Listings
 
@@ -253,7 +278,7 @@ curl -H "Authorization: Bearer $T" \
 | `<filter key>` | a visitor filter the listing declares, by its key, with the value its page takes (text; a number; `true`/`false`; a date `YYYY-MM-DD` or an RFC 3339 time; an id; for a filter of several values, comma-separated, at most 20) |
 | `sort` | one of the listing's visitor sort orders, by key (default: the listing's own order) |
 | `param` | the value of its address parameter (a term or account id); required when the listing requires one, refused when it has none |
-| `cursor` | the previous page's `next_cursor`, with the same other parameters |
+| `cursor` | the previous page's `next_cursor`, with the same other parameters, by the same caller (it is sealed and bound to the listing, the query, `param`, the language and the caller: anything else is `400 invalid_cursor`) |
 
 Anything else — another parameter, `page`, `limit`, a filter or sort the listing does not
 declare, a value that does not fit — is refused with `400 invalid_query`, never ignored. The page
@@ -264,9 +289,36 @@ The answer is `{"listing", "items", "total", "next_cursor"}`, items in the shape
 you: restricted in the database to what you may view, then every item through the same decision
 as `GET …/items/{id}` (access hooks included), in the version you see in the request's language.
 `total` is `null` while a module or plugin decides access on single items of the listing's types
-(the database's count could include items it hides). A term parameter you may not view answers
+(the database's count could include items it hides); then a page checks at most a few pages'
+worth of items, so a page may come back short — follow `next_cursor` while there is one. A
+visitor filter on a reference ignores ids of items you may not view (an id of a hidden item
+matches nothing, like an unknown one). A term parameter you may not view answers
 `404`. Visitor filters and sorts on a field some callers may not see are not offered: naming one
 is `400`.
+
+## Search
+
+`GET /api/v1/search?q=…` finds items the way the [search page](site-builders.md#search) does,
+for you (your token's or session's principal), in the request's language.
+
+```sh
+curl -H "Authorization: Bearer $T" "https://site.example/api/v1/search?q=garden%20tools"
+```
+
+| Parameter | |
+|---|---|
+| `q` | required: what to search for (read up to 200 characters; its words of three or more letters or digits are the terms, at most 8; case and accents do not matter) |
+| `type` | only `content` or only `term` items |
+| `cursor` | the previous page's `next_cursor`, with the same other parameters |
+
+Anything else is refused with `400 invalid_query`. The answer is
+`{"terms", "items", "total", "next_cursor"}`; each item is
+`{"id", "entity_type", "bundle", "langcode", "title", "snippet", "href"}`, where `title` and
+`snippet` are lists of `{"text", "mark"}` pieces (plain text; `mark` where it holds a searched
+word) and `href` is the item's address for you. Every result passes the same decision as
+`GET …/items/{id}`; whether an item matches, its order, its snippet and `total` come only from
+text you may see. Searches take from the same per-client and per-account search budget as the
+search page (`429 rate_limited` past it), besides the API's own budgets.
 
 ## Accounts, menus and paths
 

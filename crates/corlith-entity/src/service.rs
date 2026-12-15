@@ -132,6 +132,8 @@ impl EntityService {
             created_at: at,
             updated_at: at,
             translation_of: new.translation_of,
+            stage: new.stage,
+            pending: None,
         };
         entity.apply(new.data);
         let prepared = self.prepare(entity, None, &bundle).await?;
@@ -159,7 +161,166 @@ impl EntityService {
         data: EntityData,
         meta: RevisionMeta,
     ) -> Result<Entity> {
-        hooks::nested(self.update_inner(id, expected_revision, data, meta, None)).await
+        hooks::nested(self.update_inner(id, expected_revision, data, meta, None, None)).await
+    }
+
+    /// [`update`](Self::update), with the new current revision in `stage` (see [`Entity`]'s
+    /// "Stages"); a pending revision is left as it is.
+    pub async fn update_in_stage(
+        &self,
+        id: Uuid,
+        expected_revision: Uuid,
+        data: EntityData,
+        stage: Option<String>,
+        meta: RevisionMeta,
+    ) -> Result<Entity> {
+        hooks::nested(self.update_inner(id, expected_revision, data, meta, None, Some(stage))).await
+    }
+
+    /// The entity `current` as revision `revision` of it holds it: its values, stage and
+    /// revision id over the row's identity, owner and language.
+    pub fn as_of(current: &Entity, revision: &Revision) -> Entity {
+        let mut entity = current.clone();
+        entity.title = revision.title.clone();
+        entity.status = revision.status;
+        entity.fields = revision.fields.clone();
+        entity.stage = revision.stage.clone();
+        entity.revision_id = revision.id;
+        entity.updated_at = revision.created_at;
+        entity.pending = None;
+        entity
+    }
+
+    /// The pending revision of `entity` (as stored), if it has one.
+    pub async fn pending_revision(&self, entity: &Entity) -> Result<Option<Revision>> {
+        match &entity.pending {
+            None => Ok(None),
+            Some(pending) => self.get_revision(pending.revision_id).await.map(Some),
+        }
+    }
+
+    /// The latest version of `entity` (as stored): its pending revision as an entity
+    /// ([`as_of`](Self::as_of)) when it has one, else the entity itself.
+    pub async fn latest(&self, entity: &Entity) -> Result<Entity> {
+        Ok(match self.pending_revision(entity).await? {
+            Some(revision) => Self::as_of(entity, &revision),
+            None => entity.clone(),
+        })
+    }
+
+    /// Save `data` in `stage` as entity `id`'s **pending** revision (see [`Entity`]'s
+    /// "Stages"): the full save pipeline (filters, validation, the `validate` hook, with the
+    /// latest version as `original`, so values it holds count as stored) runs on the new
+    /// version, but only a revision is written and the row merely records it as pending — what
+    /// the row shows does not change, and no save notification is sent. `expected_latest` is
+    /// the latest revision the caller edited (the pending one, or the current one when there
+    /// is none); if the entity moved on, nothing is written ([`Error::Conflict`]). Returns the
+    /// new pending version as an entity.
+    pub async fn save_pending(
+        &self,
+        id: Uuid,
+        expected_latest: Uuid,
+        data: EntityData,
+        stage: String,
+        meta: RevisionMeta,
+    ) -> Result<Entity> {
+        hooks::nested(async move {
+            let current = self.load_raw(id).await?;
+            if current.latest_revision_id() != expected_latest {
+                return Err(stale(id));
+            }
+            let bundle = match self.bundle_for(&current.entity_type, &current.bundle).await {
+                Err(Error::Validation(_)) => return Err(stale(id)),
+                other => other?,
+            };
+            let base = self.latest(&current).await?;
+            let mut entity = base.clone();
+            entity.apply(data);
+            entity.stage = Some(stage);
+            entity.revision_id = Uuid::now_v7();
+            entity.updated_at = now();
+            let prepared = self.prepare(entity, Some(&base), &bundle).await?;
+            let mut tx = self.storage.begin().await?;
+            self.recheck(tx.as_mut(), &prepared, &bundle)
+                .await
+                .map_err(|error| match error {
+                    Error::Validation(errors) if !errors.get("bundle").is_empty() => stale(id),
+                    other => other,
+                })?;
+            let expected_pending = current.pending.as_ref().map(|pending| pending.revision_id);
+            if !tx
+                .insert_pending(
+                    &prepared.entity,
+                    current.revision_id,
+                    expected_pending,
+                    &meta,
+                )
+                .await?
+            {
+                return Err(stale(id));
+            }
+            tx.commit().await?;
+            Ok(prepared.entity)
+        })
+        .await
+    }
+
+    /// Make entity `id`'s pending revision (`expected_pending`) current, with `data` in
+    /// `stage`: an ordinary save of the row (the full pipeline and every save notification),
+    /// judged against the pending version as `original` (its values were checked when they
+    /// were saved, for whoever supplied them), that also clears the pending revision — only if
+    /// neither the row nor the pending revision moved on ([`Error::Conflict`] otherwise).
+    pub async fn promote(
+        &self,
+        id: Uuid,
+        expected_pending: Uuid,
+        data: EntityData,
+        stage: Option<String>,
+        meta: RevisionMeta,
+    ) -> Result<Entity> {
+        hooks::nested(async move {
+            let current = self.load_raw(id).await?;
+            if current.pending.as_ref().map(|pending| pending.revision_id) != Some(expected_pending)
+            {
+                return Err(stale(id));
+            }
+            let bundle = match self.bundle_for(&current.entity_type, &current.bundle).await {
+                Err(Error::Validation(_)) => return Err(stale(id)),
+                other => other?,
+            };
+            let base = self.latest(&current).await?;
+            let mut entity = current.clone();
+            entity.apply(data);
+            entity.stage = stage;
+            entity.pending = None;
+            entity.revision_id = Uuid::now_v7();
+            entity.updated_at = now();
+            let prepared = self.prepare(entity, Some(&base), &bundle).await?;
+            let mut tx = self.storage.begin().await?;
+            self.recheck(tx.as_mut(), &prepared, &bundle)
+                .await
+                .map_err(|error| match error {
+                    Error::Validation(errors) if !errors.get("bundle").is_empty() => stale(id),
+                    other => other,
+                })?;
+            if !tx
+                .promote(
+                    &prepared.entity,
+                    current.revision_id,
+                    expected_pending,
+                    &meta,
+                    &prepared.index,
+                )
+                .await?
+            {
+                return Err(stale(id));
+            }
+            tx.commit().await?;
+            self.after_save(&prepared.entity, Some(&current), &meta, None)
+                .await;
+            Ok(prepared.entity)
+        })
+        .await
     }
 
     /// Change an entity starting from its stored data (never a `load`-filtered copy):
@@ -179,7 +340,7 @@ impl EntityService {
             }
             let mut data = current.data();
             change(&mut data)?;
-            self.update_inner(id, expected_revision, data, meta, None)
+            self.update_inner(id, expected_revision, data, meta, None, None)
                 .await
         })
         .await
@@ -254,6 +415,7 @@ impl EntityService {
         data: EntityData,
         meta: RevisionMeta,
         reverted_from: Option<Revision>,
+        stage: Option<Option<String>>,
     ) -> Result<Entity> {
         let current = self.load_raw(id).await?;
         if current.revision_id != expected_revision {
@@ -268,6 +430,9 @@ impl EntityService {
         };
         let mut entity = current.clone();
         entity.apply(data);
+        if let Some(stage) = stage {
+            entity.stage = stage;
+        }
         entity.revision_id = Uuid::now_v7();
         entity.updated_at = now();
         let prepared = self.prepare(entity, Some(&current), &bundle).await?;
@@ -833,7 +998,7 @@ impl EntityService {
                 fields,
                 ..current.data()
             };
-            self.update_inner(id, current.revision_id, data, meta, Some(revision))
+            self.update_inner(id, current.revision_id, data, meta, Some(revision), None)
                 .await
         })
         .await
@@ -1308,6 +1473,8 @@ impl EntityService {
             author_id: meta.author_id,
             log: meta.log.clone(),
             created_at: entity.updated_at,
+            stage: entity.stage.clone(),
+            parent_id: original.map(|original| original.revision_id),
         };
         let payload = with_keys(plain, [("revision", to_json(&revision))]);
         let names = EntityHook::RevisionCreated.scoped(entity_type, bundle);
@@ -1842,6 +2009,8 @@ mod tests {
             created_at: now(),
             updated_at: now(),
             translation_of: None,
+            stage: None,
+            pending: None,
         }
     }
 

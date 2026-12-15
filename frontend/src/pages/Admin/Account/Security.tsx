@@ -8,6 +8,7 @@ import { Field } from "../../../components/Field";
 import { TextInput } from "../../../components/inputs";
 import { PageHeader } from "../../../components/PageHeader";
 import { RecoveryCodes } from "../../../components/RecoveryCodes";
+import { SecondStepField } from "../../../components/SecondStepField";
 import { useAppForm, type SubmitMethod } from "../../../hooks/useAppForm";
 import {
   ACCOUNT_RECOVERY_CODES_URL,
@@ -27,20 +28,27 @@ interface StepUpFormProps {
   variant?: "primary" | "secondary" | "danger";
   /** Ask before sending: the dialog's title and message. */
   confirm?: { title: string; message: string };
+  /** The account has an authenticator: a code of it is asked for as well. */
+  secondStep: boolean;
 }
 
-/** An action that needs the password again (optionally behind a confirmation). */
-function StepUpForm({ id, heading, description, submitLabel, method, url, variant = "secondary", confirm }: StepUpFormProps) {
-  const form = useAppForm<PasswordPayload>({ password: "" });
+/**
+ * An action that needs the password again — and, while the account has an authenticator, a
+ * code of it — (optionally behind a confirmation).
+ */
+function StepUpForm({ id, heading, description, submitLabel, method, url, variant = "secondary", confirm, secondStep }: StepUpFormProps) {
+  const form = useAppForm<Required<PasswordPayload>>({ password: "", otp: "" });
   const [asking, setAsking] = useState(false);
   const send = () => {
     form.submit(method, url, {
       preserveState: "errors",
       onFinish: () => {
         form.set("password", "");
+        form.set("otp", "");
       },
     });
   };
+  const ready = form.data.password !== "" && (!secondStep || form.data.otp !== "");
   const onSubmit = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (confirm) {
@@ -66,8 +74,18 @@ function StepUpForm({ id, heading, description, submitLabel, method, url, varian
             />
           )}
         </Field>
+        {secondStep && (
+          <SecondStepField
+            id={`${id}-otp`}
+            value={form.data.otp}
+            onValueChange={(otp) => {
+              form.set("otp", otp);
+            }}
+            errors={form.error("otp")}
+          />
+        )}
         <div className="form__actions">
-          <Button type="submit" variant={variant} disabled={form.processing || form.data.password === ""}>
+          <Button type="submit" variant={variant} disabled={form.processing || !ready}>
             {submitLabel}
           </Button>
         </div>
@@ -94,7 +112,7 @@ function StepUpForm({ id, heading, description, submitLabel, method, url, varian
 
 /** The signed-in account's sign-in security: its authenticator app and recovery codes. */
 export default function AccountSecurity({ two_step, enrolment, recovery_codes }: AccountSecurityProps) {
-  const { enrolled, enrolled_at, recovery_codes_left, required } = two_step;
+  const { enrolled, enrolled_at, recovery_codes_left, required, setup_in_progress } = two_step;
   return (
     <>
       <PageHeader title="Sign-in security" description="Two-step sign-in asks for a code from an authenticator app as well as your password." />
@@ -110,10 +128,10 @@ export default function AccountSecurity({ two_step, enrolment, recovery_codes }:
       )}
       {required && (
         <Notice level="info" title="Required by your role">
-          One of your roles requires two-step sign-in, so you cannot do without it.
+          One of your roles requires two-step sign-in, so you cannot do without it: you can replace your authenticator, not remove it.
         </Notice>
       )}
-      {enrolment === null ? (
+      {enrolment === null && !setup_in_progress ? (
         <StepUpForm
           id="begin"
           heading={enrolled ? "Replace the authenticator" : "Set up an authenticator"}
@@ -122,12 +140,14 @@ export default function AccountSecurity({ two_step, enrolment, recovery_codes }:
           method="post"
           url={ACCOUNT_TWO_STEP_URL}
           variant="primary"
+          secondStep={enrolled}
         />
       ) : (
         <EnrolmentPanel
           enrolment={enrolment}
           action={ACCOUNT_TWO_STEP_CONFIRM_URL}
           submitLabel="Turn on"
+          askPassword
           actions={
             <Button
               onClick={() => {
@@ -149,22 +169,24 @@ export default function AccountSecurity({ two_step, enrolment, recovery_codes }:
             method="post"
             url={ACCOUNT_RECOVERY_CODES_URL}
             confirm={{ title: "Make new recovery codes?", message: "The recovery codes you have now stop working at once." }}
+            secondStep
           />
-          <StepUpForm
-            id="remove"
-            heading="Remove the authenticator"
-            description={required ? "You will be signed out and asked to set up a new authenticator the next time you sign in." : "Sign-in goes back to the password alone."}
-            submitLabel="Remove authenticator"
-            method="delete"
-            url={ACCOUNT_TWO_STEP_URL}
-            variant="danger"
-            confirm={{
-              title: "Remove the authenticator?",
-              message: required
-                ? "Your role requires two-step sign-in: you will be signed out now and must set up a new authenticator at your next sign-in."
-                : "Signing in will need only your password, and your recovery codes stop working.",
-            }}
-          />
+          {!required && (
+            <StepUpForm
+              id="remove"
+              heading="Remove the authenticator"
+              description="Sign-in goes back to the password alone."
+              submitLabel="Remove authenticator"
+              method="delete"
+              url={ACCOUNT_TWO_STEP_URL}
+              variant="danger"
+              confirm={{
+                title: "Remove the authenticator?",
+                message: "Signing in will need only your password, and your recovery codes stop working.",
+              }}
+              secondStep
+            />
+          )}
         </>
       )}
     </>

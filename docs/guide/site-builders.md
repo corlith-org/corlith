@@ -81,28 +81,49 @@ Two-step sign-in asks for a code from an authenticator app (any app for time-bas
 codes, RFC 6238) after the password. Without the code the password alone signs nobody in.
 
 - **Set it up** on **Sign-in security** (`/admin/account/security`): enter your password, scan
-  the QR code with the app (or type the secret shown beside it), and enter the code the app
-  shows. You then get ten **recovery codes**, shown once: keep them somewhere safe. Each works
-  once, instead of an app code, if you lose your phone. You can make new ones (the old ones
-  stop working) or remove the authenticator, both with your password again.
+  the QR code with the app (or type the key shown beside it), and enter the code the app shows
+  with your password again. The QR code and key are shown **once**, on the page that answers
+  your password: if you reload, the page asks only for the code (if the app already has the
+  key) or lets you start again. You then get ten **recovery codes**, shown once: keep them
+  somewhere safe. Each works once, instead of an app code, if you lose your phone.
+- **Changes need the second factor too**: replacing the authenticator, making new recovery
+  codes, removing it and making an API token ask for your password **and** a code from the app
+  (or a recovery code). A stolen session with the password alone cannot change them.
 - **Signing in** then takes two steps: the password, then a code from the app or a recovery
   code. The second step has to follow within ten minutes, in the same browser. Wrong codes are
   limited like wrong passwords (five per account per 15 minutes, and per address and network),
-  and a code once used is never accepted again.
+  and a code once used is never accepted again. Each wrong code is recorded in the audit log;
+  after three in a day the account is told by mail (someone may know the password), and after
+  ten in a day app codes are no longer accepted until the next day — only a recovery code signs
+  in. Change your password if you get that mail.
 - **Require it for a role**: tick **Require two-step sign-in** on the role's form. Members
-  without an authenticator are signed out at once, and at their next sign-in they must set one
-  up before they reach anything else. Tick it on `authenticated` to require it of everyone who
-  signs in. Only administrators change it on an administrator role.
+  without an authenticator are signed out at once. At their next sign-in they first enter an
+  **enrolment code** — mailed to their confirmed address by that sign-in, or, on a site that
+  sends no mail or for an account without a confirmed address, given to them by the operator
+  (`corlith user two-step-enrolment-code <USERNAME>`) — and only then set up the app. Someone
+  who only knows the password cannot set up an authenticator of their own. **Before you mark
+  a role, make sure its members (administrators above all) can receive mail or ask the
+  operator for a code, or have them set up an authenticator first.** Tick it on
+  `authenticated` to require it of everyone who signs in. Only administrators change it on a
+  role an administrator holds, `authenticated` included. While a role requires it, a member can
+  replace their authenticator but not remove it.
 - **Locked out?** Someone holding the restricted permission **Reset another account's two-step
   sign-in** (`user.two_step.reset`), or an administrator, can reset it on the person's edit page
-  (with their own password again), for accounts whose roles they could assign. The person then
-  signs in with the password alone, or sets up a new authenticator if a role requires one. On a
-  self-hosted site the operator can also run `corlith user two-step-reset <USERNAME>`.
-- Setting up, replacing codes, removing and resetting are recorded in the audit log, and end the
+  (with their own password again, and their own code if they use two-step sign-in), for
+  accounts whose roles they could assign. The person then signs in with the password alone, or
+  sets up a new authenticator (with an enrolment code) if a role requires one. On a self-hosted
+  site the operator can also run `corlith user two-step-reset <USERNAME>`.
+- Setting up, replacing, making new codes, removing, resetting and using a recovery code are
+  recorded in the audit log and mailed to the account's confirmed address, and end the
   account's other sessions and its API tokens (like a new password). A password reset by mail
   does **not** remove the second step.
+- **In the browser** the pages that show a key, recovery codes or a new API token are kept
+  encrypted in the browser's history, whose key is replaced when you sign in or out: after
+  signing out, going back does not show them again (this needs a secure page, `https:` or
+  `localhost`).
 - **API tokens** do not take a second step: a token is made from a signed-in session with the
-  password again, and stops when two-step sign-in changes.
+  password again (and a code, when you use two-step sign-in), and stops when two-step sign-in
+  changes.
 
 Passkeys and single sign-on are not available yet.
 
@@ -301,7 +322,53 @@ times are in the site's time zone (set on **Content → Scheduled** by whoever h
 publishing*; UTC until set) and stored in UTC. When a time comes, the change is made with your
 rights **as they are then**: if your account was blocked, lost *Schedule publishing* or may no
 longer edit the item, nothing happens and the audit log records why. **Content → Scheduled**
-lists what is waiting.
+lists what is waiting. For a content type with review stages a schedule makes the set's chosen
+move instead (see the next section).
+
+## Review stages
+
+A content type can pass through **review stages** before and after it is public — for example
+*Draft → In review → Published → Retired*. **Review stages** (`/admin/stages`, permission
+*Define review stages*, which only administrators can grant) lists the **stage sets**; each set
+says:
+
+- its **stages**, each either **live** (items in it are published) or not;
+- the **starting stage**, which is not live: new items begin there, and so does the next
+  version of a published item;
+- its **moves**: from one or more stages to one other, each with its own permission (listed
+  under **Roles** as *<set>: <move>*). A move into a live stage publishes; a move out of one
+  takes the item down. A move may stay in a live stage (to republish changes directly), never
+  in one that is not live — saving there needs no move. A move can **need a note** (shown in
+  the history), and can follow the **own-work rule**: nobody who changed the version since it
+  was last published may make it, not even an administrator;
+- the content types it covers (each content type uses at most one set), and optionally which
+  moves *Publish at* and *Unpublish at* schedules make.
+
+**Working with stages.** On the edit form of a staged item the *Published* box is replaced by
+the item's stage, a choice of the moves you may make (made together with your save), the moves
+of the published version (such as *Retire*, which may ask for a note) and the item's history —
+who moved it, when, from where to where, and with what note. When you change a **published**
+item, your save does not change what visitors see: it becomes the item's **pending version**,
+in the starting stage, while the published version stays public. Others who may view
+unpublished content see and continue the pending version; a move into a live stage publishes
+it. **Content → Awaiting review** lists the items waiting in a stage you may move them out of.
+The content list can be filtered by stage.
+
+**What cannot happen.** Nothing publishes or unpublishes an item of a staged content type
+without a move its maker holds: not the form's save, an autosave, a preview, a revert (which
+restores values, never the published state), a translation, the web API, a plugin or a hook,
+nor a schedule (which makes the move its account may make **when it runs**, checked again
+then, own-work rule included). A pending version is shown only to those who may view the item
+unpublished; every public page, list, listing, feed, search and sitemap shows the published
+version. Translations have their own stage; a translation of an unpublished item still shows
+only once the item is published.
+
+**Changing a set.** A stage an item is in cannot be removed, nor made live or not live; a
+content type with pending versions cannot leave its set; a set whose stages are in use cannot
+be deleted. Adding a content type to a set puts its existing items in a stage without changing
+whether they are published (published ones in the first live stage, the others in the
+starting stage). The same checks apply to a configuration import (`stage_set.*`, owned by
+*Define review stages*), and removing a move removes its grants.
 
 ## Terms
 
@@ -492,11 +559,12 @@ you place **pieces** into them:
 | Custom content | an item of the `block` type in its full presentation |
 | Term list | the terms of a term set, linking to their pages |
 | Listing | the first results of a [listing](#listings-saved-queries-over-content), up to a number you choose |
+| Search | a search form that sends visitors to the [search page](#search) |
 | Plugin piece | a list of links a plugin offers through its `<plugin>.piece` hook |
 
 Add a piece (kind and zone), give it an optional heading, and say where it shows: pages
 (`/about`, `/blog/*`, or *every page but those*), kinds of page (home, item, term, listing,
-error, account), content types of item pages, visitors with certain roles, languages. Move pieces up and
+search, error, account), content types of item pages, visitors with certain roles, languages. Move pieces up and
 down with the buttons (keyboard only is enough); a zone with no pieces shows its default (the
 site's name and logo, the main menu, the footer menu). *Save the pieces* stores them all at once,
 on the audit log (`theme.placements.update`).
@@ -579,6 +647,36 @@ cached page shows them as of when it was built, for at most the page cache's lif
 
 **In zones**, a *Listing* piece shows the first results of a listing (as many as you choose, at
 most its page size), with a link to its page when it has one.
+
+## Search
+
+Visitors search the site at **`/search`** (under each language's prefix too), and a *Search*
+piece puts a search form into any zone. A search finds items whose text holds every word typed —
+each as the start of a word, so *photo* finds "photographs"; case and accents do not matter;
+words shorter than three letters and a few very common English words are left out.
+
+**What is searched** is set on **Search** (`/admin/search`, needs the restricted
+`search.administer`): every content type and term set is found by its titles; tick the text
+fields (plain, long or formatted text, compositions) whose words should be found too, or leave a
+type out of search altogether. Formatted text is searched as the plain text it shows. Saving
+rebuilds the index in the background; the page shows its progress, and *Rebuild index* starts one
+by hand. Both are recorded in the audit log.
+
+**Who finds what.** A search shows each visitor only what they may view: unpublished items only
+to those who may see them, a translation only where its original is visible, and in the page's
+language. What decides a result, its place and the quoted text (the *snippet*) is only text the
+visitor may see. When a module or plugin hides fields of a content type from some visitors (field
+access) or changes what is read (load handlers), that type is matched on its **titles only** —
+the settings page says so —, so hidden text can never find, move or show an item. The index is
+updated within moments of every save; until then a changed item is found by its new text only
+after the update, and never by text it no longer has.
+
+At most the 500 most recently changed matching items of each kind are considered, ten results a
+page by default (the page size is a setting). Each visitor may search about 30 times a minute
+(signed-in accounts 60); past that the page asks them to wait.
+
+**In the admin**, the content list's *Search text* box searches the full text of what you may
+view, in every language, most relevant first.
 
 ## Text formats
 
@@ -671,6 +769,23 @@ You can filter by action family and source, and search by actor or target.
 The log is append-only in the database, and it is a hash chain. The page shows whether the
 chain is intact. If it is not, the page says why. Someone with command-line access can run
 `corlith audit verify` to check it too.
+
+## Operational events
+
+**Events** (`/admin/events`, needs the restricted `events.view`) lists what operators should
+know about, newest first: warnings and errors the site logged, jobs that failed (and will be
+retried) or failed for good, mail that could not be delivered, plugins suspended after repeated
+faults, and sign-in attempts that were throttled (with the client's network, never the address
+or the name tried). Filter by severity, source, time (the last hour, day, week or month) and
+text; open an event for its details.
+
+Messages can come from plugins and visitors, so they are stored cleaned: passwords, tokens,
+keys, session ids, a URL's password and mail addresses are replaced, and invisible characters
+removed. A flood of one kind of event is held back (at most 30 a minute each; one summary says
+how many were held), and events are kept for 30 days, at most 10 000.
+
+Changes of who may do what are not events: they are in [the audit log](#the-audit-log), which
+the events page links to.
 
 ## Sign-up and password reset
 

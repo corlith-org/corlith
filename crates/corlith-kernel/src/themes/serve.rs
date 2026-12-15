@@ -101,12 +101,16 @@ async fn tokens(
         return not_found();
     };
     let mut found = ctx.themes.tokens_file(&id, fingerprint);
-    if found.is_none()
-        && ctx.themes.may_compile_on_request(&theme).await
-        && ctx.themes.may_compute_missed_tokens()
-        && ctx.themes.applied(&theme).await.is_ok()
-    {
-        found = ctx.themes.tokens_file(&id, fingerprint);
+    if found.is_none() && ctx.themes.may_compile_on_request(&theme).await {
+        // The sheets of the site theme as of now: computed again only when the site changed
+        // since this process last did (fifteenth review F15), at most once a second.
+        if let Ok(epoch) = crate::plugins::decision_epoch(&ctx.db).await
+            && ctx.themes.may_compute_missed_tokens(&theme, epoch)
+            && ctx.themes.applied(&theme).await.is_ok()
+        {
+            ctx.themes.tokens_computed(&theme, epoch);
+            found = ctx.themes.tokens_file(&id, fingerprint);
+        }
     }
     match found {
         Some(file) => respond(file.content_type, file.bytes.clone()),

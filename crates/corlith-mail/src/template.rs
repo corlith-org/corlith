@@ -68,13 +68,16 @@ impl fmt::Debug for Rendered {
 const FUEL: u64 = 50_000;
 
 /// Template names of the account notices (see the `auth` feature's `MailNotifier`):
-/// verification link, sign-up attempt for a registered address, password reset link, and
-/// password changed.
-pub const ACCOUNT_TEMPLATES: [&str; 4] = [
+/// verification link, sign-up attempt for a registered address, password reset link,
+/// password changed, the enrolment code of two-step sign-in, and a change of two-step
+/// sign-in.
+pub const ACCOUNT_TEMPLATES: [&str; 6] = [
     VERIFY_EMAIL,
     ALREADY_REGISTERED,
     PASSWORD_RESET,
     PASSWORD_CHANGED,
+    TWO_STEP_ENROLMENT,
+    TWO_STEP_CHANGED,
 ];
 /// Variables: `site_name`, `link`, `expires_at`.
 pub const VERIFY_EMAIL: &str = "account.verify_email";
@@ -84,6 +87,10 @@ pub const ALREADY_REGISTERED: &str = "account.already_registered";
 pub const PASSWORD_RESET: &str = "account.password_reset";
 /// Variables: `site_name`, `reset_link`.
 pub const PASSWORD_CHANGED: &str = "account.password_changed";
+/// Variables: `site_name`, `code`, `expires_at`.
+pub const TWO_STEP_ENROLMENT: &str = "account.two_step_enrolment";
+/// Variables: `site_name`, `change` (one sentence), `reset_link`.
+pub const TWO_STEP_CHANGED: &str = "account.two_step_changed";
 
 /// The registry of named templates. Cheap to clone; clones share templates.
 #[derive(Clone)]
@@ -311,6 +318,38 @@ fn defaults() -> Vec<(&'static str, MailTemplate)> {
                  account.</p>\n",
             ),
         ),
+        (
+            TWO_STEP_ENROLMENT,
+            MailTemplate::new(
+                "Your {{ site_name }} sign-in code",
+                "Hello,\n\nYour password was just used to sign in to {{ site_name }}, and \
+                 your account must set up two-step sign-in. To confirm it is you, enter this \
+                 code on the sign-in page:\n\n{{ code }}\n\nIt works once and expires at \
+                 {{ expires_at }}. If you did not just sign in, someone knows your password: \
+                 do not share this code, and change your password.\n",
+            )
+            .html(
+                "<p>Hello,</p>\n<p>Your password was just used to sign in to \
+                 {{ site_name }}, and your account must set up two-step sign-in. To confirm it \
+                 is you, enter this code on the sign-in page:</p>\n\
+                 <p><strong>{{ code }}</strong></p>\n<p>It works once and expires at \
+                 {{ expires_at }}. If you did not just sign in, someone knows your password: \
+                 do not share this code, and change your password.</p>\n",
+            ),
+        ),
+        (
+            TWO_STEP_CHANGED,
+            MailTemplate::new(
+                "Two-step sign-in on {{ site_name }}",
+                "Hello,\n\n{{ change }}\n\nIf this was not you, someone may know your \
+                 password: reset it now and review your account:\n{{ reset_link }}\n",
+            )
+            .html(
+                "<p>Hello,</p>\n<p>{{ change }}</p>\n<p>If this was not you, someone may \
+                 know your password: <a href=\"{{ reset_link }}\">reset it now</a> and review \
+                 your account.</p>\n",
+            ),
+        ),
     ]
 }
 
@@ -408,6 +447,8 @@ mod tests {
                         "reset_link": "https://example.com/reset",
                         "signup_link": "https://example.com/signup",
                         "username": "alice",
+                        "code": "ABCD-EFGH-JKLM-NPQR",
+                        "change": "An authenticator was set up.",
                     }),
                 )
                 .expect(name);

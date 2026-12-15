@@ -1,0 +1,25 @@
+[package]
+name = "corlith-search"
+description = "Site search: text folding and query terms, bounded index documents, ranking and snippets from visible text, the search settings, and the index behind one trait (each database's own full-text facility, or a bounded term table of its own)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+async-trait.workspace = true
+corlith-core.workspace = true
+corlith-db.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+unicode-normalization.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+tokio.workspace = true

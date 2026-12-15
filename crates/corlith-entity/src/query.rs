@@ -313,8 +313,11 @@ pub struct FieldRestriction {
 /// translation whose original matches the inner restriction), `{"title_contains": "x"}`
 /// (case-insensitive, as [`EntityQuery::title_contains`]), `{"created": {"op": "gte", "at":
 /// "<RFC 3339>"}}` and `{"updated": {...}}` (the row's own times, see [`TimeBound`]),
-/// `{"all_of": [...]}`, `{"any_of": [...]}`, `{"not": {...}}`. Empty `bundles`, `ids`,
-/// `langcodes` and `any_of` match nothing; an empty `all_of` matches everything.
+/// `{"stages": ["draft"]}` (the current revision's stage, see [`Entity`](crate::Entity)'s
+/// "Stages"), `{"pending_stages": ["in_review"]}` (the row has a pending revision in one of
+/// these stages), `{"all_of": [...]}`, `{"any_of": [...]}`, `{"not": {...}}`. Empty `bundles`,
+/// `ids`, `langcodes`, `stages`, `pending_stages` and `any_of` match nothing; an empty `all_of`
+/// matches everything.
 ///
 /// **Translations answer to their original's restrictions too** (thirteenth review D2): a
 /// translation row is returned only if **both** the row and its original pass every handler's
@@ -341,6 +344,8 @@ pub enum Restriction {
     TitleContains(String),
     Created(TimeBound),
     Updated(TimeBound),
+    Stages(Vec<String>),
+    PendingStages(Vec<String>),
     AllOf(Vec<Restriction>),
     AnyOf(Vec<Restriction>),
     Not(Box<Restriction>),
@@ -360,7 +365,9 @@ impl Restriction {
             | Self::TitleContains(_)
             | Self::Created(_)
             | Self::Updated(_) => 1,
-            Self::Langcodes(items) => 1 + items.len(),
+            Self::Langcodes(items) | Self::Stages(items) | Self::PendingStages(items) => {
+                1 + items.len()
+            }
             Self::Bundles(items) => 1 + items.len(),
             Self::Ids(items) => 1 + items.len(),
             Self::Field(field) => match &field.condition {
@@ -429,6 +436,9 @@ pub struct EntityQuery {
     conditions: Vec<(MachineName, Quantifier, Condition)>,
     /// ANDed predicates the caller asked for.
     restrictions: Vec<(Option<MachineName>, Restriction)>,
+    /// Statements naming `(id, revision_id)` pairs a row must be one of (see
+    /// [`rows_at`](Self::rows_at)).
+    rows_at: Vec<SelectStatement>,
     /// ANDed predicates of the `restrict_query` handlers (access); `Some(bundle)` confines
     /// one to rows of that bundle. A translation row must also have an original that passes
     /// them (see [`Restriction`]).
@@ -452,6 +462,7 @@ impl EntityQuery {
             title_contains: None,
             conditions: Vec::new(),
             restrictions: Vec::new(),
+            rows_at: Vec::new(),
             access: Vec::new(),
             context: Value::Null,
             sorts: Vec::new(),
@@ -545,6 +556,19 @@ impl EntityQuery {
         self
     }
 
+    /// Only rows whose `(id, revision_id)` pair `statement` selects (cumulative): a caller's
+    /// own index over entities (search), joined in the database so that the access
+    /// restrictions, the total and the paging apply to exactly the rows that pass both. Naming
+    /// the revision makes an entry written for an older revision match nothing. `statement`
+    /// selects exactly two columns, an entity id and a revision id, and is built with
+    /// sea-query's typed API or `corlith_db::frag` (bound values only). Handlers of
+    /// `entity.restrict_query` see only that the query is narrowed so (`"rows_at"`).
+    #[must_use]
+    pub fn rows_at(mut self, statement: SelectStatement) -> Self {
+        self.rows_at.push(statement);
+        self
+    }
+
     /// AND an access restriction (a `restrict_query` handler's), for every row or only for
     /// rows of `bundle`.
     pub(crate) fn restrict_access(
@@ -602,6 +626,7 @@ impl EntityQuery {
             "owner": self.owner,
             "title_contains": self.title_contains,
             "conditions": conditions,
+            "rows_at": !self.rows_at.is_empty(),
             "limit": self.limit,
             "offset": self.offset,
         })
@@ -727,6 +752,9 @@ impl EntityQuery {
         for (name, quantifier, condition) in &self.conditions {
             parts.push(quantified(json, name, *quantifier, condition)?);
         }
+        for statement in &self.rows_at {
+            parts.push(Expr::tuple([col("id"), col("revision_id")]).in_subquery(statement.clone()));
+        }
         for (scope, restriction) in self.restrictions.iter().chain(&self.access) {
             let narrowed = restriction_expr(json, restriction)?;
             parts.push(match scope {
@@ -761,6 +789,17 @@ impl EntityQuery {
     }
 }
 
+/// `column IN (items)` that is false (never NULL) for an empty list and a NULL column.
+fn in_list(column: Expr, items: &[String]) -> Expr {
+    if items.is_empty() {
+        return constant(false);
+    }
+    column
+        .clone()
+        .is_not_null()
+        .and(column.is_in(items.iter().map(String::as_str)))
+}
+
 fn constant(value: bool) -> Expr {
     Expr::val(value)
 }
@@ -789,6 +828,8 @@ fn restriction_expr(json: &dyn JsonDialect, restriction: &Restriction) -> Result
         Restriction::Langcodes(codes) => col("langcode").is_in(codes.iter().map(String::as_str)),
         Restriction::Translation(true) => col("translation_of").is_not_null(),
         Restriction::Translation(false) => col("translation_of").is_null(),
+        Restriction::Stages(stages) => in_list(col("stage"), stages),
+        Restriction::PendingStages(stages) => in_list(col("pending_stage"), stages),
         Restriction::Field(field) => {
             quantified(json, &field.name, field.quantifier, &field.condition)?
         }
@@ -1177,6 +1218,32 @@ mod tests {
         for backend in Backend::ALL {
             assert!(query.select_statement(json::for_backend(backend)).is_ok());
         }
+    }
+
+    #[test]
+    fn rows_at_narrows_by_id_and_revision_and_keeps_values_bound() {
+        let evil = "x'); DROP TABLE entities; --";
+        let index = Query::select()
+            .column("entity_id")
+            .column("revision_id")
+            .from("search_documents")
+            .and_where(Expr::col("title_terms").eq(evil))
+            .to_owned();
+        let query = EntityQuery::new(name("content")).rows_at(index);
+        for (backend, sql, values) in both(&query) {
+            assert!(!sql.contains("DROP"), "{backend:?}: {sql}");
+            assert!(sql.contains("search_documents"), "{sql}");
+            assert!(sql.contains(" IN (SELECT"), "{backend:?}: {sql}");
+            assert!(
+                values.contains(&corlith_db::sea_query::Value::from(evil)),
+                "{backend:?}"
+            );
+        }
+        assert_eq!(query.describe()["rows_at"], json!(true));
+        assert_eq!(
+            EntityQuery::new(name("content")).describe()["rows_at"],
+            json!(false)
+        );
     }
 
     #[test]

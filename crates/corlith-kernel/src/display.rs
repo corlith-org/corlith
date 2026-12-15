@@ -779,6 +779,8 @@ pub fn unsaved_item(bundle: &Bundle, principal: &Principal) -> Entity {
         created_at: now,
         updated_at: now,
         translation_of: None,
+        stage: None,
+        pending: None,
     }
 }
 

@@ -13,9 +13,17 @@
 //!   access hooks, deny wins; a translation only where its original is visible) and the version
 //!   the viewer sees in the page's language. While no access hook is subscribed for the
 //!   listing's bundles the database restriction *is* the decision, and `total` counts exactly
-//!   the visible rows. While one is, rows are checked one by one (at most [`MAX_SCANNED`] per
-//!   request) and no total is given: a count of the database's rows could include items a hook
-//!   hides.
+//!   the visible rows. While one is, rows are checked one by one and no total is given: a count
+//!   of the database's rows could include items a hook hides.
+//! * **Bounded cost** (fifteenth review F1). While rows are checked one by one, a request checks
+//!   at most [`scan_budget`] rows (a few pages' worth, never more than [`MAX_SCANNED`]),
+//!   whatever page or cursor it names: a later page starts where the one before it stopped
+//!   ([`Continuation`]), never by scanning and discarding the pages before it. The position is
+//!   sealed (AES-256-GCM under a per-site key, bound to the listing, the visitor's input, the
+//!   address parameter, the language and the viewer: [`seal`], [`resume`]), so a visitor can
+//!   neither forge one nor read how many hidden rows a page skipped. A page whose budget ran
+//!   out before it was full is shown short, with a "more" marker and the next continuation;
+//!   without a continuation a request starts at the first page.
 //! * **Field access** ([`prepare`]): a listing never selects, sorts or counts on a field a
 //!   viewer could be refused (`display::field_access_hooked`, eleventh review B3) — which
 //!   items match, in which order and how many would reveal the hidden values. A definition
@@ -23,9 +31,14 @@
 //!   visitor filters and sorts on such a field are withdrawn (not offered; the web API refuses
 //!   them). Each result is then shown with the viewer's field access like every item.
 //! * **Paths** ([`route`]): a listing's page path is resolved by the router's fallback before
-//!   aliases (the path is checked against aliases, redirects, reserved prefixes and other
-//!   listings when saved), and re-dispatched to `/listing/<name>`, `/listing/<name>/<value>`
-//!   (the address parameter) or `/listing/<name>/feed`.
+//!   aliases, and re-dispatched to `/listing/<name>`, `/listing/<name>/<value>` (the address
+//!   parameter) or `/listing/<name>/feed`. Every path it answers — the page, one segment below
+//!   it when it takes a parameter, `<path>/feed` when it has a feed — is **claimed** in the
+//!   paths store ([`claim_of`], `corlith_paths::store::claim_paths`) under the paths' write
+//!   lock when it is saved or imported (fifteenth review F7): a claim over a stored alias,
+//!   redirect or another listing's claim is refused, and alias and redirect writers (manual or
+//!   generated) refuse, or suffix away from, a claimed path — one answer to "is this path
+//!   taken" for every writer.
 //! * **Feeds** ([`feed`]) are built for a visitor who is not signed in, whoever asks: they
 //!   expose only what anonymous visitors may view, and only titles, addresses and times.
 
@@ -60,8 +73,9 @@ pub const LISTING_UPDATE: &str = "listing.update";
 pub const LISTING_DELETE: &str = "listing.delete";
 /// The entity types listings may cover: those whose items have public pages.
 pub const LISTED_TYPES: [&str; 2] = [crate::CONTENT, crate::terms::TERM];
-/// Most database rows one request checks one by one while access hooks decide.
-pub const MAX_SCANNED: usize = 500;
+/// Most database rows one request checks one by one while access hooks decide
+/// ([`scan_budget`]).
+pub const MAX_SCANNED: usize = 200;
 /// The internal address of listing pages.
 pub const INTERNAL_PREFIX: &str = "/listing/";
 /// The last segment of a feed's address.
@@ -201,41 +215,48 @@ pub async fn get(ctx: &AppContext, name: &str) -> Result<Listing> {
         .ok_or_else(|| Error::not_found("listing"))
 }
 
-/// What a page path is checked against: how the site cleans paths, the languages whose alias
-/// slots it must not take, and the database to read aliases and redirects from (the gate's,
-/// during an import).
+/// What a page path is checked against: how the site cleans paths, and the database to read
+/// aliases and redirects (of every language slot) from (the gate's, during an import).
 struct PathRules {
     transliterate: bool,
-    codes: Vec<String>,
     db: corlith_db::Db,
 }
 
 impl PathRules {
     /// The site's rules as stored now.
     async fn site(ctx: &AppContext) -> Result<Self> {
-        let languages = ctx.languages.settings().await?;
         Ok(Self {
             transliterate: ctx.paths.settings().await?.transliterate,
-            codes: languages
-                .languages
-                .iter()
-                .map(|language| language.code.clone())
-                .collect(),
             db: ctx.db.clone(),
         })
     }
 }
 
-/// Why `path` cannot be listing `own`'s page path, if it cannot: it must be an alias-like
-/// path as stored (cleaned, canonical, no reserved prefix) that no alias in any language, no
-/// redirect and no other listing in `listings` holds.
+/// The paths `listing`'s page claims ([`corlith_paths::store::Claim`]), if it has a page.
+pub fn claim_of(listing: &Listing) -> Option<corlith_paths::store::Claim> {
+    listing
+        .page
+        .as_ref()
+        .map(|page| corlith_paths::store::Claim {
+            path: page.path.clone(),
+            parameter: listing.parameter.is_some(),
+            feed: page.feed != Feed::None,
+        })
+}
+
+/// Why `listing`'s page path cannot be its own, if it cannot: it must be an alias-like path as
+/// stored (cleaned, canonical, no reserved prefix), and the paths it claims ([`claim_of`])
+/// may hold no alias or redirect in any language nor overlap another listing in `listings`.
 async fn path_problems(
     ctx: &AppContext,
     rules: &PathRules,
-    path: &str,
-    own: &MachineName,
+    listing: &Listing,
     listings: &[Listing],
 ) -> Result<Vec<String>> {
+    let Some(claim) = claim_of(listing) else {
+        return Ok(Vec::new());
+    };
+    let path = claim.path.as_str();
     let cleaned = match corlith_paths::slug::clean_alias(path, rules.transliterate) {
         Ok(cleaned) => cleaned,
         Err(error) => return Ok(vec![error.to_string()]),
@@ -251,26 +272,18 @@ async fn path_problems(
         ));
         return Ok(problems);
     }
-    let store = corlith_paths::PathStore::new(rules.db.clone());
-    let mut codes = vec![corlith_paths::NO_LANGUAGE.to_owned()];
-    codes.extend(rules.codes.iter().cloned());
-    for code in &codes {
-        if store.alias_at(code, path).await?.is_some() {
-            problems.push("is the address of an item".to_owned());
-            break;
-        }
-    }
-    for code in &codes {
-        if store.redirect_at(code, path).await?.is_some() {
-            problems.push("is the source of a redirect".to_owned());
-            break;
-        }
-    }
-    let taken = listings.iter().any(|other| {
-        &other.name != own && other.page.as_ref().is_some_and(|page| page.path == path)
-    });
-    if taken {
-        problems.push("is another listing's page".to_owned());
+    problems.extend(
+        corlith_paths::PathStore::new(rules.db.clone())
+            .claim_problems(&claim)
+            .await?,
+    );
+    let overlaps = listings
+        .iter()
+        .filter(|other| other.name != listing.name)
+        .filter_map(claim_of)
+        .any(|other| other.overlaps(&claim));
+    if overlaps {
+        problems.push(corlith_paths::store::OVERLAPS_A_LISTING.to_owned());
     }
     Ok(problems)
 }
@@ -311,26 +324,13 @@ pub async fn check_site(
             }
         }
     }
-    if let Some(page) = &listing.page {
+    if listing.page.is_some() {
         let rules = PathRules::site(ctx).await?;
-        for problem in path_problems(ctx, &rules, &page.path, &listing.name, listings).await? {
+        for problem in path_problems(ctx, &rules, listing, listings).await? {
             errors.add("page.path", problem);
         }
     }
     Ok(errors)
-}
-
-/// Why `listing`'s page path collides with one of `others`, if it does.
-fn path_taken(listing: &Listing, others: &[Listing]) -> bool {
-    listing.page.as_ref().is_some_and(|page| {
-        others.iter().any(|other| {
-            other.name != listing.name
-                && other
-                    .page
-                    .as_ref()
-                    .is_some_and(|theirs| theirs.path == page.path)
-        })
-    })
 }
 
 /// Store `listing` as `actor` (`listings.administer`): `create` refuses a name in use, an
@@ -371,9 +371,24 @@ pub async fn save(
             format!("a site has at most {MAX_LISTINGS} listings"),
         ));
     }
-    if path_taken(&listing, &others) {
-        return Err(Error::invalid("page.path", "is another listing's page"));
+    // Its paths, claimed under the paths' write lock: checked again there against the stored
+    // aliases, redirects and the other listings' claims, so nothing written meanwhile slips in
+    // (fifteenth review F7).
+    let overlaps = claim_of(&listing).is_some_and(|claim| {
+        others
+            .iter()
+            .filter_map(claim_of)
+            .any(|other| other.overlaps(&claim))
+    });
+    if overlaps {
+        return Err(Error::invalid(
+            "page.path",
+            corlith_paths::store::OVERLAPS_A_LISTING,
+        ));
     }
+    let mut tx = lock.db().begin_write().await?;
+    corlith_paths::store::claim_paths(&mut tx, &name, claim_of(&listing).as_ref()).await?;
+    tx.commit().await?;
     config
         .set(
             &name,
@@ -406,6 +421,9 @@ pub async fn delete(ctx: &AppContext, actor: &Actor, name: &str) -> Result<()> {
     };
     config.delete(&document).await?;
     drop(config);
+    let mut tx = lock.db().begin_write().await?;
+    corlith_paths::store::claim_paths(&mut tx, &document, None).await?;
+    tx.commit().await?;
     lock.record(
         actor,
         LISTING_DELETE,
@@ -429,10 +447,13 @@ async fn invalidate(ctx: &AppContext, document: &str) {
     }
 }
 
-/// A configuration import's listings, checked against the bundles they cover (the imported
-/// version when the import has one, else the stored one), the presentations they name, and
-/// the site's paths (no two imported listings, alias, redirect or reserved prefix share one).
-/// An import is authoritative for `listing.*`: the imported listings are all there will be.
+/// A configuration import's listings, checked against the bundles they cover, the
+/// presentations they name, and the site's paths (no two listings overlap, and no alias,
+/// redirect or reserved prefix is at a path one claims). `documents` is what the store will
+/// hold after the import (`config_transfer::staged`, fifteenth review F14): every listing that
+/// will be stored is checked against the bundles that will be (a structure-only import that
+/// removes a field a stored listing uses is refused), and the listings that change against
+/// the paths.
 pub(crate) async fn check_import(
     ctx: &AppContext,
     db: &corlith_db::Db,
@@ -440,8 +461,8 @@ pub(crate) async fn check_import(
     stored: &BTreeMap<String, Value>,
 ) -> Result<()> {
     let mut errors = ValidationErrors::new();
-    // The paths settings and languages the import leaves (its own, else the stored ones),
-    // and the aliases and redirects read on the gate's connection.
+    // The paths settings the import leaves (its own, else the stored ones), and the aliases
+    // and redirects read on the gate's connection.
     let document = |name: &str| documents.get(name).or_else(|| stored.get(name));
     let rules = PathRules {
         transliterate: document(corlith_paths::config::SETTINGS_DOCUMENT)
@@ -450,15 +471,6 @@ pub(crate) async fn check_import(
             })
             .unwrap_or_default()
             .transliterate,
-        codes: document(crate::language::SETTINGS_DOCUMENT)
-            .and_then(|value| {
-                serde_json::from_value::<crate::language::LanguageSettings>(value.clone()).ok()
-            })
-            .unwrap_or_default()
-            .languages
-            .into_iter()
-            .map(|language| language.code)
-            .collect(),
         db: db.clone(),
     };
     let imported: Vec<Listing> = documents
@@ -503,8 +515,9 @@ pub(crate) async fn check_import(
                 }
             }
         }
-        if let Some(page) = &listing.page {
-            for problem in path_problems(ctx, &rules, &page.path, &listing.name, &imported).await? {
+        // A listing kept as stored keeps its page (what it shadows `db check-paths` reports).
+        if stored.get(&name) != documents.get(&name) {
+            for problem in path_problems(ctx, &rules, listing, &imported).await? {
                 problems.add("page.path", problem);
             }
         }
@@ -523,6 +536,41 @@ pub(crate) async fn check_import(
     errors
         .into_result()
         .map_err(crate::config_transfer::on_archive)
+}
+
+/// Under the caller's lock: the paths' claims made to match the listings stored now (`checked`:
+/// each refused like a save's, rolling the caller's change back — an import; otherwise
+/// adopted as they are — the listings stored before claims existed, at startup).
+pub(crate) async fn sync_claims(
+    db: &corlith_db::Db,
+    config: &corlith_entity::ConfigStore,
+    checked: bool,
+) -> Result<()> {
+    let claims: Vec<(String, corlith_paths::store::Claim)> = config
+        .list(DOCUMENT_PREFIX)
+        .await?
+        .iter()
+        .filter_map(|(document, data)| parse(document, data).ok())
+        .filter_map(|listing| Some((listing.document_name(), claim_of(&listing)?)))
+        .collect();
+    let mut tx = db.begin_write().await?;
+    let left_out = corlith_paths::store::replace_claims(&mut tx, &claims, checked).await?;
+    tx.commit().await?;
+    if !left_out.is_empty() {
+        tracing::warn!(
+            listings = %left_out.join(", "),
+            "listings share a page path; only the first claims it (run `corlith db check-paths`)"
+        );
+    }
+    Ok(())
+}
+
+/// At startup: the paths' claims adopted from the stored listings (those saved before claims
+/// existed included), under the gate's lock.
+pub(crate) async fn adopt_claims(ctx: &AppContext) -> Result<()> {
+    let lock = ctx.governance.lock().await?;
+    sync_claims(&lock.db(), &ctx.config.on(lock.db()), false).await?;
+    lock.release().await
 }
 
 fn merge(mut into: ValidationErrors, from: ValidationErrors) -> ValidationErrors {
@@ -563,7 +611,13 @@ impl Routed {
     pub fn internal(&self) -> String {
         match &self.rest {
             Rest::Page => format!("{INTERNAL_PREFIX}{}", self.name),
-            Rest::Value(value) => format!("{INTERNAL_PREFIX}{}/{value}", self.name),
+            // Encoded: a decoded segment such as `<` or `?` would not parse as an address, or
+            // would become its query (fifteenth review F12).
+            Rest::Value(value) => format!(
+                "{INTERNAL_PREFIX}{}/{}",
+                self.name,
+                corlith_paths::encode(value)
+            ),
             Rest::Feed => format!("{INTERNAL_PREFIX}{}/{FEED_SEGMENT}", self.name),
         }
     }
@@ -829,6 +883,17 @@ pub struct Request<'a> {
     pub limit: Option<u32>,
     /// The language results are shown in (the request's when `None`).
     pub language: Option<&'a str>,
+    /// Where the page starts: a continuation an earlier page of this run gave ([`resume`]).
+    /// `None` starts at the page `input` names while no access hook decides, else at the first.
+    pub after: Option<Continuation>,
+}
+
+/// Where a page of a listing's results starts: its number and the position, in the listing's
+/// database query, of its first row. Sealed when it leaves the server ([`seal`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Continuation {
+    pub page: u64,
+    pub position: u64,
 }
 
 /// One page of results.
@@ -842,8 +907,10 @@ pub struct Results {
     /// The page shown, from 0.
     pub page: u64,
     pub page_size: u32,
-    /// Whether a later page has results.
+    /// Whether a later page has (or, while access hooks decide, may have) results.
     pub more: bool,
+    /// Where the next page starts, when there is one.
+    pub next: Option<Continuation>,
 }
 
 impl Results {
@@ -925,7 +992,12 @@ pub async fn count(
         return Ok(None);
     }
     let (code, settings) = language(ctx, request.language).await?;
-    let query = query(prepared, principal, request, &code, &settings.default)?.limit(1);
+    let input = visible_references(ctx, principal, prepared, request.input).await?;
+    let request = Request {
+        input: &input,
+        ..*request
+    };
+    let query = query(prepared, principal, &request, &code, &settings.default)?.limit(1);
     Ok(Some(ctx.entity_access.query(principal, query).await?.total))
 }
 
@@ -935,6 +1007,16 @@ async fn language(
 ) -> Result<(String, crate::language::LanguageSettings)> {
     let (code, settings) = crate::language::translation::now(ctx).await?;
     Ok((wanted.map_or(code, str::to_owned), settings))
+}
+
+/// The most rows one request checks one by one for pages of `size` (see the module
+/// documentation): four pages' worth and the row after them, at most [`MAX_SCANNED`].
+pub fn scan_budget(size: u32) -> usize {
+    (usize::try_from(size)
+        .unwrap_or(usize::MAX)
+        .saturating_add(1))
+    .saturating_mul(4)
+    .min(MAX_SCANNED)
 }
 
 /// One page of `prepared`'s results for `principal` (see the module documentation): every
@@ -947,7 +1029,13 @@ pub async fn run(
     request: &Request<'_>,
 ) -> Result<Results> {
     let size = size_of(prepared, request);
-    let page = request.input.page.min(MAX_PAGES - 1);
+    let page = match request.after {
+        Some(after) => after.page,
+        // While access hooks decide, a page is reached only from the one before it.
+        None if prepared.checked => 0,
+        None => request.input.page,
+    }
+    .min(MAX_PAGES - 1);
     let mut results = Results {
         page,
         page_size: size,
@@ -958,47 +1046,138 @@ pub async fn run(
         return Ok(results);
     }
     let (code, settings) = language(ctx, request.language).await?;
-    let query = query(prepared, principal, request, &code, &settings.default)?;
-    let offset = page * u64::from(size);
+    let input = visible_references(ctx, principal, prepared, request.input).await?;
+    let query = query(
+        prepared,
+        principal,
+        &Request {
+            input: &input,
+            ..*request
+        },
+        &code,
+        &settings.default,
+    )?;
     if !prepared.checked {
+        let offset = page * u64::from(size);
         let found = ctx
             .entity_access
             .query(principal, query.limit(size).offset(offset))
             .await?;
         results.total = Some(found.total);
         results.more = offset + (found.items.len() as u64) < found.total && page + 1 < MAX_PAGES;
+        results.next = results.more.then(|| Continuation {
+            page: page + 1,
+            position: offset + u64::from(size),
+        });
         results.items = visible(ctx, principal, &found.items, &code).await?;
         return Ok(results);
     }
-    // Access hooks decide: rows one by one, from the start, at most `MAX_SCANNED`.
-    let wanted = usize::try_from(offset + u64::from(size) + 1).unwrap_or(usize::MAX);
-    let mut shown: Vec<Entity> = Vec::new();
+    // Access hooks decide: rows one by one from where the page starts, within the budget.
+    let budget = scan_budget(size);
+    let wanted = usize::try_from(size)
+        .unwrap_or(usize::MAX)
+        .saturating_add(1);
+    let mut position = request.after.map_or(0, |after| after.position);
+    let mut shown: Vec<(u64, Entity)> = Vec::new();
     let mut scanned = 0usize;
-    let mut position = 0u64;
-    while shown.len() < wanted && scanned < MAX_SCANNED {
-        let batch = u32::try_from((MAX_SCANNED - scanned).min(corlith_entity::MAX_LIMIT as usize))
-            .unwrap_or(corlith_entity::MAX_LIMIT);
+    let mut exhausted = false;
+    while shown.len() < wanted && scanned < budget {
+        let batch = (budget - scanned)
+            .min(wanted - shown.len())
+            .min(corlith_entity::MAX_LIMIT as usize);
+        let batch = u32::try_from(batch).unwrap_or(corlith_entity::MAX_LIMIT);
         let found = ctx
             .entity_access
             .query(principal, query.clone().limit(batch).offset(position))
             .await?;
-        if found.items.is_empty() {
-            break;
+        let read = found.items.len();
+        for (index, item) in visible_at(ctx, principal, &found.items, &code).await? {
+            shown.push((position + index as u64, item));
         }
-        scanned += found.items.len();
-        position += found.items.len() as u64;
-        shown.extend(visible(ctx, principal, &found.items, &code).await?);
-        if position >= found.total {
+        scanned += read;
+        position += read as u64;
+        if read < batch as usize || position >= found.total {
+            exhausted = true;
             break;
         }
     }
-    let start = usize::try_from(offset)
-        .unwrap_or(usize::MAX)
-        .min(shown.len());
-    let end = (start + size as usize).min(shown.len());
-    results.more = shown.len() > end && page + 1 < MAX_PAGES;
-    results.items = shown.drain(start..end).collect();
+    let last = page + 1 < MAX_PAGES;
+    results.next = match shown.get(size as usize) {
+        // A row of the next page was seen: it starts there.
+        Some((at, _)) if last => Some(Continuation {
+            page: page + 1,
+            position: *at,
+        }),
+        // The budget ran out first: the next page goes on from the last row read.
+        None if !exhausted && last => Some(Continuation {
+            page: page + 1,
+            position,
+        }),
+        _ => None,
+    };
+    results.more = results.next.is_some();
+    shown.truncate(size as usize);
+    results.items = shown.into_iter().map(|(_, item)| item).collect();
     Ok(results)
+}
+
+/// `input` with the ids its visitor filters on references hold cut to the items `principal`
+/// may view (fifteenth review F13): which visible items name a hidden one is not told — a
+/// hidden item's id matches nothing, as an unknown id does, like the term address parameter.
+async fn visible_references(
+    ctx: &AppContext,
+    principal: &Principal,
+    prepared: &Prepared,
+    input: &VisitorInput,
+) -> Result<VisitorInput> {
+    let mut input = input.clone();
+    for chosen in &mut input.filters {
+        let reference = prepared
+            .listing
+            .visitor_filters
+            .get(chosen.index)
+            .and_then(|filter| filter.field.as_ref())
+            .is_some_and(|field| {
+                prepared.fields.kind(field) == Some(corlith_entity::FieldKind::Reference)
+            });
+        if !reference {
+            continue;
+        }
+        let ids: Vec<&str> = match &chosen.value {
+            Value::String(id) => vec![id.as_str()],
+            Value::Array(ids) => ids.iter().filter_map(Value::as_str).collect(),
+            _ => continue,
+        };
+        let mut kept = Vec::new();
+        for id in ids {
+            if let Ok(id) = Uuid::try_parse(id)
+                && referable(ctx, principal, id).await?
+            {
+                kept.push(Value::String(id.hyphenated().to_string()));
+            }
+        }
+        // Nothing left: an id no item has, so the filter matches nothing.
+        let nothing = || Value::String(Uuid::nil().hyphenated().to_string());
+        chosen.value = match &chosen.value {
+            Value::Array(_) if kept.is_empty() => Value::Array(vec![nothing()]),
+            Value::Array(_) => Value::Array(kept),
+            _ => kept.into_iter().next().unwrap_or_else(nothing),
+        };
+    }
+    Ok(input)
+}
+
+/// Whether `principal` may view item `id` (its own page's decision); `false` for no such item.
+async fn referable(ctx: &AppContext, principal: &Principal, id: Uuid) -> Result<bool> {
+    match ctx.entities.get_raw(id).await {
+        Ok(stored) => Ok(
+            crate::language::translation::shown(ctx, principal, &stored, None)
+                .await?
+                .is_some(),
+        ),
+        Err(Error::NotFound(_)) => Ok(false),
+        Err(error) => Err(error),
+    }
 }
 
 /// The versions of `rows` (as a restricted listing read them) `principal` may view in language
@@ -1010,6 +1189,20 @@ async fn visible(
     rows: &[Entity],
     code: &str,
 ) -> Result<Vec<Entity>> {
+    Ok(visible_at(ctx, principal, rows, code)
+        .await?
+        .into_iter()
+        .map(|(_, item)| item)
+        .collect())
+}
+
+/// [`visible`], each with its index in `rows`.
+async fn visible_at(
+    ctx: &AppContext,
+    principal: &Principal,
+    rows: &[Entity],
+    code: &str,
+) -> Result<Vec<(usize, Entity)>> {
     let ids: Vec<Uuid> = rows.iter().map(|row| row.id).collect();
     let stored: BTreeMap<Uuid, Entity> = ctx
         .entities
@@ -1019,17 +1212,117 @@ async fn visible(
         .map(|row| (row.id, row))
         .collect();
     let mut out = Vec::with_capacity(rows.len());
-    for id in ids {
+    for (index, id) in ids.into_iter().enumerate() {
         let Some(row) = stored.get(&id) else {
             continue;
         };
         if let Some(version) =
             crate::language::translation::shown(ctx, principal, row, Some(code)).await?
         {
-            out.push(version);
+            out.push((index, version));
         }
     }
     Ok(out)
+}
+
+// ---------------------------------------------------------------------------------------
+// Continuations
+// ---------------------------------------------------------------------------------------
+
+/// The label of the key continuations are sealed with.
+const CONTINUATION_LABEL: &[u8] = b"corlith-listing-continuation-v1";
+/// The prefix of a sealed continuation (the format's version).
+const CONTINUATION_PREFIX: &str = "l1.";
+/// Longest sealed continuation read (anything longer is not one).
+const MAX_CONTINUATION: usize = 256;
+/// Key/value namespace and key of the continuations' site key.
+pub(crate) const KEY_NAMESPACE: &str = "listings";
+pub(crate) const KEY_NAME: &str = "continuation_key";
+
+/// The site's key of continuations (`governance::site_key`: made once, never replaced
+/// implicitly).
+async fn continuation_key(ctx: &AppContext) -> Result<corlith_auth::SealingKey> {
+    crate::governance::site_key(
+        ctx,
+        KEY_NAMESPACE,
+        KEY_NAME,
+        corlith_auth::SealingKey::from_hex,
+        corlith_auth::SealingKey::generate,
+        corlith_auth::SealingKey::to_hex,
+    )
+    .await
+}
+
+/// What a continuation is bound to: the listing, the visitor's input (`input`, canonical, its
+/// page left out), the address parameter, the language and the viewer.
+fn continuation_scope(
+    prepared: &Prepared,
+    principal: &Principal,
+    input: &str,
+    parameter: Option<Uuid>,
+    code: &str,
+) -> Vec<u8> {
+    let mut scope = b"corlith-listing-v1\0".to_vec();
+    for part in [
+        prepared.listing.name.as_str(),
+        input,
+        &parameter.map(|id| id.to_string()).unwrap_or_default(),
+        code,
+        &principal
+            .user_id()
+            .map(|id| id.to_string())
+            .unwrap_or_default(),
+    ] {
+        scope.extend_from_slice(part.as_bytes());
+        scope.push(0);
+    }
+    scope
+}
+
+/// `next`, sealed for the request that gave it (see [`continuation_scope`]): what the page
+/// links to as its next page, or the web API's `next_cursor`.
+pub async fn seal(
+    ctx: &AppContext,
+    principal: &Principal,
+    prepared: &Prepared,
+    request: &Request<'_>,
+    input: &str,
+    next: Continuation,
+) -> Result<String> {
+    let (code, _) = language(ctx, request.language).await?;
+    let scope = continuation_scope(prepared, principal, input, request.parameter, &code);
+    let plain = serde_json::to_vec(&next).map_err(Error::internal)?;
+    let sealed = continuation_key(ctx)
+        .await?
+        .seal(CONTINUATION_LABEL, &scope, &plain)?;
+    Ok(format!("{CONTINUATION_PREFIX}{}", hex::encode(sealed)))
+}
+
+/// The continuation `token` holds, when it is one [`seal`] made for this listing, input,
+/// parameter, language and viewer; `None` for anything else (forged, changed, another
+/// listing's or another viewer's), at the cost of one decryption.
+pub async fn resume(
+    ctx: &AppContext,
+    principal: &Principal,
+    prepared: &Prepared,
+    request: &Request<'_>,
+    input: &str,
+    token: &str,
+) -> Result<Option<Continuation>> {
+    let Some(sealed) = token
+        .strip_prefix(CONTINUATION_PREFIX)
+        .filter(|hex| hex.len() <= MAX_CONTINUATION)
+        .and_then(|text| hex::decode(text).ok())
+    else {
+        return Ok(None);
+    };
+    let (code, _) = language(ctx, request.language).await?;
+    let scope = continuation_scope(prepared, principal, input, request.parameter, &code);
+    Ok(continuation_key(ctx)
+        .await?
+        .open(CONTINUATION_LABEL, &scope, &sealed)
+        .and_then(|plain| serde_json::from_slice::<Continuation>(&plain).ok())
+        .filter(|after| after.page < MAX_PAGES))
 }
 
 /// Whether `principal` may view item `id` as the parameter of a term listing: a term of the
@@ -1318,6 +1611,7 @@ pub async fn feed(ctx: &AppContext, name: &str) -> Result<Option<(&'static str, 
             parameter: None,
             limit: None,
             language: Some(&code),
+            after: None,
         };
         let results = run(ctx, &anonymous, &prepared, &request).await?;
         let ids: Vec<Uuid> = results.items.iter().map(|item| item.id).collect();
@@ -1447,6 +1741,10 @@ mod tests {
         assert_eq!(
             routed(Rest::Value("x".to_owned())).internal(),
             "/listing/news/x"
+        );
+        assert_eq!(
+            routed(Rest::Value("<?#".to_owned())).internal(),
+            "/listing/news/%3C%3F%23"
         );
         assert_eq!(routed(Rest::Feed).internal(), "/listing/news/feed");
     }

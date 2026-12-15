@@ -16,7 +16,7 @@ pub(crate) const E: &str = "e";
 
 /// The columns an [`Entity`] is read from (`title_folded` and `fields_search` are only
 /// searched, never read back).
-pub(crate) const ENTITY_COLUMNS: [&str; 12] = [
+pub(crate) const ENTITY_COLUMNS: [&str; 15] = [
     "id",
     "entity_type",
     "bundle",
@@ -29,6 +29,9 @@ pub(crate) const ENTITY_COLUMNS: [&str; 12] = [
     "created_at",
     "updated_at",
     "translation_of",
+    "stage",
+    "pending_revision_id",
+    "pending_stage",
 ];
 
 /// `e.<column>`.
@@ -59,6 +62,9 @@ pub(crate) struct EntityRow {
     created_at: Timestamp,
     updated_at: Timestamp,
     translation_of: Option<Uuid>,
+    stage: Option<String>,
+    pending_revision_id: Option<Uuid>,
+    pending_stage: Option<String>,
 }
 
 /// One stored revision row.
@@ -72,6 +78,8 @@ pub(crate) struct RevisionRow {
     author_id: Option<Uuid>,
     log: String,
     created_at: Timestamp,
+    stage: Option<String>,
+    parent_id: Option<Uuid>,
 }
 
 pub(crate) fn revisions_of(entity_id: Uuid) -> SelectStatement {
@@ -99,6 +107,8 @@ fn select_revisions() -> SelectStatement {
             "author_id",
             "log",
             "created_at",
+            "stage",
+            "parent_id",
         ])
         .from("entity_revisions")
         .to_owned()
@@ -135,6 +145,21 @@ fn select_revisions() -> SelectStatement {
 /// only ([`FieldDefinition::per_language`](crate::FieldDefinition::per_language)); the shared
 /// fields live on the original alone, so no translation can carry or change them. Everything
 /// else — revisions, hooks, access, reference integrity — treats it as the entity it is.
+///
+/// # Stages
+///
+/// A row and each revision may carry a **stage**, a label this crate does not interpret (the
+/// kernel's `stages` module decides what stages exist and who may move an item between them).
+/// The row is always the **current** revision: what every reader shows, its `status` the one
+/// source of truth for visibility. An item may also hold one **pending** revision
+/// ([`pending`](Self::pending)): a revision written after the current one, which the row does
+/// not show (its values live in `entity_revisions` only), so that a published item stays as it
+/// is while a newer version waits. The latest revision is the pending one when there is one,
+/// else the current one ([`latest_revision_id`](Self::latest_revision_id)). Only
+/// [`EntityService::save_pending`](crate::EntityService::save_pending) writes a pending
+/// revision and only [`EntityService::promote`](crate::EntityService::promote) makes one
+/// current; every other save writes the row and leaves a pending revision as it is. The stage
+/// is not part of [`EntityData`]: no hook reply and no caller of the ordinary saves changes it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Entity {
     pub id: Uuid,
@@ -156,6 +181,21 @@ pub struct Entity {
     /// translation is created ([`NewEntity::translation_of`]) and never changed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub translation_of: Option<Uuid>,
+    /// The review stage of the current revision (see [`Entity`]'s "Stages"); `None` when the
+    /// item has never been saved in one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stage: Option<String>,
+    /// The item's pending revision, if it has one (see [`Entity`]'s "Stages").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending: Option<Pending>,
+}
+
+/// A revision newer than an item's current one that the row does not show: the item's latest
+/// revision, waiting in a stage (see [`Entity`]'s "Stages").
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Pending {
+    pub revision_id: Uuid,
+    pub stage: String,
 }
 
 impl Entity {
@@ -168,6 +208,13 @@ impl Entity {
     /// Whether this is a translation of another entity.
     pub fn is_translation(&self) -> bool {
         self.translation_of.is_some()
+    }
+
+    /// The latest revision: the pending one when there is one, else the current one.
+    pub fn latest_revision_id(&self) -> Uuid {
+        self.pending
+            .as_ref()
+            .map_or(self.revision_id, |pending| pending.revision_id)
     }
 
     /// The editable part of the entity.
@@ -268,6 +315,9 @@ pub struct NewEntity {
     /// `data.langcode` is the translation's language). See [`Entity`]'s "Translations".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub translation_of: Option<Uuid>,
+    /// The stage the new entity's first revision is in (see [`Entity`]'s "Stages").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stage: Option<String>,
 }
 
 impl NewEntity {
@@ -277,7 +327,15 @@ impl NewEntity {
             bundle,
             data,
             translation_of: None,
+            stage: None,
         }
+    }
+
+    /// The new entity's first revision in `stage`.
+    #[must_use]
+    pub fn in_stage(mut self, stage: Option<String>) -> Self {
+        self.stage = stage;
+        self
     }
 
     /// The new entity as a translation of `original` (its `data.langcode` is the language).
@@ -315,6 +373,13 @@ pub struct Revision {
     pub author_id: Option<Uuid>,
     pub log: String,
     pub created_at: DateTime<Utc>,
+    /// The stage the revision was saved in (see [`Entity`]'s "Stages").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stage: Option<String>,
+    /// The revision this one was made from (`None` for an entity's first revision, and for
+    /// revisions written before parents were recorded).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_id: Option<Uuid>,
 }
 
 /// Current time at the precision every backend stores, so values round-trip exactly.
@@ -369,6 +434,12 @@ impl TryFrom<EntityRow> for Entity {
             created_at: row.created_at.as_datetime(),
             updated_at: row.updated_at.as_datetime(),
             translation_of: row.translation_of,
+            stage: row.stage,
+            pending: match (row.pending_revision_id, row.pending_stage) {
+                (Some(revision_id), Some(stage)) => Some(Pending { revision_id, stage }),
+                (None, None) => None,
+                _ => return Err(Error::storage("corrupt pending revision in `entities`")),
+            },
         })
     }
 }
@@ -386,6 +457,8 @@ impl TryFrom<RevisionRow> for Revision {
             author_id: row.author_id,
             log: row.log,
             created_at: row.created_at.as_datetime(),
+            stage: row.stage,
+            parent_id: row.parent_id,
         })
     }
 }
@@ -413,6 +486,7 @@ fn written(entity: &Entity) -> Result<Vec<(&'static str, Expr)>> {
         ("fields", Expr::val(fields)),
         ("revision_id", Expr::val(entity.revision_id)),
         ("updated_at", Expr::val(at(entity.updated_at)?)),
+        ("stage", Expr::val(entity.stage.clone())),
     ])
 }
 
@@ -436,18 +510,57 @@ pub(crate) fn insert(entity: &Entity) -> Result<InsertStatement> {
         .map_err(Error::internal)
 }
 
-/// `UPDATE` of `entity` if its stored revision is still `expected`.
-pub(crate) fn update(entity: &Entity, expected: Uuid) -> Result<UpdateStatement> {
-    Ok(Query::update()
+/// `UPDATE` of `entity` if its stored revision is still `expected`. With `clear_pending`, also
+/// only if the stored pending revision is that one, which the update then clears (a promotion).
+pub(crate) fn update(
+    entity: &Entity,
+    expected: Uuid,
+    clear_pending: Option<Uuid>,
+) -> Result<UpdateStatement> {
+    let mut statement = Query::update()
         .table("entities")
         .values(written(entity)?)
         .and_where(Expr::col("id").eq(entity.id))
         .and_where(Expr::col("revision_id").eq(expected))
-        .to_owned())
+        .to_owned();
+    if let Some(pending) = clear_pending {
+        statement
+            .value("pending_revision_id", Option::<Uuid>::None)
+            .value("pending_stage", Option::<String>::None)
+            .and_where(Expr::col("pending_revision_id").eq(pending));
+    }
+    Ok(statement)
 }
 
-/// `INSERT` of the revision for `entity`'s current state.
-pub(crate) fn insert_revision(entity: &Entity, meta: &RevisionMeta) -> Result<InsertStatement> {
+/// `UPDATE` recording `pending` as the pending revision of entity `id`, if its current
+/// revision is still `expected` and its pending revision still `expected_pending` (`None`: it
+/// has none).
+pub(crate) fn set_pending(
+    id: Uuid,
+    expected: Uuid,
+    expected_pending: Option<Uuid>,
+    pending: &Pending,
+) -> UpdateStatement {
+    let mut statement = Query::update()
+        .table("entities")
+        .value("pending_revision_id", pending.revision_id)
+        .value("pending_stage", pending.stage.as_str())
+        .and_where(Expr::col("id").eq(id))
+        .and_where(Expr::col("revision_id").eq(expected))
+        .to_owned();
+    match expected_pending {
+        Some(previous) => statement.and_where(Expr::col("pending_revision_id").eq(previous)),
+        None => statement.and_where(Expr::col("pending_revision_id").is_null()),
+    };
+    statement
+}
+
+/// `INSERT` of the revision for `entity`'s current state, made from revision `parent`.
+pub(crate) fn insert_revision(
+    entity: &Entity,
+    meta: &RevisionMeta,
+    parent: Option<Uuid>,
+) -> Result<InsertStatement> {
     Query::insert()
         .into_table("entity_revisions")
         .columns([
@@ -459,6 +572,8 @@ pub(crate) fn insert_revision(entity: &Entity, meta: &RevisionMeta) -> Result<In
             "author_id",
             "log",
             "created_at",
+            "stage",
+            "parent_id",
         ])
         .values([
             entity.revision_id.into(),
@@ -469,6 +584,8 @@ pub(crate) fn insert_revision(entity: &Entity, meta: &RevisionMeta) -> Result<In
             meta.author_id.into(),
             meta.log.clone().into(),
             at(entity.updated_at)?.into(),
+            entity.stage.clone().into(),
+            parent.into(),
         ])
         .map(|insert| insert.to_owned())
         .map_err(Error::internal)

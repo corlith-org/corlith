@@ -30,8 +30,8 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use crate::entity::{
-    self, E, Entity, EntityRow, Revision, RevisionMeta, RevisionRow, decode, select_entities,
-    stored_name,
+    self, E, Entity, EntityRow, Pending, Revision, RevisionMeta, RevisionRow, decode,
+    select_entities, stored_name,
 };
 use crate::query::{EntityQuery, Page};
 use crate::references::{EntityKind, IndexedReference, Referrer};
@@ -85,6 +85,29 @@ pub trait EntityTransaction: Send {
         expected_revision: Uuid,
         meta: &RevisionMeta,
         references: &[IndexedReference],
+    ) -> Result<bool>;
+    /// Make pending revision `pending` current: write `entity` (the pending revision's values)
+    /// if its stored revision is still `expected_revision` and its pending revision still
+    /// `pending`, clearing the pending revision, with a new revision made from `pending` and
+    /// replaced index rows. `false` when either moved on and nothing was written.
+    async fn promote(
+        &mut self,
+        entity: &Entity,
+        expected_revision: Uuid,
+        pending: Uuid,
+        meta: &RevisionMeta,
+        references: &[IndexedReference],
+    ) -> Result<bool>;
+    /// Write `revision` (an entity whose `revision_id` is the new revision's) as the pending
+    /// revision of its entity, if the entity's current revision is still `expected_revision`
+    /// and its pending revision still `expected_pending`; the row and its index rows are left
+    /// as they are. `false` when either moved on and nothing was written.
+    async fn insert_pending(
+        &mut self,
+        revision: &Entity,
+        expected_revision: Uuid,
+        expected_pending: Option<Uuid>,
+        meta: &RevisionMeta,
     ) -> Result<bool>;
     /// Delete entities with their revisions and outgoing index rows; returns how many.
     async fn delete(&mut self, ids: &[Uuid]) -> Result<u64>;
@@ -359,7 +382,7 @@ impl EntityTransaction for DbEntityTransaction {
     ) -> Result<()> {
         self.tx.execute(&entity::insert(entity)?).await?;
         self.tx
-            .execute(&entity::insert_revision(entity, meta)?)
+            .execute(&entity::insert_revision(entity, meta, None)?)
             .await?;
         self.insert_references(entity.id, references).await
     }
@@ -375,15 +398,77 @@ impl EntityTransaction for DbEntityTransaction {
         // on every backend.
         let written = self
             .tx
-            .execute(&entity::update(entity, expected_revision)?)
+            .execute(&entity::update(entity, expected_revision, None)?)
             .await?;
         if written == 0 {
             return Ok(false);
         }
         self.tx
-            .execute(&entity::insert_revision(entity, meta)?)
+            .execute(&entity::insert_revision(
+                entity,
+                meta,
+                Some(expected_revision),
+            )?)
             .await?;
         self.replace_references(entity.id, references).await?;
+        Ok(true)
+    }
+
+    async fn promote(
+        &mut self,
+        entity: &Entity,
+        expected_revision: Uuid,
+        pending: Uuid,
+        meta: &RevisionMeta,
+        references: &[IndexedReference],
+    ) -> Result<bool> {
+        let written = self
+            .tx
+            .execute(&entity::update(entity, expected_revision, Some(pending))?)
+            .await?;
+        if written == 0 {
+            return Ok(false);
+        }
+        self.tx
+            .execute(&entity::insert_revision(entity, meta, Some(pending))?)
+            .await?;
+        self.replace_references(entity.id, references).await?;
+        Ok(true)
+    }
+
+    async fn insert_pending(
+        &mut self,
+        revision: &Entity,
+        expected_revision: Uuid,
+        expected_pending: Option<Uuid>,
+        meta: &RevisionMeta,
+    ) -> Result<bool> {
+        let stage = revision
+            .stage
+            .clone()
+            .ok_or_else(|| Error::internal("a pending revision needs a stage"))?;
+        let written = self
+            .tx
+            .execute(&entity::set_pending(
+                revision.id,
+                expected_revision,
+                expected_pending,
+                &Pending {
+                    revision_id: revision.revision_id,
+                    stage,
+                },
+            ))
+            .await?;
+        if written == 0 {
+            return Ok(false);
+        }
+        self.tx
+            .execute(&entity::insert_revision(
+                revision,
+                meta,
+                Some(expected_pending.unwrap_or(expected_revision)),
+            )?)
+            .await?;
         Ok(true)
     }
 

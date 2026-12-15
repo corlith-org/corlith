@@ -635,6 +635,7 @@ dependencies = [
  "corlith-media",
  "corlith-paths",
  "corlith-plugin",
+ "corlith-search",
  "corlith-text",
  "corlith-theme",
  "ed25519-dalek",
@@ -654,6 +655,7 @@ dependencies = [
  "tokio",
  "tokio-util",
  "tracing",
+ "tracing-subscriber",
  "uuid",
 ]
 
@@ -931,6 +933,7 @@ dependencies = [
  "corlith-media",
  "corlith-paths",
  "corlith-plugin",
+ "corlith-search",
  "corlith-text",
  "corlith-theme",
  "ed25519-dalek",
@@ -957,6 +960,7 @@ dependencies = [
  "tower",
  "tower-sessions",
  "tracing",
+ "tracing-subscriber",
  "uuid",
 ]
 
@@ -1082,6 +1086,22 @@ dependencies = [
  "wasmtime",
  "wasmtime-wasi",
  "zstd",
+]
+
+[[package]]
+name = "corlith-search"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "corlith-core",
+ "corlith-db",
+ "proptest",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+ "unicode-normalization",
+ "uuid",
 ]
 
 [[package]]

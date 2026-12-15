@@ -1,15 +1,20 @@
 //! `db harden`: the low-privilege runtime role (see `corlith_kernel::harden`); `db
-//! check-paths`: paths that name two items (`corlith_paths::store::PathStore::collisions`).
+//! check-paths`: paths that name two items (`corlith_paths::store::PathStore::collisions`);
+//! `db site-key-reset`: replace a site key that cannot be read
+//! (`corlith_kernel::governance::reset_site_key`).
 
 use corlith_core::{Error, Result};
 use corlith_db::Db;
 
+use corlith_kernel::governance::{self, Actor, SiteKeyName};
+
 use crate::user::read_password;
-use crate::{DbCommand, Environment, Io};
+use crate::{DbCommand, Environment, Io, SiteKeyArg};
 
 pub async fn run(command: DbCommand, env: &Environment, io: &mut Io<'_>) -> Result<()> {
     match command {
         DbCommand::CheckPaths => check_paths(env, io).await,
+        DbCommand::SiteKeyReset { key, yes } => site_key_reset(env, key, yes, io).await,
         DbCommand::Harden { role, password } => {
             // The schema first, as its owner (the role is granted what exists).
             drop(env.setup().await?);
@@ -44,6 +49,41 @@ pub async fn run(command: DbCommand, env: &Environment, io: &mut Io<'_>) -> Resu
             ))
         }
     }
+}
+
+/// `db site-key-reset`: an explicit, audited replacement of a site key (the site never
+/// replaces a stored key it cannot read by itself, fifteenth review F6).
+async fn site_key_reset(
+    env: &Environment,
+    key: SiteKeyArg,
+    yes: bool,
+    io: &mut Io<'_>,
+) -> Result<()> {
+    let which = match key {
+        SiteKeyArg::TwoStep => SiteKeyName::TwoStep,
+        SiteKeyArg::ApiToken => SiteKeyName::ApiToken,
+        SiteKeyArg::ListingContinuation => SiteKeyName::ListingContinuation,
+    };
+    let removed = match which {
+        SiteKeyName::TwoStep => "every authenticator, recovery code and enrolment code",
+        SiteKeyName::ApiToken => "every API token",
+        SiteKeyName::ListingContinuation => "every link to a later listing page",
+    };
+    if !yes {
+        return Err(Error::invalid(
+            "yes",
+            format!(
+                "replacing the {} key removes {removed}: add --yes to go ahead",
+                which.as_str()
+            ),
+        ));
+    }
+    let setup = env.setup().await?;
+    let affected = governance::reset_site_key(setup.context(), &Actor::operator(), which).await?;
+    io.line(format!(
+        "The {} key was replaced; {removed} was removed ({affected} affected).",
+        which.as_str()
+    ))
 }
 
 /// `db check-paths`: one path names one item across the site-wide slot and the language slots

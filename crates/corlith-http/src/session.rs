@@ -27,6 +27,7 @@ const FLASH: &str = "corlith.flash";
 const ERRORS: &str = "corlith.errors";
 const OLD_INPUT: &str = "corlith.old_input";
 const INTENDED: &str = "corlith.intended";
+const CLEAR_HISTORY: &str = "corlith.clear_history";
 pub(crate) const CSRF_TOKEN: &str = "corlith.csrf_token";
 
 /// Session cookie and lifetime policy.
@@ -273,13 +274,29 @@ async fn take<T: serde::de::DeserializeOwned>(session: &Session, key: &str) -> R
 pub async fn login(session: &Session, user: Uuid) -> Result<()> {
     session.cycle_id().await.map_err(session_error)?;
     insert(session, USER_ID, user).await?;
+    clear_history(session).await?;
     crate::csrf::rotate(session).await.map(drop)
 }
 
 /// Sign out: the whole session is destroyed. A fresh session (with a new CSRF token) is
-/// started by the CSRF middleware on the same response.
+/// started by the CSRF middleware on the same response; its first page clears the browser's
+/// history state ([`clear_history`]).
 pub async fn logout(session: &Session) -> Result<()> {
-    session.flush().await.map_err(session_error)
+    session.flush().await.map_err(session_error)?;
+    clear_history(session).await
+}
+
+/// Ask the next page rendered for this session to clear the browser's history state
+/// (Inertia's `clearHistory`: the key of encrypted history is replaced, so pages kept by the
+/// browser — secrets and recovery codes included — can no longer be restored without asking
+/// the server again). Set at every sign-in and sign-out (fifteenth review F5).
+pub async fn clear_history(session: &Session) -> Result<()> {
+    insert(session, CLEAR_HISTORY, true).await
+}
+
+/// Read and clear the request of [`clear_history`].
+pub(crate) async fn take_clear_history(session: &Session) -> Result<bool> {
+    Ok(take::<bool>(session, CLEAR_HISTORY).await?.unwrap_or(false))
 }
 
 /// The signed-in user, if any.

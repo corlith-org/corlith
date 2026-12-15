@@ -383,16 +383,34 @@ const PROTECTED_PROPERTIES: &[(&str, &str)] = &[
 ];
 
 /// Properties a rule about keyboard focus (`:focus`, `:focus-visible`, `:focus-within`) may
-/// not set: each could hide, clip, fade or hold back Corlith's focus ring, which the
-/// `corlith-protect` layer guarantees anyway (fourteenth review E2: defence in depth). Each
-/// name also refuses its longhands (`transition-delay`, `mask-image`).
+/// not set: each could hide, clip, fade, hold back or move away Corlith's focus ring and the
+/// element it rings — which the `corlith-protect` layer and the focus indicator drawn outside
+/// the theme's scope guarantee anyway (fourteenth review E2, fifteenth review F3: defence in
+/// depth). Each name also refuses its longhands (`transition-delay`, `mask-image`,
+/// `margin-left`, `inset-block`).
 const FOCUS_HIDING: &[&str] = &[
+    "bottom",
+    "clip",
     "clip-path",
+    "contain",
+    "display",
     "filter",
+    "inset",
+    "left",
+    "margin",
     "mask",
     "opacity",
+    "overflow",
+    "position",
+    "right",
+    "rotate",
+    "scale",
+    "top",
+    "transform",
     "transition",
+    "translate",
     "visibility",
+    "z-index",
 ];
 
 /// Functions a value may use (lower case); `url()` is handled on its own.

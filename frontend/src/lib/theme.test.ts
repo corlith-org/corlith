@@ -102,7 +102,7 @@ describe("normaliseTheme", () => {
       logo: null,
       pieces: {},
     });
-    expect(theme.arrangements).toEqual({ home: "single", item: "sidebar_end", term: "single", listing: "single", error: "single", account: "single" });
+    expect(theme.arrangements).toEqual({ home: "single", item: "sidebar_end", term: "single", listing: "single", search: "single", error: "single", account: "single" });
     expect(normaliseTheme({ zones: "x" }).zones).toEqual(BUILT_IN_THEME.zones);
     expect(normaliseTheme({ stylesheets: "x", classes: "y" })).toMatchObject({ stylesheets: [], classes: [] });
   });

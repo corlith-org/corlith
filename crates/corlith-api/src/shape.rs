@@ -175,6 +175,8 @@ pub fn revision_summary(revision: &Revision, author: Option<&str>, current: bool
         "message": revision.log,
         "created_at": revision.created_at,
         "current": current,
+        "stage": revision.stage,
+        "pending": false,
     })
 }
 
@@ -315,6 +317,8 @@ mod tests {
             created_at: Utc::now(),
             updated_at: Utc::now(),
             translation_of: None,
+            stage: None,
+            pending: None,
         }
     }
 

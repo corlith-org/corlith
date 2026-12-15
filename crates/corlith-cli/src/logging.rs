@@ -1,6 +1,8 @@
 //! Structured logging to standard error (standard output is reserved for command output).
 
 use tracing_subscriber::EnvFilter;
+use tracing_subscriber::layer::SubscriberExt;
+use tracing_subscriber::util::SubscriberInitExt;
 
 /// How log lines are written.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
@@ -12,19 +14,23 @@ pub enum LogFormat {
 }
 
 /// Install the global subscriber. `RUST_LOG` overrides `default_level`. Calling it twice is
-/// harmless (the second call is ignored).
+/// harmless (the second call is ignored). Warnings and errors of Corlith's own crates are also
+/// kept for the events page (`corlith_kernel::events::CaptureLayer`: their message and an
+/// allow-list of fields only), which a running server stores.
 pub fn init(format: LogFormat, default_level: &str) {
     let filter =
         EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(default_level));
     // Colours only on a terminal: container logs and files stay plain text.
     let ansi = std::io::IsTerminal::is_terminal(&std::io::stderr());
-    let builder = tracing_subscriber::fmt()
-        .with_env_filter(filter)
+    let lines = tracing_subscriber::fmt::layer()
         .with_ansi(ansi)
         .with_writer(std::io::stderr);
+    let registry = tracing_subscriber::registry()
+        .with(filter)
+        .with(corlith_kernel::events::CaptureLayer);
     let _ = match format {
-        LogFormat::Text => builder.try_init(),
-        LogFormat::Json => builder.json().try_init(),
+        LogFormat::Text => registry.with(lines).try_init(),
+        LogFormat::Json => registry.with(lines.json()).try_init(),
     };
 }
 

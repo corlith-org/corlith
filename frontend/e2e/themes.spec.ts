@@ -146,6 +146,20 @@ test.describe("themes", () => {
     await page.keyboard.press("Tab");
     const focused = page.locator(":focus-visible");
     await expect(focused).toHaveCSS("outline-style", "solid");
+    // Corlith's own indicator, beside the themed root, rings the focused element (fifteenth
+    // review F3): visible, outside `.corlith-site`, around the element's box.
+    const ring = page.locator("body > #app .corlith-focus-ring");
+    await expect(ring).toBeVisible();
+    await expect(page.locator(".corlith-site .corlith-focus-ring")).toHaveCount(0);
+    const box = await focused.boundingBox();
+    const around = await ring.boundingBox();
+    expect(box).not.toBeNull();
+    expect(around).not.toBeNull();
+    if (box !== null && around !== null) {
+      expect(around.x).toBeLessThan(box.x);
+      expect(around.y).toBeLessThan(box.y);
+      expect(around.x + around.width).toBeGreaterThan(box.x + box.width);
+    }
   });
 
   test.describe("accessibility of the default theme's pages (axe)", () => {

@@ -9,7 +9,7 @@ import AccountSecurity from "./Security";
 
 function props(overrides: Partial<AccountSecurityProps> = {}, two_step: Partial<AccountSecurityProps["two_step"]> = {}): AccountSecurityProps {
   return {
-    two_step: { enrolled: false, enrolled_at: null, recovery_codes_left: 0, required: false, ...two_step },
+    two_step: { enrolled: false, enrolled_at: null, recovery_codes_left: 0, required: false, setup_in_progress: false, ...two_step },
     enrolment: null,
     recovery_codes: null,
     ...overrides,
@@ -42,11 +42,18 @@ describe("Admin/Account/Security", () => {
     expect(password).toHaveValue("");
   });
 
-  it("shows the status of an enrolled account and offers to replace", () => {
+  it("shows the status of an enrolled account and offers to replace with a code", async () => {
+    const visits = spyVisits();
     renderPage(AccountSecurity, props({}, ENROLLED));
     expect(screen.getByText("On")).toBeInTheDocument();
     expect(screen.getByText(/Recovery codes left: 7/)).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Replace authenticator" })).toBeInTheDocument();
+    const form = screen.getByRole("form", { name: "Replace the authenticator" });
+    const button = within(form).getByRole("button", { name: "Replace authenticator" });
+    await userEvent.type(within(form).getByLabelText(/Your current password/), "pw");
+    expect(button).toBeDisabled();
+    await userEvent.type(within(form).getByLabelText(/Code from your authenticator app/), "123456");
+    await userEvent.click(button);
+    expect(visit(visits)).toMatchObject({ url: "/admin/account/security/two-step", method: "post", data: { password: "pw", otp: "123456" } });
   });
 
   it("shows when the role requires it", () => {
@@ -54,20 +61,33 @@ describe("Admin/Account/Security", () => {
     expect(screen.getByText("Required by your role")).toBeInTheDocument();
   });
 
-  it("confirms a new authenticator with a code, or cancels the setup", async () => {
+  it("confirms a new authenticator with a code and the password, or cancels the setup", async () => {
     const visits = spyVisits();
     renderPage(AccountSecurity, props({ enrolment: enrolment() }, ENROLLED), { errors: { otp: "This code is not valid." } });
     expect(screen.queryByRole("form", { name: "Set up an authenticator" })).not.toBeInTheDocument();
     expect(screen.queryByRole("form", { name: "Replace the authenticator" })).not.toBeInTheDocument();
-    const code = screen.getByRole("textbox", { name: /Code/ });
+    const confirm = screen.getByRole("form", { name: "Confirm the authenticator" });
+    const code = within(confirm).getByRole("textbox", { name: /Code/ });
     expect(code).toHaveAccessibleDescription(/This code is not valid\./);
     await userEvent.type(code, "111222");
-    await userEvent.click(screen.getByRole("button", { name: "Turn on" }));
-    expect(visit(visits)).toMatchObject({ url: "/admin/account/security/two-step/confirm", method: "post", data: { otp: "111222" } });
+    const turnOn = within(confirm).getByRole("button", { name: "Turn on" });
+    expect(turnOn).toBeDisabled();
+    await userEvent.type(within(confirm).getByLabelText(/Your current password/), "pw");
+    await userEvent.click(turnOn);
+    expect(visit(visits)).toMatchObject({ url: "/admin/account/security/two-step/confirm", method: "post", data: { otp: "111222", password: "pw" } });
     // Inertia's own form helpers go through `router.post`, so spy on it only now.
     const post = vi.spyOn(router, "post").mockImplementation(() => undefined);
     await userEvent.click(screen.getByRole("button", { name: "Cancel setup" }));
     expect(post).toHaveBeenCalledWith("/admin/account/security/two-step/cancel");
+  });
+
+  it("never shows the key again: a setup in progress only asks for its code", () => {
+    renderPage(AccountSecurity, props({}, { setup_in_progress: true }));
+    expect(screen.getByText("A new authenticator is being set up")).toBeInTheDocument();
+    expect(screen.queryByLabelText("Setup key")).not.toBeInTheDocument();
+    expect(screen.queryByRole("img", { name: /QR code/ })).not.toBeInTheDocument();
+    expect(screen.getByRole("form", { name: "Confirm the authenticator" })).toBeInTheDocument();
+    expect(screen.queryByRole("form", { name: "Set up an authenticator" })).not.toBeInTheDocument();
   });
 
   it("shows new recovery codes once", () => {
@@ -81,6 +101,7 @@ describe("Admin/Account/Security", () => {
     const form = screen.getByRole("form", { name: "Make new recovery codes" });
     expect(within(form).getByLabelText(/Your current password/)).toHaveAccessibleDescription(/That password is not right\./);
     await userEvent.type(within(form).getByLabelText(/Your current password/), "pw");
+    await userEvent.type(within(form).getByLabelText(/Code from your authenticator app/), "RC");
     await userEvent.click(within(form).getByRole("button", { name: "Make new codes" }));
     expect(visits).not.toHaveBeenCalled();
     const dialog = screen.getByRole("dialog", { name: "Make new recovery codes?" });
@@ -88,7 +109,7 @@ describe("Admin/Account/Security", () => {
     expect(visits).not.toHaveBeenCalled();
     await userEvent.click(within(form).getByRole("button", { name: "Make new codes" }));
     await userEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Make new codes" }));
-    expect(visit(visits)).toMatchObject({ url: "/admin/account/security/recovery-codes", method: "post", data: { password: "pw" } });
+    expect(visit(visits)).toMatchObject({ url: "/admin/account/security/recovery-codes", method: "post", data: { password: "pw", otp: "RC" } });
   });
 
   it("removes the authenticator after the password and a confirmation", async () => {
@@ -96,19 +117,18 @@ describe("Admin/Account/Security", () => {
     renderPage(AccountSecurity, props({}, ENROLLED));
     const form = screen.getByRole("form", { name: "Remove the authenticator" });
     await userEvent.type(within(form).getByLabelText(/Your current password/), "pw");
+    await userEvent.type(within(form).getByLabelText(/Code from your authenticator app/), "654321");
     await userEvent.click(within(form).getByRole("button", { name: "Remove authenticator" }));
     const dialog = screen.getByRole("dialog", { name: "Remove the authenticator?" });
     expect(dialog).toHaveTextContent("Signing in will need only your password");
     await userEvent.click(within(dialog).getByRole("button", { name: "Remove authenticator" }));
-    expect(visit(visits)).toMatchObject({ url: "/admin/account/security/two-step", method: "delete", data: { password: "pw" } });
+    expect(visit(visits)).toMatchObject({ url: "/admin/account/security/two-step", method: "delete", data: { password: "pw", otp: "654321" } });
   });
 
-  it("warns that removing a required authenticator signs the account out", async () => {
+  it("offers no removal while a role requires an authenticator", () => {
     renderPage(AccountSecurity, props({}, { ...ENROLLED, required: true }));
-    const form = screen.getByRole("form", { name: "Remove the authenticator" });
-    expect(within(form).getByLabelText(/Your current password/)).toHaveAccessibleDescription(/signed out and asked to set up a new authenticator/);
-    await userEvent.type(within(form).getByLabelText(/Your current password/), "pw");
-    await userEvent.click(within(form).getByRole("button", { name: "Remove authenticator" }));
-    expect(screen.getByRole("dialog")).toHaveTextContent("you will be signed out now and must set up a new authenticator");
+    expect(screen.getByText("Required by your role")).toBeInTheDocument();
+    expect(screen.queryByRole("form", { name: "Remove the authenticator" })).not.toBeInTheDocument();
+    expect(screen.getByRole("form", { name: "Replace the authenticator" })).toBeInTheDocument();
   });
 });

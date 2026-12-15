@@ -45,6 +45,7 @@ export const PLACEMENTS_TEXT = {
   plugin: "Plugin",
   pieceName: "The plugin's piece",
   choose: "Choose…",
+  searchNote: "A search box that sends visitors to the search page. It has no options.",
   limitReached: (max: number) => `A site has at most ${String(max)} pieces.`,
 };
 
@@ -55,6 +56,7 @@ export const KIND_LABELS: Record<PieceKind, string> = {
   content: "Custom content",
   terms: "Term list",
   listing: "Listing",
+  search: "Search form",
   plugin: "Plugin piece",
 };
 
@@ -83,6 +85,8 @@ function defaultPiece(kind: PieceKind): PieceSpec {
       return { kind, set: "", limit: 10 };
     case "listing":
       return { kind, listing: "", limit: 5 };
+    case "search":
+      return { kind };
     case "plugin":
       return { kind, plugin: "", name: "" };
   }
@@ -347,6 +351,8 @@ export default function PlacementsIndex(props: PlacementsIndexProps) {
             </Field>
           </>
         );
+      case "search":
+        return <p className="field__description">{PLACEMENTS_TEXT.searchNote}</p>;
     }
   };
   const details = (placement: PlacementInput) => {

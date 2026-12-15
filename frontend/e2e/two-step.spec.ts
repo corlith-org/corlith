@@ -86,13 +86,17 @@ test.describe("two-step sign-in", () => {
     secret = (await page.getByLabel("Setup key").innerText()).replaceAll(/\s/g, "");
     expect(secret).toMatch(/^[A-Z2-7]{16,}$/);
 
-    // A wrong code is refused and the authenticator stays being set up.
+    // A wrong code is refused; the setup stays in progress, but its key is never shown again
+    // (fifteenth review F4): the confirmation asks for the code and the password.
     await page.locator("#enrol-otp").fill("000000");
+    await page.locator("#enrol-password").fill(PASSWORD);
     await submit(page, () => page.getByRole("button", { name: "Turn on" }).click());
     await expect(page.locator(".field__errors")).toContainText("This code is not valid.");
+    await expect(page.getByLabel("Setup key")).toHaveCount(0);
 
     usedStep = currentStep();
     await page.locator("#enrol-otp").fill(codeForStep(secret, usedStep));
+    await page.locator("#enrol-password").fill(PASSWORD);
     await submit(page, () => page.getByRole("button", { name: "Turn on" }).click());
     await expect(page.getByText("They are shown only this once")).toBeVisible();
     recoveryCodes = await page.getByRole("list", { name: "Recovery codes" }).locator("code").allTextContents();
@@ -148,7 +152,10 @@ test.describe("two-step sign-in", () => {
 
     await page.goto("/admin/account/security");
     await expect(page.locator(".badge", { hasText: /^On$/ })).toBeVisible();
-    await page.getByRole("form", { name: "Remove the authenticator" }).getByLabel(/Your current password/).fill(PASSWORD);
+    // Removing needs the password and a second factor (fifteenth review F10): the last code.
+    const removal = page.getByRole("form", { name: "Remove the authenticator" });
+    await removal.getByLabel(/Your current password/).fill(PASSWORD);
+    await removal.getByLabel(/Code from your authenticator app/).fill(recoveryCodes[3] ?? "");
     await confirm(page, "Remove authenticator", "Remove authenticator");
     await page.goto("/admin/account/security");
     await expect(page.locator(".badge", { hasText: /^Off$/ })).toBeVisible();

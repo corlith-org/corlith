@@ -1,5 +1,6 @@
 //! `Admin/Account/Tokens`: the signed-in account's own API tokens — list, make (with the
-//! password re-entered, under the step-up budget) and revoke. Making and revoking go through
+//! password re-entered, under the step-up budget, and a current second-step code when the
+//! account has an authenticator: fifteenth review F10) and revoke. Making and revoking go through
 //! the authority gate (`corlith_kernel::governance::api_tokens`) and are audited. A new
 //! token's text is in the response to the request that made it, once; it is never stored,
 //! flashed or shown again. Every response of these routes is `no-store`.
@@ -10,7 +11,6 @@ use corlith_core::Error;
 use corlith_http::session::Session;
 use corlith_http::{HttpError, Inertia, Props};
 use corlith_kernel::governance::api_tokens::{self, API_TOKENS_OWN, NewToken};
-use corlith_kernel::step_up::{self, StepUp};
 use corlith_kernel::{AppContext, Input, Principal};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -55,7 +55,10 @@ async fn render(
         })
         .collect();
     scopes.sort_by(|a, b| a.id.cmp(&b.id));
+    // A new token's text is a credential: kept encrypted in the browser's history, whose key
+    // is replaced at sign-out (fifteenth review F5).
     inertia
+        .encrypt_history(true)
         .render(
             "Admin/Account/Tokens",
             Props::new()
@@ -76,7 +79,11 @@ async fn render(
                         "max_days": corlith_api::token::MAX_LIFETIME_DAYS,
                     }),
                 )
-                .value("created", created),
+                .value("created", created)
+                .value(
+                    "second_step",
+                    ctx.users.two_step_status(user).await?.enrolled(),
+                ),
         )
         .await
 }
@@ -100,6 +107,9 @@ struct NewTokenInput {
     scopes: Option<Vec<String>>,
     #[serde(default)]
     password: String,
+    /// A current code of the account's authenticator, or a recovery code (when it has one).
+    #[serde(default)]
+    otp: Option<String>,
 }
 
 pub async fn create(
@@ -118,14 +128,15 @@ pub async fn create(
         );
     }
     // A session alone cannot mint a lasting credential: the password again, under the step-up
-    // budget (not the login throttle; see `corlith_kernel::step_up`).
-    match step_up::confirm_password(&ctx, user, &input.password).await? {
-        StepUp::Confirmed => {}
-        StepUp::WrongPassword => return Err(Error::invalid("password", WRONG_PASSWORD).into()),
-        StepUp::Throttled(retry_after) => {
-            return Err(Error::invalid("password", crate::auth::throttled(retry_after)).into());
-        }
-    }
+    // budget (not the login throttle; see `corlith_kernel::step_up`), and the second factor
+    // when the account has one.
+    corlith_kernel::governance::two_step::step_up(
+        &ctx,
+        &principal.actor(),
+        Some(&input.password),
+        input.otp.as_deref(),
+    )
+    .await?;
     let created = api_tokens::create(
         &ctx,
         &principal.actor(),

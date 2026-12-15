@@ -89,7 +89,7 @@ test.describe.serial("the content editor", () => {
   test("the public page shows the parts as text, never as markup", async ({ page }) => {
     await page.goto("/admin/content/content?q=" + encodeURIComponent(title));
     await page.getByRole("link", { name: title, exact: true }).click();
-    await page.getByRole("link", { name: "View" }).click();
+    await page.getByRole("link", { name: "View", exact: true }).click();
     await expect(page.getByRole("heading", { level: 2, name: "A heading" })).toBeVisible();
     // The text pasted at the end of the strong run (see the first test) continues it.
     await expect(page.locator(".composition strong")).toHaveText(`${token} pasted`);

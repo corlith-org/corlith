@@ -40,7 +40,7 @@ use corlith_db::{Db, Timestamp};
 use serde_json::json;
 use uuid::Uuid;
 
-use super::{Actor, Authority, NO_AUTHORITY, Plan, Target, authority};
+use super::{Actor, Authority, GovernanceLock, NO_AUTHORITY, Plan, Target, authority};
 use crate::context::AppContext;
 
 /// Who may make tokens for themselves (declared by the kernel's `api` module).
@@ -142,8 +142,8 @@ pub const SCHEMA: &[Migration] = &[Migration::new(
 )];
 
 /// Key/value namespace and key of the site's token digest key.
-const KEY_NAMESPACE: &str = "api";
-const KEY_NAME: &str = "token_key";
+pub(crate) const KEY_NAMESPACE: &str = "api";
+pub(crate) const KEY_NAME: &str = "token_key";
 
 /// The site's token digest key: random, made once (under the gate's lock, so two instances
 /// starting at once agree) and kept in the kernel's key/value store.
@@ -157,6 +157,20 @@ pub async fn token_key(ctx: &AppContext) -> Result<TokenKey> {
         TokenKey::to_hex,
     )
     .await
+}
+
+/// Under the caller's lock: revoke every API token not revoked yet (their digests were made
+/// under a key that is being replaced, `super::reset_site_key`). Returns how many.
+pub(crate) async fn revoke_all(lock: &GovernanceLock) -> Result<u64> {
+    lock.db()
+        .execute(
+            &Query::update()
+                .table(TOKENS_TABLE)
+                .value("revoked_at", Timestamp::now())
+                .and_where(Expr::col("revoked_at").is_null())
+                .to_owned(),
+        )
+        .await
 }
 
 /// What [`create`] makes.

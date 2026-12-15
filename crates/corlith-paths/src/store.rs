@@ -15,6 +15,13 @@
 //!   through the existing ones before it is stored ([`check_chain`]): a loop or a chain of
 //!   more than [`MAX_HOPS`](crate::redirect::MAX_HOPS) redirects is refused.
 //!
+//! * **a claimed path is no alias or redirect** (fifteenth review F7): a listing's page path,
+//!   the paths one segment below it when it takes an address parameter and `<path>/feed` when
+//!   it has a feed are claimed ([`Claim`], [`claim_paths`]); [`taken`] — the one answer to
+//!   "is this path taken" of every writer — counts them, so a generated alias gets a suffix and
+//!   a manual alias or redirect is refused, and a claim is refused over a stored alias,
+//!   redirect or another claim.
+//!
 //! **Writes that take a path are serialized** (fourteenth review E7): [`assign_alias`] and
 //! [`save_redirect`] first update the `path_write_lock` row in their transaction, so on every
 //! backend a second writer waits for the first to commit and its check of which paths are
@@ -36,7 +43,7 @@ use uuid::Uuid;
 
 use crate::config::ItemMeta;
 use crate::redirect::{ChainError, ChainWalk, Status};
-use crate::schema::{ALIASES, METADATA, NO_LANGUAGE, REDIRECTS, WRITE_LOCK};
+use crate::schema::{ALIASES, CLAIMS, METADATA, NO_LANGUAGE, REDIRECTS, WRITE_LOCK};
 use crate::slug::with_suffix;
 
 /// How many suffixed candidates an alias tries (`-2` … `-<n>`).
@@ -220,6 +227,31 @@ fn contains(dialect: Dialect, column: &'static str, needle: &str) -> Result<Expr
     frag_with(dialect, sql, [Expr::col(column), Expr::val(needle)])
 }
 
+/// `column` is one segment below `prefix` (which ends in `/`): it starts with it, and the
+/// rest is not empty and has no `/` (no pattern syntax: `prefix` is a value).
+fn one_segment_below(dialect: Dialect, column: &'static str, prefix: &str) -> Result<Expr> {
+    // An `int` (Postgres has `substr(text, integer)` only); paths are at most 255 characters.
+    let after = i32::try_from(prefix.chars().count()).unwrap_or(i32::MAX - 1) + 1;
+    let sql = match dialect {
+        Dialect::Postgres => "(strpos(?, ?) = 1 AND ? <> ? AND strpos(substr(?, ?), '/') = 0)",
+        Dialect::MySql | Dialect::Sqlite => {
+            "(instr(?, ?) = 1 AND ? <> ? AND instr(substr(?, ?), '/') = 0)"
+        }
+    };
+    frag_with(
+        dialect,
+        sql,
+        [
+            Expr::col(column),
+            Expr::val(prefix),
+            Expr::col(column),
+            Expr::val(prefix),
+            Expr::col(column),
+            Expr::val(after),
+        ],
+    )
+}
+
 fn now() -> Timestamp {
     Timestamp::now()
 }
@@ -344,7 +376,9 @@ impl PathStore {
                     .column("path")
                     .from(ALIASES)
                     .group_by_col("path")
-                    .and_having(Func::count(Expr::col("id")).gt(1))
+                    // Paths of two items or more: one item's own aliases in two slots are no
+                    // collision, and must not fill the limit (fifteenth review F19).
+                    .and_having(Func::count_distinct(Expr::col("entity_id")).gt(1))
                     .order_by("path", Order::Asc)
                     .limit(u64::from(MAX_COLLISIONS) * 4)
                     .to_owned(),
@@ -692,7 +726,8 @@ pub async fn lock_writes(tx: &mut Tx) -> Result<()> {
 /// The candidates among `candidates` that another item's alias or a manually managed
 /// redirect already holds — in slot `langcode` or in any slot a request reaches it from or
 /// through (one path names one item across the site-wide slot and every language's;
-/// thirteenth review D4).
+/// thirteenth review D4) — or that a claim covers ([`Claim`]: a listing answers them first,
+/// in every language). The one answer of every writer to "is this path taken".
 async fn taken(
     tx: &mut Tx,
     langcode: &str,
@@ -715,12 +750,293 @@ async fn taken(
         .to_owned();
     in_reaching(&mut redirects, langcode);
     let redirects: Vec<(String,)> = tx.fetch_all(&redirects).await?;
+    let claimed = claimed(tx, candidates, None).await?;
     Ok(aliases
         .into_iter()
         .filter(|(_, kind, id)| !(kind == entity_type && *id == entity_id))
         .map(|(path, _, _)| path)
         .chain(redirects.into_iter().map(|(source,)| source))
+        .chain(claimed)
         .collect())
+}
+
+/// A part of the site that answers paths before aliases (a listing's page): `path` itself,
+/// every path one segment below it but `<path>/feed` when `parameter`, and `<path>/feed`
+/// when `feed`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Claim {
+    /// Canonical.
+    pub path: String,
+    pub parameter: bool,
+    pub feed: bool,
+}
+
+/// The last segment of a feed's address.
+pub const FEED_SEGMENT: &str = "feed";
+
+impl Claim {
+    /// Whether this claim answers the canonical path `candidate`.
+    pub fn covers(&self, candidate: &str) -> bool {
+        if candidate == self.path {
+            return true;
+        }
+        let Some(segment) = candidate
+            .strip_prefix(self.path.as_str())
+            .and_then(|rest| rest.strip_prefix('/'))
+            .filter(|segment| !segment.is_empty() && !segment.contains('/'))
+        else {
+            return false;
+        };
+        if segment == FEED_SEGMENT {
+            self.feed
+        } else {
+            self.parameter
+        }
+    }
+
+    /// Whether this claim and `other` answer a path in common.
+    pub fn overlaps(&self, other: &Self) -> bool {
+        self.covers(&other.path)
+            || other.covers(&self.path)
+            || (self.feed && other.covers(&format!("{}/{FEED_SEGMENT}", self.path)))
+            || (other.feed && self.covers(&format!("{}/{FEED_SEGMENT}", other.path)))
+            || (self.parameter && other.parameter && self.path == other.path)
+    }
+}
+
+/// The parent of a canonical path (`/a/b` → `/a`), if it has one.
+fn parent(path: &str) -> Option<&str> {
+    let cut = path.rfind('/')?;
+    (cut > 0).then(|| &path[..cut])
+}
+
+/// The candidates a stored claim covers, other than `except`'s (an owner's own).
+async fn claimed(tx: &mut Tx, candidates: &[String], except: Option<&str>) -> Result<Vec<String>> {
+    let bases: HashSet<&str> = candidates
+        .iter()
+        .flat_map(|candidate| std::iter::once(candidate.as_str()).chain(parent(candidate)))
+        .collect();
+    if bases.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut select = Query::select()
+        .columns(["path", "parameter", "feed"])
+        .from(CLAIMS)
+        .and_where(Expr::col("path").is_in(bases))
+        .to_owned();
+    if let Some(owner) = except {
+        select.and_where(Expr::col("owner").ne(owner));
+    }
+    let claims: Vec<Claim> = tx
+        .fetch_all::<(String, bool, bool)>(&select)
+        .await?
+        .into_iter()
+        .map(|(path, parameter, feed)| Claim {
+            path,
+            parameter,
+            feed,
+        })
+        .collect();
+    Ok(candidates
+        .iter()
+        .filter(|candidate| claims.iter().any(|claim| claim.covers(candidate)))
+        .cloned()
+        .collect())
+}
+
+/// The first stored alias (`ALIASES`, `path`) or redirect (`REDIRECTS`, `source`) at a path
+/// `claim` covers, in any slot (a claim answers in every language).
+fn covered_select(
+    dialect: Dialect,
+    claim: &Claim,
+    table: &'static str,
+    column: &'static str,
+) -> Result<SelectStatement> {
+    let feed = format!("{}/{FEED_SEGMENT}", claim.path);
+    let mut covered = Cond::any().add(Expr::col(column).eq(claim.path.as_str()));
+    if claim.feed {
+        covered = covered.add(Expr::col(column).eq(feed.as_str()));
+    }
+    if claim.parameter {
+        let below = format!("{}/", claim.path);
+        covered = covered.add(
+            Cond::all()
+                .add(one_segment_below(dialect, column, &below)?)
+                .add(Expr::col(column).ne(feed.as_str())),
+        );
+    }
+    Ok(Query::select()
+        .column(column)
+        .from(table)
+        .cond_where(covered)
+        .limit(1)
+        .to_owned())
+}
+
+/// The problems of `claim` with what `found` (the first alias and the first redirect
+/// [`covered_select`] read) holds.
+fn covered_problems(claim: &Claim, alias: Option<String>, redirect: Option<String>) -> Vec<String> {
+    let mut problems = Vec::new();
+    match alias.filter(|path| claim.covers(path)) {
+        Some(path) if path == claim.path => problems.push("is the address of an item".to_owned()),
+        Some(path) => problems.push(format!(
+            "would answer `{path}`, the address of an item, instead of it"
+        )),
+        None => {}
+    }
+    match redirect.filter(|source| claim.covers(source)) {
+        Some(source) if source == claim.path => {
+            problems.push("is the source of a redirect".to_owned());
+        }
+        Some(source) => problems.push(format!(
+            "would answer `{source}`, the source of a redirect, instead of it"
+        )),
+        None => {}
+    }
+    problems
+}
+
+impl PathStore {
+    /// Why `claim` would shadow a stored alias or redirect (see [`claim_paths`]), if it would.
+    pub async fn claim_problems(&self, claim: &Claim) -> Result<Vec<String>> {
+        let dialect = self.db.dialect();
+        let alias: Option<(String,)> = self
+            .db
+            .fetch_optional(&covered_select(dialect, claim, ALIASES, "path")?)
+            .await?;
+        let redirect: Option<(String,)> = self
+            .db
+            .fetch_optional(&covered_select(dialect, claim, REDIRECTS, "source")?)
+            .await?;
+        Ok(covered_problems(
+            claim,
+            alias.map(|(path,)| path),
+            redirect.map(|(source,)| source),
+        ))
+    }
+}
+
+/// Why `claim` cannot be `owner`'s, if it cannot: an alias or redirect (any slot: a claim
+/// answers in every language) at a path it covers, or another owner's claim it overlaps.
+async fn claim_problems(tx: &mut Tx, owner: &str, claim: &Claim) -> Result<Vec<String>> {
+    let dialect = tx.dialect();
+    let alias: Option<(String,)> = tx
+        .fetch_optional(&covered_select(dialect, claim, ALIASES, "path")?)
+        .await?;
+    let redirect: Option<(String,)> = tx
+        .fetch_optional(&covered_select(dialect, claim, REDIRECTS, "source")?)
+        .await?;
+    let mut problems = covered_problems(
+        claim,
+        alias.map(|(path,)| path),
+        redirect.map(|(source,)| source),
+    );
+    let others: Vec<(String, bool, bool)> = tx
+        .fetch_all(
+            &Query::select()
+                .columns(["path", "parameter", "feed"])
+                .from(CLAIMS)
+                .and_where(Expr::col("owner").ne(owner))
+                .to_owned(),
+        )
+        .await?;
+    let overlaps = others.into_iter().any(|(path, parameter, feed)| {
+        claim.overlaps(&Claim {
+            path,
+            parameter,
+            feed,
+        })
+    });
+    if overlaps {
+        problems.push(OVERLAPS_A_LISTING.to_owned());
+    }
+    Ok(problems)
+}
+
+/// Why a claim overlapping another listing's is refused.
+pub const OVERLAPS_A_LISTING: &str = "is or overlaps another listing's page";
+
+/// Store `claim` as `owner`'s, replacing its previous one (`None`: release it), under the path
+/// write lock taken here: refused, keyed `page.path`, when [`claim_problems`] has any.
+pub async fn claim_paths(tx: &mut Tx, owner: &str, claim: Option<&Claim>) -> Result<()> {
+    lock_writes(tx).await?;
+    if let Some(claim) = claim {
+        let problems = claim_problems(tx, owner, claim).await?;
+        if !problems.is_empty() {
+            let mut errors = corlith_core::ValidationErrors::new();
+            for problem in problems {
+                errors.add("page.path", problem);
+            }
+            return Err(Error::Validation(errors));
+        }
+    }
+    tx.execute(
+        &Query::delete()
+            .from_table(CLAIMS)
+            .and_where(Expr::col("owner").eq(owner))
+            .to_owned(),
+    )
+    .await?;
+    if let Some(claim) = claim {
+        tx.execute(
+            &Query::insert()
+                .into_table(CLAIMS)
+                .columns(["path", "owner", "parameter", "feed"])
+                .values([
+                    claim.path.as_str().into(),
+                    owner.into(),
+                    claim.parameter.into(),
+                    claim.feed.into(),
+                ])
+                .map_err(Error::internal)?
+                .to_owned(),
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+/// Replace every claim with `claims` (owner, claim), under the path write lock. `checked`:
+/// each is refused like [`claim_paths`] (what a configuration import of listings ends with);
+/// otherwise they are stored as they are, the first of two at one path winning (adopting the
+/// listings stored before claims existed, at startup: `corlith db check-paths` reports what
+/// they shadow). Returns the owners left without their claim.
+pub async fn replace_claims(
+    tx: &mut Tx,
+    claims: &[(String, Claim)],
+    checked: bool,
+) -> Result<Vec<String>> {
+    lock_writes(tx).await?;
+    tx.execute(&Query::delete().from_table(CLAIMS).to_owned())
+        .await?;
+    let mut left_out = Vec::new();
+    let mut stored: Vec<&Claim> = Vec::new();
+    for (owner, claim) in claims {
+        if checked {
+            claim_paths(tx, owner, Some(claim)).await?;
+            continue;
+        }
+        if stored.iter().any(|other| other.path == claim.path) {
+            left_out.push(owner.clone());
+            continue;
+        }
+        tx.execute(
+            &Query::insert()
+                .into_table(CLAIMS)
+                .columns(["path", "owner", "parameter", "feed"])
+                .values([
+                    claim.path.as_str().into(),
+                    owner.as_str().into(),
+                    claim.parameter.into(),
+                    claim.feed.into(),
+                ])
+                .map_err(Error::internal)?
+                .to_owned(),
+        )
+        .await?;
+        stored.push(claim);
+    }
+    Ok(left_out)
 }
 
 async fn insert_automatic_redirect(
@@ -1061,6 +1377,15 @@ pub async fn save_redirect(tx: &mut Tx, write: &RedirectWrite) -> Result<Redirec
         return Err(Error::invalid(
             "source",
             "is the address of a page; change that page's alias instead",
+        ));
+    }
+    if !claimed(tx, std::slice::from_ref(&write.source), None)
+        .await?
+        .is_empty()
+    {
+        return Err(Error::invalid(
+            "source",
+            "is answered by a listing's page; change the listing instead",
         ));
     }
     let existing: Option<RedirectRow> = tx

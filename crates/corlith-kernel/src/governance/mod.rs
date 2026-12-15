@@ -146,6 +146,10 @@ pub const ADMIN_ROLE_DELETE: &str = "Only administrators can delete an administr
 /// Why a non-administrator may not change or delete a role.
 pub const ROLE_CHANGE_BEYOND_ACTOR: &str = "You can only change or delete roles whose \
      permissions you hold yourself and that carry no restricted permission.";
+/// Why a limited actor may not change the two-step requirement of a role an administrator
+/// holds (fifteenth review F11).
+pub const ADMIN_TWO_STEP_MARK: &str = "Only administrators can change whether a role an \
+     administrator holds (the authenticated role included) requires two-step sign-in.";
 pub const NOT_HELD: &str = "You can only grant permissions you hold yourself.";
 pub const RESTRICTED_BY_ADMINS: &str = "Only administrators can grant restricted permissions.";
 pub const REVOKE_NOT_HELD: &str = "You can only revoke permissions you hold yourself.";
@@ -215,7 +219,8 @@ pub const WRITERS: &[&str] = &[
     "paths::set_alias, paths::delete_alias, paths::enqueue_regenerate (audit records)",
     "paths::save_redirect, paths::delete_redirect, paths::prune_redirects (audit records)",
     "governance::api_tokens::create, governance::api_tokens::revoke (API tokens: credentials)",
-    "governance::two_step::{start, confirm, cancel, replace_recovery_codes, remove, reset, start_at_sign_in, confirm_at_sign_in} (two-step sign-in: credentials)",
+    "governance::two_step::{start, confirm, cancel, replace_recovery_codes, remove, reset, issue_enrolment_code, offer_enrolment_code, start_at_sign_in, confirm_at_sign_in} (two-step sign-in: credentials)",
+    "governance::reset_site_key (the operator: a site key that cannot be read)",
     "governance::update_role_with (two-step requirement of a role)",
     "editorial::save_settings (configuration: audit records)",
     "language::save_settings (configuration: audit records)",
@@ -276,7 +281,13 @@ pub(crate) async fn write_site(ctx: &AppContext, site: &crate::SiteConfig) -> Re
 
 /// A per-site key kept as hex under `name` in the kernel's key/value namespace `namespace`:
 /// random, made once under the gate's lock (so two instances starting at once agree). The
-/// one scheme of the site's keys (API token digests, two-step secrets).
+/// one scheme of the site's keys (API token digests, two-step secrets, listing
+/// continuations).
+///
+/// A key is made only when **nothing** is stored under its name. A stored value that does not
+/// parse is never replaced (fifteenth review F6): what it protects (sealed secrets, token
+/// digests) would silently stop opening. It is a loud error instead, until an operator replaces
+/// it explicitly and audited ([`reset_site_key`], `corlith db site-key-reset`).
 pub(crate) async fn site_key<K>(
     ctx: &AppContext,
     namespace: &str,
@@ -286,18 +297,24 @@ pub(crate) async fn site_key<K>(
     to_hex: fn(&K) -> String,
 ) -> Result<K> {
     let namespace = MachineName::new(namespace)?;
-    if let Some(Value::String(text)) = ctx.kv.namespace(namespace.clone()).get(name).await?
-        && let Some(key) = parse(&text)
-    {
-        return Ok(key);
+    let unreadable = || {
+        tracing::error!(
+            key = %format!("{namespace}/{name}"),
+            "a stored site key cannot be read; it is not replaced"
+        );
+        Error::config(unreadable_key(namespace.as_str(), name))
+    };
+    match ctx.kv.namespace(namespace.clone()).get(name).await? {
+        Some(Value::String(text)) => return parse(&text).ok_or_else(unreadable),
+        Some(_) => return Err(unreadable()),
+        None => {}
     }
     let lock = ctx.governance.lock().await?;
-    let stored = ctx.kv.on(lock.db()).namespace(namespace);
+    let stored = ctx.kv.on(lock.db()).namespace(namespace.clone());
     let key = match stored.get(name).await? {
-        Some(Value::String(text)) if parse(&text).is_some() => {
-            parse(&text).ok_or_else(|| Error::internal("site key"))?
-        }
-        _ => {
+        Some(Value::String(text)) => parse(&text).ok_or_else(unreadable)?,
+        Some(_) => return Err(unreadable()),
+        None => {
             let key = generate();
             stored.set(name, &Value::String(to_hex(&key))).await?;
             key
@@ -305,6 +322,88 @@ pub(crate) async fn site_key<K>(
     };
     lock.release().await?;
     Ok(key)
+}
+
+/// The operator's message of a site key that is stored but cannot be read.
+pub fn unreadable_key(namespace: &str, name: &str) -> String {
+    format!(
+        "the site key `{namespace}/{name}` is stored but cannot be read (a damaged restore or a \
+         manual change?); it is not replaced, because everything it protects would stop \
+         working. Restore it from a backup, or replace it with `corlith db site-key-reset` \
+         (see the operations guide)"
+    )
+}
+
+/// The site keys an operator may replace ([`reset_site_key`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SiteKeyName {
+    /// The two-step key: every authenticator, recovery code and enrolment code is removed.
+    TwoStep,
+    /// The API token key: every API token stops working (they are revoked).
+    ApiToken,
+    /// The key of listing continuations: links to later pages a visitor holds stop working
+    /// (they lead to the first page).
+    ListingContinuation,
+}
+
+impl SiteKeyName {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::TwoStep => "two-step",
+            Self::ApiToken => "api-token",
+            Self::ListingContinuation => "listing-continuation",
+        }
+    }
+}
+
+/// Audit action of [`reset_site_key`].
+pub const SITE_KEY_RESET: &str = "site.key_reset";
+
+/// Replace site key `which` with a new random one, as the operator (the command line), and
+/// remove what the old key protected (it can no longer be read): every authenticator for the
+/// two-step key, every API token for the token key. Audited [`SITE_KEY_RESET`]. Returns how
+/// many accounts or tokens were affected.
+pub async fn reset_site_key(ctx: &AppContext, actor: &Actor, which: SiteKeyName) -> Result<u64> {
+    if !actor.is_operator() {
+        return Err(Error::access_denied(NO_AUTHORITY));
+    }
+    let lock = ctx.governance.lock().await?;
+    let (namespace, name, hex) = match which {
+        SiteKeyName::TwoStep => (
+            two_step::KEY_NAMESPACE,
+            two_step::KEY_NAME,
+            corlith_auth::TwoStepKey::generate().to_hex(),
+        ),
+        SiteKeyName::ApiToken => (
+            api_tokens::KEY_NAMESPACE,
+            api_tokens::KEY_NAME,
+            corlith_api::token::TokenKey::generate().to_hex(),
+        ),
+        SiteKeyName::ListingContinuation => (
+            crate::listings::KEY_NAMESPACE,
+            crate::listings::KEY_NAME,
+            corlith_auth::SealingKey::generate().to_hex(),
+        ),
+    };
+    let affected = match which {
+        SiteKeyName::TwoStep => lock.users.remove_all_two_step(&lock.witness()).await?,
+        SiteKeyName::ApiToken => api_tokens::revoke_all(&lock).await?,
+        SiteKeyName::ListingContinuation => 0,
+    };
+    ctx.kv
+        .on(lock.db())
+        .namespace(MachineName::new(namespace)?)
+        .set(name, &Value::String(hex))
+        .await?;
+    lock.record(
+        actor,
+        SITE_KEY_RESET,
+        Target::of("site_key", which.as_str()),
+        json!({ "key": which.as_str(), "affected": affected }),
+    )
+    .await?;
+    lock.release().await?;
+    Ok(affected)
 }
 
 /// Hash `password` before the gate's lock is taken (fifth review V5), for an actor that could
@@ -1512,6 +1611,43 @@ fn beyond(
     exceeds.then_some(ROLE_BEYOND_ACTOR)
 }
 
+/// Whether an administrator holds `role`: an administrator role, `authenticated` (every
+/// account holds it), or a role some member of an administrator role also has.
+async fn administrator_holds(g: &GovernanceLock, plan: &Plan, role: &Role) -> Result<bool> {
+    if role.is_admin || role.name == AUTHENTICATED_ROLE {
+        return Ok(true);
+    }
+    let admin_roles: Vec<String> = plan
+        .roles
+        .iter()
+        .filter(|planned| planned.is_admin)
+        .map(|planned| planned.name.clone())
+        .collect();
+    if admin_roles.is_empty() {
+        return Ok(false);
+    }
+    let (count,): (i64,) = g
+        .db()
+        .fetch_one(
+            &Query::select()
+                .expr(corlith_db::sea_query::Func::count(Expr::col("user_id")))
+                .from("user_roles")
+                .and_where(Expr::col("role").eq(role.name.as_str()))
+                .and_where(
+                    Expr::col("user_id").in_subquery(
+                        Query::select()
+                            .column("user_id")
+                            .from("user_roles")
+                            .and_where(Expr::col("role").is_in(admin_roles))
+                            .to_owned(),
+                    ),
+                )
+                .to_owned(),
+        )
+        .await?;
+    Ok(count > 0)
+}
+
 /// The takeover rule: a limited actor may change another account only if it covers every
 /// role that account holds. Changing one's own account is not a takeover.
 async fn guard_account(
@@ -2198,6 +2334,14 @@ pub async fn update_role_with(
         if beyond(g, &before, held, name).is_some() {
             return Err(Error::access_denied(ROLE_CHANGE_BEYOND_ACTOR));
         }
+        // The two-step requirement of a role an administrator holds governs administrators:
+        // marking it ends their sessions, unmarking it stops asking them (F11).
+        if let Some(required) = two_step_required
+            && two_step::mark_changes(g, name, required).await?
+            && administrator_holds(g, &before, &role).await?
+        {
+            return Err(Error::access_denied(ADMIN_TWO_STEP_MARK));
+        }
     }
     if let Some(is_admin) = update.is_admin
         && flag_changes
@@ -2555,8 +2699,13 @@ pub async fn import_config(
     // kept, never read as removed (fourteenth review E6).
     let after = staged(&authority, &documents, &stored);
     crate::language::check_import(ctx, &g.db(), &after, &stored).await?;
-    // Listings: against the bundles they cover and the site's paths.
-    crate::listings::check_import(ctx, &g.db(), &documents.0, &stored).await?;
+    // Listings: every one the store will hold against the bundles it will hold, and the ones
+    // that change against the site's paths (fifteenth review F14: not the archive alone).
+    crate::listings::check_import(ctx, &g.db(), &after, &stored).await?;
+    // Stage sets: against the content types and the items in their stages.
+    crate::stages::config::check_import(&g.db(), &after, &stored).await?;
+    // Search settings: against the bundles they name.
+    crate::search::check_import(&documents.0, &stored)?;
     restore_secrets(ctx, &mut documents, &stored)?;
     let dir = stage(&authority, &documents, &stored)?;
     if dry_run {
@@ -2592,6 +2741,9 @@ pub async fn import_config(
     .await?;
     summary.warnings = warnings;
     let noted = ctx.plugins.note_while_dormant(lock.db(), &changes).await?;
+    // The paths the listings now stored claim, checked under the paths' write lock (fifteenth
+    // review F7): a refusal rolls the import back with the lock.
+    crate::listings::sync_claims(&lock.db(), &ctx.config.on(lock.db()), true).await?;
     // Grants of deleted bundles' permissions are retired with them.
     let deleted_bundles: BTreeSet<String> = summary
         .deleted
@@ -2627,6 +2779,8 @@ pub async fn import_config(
         )
         .await?;
     }
+    // Items of newly staged content types settle into their stages; removed moves' grants go.
+    crate::stages::config::after_import(&lock, actor, &after, &stored).await?;
     // Grants of removed languages' translate permissions too (thirteenth review D19).
     let retired_languages = crate::language::retired_by_import(&after, &stored);
     if !retired_languages.is_empty() {

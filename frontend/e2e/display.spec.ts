@@ -51,7 +51,7 @@ test.describe.serial("presentations and entry forms", () => {
     await page.goto("/admin/content/content?q=" + encodeURIComponent(title));
     await page.getByRole("link", { name: title, exact: true }).click();
     await page.waitForURL(/\/edit$/);
-    await page.getByRole("link", { name: "View" }).click();
+    await page.getByRole("link", { name: "View", exact: true }).click();
     await expect(page.getByRole("heading", { level: 1, name: title })).toBeVisible();
     await expect(page.getByText(`tag-${token}`)).toBeVisible();
     await expect(page.getByText(`Summary of ${token}`)).toHaveCount(0);

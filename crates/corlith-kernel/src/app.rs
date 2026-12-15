@@ -676,6 +676,8 @@ impl AppBuilder {
         let media_producer = Arc::new(std::sync::OnceLock::new());
         // The paths module's job producer (alias regeneration), shared with its service.
         let paths_producer = Arc::new(std::sync::OnceLock::new());
+        // The search module's job producer (index updates and rebuilds).
+        let search_producer = Arc::new(std::sync::OnceLock::new());
         let mut modules: Vec<Arc<dyn Module>> = vec![
             Arc::new(EntityModule),
             Arc::new(AuthModule),
@@ -694,6 +696,11 @@ impl AppBuilder {
             Arc::new(crate::language::LanguageModule),
             Arc::new(crate::themes::ThemesModule),
             Arc::new(crate::listings::ListingsModule),
+            Arc::new(crate::stages::StagesModule),
+            Arc::new(crate::search::SearchModule::new(Arc::clone(
+                &search_producer,
+            ))),
+            Arc::new(crate::events::EventsModule),
         ];
         crate::module::reject_reserved(&self.modules)?;
         modules.extend(self.modules);
@@ -773,6 +780,8 @@ impl AppBuilder {
         config.register_schema(Arc::new(crate::editorial::SettingsSchema));
         config.register_schema(Arc::new(crate::language::SettingsSchema));
         config.register_schema(Arc::new(crate::listings::ListingSchema));
+        config.register_schema(Arc::new(crate::stages::StageSetSchema));
+        config.register_schema(Arc::new(crate::search::SettingsSchema));
         let kv = KvStore::new(db.clone());
         let bundles = BundleStore::new(
             config.clone(),
@@ -992,6 +1001,16 @@ impl AppBuilder {
             }));
         }
         entity_access.attach_languages(languages.clone());
+        // Review stages: saves of staged content types go through them; the save guard checks
+        // every save of one; the move permissions are declared from the stored sets whenever
+        // they are read (not under the gate's lock: see the roadmap's open items).
+        let stages = crate::stages::StageService::new(
+            config.clone(),
+            pages.kernel_bin().clone(),
+            Arc::clone(&permissions),
+        );
+        stages.register_hooks(&hooks);
+        entity_access.attach_stages(stages.clone());
         entity_access.attach_display(display.clone());
         crate::language::translation::register_hooks(&hooks, guarded.clone(), bundles.clone());
         // A manual unpublish cancels the item's pending publish schedules (audited).
@@ -1023,6 +1042,17 @@ impl AppBuilder {
                 .collect::<Vec<_>>(),
             vec![(crate::mail::MAIL_MODULE, crate::mail::grants())],
         )?;
+
+        // Site search: the index that fits the database; every save and delete of a searched
+        // item queues its update.
+        let search =
+            crate::search::SearchService::new(guarded.clone(), Arc::clone(&search_producer))
+                .await?;
+        search.attach_jobs(job_system.jobs().clone());
+        search.register_hooks(&hooks)?;
+        // Operational events: failed and dead jobs are recorded as they happen.
+        let events = crate::events::EventLog::new(guarded.clone());
+        crate::events::register_hooks(&hooks, &events);
 
         let mail = MailService::build(
             &settings,
@@ -1085,7 +1115,10 @@ impl AppBuilder {
                 display,
                 editorial: crate::editorial::EditorialService::default(),
                 languages,
+                stages,
                 themes,
+                search,
+                events,
                 jobs: job_system,
                 mail,
                 cache,
@@ -1116,9 +1149,14 @@ impl AppBuilder {
         ctx.text.start().await?;
         // The per-language translate permissions, from the stored languages.
         ctx.languages.settings().await?;
+        // The move permissions, from the stored stage sets.
+        ctx.stages.sets().await?;
         // Every stored presentation and entry form must be valid on its own (one that is not
         // stops the start here); one that no longer fits its content type is logged.
         ctx.display.start().await?;
+        // The paths the stored listings answer, claimed (listings saved before claims existed
+        // included; fifteenth review F7).
+        crate::listings::adopt_claims(&ctx).await?;
 
         let restored = governance::plugins::restore_revocations(&ctx).await?;
         if !restored.is_empty() {

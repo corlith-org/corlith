@@ -46,7 +46,12 @@ pub async fn serve(
         environment = ?app.context().settings.app.environment,
         "listening"
     );
+    // Warnings and errors this process logs go to the events page.
+    let drain = tokio::spawn(corlith_kernel::events::drain_loop(
+        app.context().downgrade(),
+    ));
     app.serve_with_shutdown(listener, shutdown).await?;
+    drain.abort();
     tracing::info!("server stopped");
     Ok(())
 }

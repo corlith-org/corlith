@@ -942,7 +942,7 @@ impl PathsService {
 
     /// After any save not made by the content form: a generated (not manual) alias follows
     /// the pattern and the title; an item without an alias gets one when its type has a
-    /// pattern.
+    /// pattern (a translation only once it is published).
     pub async fn refresh_generated(&self, entity: &Entity) -> Result<()> {
         if entity.entity_type.as_str() != crate::CONTENT {
             return Ok(());
@@ -959,6 +959,9 @@ impl PathsService {
             .alias_of(crate::CONTENT, item, langcode)
             .await?;
         if current.as_ref().is_some_and(|alias| alias.manual) {
+            return Ok(());
+        }
+        if awaits_publication(entity, current.as_ref()) {
             return Ok(());
         }
         let Some(wanted) = self.generate(entity).await? else {
@@ -1152,6 +1155,14 @@ impl Job for RegenerateAliases {
     fn summary(&self) -> Value {
         json!({ "bundle": self.bundle })
     }
+}
+
+/// Whether `entity` is a translation that was never published and has no alias (`current`):
+/// it gets no generated alias yet (fifteenth review F9, F20) — its slug would come from a
+/// title under embargo, and every later title would leave a redirect at the slug before it.
+/// It gets one when it is first published.
+pub(crate) fn awaits_publication(entity: &Entity, current: Option<&store::Alias>) -> bool {
+    entity.is_translation() && !entity.status && current.is_none()
 }
 
 #[cfg(test)]

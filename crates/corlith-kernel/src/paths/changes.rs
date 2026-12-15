@@ -801,6 +801,11 @@ pub async fn parse_form(
 }
 
 /// Write what [`parse_form`] checked for the saved `entity`; returns its alias afterwards.
+///
+/// The addresses follow the item's **current** version as stored (its row), not `entity`: a
+/// save of an item in review stages may have written a pending version, which changes nothing
+/// anyone sees — its title must never name a generated alias (nor leave a redirect at the
+/// slug before it) while the published version stays current.
 pub async fn apply_form(
     ctx: &AppContext,
     principal: &Principal,
@@ -810,6 +815,8 @@ pub async fn apply_form(
     if entity.entity_type.as_str() != crate::CONTENT {
         return Ok(None);
     }
+    let current = ctx.entities.get_raw(entity.id).await?;
+    let entity = &current;
     let paths = &ctx.paths;
     // A translation's alias is its item's alias in the translation's language; page metadata
     // and menu places belong to the item (its original).
@@ -845,6 +852,9 @@ pub async fn apply_form(
         }
         Some((false, _)) => {
             let current = paths.store().alias_of(crate::CONTENT, item, slot).await?;
+            if super::awaits_publication(entity, current.as_ref()) {
+                return Ok(None);
+            }
             match paths.generate(entity).await? {
                 Some(wanted) => {
                     let same = current

@@ -264,7 +264,13 @@ async fn access_hooks_decide_every_row_and_withhold_the_total(db: Db) {
     );
     assert_eq!(first.props["results"]["pages"], Value::Null);
     assert_eq!(first.props["results"]["more"], json!(true));
-    let second = listing_page(&mut anonymous, "/news?page=2").await;
+    // While access hooks decide, a later page is reached through the continuation the page
+    // before it gives (fifteenth review F1), not by number.
+    let next = first.props["results"]["next"]
+        .as_str()
+        .expect("a continuation")
+        .to_owned();
+    let second = listing_page(&mut anonymous, &format!("/news?after={next}")).await;
     assert_eq!(
         titles(&second),
         ["Delta"],
@@ -406,6 +412,25 @@ async fn item_addresses_never_name_a_hidden_translations_alias(db: Db) {
     )
     .await
     .expect("translated");
+    // Published once and unpublished again, it keeps its alias, hidden (a translation never
+    // published has none since the fifteenth review's F20 fix).
+    for published in [true, false] {
+        let stored = ctx.entities.get_raw(fr.id).await.expect("stored");
+        translation::save(
+            ctx,
+            &root,
+            fr.id,
+            stored.revision_id,
+            edit(
+                "Fusion secrete",
+                published,
+                json!({ "summary": "resume secret" }),
+            ),
+            false,
+        )
+        .await
+        .expect("saved");
+    }
     assert_eq!(
         ctx.paths
             .alias_of_in(public.id, "fr")

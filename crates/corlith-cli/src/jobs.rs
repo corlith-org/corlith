@@ -126,6 +126,8 @@ pub async fn work(
     let setup = env.setup().await?;
     let ctx = setup.context();
     let worker = ctx.jobs.start_worker()?;
+    // Warnings and errors this process logs go to the events page.
+    let drain = tokio::spawn(corlith_kernel::events::drain_loop(ctx.downgrade()));
     let queues: Vec<String> = ctx
         .jobs
         .settings()
@@ -140,6 +142,7 @@ pub async fn work(
         ctx.jobs.jobs().schedule_names().join(", ")
     ))?;
     shutdown.await;
+    drain.abort();
     let report = worker.shutdown().await;
     io.line(format!(
         "Worker stopped: {} job(s) finished, {} handed back.",

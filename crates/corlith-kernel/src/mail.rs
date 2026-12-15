@@ -334,34 +334,94 @@ impl MailService {
     /// never returned: the change has happened. With `client` the mail is charged to that
     /// client's admission (the request caused it), without it the site sends it itself.
     pub async fn password_changed(&self, user: &User, client: Option<&ClientKey>) {
-        if !self.configured {
-            return;
-        }
-        let result = self.send_password_changed(user, client).await;
-        if let Err(error) = result {
-            tracing::warn!(%error, "could not queue the password-changed notice");
-        }
+        self.notice(user, template::PASSWORD_CHANGED, json!({}), client)
+            .await;
     }
 
-    async fn send_password_changed(&self, user: &User, client: Option<&ClientKey>) -> Result<()> {
-        // Only an address its owner confirmed (an administrator-created account counts as
-        // confirmed; changing the address clears it).
-        if !user.is_active() || self.users.email_verified_at(user.id).await?.is_none() {
-            return Ok(());
+    /// Tell the owner of `user` about a change of its two-step sign-in, or wrong second steps
+    /// after its correct password (`change`, one sentence), like [`password_changed`](Self::password_changed).
+    pub async fn two_step_changed(&self, user: &User, change: &str, client: Option<&ClientKey>) {
+        self.notice(
+            user,
+            template::TWO_STEP_CHANGED,
+            json!({ "change": change }),
+            client,
+        )
+        .await;
+    }
+
+    /// Send `user` the enrolment code of its two-step sign-in (`code`, expiring at
+    /// `expires_at`), charged to `client`. Only to an active account with a confirmed address;
+    /// whether it was queued is returned (the sign-in page says where to find the code).
+    pub async fn two_step_enrolment(
+        &self,
+        user: &User,
+        code: &str,
+        expires_at: &str,
+        client: &ClientKey,
+    ) -> Result<bool> {
+        if !self.configured || !self.may_notify(user).await? {
+            return Ok(false);
         }
         let to = Mailbox::parse(&user.email)?;
         let context = json!({
             "site_name": self.site_name,
-            "reset_link": format!("{}{}", self.links.base_url, self.links.forgot_path),
+            "code": code,
+            "expires_at": expires_at,
         });
         let email = self
             .mailer
-            .compose(template::PASSWORD_CHANGED, to, &context, false)?;
+            .compose(template::TWO_STEP_ENROLMENT, to, &context, false)?;
+        Ok(match self.mailer.send_for(client, email).await? {
+            Admitted::Queued(_) => true,
+            Admitted::Throttled { .. } => {
+                tracing::info!("an enrolment code was throttled");
+                false
+            }
+        })
+    }
+
+    /// Whether `user` gets account mail: active, with an address its owner confirmed (an
+    /// administrator-created account counts as confirmed; changing the address clears it).
+    pub async fn may_notify(&self, user: &User) -> Result<bool> {
+        Ok(user.is_active() && self.users.email_verified_at(user.id).await?.is_some())
+    }
+
+    /// Send notice `name` to `user` (with `site_name` and `reset_link` besides `extra`); a
+    /// failure is logged, never returned.
+    async fn notice(&self, user: &User, name: &str, extra: Value, client: Option<&ClientKey>) {
+        if !self.configured {
+            return;
+        }
+        if let Err(error) = self.send_notice(user, name, extra, client).await {
+            tracing::warn!(%error, template = name, "could not queue an account notice");
+        }
+    }
+
+    async fn send_notice(
+        &self,
+        user: &User,
+        name: &str,
+        extra: Value,
+        client: Option<&ClientKey>,
+    ) -> Result<()> {
+        if !self.may_notify(user).await? {
+            return Ok(());
+        }
+        let to = Mailbox::parse(&user.email)?;
+        let mut context = json!({
+            "site_name": self.site_name,
+            "reset_link": format!("{}{}", self.links.base_url, self.links.forgot_path),
+        });
+        if let (Value::Object(context), Value::Object(extra)) = (&mut context, extra) {
+            context.extend(extra);
+        }
+        let email = self.mailer.compose(name, to, &context, false)?;
         match client {
             Some(client) => match self.mailer.send_for(client, email).await? {
                 Admitted::Queued(_) => {}
                 Admitted::Throttled { .. } => {
-                    tracing::info!("the password-changed notice was throttled");
+                    tracing::info!(template = name, "an account notice was throttled");
                 }
             },
             None => {

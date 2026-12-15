@@ -19,6 +19,11 @@ pub struct NewItem {
     pub published: bool,
     #[serde(default)]
     pub fields: Map<String, Value>,
+    /// A move to make as the item is created (a content type with review stages).
+    #[serde(default, rename = "move")]
+    pub stage_move: Option<String>,
+    #[serde(default)]
+    pub note: Option<String>,
 }
 
 /// `PATCH /api/v1/types/{type}/items/{id}`: what to change.
@@ -29,6 +34,23 @@ pub struct ItemChanges {
     pub published: Option<bool>,
     /// Fields to change; `null` empties one.
     pub fields: Option<Map<String, Value>>,
+    /// A move to make with the change (a content type with review stages).
+    #[serde(default, rename = "move")]
+    pub stage_move: Option<String>,
+    #[serde(default)]
+    pub note: Option<String>,
+}
+
+/// `POST /api/v1/types/{type}/items/{id}/moves`: the move to make.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MoveBody {
+    #[serde(rename = "move")]
+    pub stage_move: String,
+    #[serde(default)]
+    pub version: Option<String>,
+    #[serde(default)]
+    pub note: Option<String>,
 }
 
 /// Refuse field names `bundle` does not have (as validation problems keyed

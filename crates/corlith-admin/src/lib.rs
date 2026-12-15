@@ -16,6 +16,7 @@ mod content_paths;
 mod dashboard;
 mod display;
 mod editor;
+mod events;
 mod jobs;
 mod languages;
 mod listings;
@@ -30,7 +31,9 @@ mod plugins;
 mod presented;
 mod redirects;
 mod roles;
+mod search;
 mod site;
+mod stages;
 mod structure;
 pub mod support;
 mod terms;
@@ -116,6 +119,10 @@ impl Module for AdminModule {
                 .icon("scroll-text")
                 .requires(AUDIT_VIEW)
                 .weight(70),
+            MenuItem::new("events", "Events", events::INDEX)
+                .icon("activity")
+                .requires(corlith_kernel::events::EVENTS_VIEW)
+                .weight(75),
             MenuItem::new("jobs", "Jobs", "/admin/jobs")
                 .icon("list-checks")
                 .requires(JOBS_ADMINISTER)
@@ -149,6 +156,11 @@ impl Module for AdminModule {
                 .requires(corlith_kernel::paths::MENUS_ADMINISTER)
                 .weight(27),
             MenuItem::new("scheduled", "Scheduled", editor::SCHEDULED_URL).parent("content"),
+            MenuItem::new("review", "Awaiting review", stages::QUEUE).parent("content"),
+            MenuItem::new("stages", "Review stages", stages::INDEX)
+                .icon("git-pull-request")
+                .requires(corlith_kernel::stages::STAGES_ADMINISTER)
+                .weight(31),
             MenuItem::new("terms", "Terms", "/admin/terms")
                 .icon("tags")
                 .weight(12),
@@ -164,6 +176,10 @@ impl Module for AdminModule {
                 .icon("list")
                 .requires(corlith_kernel::listings::LISTINGS_ADMINISTER)
                 .weight(30),
+            MenuItem::new("search", "Search", search::INDEX)
+                .icon("search")
+                .requires(corlith_kernel::search::SEARCH_ADMINISTER)
+                .weight(32),
             MenuItem::new("languages", "Languages", languages::INDEX)
                 .icon("languages")
                 .requires(corlith_kernel::language::LANGUAGES_ADMINISTER)
@@ -220,6 +236,14 @@ impl Module for AdminModule {
             .page("/listing/{name}", listings::page)
             .get("/listing/{name}/feed", listings::feed)
             .page("/listing/{name}/{value}", listings::page_with)
+            // The search page and the search settings.
+            .page(corlith_kernel::search::PAGE_PATH, search::page)
+            .get(events::INDEX, events::index)
+            .get("/admin/events/{id}", events::show)
+            .get(search::INDEX, search::index)
+            .put(search::INDEX, search::save)
+            .post("/admin/search/rebuild", search::rebuild)
+            .get("/admin/search/status", search::status)
             .get(listings::INDEX, listings::index)
             .post(listings::INDEX, listings::create)
             .get("/admin/listings/new", listings::create_form)
@@ -281,6 +305,15 @@ impl Module for AdminModule {
             .get(editor::SCHEDULED_URL, editor::scheduled)
             .put("/admin/scheduled/settings", editor::save_settings)
             .get("/admin/content/{type}/{id}/revisions", content::revisions)
+            // Review stages: the sets, the queue and moves made without editing.
+            .post("/admin/content/{type}/{id}/moves", stages::make_move)
+            .get(stages::INDEX, stages::index)
+            .post(stages::INDEX, stages::create)
+            .get("/admin/stages/new", stages::create_form)
+            .get("/admin/stages/{name}", stages::edit_form)
+            .put("/admin/stages/{name}", stages::update)
+            .delete("/admin/stages/{name}", stages::delete)
+            .get(stages::QUEUE, stages::queue)
             .post(
                 "/admin/content/{type}/{id}/revisions/{revision}/revert",
                 content::revert,

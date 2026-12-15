@@ -1,4 +1,4 @@
-import { screen, within } from "@testing-library/react";
+import { act, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import { renderPage, spyVisits, visit } from "../../../test/harness";
@@ -32,6 +32,7 @@ function props(overrides: Partial<ApiTokensProps> = {}): ApiTokensProps {
     api_enabled: true,
     lifetime: { default_days: 90, max_days: 365 },
     created: null,
+    second_step: false,
     ...overrides,
   };
 }
@@ -71,6 +72,25 @@ describe("Admin/Account/Tokens", () => {
       method: "post",
       data: { name: "Agent", expires_in_days: 7, scopes: ["content.view_published"], password: "secret password" },
     });
+  });
+
+  it("asks for a second-step code when the account has an authenticator", async () => {
+    const visits = spyVisits();
+    renderPage(ApiTokens, props({ second_step: true }));
+    const form = screen.getByRole("form", { name: "Make a token" });
+    await userEvent.type(within(form).getByRole("textbox", { name: "Name" }), "Agent");
+    await userEvent.type(within(form).getByLabelText("Your current password"), "pw");
+    const submit = within(form).getByRole("button", { name: "Make token" });
+    expect(submit).toBeDisabled();
+    await userEvent.type(within(form).getByLabelText(/Code from your authenticator app/), "123456");
+    await userEvent.click(submit);
+    const sent = visit(visits);
+    expect(sent.data).toMatchObject({ password: "pw", otp: "123456" });
+    await act(async () => {
+      sent.options.onFinish?.({} as never);
+      await Promise.resolve();
+    });
+    expect(within(form).getByLabelText(/Code from your authenticator app/)).toHaveValue("");
   });
 
   it("sends no scope unless narrowed", async () => {

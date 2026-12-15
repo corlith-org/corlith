@@ -409,7 +409,9 @@ pub(crate) async fn render(
         shared_props.push("errors".to_owned());
     }
     let mut flash = None;
+    let mut clear_history = options.clear_history;
     if let Some(session) = session {
+        clear_history |= session::take_clear_history(session).await?;
         let old = session::take_old_input(session).await?;
         if !old.is_empty() && !props.contains_key("old") {
             props.insert("old".to_owned(), Value::Object(old));
@@ -428,7 +430,7 @@ pub(crate) async fn render(
         url: request_path(parts),
         version: config.version().to_owned(),
         encrypt_history: options.encrypt_history.unwrap_or(config.encrypt_history),
-        clear_history: options.clear_history,
+        clear_history,
         preserve_fragment: options.preserve_fragment,
         deferred_props: resolved.deferred,
         merge_props: resolved.append,

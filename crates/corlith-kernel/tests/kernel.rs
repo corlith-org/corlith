@@ -781,6 +781,9 @@ async fn setup_migrates_and_installs_without_http_and_reports_it(db: Db) {
             "language",
             "themes",
             "listings",
+            "stages",
+            "search",
+            "events",
             "demo"
         ]
     );

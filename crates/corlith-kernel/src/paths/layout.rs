@@ -53,6 +53,8 @@ pub enum LayoutPage<'a> {
         description: &'a str,
         noindex: bool,
     },
+    /// The search page at `path`, titled `title`: never indexed by search engines.
+    Search { path: &'a str, title: &'a str },
 }
 
 /// What a visible item shows in a menu.
@@ -330,7 +332,7 @@ async fn layout_without_zones(
     let (name, bundle) = match page {
         LayoutPage::Home => ("home".to_owned(), None),
         // Titled by the caller: built per request.
-        LayoutPage::Page { .. } | LayoutPage::Listing { .. } => {
+        LayoutPage::Page { .. } | LayoutPage::Listing { .. } | LayoutPage::Search { .. } => {
             return build_layout(ctx, principal, page).await;
         }
         LayoutPage::Entity { entity } => (
@@ -399,16 +401,16 @@ async fn build_layout(
     let (code, languages) = language_now(ctx).await?;
     let mut menus = resolved_menus(ctx, principal).await?;
     let page_title = match page {
-        LayoutPage::Page { title, .. } | LayoutPage::Listing { title, .. } => {
-            Some(clean_text(title, MAX_TITLE_CHARS))
-        }
+        LayoutPage::Page { title, .. }
+        | LayoutPage::Listing { title, .. }
+        | LayoutPage::Search { title, .. } => Some(clean_text(title, MAX_TITLE_CHARS)),
         _ => None,
     };
     let (path, item, entity) = match page {
         LayoutPage::Home => ("/".to_owned(), None, None),
-        LayoutPage::Page { path, .. } | LayoutPage::Listing { path, .. } => {
-            (path.to_owned(), None, None)
-        }
+        LayoutPage::Page { path, .. }
+        | LayoutPage::Listing { path, .. }
+        | LayoutPage::Search { path, .. } => (path.to_owned(), None, None),
         LayoutPage::Entity { entity } => {
             let id = entity
                 .get("id")
@@ -531,6 +533,7 @@ async fn build_layout(
                     noindex,
                     "website",
                 ),
+                LayoutPage::Search { .. } => (title, String::new(), true, "website"),
                 _ => (title, String::new(), false, "website"),
             },
             None => (

@@ -9,6 +9,7 @@ export const LISTING_TEXT = {
   empty: "Nothing to show here yet.",
   title: "Title",
   previous: "Previous",
+  first: "First page",
   next: "Next",
   pages: (page: number, pages: number) => `Page ${String(page)} of ${String(pages)}`,
   page: (page: number) => `Page ${String(page)}`,
@@ -182,6 +183,7 @@ export function ListingPager({
   pages,
   total,
   more,
+  after = null,
 }: {
   base: string;
   query: Record<string, QueryValue>;
@@ -189,9 +191,16 @@ export function ListingPager({
   pages: number | null;
   total: number | null;
   more: boolean;
+  /**
+   * The next page's continuation, while access hooks decide: such pages are reached one after
+   * the other (`after`), and the way back is the first page.
+   */
+  after?: string | null;
 }) {
-  const href = (target: number) => buildUrl(base, { ...query, page: target > 1 ? target : undefined });
-  const previous = page > 1 ? page - 1 : null;
+  const sealed = pages === null && after !== null;
+  const href = (target: number) =>
+    sealed && target > page ? buildUrl(base, { ...query, after }) : buildUrl(base, { ...query, page: target > 1 && !sealed ? target : undefined });
+  const previous = page > 1 ? (sealed ? 1 : page - 1) : null;
   const next = more ? page + 1 : null;
   return (
     <nav className="pagination" aria-label="Pagination">
@@ -204,8 +213,8 @@ export function ListingPager({
                 {LISTING_TEXT.previous}
               </span>
             ) : (
-              <Link className="btn btn--ghost" href={href(previous)} rel="prev">
-                {LISTING_TEXT.previous}
+              <Link className="btn btn--ghost" href={href(previous)} rel={sealed ? "first" : "prev"}>
+                {sealed ? LISTING_TEXT.first : LISTING_TEXT.previous}
               </Link>
             )}
           </li>

@@ -143,7 +143,7 @@ export default function SiteListing({ listing, parameter, chosen, results, displ
       {hasChoices && <Choices listing={listing} base={base} chosen={chosen} />}
       <ListingResults listing={listing} items={results.items} displays={displays} context={{ markup, media, urls }} />
       {listing.paging === "pages" && (
-        <ListingPager base={base} query={query} page={results.page} pages={results.pages} total={results.total} more={results.more} />
+        <ListingPager base={base} query={query} page={results.page} pages={results.pages} total={results.total} more={results.more} after={results.next ?? null} />
       )}
       {listing.feed !== null && (
         <p className="listing__feed">

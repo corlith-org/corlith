@@ -79,6 +79,17 @@ pub async fn login(
         } => (user, credential_epoch),
         LoginOutcome::Failed => return Err(Error::invalid("identifier", FAILED).into()),
         LoginOutcome::Throttled { retry_after } => {
+            // Recorded for operators: the client's network only, never the identifier tried.
+            let mut event = corlith_kernel::events::Event::warning(
+                "auth",
+                "sign_in.throttled",
+                "Sign-in attempts were throttled.",
+            )
+            .with("retry_after_secs", retry_after.as_secs().to_string());
+            if let Some(ip) = ip {
+                event = event.with("network", corlith_kernel::events::network_of(ip));
+            }
+            ctx.events.record(event).await;
             return Err(Error::invalid("identifier", throttled(retry_after)).into());
         }
     };

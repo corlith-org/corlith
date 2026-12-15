@@ -67,8 +67,13 @@ pub const CREDENTIAL_EPOCH_KEY: &str = "kernel.credential_epoch";
 
 /// Sign `user` in on `session` (id cycled, CSRF token rotated) and remember the
 /// credential epoch the login reported, so a later password change, reset or
-/// `end_sessions` ends this session.
-pub async fn sign_in(session: &Session, user: uuid::Uuid, credential_epoch: i64) -> Result<()> {
+/// `end_sessions` ends this session. Crate-private (fifteenth review F17): only the two-step
+/// flow (`crate::two_step`) signs anyone in, after the password and any second step.
+pub(crate) async fn sign_in(
+    session: &Session,
+    user: uuid::Uuid,
+    credential_epoch: i64,
+) -> Result<()> {
     session::login(session, user).await?;
     session
         .insert(CREDENTIAL_EPOCH_KEY, credential_epoch)

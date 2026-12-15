@@ -68,6 +68,7 @@ corlith migrate
 | `user block <USERNAME>` | Block an account. It can no longer log in. |
 | `user unblock <USERNAME>` | Unblock an account. |
 | `user two-step-reset <USERNAME>` | Remove an account's authenticator and recovery codes (lock-out recovery). The account then signs in with its password alone, or sets up a new authenticator if a role requires one. Audited; ends the account's sessions and API tokens. |
+| `user two-step-enrolment-code <USERNAME>` | Issue the account the enrolment code it enters at its next sign-in before it sets up the authenticator a role requires (for a site that sends no mail, or an account without a confirmed address). Printed once; works once, for 24 hours. Audited. |
 
 Passwords must be at least 12 characters. Without `--password-stdin`, the password comes from
 `CORLITH_PASSWORD`.
@@ -135,6 +136,13 @@ Each change is audited as the operator.
 |---|---|
 | `cache clear` | Clear every cache, on every server. The site is slower until it warms up again. Audited. |
 
+### `corlith search`
+
+| Command | Purpose |
+|---|---|
+| `search rebuild` | Index every searched item again, in this process (the site keeps searching meanwhile), and forget what is no longer searched. Audited (`search.rebuild`). Needed after switching the database's full-text configuration; settings changes in the admin queue a rebuild themselves. |
+| `search status` | The index in use (`postgres-tsvector`, `mysql-fulltext`, `sqlite-fts5` or `terms`), how many documents it holds and the last rebuild. |
+
 ### `corlith mail`
 
 | Command | Purpose |
@@ -178,7 +186,8 @@ Changes are audited as the operator.
 | Command | Purpose |
 |---|---|
 | `db harden --role <ROLE> [--password-stdin]` | Postgres, MySQL and MariaDB only. Create the low-privilege runtime role (or set its password) and grant it what it needs. Run it as the schema owner. The role has no schema changes and cannot change or delete audit records or ledger entries. It then prints the settings that make the site run as that role. Fails on SQLite, which has no roles. `ROLE` is 1 to 32 lowercase letters, digits or underscores, starting with a letter. |
-| `db check-paths` | List every path that names more than one item across the site-wide alias slot and a language's (or an alias and a manually managed redirect), stored before such writes were refused. Fails while there is one. Also lists every alias or redirect a listing's page answers instead (listings resolve first: an alias created at a listing's path, its feed or, when it takes an address parameter, one segment below it). Nothing is changed: give each item its own alias on the Paths page, delete the redirect, or move the listing's page. Run it after upgrading a site that had translations. |
+| `db check-paths` | List every path that names more than one item across the site-wide alias slot and a language's (or an alias and a manually managed redirect), stored before such writes were refused. Fails while there is one. Also lists every alias or redirect a listing's page answers instead (listings resolve first: an alias created at a listing's path, its feed or, when it takes an address parameter, one segment below it). Nothing is changed: give each item its own alias on the Paths page, delete the redirect, or move the listing's page. Run it after upgrading a site that had translations. Since listings claim their paths (an alias or redirect can no longer be created there, nor a listing saved over one), only what was stored before is listed. |
+| `db site-key-reset --key <two-step\|api-token\|listing-continuation> --yes` | Replace a site key that is stored but can no longer be read (the site refuses to replace one by itself: what it protects would stop working silently). `two-step` removes every authenticator, recovery code and enrolment code; `api-token` revokes every API token; `listing-continuation` only voids links to later listing pages. Without `--yes` nothing happens. Audited. |
 
 ```sh
 printf '%s\n' 'the role password' | corlith db harden --role corlith_app --password-stdin

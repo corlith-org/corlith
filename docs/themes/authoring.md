@@ -156,11 +156,19 @@ every reason and its line number (`corlith theme check` prints them).
   and `outline…` is refused — visitors who ask for reduced motion get it (on every element and
   pseudo-element, delays included), and keyboard focus stays visible whatever your stylesheet
   says (style focus with `outline-offset`, colours via the `accent` token, or a focus ring that
-  does not replace the outline). The focused element is never clipped, filtered, faded, hidden
-  or transitioned (Corlith resets `clip-path`, `filter`, `opacity`, `visibility` and
-  `transition` on it), and a rule about focus (`:focus`, `:focus-visible`, `:focus-within`) may
-  not set `clip-path`, `filter`, `opacity`, `visibility` or `transition…` at all: the stylesheet
-  is refused.
+  does not replace the outline). The focused element is never clipped, filtered, faded, hidden,
+  transitioned or moved (Corlith resets `clip-path`, `filter`, `opacity`, `visibility`,
+  `transition`, `transform`, `translate`, `scale` and `rotate` on it), and a rule about focus
+  (`:focus`, `:focus-visible`, `:focus-within`) may not set `clip-path`, `clip`, `contain`,
+  `display`, `filter`, `mask…`, `opacity`, `overflow…`, `position`, `inset…`, `top`, `right`,
+  `bottom`, `left`, `margin…`, `transform…`, `translate`, `scale`, `rotate`, `transition…`,
+  `visibility` or `z-index` at all: the stylesheet is refused.
+- **The focus indicator is Corlith's, outside your reach.** Besides the element's own outline,
+  Corlith draws a two-tone ring (white inside black) around the element with keyboard focus in
+  an element beside the themed root: your selectors cannot reach it (they are scoped to the
+  root), nothing you clip or cover can hide it (the root is its own stacking context below it),
+  and one of its two tones contrasts with any colour under it. It follows the element's box;
+  an element your stylesheet places off-screen is ringed off-screen too.
 - **Custom properties** of your own are fine (`--wave-height: 3rem`); `--corlith-…` ones are
   the settings' and cannot be declared.
 - **Limits:** 256 KiB a stylesheet, 5 000 rules, plain identifiers (letters, digits, `_`, `-`).

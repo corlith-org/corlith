@@ -1,4 +1,4 @@
-//! `user create|password|block|unblock|two-step-reset`.
+//! `user create|password|block|unblock|two-step-reset|two-step-enrolment-code`.
 
 use corlith_auth::{User, UserStatus};
 use corlith_core::{Error, Result};
@@ -15,7 +15,8 @@ pub async fn run(command: UserCommand, env: &Environment, io: &mut Io<'_>) -> Re
         }
         UserCommand::Block { .. }
         | UserCommand::Unblock { .. }
-        | UserCommand::TwoStepReset { .. } => None,
+        | UserCommand::TwoStepReset { .. }
+        | UserCommand::TwoStepEnrolmentCode { .. } => None,
     };
     let setup = env.setup().await?;
     let ctx = setup.context();
@@ -39,6 +40,9 @@ pub async fn run(command: UserCommand, env: &Environment, io: &mut Io<'_>) -> Re
             set_status(ctx, &username, UserStatus::Active, io).await
         }
         (UserCommand::TwoStepReset { username }, _) => reset_two_step(ctx, &username, io).await,
+        (UserCommand::TwoStepEnrolmentCode { username }, _) => {
+            enrolment_code(ctx, &username, io).await
+        }
         (_, None) => Err(Error::internal("password was not read")),
     }
 }
@@ -133,7 +137,8 @@ pub async fn set_status(
 /// Remove an account's two-step sign-in (the operator: no password needed; audited).
 pub async fn reset_two_step(ctx: &AppContext, username: &str, io: &mut Io<'_>) -> Result<()> {
     let user = find(ctx, username).await?;
-    let (user, had) = governance::two_step::reset(ctx, &Actor::operator(), user.id, None).await?;
+    let (user, had) =
+        governance::two_step::reset(ctx, &Actor::operator(), user.id, None, None).await?;
     if had {
         io.line(format!(
             "Two-step sign-in of {} was reset: the next sign-in needs the password only (or sets up a new authenticator where a role requires one).",
@@ -142,4 +147,19 @@ pub async fn reset_two_step(ctx: &AppContext, username: &str, io: &mut Io<'_>) -
     } else {
         io.line(format!("{} had no two-step sign-in.", user.username))
     }
+}
+
+/// Issue an account its enrolment code (the operator: no password needed; audited). The code
+/// is printed once: hand it to the account's owner by a channel you trust.
+pub async fn enrolment_code(ctx: &AppContext, username: &str, io: &mut Io<'_>) -> Result<()> {
+    let user = find(ctx, username).await?;
+    let (user, code) =
+        governance::two_step::issue_enrolment_code(ctx, &Actor::operator(), user.id, None, None)
+            .await?;
+    io.line(format!(
+        "Enrolment code of {}: {} (works once, for 24 hours, at the sign-in that sets up the \
+         authenticator a role requires).",
+        user.username,
+        code.shown()
+    ))
 }

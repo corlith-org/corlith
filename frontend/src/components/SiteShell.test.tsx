@@ -29,7 +29,7 @@ function theme(overrides: Partial<ThemeProp> = {}): ThemeProp {
     tokens: "/theme-tokens/harbour/0123456789abcdef.css",
     classes: ["theme-density-compact"],
     zones: ["announcement", "header", "navigation", "feature", "before_content", "after_content", "sidebar_start", "sidebar_end", "footer"],
-    arrangements: { home: "single", item: "sidebar_end", term: "two_sidebars", listing: "single", error: "single", account: "single" },
+    arrangements: { home: "single", item: "sidebar_end", term: "two_sidebars", listing: "single", search: "single", error: "single", account: "single" },
     ...overrides,
   };
 }
@@ -156,6 +156,19 @@ describe("SiteShell", () => {
     expect(screen.getByRole("banner")).not.toHaveAttribute("data-zone");
     expect(screen.queryByRole("link", { name: "Test Site" })).not.toBeInTheDocument();
     expect(screen.getByRole("contentinfo")).toHaveTextContent("Test Site");
+  });
+
+  it("draws Corlith's focus ring beside the themed root on every page kind, search and listing included", () => {
+    const kinds = ["home", "item", "term", "listing", "search", "error", "account"] as const;
+    expect(Object.keys(theme().arrangements).sort()).toEqual([...kinds].sort());
+    for (const kind of kinds) {
+      const { container, unmount } = renderWithPage(<SiteShell kind={kind}>Body</SiteShell>, { layout: LAYOUT, theme: theme() });
+      const root = container.querySelector(".corlith-site");
+      expect(root, kind).not.toBeNull();
+      expect(container.querySelectorAll(".corlith-focus-ring"), kind).toHaveLength(1);
+      expect(root?.querySelector(".corlith-focus-ring"), kind).toBeNull();
+      unmount();
+    }
   });
 });
 

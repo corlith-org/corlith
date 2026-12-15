@@ -89,6 +89,8 @@ pub enum PieceSpec {
         #[serde(default = "default_listing_items")]
         limit: u8,
     },
+    /// The site search form (it sends visitors to the search page; it shows no results).
+    Search {},
     /// A piece a plugin provides through its `<plugin id>.piece` hook, its reply held to a
     /// strict, markup-free shape.
     Plugin {
@@ -115,6 +117,7 @@ impl PieceSpec {
             PieceSpec::Content { .. } => "content",
             PieceSpec::Terms { .. } => "terms",
             PieceSpec::Listing { .. } => "listing",
+            PieceSpec::Search {} => "search",
             PieceSpec::Plugin { .. } => "plugin",
         }
     }
@@ -320,7 +323,10 @@ impl Placements {
                         );
                     }
                 }
-                PieceSpec::Branding { .. } | PieceSpec::Menu { .. } | PieceSpec::Plugin { .. } => {}
+                PieceSpec::Branding { .. }
+                | PieceSpec::Menu { .. }
+                | PieceSpec::Plugin { .. }
+                | PieceSpec::Search {} => {}
             }
             let conditions = &placement.conditions;
             for (name, length) in [

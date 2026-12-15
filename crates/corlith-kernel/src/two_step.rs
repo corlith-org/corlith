@@ -17,6 +17,11 @@
 //! * is single-purpose: a pending code check cannot be used to set up an authenticator and
 //!   the other way round, and it is removed when it completes, is cancelled or expires.
 //!
+//! An account that must set up its first authenticator proves more than its password first
+//! ([`Need::Proof`], fifteenth review F2): an enrolment code mailed to its confirmed address
+//! by this sign-in, or issued by an administrator. Only then is a secret made, and it is
+//! shown in the one response to that proof ([`complete_proof`]), never again (F4).
+//!
 //! Completing it signs the account in through [`crate::sign_in`], which replaces the session
 //! id again (session fixation).
 
@@ -47,7 +52,10 @@ pub const SIGN_IN_AGAIN: &str = "Your sign-in took too long or was not started h
 pub enum Need {
     /// A code of the account's authenticator, or a recovery code.
     Code,
-    /// Setting up an authenticator (the account must use one and has none).
+    /// An enrolment code (mailed or issued) before an authenticator is set up: the account
+    /// must use one and has none.
+    Proof,
+    /// Confirming the authenticator being set up, with a code of it.
     Setup,
 }
 
@@ -62,6 +70,9 @@ pub struct PendingSignIn {
     started: i64,
     /// The setup's binding, for [`Need::Setup`].
     binding: Option<String>,
+    /// Whether this sign-in mailed an enrolment code, for [`Need::Proof`].
+    #[serde(default)]
+    mailed: bool,
     #[serde(skip)]
     origin: Origin,
 }
@@ -73,6 +84,11 @@ impl PendingSignIn {
 
     pub fn need(&self) -> Need {
         self.need
+    }
+
+    /// Whether this sign-in mailed the account an enrolment code ([`Need::Proof`]).
+    pub fn mailed(&self) -> bool {
+        self.mailed
     }
 
     pub(crate) fn origin(&self) -> &Origin {
@@ -92,7 +108,8 @@ pub enum AfterPassword {
     SignedIn,
     /// Pending: a code is needed (`/login/two-step`).
     Code,
-    /// Pending: an authenticator must be set up first (`/login/two-step/setup`).
+    /// Pending: an enrolment code, then an authenticator, before the first session
+    /// (`/login/two-step/setup`).
     Setup,
 }
 
@@ -128,7 +145,7 @@ pub async fn after_password(
     let need = if enrolled {
         Need::Code
     } else if ctx.users.two_step_required(user).await? {
-        Need::Setup
+        Need::Proof
     } else {
         crate::sign_in(session, user, epoch).await?;
         return Ok(AfterPassword::SignedIn);
@@ -146,16 +163,16 @@ pub async fn after_password(
         need,
         started: unix_now(),
         binding: None,
+        mailed: false,
         origin: origin_of(session, ip),
     };
-    if need == Need::Setup {
-        let setup = governance::two_step::start_at_sign_in(ctx, &pending).await?;
-        pending.binding = Some(setup.binding);
+    if need == Need::Proof {
+        pending.mailed = governance::two_step::offer_enrolment_code(ctx, &pending).await?;
     }
     store(session, &pending).await?;
     Ok(match need {
         Need::Code => AfterPassword::Code,
-        Need::Setup => AfterPassword::Setup,
+        Need::Proof | Need::Setup => AfterPassword::Setup,
     })
 }
 
@@ -215,6 +232,9 @@ pub enum CodeOutcome {
         recovery_codes_left: Option<u32>,
     },
     Failed,
+    /// An authenticator code refused unchecked for the rest of the day (F8): a recovery code
+    /// still works.
+    Locked,
     Throttled(Duration),
 }
 
@@ -238,41 +258,78 @@ pub async fn complete_with_code(
             forget(session).await?;
             crate::sign_in(session, pending.user, pending.epoch).await?;
             let left = match proof {
-                SecondStepProof::Authenticator => None,
                 SecondStepProof::RecoveryCode { left } => {
                     governance::two_step::record_recovery_code_used(ctx, &pending, left).await?;
                     Some(left)
                 }
+                SecondStepProof::Authenticator | SecondStepProof::EnrolmentCode => None,
             };
             Ok(CodeOutcome::SignedIn {
                 recovery_codes_left: left,
             })
         }
-        SecondStep::Failed => Ok(CodeOutcome::Failed),
+        SecondStep::Failed => {
+            governance::two_step::pending_failed(ctx, &pending).await?;
+            Ok(CodeOutcome::Failed)
+        }
+        SecondStep::AuthenticatorLocked => Ok(CodeOutcome::Locked),
         SecondStep::Throttled { retry_after } => Ok(CodeOutcome::Throttled(retry_after)),
     }
 }
 
-/// The authenticator the pending sign-in of `session` is setting up.
-pub async fn pending_setup(
+/// What an enrolment code came to.
+#[derive(Debug, Clone)]
+pub enum ProofOutcome {
+    /// Proved: the authenticator to set up, its secret shown in this one response.
+    Setup(TwoStepSetup),
+    Failed,
+    Throttled(Duration),
+}
+
+/// Check enrolment code `otp` for the pending sign-in of `session` ([`Need::Proof`]) and,
+/// when it is right, start the authenticator's setup: the pending sign-in then needs its
+/// confirmation ([`Need::Setup`]).
+pub async fn complete_proof(
     ctx: &AppContext,
     session: &Session,
+    otp: &str,
     ip: Option<IpAddr>,
-) -> Result<TwoStepSetup> {
-    let pending = pending(ctx, session, Need::Setup, ip).await?;
-    let binding = pending.binding.clone().unwrap_or_default();
+) -> Result<ProofOutcome> {
+    let mut pending = pending(ctx, session, Need::Proof, ip).await?;
     let key = governance::two_step::two_step_key(ctx).await?;
     match ctx
         .users
-        .two_step_setup(pending.user, &binding, &key)
+        .check_enrolment_code(pending.user, otp, &key, ip)
         .await?
     {
-        Some(setup) => Ok(setup),
-        None => {
-            forget(session).await?;
-            Err(Error::invalid("otp", SIGN_IN_AGAIN))
+        SecondStep::Verified(_) => {
+            let setup = governance::two_step::start_at_sign_in(ctx, &pending).await?;
+            pending.need = Need::Setup;
+            pending.binding = Some(setup.binding.clone());
+            store(session, &pending).await?;
+            Ok(ProofOutcome::Setup(setup))
         }
+        SecondStep::Failed | SecondStep::AuthenticatorLocked => {
+            governance::two_step::pending_failed(ctx, &pending).await?;
+            Ok(ProofOutcome::Failed)
+        }
+        SecondStep::Throttled { retry_after } => Ok(ProofOutcome::Throttled(retry_after)),
     }
+}
+
+/// The pending sign-in of `session` that is past its password and still needs something
+/// before it can set up an authenticator or confirm one ([`Need::Proof`] or [`Need::Setup`]).
+pub async fn pending_enrolment(
+    ctx: &AppContext,
+    session: &Session,
+    ip: Option<IpAddr>,
+) -> Result<PendingSignIn> {
+    let stored: Option<PendingSignIn> = session.get(PENDING_KEY).await.map_err(session_error)?;
+    let need = match stored.map(|pending| pending.need) {
+        Some(Need::Setup) => Need::Setup,
+        _ => Need::Proof,
+    };
+    pending(ctx, session, need, ip).await
 }
 
 /// Confirm the pending sign-in's setup with `otp` and sign the account in (a new session id,
@@ -302,15 +359,17 @@ struct SetupMark {
     binding: String,
 }
 
-/// Start setting up an authenticator for the signed-in `actor` (its password again), and
-/// keep the setup's binding in this browser's session only.
+/// Start setting up an authenticator for the signed-in `actor` (its step-up: the password
+/// and, when it has an authenticator, `otp`), and keep the setup's binding in this browser's
+/// session only. The secret is in the returned setup, for the one response that shows it.
 pub async fn begin(
     ctx: &AppContext,
     session: &Session,
     actor: &Actor,
     password: &str,
+    otp: Option<&str>,
 ) -> Result<TwoStepSetup> {
-    let setup = governance::two_step::start(ctx, actor, password).await?;
+    let setup = governance::two_step::start(ctx, actor, password, otp).await?;
     let user = actor
         .user_id()
         .ok_or_else(|| Error::access_denied(governance::NO_AUTHORITY))?;
@@ -335,25 +394,28 @@ async fn setup_binding(session: &Session, user: Uuid) -> Result<Option<String>> 
         .map(|mark| mark.binding))
 }
 
-/// The setup this browser started for `user`, while it may be confirmed.
-pub async fn current_setup(
-    ctx: &AppContext,
-    session: &Session,
-    user: Uuid,
-) -> Result<Option<TwoStepSetup>> {
+/// Whether this browser started a setup for `user` that may still be confirmed. Its secret
+/// is never shown again (F4): it was in the response to the start alone.
+pub async fn setup_in_progress(ctx: &AppContext, session: &Session, user: Uuid) -> Result<bool> {
     let Some(binding) = setup_binding(session, user).await? else {
-        return Ok(None);
+        return Ok(false);
     };
     let key = governance::two_step::two_step_key(ctx).await?;
-    ctx.users.two_step_setup(user, &binding, &key).await
+    Ok(ctx
+        .users
+        .two_step_setup(user, &binding, &key)
+        .await?
+        .is_some())
 }
 
-/// Confirm this browser's setup with `otp`; this browser stays signed in (a new session id,
-/// the account's new epoch), its other sessions end. Returns the recovery codes.
+/// Confirm this browser's setup with `otp` and the password again (F4); this browser stays
+/// signed in (a new session id, the account's new epoch), its other sessions end. Returns the
+/// recovery codes.
 pub async fn confirm(
     ctx: &AppContext,
     session: &Session,
     actor: &Actor,
+    password: &str,
     otp: &str,
 ) -> Result<RecoveryCodes> {
     let user = actor
@@ -362,7 +424,7 @@ pub async fn confirm(
     let binding = setup_binding(session, user)
         .await?
         .ok_or_else(|| Error::invalid("otp", corlith_auth::TWO_STEP_NO_SETUP))?;
-    let codes = governance::two_step::confirm(ctx, actor, &binding, otp).await?;
+    let codes = governance::two_step::confirm(ctx, actor, password, &binding, otp).await?;
     drop_mark(session).await?;
     stay_signed_in(ctx, session, user).await?;
     Ok(codes)
@@ -382,47 +444,36 @@ async fn drop_mark(session: &Session) -> Result<()> {
         .map_err(session_error)
 }
 
-/// New recovery codes (password again); this browser stays signed in.
+/// New recovery codes (the step-up); this browser stays signed in.
 pub async fn replace_recovery_codes(
     ctx: &AppContext,
     session: &Session,
     actor: &Actor,
     password: &str,
+    otp: Option<&str>,
 ) -> Result<RecoveryCodes> {
-    let codes = governance::two_step::replace_recovery_codes(ctx, actor, password).await?;
+    let codes = governance::two_step::replace_recovery_codes(ctx, actor, password, otp).await?;
     if let Some(user) = actor.user_id() {
         stay_signed_in(ctx, session, user).await?;
     }
     Ok(codes)
 }
 
-/// What removing an authenticator did to this browser's session.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Removed {
-    /// Still signed in.
-    SignedIn,
-    /// Signed out: a role requires two-step sign-in, so the next sign-in sets one up.
-    SignedOut,
-}
-
-/// Remove the signed-in `actor`'s authenticator (password again).
+/// Remove the signed-in `actor`'s authenticator (the step-up; refused while a role requires
+/// one); this browser stays signed in.
 pub async fn remove(
     ctx: &AppContext,
     session: &Session,
     actor: &Actor,
     password: &str,
-) -> Result<Removed> {
-    governance::two_step::remove(ctx, actor, password).await?;
+    otp: Option<&str>,
+) -> Result<()> {
+    governance::two_step::remove(ctx, actor, password, otp).await?;
     drop_mark(session).await?;
     let user = actor
         .user_id()
         .ok_or_else(|| Error::access_denied(governance::NO_AUTHORITY))?;
-    if ctx.users.two_step_required(user).await? {
-        session::logout(session).await?;
-        return Ok(Removed::SignedOut);
-    }
-    stay_signed_in(ctx, session, user).await?;
-    Ok(Removed::SignedIn)
+    stay_signed_in(ctx, session, user).await
 }
 
 /// Re-sign this browser after a change that moved the account's epoch (which ended every
@@ -444,6 +495,7 @@ mod tests {
             need: Need::Code,
             started: 1_000,
             binding: None,
+            mailed: false,
             origin: Origin::default(),
         };
         let lifetime = i64::try_from(PENDING_LIFETIME.as_secs()).expect("fits");

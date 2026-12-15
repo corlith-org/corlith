@@ -7,6 +7,7 @@ import type { ContentPiece, ListingPiece, NavLink, Piece, ThemeLogo } from "../t
 import { LISTING_TEXT, ListingResults } from "./ListingResults";
 import { NavTree } from "./NavTree";
 import { RenderTreeView } from "./RenderTree";
+import { SEARCH_TEXT, SearchForm } from "./SearchForm";
 
 /** The site's name and logo, linking home. */
 export function Branding({ site, logo, showLogo = true }: { site: string; logo: ThemeLogo | null; showLogo?: boolean }) {
@@ -120,6 +121,12 @@ export function PieceView({ piece, site, logo }: { piece: Piece; site: string; l
       );
     case "listing":
       return <ListingView piece={piece} />;
+    case "search":
+      return (
+        <Titled piece={piece} label={SEARCH_TEXT.label}>
+          <SearchForm action={piece.action} idPrefix={`piece-${piece.id}`} />
+        </Titled>
+      );
     case "plugin":
       return (
         <Titled piece={piece}>

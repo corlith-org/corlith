@@ -1,5 +1,5 @@
 import { Link, router } from "@inertiajs/react";
-import type { ReactNode } from "react";
+import { useRef, type ReactNode } from "react";
 import { useLayout } from "../hooks/useLayout";
 import { useShared } from "../hooks/useShared";
 import { useTheme, useThemeStyles } from "../hooks/useTheme";
@@ -10,6 +10,7 @@ import { showsSidebar, wantedStyles } from "../lib/theme";
 import type { PageKind, Piece, ThemeProp, ZoneName } from "../types/contract";
 import { Button } from "./Button";
 import { FlashMessages } from "./FlashMessages";
+import { FocusRing } from "./FocusRing";
 import { LanguageSwitcher } from "./LanguageSwitcher";
 import { NavTree } from "./NavTree";
 import { Branding, menuLinks, PieceList } from "./Pieces";
@@ -110,8 +111,12 @@ export function SiteShell({ kind, children }: { kind: PageKind; children: ReactN
   const header = placed(all, "header");
   const navigation = placed(all, "navigation");
   const footer = placed(all, "footer");
+  // Corlith's focus indicator is drawn beside the themed root, never inside it.
+  const root = useRef<HTMLDivElement>(null);
   return (
+    <>
     <div
+      ref={root}
       className={cx("corlith-site", themed && "corlith-themed", ...theme.classes)}
       data-kind={kind}
       data-arrangement={arrangement}
@@ -169,5 +174,7 @@ export function SiteShell({ kind, children }: { kind: PageKind; children: ReactN
         )}
       </footer>
     </div>
+    <FocusRing root={root} />
+    </>
   );
 }

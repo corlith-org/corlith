@@ -803,13 +803,35 @@ pub async fn save(
     edit: EntityEdit,
     keep_outdated: bool,
 ) -> Result<Entity> {
+    save_moving(
+        ctx,
+        principal,
+        id,
+        expected_revision,
+        edit,
+        keep_outdated,
+        None,
+    )
+    .await
+}
+
+/// [`save`], making move `request` too (a content type with review stages).
+pub async fn save_moving(
+    ctx: &AppContext,
+    principal: &Principal,
+    id: Uuid,
+    expected_revision: Uuid,
+    edit: EntityEdit,
+    keep_outdated: bool,
+    request: Option<&crate::stages::items::MoveRequest>,
+) -> Result<Entity> {
     let stored = ctx.entities.get_raw(id).await?;
     let Some(original_id) = stored.translation_of else {
         return Err(Error::not_found(format!("{} entity", stored.entity_type)));
     };
     let saved = ctx
         .entity_access
-        .update(principal, id, expected_revision, edit)
+        .update_moving(principal, id, expected_revision, edit, request)
         .await?;
     let original = ctx.entities.get_raw(original_id).await?;
     let settings = ctx.languages.settings().await?;
@@ -858,6 +880,8 @@ mod tests {
             created_at: chrono::Utc::now(),
             updated_at: chrono::Utc::now(),
             translation_of: None,
+            stage: None,
+            pending: None,
         }
     }
 

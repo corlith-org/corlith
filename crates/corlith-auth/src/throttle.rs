@@ -46,6 +46,9 @@ pub(crate) const STEP_UP: &str = "step_up";
 pub(crate) const TWO_STEP: &str = "two_step";
 /// The `action` of second-step codes counted by the client's network.
 pub(crate) const TWO_STEP_NETWORK: &str = "two_step_network";
+/// The `action` of wrong second steps per account over a day (never cleared by a success:
+/// the day's failures cap how many authenticator codes are checked, fifteenth review F8).
+pub(crate) const TWO_STEP_DAY: &str = "two_step_day";
 
 const TABLE: &str = "login_attempts";
 
@@ -333,6 +336,17 @@ fn in_window(action: &str, by: By, value: &str, since: DateTime<Utc>) -> SelectS
         .and_where(Expr::col(by.column()).eq(value))
         .and_where(Expr::col("attempted_at").gt(stamp(since)))
         .to_owned()
+}
+
+/// How many attempts of `action` are recorded for `key` within `window` before `now`.
+pub(crate) async fn recent(
+    db: &Db,
+    action: &str,
+    key: &str,
+    window: Duration,
+    now: DateTime<Utc>,
+) -> Result<i64> {
+    count(db, action, By::Key, &bucket(key), cutoff(now, window)).await
 }
 
 async fn count(db: &Db, action: &str, by: By, value: &str, since: DateTime<Utc>) -> Result<i64> {

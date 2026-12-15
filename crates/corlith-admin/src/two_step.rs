@@ -6,8 +6,11 @@
 //! The rules live in the kernel (`corlith_kernel::two_step` for the pending sign-in and the
 //! session, `corlith_kernel::governance::two_step` for the gated, audited changes) and in
 //! `corlith-auth` (codes, throttling, storage); these handlers connect them to pages. A secret
-//! or recovery codes are only ever in the one response that shows them; every response of
-//! these routes is `no-store` and sends no `Referer`.
+//! or recovery codes are only ever in the one response that shows them — to the request that
+//! proved the password (and enrolment code, or current second factor) — and never again on a
+//! `GET` (fifteenth review F4); every response of these routes is `no-store`, sends no
+//! `Referer` and asks Inertia to encrypt the page in the browser's history (F5: the key is
+//! replaced at every sign-in and sign-out, `corlith_http::session::clear_history`).
 
 use std::time::Duration;
 
@@ -19,7 +22,7 @@ use corlith_auth::{RecoveryCodes, TwoStepSetup};
 use corlith_core::{Error, ValidationErrors};
 use corlith_http::session::{self, Flash, Session};
 use corlith_http::{HttpError, Inertia, Props};
-use corlith_kernel::two_step::{self as flow, CodeOutcome, Removed, SIGN_IN_AGAIN};
+use corlith_kernel::two_step::{self as flow, CodeOutcome, ProofOutcome, SIGN_IN_AGAIN};
 use corlith_kernel::{AppContext, Input, Principal};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -45,11 +48,21 @@ pub struct CodeInput {
     otp: String,
 }
 
-/// `{ password }`: the acting account's current password (step-up).
+/// `{ password, otp? }`: the acting account's current password and, when it has an
+/// authenticator, a current code of it or a recovery code (step-up; for a confirmation, the
+/// code of the new authenticator).
 #[derive(Debug, Deserialize)]
 pub struct PasswordInput {
     #[serde(default)]
     password: String,
+    #[serde(default)]
+    otp: Option<String>,
+}
+
+impl PasswordInput {
+    fn otp(&self) -> Option<&str> {
+        self.otp.as_deref()
+    }
 }
 
 /// No `Referer` from a page about credentials (`no-store` is set on the routes).
@@ -58,6 +71,11 @@ fn private(mut response: Response) -> Response {
         .headers_mut()
         .insert(REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
     response
+}
+
+/// A page about credentials: kept encrypted in the browser's history (F5).
+fn sealed(inertia: Inertia) -> Inertia {
+    inertia.encrypt_history(true)
 }
 
 fn client_ip(ctx: &AppContext, inertia: &Inertia) -> Option<std::net::IpAddr> {
@@ -182,6 +200,9 @@ pub async fn code(
         CodeOutcome::Failed => {
             Err(Error::invalid("otp", corlith_auth::TWO_STEP_INVALID_CODE).into())
         }
+        CodeOutcome::Locked => {
+            Err(Error::invalid("otp", corlith_auth::TWO_STEP_AUTHENTICATOR_LOCKED).into())
+        }
         CodeOutcome::Throttled(retry_after) => Err(throttled(retry_after).into()),
     }
 }
@@ -192,7 +213,33 @@ pub async fn cancel_sign_in(inertia: Inertia, session: Session) -> Result<Respon
 }
 
 // ---------------------------------------------------------------------------------------
-// Setting up an authenticator before the first session (a role requires one).
+// Setting up an authenticator before the first session (a role requires one): an enrolment
+// code first (mailed or issued, F2), then the authenticator.
+
+/// `Auth/TwoStepSetup`: `stage` is `proof` (an enrolment code is asked for; `mailed` says
+/// whether this sign-in sent one) or `setup` (a code of the new authenticator); `enrolment`
+/// holds the secret only in the response to the proof.
+async fn setup_view(
+    inertia: Inertia,
+    pending: &flow::PendingSignIn,
+    enrolment: Option<Value>,
+) -> Result<Response, HttpError> {
+    let stage = match pending.need() {
+        flow::Need::Proof => "proof",
+        _ => "setup",
+    };
+    Ok(private(
+        sealed(inertia)
+            .render(
+                "Auth/TwoStepSetup",
+                Props::new()
+                    .value("stage", stage)
+                    .value("mailed", pending.mailed())
+                    .value("enrolment", enrolment),
+            )
+            .await?,
+    ))
+}
 
 pub async fn setup_page(
     State(ctx): State<AppContext>,
@@ -200,26 +247,12 @@ pub async fn setup_page(
     session: Session,
 ) -> Result<Response, HttpError> {
     let ip = client_ip(&ctx, &inertia);
-    let pending = match flow::pending(&ctx, &session, flow::Need::Setup, ip).await {
-        Ok(pending) => pending,
-        Err(error) if is_gone(&error) => return sign_in_again(&inertia, &session).await,
-        Err(error) => return Err(error.into()),
-    };
-    let setup = match flow::pending_setup(&ctx, &session, ip).await {
-        Ok(setup) => setup,
-        Err(error) if is_gone(&error) => return sign_in_again(&inertia, &session).await,
-        Err(error) => return Err(error.into()),
-    };
-    let account = ctx.users.get(pending.user()).await?.username;
-    let enrolment = enrolment(&setup, &issuer(&ctx).await, &account);
-    Ok(private(
-        inertia
-            .render(
-                "Auth/TwoStepSetup",
-                Props::new().value("enrolment", enrolment),
-            )
-            .await?,
-    ))
+    match flow::pending_enrolment(&ctx, &session, ip).await {
+        // The secret is never shown again (F4): a setup in progress asks for its code.
+        Ok(pending) => setup_view(inertia, &pending, None).await,
+        Err(error) if is_gone(&error) => sign_in_again(&inertia, &session).await,
+        Err(error) => Err(error.into()),
+    }
 }
 
 pub async fn setup(
@@ -229,12 +262,31 @@ pub async fn setup(
     input: Input,
 ) -> Result<Response, HttpError> {
     let input: CodeInput = input.parse()?;
+    if input.otp.trim().is_empty() {
+        return Err(Error::invalid("otp", "is required").into());
+    }
     let ip = client_ip(&ctx, &inertia);
-    let pending = match flow::pending(&ctx, &session, flow::Need::Setup, ip).await {
+    let pending = match flow::pending_enrolment(&ctx, &session, ip).await {
         Ok(pending) => pending,
         Err(error) if is_gone(&error) => return sign_in_again(&inertia, &session).await,
         Err(error) => return Err(error.into()),
     };
+    if pending.need() == flow::Need::Proof {
+        return match flow::complete_proof(&ctx, &session, &input.otp, ip).await {
+            Ok(ProofOutcome::Setup(setup)) => {
+                let account = ctx.users.get(pending.user()).await?.username;
+                let enrolment = enrolment(&setup, &issuer(&ctx).await, &account);
+                let proved = flow::pending_enrolment(&ctx, &session, ip).await?;
+                setup_view(inertia, &proved, Some(enrolment)).await
+            }
+            Ok(ProofOutcome::Failed) => {
+                Err(Error::invalid("otp", corlith_auth::TWO_STEP_INVALID_CODE).into())
+            }
+            Ok(ProofOutcome::Throttled(retry_after)) => Err(throttled(retry_after).into()),
+            Err(error) if is_gone(&error) => sign_in_again(&inertia, &session).await,
+            Err(error) => Err(error.into()),
+        };
+    }
     let codes = match flow::complete_setup(&ctx, &session, &input.otp, ip).await {
         Ok(codes) => codes,
         Err(error) if is_gone(&error) => return sign_in_again(&inertia, &session).await,
@@ -245,7 +297,7 @@ pub async fn setup(
         None => home(&ctx, pending.user()).await?.to_owned(),
     };
     Ok(private(
-        inertia
+        sealed(inertia)
             .render(
                 "Auth/TwoStepCodes",
                 Props::new()
@@ -259,24 +311,25 @@ pub async fn setup(
 // ---------------------------------------------------------------------------------------
 // The account's own security page.
 
-/// The page, with a setup in progress in this browser and new codes when there are some.
+/// The page. `setup` is the secret of a setup this very request started (after the step-up),
+/// `codes` new recovery codes this request made: each shown in this one response only.
 async fn security(
     ctx: &AppContext,
     principal: &Principal,
     session: &Session,
     inertia: Inertia,
+    setup: Option<&TwoStepSetup>,
     codes: Option<&RecoveryCodes>,
 ) -> Result<Response, HttpError> {
     principal.require(ADMIN_ACCESS)?;
     let user = principal.user.as_ref().ok_or(Error::Unauthenticated)?;
     let status = ctx.users.two_step_status(user.id).await?;
-    let setup = flow::current_setup(ctx, session, user.id).await?;
-    let enrolment = match &setup {
+    let enrolment = match setup {
         Some(setup) => Some(enrolment(setup, &issuer(ctx).await, &user.username)),
         None => None,
     };
     Ok(private(
-        inertia
+        sealed(inertia)
             .render(
                 "Admin/Account/Security",
                 Props::new()
@@ -287,6 +340,7 @@ async fn security(
                             "enrolled_at": status.enrolled_at,
                             "recovery_codes_left": status.recovery_codes_left,
                             "required": ctx.users.two_step_required(user.id).await?,
+                            "setup_in_progress": flow::setup_in_progress(ctx, session, user.id).await?,
                         }),
                     )
                     .value("enrolment", enrolment)
@@ -302,7 +356,7 @@ pub async fn security_page(
     inertia: Inertia,
     session: Session,
 ) -> Result<Response, HttpError> {
-    security(&ctx, &principal, &session, inertia, None).await
+    security(&ctx, &principal, &session, inertia, None, None).await
 }
 
 pub async fn begin(
@@ -314,8 +368,15 @@ pub async fn begin(
 ) -> Result<Response, HttpError> {
     principal.require(ADMIN_ACCESS)?;
     let input: PasswordInput = input.parse()?;
-    flow::begin(&ctx, &session, &principal.actor(), &input.password).await?;
-    security(&ctx, &principal, &session, inertia, None).await
+    let setup = flow::begin(
+        &ctx,
+        &session,
+        &principal.actor(),
+        &input.password,
+        input.otp(),
+    )
+    .await?;
+    security(&ctx, &principal, &session, inertia, Some(&setup), None).await
 }
 
 pub async fn confirm(
@@ -326,15 +387,22 @@ pub async fn confirm(
     input: Input,
 ) -> Result<Response, HttpError> {
     principal.require(ADMIN_ACCESS)?;
-    let input: CodeInput = input.parse()?;
-    let codes = flow::confirm(&ctx, &session, &principal.actor(), &input.otp).await?;
-    security(&ctx, &principal, &session, inertia, Some(&codes)).await
+    let input: PasswordInput = input.parse()?;
+    let codes = flow::confirm(
+        &ctx,
+        &session,
+        &principal.actor(),
+        &input.password,
+        input.otp().unwrap_or_default(),
+    )
+    .await?;
+    security(&ctx, &principal, &session, inertia, None, Some(&codes)).await
 }
 
 /// `GET` of an address the security page's forms post to. Those posts answer the page itself
 /// (secrets and codes are in that one response), so the browser is left at the posted address:
 /// a reload, or the way back after a refused form (validation errors return to the previous
-/// address), comes here and is sent to the security page.
+/// address), comes here and is sent to the security page — which shows no secret (F4).
 pub async fn to_security(inertia: Inertia) -> Response {
     inertia.redirect(SECURITY)
 }
@@ -365,9 +433,15 @@ pub async fn recovery_codes(
 ) -> Result<Response, HttpError> {
     principal.require(ADMIN_ACCESS)?;
     let input: PasswordInput = input.parse()?;
-    let codes =
-        flow::replace_recovery_codes(&ctx, &session, &principal.actor(), &input.password).await?;
-    security(&ctx, &principal, &session, inertia, Some(&codes)).await
+    let codes = flow::replace_recovery_codes(
+        &ctx,
+        &session,
+        &principal.actor(),
+        &input.password,
+        input.otp(),
+    )
+    .await?;
+    security(&ctx, &principal, &session, inertia, None, Some(&codes)).await
 }
 
 pub async fn remove(
@@ -379,20 +453,15 @@ pub async fn remove(
 ) -> Result<Response, HttpError> {
     principal.require(ADMIN_ACCESS)?;
     let input: PasswordInput = input.parse()?;
-    match flow::remove(&ctx, &session, &principal.actor(), &input.password).await? {
-        Removed::SignedIn => done(&inertia, &session, "Two-step sign-in is off.", SECURITY).await,
-        Removed::SignedOut => {
-            session::flash(
-                &session,
-                Flash::info(
-                    "Your authenticator was removed. Your role requires two-step sign-in: log \
-                     in again to set up a new one.",
-                ),
-            )
-            .await?;
-            Ok(private(inertia.redirect(LOGIN)))
-        }
-    }
+    flow::remove(
+        &ctx,
+        &session,
+        &principal.actor(),
+        &input.password,
+        input.otp(),
+    )
+    .await?;
+    done(&inertia, &session, "Two-step sign-in is off.", SECURITY).await
 }
 
 // ---------------------------------------------------------------------------------------
@@ -423,6 +492,7 @@ pub async fn reset(
         &principal.actor(),
         id,
         Some(&input.password),
+        input.otp(),
     )
     .await?;
     let message = if had {

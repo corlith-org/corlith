@@ -79,3 +79,26 @@ describe("the focus ring is painted whatever a theme does (fourteenth review E2)
     expect(layered).toContain("transition-delay: 0s !important");
   });
 });
+
+describe("the focus indicator holds by construction (fifteenth review F3, F16)", () => {
+  const layered = protectLayers(css).join("\n");
+  const focusRule = /\.corlith-site :focus-visible\s*\{([^}]*)\}/.exec(layered)?.[1] ?? "";
+
+  it("does not let the focused element be moved away from its ring", () => {
+    for (const declaration of ["transform: none !important", "translate: none !important", "scale: none !important", "rotate: none !important"]) {
+      expect(focusRule).toContain(declaration);
+    }
+  });
+
+  it("keeps everything a theme paints in a stacking context below the indicator", () => {
+    const root = /\.corlith-site\s*\{([^}]*)\}/.exec(layered)?.[1] ?? "";
+    expect(root).toContain("isolation: isolate !important");
+    expect(root).toContain("z-index: 0 !important");
+    const ring = /\.corlith-focus-ring\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
+    expect(ring).toContain("position: fixed");
+    expect(ring).toContain("z-index: 2147483647");
+    expect(ring).toContain("pointer-events: none");
+    // Two tones: one of them contrasts with any colour under it.
+    expect(ring).toMatch(/0 0 0 2px #fff,\s*0 0 0 4px #000/);
+  });
+});

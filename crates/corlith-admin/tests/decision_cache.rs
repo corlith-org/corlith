@@ -328,6 +328,11 @@ fn every_configuration_writer_moves_the_decision_epoch() {
         "corlith-kernel/src/language/mod.rs",
         // Listings: `listing.*` through the authority gate.
         "corlith-kernel/src/listings.rs",
+        // Stage sets: `stage_set.*` through the authority gate.
+        "corlith-kernel/src/stages/config.rs",
+        // Search settings: `search.settings` through the authority gate (and its default,
+        // written once when the module is installed).
+        "corlith-kernel/src/search.rs",
         // The site's theme, theme settings and placements: written only under
         // `governance.lock()` (`themes::changes::use_theme`, `save_settings`,
         // `themes::placements::save`).

@@ -19,15 +19,20 @@ const STATUS_OPTIONS = [
   { value: "unpublished", label: "Unpublished" },
 ];
 
-export default function ContentIndex({ entity_type, bundles, items, filters }: ContentIndexProps) {
-  const [draft, setDraft] = useState(filters);
+export default function ContentIndex({ entity_type, bundles, items, filters, stages = [] }: ContentIndexProps) {
+  const [draft, setDraft] = useState({ ...filters, text: filters.text ?? "" });
   const path = contentUrl(entity_type);
   const bundleLabel = (name: string) => bundles.find((bundle) => bundle.name === name)?.label ?? name;
   const applyFilters = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
     router.get(buildUrl(path, draft), {}, { preserveState: true });
   };
-  const hasFilters = filters.bundle !== "" || filters.status !== "" || filters.q !== "";
+  const hasFilters =
+    filters.bundle !== "" ||
+    filters.status !== "" ||
+    filters.q !== "" ||
+    (filters.stage ?? "") !== "" ||
+    (filters.text ?? "") !== "";
   return (
     <>
       <PageHeader
@@ -49,6 +54,18 @@ export default function ContentIndex({ entity_type, bundles, items, filters }: C
               value={draft.q}
               onValueChange={(q) => {
                 setDraft({ ...draft, q });
+              }}
+            />
+          )}
+        </Field>
+        <Field id="filter-text" label="Search text" description="Words found in the title or the searched fields, most relevant first.">
+          {(control) => (
+            <TextInput
+              {...control}
+              type="search"
+              value={draft.text}
+              onValueChange={(text) => {
+                setDraft({ ...draft, text });
               }}
             />
           )}
@@ -79,6 +96,21 @@ export default function ContentIndex({ entity_type, bundles, items, filters }: C
             />
           )}
         </Field>
+        {stages.length > 0 && (
+          <Field id="filter-stage" label="Stage">
+            {(control) => (
+              <Select
+                {...control}
+                value={draft.stage ?? ""}
+                placeholder="Any stage"
+                options={stages.map((stage) => ({ value: stage.name, label: stage.label }))}
+                onValueChange={(stage) => {
+                  setDraft({ ...draft, stage });
+                }}
+              />
+            )}
+          </Field>
+        )}
         <div className="filters__actions">
           <Button type="submit">Filter</Button>
           {hasFilters && (

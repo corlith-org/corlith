@@ -361,7 +361,7 @@ async fn schedule_props(
 ) -> corlith_core::Result<Value> {
     let settings = editorial::settings(ctx).await?;
     let pending = schedule::pending_for(ctx, id).await?;
-    let revision = ctx.entities.get_raw(id).await?.revision_id;
+    let revision = ctx.entities.get_raw(id).await?.latest_revision_id();
     let at = |action: Action| {
         pending
             .iter()

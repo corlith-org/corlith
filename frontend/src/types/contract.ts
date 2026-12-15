@@ -226,6 +226,10 @@ export interface Revision {
   message: string;
   created_at: string;
   current: boolean;
+  /** The item's pending version (review stages). */
+  pending?: boolean;
+  /** The stage the revision was saved in (review stages). */
+  stage?: string | null;
 }
 
 export type PluginStatus = "installed" | "enabled" | "disabled" | "needs_review";
@@ -468,7 +472,11 @@ export interface ContentIndexProps {
   entity_type: string;
   bundles: Bundle[];
   items: Paginated<EntitySummary>;
-  filters: { bundle: string; status: string; q: string };
+  /** `q` matches titles; `text` searches the indexed text (most relevant first); `stage`: the
+   * review stage filter (only when the type has stage sets; empty while `text` is searched). */
+  filters: { bundle: string; status: string; q: string; stage?: string; text?: string };
+  /** The stages of the stage sets covering the type's content types (empty: none). */
+  stages?: { name: string; label: string }[];
 }
 
 export interface ContentFormProps {
@@ -497,6 +505,8 @@ export interface ContentFormProps {
   schedule?: ScheduleState | null;
   /** When the form adds or edits a translation: of which item, into which language. */
   translation?: TranslationFormState | null;
+  /** The item's review stage, its moves and history (`null`: the content type has no stages). */
+  stages?: ContentStageState | null;
 }
 
 // ---------------------------------------------------------------------------------------
@@ -697,6 +707,126 @@ export interface ContentRevisionsProps {
   revisions: Revision[];
 }
 
+// ---------------------------------------------------------------------------------------
+// Review stages
+// ---------------------------------------------------------------------------------------
+
+/** A stage as the admin shows it: items whose current version is in a live stage are published. */
+export interface StageView {
+  name: string;
+  label: string;
+  live: boolean;
+}
+
+/** One stage of a stage set as stored. */
+export type StageDefinition = StageView;
+
+/** One allowed move of a stage set: from any of `from` to `to`. */
+export interface StageMoveDefinition {
+  name: string;
+  label: string;
+  from: string[];
+  to: string;
+  /** The own-work rule: whoever changed the version since it was last live may not make it. */
+  not_by_author: boolean;
+  note_required: boolean;
+}
+
+/** A stage set (`stage_set.<name>`). */
+export interface StageSet {
+  name: string;
+  label: string;
+  description: string;
+  stages: StageDefinition[];
+  /** Where new items and new versions of published items begin (a stage that is not live). */
+  start: string;
+  moves: StageMoveDefinition[];
+  /** The content types (bundles of `content`) whose items pass through these stages. */
+  bundles: string[];
+  /** The move a publish schedule makes. */
+  scheduled_publish?: string | null;
+  /** The move an unpublish schedule makes. */
+  scheduled_unpublish?: string | null;
+}
+
+/** A move the user may make on an item now. */
+export interface MoveView {
+  name: string;
+  label: string;
+  to: StageView;
+  /** `latest`: the pending version, else the current one; `live`: the published version. */
+  version: "latest" | "live";
+  note_required: boolean;
+  /** The own-work rule applies and the user changed the version: someone else must make it. */
+  own_work: boolean;
+}
+
+/** One entry of an item's stage history. */
+export interface StageHistoryEntry {
+  revision_id: string;
+  at: string;
+  author_id: string | null;
+  author: string | null;
+  from: StageView | null;
+  to: StageView;
+  kind: "move" | "save" | "created";
+  note: string;
+  pending: boolean;
+  current: boolean;
+}
+
+/** The `stages` prop of `Admin/Content/Form` (`null`: the content type has no stages). */
+export interface ContentStageState {
+  set: string;
+  set_label: string;
+  /** The current version's stage (a new item: the starting stage). */
+  stage: StageView;
+  /** A newer version waiting while the published one stays public. */
+  pending: { revision_id: string; stage: StageView } | null;
+  latest_revision_id: string | null;
+  moves: MoveView[];
+  /** Newest first. */
+  history: StageHistoryEntry[];
+}
+
+export interface StagesIndexProps {
+  sets: StageSet[];
+  max_sets: number;
+}
+
+export interface StageContentType {
+  name: string;
+  label: string;
+  /** The stage set covering the content type now. */
+  set: string | null;
+}
+
+export interface StagesFormProps {
+  set: StageSet | null;
+  content_types: StageContentType[];
+  limits: { max_stages: number; max_moves: number; max_label: number };
+}
+
+/** One item of the review queue. */
+export interface QueueItem {
+  id: string;
+  bundle: string;
+  title: string;
+  langcode: string;
+  translation_of: string | null;
+  set: string;
+  stage: StageView;
+  /** The waiting version is a pending one (the item is published meanwhile). */
+  pending: boolean;
+  updated_at: string;
+  moves: MoveView[];
+  edit_url: string;
+}
+
+export interface StagesQueueProps {
+  items: QueueItem[];
+}
+
 /** One referencing entity on `Admin/Content/References`. */
 export interface ReferrerView {
   id: string;
@@ -892,23 +1022,35 @@ export interface LoginPayload {
   password: string;
 }
 
-/** `POST /login/two-step`, `/login/two-step/setup` and `/admin/account/security/two-step/confirm`. */
+/** `POST /login/two-step` and `/login/two-step/setup`. */
 export interface TwoStepPayload {
-  /** A six-digit authenticator code, or (sign-in only) a recovery code. */
+  /** A six-digit authenticator code, a recovery code (sign-in) or an enrolment code (setup). */
   otp: string;
 }
 
-/** A request that asks for the account's current password again (step-up). */
+/**
+ * A request that asks for the account's current password again (step-up) and, when the account
+ * has an authenticator, a current code of it or a recovery code. A confirmation of a new
+ * authenticator (`/admin/account/security/two-step/confirm`) sends the new app's code.
+ */
 export interface PasswordPayload {
   password: string;
+  otp?: string;
 }
 
 /** `Auth/TwoStep`: nothing but the form. */
 export type TwoStepProps = Record<string, never>;
 
-/** `Auth/TwoStepSetup`: the role requires two-step sign-in and the account has none yet. */
+/**
+ * `Auth/TwoStepSetup`: the role requires two-step sign-in and the account has none yet. First
+ * an enrolment code (`stage: "proof"`: mailed to the account's address when `mailed`, otherwise
+ * issued by an administrator), then the authenticator (`stage: "setup"`), whose secret is in
+ * `enrolment` in the one response to the proof only.
+ */
 export interface TwoStepSetupProps {
-  enrolment: TwoStepEnrolment;
+  stage: "proof" | "setup";
+  mailed: boolean;
+  enrolment: TwoStepEnrolment | null;
 }
 
 /** `Auth/TwoStepCodes`: the answer to a completed setup. */
@@ -923,10 +1065,12 @@ export interface AccountSecurityProps {
     enrolled: boolean;
     enrolled_at: string | null;
     recovery_codes_left: number;
-    /** One of the account's roles requires two-step sign-in. */
+    /** One of the account's roles requires two-step sign-in (it can be replaced, not removed). */
     required: boolean;
+    /** This browser started setting up a new authenticator that may still be confirmed. */
+    setup_in_progress: boolean;
   };
-  /** A new authenticator this browser started setting up. */
+  /** The new authenticator's secret, in the one response that started its setup. */
   enrolment: TwoStepEnrolment | null;
   /** New recovery codes, in the one response that made them. */
   recovery_codes: string[] | null;
@@ -1001,6 +1145,9 @@ export interface ContentPayload {
   keep_outdated?: boolean;
   /** The language a new translation was translated from (the original's when absent). */
   source?: string;
+  /** A move to make with the save (review stages), and its note. */
+  move?: string;
+  note?: string;
 }
 
 export interface UserPayload {
@@ -1875,6 +2022,11 @@ export interface ListingResultsPage {
   page_size: number;
   pages: number | null;
   more: boolean;
+  /**
+   * While access hooks decide (no total), the next page's sealed continuation, sent back as
+   * `after`: later pages are reached one after the other, never by number.
+   */
+  next?: string | null;
 }
 
 export type ListingParameter = { kind: "term"; id: string; title: string } | { kind: "author"; id: string };
@@ -2046,6 +2198,8 @@ export interface ApiTokensProps {
   lifetime: { default_days: number; max_days: number };
   /** The token just made: its text, shown this once. */
   created: { token: string; record: ApiTokenRow } | null;
+  /** The account has an authenticator: making a token also needs a code of it. */
+  second_step: boolean;
 }
 
 export interface ApiTokenPayload {
@@ -2055,6 +2209,7 @@ export interface ApiTokenPayload {
   /** `null`: everything the account may do. */
   scopes: string[] | null;
   password: string;
+  otp?: string;
 }
 
 // ---------------------------------------------------------------------------------------
@@ -2077,7 +2232,7 @@ export type ZoneName =
 export type Arrangement = "single" | "sidebar_start" | "sidebar_end" | "two_sidebars";
 
 /** The kinds of public page a theme arranges. */
-export type PageKind = "home" | "item" | "term" | "listing" | "error" | "account";
+export type PageKind = "home" | "item" | "term" | "listing" | "search" | "error" | "account";
 
 export interface ThemeLogo {
   url: string;
@@ -2105,7 +2260,16 @@ export type Piece =
   | ContentPiece
   | { kind: "terms"; id: string; title: string | null; terms: { id: string; title: string; href: string }[] }
   | ListingPiece
+  | SearchPiece
   | { kind: "plugin"; id: string; title: string | null; items: { text: string; href: string | null }[] };
+
+/** The site search form in a zone: it sends visitors to the search page (`action`). */
+export interface SearchPiece {
+  kind: "search";
+  id: string;
+  title: string | null;
+  action: string;
+}
 
 /** The `theme` shared prop. */
 export interface ThemeProp {
@@ -2197,6 +2361,7 @@ export type PieceSpec =
   | { kind: "content"; item: string }
   | { kind: "terms"; set: string; limit: number }
   | { kind: "listing"; listing: string; limit: number }
+  | { kind: "search" }
   | { kind: "plugin"; plugin: string; name: string };
 
 export type PieceKind = PieceSpec["kind"];
@@ -2247,4 +2412,121 @@ export interface PlacementsIndexProps {
 
 export interface PlacementsPayload {
   placements: PlacementInput[];
+}
+
+// -- Search -----------------------------------------------------------------------------------
+
+/** A piece of shown text: `mark` when it holds a searched word. Always text, never markup. */
+export interface SearchSegment {
+  text: string;
+  mark?: boolean;
+}
+
+/** One search result, as the searcher may see it. */
+export interface SearchResult {
+  /** The item. */
+  id: string;
+  entity_type: string;
+  bundle: string;
+  langcode: string;
+  title: SearchSegment[];
+  snippet: SearchSegment[];
+  /** The item's address for this visitor. */
+  href?: string;
+}
+
+/** `Site/Search`: one page of search results. */
+export interface SiteSearchProps {
+  layout?: Layout;
+  search: {
+    /** What the visitor typed (bounded), echoed as text. */
+    query: string;
+    /** Where the form sends its `GET` (the page's language prefix included). */
+    action: string;
+    /** Seconds to wait before searching again, when the visitor searched too often. */
+    throttled: number | null;
+  };
+  found: {
+    items: SearchResult[];
+    terms: string[];
+    total: number;
+    /** From 1. */
+    page: number;
+    page_size: number;
+    pages: number;
+    more: boolean;
+  };
+}
+
+/** The search settings (`search.settings`). */
+export interface SearchSettingsDocument {
+  /** `<entity type>.<bundle>` → fields indexed beside the title. */
+  fields: Record<string, string[]>;
+  /** `<entity type>.<bundle>` not searched. */
+  excluded: string[];
+  page_size: number;
+}
+
+export interface SearchRebuildStatus {
+  state: "queued" | "running" | "done" | "failed";
+  total: number;
+  done: number;
+  started_at: string | null;
+  finished_at: string | null;
+  error: string | null;
+}
+
+export interface SearchStatus {
+  index: string;
+  documents: number;
+  rebuild: SearchRebuildStatus | null;
+}
+
+/** `Admin/Search/Index`. */
+export interface AdminSearchProps {
+  settings: SearchSettingsDocument;
+  options: {
+    bundles: {
+      key: string;
+      entity_type: string;
+      bundle: string;
+      label: string;
+      fields: { name: string; label: string; field_type: string }[];
+      /** Field access or load handlers exist: only titles are matched. */
+      title_only: boolean;
+    }[];
+    limits: { max_fields: number; max_page_size: number };
+  };
+  status: SearchStatus;
+}
+
+// -- Operational events -----------------------------------------------------------------------
+
+export type EventSeverity = "info" | "warning" | "error";
+
+/** One stored operational event: every string is untrusted text, already redacted. */
+export interface StoredEvent {
+  id: string;
+  at: string;
+  severity: EventSeverity;
+  source: string;
+  code: string;
+  message: string;
+  detail: Record<string, string>;
+}
+
+/** `Admin/Events/Index`. */
+export interface EventsIndexProps {
+  events: Paginated<StoredEvent>;
+  filters: { severity: string; source: string; since: string; q: string };
+  severities: string[];
+  sources: string[];
+  ranges: string[];
+  audit_url: string;
+}
+
+/** `Admin/Events/Show`. */
+export interface EventShowProps {
+  event: StoredEvent;
+  audit_url: string;
 }

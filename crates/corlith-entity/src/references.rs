@@ -223,6 +223,8 @@ mod tests {
             created_at: now(),
             updated_at: now(),
             translation_of: None,
+            stage: None,
+            pending: None,
         };
         let rows = index_rows(&entity, &bundle, &FieldTypeRegistry::new());
         let summary: Vec<(&str, u32, Uuid)> = rows
@@ -314,6 +316,8 @@ mod tests {
             created_at: now(),
             updated_at: now(),
             translation_of: None,
+            stage: None,
+            pending: None,
         };
         let rows: Vec<(u32, Uuid)> = index_rows(&entity, &bundle, &types)
             .iter()

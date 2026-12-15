@@ -13,6 +13,10 @@
 //!   transaction, so writes that check whether a path is free and then take it are serialized
 //!   across processes on every backend (fourteenth review E7: a path is unique across the
 //!   site-wide slot and the language slot it reaches, which no single unique key expresses).
+//! * `path_claims`: the paths another part of the site answers before aliases — a listing's
+//!   page path, one segment below it when it takes an address parameter, `<path>/feed` when it
+//!   has a feed (`crate::store::Claim`) — written under the same lock, so no alias, redirect or
+//!   other claim is stored at a path a claim covers (fifteenth review F7).
 
 use corlith_db::schema::{
     Check, Column, ColumnDefault, Index, Migration, Sql, Step, Table, Type, Unique,
@@ -29,6 +33,7 @@ pub const ALIASES: &str = "path_aliases";
 pub const REDIRECTS: &str = "path_redirects";
 pub const METADATA: &str = "page_metadata";
 pub const WRITE_LOCK: &str = "path_write_lock";
+pub const CLAIMS: &str = "path_claims";
 
 /// The language slot of everything until translations exist.
 pub const NO_LANGUAGE: &str = "und";
@@ -103,6 +108,16 @@ const WRITE_LOCK_TABLE: Table = Table::new(WRITE_LOCK)
     .primary_key(&["id"])
     .checks(&[Check::new("path_write_lock_single_row", "id = 1")]);
 
+const CLAIM_TABLE: Table = Table::new(CLAIMS)
+    .columns(&[
+        Column::new("path", text(255)),
+        Column::new("owner", text(128)),
+        Column::new("parameter", Type::Bool).default(ColumnDefault::Bool(false)),
+        Column::new("feed", Type::Bool).default(ColumnDefault::Bool(false)),
+    ])
+    .primary_key(&["path"])
+    .uniques(&[Unique::new("path_claims_owner_key", &["owner"])]);
+
 /// The lock row exists from the start, so locking is a plain row update everywhere.
 const SEED_WRITE_LOCK: &str = "INSERT INTO path_write_lock (id, writes) VALUES (1, 0)";
 
@@ -134,6 +149,11 @@ pub const SCHEMA: &[Migration] = &[
             },
         ],
     ),
+    Migration::new(
+        PROVIDER,
+        "0003_path_claims",
+        &[Step::CreateTable(CLAIM_TABLE)],
+    ),
 ];
 
 #[cfg(test)]
@@ -146,8 +166,9 @@ mod tests {
     #[test]
     fn schema_renders_on_every_dialect() {
         for dialect in [Dialect::Postgres, Dialect::MySql, Dialect::Sqlite] {
-            // Four statements for the tables, two for the write lock and its row.
-            assert_eq!(render(SCHEMA, dialect).expect("valid").len(), 6);
+            // Four statements for the tables, two for the write lock and its row, one for the
+            // path claims.
+            assert_eq!(render(SCHEMA, dialect).expect("valid").len(), 7);
         }
     }
 }

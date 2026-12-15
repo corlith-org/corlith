@@ -113,6 +113,7 @@ describe("Admin/Placements/Index", () => {
       ["content", "feature"],
       ["terms", "feature"],
       ["plugin", "feature"],
+      ["search", "feature"],
     ] as const) {
       fireEvent.change(kind, { target: { value } });
       fireEvent.change(zone, { target: { value: zoneName } });
@@ -130,9 +131,11 @@ describe("Admin/Placements/Index", () => {
     fireEvent.change(feature.getByRole("spinbutton", { name: "How many results" }), { target: { value: "3" } });
     fireEvent.change(feature.getByRole("combobox", { name: "Plugin" }), { target: { value: "events" } });
     fireEvent.change(feature.getByRole("textbox", { name: "The plugin's piece" }), { target: { value: "upcoming" } });
+    expect(feature.getByText(/A search box that sends visitors to the search page/)).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Save the pieces" }));
     const saved = (visit(visits).data as { placements: PlacementInput[] }).placements;
-    expect(saved.map((p) => p.id)).toEqual(["branding", "menu", "listing", "content", "terms", "plugin"]);
+    expect(saved.map((p) => p.id)).toEqual(["branding", "menu", "listing", "content", "terms", "plugin", "search"]);
+    expect(nth(saved, 6).piece).toEqual({ kind: "search" });
     expect(nth(saved, 0).piece).toEqual({ kind: "branding", show_logo: false });
     expect(nth(saved, 1).piece).toEqual({ kind: "menu", menu: "main" });
     expect(nth(saved, 2).piece).toEqual({ kind: "listing", listing: "news", limit: 3 });

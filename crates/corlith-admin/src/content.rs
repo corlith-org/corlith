@@ -15,6 +15,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
+use corlith_kernel::stages::items::MoveRequest;
+
 use crate::permissions::ADMIN_ACCESS;
 use crate::support::{Params, bundle, done, entity_type, offset, parse_id, text};
 use crate::view::{
@@ -47,6 +49,11 @@ pub(crate) struct EntityInput {
     /// The language a new translation was translated from (the original's when absent).
     #[serde(default)]
     source: Option<String>,
+    /// A move to make with the save (a content type with review stages), and its note.
+    #[serde(default, rename = "move")]
+    stage_move: Option<String>,
+    #[serde(default)]
+    note: Option<String>,
 }
 
 impl EntityInput {
@@ -57,6 +64,12 @@ impl EntityInput {
             .map(str::trim)
             .filter(|source| !source.is_empty())
             .map(str::to_owned)
+    }
+
+    /// The move the form asks for, if any.
+    pub(crate) fn move_request(&self) -> Option<MoveRequest> {
+        let name = self.stage_move.as_deref().map(str::trim).unwrap_or("");
+        (!name.is_empty()).then(|| MoveRequest::new(name, self.note.clone().unwrap_or_default()))
     }
 
     pub(crate) fn edit(self) -> (EntityEdit, Option<String>) {
@@ -193,7 +206,8 @@ pub async fn index(
     principal.require(ADMIN_ACCESS)?;
     let entity_type = entity_type(&ctx, &kind)?;
     let bundles = ctx.bundles.list(&entity_type).await?;
-    let mut filters = json!({ "bundle": "", "status": "", "q": text(&params, "q") });
+    let mut filters =
+        json!({ "bundle": "", "status": "", "stage": "", "q": text(&params, "q"), "text": "" });
     let mut query = EntityQuery::new(entity_type.clone());
     let bundle = text(&params, "bundle");
     if let Some(found) = bundles.iter().find(|b| b.name.as_str() == bundle) {
@@ -213,6 +227,103 @@ pub async fn index(
     if !q.is_empty() {
         query = query.title_contains(q);
     }
+    // Review stages: the stages of the sets covering this type's bundles. An item matches by
+    // its current stage, or — for those who may view every unpublished item of the type — by
+    // its pending version's stage too (whether a published item has one is not shown to
+    // anyone else).
+    let sets = ctx.stages.sets().await?;
+    let mut stage_filters: Vec<Value> = Vec::new();
+    for set in sets.iter().filter(|set| {
+        entity_type.as_str() == corlith_kernel::stages::STAGED_TYPE
+            && set
+                .bundles
+                .iter()
+                .any(|b| bundles.iter().any(|bundle| &bundle.name == b))
+    }) {
+        for stage in &set.stages {
+            if !stage_filters
+                .iter()
+                .any(|known| known["name"] == json!(stage.name))
+            {
+                stage_filters.push(json!({ "name": stage.name, "label": stage.label }));
+            }
+        }
+    }
+    let stage = text(&params, "stage");
+    if stage_filters
+        .iter()
+        .any(|known| known["name"] == json!(stage))
+    {
+        let current = Restriction::Stages(vec![stage.clone()]);
+        let unpublished = corlith_kernel::access::view_permission(entity_type.as_str(), false);
+        query = query.restrict(if principal.can(&unpublished) {
+            Restriction::AnyOf(vec![
+                current,
+                Restriction::PendingStages(vec![stage.clone()]),
+            ])
+        } else {
+            current
+        });
+        filters["stage"] = json!(stage);
+    }
+    // Full-text search: the items whose text the principal may see holds every word, most
+    // relevant first (every result through the item's own view decision, as on the search
+    // page); every language, each item once as its original. The index holds current versions
+    // only, so the stage filter (which may match a pending version's stage) is not combined
+    // with it: a text search lists every stage, and says so by clearing the filter.
+    let words = text(&params, "text");
+    if !words.is_empty() && corlith_search::settings::SEARCHED_TYPES.contains(&entity_type.as_str())
+    {
+        filters["text"] = json!(words);
+        filters["stage"] = json!("");
+        let parts = inertia.parts();
+        let client =
+            corlith_kernel::client::request_client_ip(&ctx, &parts.extensions, &parts.headers);
+        ctx.search.admit(&principal, client).map_err(|wait| {
+            Error::invalid(
+                "text",
+                format!(
+                    "too many searches; try again in {} seconds",
+                    wait.as_secs().saturating_add(1)
+                ),
+            )
+        })?;
+        let page_number = offset(&params) / u64::from(PAGE_SIZE);
+        let found = corlith_kernel::search::run(
+            &ctx,
+            &principal,
+            &corlith_kernel::search::Request {
+                text: &words,
+                page: page_number,
+                page_size: Some(PAGE_SIZE),
+                languages: corlith_kernel::search::Languages::Every,
+                entity_type: Some(entity_type.as_str()),
+                bundle: filters["bundle"].as_str().filter(|b| !b.is_empty()),
+                status: published,
+            },
+        )
+        .await?;
+        let ids: Vec<uuid::Uuid> = found.hits.iter().map(|hit| hit.item_id).collect();
+        let mut originals = ctx.entities.get_many_raw(&ids).await?;
+        originals.sort_by_key(|item| ids.iter().position(|id| *id == item.id));
+        let items = Paginated::new(
+            entity_summaries(&ctx, &originals).await?,
+            found.total,
+            u64::from(PAGE_SIZE),
+            found.page * u64::from(PAGE_SIZE),
+        );
+        return inertia
+            .render(
+                "Admin/Content/Index",
+                Props::new()
+                    .value("entity_type", &entity_type)
+                    .value("bundles", bundle_views(&bundles))
+                    .value("items", items)
+                    .value("stages", stage_filters)
+                    .value("filters", filters),
+            )
+            .await;
+    }
     // Exactly the items the principal may view (own drafts included), counted the same way.
     let page = ctx
         .entity_access
@@ -226,6 +337,7 @@ pub async fn index(
                 .value("entity_type", &entity_type)
                 .value("bundles", bundle_views(&bundles))
                 .value("items", items)
+                .value("stages", stage_filters)
                 .value("filters", filters),
         )
         .await
@@ -317,7 +429,20 @@ pub(crate) async fn form(
         )
         .await?
     };
+    // The item's review stage, its moves and its history (or the starting stage of a new one;
+    // a translation being added begins there too, its moves made once it is saved).
+    let mut stages = match (&entity, adding_translation) {
+        (Some(entity), false) => {
+            let stored = ctx.entities.get_raw(entity.summary.id).await?;
+            crate::stages::form_prop(ctx, principal, bundle_definition, Some(&stored)).await?
+        }
+        _ => crate::stages::form_prop(ctx, principal, bundle_definition, None).await?,
+    };
+    if adding_translation && let Value::Object(stages) = &mut stages {
+        stages.insert("moves".to_owned(), json!([]));
+    }
     let mut props = Props::new()
+        .value("stages", stages)
         .value("bundle", bundle)
         .value("entity", entity)
         .value("entry_form", entry_form)
@@ -353,6 +478,7 @@ pub async fn create(
         )
         .await?;
     let form_name = input.form_name();
+    let request = input.move_request();
     let (mut edit, _) = input.edit();
     edit.fields = offered_fields(
         &ctx,
@@ -365,11 +491,12 @@ pub async fn create(
     .await
     .map_err(entity_errors)?;
     // The form sets the alias itself, after the save (`content_paths`).
-    let entity = corlith_kernel::paths::by_form(ctx.entity_access.create(
+    let entity = corlith_kernel::paths::by_form(ctx.entity_access.create_moving(
         &principal,
         entity_type.clone(),
         bundle.name,
         edit,
+        request.as_ref(),
     ))
     .await
     .map_err(entity_errors)?;
@@ -393,12 +520,15 @@ pub async fn edit_form(
 ) -> Result<Response, HttpError> {
     let entity_type = entity_type(&ctx, &kind)?;
     let stored = load(&ctx, &principal, &entity_type, &id, Operation::Update).await?;
+    // An item with review stages is edited in its latest version (its pending one, for those
+    // who may view the item unpublished).
+    let (stored, latest) = ctx.entity_access.load_latest(&principal, stored.id).await?;
     let bundle = ctx.bundles.get(&stored.entity_type, &stored.bundle).await?;
     // Only the fields the principal may see: a field they cannot see is neither shown nor
     // offered (field access; eleventh review B5), its files neither described nor signed.
     let entity = ctx
         .display
-        .restrict(&principal, &stored, &stored, &bundle)
+        .restrict(&principal, &latest, &stored, &bundle)
         .await?;
     let media = ctx.media.page_media(&bundle, &entity.fields).await?;
     let entry_form = entry_form_prop(
@@ -437,8 +567,11 @@ pub async fn update(
     let input: EntityInput = input.parse()?;
     let form_name = input.form_name();
     let keep_outdated = input.keep_outdated;
+    let request = input.move_request();
     let (mut edit, revision) = input.edit();
-    // Held to the form: what it does not offer keeps the stored value (`entity` is as stored).
+    // Held to the form: what it does not offer keeps the stored value (`entity` is the latest
+    // version as stored: the pending one of an item in review stages).
+    let (_, entity) = ctx.entity_access.load_latest(&principal, entity.id).await?;
     let bundle = ctx.bundles.get(&entity.entity_type, &entity.bundle).await?;
     edit.fields = offered_fields(
         &ctx,
@@ -458,18 +591,19 @@ pub async fn update(
     // A translation's save also records that it is current again (unless kept outdated).
     let saved = corlith_kernel::paths::by_form(async {
         if entity.is_translation() {
-            corlith_kernel::language::translation::save(
+            corlith_kernel::language::translation::save_moving(
                 &ctx,
                 &principal,
                 entity.id,
                 revision,
                 edit,
                 keep_outdated,
+                request.as_ref(),
             )
             .await
         } else {
             ctx.entity_access
-                .update(&principal, entity.id, revision, edit)
+                .update_moving(&principal, entity.id, revision, edit, request.as_ref())
                 .await
         }
     })
@@ -604,6 +738,10 @@ struct RevisionView {
     message: String,
     created_at: chrono::DateTime<chrono::Utc>,
     current: bool,
+    /// The item's pending version (review stages).
+    pending: bool,
+    /// The stage the revision was saved in (review stages).
+    stage: Option<String>,
 }
 
 pub async fn revisions(
@@ -614,11 +752,20 @@ pub async fn revisions(
 ) -> Result<Response, HttpError> {
     let entity_type = entity_type(&ctx, &kind)?;
     let entity = load(&ctx, &principal, &entity_type, &id, Operation::Update).await?;
-    let revisions = ctx.entities.revisions(entity.id).await?;
+    let mut revisions = ctx.entities.revisions(entity.id).await?;
+    // A pending version's revisions only for those who may view the item unpublished.
+    let hidden = ctx
+        .entity_access
+        .hidden_revisions(&principal, &entity, &revisions)
+        .await?;
+    revisions.retain(|revision| !hidden.contains(&revision.id));
+    let pending = entity.pending.as_ref().map(|pending| pending.revision_id);
     let authors = usernames(&ctx, revisions.iter().map(|r| r.author_id)).await?;
     let revisions: Vec<RevisionView> = revisions
         .into_iter()
         .map(|revision| RevisionView {
+            pending: Some(revision.id) == pending,
+            stage: revision.stage.clone(),
             current: revision.id == entity.revision_id,
             author: revision.author_id.and_then(|id| authors.get(&id).cloned()),
             id: revision.id,

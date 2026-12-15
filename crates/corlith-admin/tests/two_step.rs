@@ -523,7 +523,8 @@ async fn attack_a_password_reset_skips_no_second_step(db: Db) {
 /// The security page's forms are answered by the page itself, so the browser stays at the
 /// address it posted to: a refused code goes back there (found by `frontend/e2e/two-step.spec.ts`,
 /// which met a 405), and so does a reload. Each such address leads to the security page, which
-/// still shows the setup and the error.
+/// shows the error and that a setup is in progress — never its secret again (fifteenth review
+/// F4: the secret is in the response to the start alone).
 #[corlith_db::test]
 async fn the_way_back_from_a_refused_code_is_the_security_page(db: Db) {
     let app = app(db).await;
@@ -535,7 +536,7 @@ async fn the_way_back_from_a_refused_code_is_the_security_page(db: Db) {
         &mut client,
         Method::POST,
         "/admin/account/security/two-step/confirm",
-        json!({ "otp": "000000" }),
+        json!({ "password": PASSWORD, "otp": "000000" }),
         posted,
     )
     .await;
@@ -553,10 +554,12 @@ async fn the_way_back_from_a_refused_code_is_the_security_page(db: Db) {
         shown.props["errors"]["otp"],
         json!("This code is not valid.")
     );
-    assert!(
-        shown.props["enrolment"].is_object(),
-        "the setup is still shown"
+    assert_eq!(
+        shown.props["enrolment"],
+        Value::Null,
+        "F4: the secret is not shown again"
     );
+    assert_eq!(shown.props["two_step"]["setup_in_progress"], json!(true));
 }
 
 /// Begin a setup on the security page; the enrolment the page shows.
@@ -615,25 +618,29 @@ async fn the_security_page_sets_up_replaces_and_removes_an_authenticator(db: Db)
             .starts_with("otpauth://totp/")
     );
     assert!(enrolment["qr"]["size"].as_u64().expect("size") >= 21);
-    // Shown again (after a failed confirmation) to this browser only.
+    // Never shown again, not even to this browser (fifteenth review F4): it knows a setup
+    // is in progress.
     let again = client.inertia_get(SECURITY).await.page();
-    assert_eq!(again.props["enrolment"]["secret"], enrolment["secret"]);
+    assert_eq!(again.props["enrolment"], Value::Null);
+    assert_eq!(again.props["two_step"]["setup_in_progress"], json!(true));
     let secret = secret_of(&enrolment);
+    let refused = send(
+        &mut client,
+        Method::POST,
+        "/admin/account/security/two-step/confirm",
+        json!({ "password": PASSWORD, "otp": "123" }),
+        SECURITY,
+    )
+    .await;
     assert_eq!(
-        otp_error(
-            &mut client,
-            "/admin/account/security/two-step/confirm",
-            "123",
-            SECURITY
-        )
-        .await,
-        corlith_auth::TWO_STEP_INVALID_CODE
+        errors_after(&mut client, &refused, SECURITY).await["otp"],
+        json!(corlith_auth::TWO_STEP_INVALID_CODE)
     );
 
     let confirmed = post(
         &mut client,
         "/admin/account/security/two-step/confirm",
-        json!({ "otp": code(&secret, 0) }),
+        json!({ "password": PASSWORD, "otp": code(&secret, 0) }),
     )
     .await;
     assert_eq!(confirmed.status, StatusCode::OK, "{}", confirmed.text());
@@ -654,23 +661,26 @@ async fn the_security_page_sets_up_replaces_and_removes_an_authenticator(db: Db)
             .contains(enrolment["secret"].as_str().expect("secret"))
     );
 
-    // New recovery codes replace the old ones.
+    // New recovery codes replace the old ones (the step-up now includes a second-step code,
+    // fifteenth review F10: the next step's, the confirmation used this one).
     let replaced = post(
         &mut client,
         "/admin/account/security/recovery-codes",
-        json!({ "password": PASSWORD }),
+        json!({ "password": PASSWORD, "otp": code(&secret, 1) }),
     )
     .await;
     assert_eq!(replaced.status, StatusCode::OK, "{}", replaced.text());
     let new_codes = replaced.page().props["recovery_codes"].clone();
     assert_ne!(new_codes, codes);
 
-    // Removal: two-step sign-in is off, this browser stays signed in.
+    // Removal (with a recovery code as the second step): two-step sign-in is off, this
+    // browser stays signed in.
+    let recovery = new_codes[0].as_str().expect("a code").to_owned();
     let removed = send(
         &mut client,
         Method::DELETE,
         "/admin/account/security/two-step",
-        json!({ "password": PASSWORD }),
+        json!({ "password": PASSWORD, "otp": recovery }),
         SECURITY,
     )
     .await;
@@ -854,11 +864,28 @@ async fn attack_skipping_the_setup_a_role_requires(db: Db) {
     assert_redirect(&wrong_door, 302, "/login");
     assert_eq!(signed_in(&mut client).await, Value::Null);
 
+    // The password alone shows no secret: an enrolment code comes first (fifteenth review F2;
+    // this site sends no mail, so the operator issues one).
     let mut client = visitor(&app).await;
     password(&mut client, "edna", PASSWORD).await;
     let setup = page(&mut client, SETUP_PAGE, "Auth/TwoStepSetup").await;
-    assert_props(&setup, &["enrolment"]);
-    let secret = secret_of(&setup.props["enrolment"]);
+    assert_props(&setup, &["enrolment", "stage", "mailed"]);
+    assert_eq!(setup.props["enrolment"], Value::Null);
+    assert_eq!(setup.props["stage"], json!("proof"));
+    let (_, issued) = governance::two_step::issue_enrolment_code(
+        ctx,
+        &governance::Actor::operator(),
+        ed.id,
+        None,
+        None,
+    )
+    .await
+    .expect("issued");
+    let proved = post(&mut client, SETUP_PAGE, json!({ "otp": issued.shown() })).await;
+    assert_eq!(proved.status, StatusCode::OK, "{}", proved.text());
+    let proved = proved.page();
+    assert_eq!(proved.props["stage"], json!("setup"));
+    let secret = secret_of(&proved.props["enrolment"]);
     assert_eq!(
         otp_error(&mut client, SETUP_PAGE, "000000x", SETUP_PAGE).await,
         corlith_auth::TWO_STEP_INVALID_CODE
@@ -888,26 +915,38 @@ async fn attack_skipping_the_setup_a_role_requires(db: Db) {
     let mut next = visitor(&app).await;
     assert_redirect(&password(&mut next, "edna", PASSWORD).await, 302, CODE_PAGE);
 
-    // Removing it while the role requires it signs the account out.
+    // Removing it while the role requires it is refused (fifteenth review F2: it used to
+    // sign the account out and send it back to a setup its password alone could start).
     let recovery = codes_page.props["recovery_codes"][0]
         .as_str()
         .expect("a code")
         .to_owned();
     let mut client = login_with_code(&app, "edna", &recovery).await;
+    let second = codes_page.props["recovery_codes"][1]
+        .as_str()
+        .expect("a code")
+        .to_owned();
     let removed = send(
         &mut client,
         Method::DELETE,
         "/admin/account/security/two-step",
-        json!({ "password": PASSWORD }),
+        json!({ "password": PASSWORD, "otp": second }),
         SECURITY,
     )
     .await;
-    assert_redirect(&removed, 303, "/login");
-    assert_eq!(signed_in(&mut client).await, Value::Null);
-    assert_redirect(
-        &password(&mut client, "edna", PASSWORD).await,
-        302,
-        SETUP_PAGE,
+    let errors = errors_after(&mut client, &removed, SECURITY).await;
+    assert_eq!(
+        errors["otp"],
+        json!(governance::two_step::REQUIRED_STAYS),
+        "{errors}"
+    );
+    assert_eq!(signed_in(&mut client).await["id"], json!(ed.id));
+    assert!(
+        ctx.users
+            .two_step_status(ed.id)
+            .await
+            .expect("status")
+            .enrolled()
     );
 }
 

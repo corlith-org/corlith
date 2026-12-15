@@ -291,6 +291,10 @@ const FROZEN_KEYS: &[&str] = &[
     "reverted_from",
     "context",
     "query",
+    // An item's review stage and its pending revision are the kernel's `stages` module's to
+    // change, through a move, never a hook reply's.
+    "stage",
+    "pending",
 ];
 /// Keys of each entity in an `entities` list (`load`) that an altering reply may not
 /// change. `status` and `owner_id` are among them: access is decided on loaded entities,
@@ -303,6 +307,8 @@ const FROZEN_ENTITY_KEYS: &[&str] = &[
     "revision_id",
     "status",
     "owner_id",
+    "stage",
+    "pending",
 ];
 
 impl HookClass {
@@ -1333,6 +1339,18 @@ mod tests {
         ] {
             assert!(class.accept_reply("h", &input, bad).is_err());
         }
+        // A review stage and a pending version are the stages module's, never a reply's.
+        let staged = json!({"entity_type": "content", "id": "1", "title": "a", "original": null,
+            "stage": "draft", "pending": {"revision_id": "r", "stage": "draft"}});
+        for (key, value) in [
+            ("stage", json!("published")),
+            ("pending", json!(null)),
+            ("pending", json!({"revision_id": "r", "stage": "published"})),
+        ] {
+            let mut bad = staged.clone();
+            bad[key] = value;
+            assert!(class.accept_reply("h", &staged, bad).is_err(), "{key}");
+        }
         let load = json!({"entities": [{"entity_type": "content", "id": "1", "title": "a"}]});
         let renamed = json!({"entities": [{"entity_type": "content", "id": "1", "title": "b"}]});
         assert!(class.accept_reply("h", &load, renamed).is_ok());
@@ -1341,6 +1359,7 @@ mod tests {
             json!({"entities": [{"entity_type": "content", "id": "9"}]}),
             json!({"entities": [{"entity_type": "content", "id": "1", "title": "a", "status": true}]}),
             json!({"entities": [{"entity_type": "content", "id": "1", "title": "a", "owner_id": "x"}]}),
+            json!({"entities": [{"entity_type": "content", "id": "1", "title": "a", "stage": "x"}]}),
             json!({"entities": 1}),
         ] {
             assert!(class.accept_reply("h", &load, bad).is_err());

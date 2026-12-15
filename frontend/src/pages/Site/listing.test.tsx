@@ -126,6 +126,13 @@ describe("ListingPager", () => {
     expect(screen.getByRole("link", { name: "Next" })).toHaveAttribute("href", "/news?page=2");
   });
 
+  it("reaches later pages through their continuation while access hooks decide", () => {
+    render(<ListingPager base="/news" query={{ q: "rust" }} page={3} pages={null} total={null} more after="l1.abc" />);
+    expect(screen.getByText("Page 3")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Next" })).toHaveAttribute("href", "/news?q=rust&after=l1.abc");
+    expect(screen.getByRole("link", { name: "First page" })).toHaveAttribute("href", "/news?q=rust");
+  });
+
   it("shows no links on a single page", () => {
     render(<ListingPager base="/news" query={{}} page={1} pages={1} total={1} more={false} />);
     expect(screen.getByText("1 result")).toBeInTheDocument();

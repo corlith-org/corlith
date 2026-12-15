@@ -20,6 +20,7 @@ import TwoStepCodes from "./pages/Auth/TwoStepCodes";
 import TwoStepSetup from "./pages/Auth/TwoStepSetup";
 import SiteEntity from "./pages/Site/Entity";
 import SiteListing from "./pages/Site/Listing";
+import SiteSearch from "./pages/Site/Search";
 import Home from "./pages/Site/Home";
 import { bundle, enrolment, entity, listingDescription, renderTree } from "./test/fixtures";
 import { ADMIN, ANONYMOUS, renderWithPage } from "./test/harness";
@@ -34,7 +35,7 @@ const HARBOUR: ThemeProp = {
   tokens: "/theme-tokens/harbour/0123456789abcdef.css",
   classes: ["theme-banded_header", "theme-density-comfortable"],
   zones: ["announcement", "header", "navigation", "feature", "before_content", "after_content", "sidebar_end", "footer"],
-  arrangements: { home: "single", item: "sidebar_end", term: "sidebar_end", listing: "sidebar_end", error: "single", account: "single" },
+  arrangements: { home: "single", item: "sidebar_end", term: "sidebar_end", listing: "sidebar_end", search: "single", error: "single", account: "single" },
   logo: { url: "/files/logo", width: 40, height: 40 },
 };
 
@@ -99,8 +100,13 @@ describe("the default theme's pages have no automated accessibility violations",
   });
 
   it("setting up the second step at sign-in", async () => {
-    const setup = { enrolment: enrolment() };
+    const setup = { stage: "setup" as const, mailed: true, enrolment: enrolment() };
     expect(await violations(<AuthLayout><TwoStepSetup {...setup} /></AuthLayout>, setup)).toEqual([]);
+  });
+
+  it("the enrolment code asked for before the second step is set up", async () => {
+    const proof = { stage: "proof" as const, mailed: false, enrolment: null };
+    expect(await violations(<AuthLayout><TwoStepSetup {...proof} /></AuthLayout>, proof)).toEqual([]);
   });
 
   it("the recovery codes shown after setting up", async () => {
@@ -110,7 +116,7 @@ describe("the default theme's pages have no automated accessibility violations",
 
   it("the sign-in security page, with an authenticator being set up and new codes", async () => {
     const props = {
-      two_step: { enrolled: true, enrolled_at: "2026-03-01T10:00:00Z", recovery_codes_left: 7, required: true },
+      two_step: { enrolled: true, enrolled_at: "2026-03-01T10:00:00Z", recovery_codes_left: 7, required: true, setup_in_progress: true },
       enrolment: enrolment(),
       recovery_codes: ["AAAA-BBBB-CCCC-DDDD"],
     };
@@ -146,6 +152,35 @@ describe("the default theme's pages have no automated accessibility violations",
       layout,
     };
     expect(await violations(<SiteLayout><SiteListing {...props} /></SiteLayout>, props)).toEqual([]);
+  });
+
+  it("the search page with results, pages and a search piece", async () => {
+    const piece = { kind: "search" as const, id: "find", title: null, action: "/search" };
+    const layout = { ...LAYOUT, zones: { ...LAYOUT.zones, header: [piece] } };
+    const props = {
+      layout,
+      search: { query: "boats", action: "/search", throttled: null },
+      found: {
+        items: [
+          {
+            id: "x",
+            entity_type: "content",
+            bundle: "article",
+            langcode: "en",
+            title: [{ text: "Boats", mark: true }, { text: " for hire" }],
+            snippet: [{ text: "… our " }, { text: "boats", mark: true }, { text: " are …" }],
+            href: "/x",
+          },
+        ],
+        terms: ["boats"],
+        total: 12,
+        page: 1,
+        page_size: 10,
+        pages: 2,
+        more: true,
+      },
+    };
+    expect(await violations(<SiteLayout><SiteSearch {...props} /></SiteLayout>, { ...props, component: "Site/Search" })).toEqual([]);
   });
 
   it("finds what it looks for (the checks run)", async () => {

@@ -19,7 +19,9 @@
 //! | `presentation.*`, `entry_form.*` | `structure.administer` | known presenters and inputs with valid settings, named like their document; against the bundle (imported or stored): its fields, types that fit, no required field hidden from a form (`crate::display::check_import`) |
 //! | `theme.placements` | `placements.administer` | placements of a fixed shape (kinds, zones, conditions, bounds); what a piece names is checked when saved through the admin and tolerated when missing (the piece is left out) |
 //! | `theme.site`, `theme.settings.*` | `themes.administer` | the site's theme by id; settings with the settings' shape, against the theme's declaration when it is running (`crate::themes::DocumentSchema`) |
+//! | `stage_set.*` | `stages.administer` | a stage set of a fixed shape (stages, a starting stage that is not live, moves between existing stages, bounded); against the content types it covers (imported or stored; each covered by one set) and the items in the database: no stage in use removed or made live or not live, no content type with pending versions taken out (`crate::stages::config::check_import`) |
 //! | `listing.*` | `listings.administer` | a listing of a fixed shape (bounded criteria, typed values, allow-listed visitor filters); against the bundles it covers (imported or stored) and the presentation it names; a page path no alias, redirect, reserved prefix or other listing holds (`crate::listings::check_import`) |
+//! | `search.settings` | `search.administer` | the search settings (searched types of `content` and `term`, bounded); against the bundles they name (imported or stored): fields that exist and hold text (`crate::search::check_import`) |
 //! | `system.module.*` | site-local: never exported, imported or deleted by an import | — |
 //!
 //! Documents of no registered namespace are neither exported nor imported, and an import
@@ -174,11 +176,23 @@ pub const NAMESPACES: &[Namespace] = &[
         exact: true,
         owner: Owner::Permission(crate::language::LANGUAGES_ADMINISTER),
     },
+    // Review stages of content types.
+    Namespace {
+        prefix: crate::stages::DOCUMENT_PREFIX,
+        exact: false,
+        owner: Owner::Permission(crate::stages::STAGES_ADMINISTER),
+    },
     // Listings: saved queries with their pages, feeds and web API reads.
     Namespace {
         prefix: corlith_listing::DOCUMENT_PREFIX,
         exact: false,
         owner: Owner::Permission(crate::listings::LISTINGS_ADMINISTER),
+    },
+    // What search covers.
+    Namespace {
+        prefix: corlith_search::settings::DOCUMENT,
+        exact: true,
+        owner: Owner::Permission(crate::search::SEARCH_ADMINISTER),
     },
 ];
 

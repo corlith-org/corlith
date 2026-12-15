@@ -101,6 +101,26 @@ async fn e3_an_unpublished_translations_alias_is_never_shown_to_visitors(db: Db)
     )
     .await
     .expect("translated");
+    // Since the fifteenth review's F20 fix a translation never published has no alias at all;
+    // one published once and unpublished again keeps the alias it had, hidden.
+    assert_eq!(
+        ctx.paths.alias_of_in(x.id, "fr").await.expect("alias"),
+        None,
+        "a translation never published gets no alias from its embargoed title"
+    );
+    for published in [true, false] {
+        let stored = ctx.entities.get_raw(fr.id).await.expect("stored");
+        translation::save(
+            ctx,
+            &root,
+            fr.id,
+            stored.revision_id,
+            edit("Fusion secrete", published, json!({})),
+            false,
+        )
+        .await
+        .expect("saved");
+    }
     assert_eq!(
         ctx.paths
             .alias_of_in(x.id, "fr")

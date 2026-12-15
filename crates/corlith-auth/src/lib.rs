@@ -29,6 +29,7 @@ mod notify;
 mod password;
 mod role;
 mod schema;
+mod sealing;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 mod throttle;
@@ -52,13 +53,17 @@ pub use crate::password::{
 };
 pub use crate::role::{NewRole, PermissionMatrix, Role, RoleService, RoleUpdate};
 pub use crate::schema::SCHEMA;
+pub use crate::sealing::SealingKey;
 pub use crate::token::{SecretToken, TokenPurpose};
 pub use crate::two_step::{
-    DIGITS as TWO_STEP_DIGITS, INVALID_CODE as TWO_STEP_INVALID_CODE,
-    METHODS_TABLE as TWO_STEP_METHODS_TABLE, NO_SETUP as TWO_STEP_NO_SETUP, RECOVERY_CODE_COUNT,
-    RECOVERY_TABLE as TWO_STEP_RECOVERY_TABLE, ROLES_TABLE as TWO_STEP_ROLES_TABLE, RecoveryCodes,
-    SETUP_LIFETIME as TWO_STEP_SETUP_LIFETIME, SecondStep, SecondStepProof, Secret, TwoStepKey,
-    TwoStepSetup, TwoStepStatus, normalise_recovery_code, time_step,
+    AUTHENTICATOR_LOCKED as TWO_STEP_AUTHENTICATOR_LOCKED, DIGITS as TWO_STEP_DIGITS,
+    ENROLMENT_TABLE as TWO_STEP_ENROLMENT_TABLE, EnrolmentCode, EnrolmentSource,
+    FAILURE_DAY as TWO_STEP_FAILURE_DAY, INVALID_CODE as TWO_STEP_INVALID_CODE,
+    MAX_AUTHENTICATOR_FAILURES_PER_DAY, METHODS_TABLE as TWO_STEP_METHODS_TABLE,
+    NO_SETUP as TWO_STEP_NO_SETUP, RECOVERY_CODE_COUNT, RECOVERY_TABLE as TWO_STEP_RECOVERY_TABLE,
+    ROLES_TABLE as TWO_STEP_ROLES_TABLE, RecoveryCodes, SETUP_LIFETIME as TWO_STEP_SETUP_LIFETIME,
+    SecondStep, SecondStepProof, Secret, TwoStepKey, TwoStepSetup, TwoStepStatus,
+    normalise_recovery_code, time_step,
 };
 pub use crate::user::{
     AuthConfig, Confirmation, LOGIN_BUSY_RETRY, LoginOutcome, NewUser, PreparedPassword,

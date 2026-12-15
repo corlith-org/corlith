@@ -230,7 +230,7 @@ pub async fn save(
     errors.into_result()?;
     let conflict = stored
         .as_ref()
-        .is_some_and(|stored| base_revision != Some(stored.revision_id));
+        .is_some_and(|stored| base_revision != Some(stored.latest_revision_id()));
     let base_revision = stored.as_ref().and(base_revision);
     let data = serde_json::to_value(&draft).map_err(Error::internal)?;
     let bytes = i64::try_from(serde_json::to_vec(&draft).map_err(Error::internal)?.len())
@@ -417,7 +417,7 @@ async fn copy_of(
         entity_id,
         conflict: stored
             .as_ref()
-            .is_some_and(|stored| base_revision != Some(stored.revision_id)),
+            .is_some_and(|stored| base_revision != Some(stored.latest_revision_id())),
         base_revision,
         entry_form,
         draft,

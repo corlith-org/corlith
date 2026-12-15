@@ -174,7 +174,51 @@ pub const SCHEMA: &[Migration] = &[
             ),
         ],
     ),
+    // Review stages (`0003_stages`): every row and revision may carry a stage label (opaque to
+    // this crate; the kernel's `stages` module gives it meaning), a revision names the revision
+    // it was made from (`parent_id`), and an item may hold one **pending** revision — newer
+    // than the row, not shown by it — whose id and stage the row records. The row stays what
+    // is current; the pending revision is the latest.
+    Migration::new(
+        PROVIDER,
+        "0003_stages",
+        &[
+            Step::AddColumn {
+                table: "entities",
+                column: Column::new("stage", STAGE).nullable(),
+            },
+            Step::AddColumn {
+                table: "entities",
+                column: Column::new("pending_revision_id", Type::Uuid).nullable(),
+            },
+            Step::AddColumn {
+                table: "entities",
+                column: Column::new("pending_stage", STAGE).nullable(),
+            },
+            Step::AddColumn {
+                table: "entity_revisions",
+                column: Column::new("stage", STAGE).nullable(),
+            },
+            Step::AddColumn {
+                table: "entity_revisions",
+                column: Column::new("parent_id", Type::Uuid).nullable(),
+            },
+            Step::CreateIndex(Index::new(
+                "entities_type_stage",
+                "entities",
+                &["entity_type", "stage"],
+            )),
+            Step::CreateIndex(Index::new(
+                "entities_type_pending_stage",
+                "entities",
+                &["entity_type", "pending_stage"],
+            )),
+        ],
+    ),
 ];
+
+/// A stage label: a machine name.
+const STAGE: Type = Type::Text { max: Some(64) };
 
 #[cfg(test)]
 mod tests {
@@ -188,7 +232,7 @@ mod tests {
         for dialect in [Dialect::Postgres, Dialect::MySql, Dialect::Sqlite] {
             let statements = render(SCHEMA, dialect).expect("the schema is valid");
             // The GIN index exists on Postgres only.
-            let expected = if dialect == Dialect::Postgres { 16 } else { 15 };
+            let expected = if dialect == Dialect::Postgres { 23 } else { 22 };
             assert_eq!(statements.len(), expected, "{dialect:?}");
         }
     }
