@@ -1024,6 +1024,11 @@ mod tests {
                 if matches!(name.as_str(), ".git" | "node_modules") {
                     continue;
                 }
+                // Other agents' git worktrees live (ignored by git) under `.claude/worktrees/`;
+                // each is a separate checkout whose own run of this check covers it.
+                if relative == ".claude/worktrees" {
+                    continue;
+                }
                 if name == "target" {
                     if relative != "target" && relative != "examples/plugins/target" {
                         found.push(relative);

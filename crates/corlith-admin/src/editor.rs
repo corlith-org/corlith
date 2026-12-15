@@ -180,6 +180,18 @@ async fn preview(
     params: &Params,
     inertia: Inertia,
 ) -> Result<Response, HttpError> {
+    // `present` handlers are told it is a preview, and its text is rendered uncached.
+    corlith_kernel::display::as_preview(render_preview(ctx, principal, subject, params, inertia))
+        .await
+}
+
+async fn render_preview(
+    ctx: &AppContext,
+    principal: &Principal,
+    subject: Subject,
+    params: &Params,
+    inertia: Inertia,
+) -> Result<Response, HttpError> {
     let (item, bundle) = working::preview_item(ctx, principal, &subject).await?;
     let new = matches!(subject, Subject::New { .. });
     let name = match text(params, "presentation") {
@@ -194,6 +206,17 @@ async fn preview(
     };
     let presented =
         crate::presented::present_as(ctx, principal, &item, &decided_on, &bundle, &name).await?;
+    // Only files the stored item already shows them, or that they may view (twelfth review C1).
+    let media = ctx
+        .media
+        .previewable(
+            ctx,
+            principal,
+            &bundle,
+            (!new).then_some(&decided_on),
+            presented.media.files.clone(),
+        )
+        .await?;
     let fields = BTreeMap::from([(item.id, presented.entity.fields.clone())]);
     let (markup, urls) =
         crate::presented::finish(ctx, std::slice::from_ref(&presented.tree), &fields).await?;
@@ -236,7 +259,7 @@ async fn preview(
                 .value("bundle", BundleView::from(&bundle))
                 .value("entity", entity)
                 .value("display", &presented.tree)
-                .value("media", Value::Object(presented.media.files))
+                .value("media", Value::Object(media))
                 .value("markup", markup)
                 .value("urls", urls)
                 .value("layout", layout)
@@ -310,6 +333,7 @@ async fn schedule_props(
 ) -> corlith_core::Result<Value> {
     let settings = editorial::settings(ctx).await?;
     let pending = schedule::pending_for(ctx, id).await?;
+    let revision = ctx.entities.get_raw(id).await?.revision_id;
     let at = |action: Action| {
         pending
             .iter()
@@ -318,6 +342,9 @@ async fn schedule_props(
                 json!({
                     "at": schedule.run_at,
                     "local": settings.local(schedule.run_at),
+                    // Set on the item as it is now; otherwise a publish waits for being
+                    // set again (see `schedule`).
+                    "current": schedule.base_revision == Some(revision),
                 })
             })
             .unwrap_or(Value::Null)
@@ -400,13 +427,42 @@ pub async fn save_schedule(
             }
         }
     }
+    let current = schedule::pending_for(&ctx, id).await?;
+    // The times the item will have: an unpublish must follow a publish (twelfth review C12).
+    let effective = |action: Action| {
+        wanted
+            .iter()
+            .find(|(wanted, _)| *wanted == action)
+            .map(|(_, at)| *at)
+            .unwrap_or_else(|| {
+                current
+                    .iter()
+                    .find(|s| s.action == action)
+                    .map(|s| s.run_at)
+            })
+    };
+    if let (Some(publish), Some(unpublish)) =
+        (effective(Action::Publish), effective(Action::Unpublish))
+        && unpublish <= publish
+    {
+        errors.add("unpublish_at", "must be after the publish time");
+    }
     errors.into_result()?;
     let actor = principal.actor();
-    let current = schedule::pending_for(&ctx, id).await?;
+    // Saving the schedule again confirms it for the item as it is now: a publish schedule
+    // publishes the revision it was set on (twelfth review C6).
+    let revision = ctx
+        .entities
+        .get_raw(id)
+        .await
+        .ok()
+        .map(|item| item.revision_id);
     for (action, at) in wanted {
         let unchanged = match at {
             None => !current.iter().any(|s| s.action == action),
-            Some(at) => current.iter().any(|s| s.action == action && s.run_at == at),
+            Some(at) => current
+                .iter()
+                .any(|s| s.action == action && s.run_at == at && s.base_revision == revision),
         };
         if unchanged {
             continue;

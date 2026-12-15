@@ -35,7 +35,7 @@
 //! * **The signing key** of private and derivative URLs is random, made once per site and
 //!   kept in the database (not in configuration exports, never reachable by plugins).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
@@ -49,7 +49,7 @@ use corlith_auth::Principal;
 use corlith_cache::{CacheMetadata, Clock, SystemClock};
 use corlith_core::{Error, HookBus, MachineName, Permission, Result, Settings};
 use corlith_db::Db;
-use corlith_entity::{Bundle, BundleStore, KvStore};
+use corlith_entity::{Bundle, BundleStore, Entity, KvStore};
 use corlith_http::HttpError;
 use corlith_media::{
     ClientKey, FileField, FilePage, FileRecord, FileStore, Media, MediaSettings, UploadPolicy,
@@ -60,7 +60,7 @@ use serde_json::{Map, Value, json};
 use tokio::io::AsyncRead;
 use uuid::Uuid;
 
-use crate::access::Operation;
+use crate::access::{Operation, Target};
 use crate::context::AppContext;
 use crate::governance::{Actor, Governance};
 use crate::jobs::{Every, Job, JobError, Producer};
@@ -627,7 +627,7 @@ impl MediaService {
     /// private one if they administer media, own it and may upload files (owning is a
     /// permission like any other: an API token whose scope leaves out `media.upload` does not
     /// see its owner's private files through ownership; eleventh review B14), or may view an
-    /// entity that references it.
+    /// entity that references it in a field they may see (twelfth review C4).
     pub async fn may_view(
         &self,
         ctx: &AppContext,
@@ -645,17 +645,78 @@ impl MediaService {
         }
         let references = self.files().references(file.id).await?;
         for reference in references.iter().take(ACCESS_REFERENCES) {
-            match ctx
-                .entity_access
-                .load(principal, reference.entity_id, Operation::View)
-                .await
-            {
-                Ok(_) => return Ok(true),
-                Err(Error::NotFound(_) | Error::AccessDenied(_) | Error::Unauthenticated) => {}
+            // Through a reference only when the viewer may see the item *and* the field that
+            // holds the reference (field access, [`crate::display::visible_fields`]; twelfth
+            // review C4): a file in a hidden field is as hidden as the field.
+            let raw = match ctx.entities.get_raw(reference.entity_id).await {
+                Ok(raw) => raw,
+                Err(Error::NotFound(_)) => continue,
                 Err(error) => return Err(error),
+            };
+            if !ctx
+                .entity_access
+                .allows(principal, Operation::View, &Target::entity(&raw))
+                .await?
+            {
+                continue;
+            }
+            let bundle = match ctx.bundles.get(&raw.entity_type, &raw.bundle).await {
+                Ok(bundle) => bundle,
+                Err(Error::NotFound(_)) => continue,
+                Err(error) => return Err(error),
+            };
+            if ctx
+                .display
+                .visible_fields(principal, &raw, &bundle)
+                .await?
+                .contains(&reference.field_name)
+            {
+                return Ok(true);
             }
         }
         Ok(false)
+    }
+
+    /// The files of a page's media prop (`files`: file id → view) that may be described to
+    /// `principal` in a preview of an unsaved edit of `original` (as stored; a new item has
+    /// none): those `original` already references in a field they may see, and those they may
+    /// view anyway ([`may_view`](Self::may_view)). Defence in depth behind the draft checks
+    /// (twelfth review C1): a file the draft names is never described or signed for an author
+    /// who could not have attached it.
+    pub async fn previewable(
+        &self,
+        ctx: &AppContext,
+        principal: &Principal,
+        bundle: &Bundle,
+        original: Option<&Entity>,
+        files: Map<String, Value>,
+    ) -> Result<Map<String, Value>> {
+        let mut held = BTreeSet::new();
+        if let Some(original) = original {
+            let visible = ctx
+                .display
+                .visible_fields(principal, original, bundle)
+                .await?;
+            let mut shown = original.fields.clone();
+            shown.retain(|field, _| visible.contains(field));
+            held.extend(field_files(bundle, &shown, &self.inner.field_types));
+        }
+        let mut kept = Map::new();
+        for (id, view) in files {
+            let Ok(file_id) = Uuid::parse_str(&id) else {
+                continue;
+            };
+            let allowed = held.contains(&file_id)
+                || match self.files().get(file_id).await {
+                    Ok(file) => self.may_view(ctx, principal, &file).await?,
+                    Err(Error::NotFound(_)) => false,
+                    Err(error) => return Err(error),
+                };
+            if allowed {
+                kept.insert(id, view);
+            }
+        }
+        Ok(kept)
     }
 
     /// `GET /files/<id>`: the file through the crate's server (see the module

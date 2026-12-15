@@ -76,6 +76,15 @@ describe("runs", () => {
     expect(linkProblem("/about", { schemes: ["https"], relative: false })).not.toBeNull();
     expect(linkProblem("http://example.com", { schemes: ["https"], relative: false })).not.toBeNull();
   });
+
+  it("refuse C1 control characters, as the server does (twelfth review C15)", () => {
+    const all = { schemes: ["http", "https", "mailto"], relative: true };
+    for (const code of [0x80, 0x85, 0x9b, 0x9f]) {
+      const bad = `https://example.com/${String.fromCodePoint(code)}x`;
+      expect(linkProblem(bad, all), code.toString(16)).not.toBeNull();
+    }
+    expect(linkProblem("https://example.com/é", all)).toBeNull();
+  });
 });
 
 describe("runs in the DOM", () => {

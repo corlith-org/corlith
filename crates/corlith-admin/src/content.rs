@@ -462,13 +462,13 @@ pub async fn delete(
     let deleted = match ctx.entity_access.delete(&principal, entity.id).await {
         Ok(deleted) => deleted,
         // Refused because something references it: show what does.
-        Err(Error::Conflict(message))
-            if !ctx.entities.references_to(entity.id).await?.is_empty() =>
-        {
+        // (The entity crate's message names referrers the account may not see: the References
+        // page lists what they may see; twelfth review C14.)
+        Err(Error::Conflict(_)) if !ctx.entities.references_to(entity.id).await?.is_empty() => {
             session::flash(
                 &session,
                 Flash::error(format!(
-                    "\u{201c}{}\u{201d} was not deleted: {message}",
+                    "\u{201c}{}\u{201d} was not deleted: something references it.",
                     entity.title
                 )),
             )

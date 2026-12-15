@@ -13,6 +13,26 @@
 //! that principal, so an account that may no longer edit the item changes nothing. Whatever
 //! happens is audited (`content.schedule.run`, `content.schedule.skip`), as are setting and
 //! cancelling a schedule (`content.schedule.set`, `content.schedule.cancel`).
+//!
+//! **What a publish schedule publishes** (twelfth review C6). A publish schedule is a decision
+//! about the item as its scheduler saw it: it records the item's revision when it is set
+//! (`base_revision`), and when it is due it publishes the item only if
+//!
+//! * every revision saved since then was saved by the scheduling account itself (their own
+//!   later edits are theirs to publish), and
+//! * the item was not unpublished since (a takedown, by anyone, stands).
+//!
+//! Otherwise it is skipped ("changed since it was scheduled") and audited; to publish the
+//! current version, someone sets (or re-saves) the schedule again, which binds it to the
+//! revision they now see. This also makes a run idempotent after a crash or an expired claim:
+//! a second run after the first published sees either the published item (nothing to do) or
+//! the unpublish since (skipped), never re-publishes over a takedown. An unpublish schedule
+//! unpublishes whatever the item holds (taking it offline needs no review of its content).
+//!
+//! **A manual unpublish cancels pending publishes.** When an item goes from published to
+//! unpublished by any save other than a schedule's own run (the content form, the web API, a
+//! revert, a plugin), its pending (and running) publish schedules are cancelled and the
+//! cancellation is audited (`content.schedule.cancel`, as the account that unpublished it).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -28,7 +48,10 @@ use uuid::Uuid;
 use super::{PUBLISHING_SCHEDULE, SCHEDULES, db_now};
 use crate::access::{EntityEdit, Operation};
 use crate::context::AppContext;
-use crate::governance::{Actor, Source, Target as AuditTarget};
+use crate::governance::{Actor, Governance, Source, Target as AuditTarget};
+use corlith_core::{HookBus, handler_fn};
+use corlith_db::Db;
+use corlith_entity::{Entity, EntityHook, EntityService};
 
 /// Audit actions.
 pub const SCHEDULE_SET: &str = "content.schedule.set";
@@ -85,6 +108,8 @@ pub struct Scheduled {
     /// When it is due (UTC).
     pub run_at: DateTime<Utc>,
     pub scheduled_by: Uuid,
+    /// The item's revision when it was set: what the scheduler decided about.
+    pub base_revision: Option<Uuid>,
     /// `pending`, `running`, `done`, `skipped`, `failed` or `cancelled`.
     pub state: String,
     pub outcome: Option<String>,
@@ -103,9 +128,10 @@ type Row = (
     Option<String>,
     Timestamp,
     Option<Timestamp>,
+    Option<Uuid>,
 );
 
-const COLUMNS: [&str; 10] = [
+const COLUMNS: [&str; 11] = [
     "id",
     "entity_id",
     "entity_type",
@@ -116,6 +142,7 @@ const COLUMNS: [&str; 10] = [
     "outcome",
     "created_at",
     "finished_at",
+    "base_revision",
 ];
 
 fn from_row(row: Row) -> Option<Scheduled> {
@@ -130,6 +157,7 @@ fn from_row(row: Row) -> Option<Scheduled> {
         outcome,
         created_at,
         finished_at,
+        base_revision,
     ) = row;
     Some(Scheduled {
         id,
@@ -138,6 +166,7 @@ fn from_row(row: Row) -> Option<Scheduled> {
         action: Action::parse(&action)?,
         run_at: run_at.as_datetime(),
         scheduled_by,
+        base_revision,
         state,
         outcome,
         created_at: created_at.as_datetime(),
@@ -153,7 +182,17 @@ async fn record(
     item: Uuid,
     summary: serde_json::Value,
 ) -> Result<()> {
-    let lock = ctx.governance.lock().await?;
+    record_with(&ctx.governance, actor, action, item, summary).await
+}
+
+async fn record_with(
+    governance: &Governance,
+    actor: &Actor,
+    action: &str,
+    item: Uuid,
+    summary: serde_json::Value,
+) -> Result<()> {
+    let lock = governance.lock().await?;
     lock.record(
         actor,
         action,
@@ -221,6 +260,7 @@ pub async fn set(
                 action,
                 run_at: Timestamp::from_datetime(at)?.as_datetime(),
                 scheduled_by: account,
+                base_revision: Some(stored.revision_id),
                 state: "pending".to_owned(),
                 outcome: None,
                 created_at: now_stamp.as_datetime(),
@@ -238,6 +278,7 @@ pub async fn set(
                         "scheduled_by",
                         "state",
                         "created_at",
+                        "base_revision",
                     ])
                     .values([
                         row.id.into(),
@@ -248,6 +289,7 @@ pub async fn set(
                         account.into(),
                         "pending".into(),
                         now_stamp.into(),
+                        stored.revision_id.into(),
                     ])
                     .map_err(Error::internal)?
                     .to_owned(),
@@ -266,7 +308,7 @@ pub async fn set(
             SCHEDULE_CANCEL
         },
         id,
-        json!({ "action": action, "run_at": run_at }),
+        json!({ "action": action, "run_at": run_at, "revision": stored.revision_id }),
     )
     .await?;
     Ok(created)
@@ -453,16 +495,29 @@ async fn perform(ctx: &AppContext, schedule: &Scheduled) -> Outcome {
         if stored.status == wanted {
             return Outcome::Done(format!("the item was already {}", state_word(wanted)));
         }
+        if schedule.action == Action::Publish {
+            match unconfirmed_change(ctx, schedule, &stored).await {
+                Ok(None) => {}
+                Ok(Some(reason)) => return Outcome::Skipped(reason),
+                Err(error) => {
+                    return Outcome::Failed(format!("could not read the item's history: {error}"));
+                }
+            }
+        }
         let edit = EntityEdit {
             title: stored.title.clone(),
             published: wanted,
             fields: stored.fields.clone(),
         };
-        match ctx
-            .entity_access
-            .update(&principal, stored.id, stored.revision_id, edit)
-            .await
-        {
+        // The schedule's own run: not a manual unpublish (see the module documentation).
+        let saved = RUNNING
+            .scope(
+                (),
+                ctx.entity_access
+                    .update(&principal, stored.id, stored.revision_id, edit),
+            )
+            .await;
+        match saved {
             Ok(_) => return Outcome::Done(state_word(wanted).to_owned()),
             Err(Error::Conflict(_)) => continue,
             Err(Error::NotFound(_) | Error::AccessDenied(_) | Error::Unauthenticated) => {
@@ -480,6 +535,143 @@ async fn perform(ctx: &AppContext, schedule: &Scheduled) -> Outcome {
         }
     }
     Outcome::Failed("the item kept changing while it was being saved".to_owned())
+}
+
+tokio::task_local! {
+    /// Set while a schedule's own save runs.
+    static RUNNING: ();
+}
+
+/// Why a publish schedule may not publish `stored` (the item now), if it may not: a revision
+/// since the schedule's was saved by someone else, or the item was unpublished since (see the
+/// module documentation).
+async fn unconfirmed_change(
+    ctx: &AppContext,
+    schedule: &Scheduled,
+    stored: &Entity,
+) -> Result<Option<String>> {
+    const AGAIN: &str = "; set the schedule again to publish the current version";
+    let Some(base) = schedule.base_revision else {
+        return Ok(Some(format!(
+            "it records no revision it was scheduled on{AGAIN}"
+        )));
+    };
+    if stored.revision_id == base {
+        return Ok(None);
+    }
+    // Newest first, down to the revision the schedule was set on.
+    let mut newer = Vec::new();
+    let mut base_status = None;
+    for revision in ctx.entities.revisions(stored.id).await? {
+        if revision.id == base {
+            base_status = Some(revision.status);
+            break;
+        }
+        newer.push(revision);
+    }
+    let Some(mut published) = base_status else {
+        return Ok(Some(format!(
+            "the revision it was scheduled on no longer exists{AGAIN}"
+        )));
+    };
+    if newer
+        .iter()
+        .any(|revision| revision.author_id != Some(schedule.scheduled_by))
+    {
+        return Ok(Some(format!(
+            "the item was changed by someone else since it was scheduled{AGAIN}"
+        )));
+    }
+    for revision in newer.iter().rev() {
+        if published && !revision.status {
+            return Ok(Some(format!(
+                "the item was unpublished since it was scheduled{AGAIN}"
+            )));
+        }
+        published = revision.status;
+    }
+    Ok(None)
+}
+
+/// Register the handler that cancels an item's pending publish schedules when it is
+/// unpublished by anything but a schedule's own run (`entity.updated`; see the module
+/// documentation). Audited as the account whose save unpublished it.
+pub(crate) fn register_hooks(
+    hooks: &HookBus,
+    db: Db,
+    governance: Governance,
+    entities: EntityService,
+) {
+    hooks.register(
+        EntityHook::Updated.name(),
+        super::EDITORIAL_MODULE,
+        HookBus::DEFAULT_PRIORITY,
+        handler_fn(move |payload: serde_json::Value| {
+            let (db, governance, entities) = (db.clone(), governance.clone(), entities.clone());
+            let running = RUNNING.try_with(|()| ()).is_ok();
+            async move {
+                if !running {
+                    cancel_on_unpublish(&db, &governance, &entities, &payload).await?;
+                }
+                Ok(serde_json::Value::Null)
+            }
+        }),
+    );
+}
+
+async fn cancel_on_unpublish(
+    db: &Db,
+    governance: &Governance,
+    entities: &EntityService,
+    payload: &serde_json::Value,
+) -> Result<()> {
+    let unpublished =
+        payload["original"]["status"] == json!(true) && payload["status"] == json!(false);
+    let Some(id) = payload["id"]
+        .as_str()
+        .and_then(|id| Uuid::parse_str(id).ok())
+        .filter(|_| unpublished)
+    else {
+        return Ok(());
+    };
+    let now = Timestamp::saturating(db_now(db).await?);
+    let cancelled = db
+        .execute(
+            &Query::update()
+                .table(SCHEDULES)
+                .value("state", "cancelled")
+                .value("outcome", "the item was unpublished")
+                .value("finished_at", now)
+                .value("claimed_until", Option::<Timestamp>::None)
+                .and_where(Expr::col("entity_id").eq(id))
+                .and_where(Expr::col("action").eq(Action::Publish.as_str()))
+                .and_where(Expr::col("state").is_in(["pending", "running"]))
+                .to_owned(),
+        )
+        .await?;
+    if cancelled == 0 {
+        return Ok(());
+    }
+    let author = match payload["revision_id"]
+        .as_str()
+        .and_then(|revision| Uuid::parse_str(revision).ok())
+    {
+        Some(revision) => entities
+            .get_revision(revision)
+            .await
+            .ok()
+            .and_then(|revision| revision.author_id),
+        None => None,
+    };
+    let actor = author.map_or_else(Actor::system, Actor::user);
+    record_with(
+        governance,
+        &actor,
+        SCHEDULE_CANCEL,
+        id,
+        json!({ "action": Action::Publish, "reason": "unpublished", "cancelled": cancelled }),
+    )
+    .await
 }
 
 fn state_word(published: bool) -> &'static str {

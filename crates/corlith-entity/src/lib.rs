@@ -44,9 +44,7 @@ pub use crate::references::{
     EntityKind, IndexedReference, MAX_REFERENCE_CASCADE, OnDelete, Referrer,
 };
 pub use crate::schema::SCHEMA;
-pub use crate::service::{
-    EntityService, HOOK_DELETED, HOOK_PRESAVE, HOOK_SAVED, MAX_TITLE_CHARS, check_draft_fields,
-};
+pub use crate::service::{EntityService, HOOK_DELETED, HOOK_PRESAVE, HOOK_SAVED, MAX_TITLE_CHARS};
 pub use crate::storage::{DbEntityStorage, EntityStorage, EntityTransaction};
 
 /// Provider name for this module's migrations and built-in registrations.

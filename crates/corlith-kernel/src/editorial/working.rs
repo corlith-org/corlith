@@ -7,11 +7,11 @@ use std::time::Instant;
 
 use chrono::{DateTime, TimeDelta, Utc};
 use corlith_auth::Principal;
-use corlith_core::{Error, MachineName, Result};
+use corlith_core::{Error, MachineName, Result, ValidationErrors};
 use corlith_db::Timestamp;
 use corlith_db::sea_query::{Expr, ExprTrait, Order, Query};
 use corlith_db::sqlx::types::Json;
-use corlith_entity::{Bundle, Entity, MAX_TITLE_CHARS, check_draft_fields};
+use corlith_entity::{Bundle, Entity, MAX_TITLE_CHARS};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use uuid::Uuid;
@@ -19,7 +19,7 @@ use uuid::Uuid;
 use super::{
     MAX_PER_ACCOUNT, MAX_WORKING_COPY_BYTES, RETENTION_DAYS, THROTTLED, WORKING_COPIES, db_now,
 };
-use crate::access::{Operation, Target};
+use crate::access::{EntityEdit, Operation, Target};
 use crate::context::AppContext;
 
 /// What a working copy is of: an existing item, or a new item of a content type.
@@ -127,9 +127,16 @@ fn account(principal: &Principal) -> Result<Uuid> {
     principal.user_id().ok_or(Error::Unauthenticated)
 }
 
-/// `draft` held to what entry form `form` offers `principal` (other fields dropped: a field
-/// the form does not offer, a hidden one included, is never stored) and checked like a
-/// save's values, without the `required` rule (an edit in progress may be incomplete).
+/// `draft` held to what entry form `form` offers `principal` now (other fields dropped: a
+/// field the form does not offer, a hidden one included, is never stored), and the problems
+/// a save of it by `principal` would meet now: the save's own checks, the author rules
+/// included (formats, files, compositions, embedded items: [`EntityAccess::check_draft`]),
+/// without the `required` rule (an edit in progress may be incomplete). This is the one check
+/// of unsaved values, used before a copy is stored, restored into the form or previewed
+/// (twelfth review C1): nothing is stored or shown from unsaved data that the same author
+/// could not save.
+///
+/// [`EntityAccess::check_draft`]: crate::access::EntityAccess::check_draft
 async fn checked(
     ctx: &AppContext,
     principal: &Principal,
@@ -137,26 +144,59 @@ async fn checked(
     stored: Option<&Entity>,
     form: &str,
     mut draft: Draft,
-) -> Result<Draft> {
+) -> Result<(Draft, ValidationErrors)> {
     let offer = ctx.display.offer(principal, bundle, stored, form).await?;
     let offered: BTreeSet<String> = offer.fields().into_iter().collect();
     draft.fields.retain(|name, _| offered.contains(name));
-    let mut errors = check_draft_fields(bundle, &draft.fields, ctx.bundles.field_types());
+    let mut errors = ctx
+        .entity_access
+        .check_draft(
+            principal,
+            bundle,
+            stored,
+            EntityEdit {
+                title: draft.title.clone(),
+                published: draft.published,
+                fields: draft.fields.clone(),
+            },
+        )
+        .await?;
     if draft.title.chars().count() > MAX_TITLE_CHARS || draft.title.chars().any(char::is_control) {
         errors.add(
             "title",
             format!("must be at most {MAX_TITLE_CHARS} characters, without control characters"),
         );
     }
-    errors.into_result()?;
     let bytes = serde_json::to_vec(&draft).map_err(Error::internal)?.len();
     if bytes > MAX_WORKING_COPY_BYTES {
-        return Err(Error::invalid(
+        errors.add(
             "working_copy",
             format!("is larger than {MAX_WORKING_COPY_BYTES} bytes"),
-        ));
+        );
     }
-    Ok(draft)
+    Ok((draft, errors))
+}
+
+/// A stored copy's `draft`, held to the offer and the checks as they are *now* ([`checked`]):
+/// a field that no longer passes (the author lost a format, a file, sight of an embedded item,
+/// or the field) is left out; `None` when what remains still does not pass.
+async fn usable(
+    ctx: &AppContext,
+    principal: &Principal,
+    bundle: &Bundle,
+    stored: Option<&Entity>,
+    form: &str,
+    draft: Draft,
+) -> Result<Option<Draft>> {
+    let (mut draft, errors) = checked(ctx, principal, bundle, stored, form, draft).await?;
+    if errors.is_empty() {
+        return Ok(Some(draft));
+    }
+    draft
+        .fields
+        .retain(|name, _| errors.get(&format!("fields.{name}")).is_empty());
+    let (draft, errors) = checked(ctx, principal, bundle, stored, form, draft).await?;
+    Ok(errors.is_empty().then_some(draft))
 }
 
 /// Autosave `draft` (made in entry form `form`, from `base_revision` of the item) as
@@ -178,7 +218,7 @@ pub async fn save(
         return Err(Error::invalid("working_copy", THROTTLED));
     }
     let form = MachineName::new(form).map_err(|_| Error::invalid("entry_form", "is not a name"))?;
-    let draft = checked(
+    let (draft, errors) = checked(
         ctx,
         principal,
         &bundle,
@@ -187,6 +227,7 @@ pub async fn save(
         draft,
     )
     .await?;
+    errors.into_result()?;
     let conflict = stored
         .as_ref()
         .is_some_and(|stored| base_revision != Some(stored.revision_id));
@@ -307,13 +348,26 @@ type Row = (
 
 /// `principal`'s own working copy of `subject`, if they have one and may still edit the item
 /// (or create one of the type); `conflict` is decided against the item's current revision.
+/// What it holds is held to the form and the checks as they are now ([`usable`]): restoring a
+/// copy into the form never brings back a value the author could not save now.
 pub async fn find(
     ctx: &AppContext,
     principal: &Principal,
     subject: &Subject,
 ) -> Result<Option<WorkingCopy>> {
+    Ok(copy_of(ctx, principal, subject)
+        .await?
+        .map(|(copy, _, _)| copy))
+}
+
+/// [`find`], with the content type and the stored item (`None`: a new one).
+async fn copy_of(
+    ctx: &AppContext,
+    principal: &Principal,
+    subject: &Subject,
+) -> Result<Option<(WorkingCopy, Bundle, Option<Entity>)>> {
     let account = account(principal)?;
-    let (_, stored) = authorize(ctx, principal, subject).await?;
+    let (bundle, stored) = authorize(ctx, principal, subject).await?;
     let row: Option<Row> = ctx
         .db
         .fetch_optional(
@@ -334,8 +388,16 @@ pub async fn find(
                 .to_owned(),
         )
         .await?;
-    let Some((id, entity_type, bundle, entity_id, base_revision, entry_form, data, updated_at)) =
-        row
+    let Some((
+        id,
+        entity_type,
+        bundle_name,
+        entity_id,
+        base_revision,
+        entry_form,
+        data,
+        updated_at,
+    )) = row
     else {
         return Ok(None);
     };
@@ -343,10 +405,15 @@ pub async fn find(
         tracing::warn!(%id, "a stored working copy does not parse; it is ignored");
         return Ok(None);
     };
-    Ok(Some(WorkingCopy {
+    let Some(draft) = usable(ctx, principal, &bundle, stored.as_ref(), &entry_form, draft).await?
+    else {
+        tracing::warn!(%id, "a stored working copy no longer passes its checks; it is ignored");
+        return Ok(None);
+    };
+    let copy = WorkingCopy {
         id,
         entity_type,
-        bundle,
+        bundle: bundle_name,
         entity_id,
         conflict: stored
             .as_ref()
@@ -355,7 +422,8 @@ pub async fn find(
         entry_form,
         draft,
         updated_at: updated_at.as_datetime(),
-    }))
+    };
+    Ok(Some((copy, bundle, stored)))
 }
 
 /// Delete `principal`'s own working copy of `subject` (after a save, or when they discard
@@ -377,7 +445,9 @@ pub async fn discard(ctx: &AppContext, principal: &Principal, subject: &Subject)
 
 /// The item `principal`'s working copy of `subject` describes, unsaved: the stored item (or a
 /// new one they would own) with the copy's title, status and values, for the live preview.
-/// Not found when they have no copy or may no longer edit the item.
+/// Not found when they have no copy or may no longer edit the item. The copy is held to the
+/// form and checked as a save by them would be now ([`find`]), so a preview never shows (or
+/// describes the files of) a value they could not save.
 pub async fn preview_item(
     ctx: &AppContext,
     principal: &Principal,
@@ -387,27 +457,16 @@ pub async fn preview_item(
     if !ctx.editorial.preview.admit(account, Instant::now()) {
         return Err(Error::invalid("preview", THROTTLED));
     }
-    let copy = find(ctx, principal, subject)
+    let (copy, bundle, stored) = copy_of(ctx, principal, subject)
         .await?
         .ok_or_else(|| Error::not_found("working copy"))?;
-    let (bundle, stored) = authorize(ctx, principal, subject).await?;
     let mut item = match stored {
         Some(stored) => stored,
         None => crate::display::unsaved_item(&bundle, principal),
     };
-    // Held to the form again: what it offers now may be less than when the copy was made.
-    let draft = checked(
-        ctx,
-        principal,
-        &bundle,
-        (!item.id.is_nil()).then_some(&item),
-        &copy.entry_form,
-        copy.draft,
-    )
-    .await?;
-    item.title = draft.title;
-    item.status = draft.published;
-    for (name, value) in draft.fields {
+    item.title = copy.draft.title;
+    item.status = copy.draft.published;
+    for (name, value) in copy.draft.fields {
         if Value::is_null(&value) {
             item.fields.remove(&name);
         } else {
@@ -417,8 +476,22 @@ pub async fn preview_item(
     Ok((item, bundle))
 }
 
-/// Delete working copies not saved for [`RETENTION_DAYS`] days, and those of items that no
-/// longer exist (the `editorial.prune_working_copies` job). How many were deleted.
+/// Delete every working copy of account `account` (twelfth review C9: an account that is
+/// deleted or blocked keeps no unsaved drafts). How many were deleted.
+pub async fn discard_account(ctx: &AppContext, account: Uuid) -> Result<u64> {
+    ctx.db
+        .execute(
+            &Query::delete()
+                .from_table(WORKING_COPIES)
+                .and_where(Expr::col("account_id").eq(account))
+                .to_owned(),
+        )
+        .await
+}
+
+/// Delete working copies not saved for [`RETENTION_DAYS`] days, those of accounts that no
+/// longer exist, and those of items that no longer exist (the
+/// `editorial.prune_working_copies` job). How many were deleted.
 pub async fn prune(ctx: &AppContext) -> Result<u64> {
     let now = db_now(&ctx.db).await?;
     let cutoff = Timestamp::saturating(now - TimeDelta::days(RETENTION_DAYS));
@@ -428,6 +501,18 @@ pub async fn prune(ctx: &AppContext) -> Result<u64> {
             &Query::delete()
                 .from_table(WORKING_COPIES)
                 .and_where(Expr::col("updated_at").lt(cutoff))
+                .to_owned(),
+        )
+        .await?;
+    deleted += ctx
+        .db
+        .execute(
+            &Query::delete()
+                .from_table(WORKING_COPIES)
+                .and_where(
+                    Expr::col("account_id")
+                        .not_in_subquery(Query::select().column("id").from("users").to_owned()),
+                )
                 .to_owned(),
         )
         .await?;

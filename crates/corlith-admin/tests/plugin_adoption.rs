@@ -842,13 +842,15 @@ async fn the_background_watch_activates_a_soaked_release_on_its_own(db: Db) {
     })
     .await;
     let ctx = app.context();
-    let published = unix_now() - 3_600 + 2;
+    // The release must still be young when it is installed, however slowly a loaded database
+    // answers (the margin was 2 s once and the install took longer on a busy MySQL).
+    let published = unix_now() - 3_600 + 8;
     install(ctx, &hello(&key, "0.1.0", published - 864_000)).await;
     enable(ctx, &name("hello"), &["log", "kv"]).await;
     let young = install(ctx, &hello_attested(&key, &registry, "0.2.0", published)).await;
     assert!(young.staged, "{young:?}");
     let mut promoted = false;
-    for _ in 0..100 {
+    for _ in 0..200 {
         tokio::time::sleep(Duration::from_millis(100)).await;
         if running(ctx, "hello").await.version.to_string() == "0.2.0" {
             promoted = true;

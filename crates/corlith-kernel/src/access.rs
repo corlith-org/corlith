@@ -48,7 +48,8 @@ use crate::governance::{Actor, Governance, STRUCTURE_ADMINISTER, Target as Audit
 use crate::plugins::Plugins;
 use corlith_auth::Principal;
 use corlith_core::{
-    Error, HookBus, MachineName, Permission, PermissionRegistry, Result, handler_fn,
+    Error, HookBus, MachineName, Permission, PermissionRegistry, Result, ValidationErrors,
+    handler_fn,
 };
 use corlith_entity::{
     Bundle, BundleStore, Entity, EntityData, EntityHook, EntityQuery, EntityService, EntityTypeDef,
@@ -944,19 +945,7 @@ impl EntityAccess {
                 expected_revision,
                 RevisionMeta::new(principal.user_id(), "Updated"),
                 move |data| {
-                    let kept = std::mem::replace(&mut data.fields, edit.fields);
-                    for name in &hidden {
-                        match kept.get(name) {
-                            Some(value) => {
-                                data.fields.insert(name.clone(), value.clone());
-                            }
-                            None => {
-                                data.fields.remove(name);
-                            }
-                        }
-                    }
-                    data.title = edit.title;
-                    data.status = edit.published;
+                    merge_edit(data, edit, &hidden);
                     Ok(())
                 },
             ),
@@ -992,20 +981,112 @@ impl EntityAccess {
         Ok(entity)
     }
 
-    /// Restore an earlier revision of an entity the principal may edit.
+    /// Restore an earlier revision of an entity the principal may edit. A field the principal
+    /// may not see keeps its current value (field access; twelfth review C3): a revert is a
+    /// write like any other, and no write by a principal changes a field hidden from them.
     pub async fn revert(&self, principal: &Principal, id: Uuid, revision: Uuid) -> Result<Entity> {
-        self.load(principal, id, Operation::Update).await?;
+        let stored = self.load(principal, id, Operation::Update).await?;
+        let bundle = self
+            .bundles()
+            .get(&stored.entity_type, &stored.bundle)
+            .await?;
+        let hidden = self.hidden_fields(principal, &stored, &bundle).await?;
         // Restoring text is writing it: the reverting principal must be allowed its formats.
         crate::text::as_author(
             principal,
-            self.inner.entities.revert_to_revision(
+            self.inner.entities.revert_keeping(
                 id,
                 revision,
                 RevisionMeta::new(principal.user_id(), ""),
+                &hidden,
             ),
         )
         .await
     }
+
+    /// Update several entities the principal may edit, all or nothing (one transaction:
+    /// [`EntityService::update_many`]), each as [`update`](Self::update) would (from its stored
+    /// data; hidden fields keep their stored values; the principal is the author). `changes`
+    /// are `(id, the revision edited, the edit)`; `log` is every new revision's log message.
+    pub async fn update_many(
+        &self,
+        principal: &Principal,
+        changes: Vec<(Uuid, Uuid, EntityEdit)>,
+        log: &str,
+    ) -> Result<Vec<Entity>> {
+        let mut planned = Vec::with_capacity(changes.len());
+        for (id, expected_revision, edit) in changes {
+            let stored = self.load(principal, id, Operation::Update).await?;
+            let bundle = self
+                .bundles()
+                .get(&stored.entity_type, &stored.bundle)
+                .await?;
+            let hidden = self.hidden_fields(principal, &stored, &bundle).await?;
+            let mut data = stored.data();
+            merge_edit(&mut data, edit, &hidden);
+            planned.push((id, expected_revision, data));
+        }
+        crate::text::as_author(
+            principal,
+            self.inner
+                .entities
+                .update_many(planned, RevisionMeta::new(principal.user_id(), log)),
+        )
+        .await
+    }
+
+    /// The problems a save of `draft` (an unsaved edit of `stored`, or of a new item of
+    /// `bundle` when `None`) by `principal` would meet: the same checks as the save, run with
+    /// the principal as the author (formats, files, compositions, references), but without
+    /// the `required` rules ([`EntityService::check_draft`]). Hidden fields are kept as stored,
+    /// as on save. Nothing is written. What is stored, restored or rendered from unsaved data
+    /// passes this first (twelfth review C1).
+    pub async fn check_draft(
+        &self,
+        principal: &Principal,
+        bundle: &corlith_entity::Bundle,
+        stored: Option<&Entity>,
+        edit: EntityEdit,
+    ) -> Result<ValidationErrors> {
+        let mut entity = match stored {
+            Some(stored) => stored.clone(),
+            None => crate::display::unsaved_item(bundle, principal),
+        };
+        let hidden = self.hidden_fields(principal, &entity, bundle).await?;
+        // The draft's values over the stored ones (`null` empties a field), as the form's
+        // save builds them.
+        for (name, value) in edit.fields {
+            if hidden.contains(&name) {
+                continue;
+            }
+            if value.is_null() {
+                entity.fields.remove(&name);
+            } else {
+                entity.fields.insert(name, value);
+            }
+        }
+        entity.title = edit.title;
+        entity.status = edit.published;
+        crate::text::as_author(principal, self.inner.entities.check_draft(entity, stored)).await
+    }
+}
+
+/// `data` (stored) with `edit` applied, except that the fields in `hidden` keep their stored
+/// values (or stay empty) whatever the edit says (field access; eleventh review B5).
+fn merge_edit(data: &mut EntityData, edit: EntityEdit, hidden: &BTreeSet<String>) {
+    let kept = std::mem::replace(&mut data.fields, edit.fields);
+    for name in hidden {
+        match kept.get(name) {
+            Some(value) => {
+                data.fields.insert(name.clone(), value.clone());
+            }
+            None => {
+                data.fields.remove(name);
+            }
+        }
+    }
+    data.title = edit.title;
+    data.status = edit.published;
 }
 
 /// The admission class of `principal` (`corlith_plugin::admission::PrincipalClass`).

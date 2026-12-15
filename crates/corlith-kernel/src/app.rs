@@ -940,6 +940,13 @@ impl AppBuilder {
         paths.register_hooks(&hooks)?;
         // Term hierarchies: no term may become its own ancestor, no set too deep.
         crate::terms::register_hooks(&hooks, entities.clone())?;
+        // A manual unpublish cancels the item's pending publish schedules (audited).
+        crate::editorial::schedule::register_hooks(
+            &hooks,
+            guarded.clone(),
+            governance.clone(),
+            entities.clone(),
+        );
         // The kernel's own periodic work, declared like any module's.
         declared_jobs.insert(
             0,

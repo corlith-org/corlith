@@ -1712,6 +1712,9 @@ pub async fn update_user(
         // After the change is committed: a failure to queue the notice never undoes it.
         ctx.mail.password_changed(&user, None).await;
     }
+    if user.status == UserStatus::Blocked {
+        discard_working_copies(ctx, user.id).await;
+    }
     Ok(user)
 }
 
@@ -1757,7 +1760,19 @@ pub async fn set_user_status(
     )
     .await?;
     lock.release().await?;
+    // A blocked account keeps no unsaved drafts (twelfth review C9).
+    if user.status == UserStatus::Blocked {
+        discard_working_copies(ctx, user.id).await;
+    }
     Ok(user)
+}
+
+/// Delete the working copies of account `id` (blocked or deleted); a failure is logged, and
+/// the hourly prune removes what is left of a deleted account's.
+async fn discard_working_copies(ctx: &AppContext, id: Uuid) {
+    if let Err(error) = crate::editorial::working::discard_account(ctx, id).await {
+        tracing::warn!(account = %id, %error, "the working copies of an account could not be deleted");
+    }
 }
 
 /// Replace an account's password (checked against the policy). Ends its sessions and
@@ -1828,6 +1843,7 @@ pub async fn delete_user(ctx: &AppContext, actor: &Actor, id: Uuid) -> Result<Us
     )
     .await?;
     lock.release().await?;
+    discard_working_copies(ctx, target.id).await;
     Ok(target)
 }
 

@@ -322,17 +322,17 @@ assert_invalid(r, "fields.body", "must reference an existing `content` entity");
 
 | ID | Title | Severity | Status |
 |---|---|---|---|
-| C1 | Working copy names any file; preview describes and signs it (and skips format and embed author rules) | Medium | open — traced |
-| C2 | Multi-valued composition skips kernel author checks; unviewable embeds kept in props | Medium (conditional) | open — traced |
-| C3 | Revert writes fields hidden from the reverter | Low-Medium | open — traced |
-| C4 | Private file served through a reference in a hidden field | Low | open — traced |
-| C5 | Tree save all-or-nothing by compensation: crash, stale undo as site, per-process lock | Low | open — traced |
-| C6 | Schedule bound to item, not revision or decision; takedown not respected; lease takeover | Low | open — traced |
-| C7 | Any author pins any viewable item against deletion via embeds | Low | open — traced |
-| C8 | Previews fill the unlimited render cache | Low | open — traced |
-| C9 | Working copies outlive deleted or blocked accounts | Low | open — traced |
-| C10 | `present` hooks get drafts as the stored item | Low | open — traced |
-| C11–C19 | See Info | Info | open |
+| C1 | Working copy names any file; preview describes and signs it (and skips format and embed author rules) | Medium | fix written, awaiting independent verification (`c1_…`, kernel and admin) |
+| C2 | Multi-valued composition skips kernel author checks; unviewable embeds kept in props | Medium (conditional) | fix written, awaiting independent verification (`c2_…`) |
+| C3 | Revert writes fields hidden from the reverter | Low-Medium | fix written, awaiting independent verification (`c3_…`) |
+| C4 | Private file served through a reference in a hidden field | Low | fix written, awaiting independent verification (`c4_…`) |
+| C5 | Tree save all-or-nothing by compensation: crash, stale undo as site, per-process lock | Low | fix written, awaiting independent verification (`c5_…`): one transaction; per-process set lock remains (ROADMAP) |
+| C6 | Schedule bound to item, not revision or decision; takedown not respected; lease takeover | Low | fix written, awaiting independent verification (`c6_…`) |
+| C7 | Any author pins any viewable item against deletion via embeds | Low | fix written, awaiting independent verification (`c7_…`) |
+| C8 | Previews fill the unlimited render cache | Low | fix written, awaiting independent verification (`c8_…`) |
+| C9 | Working copies outlive deleted or blocked accounts | Low | fix written, awaiting independent verification (`c9_…`) |
+| C10 | `present` hooks get drafts as the stored item | Low | fix written, awaiting independent verification (`c10_…`) |
+| C11–C19 | See Info | Info | C11 documented; C14 and C15 fix written, awaiting independent verification (`c14_…`, `lib/composition.test.ts`); C12 publish-after check and permission text fixed; the rest open (ROADMAP) |
 
 Eleventh-review items:
 

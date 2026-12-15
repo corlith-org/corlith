@@ -184,6 +184,68 @@ impl EntityService {
         .await
     }
 
+    /// Replace the data of several entities, all or nothing: each change is `(id, the revision
+    /// the caller edited, the new data)`. Every save is prepared first (filters, validation)
+    /// in order; then **one transaction** re-checks and writes them all (each only if its
+    /// revision is still the one edited), so a failure anywhere — a validation error, a stale
+    /// revision, a crash — writes nothing. Notifications follow the commit, in order. An id
+    /// may appear once.
+    pub async fn update_many(
+        &self,
+        changes: Vec<(Uuid, Uuid, EntityData)>,
+        meta: RevisionMeta,
+    ) -> Result<Vec<Entity>> {
+        hooks::nested(async move {
+            let mut seen = BTreeSet::new();
+            let mut prepared = Vec::with_capacity(changes.len());
+            for (id, expected_revision, data) in changes {
+                if !seen.insert(id) {
+                    return Err(Error::invalid("entities", "an entity is changed twice"));
+                }
+                let current = self.load_raw(id).await?;
+                if current.revision_id != expected_revision {
+                    return Err(stale(id));
+                }
+                let bundle = match self.bundle_for(&current.entity_type, &current.bundle).await {
+                    Err(Error::Validation(_)) => return Err(stale(id)),
+                    other => other?,
+                };
+                let mut entity = current.clone();
+                entity.apply(data);
+                entity.revision_id = Uuid::now_v7();
+                entity.updated_at = now();
+                let ready = self.prepare(entity, Some(&current), &bundle).await?;
+                prepared.push((current, ready, bundle));
+            }
+            let mut tx = self.storage.begin().await?;
+            for (current, ready, bundle) in &prepared {
+                self.recheck(tx.as_mut(), ready, bundle)
+                    .await
+                    .map_err(|error| match error {
+                        Error::Validation(errors) if !errors.get("bundle").is_empty() => {
+                            stale(current.id)
+                        }
+                        other => other,
+                    })?;
+                if !tx
+                    .update(&ready.entity, current.revision_id, &meta, &ready.index)
+                    .await?
+                {
+                    return Err(stale(current.id));
+                }
+            }
+            tx.commit().await?;
+            let mut saved = Vec::with_capacity(prepared.len());
+            for (current, ready, _) in prepared {
+                self.after_save(&ready.entity, Some(&current), &meta, None)
+                    .await;
+                saved.push(ready.entity);
+            }
+            Ok(saved)
+        })
+        .await
+    }
+
     async fn update_inner(
         &self,
         id: Uuid,
@@ -242,7 +304,9 @@ impl EntityService {
     /// `restrict` references refuse the delete with a conflict naming the referrer;
     /// `set_null` referrers are saved without the reference (a new revision each, through
     /// the full save pipeline; if that leaves one invalid the delete is refused);
-    /// `cascade` referrers are deleted too, through the same pipeline. Everything happens
+    /// `cascade` referrers are deleted too, through the same pipeline. A reference held inside
+    /// a structured value (a composition's embedded item) is left dangling: it never blocks
+    /// the delete, and the value shows it as unavailable. Everything happens
     /// in one transaction, at most [`MAX_REFERENCE_CASCADE`] entities, cycles and
     /// self-references included.
     ///
@@ -317,9 +381,11 @@ impl EntityService {
             .iter()
             .flat_map(|(entity, fields)| fields.iter().map(|field| (entity.id, field)))
             .collect();
+        let mut bundles = BTreeMap::new();
         for referrer in tx.references_to(&ids).await? {
             if !deleting.contains(&referrer.source_id)
                 && !allowed.contains(&(referrer.source_id, &referrer.field))
+                && self.policy(&mut bundles, &referrer).await?.is_some()
             {
                 return Err(Error::conflict(format!(
                     "entity {} gained a reference from entity {} while being deleted; try \
@@ -384,7 +450,7 @@ impl EntityService {
             for referrer in &found {
                 if !deleting.contains(&referrer.source_id)
                     && !cascade.contains(&referrer.source_id)
-                    && self.policy(&mut bundles, referrer).await? == OnDelete::Cascade
+                    && self.policy(&mut bundles, referrer).await? == Some(OnDelete::Cascade)
                 {
                     cascade.push(referrer.source_id);
                 }
@@ -416,14 +482,16 @@ impl EntityService {
                 continue;
             }
             match self.policy(&mut bundles, &referrer).await? {
-                OnDelete::Restrict => {
+                // Held inside a structured value: left dangling (twelfth review C7).
+                None => {}
+                Some(OnDelete::Restrict) => {
                     return Err(Error::conflict(format!(
                         "entity {} is referenced by entity {} (field `{}`); remove the \
                          reference first",
                         referrer.target_id, referrer.source_id, referrer.field
                     )));
                 }
-                OnDelete::SetNull | OnDelete::Cascade => {
+                Some(OnDelete::SetNull | OnDelete::Cascade) => {
                     detach
                         .entry(referrer.source_id)
                         .or_default()
@@ -450,12 +518,16 @@ impl EntityService {
     }
 
     /// The delete policy of the field a referrer points through (`Restrict` when the bundle
-    /// or field is gone).
+    /// or field is gone). `None` for a reference held inside a structured value (a
+    /// composition's embedded item: [`crate::FieldType::embedded`]): such a reference never
+    /// blocks a delete and is not changed by one; it is left pointing at nothing, and the
+    /// value shows it as unavailable (twelfth review C7: otherwise anyone who may embed an
+    /// item could pin it against deletion by its owner).
     async fn policy(
         &self,
         bundles: &mut BTreeMap<(MachineName, MachineName), Option<Bundle>>,
         referrer: &Referrer,
-    ) -> Result<OnDelete> {
+    ) -> Result<Option<OnDelete>> {
         let key = (referrer.entity_type.clone(), referrer.bundle.clone());
         if !bundles.contains_key(&key) {
             let bundle = match self.bundles.get(&key.0, &key.1).await {
@@ -465,13 +537,19 @@ impl EntityService {
             };
             bundles.insert(key.clone(), bundle);
         }
-        Ok(bundles
+        let Some(field) = bundles
             .get(&key)
             .and_then(Option::as_ref)
             .and_then(|bundle| bundle.field(referrer.field.as_str()))
-            .map_or(OnDelete::Restrict, |field| {
-                OnDelete::from_settings(&field.settings)
-            }))
+        else {
+            return Ok(Some(OnDelete::Restrict));
+        };
+        let embedded = self
+            .bundles
+            .field_types()
+            .get(field.field_type.as_str())
+            .is_some_and(|field_type| field_type.reference_target(&field.settings).is_none());
+        Ok((!embedded).then(|| OnDelete::from_settings(&field.settings)))
     }
 
     /// Every index entry pointing at entity `id`: who references it, through which field.
@@ -579,7 +657,21 @@ impl EntityService {
         &self,
         id: Uuid,
         revision_id: Uuid,
+        meta: RevisionMeta,
+    ) -> Result<Entity> {
+        self.revert_keeping(id, revision_id, meta, &BTreeSet::new())
+            .await
+    }
+
+    /// [`revert_to_revision`](Self::revert_to_revision), except that the fields named in
+    /// `keep` keep their current values (or stay empty): what a principal reverts is held to
+    /// the fields they may see (field access; twelfth review C3).
+    pub async fn revert_keeping(
+        &self,
+        id: Uuid,
+        revision_id: Uuid,
         mut meta: RevisionMeta,
+        keep: &BTreeSet<String>,
     ) -> Result<Entity> {
         hooks::nested(async move {
             let revision = self.get_revision(revision_id).await?;
@@ -592,10 +684,21 @@ impl EntityService {
             if meta.log.is_empty() {
                 meta.log = format!("Reverted to revision {revision_id}");
             }
+            let mut fields = revision.fields.clone();
+            for name in keep {
+                match current.fields.get(name) {
+                    Some(value) => {
+                        fields.insert(name.clone(), value.clone());
+                    }
+                    None => {
+                        fields.remove(name);
+                    }
+                }
+            }
             let data = EntityData {
                 title: revision.title.clone(),
                 status: revision.status,
-                fields: revision.fields.clone(),
+                fields,
                 ..current.data()
             };
             self.update_inner(id, current.revision_id, data, meta, Some(revision))
@@ -819,8 +922,37 @@ impl EntityService {
             self.bundles.field_types(),
         );
 
-        let (mut errors, references) =
-            check_entity(&mut entity, bundle, self.bundles.field_types());
+        let (errors, references) = self
+            .validate_values(&mut entity, original, bundle, Check::Save, &introduced)
+            .await?;
+        errors.into_result()?;
+        let index = references::index_rows(&entity, bundle, self.bundles.field_types());
+        Ok(Prepared {
+            entity,
+            references,
+            index,
+        })
+    }
+
+    /// The checks every value of a save meets, in one place for saves and drafts alike
+    /// (twelfth review C1): core normalisation and validation of `entity` (normalised in
+    /// place; `introduced` names the fields a save hook introduced a value into), that its
+    /// references exist (a reference held inside a structured value that `original` already
+    /// held may point at an item deleted since: it dangles, shown as unavailable, and blocks
+    /// nothing; twelfth review C7), and the `validate` hook — where the system's author rules
+    /// run (formats, files, compositions). A draft ([`Check::Draft`]) is not held to the
+    /// `required` rules, and the `validate` payload says `"draft": true`. Returns the errors
+    /// and the references to re-check inside the write transaction.
+    async fn validate_values(
+        &self,
+        entity: &mut Entity,
+        original: Option<&Entity>,
+        bundle: &Bundle,
+        check: Check,
+        introduced: &[MachineName],
+    ) -> Result<(ValidationErrors, Vec<Reference>)> {
+        let field_types = self.bundles.field_types();
+        let (mut errors, mut references) = check_entity(entity, bundle, field_types, check);
         for field in introduced {
             errors.add(
                 format!("fields.{field}"),
@@ -834,15 +966,40 @@ impl EntityService {
         } else {
             self.storage.kinds(&ids).await?
         };
+        let held = original
+            .map(|original| held_embeds(original, bundle, field_types))
+            .unwrap_or_default();
+        references.retain(|reference| {
+            !(reference.embedded
+                && !kinds.contains_key(&reference.id)
+                && held.contains(&(reference.field.clone(), reference.id)))
+        });
         reference_errors(&references, &kinds, &mut errors);
-        self.validate_hook(&entity, original, &mut errors).await?;
-        errors.into_result()?;
-        let index = references::index_rows(&entity, bundle, self.bundles.field_types());
-        Ok(Prepared {
-            entity,
-            references,
-            index,
+        self.validate_hook(entity, original, check, &mut errors)
+            .await?;
+        Ok((errors, references))
+    }
+
+    /// The problems of `entity` (an unsaved edit: a working copy) as a save of it by the
+    /// operation's author would find them — the same checks as a save ([`Self::validate_values`]:
+    /// field values, references, and the `validate` hook with the system's author rules),
+    /// without the `required` rules and without the save hooks that change values (`presave`,
+    /// `normalize_field`). `original` is the item as stored (`None`: a new item). Nothing is
+    /// written. Run it inside the author's scope as a save would be.
+    pub async fn check_draft(
+        &self,
+        entity: Entity,
+        original: Option<&Entity>,
+    ) -> Result<ValidationErrors> {
+        hooks::nested(async move {
+            let bundle = self.bundle_for(&entity.entity_type, &entity.bundle).await?;
+            let mut entity = entity;
+            let (errors, _) = self
+                .validate_values(&mut entity, original, &bundle, Check::Draft, &[])
+                .await?;
+            Ok(errors)
         })
+        .await
     }
 
     /// Run the `normalize_field` filters over each non-empty field value.
@@ -897,19 +1054,23 @@ impl EntityService {
         &self,
         entity: &Entity,
         original: Option<&Entity>,
+        check: Check,
         errors: &mut ValidationErrors,
     ) -> Result<()> {
         let names = EntityHook::Validate.scoped(&entity.entity_type, &entity.bundle);
         if self.hooks.idle(names.iter().map(String::as_str))? {
             return Ok(());
         }
-        let payload = with_keys(
+        let mut payload = with_keys(
             to_json(entity),
             [
                 ("original", to_json(&original)),
                 ("errors", to_json(&*errors)),
             ],
         );
+        if check == Check::Draft {
+            payload = with_keys(payload, [("draft", Value::Bool(true))]);
+        }
         for reply in hooks::collect(&self.hooks, &names, &payload).await? {
             merge_errors(errors, &reply)?;
         }
@@ -1101,12 +1262,52 @@ fn stale(id: Uuid) -> Error {
     ))
 }
 
+/// What values are checked for: a save, or a draft (an unsaved edit, which need not be
+/// complete: no `required` rule).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Check {
+    Save,
+    Draft,
+}
+
 /// A reference value that needs an existence check.
 #[derive(Debug)]
 struct Reference {
     field: MachineName,
     id: Uuid,
     target: ReferenceTarget,
+    /// Held inside a structured value ([`crate::FieldType::embedded`]), not a reference field.
+    embedded: bool,
+}
+
+/// The references held inside structured values of `entity` (field, item), as stored.
+fn held_embeds(
+    entity: &Entity,
+    bundle: &Bundle,
+    field_types: &FieldTypeRegistry,
+) -> BTreeSet<(MachineName, Uuid)> {
+    let mut held = BTreeSet::new();
+    for definition in &bundle.fields {
+        let (Some(value), Some(field_type)) = (
+            entity.fields.get(definition.name.as_str()),
+            field_types.get(definition.field_type.as_str()),
+        ) else {
+            continue;
+        };
+        if field_type.reference_target(&definition.settings).is_some() {
+            continue;
+        }
+        let items: Vec<&Value> = match value {
+            Value::Array(items) => items.iter().collect(),
+            single => vec![single],
+        };
+        for item in items {
+            for (id, _) in field_type.embedded(item, &definition.settings).references {
+                held.insert((definition.name.clone(), id));
+            }
+        }
+    }
+    held
 }
 
 fn is_empty_value(value: &Value) -> bool {
@@ -1168,6 +1369,7 @@ fn check_field(
                 field: definition.name.clone(),
                 id,
                 target,
+                embedded: false,
             });
         }
         // References held inside a structured value get the same storage check.
@@ -1177,6 +1379,7 @@ fn check_field(
                     field: definition.name.clone(),
                     id,
                     target,
+                    embedded: true,
                 });
             }
         }
@@ -1347,39 +1550,6 @@ fn hook_introduced(
     introduced
 }
 
-/// The problems of `fields` as values of `bundle`'s fields, checked as a save checks each
-/// value (shape, cardinality, the field type's own rules) but without storage, hooks or the
-/// `required` rule: what an unfinished edit (a working copy) must meet before it is stored.
-/// Errors are keyed `fields.<name>`; a key that is no field of the bundle is an error too.
-pub fn check_draft_fields(
-    bundle: &Bundle,
-    fields: &serde_json::Map<String, Value>,
-    field_types: &FieldTypeRegistry,
-) -> ValidationErrors {
-    let mut errors = ValidationErrors::new();
-    for (name, value) in fields {
-        let key = format!("fields.{name}");
-        let Some(definition) = bundle.field(name) else {
-            errors.add(key, "is not a field of this bundle");
-            continue;
-        };
-        if is_empty_value(value) {
-            continue;
-        }
-        let Some(field_type) = field_types.get(definition.field_type.as_str()) else {
-            errors.add(
-                key,
-                format!("field type `{}` is not available", definition.field_type),
-            );
-            continue;
-        };
-        for problem in check_field(definition, value.clone(), field_type.as_ref()).problems {
-            errors.add(key.clone(), problem);
-        }
-    }
-    errors
-}
-
 /// The storage-free part of validation. Normalizes `entity.fields` in place (empty values
 /// dropped, per-type normalization applied) and returns the problems found plus the
 /// references still to be checked against storage.
@@ -1387,13 +1557,17 @@ fn check_entity(
     entity: &mut Entity,
     bundle: &Bundle,
     field_types: &FieldTypeRegistry,
+    check: Check,
 ) -> (ValidationErrors, Vec<Reference>) {
     let mut errors = ValidationErrors::new();
     let mut references = Vec::new();
+    let required = check == Check::Save;
 
     entity.title = entity.title.trim().to_owned();
     if entity.title.is_empty() {
-        errors.add("title", "is required");
+        if required {
+            errors.add("title", "is required");
+        }
     } else if entity.title.chars().count() > MAX_TITLE_CHARS {
         errors.add(
             "title",
@@ -1420,7 +1594,7 @@ fn check_entity(
             .remove(definition.name.as_str())
             .filter(|value| !is_empty_value(value));
         let Some(value) = value else {
-            if definition.required {
+            if definition.required && required {
                 errors.add(key, "is required");
             }
             continue;
@@ -1499,7 +1673,7 @@ mod tests {
     }
 
     fn check(entity: &mut Entity) -> (ValidationErrors, Vec<Reference>) {
-        check_entity(entity, &bundle(), &FieldTypeRegistry::new())
+        check_entity(entity, &bundle(), &FieldTypeRegistry::new(), Check::Save)
     }
 
     #[test]
@@ -1585,24 +1759,32 @@ mod tests {
     #[test]
     fn drafts_are_checked_like_saves_but_need_nothing() {
         let types = FieldTypeRegistry::new();
-        let Value::Object(fields) = json!({
-            "tags": ["a", "b", "c"],
-            "when": "not a time",
-            "nope": 1,
-            "related": [],
-        }) else {
-            panic!("object")
-        };
-        let errors = check_draft_fields(&bundle(), &fields, &types);
+        let mut draft = entity(
+            "",
+            json!({
+                "tags": ["a", "b", "c"],
+                "when": "not a time",
+                "nope": 1,
+                "related": [],
+            }),
+        );
+        let (errors, _) = check_entity(&mut draft, &bundle(), &types, Check::Draft);
         assert!(!errors.get("fields.tags").is_empty());
         assert!(!errors.get("fields.when").is_empty());
         assert_eq!(errors.get("fields.nope"), ["is not a field of this bundle"]);
-        // Required fields may still be missing; empty values are fine.
+        // Required fields (and the title) may still be missing; empty values are fine.
+        assert!(errors.get("title").is_empty());
         assert!(errors.get("fields.body").is_empty());
         assert!(errors.get("fields.related").is_empty());
-        let Value::Object(good) = json!({ "tags": ["a"] }) else {
-            panic!("object")
-        };
-        assert!(check_draft_fields(&bundle(), &good, &types).is_empty());
+        let mut good = entity("", json!({ "tags": ["a"] }));
+        assert!(
+            check_entity(&mut good, &bundle(), &types, Check::Draft)
+                .0
+                .is_empty()
+        );
+        // A save of the same values is held to the required rules.
+        let mut saved = entity("", json!({ "tags": ["a"] }));
+        let (errors, _) = check_entity(&mut saved, &bundle(), &types, Check::Save);
+        assert!(!errors.get("title").is_empty() && !errors.get("fields.body").is_empty());
     }
 }

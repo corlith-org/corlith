@@ -32,7 +32,14 @@ export function ScheduleFields({ entityType, id, schedule }: { entityType: strin
       <h2 id="schedule-heading">Schedule</h2>
       <p className="field__description">
         Publishing and unpublishing happen at these times with your rights as they are then. {zone} Leave a time empty to cancel it.
+        A scheduled publish publishes the item as it was when the schedule was saved: if someone else changes it, or it is
+        unpublished, the publish is skipped until the schedule is saved again.
       </p>
+      {schedule.publish && !schedule.publish.current && (
+        <p className="field__description" role="status">
+          The item changed since this publish was scheduled. Save the schedule again to publish the current version.
+        </p>
+      )}
       <Field id="publish_at" label="Publish at" description={zone} errors={form.error("publish_at")}>
         {(control) => (
           // The site's wall-clock time as typed: no conversion through the browser's zone.

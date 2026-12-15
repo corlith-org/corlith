@@ -3,7 +3,7 @@
 //!
 //! | Hook | What it does |
 //! |---|---|
-//! | `entity.validate` | claims the referenced temporary files (those of `file`/`image` fields and those held inside structured values, such as a composition's image and file parts) for the save (their garbage-collection grace period restarts, so collection cannot delete them before `entity.saved` records the references); every referenced file exists; a file not already referenced by this entity must be one the *writer* may use ([`Writer`]), so nobody can attach — and so publish — someone else's upload; type, size and dimensions are within the field's settings |
+//! | `entity.validate` | claims the referenced temporary files (those of `file`/`image` fields and those held inside structured values, such as a composition's image and file parts) for the save (not for a draft, `"draft": true`, which saves nothing; their garbage-collection grace period restarts, so collection cannot delete them before `entity.saved` records the references); every referenced file exists; a file not already referenced by this entity must be one the *writer* may use ([`Writer`]), so nobody can attach — and so publish — someone else's upload; type, size and dimensions are within the field's settings |
 //! | `entity.saved` | records which fields reference which files ([`FileStore::sync_references`]): referenced files become permanent, files that lost their last reference temporary |
 //! | `entity.deleted` | removes the entity's references the same way |
 
@@ -199,8 +199,11 @@ async fn validate(
         .collect();
     let ids: Vec<Uuid> = wanted.iter().map(|reference| reference.id).collect();
     // Claim first, then look: garbage collection cannot delete a claimed file before the
-    // save records its reference, and a file it deleted just before is reported missing.
-    files.claim_for_save(&ids).await?;
+    // save records its reference, and a file it deleted just before is reported missing. A
+    // draft (an unsaved edit, checked like a save) records nothing, so it claims nothing.
+    if payload["draft"] != Value::Bool(true) {
+        files.claim_for_save(&ids).await?;
+    }
     let found: BTreeMap<Uuid, FileRecord> = files
         .find(&ids)
         .await?

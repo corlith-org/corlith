@@ -4,7 +4,9 @@
 //!   per account and item (or per account and content type for an item not created yet).
 //!   Held to the entry form the author edits in (fields it does not offer, hidden fields
 //!   included, are never stored), checked like a save's values but never published, never
-//!   shown to anyone but their author, at most [`MAX_PER_ACCOUNT`] per account (the oldest
+//!   shown to anyone but their author, held to the same checks as a save by their author
+//!   whenever stored, restored or previewed (twelfth review C1), deleted with their account,
+//!   at most [`MAX_PER_ACCOUNT`] per account (the oldest
 //!   goes), pruned after [`RETENTION_DAYS`] days by a job, and compared with the item's current
 //!   revision (a copy made from an older revision is reported as a conflict: restoring it is
 //!   the author's explicit choice, never a silent overwrite). Writes are rate-limited per
@@ -18,6 +20,8 @@
 //!   across restarts and instances, and performed as the scheduling account **at execution
 //!   time**: an account that is blocked, gone, no longer holds [`PUBLISHING_SCHEDULE`] or may
 //!   no longer edit the item gets nothing done (the schedule is marked skipped and audited).
+//!   A publish schedule publishes the revision it was set on (later revisions only if they are
+//!   the scheduler's own, and never after an unpublish), and a manual unpublish cancels it.
 //!   The change is an ordinary save (hooks, page cache, aliases, sitemap). Times are stored
 //!   in UTC; the admin shows and takes them in the site's time zone ([`Settings`]).
 
@@ -46,7 +50,7 @@ use crate::module::{Module, Registrar};
 pub const EDITORIAL_MODULE: &str = "editorial";
 /// Schedule publishing and unpublishing of the items one may edit.
 pub const PUBLISHING_SCHEDULE: &str = "publishing.schedule";
-/// Set the site's time zone for schedules and see every schedule.
+/// Set the site's time zone for schedules.
 pub const PUBLISHING_ADMINISTER: &str = "publishing.administer";
 /// The publishing settings document.
 pub const SETTINGS_DOCUMENT: &str = "editorial.settings";
@@ -120,34 +124,45 @@ const SCHEDULE_TABLE: Table = Table::new(SCHEDULES)
     ]);
 
 /// The module's schema.
-pub const MIGRATIONS: &[Migration] = &[Migration::new(
-    EDITORIAL_MODULE,
-    "0001_create_editorial",
-    &[
-        Step::CreateTable(WORKING_TABLE),
-        Step::CreateTable(SCHEDULE_TABLE),
-        Step::CreateIndex(Index::new(
-            "working_copies_updated_idx",
-            WORKING_COPIES,
-            &["updated_at"],
-        )),
-        Step::CreateIndex(Index::new(
-            "working_copies_entity_idx",
-            WORKING_COPIES,
-            &["entity_id"],
-        )),
-        Step::CreateIndex(Index::new(
-            "publication_schedule_due_idx",
-            SCHEDULES,
-            &["state", "run_at"],
-        )),
-        Step::CreateIndex(Index::new(
-            "publication_schedule_entity_idx",
-            SCHEDULES,
-            &["entity_id"],
-        )),
-    ],
-)];
+pub const MIGRATIONS: &[Migration] = &[
+    Migration::new(
+        EDITORIAL_MODULE,
+        "0001_create_editorial",
+        &[
+            Step::CreateTable(WORKING_TABLE),
+            Step::CreateTable(SCHEDULE_TABLE),
+            Step::CreateIndex(Index::new(
+                "working_copies_updated_idx",
+                WORKING_COPIES,
+                &["updated_at"],
+            )),
+            Step::CreateIndex(Index::new(
+                "working_copies_entity_idx",
+                WORKING_COPIES,
+                &["entity_id"],
+            )),
+            Step::CreateIndex(Index::new(
+                "publication_schedule_due_idx",
+                SCHEDULES,
+                &["state", "run_at"],
+            )),
+            Step::CreateIndex(Index::new(
+                "publication_schedule_entity_idx",
+                SCHEDULES,
+                &["entity_id"],
+            )),
+        ],
+    ),
+    // The revision a schedule was set on (twelfth review C6).
+    Migration::new(
+        EDITORIAL_MODULE,
+        "0002_schedule_base_revision",
+        &[Step::AddColumn {
+            table: SCHEDULES,
+            column: Column::new("base_revision", Type::Uuid).nullable(),
+        }],
+    ),
+];
 
 /// The editorial module's per-process state: the autosave and preview rate limits.
 #[derive(Debug)]
@@ -224,7 +239,7 @@ impl Module for EditorialModule {
                 PUBLISHING_ADMINISTER,
                 "Administer publishing",
             )
-            .description("Set the site's time zone for schedules and see every schedule."),
+            .description("Set the site's time zone for schedules."),
         ]
     }
 
@@ -416,7 +431,7 @@ mod tests {
     #[test]
     fn schema_renders_on_every_dialect() {
         for dialect in [Dialect::Postgres, Dialect::MySql, Dialect::Sqlite] {
-            assert_eq!(render(MIGRATIONS, dialect).expect("valid").len(), 6);
+            assert_eq!(render(MIGRATIONS, dialect).expect("valid").len(), 7);
         }
     }
 

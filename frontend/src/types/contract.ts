@@ -529,6 +529,9 @@ export interface WorkingCopySaved {
 export interface ScheduledTime {
   at: string;
   local: string;
+  /** Set on the item as it is now. A publish set on an earlier version publishes only if every
+   * change since was the scheduler's own and the item was not unpublished meanwhile. */
+  current: boolean;
 }
 
 /** `schedule` of `Admin/Content/Form`. */

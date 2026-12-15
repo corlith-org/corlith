@@ -671,6 +671,13 @@ impl TextService {
 
     async fn try_render(&self, text: &FormattedText) -> Result<SafeHtml> {
         let format = self.format(text.format.as_str()).await?;
+        // A preview's text is unsaved and changes with every keystroke: rendered directly,
+        // never kept in the shared render cache or this process's memory (twelfth review C8).
+        if crate::display::is_preview() {
+            return self
+                .sanitise(&format, Pass::Render(text.value.clone()))
+                .await;
+        }
         let key = format!(
             "{}:{}",
             format.cache_key(),

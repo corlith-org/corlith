@@ -7,8 +7,10 @@
 //!   only keep or hide one and a save hook may not introduce one (`load_may_rewrite` is
 //!   `false`: the entity pipeline's `hook_introduced` rule), and the items and files inside a
 //!   value get the system-wide rules: embedded items are checked against storage and kept in
-//!   the reference index (deleting an embedded item is refused while it is embedded), files
-//!   go through the media rules (the writer rule, usage tracking, private files).
+//!   the reference index (an embed never blocks deleting the embedded item: it is left
+//!   dangling and shown as unavailable, so an author cannot pin someone else's item; twelfth
+//!   review C7), files go through the media rules (the writer rule, usage tracking, private
+//!   files). A multi-valued field gets every rule for each of its items (twelfth review C2).
 //! * **On save** (`entity.validate`, every write path) a composition that is not kept as
 //!   stored needs an author (the principal of the `EntityAccess` operation, or the site), the
 //!   author must hold the field's text format permission (`text.format.<name>.use`), its marks
@@ -137,12 +139,31 @@ fn composition_fields(bundle: &Bundle) -> impl Iterator<Item = &corlith_entity::
         .filter(|field| field.field_type.as_str() == COMPOSITION)
 }
 
+/// The compositions a field value holds: the value itself, or each item of a list (a
+/// multi-valued field). Every rule about compositions iterates these (twelfth review C2: a
+/// list must not slip past a rule that only looked at a single value). Items that do not parse
+/// are left out: the field type reports them.
+fn compositions(value: &Value) -> Vec<Composition> {
+    match value {
+        Value::Array(items) => items.iter().filter_map(Composition::from_value).collect(),
+        single => Composition::from_value(single).into_iter().collect(),
+    }
+}
+
+/// Whether `value` is, or holds, something shaped like a composition.
+fn has_parts(value: &Value) -> bool {
+    match value {
+        Value::Array(items) => items.iter().any(|item| item.get("parts").is_some()),
+        single => single.get("parts").is_some(),
+    }
+}
+
 impl Checks {
     async fn validate(&self, payload: &Value) -> Result<Value> {
         let any = payload
             .get("fields")
             .and_then(Value::as_object)
-            .is_some_and(|fields| fields.values().any(|value| value.get("parts").is_some()));
+            .is_some_and(|fields| fields.values().any(has_parts));
         let (Some(entity_type), Some(bundle)) = (
             payload.get("entity_type").and_then(Value::as_str),
             payload.get("bundle").and_then(Value::as_str),
@@ -177,31 +198,33 @@ impl Checks {
             if stored.get(name) == Some(value) {
                 continue;
             }
-            // The field type reports values that do not parse.
-            let (Some(composition), Ok(settings)) = (
-                Composition::from_value(value),
-                CompositionSettings::parse(&field.settings),
-            ) else {
+            // The field type reports settings that do not parse.
+            let Ok(settings) = CompositionSettings::parse(&field.settings) else {
                 continue;
             };
+            let old = stored.get(name).map(compositions).unwrap_or_default();
+            let before: BTreeSet<Uuid> = old
+                .iter()
+                .flat_map(|composition| composition.embeds().into_iter().map(|(_, id)| id))
+                .collect();
             let key = format!("fields.{name}");
-            for problem in self
-                .problems(author.as_ref(), &settings, &composition)
-                .await?
+            // Every item of the value that is not an item stored in the field (an item kept
+            // as stored needs nothing more, as a single value kept as stored).
+            for composition in compositions(value)
+                .iter()
+                .filter(|composition| !old.contains(composition))
             {
-                errors.add(key.clone(), problem);
-            }
-            let before: BTreeSet<Uuid> = stored
-                .get(name)
-                .and_then(Composition::from_value)
-                .map(|old| old.embeds().into_iter().map(|(_, id)| id).collect())
-                .unwrap_or_default();
-            for problem in self
-                .embed_problems(author.as_ref(), &composition, &before)
-                .await?
-            {
-                if !errors.get(&key).contains(&problem) {
-                    errors.add(key.clone(), problem);
+                let mut found = self
+                    .problems(author.as_ref(), &settings, composition)
+                    .await?;
+                found.extend(
+                    self.embed_problems(author.as_ref(), composition, &before)
+                        .await?,
+                );
+                for problem in found {
+                    if !errors.get(&key).contains(&problem) {
+                        errors.add(key.clone(), problem);
+                    }
                 }
             }
         }
@@ -288,29 +311,41 @@ impl Checks {
     }
 }
 
-/// `fields` (of `bundle`) with the embeds of every composition cut down to the items in
-/// `shown` (those a page's render tree shows: the viewer may view them).
+/// `fields` (of `bundle`) with the embeds of every composition (every item of a list
+/// included) cut down to the items in `shown` (those a page's render tree shows: the viewer
+/// may view them).
 pub fn keep_embeds(bundle: &Bundle, shown: &BTreeSet<Uuid>, fields: &mut Map<String, Value>) {
-    for field in composition_fields(bundle) {
-        let name = field.name.as_str();
-        let Some(mut composition) = fields.get(name).and_then(Composition::from_value) else {
-            continue;
+    let keep = |item: &mut Value| {
+        let Some(mut composition) = Composition::from_value(item) else {
+            return;
         };
         if composition
             .embeds()
             .iter()
             .all(|(_, id)| shown.contains(id))
         {
-            continue;
+            return;
         }
         composition.retain_embeds(&|id| shown.contains(&id));
-        match serde_json::to_value(&composition) {
-            Ok(value) => {
-                fields.insert(name.to_owned(), value);
+        *item = serde_json::to_value(&composition).unwrap_or(Value::Null);
+    };
+    for field in composition_fields(bundle) {
+        let name = field.name.as_str();
+        match fields.get_mut(name) {
+            Some(Value::Array(items)) => {
+                items.iter_mut().for_each(keep);
+                items.retain(|item| !item.is_null());
+                if items.is_empty() {
+                    fields.remove(name);
+                }
             }
-            Err(_) => {
-                fields.remove(name);
+            Some(value) => {
+                keep(value);
+                if value.is_null() {
+                    fields.remove(name);
+                }
             }
+            None => {}
         }
     }
 }
@@ -325,10 +360,10 @@ pub async fn viewable_embeds(
 ) -> Result<()> {
     let mut wanted: BTreeMap<String, BTreeSet<Uuid>> = BTreeMap::new();
     for field in composition_fields(bundle) {
-        if let Some(composition) = fields
-            .get(field.name.as_str())
-            .and_then(Composition::from_value)
-        {
+        let Some(value) = fields.get(field.name.as_str()) else {
+            continue;
+        };
+        for composition in compositions(value) {
             for (entity_type, id) in composition.embeds() {
                 wanted
                     .entry(entity_type.to_string())

@@ -473,8 +473,11 @@ pub fn field_access_hooked(hooks: &HookBus, bundle: &Bundle) -> bool {
 /// an unsaved one) that `principal` may see, after the `view_fields` hooks (collect, hide
 /// wins; a failing handler or a malformed reply hides every field). Every reader and writer
 /// goes through it: pages and their props, files and signed URLs (built from the visible
-/// fields only), the web API (items, `expand`, revisions), edit forms (a field the principal
-/// cannot see is neither offered nor shown, and keeps its stored value on save), and
+/// fields only), access to a private file through a reference (only through a field the
+/// viewer may see), the web API (items, `expand`, revisions), edit forms (a field the
+/// principal cannot see is neither offered nor shown, nor given to `prepare_form` handlers,
+/// and keeps its stored value on save), reverts (a hidden field keeps its current value),
+/// working copies and their previews, and
 /// listings (no selection, sort or count on the fields of a bundle with handlers:
 /// [`field_access_hooked`]).
 pub async fn visible_fields(
@@ -577,6 +580,17 @@ impl DisplayService {
         // The handlers see the fields the viewer may see, nothing else.
         let mut shown = entity.clone();
         shown.fields.retain(|field, _| visible.contains(field));
+        // A preview renders unsaved values: the handlers are told so, and are given no
+        // revision to file them under (twelfth review C10).
+        let preview = is_preview();
+        let mut shown = serde_json::to_value(&shown).map_err(Error::internal);
+        if preview && let Ok(Value::Object(map)) = &mut shown {
+            map.insert("revision_id".to_owned(), Value::Null);
+        }
+        let Ok(shown) = shown else {
+            tree.items.clear();
+            return;
+        };
         for name in &names {
             let payload = json!({
                 "entity_type": entity.entity_type,
@@ -584,6 +598,7 @@ impl DisplayService {
                 "id": entity.id,
                 "presentation": tree.presentation,
                 "entity": shown,
+                "preview": preview,
                 "items": present_items(&tree.items),
             });
             let outcome = match self.inner.hooks.try_filter(name, payload).await {
@@ -635,13 +650,19 @@ impl DisplayService {
         if self.inner.hooks.idle(names.iter().map(String::as_str))? {
             return Ok(offer);
         }
+        // The handlers see the fields the principal may see, nothing else (twelfth review C14).
+        let shown = entity.map(|entity| {
+            let mut shown = entity.clone();
+            shown.fields.retain(|field, _| visible.contains(field));
+            shown
+        });
         for hook in &names {
             let payload = json!({
                 "entity_type": bundle.entity_type,
                 "bundle": bundle.name,
                 "id": entity.map(|entity| entity.id),
                 "form": form.name,
-                "entity": entity,
+                "entity": shown,
                 "principal_class": crate::access::principal_class(principal),
                 "components": offer.items(),
             });
@@ -656,6 +677,22 @@ impl DisplayService {
         }
         Ok(offer)
     }
+}
+
+tokio::task_local! {
+    static PREVIEW: ();
+}
+
+/// Run `work` — the rendering of an unsaved working copy (the live preview) — as a preview:
+/// `present` handlers are told (`"preview": true`, no `revision_id`), and formatted text is
+/// rendered without the shared render cache (twelfth review C8, C10).
+pub async fn as_preview<F: std::future::Future>(work: F) -> F::Output {
+    PREVIEW.scope((), work).await
+}
+
+/// Whether the current task renders a preview ([`as_preview`]).
+pub fn is_preview() -> bool {
+    PREVIEW.try_with(|()| ()).is_ok()
 }
 
 /// An item of `bundle` that `principal` is about to create (no id, no values): what field

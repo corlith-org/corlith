@@ -36,7 +36,7 @@ function props(overrides: Partial<ContentFormProps> = {}): ContentFormProps {
       },
     },
     working_copy: null,
-    schedule: { allowed: true, time_zone: "Europe/Berlin", publish: { at: "2027-01-01T09:00:00Z", local: "2027-01-01T10:00" }, unpublish: null },
+    schedule: { allowed: true, time_zone: "Europe/Berlin", publish: { at: "2027-01-01T09:00:00Z", local: "2027-01-01T10:00", current: true }, unpublish: null },
     ...overrides,
   };
 }

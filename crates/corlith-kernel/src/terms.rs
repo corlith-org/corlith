@@ -360,6 +360,10 @@ pub async fn tree(
 struct Plan {
     set: MachineName,
     parents: BTreeMap<Uuid, Option<Uuid>>,
+    /// The entity nesting depth the plan was set at: only the saves of the tree save itself
+    /// (one level deeper) are judged against it, not saves its hook handlers make (twelfth
+    /// review C5).
+    depth: u32,
 }
 
 tokio::task_local! {
@@ -473,7 +477,7 @@ async fn validate_hierarchy(entities: &EntityService, payload: &Value) -> Result
     let planned = PLANNED
         .try_with(Clone::clone)
         .ok()
-        .filter(|plan| plan.set == entity.bundle);
+        .filter(|plan| plan.set == entity.bundle && corlith_entity::hook_depth() == plan.depth + 1);
     if original_parent == Some(place.parent) && planned.is_none() {
         // The parent did not change: nothing about the hierarchy to check.
         return no_errors();
@@ -531,9 +535,14 @@ pub struct TreeEntry {
 /// 3. The whole new tree is checked (no cycle, at most [`MAX_DEPTH`] levels; errors keyed
 ///    `tree`, naming only terms the principal may see), and every term whose place changes
 ///    must be one the principal may edit — all before the first write.
-/// 4. The moves are saved shallowest first (so every state in between is a part of the new
-///    tree, never a cycle), each through the principal's own access (a revision each). If one
-///    fails, the moves already saved are undone, and the error is returned.
+/// 4. The moves are saved in one storage transaction (each through the principal's own
+///    access, a revision each, each conditional on the term's revision being the one read):
+///    any failure — a validation error, a term changed meanwhile, a crash — writes nothing
+///    (twelfth review C5). The set's lock is per process: a concurrent change to one of the
+///    moved terms (any instance, any form) is caught by the revision checks, but two saves on
+///    different instances that move *different* terms are each checked against the tree as
+///    they read it (see ROADMAP); the hierarchy reads ([`forest`]) never trust the stored
+///    hierarchy.
 ///
 /// Returns how many terms moved.
 pub async fn save_tree(
@@ -574,7 +583,6 @@ pub async fn save_tree(
         .values()
         .map(|place| (place.id, place.parent))
         .collect();
-    let original = plan.clone();
     let mut changed = Vec::new();
     let mut seen = BTreeSet::new();
     for entry in entries {
@@ -636,39 +644,36 @@ pub async fn save_tree(
     let plan = Plan {
         set: set.clone(),
         parents: plan,
+        depth: corlith_entity::hook_depth(),
     };
-    let mut done: Vec<&TreeEntry> = Vec::new();
-    let outcome = with_plan(plan, async {
-        for entry in &changed {
-            let current = ctx.entities.get_raw(entry.id).await?;
-            ctx.entity_access
-                .update(
-                    principal,
-                    entry.id,
-                    current.revision_id,
-                    EntityEdit {
-                        title: current.title.clone(),
-                        published: current.status,
-                        fields: placed(&current.fields, entry.parent, entry.weight),
-                    },
-                )
-                .await
-                .map_err(|error| match error {
-                    Error::Validation(errors) => Error::invalid(
-                        "tree",
-                        format!("\u{201c}{}\u{201d}: {errors}", title(entry.id)),
-                    ),
-                    other => other,
-                })?;
-            done.push(entry);
-        }
-        Ok::<(), Error>(())
-    })
-    .await;
-    if let Err(error) = outcome {
-        undo(ctx, set, &stored, original, &done).await;
-        return Err(error);
+    // One transaction for every move (twelfth review C5): a failure anywhere — a validation
+    // error, a term changed meanwhile, a crash — writes nothing.
+    let raw: BTreeMap<Uuid, Entity> = raw.into_iter().map(|raw| (raw.id, raw)).collect();
+    let mut moves = Vec::with_capacity(changed.len());
+    for entry in &changed {
+        let current = raw.get(&entry.id).ok_or_else(unknown)?;
+        moves.push((
+            entry.id,
+            current.revision_id,
+            EntityEdit {
+                title: current.title.clone(),
+                published: current.status,
+                fields: placed(&current.fields, entry.parent, entry.weight),
+            },
+        ));
     }
+    with_plan(
+        plan,
+        ctx.entity_access
+            .update_many(principal, moves, "Rearranged the term set"),
+    )
+    .await
+    .map_err(|error| match error {
+        Error::Validation(errors) => {
+            Error::invalid("tree", format!("the arrangement cannot be saved: {errors}"))
+        }
+        other => other,
+    })?;
     Ok(count)
 }
 
@@ -685,53 +690,6 @@ fn placed(fields: &Map<String, Value>, parent: Option<Uuid>, weight: i64) -> Map
     }
     fields.insert(WEIGHT_FIELD.to_owned(), Value::from(weight));
     fields
-}
-
-/// Put the terms of `done` back where `stored` had them, last move first, each step judged
-/// against the arrangement before the save (`original`). This is the save undoing its own
-/// partial work, so it writes as the site; a step that fails is logged (the tree reads stay
-/// safe: [`forest`] never trusts the stored hierarchy).
-async fn undo(
-    ctx: &AppContext,
-    set: &MachineName,
-    stored: &BTreeMap<Uuid, Place>,
-    original: BTreeMap<Uuid, Option<Uuid>>,
-    done: &[&TreeEntry],
-) {
-    let plan = Plan {
-        set: set.clone(),
-        parents: original,
-    };
-    with_plan(plan, async {
-        for entry in done.iter().rev() {
-            let Some(before) = stored.get(&entry.id) else {
-                continue;
-            };
-            let undone = match ctx.entities.get_raw(entry.id).await {
-                Ok(current) => {
-                    ctx.entities
-                        .edit(
-                            entry.id,
-                            current.revision_id,
-                            corlith_entity::RevisionMeta::new(
-                                None,
-                                "Undid a failed rearrangement",
-                            ),
-                            |data| {
-                                data.fields = placed(&data.fields, before.parent, before.weight);
-                                Ok(())
-                            },
-                        )
-                        .await
-                }
-                Err(error) => Err(error),
-            };
-            if let Err(error) = undone {
-                tracing::error!(term = %entry.id, %error, "could not undo a term move of a failed tree save");
-            }
-        }
-    })
-    .await;
 }
 
 /// How deep `id` sits in the arrangement `parents` (the top level is 1; a loop, which the

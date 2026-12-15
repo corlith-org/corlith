@@ -711,14 +711,10 @@ async fn embedded_items_are_indexed_protected_and_resolved_per_viewer(db: Db) {
     )
     .await
     .expect("host");
-    // Indexed: deleting an embedded item is refused while it is embedded.
+    // Indexed (an embed does not pin the item against deletion, though: twelfth review C7).
     let referrers = ctx.entities.references_to(draft.id).await.expect("index");
     assert_eq!(referrers.len(), 1);
     assert_eq!(referrers[0].source_id, host.id);
-    assert!(matches!(
-        ctx.entities.delete(draft.id).await,
-        Err(Error::Conflict(_))
-    ));
     // Anonymous visitors see the public embed only; its title is filled.
     let anonymous = principal(ctx, None).await;
     let loaded = ctx.entities.get(host.id).await.expect("loads");
@@ -760,7 +756,12 @@ async fn embedded_items_are_indexed_protected_and_resolved_per_viewer(db: Db) {
     .expect("cut down");
     let body = fields_for_anonymous["body"].to_string();
     assert!(body.contains(&public.id.to_string()) && !body.contains(&draft.id.to_string()));
-    // Removing the embed frees the item.
+    // The embedded item can be deleted while embedded; the host keeps a dangling embed and
+    // still saves.
+    ctx.entities
+        .delete(draft.id)
+        .await
+        .expect("deletable while embedded");
     ctx.entity_access
         .update(
             &alice_principal,
@@ -774,5 +775,4 @@ async fn embedded_items_are_indexed_protected_and_resolved_per_viewer(db: Db) {
         )
         .await
         .expect("updated");
-    ctx.entities.delete(draft.id).await.expect("deletable now");
 }

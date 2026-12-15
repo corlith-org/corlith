@@ -13,8 +13,9 @@
 //! * `max_parts` (≤ [`MAX_PARTS`]), `max_depth` (≤ [`MAX_DEPTH`]), `max_bytes`
 //!   (≤ [`MAX_BYTES`]).
 //!
-//! A composition's embedded items are always protected from deletion while embedded (the
-//! `restrict` policy): there is no `on_delete` setting.
+//! A composition's embedded items are never protected from deletion by being embedded (an
+//! author could otherwise pin anyone's item): deleting one leaves the embed dangling, and it is
+//! shown as unavailable (removed when rendered). There is no `on_delete` setting.
 
 use std::collections::BTreeMap;
 
