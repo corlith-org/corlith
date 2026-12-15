@@ -41,8 +41,8 @@ async fn index_and_forms(db: Db) {
     assert_eq!(new.props["bundle"], Value::Null);
     assert_eq!(
         new.props["field_types"].as_array().expect("types").len(),
-        14,
-        "the twelve built-in types and the media module's file and image"
+        15,
+        "the twelve built-in types, the media module's file and image, and the composition module's composition"
     );
     assert_keys(&new.props["field_types"][0], &["name", "label"]);
 

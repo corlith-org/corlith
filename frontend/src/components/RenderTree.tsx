@@ -3,6 +3,7 @@ import type { ReactNode } from "react";
 import { cx } from "../lib/cx";
 import { safeExternalUrl } from "../lib/url";
 import type { RenderContext, RenderField, RenderNode, RenderSection, RenderTree } from "../types/contract";
+import { CompositionView } from "./CompositionView";
 import { Time } from "./display";
 import { FormattedText, isSafeHtml } from "./FormattedText";
 
@@ -72,6 +73,14 @@ export function RenderedNode({ node, context }: { node: RenderNode; context: Ren
         <pre className="code-block">
           <code>{node.text}</code>
         </pre>
+      );
+    case "composition":
+      return (
+        <CompositionView
+          parts={node.parts}
+          context={context}
+          leaf={(leaf) => <RenderedNode node={leaf} context={context} />}
+        />
       );
   }
 }

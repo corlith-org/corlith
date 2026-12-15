@@ -54,6 +54,34 @@ pub trait FieldType: Send + Sync + Debug {
     fn load_may_rewrite(&self) -> bool {
         true
     }
+
+    /// References and files held *inside* one value of a structured type (a composition's
+    /// embedded items and images), for the checks every reference and file gets: references
+    /// are checked against storage and kept in the reference index (their delete policy is
+    /// always `restrict`), files are checked and their usage tracked by the media rules.
+    /// Defaults to nothing. Only called on a value that passed
+    /// [`validate_value`](Self::validate_value).
+    fn embedded(&self, _value: &Value, _settings: &Value) -> Embedded {
+        Embedded::default()
+    }
+}
+
+/// What one structured value holds that needs the system-wide reference and file rules
+/// ([`FieldType::embedded`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Embedded {
+    /// Items the value points at, each with what it may point at.
+    pub references: Vec<(Uuid, ReferenceTarget)>,
+    /// Files the value shows or links to.
+    pub files: Vec<EmbeddedFile>,
+}
+
+/// A file inside a structured value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EmbeddedFile {
+    pub id: Uuid,
+    /// Shown as an image (so it must be a raster image, as an `image` field's file).
+    pub image: bool,
 }
 
 /// What a reference field may point at.

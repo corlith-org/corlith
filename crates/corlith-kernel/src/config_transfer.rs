@@ -146,6 +146,12 @@ pub const NAMESPACES: &[Namespace] = &[
         exact: false,
         owner: Owner::Permission("structure.administer"),
     },
+    // Publishing settings (the site's time zone for schedules).
+    Namespace {
+        prefix: crate::editorial::SETTINGS_DOCUMENT,
+        exact: true,
+        owner: Owner::Permission(crate::editorial::PUBLISHING_ADMINISTER),
+    },
 ];
 
 /// The namespace document `name` belongs to, if any.

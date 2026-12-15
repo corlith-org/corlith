@@ -766,6 +766,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "corlith-composition"
+version = "0.1.0"
+dependencies = [
+ "corlith-core",
+ "corlith-display",
+ "corlith-entity",
+ "serde",
+ "serde_json",
+ "uuid",
+]
+
+[[package]]
 name = "corlith-core"
 version = "0.1.0"
 dependencies = [
@@ -894,10 +906,12 @@ dependencies = [
  "async-trait",
  "axum",
  "chrono",
+ "chrono-tz",
  "corlith-ai",
  "corlith-api",
  "corlith-auth",
  "corlith-cache",
+ "corlith-composition",
  "corlith-core",
  "corlith-db",
  "corlith-display",

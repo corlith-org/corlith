@@ -17,6 +17,7 @@ testing = []
 
 [dependencies]
 chrono.workspace = true
+chrono-tz.workspace = true
 corlith-core.workspace = true
 corlith-db.workspace = true
 corlith-entity.workspace = true
@@ -31,6 +32,7 @@ corlith-media.workspace = true
 corlith-paths.workspace = true
 corlith-api.workspace = true
 corlith-display.workspace = true
+corlith-composition.workspace = true
 corlith-mail = { workspace = true, features = ["auth"] }
 async-trait.workspace = true
 axum.workspace = true

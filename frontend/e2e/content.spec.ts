@@ -28,7 +28,7 @@ test.describe("structure and content", () => {
     await page.getByRole("button", { name: "Add another Tags" }).click();
     await page.getByLabel("Tags item 2", { exact: true }).fill("beta");
     await page.getByRole("checkbox", { name: "Published" }).check();
-    await submit(page, () => page.getByRole("button", { name: "Save" }).click());
+    await submit(page, () => page.getByRole("button", { name: "Save", exact: true }).click());
 
     // Listed.
     await page.goto(`/admin/content/content?bundle=${bundle}`);
@@ -39,7 +39,7 @@ test.describe("structure and content", () => {
     await expect(page.getByLabel("Tags item 2", { exact: true })).toHaveValue("beta");
     await page.getByLabel("Summary").fill("Second version");
     await page.getByRole("button", { name: "Move Tags item 2 up" }).click();
-    await submit(page, () => page.getByRole("button", { name: "Save" }).click());
+    await submit(page, () => page.getByRole("button", { name: "Save", exact: true }).click());
     await page.goto(`/admin/content/content?q=${encodeURIComponent(title)}`);
     await page.getByRole("link", { name: title, exact: true }).click();
     await expect(page.getByLabel("Summary")).toHaveValue("Second version");
@@ -74,7 +74,7 @@ test.describe("structure and content", () => {
     await page.locator("form").evaluate((form) => {
       form.setAttribute("novalidate", "");
     });
-    await page.getByRole("button", { name: "Save" }).click();
+    await page.getByRole("button", { name: "Save", exact: true }).click();
     await expect(page.getByLabel("Title", { exact: true })).toHaveAttribute("aria-invalid", "true");
     await expect(page.getByLabel("Summary")).toHaveValue("Kept text");
   });

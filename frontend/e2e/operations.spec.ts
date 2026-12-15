@@ -11,7 +11,7 @@ test.describe("jobs and caches", () => {
     await page.goto(`/admin/content/content/new/${bundle}`);
     await page.getByLabel("Title", { exact: true }).fill(title);
     await page.getByRole("checkbox", { name: "Published" }).check();
-    await submit(page, () => page.getByRole("button", { name: "Save" }).click());
+    await submit(page, () => page.getByRole("button", { name: "Save", exact: true }).click());
     await page.goto(`/admin/content/content?bundle=${bundle}`);
     await page.getByRole("link", { name: title, exact: true }).click();
     await page.waitForURL(/\/admin\/content\/content\/[^/]+\/edit$/);
@@ -31,7 +31,7 @@ test.describe("jobs and caches", () => {
 
     // The editor unpublishes it: the visitor's very next request no longer gets it.
     await page.getByRole("checkbox", { name: "Published" }).uncheck();
-    await submit(page, () => page.getByRole("button", { name: "Save" }).click());
+    await submit(page, () => page.getByRole("button", { name: "Save", exact: true }).click());
     const gone = await visitorPage.goto(`/content/${id}`);
     expect(gone?.status()).toBe(404);
     await expect(visitorPage.getByRole("heading", { level: 1, name: title })).toHaveCount(0);

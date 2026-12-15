@@ -1170,6 +1170,16 @@ fn check_field(
                 target,
             });
         }
+        // References held inside a structured value get the same storage check.
+        if found.is_empty() {
+            for (id, target) in field_type.embedded(&item, settings).references {
+                references.push(Reference {
+                    field: definition.name.clone(),
+                    id,
+                    target,
+                });
+            }
+        }
         for problem in found {
             problems.push(if definition.cardinality.is_multiple() {
                 format!("item {}: {problem}", index + 1)
@@ -1335,6 +1345,39 @@ fn hook_introduced(
         }
     }
     introduced
+}
+
+/// The problems of `fields` as values of `bundle`'s fields, checked as a save checks each
+/// value (shape, cardinality, the field type's own rules) but without storage, hooks or the
+/// `required` rule: what an unfinished edit (a working copy) must meet before it is stored.
+/// Errors are keyed `fields.<name>`; a key that is no field of the bundle is an error too.
+pub fn check_draft_fields(
+    bundle: &Bundle,
+    fields: &serde_json::Map<String, Value>,
+    field_types: &FieldTypeRegistry,
+) -> ValidationErrors {
+    let mut errors = ValidationErrors::new();
+    for (name, value) in fields {
+        let key = format!("fields.{name}");
+        let Some(definition) = bundle.field(name) else {
+            errors.add(key, "is not a field of this bundle");
+            continue;
+        };
+        if is_empty_value(value) {
+            continue;
+        }
+        let Some(field_type) = field_types.get(definition.field_type.as_str()) else {
+            errors.add(
+                key,
+                format!("field type `{}` is not available", definition.field_type),
+            );
+            continue;
+        };
+        for problem in check_field(definition, value.clone(), field_type.as_ref()).problems {
+            errors.add(key.clone(), problem);
+        }
+    }
+    errors
 }
 
 /// The storage-free part of validation. Normalizes `entity.fields` in place (empty values
@@ -1537,5 +1580,29 @@ mod tests {
         assert_eq!(errors.get("fields.body"), ["is required"]);
         assert!(errors.get("fields.tags").is_empty());
         assert!(e.fields.is_empty());
+    }
+
+    #[test]
+    fn drafts_are_checked_like_saves_but_need_nothing() {
+        let types = FieldTypeRegistry::new();
+        let Value::Object(fields) = json!({
+            "tags": ["a", "b", "c"],
+            "when": "not a time",
+            "nope": 1,
+            "related": [],
+        }) else {
+            panic!("object")
+        };
+        let errors = check_draft_fields(&bundle(), &fields, &types);
+        assert!(!errors.get("fields.tags").is_empty());
+        assert!(!errors.get("fields.when").is_empty());
+        assert_eq!(errors.get("fields.nope"), ["is not a field of this bundle"]);
+        // Required fields may still be missing; empty values are fine.
+        assert!(errors.get("fields.body").is_empty());
+        assert!(errors.get("fields.related").is_empty());
+        let Value::Object(good) = json!({ "tags": ["a"] }) else {
+            panic!("object")
+        };
+        assert!(check_draft_fields(&bundle(), &good, &types).is_empty());
     }
 }

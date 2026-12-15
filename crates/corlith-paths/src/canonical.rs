@@ -96,7 +96,13 @@ pub fn canonicalise(raw: &str) -> Option<String> {
     if decoded.chars().any(|c| is_forbidden(c) || c == '\\') {
         return None;
     }
-    let normal: String = decoded.nfc().collect::<String>().to_lowercase();
+    // Composed, lower-cased, and composed again: lower-casing can leave marks out of order.
+    let normal: String = decoded
+        .nfc()
+        .collect::<String>()
+        .to_lowercase()
+        .nfc()
+        .collect();
     if normal == "/" {
         return Some(normal);
     }
@@ -202,6 +208,16 @@ pub fn resolve(raw: &str) -> Option<Resolved> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Lower-casing can leave marks out of canonical order (`İ` becomes `i` and a mark of
+    /// class 230, ahead of a virama's class 9): the form is composed again afterwards, so it
+    /// is its own canonical form and one path has one spelling.
+    #[test]
+    fn lower_casing_leaves_a_stable_canonical_form() {
+        let canonical = canonicalise("/İ\u{94d}").expect("canonical");
+        assert_eq!(canonicalise(&encode(&canonical)), Some(canonical.clone()));
+        assert_eq!(canonical, "/i\u{94d}\u{307}");
+    }
 
     #[test]
     fn canonical_forms() {

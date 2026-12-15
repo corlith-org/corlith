@@ -665,6 +665,8 @@ impl AppBuilder {
             Arc::new(crate::api::ApiModule),
             Arc::new(crate::display::DisplayModule),
             Arc::new(crate::terms::TermsModule),
+            Arc::new(crate::composition::CompositionModule),
+            Arc::new(crate::editorial::EditorialModule),
         ];
         crate::module::reject_reserved(&self.modules)?;
         modules.extend(self.modules);
@@ -741,6 +743,7 @@ impl AppBuilder {
         };
         let config = ConfigStore::new(db.clone());
         config.register_schema(Arc::new(crate::context::SiteSchema));
+        config.register_schema(Arc::new(crate::editorial::SettingsSchema));
         let kv = KvStore::new(db.clone());
         let bundles = BundleStore::new(
             config.clone(),
@@ -906,9 +909,22 @@ impl AppBuilder {
             body_limit: self.body_limit,
             producer: Arc::clone(&media_producer),
             hooks: Arc::clone(&hooks),
+            field_types: Arc::clone(&field_types),
         })
         .await?;
         media.register_hooks(&hooks, &bundles);
+        // Compositions: their presenter and input, and the save-time checks of their text
+        // format and embedded items.
+        crate::composition::register_display(display.registry())?;
+        crate::composition::register_hooks(
+            &hooks,
+            crate::composition::Checks {
+                text: text.clone(),
+                access: entity_access.clone(),
+                entities: entities.clone(),
+                bundles: bundles.clone(),
+            },
+        );
         // Aliases, redirects and menus: the reserved prefixes are every module's routes.
         let paths = crate::paths::PathsService::new(crate::paths::PathsWiring {
             db: guarded.clone(),
@@ -1006,6 +1022,7 @@ impl AppBuilder {
                 media,
                 paths,
                 display,
+                editorial: crate::editorial::EditorialService::default(),
                 jobs: job_system,
                 mail,
                 cache,

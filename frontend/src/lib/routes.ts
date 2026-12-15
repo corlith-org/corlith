@@ -128,3 +128,29 @@ export const API_TOKENS_URL = "/admin/account/tokens";
 export function apiTokenUrl(id: string): string {
   return `${API_TOKENS_URL}/${seg(id)}`;
 }
+
+/** What a working copy, a preview or a schedule belongs to: an item, or a new item of a content type. */
+export type EditSubject = { entityType: string; id: string } | { entityType: string; bundle: string };
+
+function subjectBase(subject: EditSubject): string {
+  return "id" in subject ? contentUrl(subject.entityType, subject.id) : newContentUrl(subject.entityType, subject.bundle);
+}
+
+/** The user's working copy (autosave): `POST` to save, `…/discard` to delete. */
+export function workingCopyUrl(subject: EditSubject, discard = false): string {
+  return `${subjectBase(subject)}/working-copy${discard ? "/discard" : ""}`;
+}
+
+/** The live preview of the user's working copy, in `presentation`. */
+export function previewUrl(subject: EditSubject, presentation?: string): string {
+  const base = `${subjectBase(subject)}/preview`;
+  return presentation === undefined ? base : `${base}?presentation=${seg(presentation)}`;
+}
+
+/** An item's publish-at and unpublish-at (`PUT`). */
+export function scheduleUrl(entityType: string, id: string): string {
+  return contentUrl(entityType, id, "schedule");
+}
+
+export const SCHEDULED_URL = "/admin/scheduled";
+export const SCHEDULED_SETTINGS_URL = "/admin/scheduled/settings";

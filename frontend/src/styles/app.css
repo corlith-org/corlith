@@ -1303,3 +1303,139 @@ input[type="checkbox"] {
 .term-children {
   padding-left: var(--space-4);
 }
+/* -- The composer (composition editor) and compositions as shown ------------------------- */
+
+.composer {
+  display: grid;
+  gap: var(--space-3, 0.75rem);
+}
+
+.composer__history,
+.composer__marks,
+.composer__row-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2, 0.5rem);
+}
+
+.composer__count {
+  margin-inline-start: auto;
+  color: var(--color-muted, #555);
+  font-size: 0.875rem;
+}
+
+.composer__parts {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: var(--space-3, 0.75rem);
+}
+
+.composer__part {
+  border: 1px solid var(--color-border, #ccc);
+  border-radius: 0.375rem;
+  padding: var(--space-2, 0.5rem);
+}
+
+.composer__bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2, 0.5rem);
+}
+
+.composer__kind {
+  font-weight: 600;
+  font-size: 0.875rem;
+}
+
+.composer__text {
+  min-height: 2.5rem;
+  padding: var(--space-2, 0.5rem);
+  border: 1px solid var(--color-border, #ccc);
+  border-radius: 0.25rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.composer__text:focus-visible,
+.composer__menu-item:focus-visible {
+  outline: 3px solid var(--color-focus, #1a5fb4);
+  outline-offset: 2px;
+}
+
+.composer__text:empty::before {
+  content: attr(aria-placeholder);
+  color: var(--color-muted, #555);
+}
+
+.composer__link {
+  text-decoration: underline dotted;
+}
+
+.composer__menu {
+  display: grid;
+  max-width: 20rem;
+  border: 1px solid var(--color-border, #ccc);
+  border-radius: 0.25rem;
+  background: var(--color-surface, #fff);
+}
+
+.composer__menu-item {
+  text-align: start;
+  padding: var(--space-2, 0.5rem);
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+}
+
+.composer__columns {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr));
+  gap: var(--space-3, 0.75rem);
+}
+
+.composer__column {
+  border: 1px dashed var(--color-border, #ccc);
+  padding: var(--space-2, 0.5rem);
+}
+
+.composer__fields {
+  display: grid;
+  gap: var(--space-2, 0.5rem);
+}
+
+.composition {
+  display: grid;
+  gap: var(--space-3, 0.75rem);
+}
+
+.composition__columns {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr));
+  gap: var(--space-4, 1rem);
+}
+
+.composition__quote blockquote {
+  margin: 0;
+  padding-inline-start: var(--space-3, 0.75rem);
+  border-inline-start: 4px solid var(--color-border, #ccc);
+}
+
+.composition__table-wrap {
+  overflow-x: auto;
+}
+
+.composition__paragraph,
+.composition__list li {
+  white-space: pre-wrap;
+}
+
+.composition__embed {
+  border: 1px solid var(--color-border, #ccc);
+  border-radius: 0.375rem;
+  padding: var(--space-3, 0.75rem);
+}

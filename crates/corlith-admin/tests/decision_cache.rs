@@ -321,6 +321,9 @@ fn every_configuration_writer_moves_the_decision_epoch() {
         // Presentations and entry forms: written only under `governance.lock()`
         // (`display::write`), or inside a bundle rename or deletion holding the gate's lock.
         "corlith-kernel/src/display.rs",
+        // Editorial settings (the schedule time zone): written only under
+        // `governance.lock()` (`editorial::save_settings`).
+        "corlith-kernel/src/editorial/mod.rs",
     ];
     let root =
         std::fs::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR")).join("..")).expect("root");

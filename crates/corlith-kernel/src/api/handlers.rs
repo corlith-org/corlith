@@ -588,11 +588,18 @@ async fn present(
             .await
             .map_err(framework_error)?;
         // Hidden fields are in nothing the answer is built from (rendered text included).
-        let item = ctx
+        let mut item = ctx
             .display
             .restrict(principal, item, raw, bundle)
             .await
             .map_err(framework_error)?;
+        // A caller who may not edit the item reads a composition's embeds of items it may
+        // view only (an editor gets the value as stored, to write it back unchanged).
+        if !editable {
+            crate::composition::viewable_embeds(ctx, principal, bundle, &mut item.fields)
+                .await
+                .map_err(framework_error)?;
+        }
         let item = &item;
         let rendered = ctx
             .text

@@ -739,6 +739,30 @@ async fn resolve_items(
     if wanted.is_empty() {
         return Ok(());
     }
+    let titles = viewable_titles(ctx, principal, wanted).await?;
+    // At every level: an item embedded in a composition is filled or removed the same way.
+    tree.retain_nodes(|node| match node {
+        Node::Item { id, title, .. } => match titles.get(id) {
+            Some(found) => {
+                *title = found.clone();
+                true
+            }
+            None => false,
+        },
+        _ => true,
+    });
+    Ok(())
+}
+
+/// The titles of the items of `wanted` (entity type → ids) that `principal` may view: the
+/// restricted listing (what the viewer may list), then the full access decision on each (the
+/// access hooks), as the item's own page would decide; at most [`MAX_REFERENCES`] items are
+/// looked at, the rest count as not viewable. Unknown entity types have no viewable items.
+pub(crate) async fn viewable_titles(
+    ctx: &AppContext,
+    principal: &Principal,
+    wanted: BTreeMap<String, BTreeSet<Uuid>>,
+) -> Result<BTreeMap<Uuid, String>> {
     let mut titles: BTreeMap<Uuid, String> = BTreeMap::new();
     let mut budget = MAX_REFERENCES;
     for (entity_type, ids) in wanted {
@@ -750,8 +774,6 @@ async fn resolve_items(
         }
         let ids: Vec<Uuid> = ids.into_iter().take(budget).collect();
         budget = budget.saturating_sub(ids.len());
-        // The restricted listing (what the viewer may list), then the full decision on each
-        // (the access hooks), as the item's own page would decide.
         let limit = u32::try_from(ids.len()).unwrap_or(corlith_entity::MAX_LIMIT);
         let page = ctx
             .entity_access
@@ -785,19 +807,7 @@ async fn resolve_items(
             break;
         }
     }
-    for field in tree.fields_mut() {
-        field.values.retain_mut(|node| match node {
-            Node::Item { id, title, .. } => match titles.get(id) {
-                Some(found) => {
-                    *title = found.clone();
-                    true
-                }
-                None => false,
-            },
-            _ => true,
-        });
-    }
-    Ok(())
+    Ok(titles)
 }
 
 /// The rendered formatted text of `tree`'s markup nodes (key → `{"safe_html": …}`), from the

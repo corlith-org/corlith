@@ -219,6 +219,59 @@ What a visitor sees also depends on **field access**: a module or plugin may hid
 from some visitors (for example a field only editors may see). Hidden fields are left out of
 the page entirely, whatever the presentation says.
 
+## Compositions: writing with parts
+
+A **composition** field holds content as a list of **parts** — paragraphs, headings, lists,
+quotes, code, separators, images, files, tables, other items shown inside the page ("embedded
+items"), and the containers *columns* and *group* that hold parts of their own. Add one to a
+content type on its structure page (field type **Composition**). Its settings (JSON, all
+optional):
+
+```json
+{ "format": "basic",
+  "kinds": { "paragraph": {}, "heading": { "levels": [2, 3] }, "list": {}, "image": {},
+             "embed": { "types": ["content"] }, "columns": { "max": 2 } },
+  "max_parts": 200, "max_depth": 3 }
+```
+
+* `format` — the text format whose permission authors need to write in the field, and whose
+  markup decides which marks (strong, emphasis, code) and links text may carry.
+* `kinds` — the kinds of part offered, each with its own settings (heading levels; list,
+  table and column counts; code languages; which kinds of item may be embedded). Leave it out
+  to offer every kind.
+* `max_parts`, `max_depth`, `max_bytes` — limits on the whole composition.
+
+The content is stored as data, never as markup, and checked on every save. Embedding an item
+needs that you may view it; an embedded item cannot be deleted while a composition shows it
+(the item's References page lists where). Images and files follow the same rules as image and
+file fields (you attach your own uploads, or any with *Administer media*).
+
+**The composer.** Everything works from the keyboard. *Add part* (or `/` in an empty
+paragraph) opens the list of kinds: arrow keys move, Enter picks, typing narrows it, Escape
+closes. Each part has *Move up*, *Move down*, *Move into the container above*, *Move out* and
+*Remove* buttons. In text: Ctrl+B, Ctrl+I and Ctrl+E mark the selection, Ctrl+K links it, Enter
+starts a new paragraph (Shift+Enter a line break), Backspace removes an empty paragraph.
+Ctrl+Z undoes and Ctrl+Shift+Z (or Ctrl+Y) redoes. Pasting always inserts plain text.
+
+**Drafts.** While you edit, your changes are saved every few seconds as a *working copy* that
+only you can see; nothing is published until you press Save. If you leave the page and come
+back, the form offers your changes back (and says so when someone else saved the item in the
+meantime: restoring then replaces their values with yours when you save). Working copies are
+deleted after a save, and after 30 days.
+
+**Preview.** *Preview* saves your working copy and opens it in a new window exactly as the
+public page would show it (pick another presentation there). Only you can open it; it is never
+stored by a cache or indexed by search engines, and it follows your edits while it is open.
+
+## Scheduled publishing
+
+With *Schedule publishing*, the edit form of an item shows *Publish at* and *Unpublish at*. The
+times are in the site's time zone (set on **Content → Scheduled** by whoever holds *Administer
+publishing*; UTC until set) and stored in UTC. When a time comes, the change is made with your
+rights **as they are then**: if your account was blocked, lost *Schedule publishing* or may no
+longer edit the item, nothing happens and the audit log records why. **Content → Scheduled**
+lists what is waiting.
+
 ## Terms
 
 **Terms** (`/admin/terms`) are how content is filed: a **term set** ("Topics", "Regions") holds

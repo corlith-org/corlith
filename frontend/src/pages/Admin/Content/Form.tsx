@@ -1,17 +1,20 @@
 import { Link, router } from "@inertiajs/react";
-import type { SubmitEvent } from "react";
+import { useState, type SubmitEvent } from "react";
 import { Button } from "../../../components/Button";
-import { Notice } from "../../../components/display";
+import { Notice, Time } from "../../../components/display";
+import { ScheduleFields } from "../../../components/ScheduleFields";
 import { CheckboxField, Field } from "../../../components/Field";
 import { FieldInput } from "../../../components/FieldInput";
 import { Select, TextInput } from "../../../components/inputs";
 import { ContentPathFields } from "../../../components/ContentPathFields";
 import { PageHeader } from "../../../components/PageHeader";
 import { useAppForm } from "../../../hooks/useAppForm";
+import { useAutosave } from "../../../hooks/useAutosave";
 import { extrasPayload, initialExtras, type ContentExtras } from "../../../lib/content-extras";
 import { initialValues, submitValue } from "../../../lib/fields";
 import { humanize } from "../../../lib/format";
-import { contentUrl, newContentUrl } from "../../../lib/routes";
+import { postJson } from "../../../lib/stream";
+import { contentUrl, newContentUrl, previewUrl, workingCopyUrl, type EditSubject } from "../../../lib/routes";
 import type { ContentFormProps, ContentPayload, OfferedComponent } from "../../../types/contract";
 import type { JsonValue } from "../../../types/json";
 
@@ -41,7 +44,22 @@ function grouped(components: readonly OfferedComponent[]): ({ section: null; com
   return out;
 }
 
-export default function ContentForm({ bundle, entity, entry_form, terms, text_formats, media, upload, path, meta, menus, menu_link }: ContentFormProps) {
+export default function ContentForm({
+  bundle,
+  entity,
+  entry_form,
+  terms,
+  text_formats,
+  media,
+  upload,
+  path,
+  meta,
+  menus,
+  menu_link,
+  working_copy = null,
+  composition = {},
+  schedule = null,
+}: ContentFormProps) {
   const form = useAppForm<ContentFormData>({
     title: entity?.title ?? "",
     published: entity?.published ?? false,
@@ -62,6 +80,49 @@ export default function ContentForm({ bundle, entity, entry_form, terms, text_fo
     return { ...data, fields, entry_form: entry_form.name, ...extrasPayload(extras, menu_link, data.title) };
   });
   const conflict = form.error("revision_id");
+  const subject: EditSubject = entity ? { entityType: entity.entity_type, id: entity.id } : { entityType: bundle.entity_type, bundle: bundle.name };
+  // A stored working copy waits for the user's decision before autosave may replace it.
+  const [pendingCopy, setPendingCopy] = useState(working_copy);
+  const draftPayload = (): ContentPayload => {
+    const fields: Record<string, JsonValue> = {};
+    for (const component of offered) {
+      const definition = bundle.fields.find((field) => field.name === component.field);
+      if (definition !== undefined) {
+        fields[definition.name] = submitValue(definition, Object.hasOwn(form.data.fields, definition.name) ? (form.data.fields[definition.name] ?? null) : null);
+      }
+    }
+    return {
+      title: form.data.title,
+      published: form.data.published,
+      fields,
+      entry_form: entry_form.name,
+      ...(form.data.revision_id === undefined ? {} : { revision_id: form.data.revision_id }),
+    };
+  };
+  const autosave = useAutosave(workingCopyUrl(subject), draftPayload(), pendingCopy === null && !form.processing);
+  const restore = () => {
+    if (pendingCopy === null) {
+      return;
+    }
+    form.update((data) => ({
+      ...data,
+      title: pendingCopy.draft.title,
+      published: pendingCopy.draft.published,
+      fields: { ...data.fields, ...pendingCopy.draft.fields },
+    }));
+    setPendingCopy(null);
+  };
+  const discard = () => {
+    setPendingCopy(null);
+    void postJson(workingCopyUrl(subject, true), {}).catch(() => undefined);
+  };
+  const openPreview = () => {
+    void autosave.flush().then((saved) => {
+      if (saved) {
+        window.open(previewUrl(subject), "_blank", "noopener");
+      }
+    });
+  };
   const onSubmit = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (entity) {
@@ -82,6 +143,7 @@ export default function ContentForm({ bundle, entity, entry_form, terms, text_fo
         field={definition}
         offered={component}
         terms={Object.hasOwn(terms, definition.name) ? terms[definition.name] : undefined}
+        composition={Object.hasOwn(composition, definition.name) ? composition[definition.name] : undefined}
         value={form.data.fields[definition.name] ?? null}
         errors={form.errors}
         textFormats={text_formats}
@@ -121,6 +183,30 @@ export default function ContentForm({ bundle, entity, entry_form, terms, text_fo
             />
           )}
         </Field>
+      )}
+      {pendingCopy !== null && (
+        <Notice level={pendingCopy.conflict ? "warning" : "info"} title="You have unsaved changes">
+          <p>
+            Your changes from <Time value={pendingCopy.updated_at} /> were kept as a draft that only you can see.
+          </p>
+          {pendingCopy.conflict && (
+            <p>
+              Someone saved this item after you made those changes. Restoring them and saving replaces the newer version&apos;s values with
+              yours.
+            </p>
+          )}
+          <div className="form__actions">
+            <Button variant="primary" onClick={restore}>
+              {pendingCopy.conflict ? "Restore my changes over the newer version" : "Restore my changes"}
+            </Button>
+            <Button onClick={discard}>Discard them</Button>
+          </div>
+        </Notice>
+      )}
+      {autosave.conflict && (
+        <Notice level="warning" title="This item was changed by someone else">
+          <p>Your draft is kept, but saving will be refused until you reload the latest version.</p>
+        </Notice>
       )}
       {conflict.length > 0 && (
         <Notice level="error" title="This content was changed by someone else">
@@ -182,9 +268,22 @@ export default function ContentForm({ bundle, entity, entry_form, terms, text_fo
           <Button type="submit" variant="primary" disabled={form.processing}>
             Save
           </Button>
+          <Button onClick={openPreview} disabled={pendingCopy !== null}>
+            Preview
+          </Button>
           <Link href={contentUrl(bundle.entity_type)}>Cancel</Link>
+          <span className="form__status" role="status" aria-live="polite">
+            {autosave.status === "saving" && "Saving draft…"}
+            {autosave.status === "saved" && autosave.savedAt !== null && (
+              <>
+                Draft saved <Time value={autosave.savedAt} />
+              </>
+            )}
+            {autosave.status === "failed" && autosave.problem}
+          </span>
         </div>
       </form>
+      {entity && schedule !== null && <ScheduleFields entityType={entity.entity_type} id={entity.id} schedule={schedule} />}
     </>
   );
 }

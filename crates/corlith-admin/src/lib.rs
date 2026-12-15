@@ -15,6 +15,7 @@ mod content;
 mod content_paths;
 mod dashboard;
 mod display;
+mod editor;
 mod jobs;
 mod mail;
 mod media;
@@ -141,6 +142,7 @@ impl Module for AdminModule {
                 .icon("menu")
                 .requires(corlith_kernel::paths::MENUS_ADMINISTER)
                 .weight(27),
+            MenuItem::new("scheduled", "Scheduled", editor::SCHEDULED_URL).parent("content"),
             MenuItem::new("terms", "Terms", "/admin/terms")
                 .icon("tags")
                 .weight(12),
@@ -195,6 +197,30 @@ impl Module for AdminModule {
             .get("/admin/content/{type}/{id}/references", content::references)
             .get("/admin/references", content::reference_search)
             .get("/admin/content/{type}/{id}/edit", content::edit_form)
+            // The editor: working copies (autosave), live preview, scheduled publishing.
+            .post("/admin/content/{type}/{id}/working-copy", editor::save_item)
+            .post(
+                "/admin/content/{type}/{id}/working-copy/discard",
+                editor::discard_item,
+            )
+            .post(
+                "/admin/content/{type}/new/{bundle}/working-copy",
+                editor::save_new,
+            )
+            .post(
+                "/admin/content/{type}/new/{bundle}/working-copy/discard",
+                editor::discard_new,
+            )
+            .get("/admin/content/{type}/{id}/preview", editor::preview_item)
+            .get(
+                "/admin/content/{type}/new/{bundle}/preview",
+                editor::preview_new,
+            )
+            .no_store("/admin/content/{type}/{id}/preview")
+            .no_store("/admin/content/{type}/new/{bundle}/preview")
+            .put("/admin/content/{type}/{id}/schedule", editor::save_schedule)
+            .get(editor::SCHEDULED_URL, editor::scheduled)
+            .put("/admin/scheduled/settings", editor::save_settings)
             .get("/admin/content/{type}/{id}/revisions", content::revisions)
             .post(
                 "/admin/content/{type}/{id}/revisions/{revision}/revert",

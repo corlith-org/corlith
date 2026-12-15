@@ -78,20 +78,38 @@ pub(crate) fn index_rows(
 ) -> Vec<IndexedReference> {
     let mut rows = Vec::new();
     for definition in &bundle.fields {
-        let is_reference = field_types
-            .get(definition.field_type.as_str())
+        let field_type = field_types.get(definition.field_type.as_str());
+        let is_reference = field_type
+            .as_ref()
             .and_then(|field_type| field_type.reference_target(&definition.settings))
             .is_some();
         let Some(value) = entity.fields.get(definition.name.as_str()) else {
             continue;
         };
-        if !is_reference {
-            continue;
-        }
-        let values = match value {
+        let values: Vec<&Value> = match value {
             Value::Array(items) => items.iter().collect(),
             single => vec![single],
         };
+        if !is_reference {
+            // References inside structured values (a composition's embedded items), numbered
+            // in order across the field's values.
+            let Some(field_type) = field_type else {
+                continue;
+            };
+            let embedded = values
+                .into_iter()
+                .flat_map(|item| field_type.embedded(item, &definition.settings).references);
+            for (delta, (target_id, _)) in embedded.enumerate() {
+                if let Ok(delta) = u32::try_from(delta) {
+                    rows.push(IndexedReference {
+                        field: definition.name.clone(),
+                        delta,
+                        target_id,
+                    });
+                }
+            }
+            continue;
+        }
         for (delta, item) in values.into_iter().enumerate() {
             if let (Some(target_id), Ok(delta)) = (
                 item.as_str().and_then(|text| Uuid::parse_str(text).ok()),
@@ -227,5 +245,83 @@ mod tests {
         assert!(detach(&mut entity, &name("one"), &BTreeSet::from([b])));
         assert!(!entity.fields.contains_key("one"));
         assert!(!detach(&mut entity, &name("missing"), &targets));
+    }
+
+    /// A structured type that holds references inside its values (`{"refs": [ids]}`).
+    #[derive(Debug)]
+    struct Holder;
+
+    impl crate::FieldType for Holder {
+        fn name(&self) -> &str {
+            "holder"
+        }
+        fn label(&self) -> &str {
+            "Holder"
+        }
+        fn validate_settings(&self, _settings: &Value) -> Vec<String> {
+            Vec::new()
+        }
+        fn validate_value(&self, _value: &Value, _settings: &Value) -> Vec<String> {
+            Vec::new()
+        }
+        fn embedded(&self, value: &Value, _settings: &Value) -> crate::Embedded {
+            crate::Embedded {
+                references: value["refs"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|id| id.as_str().and_then(|id| Uuid::parse_str(id).ok()))
+                    .map(|id| {
+                        (
+                            id,
+                            crate::ReferenceTarget {
+                                entity_type: name("content"),
+                                bundles: Vec::new(),
+                            },
+                        )
+                    })
+                    .collect(),
+                files: Vec::new(),
+            }
+        }
+    }
+
+    #[test]
+    fn references_inside_structured_values_are_indexed_in_order() {
+        let (a, b) = (Uuid::now_v7(), Uuid::now_v7());
+        let types = FieldTypeRegistry::new();
+        types
+            .register("test", std::sync::Arc::new(Holder))
+            .expect("registers");
+        let bundle = Bundle::new(name("content"), name("page"), "Page")
+            .with_field(FieldDefinition::new(name("body"), "Body", name("holder")));
+        let Value::Object(fields) =
+            json!({ "body": { "refs": [a.to_string(), "junk", b.to_string(), a.to_string()] } })
+        else {
+            panic!("object")
+        };
+        let entity = Entity {
+            id: Uuid::now_v7(),
+            entity_type: name("content"),
+            bundle: name("page"),
+            title: "t".into(),
+            status: false,
+            owner_id: None,
+            langcode: "en".into(),
+            fields,
+            revision_id: Uuid::now_v7(),
+            created_at: now(),
+            updated_at: now(),
+        };
+        let rows: Vec<(u32, Uuid)> = index_rows(&entity, &bundle, &types)
+            .iter()
+            .map(|row| (row.delta, row.target_id))
+            .collect();
+        assert_eq!(rows, [(0, a), (1, b), (2, a)]);
+        // A structured type's own settings never carry a delete policy: restrict.
+        assert_eq!(
+            OnDelete::from_settings(&bundle.fields[0].settings),
+            OnDelete::Restrict
+        );
     }
 }

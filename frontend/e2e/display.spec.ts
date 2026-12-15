@@ -23,7 +23,7 @@ test.describe.serial("presentations and entry forms", () => {
     await page.getByLabel("Summary").fill(`Summary of ${token}`);
     await page.getByRole("textbox", { name: "Tags item 1" }).fill(`tag-${token}`);
     await page.getByRole("checkbox", { name: "Published" }).check();
-    await submit(page, () => page.getByRole("button", { name: "Save" }).click());
+    await submit(page, () => page.getByRole("button", { name: "Save", exact: true }).click());
     await page.close();
   });
 
@@ -45,7 +45,7 @@ test.describe.serial("presentations and entry forms", () => {
     await expect(page.getByRole("button", { name: "Show Summary" })).toBeVisible();
     const results = await new AxeBuilder({ page }).analyze();
     expect(results.violations).toEqual([]);
-    await submit(page, () => page.getByRole("button", { name: "Save" }).click());
+    await submit(page, () => page.getByRole("button", { name: "Save", exact: true }).click());
     await expect(page.getByText(/Saved the presentation/)).toBeVisible();
 
     await page.goto("/admin/content/content?q=" + encodeURIComponent(title));
@@ -64,7 +64,7 @@ test.describe.serial("presentations and entry forms", () => {
     await submit(page, () => page.getByRole("button", { name: "Add" }).click());
     await page.waitForURL(/\/entry-forms\/quick$/);
     await page.getByRole("button", { name: "Remove Tags" }).click();
-    await submit(page, () => page.getByRole("button", { name: "Save" }).click());
+    await submit(page, () => page.getByRole("button", { name: "Save", exact: true }).click());
     await expect(page.getByText(/Saved the entry form/)).toBeVisible();
 
     await page.goto("/admin/content/content?q=" + encodeURIComponent(title));
@@ -73,7 +73,7 @@ test.describe.serial("presentations and entry forms", () => {
     await page.waitForURL(/form=quick/);
     await expect(page.getByRole("textbox", { name: "Tags item 1" })).toHaveCount(0);
     await page.getByLabel("Summary").fill(`Changed ${token}`);
-    await submit(page, () => page.getByRole("button", { name: "Save" }).click());
+    await submit(page, () => page.getByRole("button", { name: "Save", exact: true }).click());
 
     await page.goto("/admin/content/content?q=" + encodeURIComponent(title));
     await page.getByRole("link", { name: title, exact: true }).click();

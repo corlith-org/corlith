@@ -1,0 +1,299 @@
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
+import { linkProblem, plainText, readRuns, renderRuns, replaceRange, select, selectionIn, setLink, sliceRuns, toggleMark } from "../lib/composition";
+import type { CompositionRules, Mark, Run } from "../types/contract";
+import { Button } from "./Button";
+import { TextInput } from "./inputs";
+
+const MARK_BUTTONS: { mark: Mark; label: string; key: string; text: string }[] = [
+  { mark: "strong", label: "Strong", key: "b", text: "B" },
+  { mark: "emphasis", label: "Emphasis", key: "i", text: "I" },
+  { mark: "code", label: "Code", key: "e", text: "</>" },
+];
+
+export interface RunEditorProps {
+  id: string;
+  label: string;
+  runs: Run[];
+  onChange: (runs: Run[]) => void;
+  /** Marks and links the field's text format allows. */
+  rules: Pick<CompositionRules, "marks" | "links">;
+  /** Enter (without Shift): the text before and after the caret. Without it, Enter is a line break. */
+  onEnter?: (before: Run[], after: Run[]) => void;
+  /** Backspace in an empty text. */
+  onBackspaceEmpty?: () => void;
+  /** `/` typed into an empty text (opens the part inserter). */
+  onSlash?: () => void;
+  /** Says what happened (the composer's live region). */
+  announce?: (message: string) => void;
+  placeholder?: string;
+}
+
+/**
+ * Inline text with marks and links, edited in place. The editable region holds only text
+ * nodes in a fixed set of elements this component builds itself; it is read back as runs
+ * (anything else counts as text). Pasting and dropping insert plain text only (the clipboard's
+ * markup is never read); marks and links are applied through the runs, never by the browser's
+ * own formatting commands, and only those the field's text format allows.
+ */
+export function RunEditor({ id, label, runs, onChange, rules, onEnter, onBackspaceEmpty, onSlash, announce, placeholder }: RunEditorProps) {
+  const ref = useRef<HTMLDivElement>(null);
+  const shown = useRef<string | null>(null);
+  const [linking, setLinking] = useState<{ start: number; end: number; href: string; problem: string | null } | null>(null);
+  const linksAllowed = rules.links.schemes.length > 0 || rules.links.relative;
+  const linkingOpen = linking !== null;
+
+  // The address box takes focus when it opens.
+  useEffect(() => {
+    if (linkingOpen) {
+      ref.current?.ownerDocument.getElementById(`${id}-link`)?.focus();
+    }
+  }, [linkingOpen, id]);
+
+  // Put the runs in the region when they changed from outside (undo, a mark, a link).
+  useLayoutEffect(() => {
+    const element = ref.current;
+    const json = JSON.stringify(runs);
+    if (element !== null && json !== shown.current) {
+      renderRuns(element, runs);
+      shown.current = json;
+    }
+  }, [runs]);
+
+  const read = () => {
+    const element = ref.current;
+    if (element === null) {
+      return;
+    }
+    const next = readRuns(element);
+    const json = JSON.stringify(next);
+    // Nothing changed (a blur after no typing): no change to report.
+    if (json === shown.current) {
+      return;
+    }
+    shown.current = json;
+    onChange(next);
+  };
+
+  /** Change the runs and put the selection on `[start, end)` again. */
+  const apply = (next: Run[], start: number, end: number) => {
+    const element = ref.current;
+    onChange(next);
+    if (element !== null) {
+      renderRuns(element, next);
+      shown.current = JSON.stringify(next);
+      select(element, start, end);
+    }
+  };
+
+  const markSelection = (mark: Mark) => {
+    const element = ref.current;
+    if (element === null || !rules.marks[mark]) {
+      return;
+    }
+    const range = selectionIn(element);
+    if (range === null || range.start === range.end) {
+      announce?.("Select some text first.");
+      return;
+    }
+    apply(toggleMark(runs, range.start, range.end, mark), range.start, range.end);
+  };
+
+  const startLink = () => {
+    const element = ref.current;
+    if (element === null || !linksAllowed) {
+      return;
+    }
+    const range = selectionIn(element);
+    if (range === null || range.start === range.end) {
+      announce?.("Select the text to link first.");
+      return;
+    }
+    setLinking({ ...range, href: "", problem: null });
+  };
+
+  const finishLink = (href: string | null) => {
+    if (linking === null) {
+      return;
+    }
+    if (href !== null) {
+      const problem = linkProblem(href, rules.links);
+      if (problem !== null) {
+        setLinking({ ...linking, href, problem });
+        return;
+      }
+    }
+    apply(setLink(runs, linking.start, linking.end, href === null ? null : href.trim()), linking.start, linking.end);
+    setLinking(null);
+    ref.current?.focus();
+    announce?.(href === null ? "Link removed." : "Link added.");
+  };
+
+  const insertPlain = (text: string) => {
+    const element = ref.current;
+    if (element === null) {
+      return;
+    }
+    const range = selectionIn(element) ?? { start: plainText(runs).length, end: plainText(runs).length };
+    const next = replaceRange(runs, range.start, range.end, text);
+    apply(next, range.start + text.length, range.start + text.length);
+  };
+
+  const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    const element = ref.current;
+    if (element === null) {
+      return;
+    }
+    const modifier = event.ctrlKey || event.metaKey;
+    if (modifier && !event.altKey) {
+      const key = event.key.toLowerCase();
+      const button = MARK_BUTTONS.find((entry) => entry.key === key);
+      if (button !== undefined) {
+        event.preventDefault();
+        markSelection(button.mark);
+        return;
+      }
+      if (key === "k") {
+        event.preventDefault();
+        startLink();
+        return;
+      }
+      // Underline and other browser formatting never reach the region.
+      if (key === "u") {
+        event.preventDefault();
+        return;
+      }
+    }
+    const empty = plainText(runs) === "";
+    if (event.key === "Enter") {
+      event.preventDefault();
+      if (event.shiftKey || onEnter === undefined) {
+        insertPlain("\n");
+        return;
+      }
+      const length = plainText(runs).length;
+      const range = selectionIn(element) ?? { start: length, end: length };
+      const before = sliceRuns(runs, 0, range.start);
+      const after = sliceRuns(runs, range.end, length);
+      onEnter(before, after);
+      return;
+    }
+    if (event.key === "Backspace" && empty && onBackspaceEmpty !== undefined) {
+      event.preventDefault();
+      onBackspaceEmpty();
+      return;
+    }
+    if (event.key === "/" && empty && onSlash !== undefined) {
+      event.preventDefault();
+      onSlash();
+    }
+  };
+
+  return (
+    <div className="composer__inline">
+      <div className="composer__marks" role="toolbar" aria-label={`Text of ${label}`}>
+        {MARK_BUTTONS.map(({ mark, label: name, text, key }) => (
+          <Button
+            key={mark}
+            variant="ghost"
+            aria-label={`${name} (Ctrl+${key.toUpperCase()})`}
+            disabled={!rules.marks[mark]}
+            onMouseDown={(event) => {
+              // Keep the selection in the text.
+              event.preventDefault();
+            }}
+            onClick={() => {
+              markSelection(mark);
+            }}
+          >
+            {text}
+          </Button>
+        ))}
+        <Button
+          variant="ghost"
+          aria-label="Link (Ctrl+K)"
+          disabled={!linksAllowed}
+          onMouseDown={(event) => {
+            event.preventDefault();
+          }}
+          onClick={startLink}
+        >
+          Link
+        </Button>
+      </div>
+      <div
+        ref={ref}
+        id={id}
+        className="composer__text"
+        role="textbox"
+        aria-multiline="true"
+        aria-label={label}
+        aria-placeholder={placeholder}
+        tabIndex={0}
+        contentEditable
+        suppressContentEditableWarning
+        spellCheck
+        onInput={read}
+        onBlur={read}
+        onKeyDown={onKeyDown}
+        onPaste={(event) => {
+          // Plain text only: the clipboard's markup is never read.
+          event.preventDefault();
+          insertPlain(event.clipboardData.getData("text/plain"));
+        }}
+        onDrop={(event) => {
+          event.preventDefault();
+          insertPlain(event.dataTransfer.getData("text/plain"));
+        }}
+        onBeforeInput={(event) => {
+          const type = event.nativeEvent.inputType;
+          if (type.startsWith("format") || type === "insertFromDrop" || type === "insertFromPaste" || type === "insertParagraph") {
+            event.preventDefault();
+          }
+        }}
+      />
+      {linking !== null && (
+        <div className="composer__link-form" role="group" aria-label="Link address">
+          <TextInput
+            id={`${id}-link`}
+            aria-label="Link address"
+            placeholder="https://… or /path"
+            value={linking.href}
+            onValueChange={(href) => {
+              setLinking({ ...linking, href, problem: null });
+            }}
+            onKeyDown={(event) => {
+              if (event.key === "Enter") {
+                event.preventDefault();
+                finishLink(linking.href);
+              } else if (event.key === "Escape") {
+                event.preventDefault();
+                setLinking(null);
+                ref.current?.focus();
+              }
+            }}
+          />
+          <Button
+            onClick={() => {
+              finishLink(linking.href);
+            }}
+          >
+            Apply link
+          </Button>
+          <Button
+            variant="ghost"
+            onClick={() => {
+              finishLink(null);
+            }}
+          >
+            Remove link
+          </Button>
+          {linking.problem !== null && (
+            <p className="field__error" role="alert">
+              {linking.problem}
+            </p>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}

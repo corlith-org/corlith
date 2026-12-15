@@ -163,6 +163,123 @@ pub enum Node {
     File { file: Uuid },
     /// Data shown as preformatted text (JSON values).
     Code { text: String },
+    /// A composition (`composition` field): its parts, each a fixed kind the frontend renders
+    /// with its own component. Inline text is a list of [`Run`]s (text, never markup); images,
+    /// files and embedded items are the leaf nodes above, resolved like any other.
+    Composition { parts: Vec<ShownPart> },
+}
+
+/// A stress mark on a [`Run`] (a fixed set: never a class name, a style or an element).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Mark {
+    Strong,
+    Emphasis,
+    Code,
+}
+
+/// A span of inline text: plain text with marks and, optionally, a link. The text is text —
+/// the frontend escapes it — and `link` is a checked address: an absolute `http(s)` URL, a
+/// `mailto:` address or a path of this site (`/…`, never `//…`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Run {
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub marks: Vec<Mark>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link: Option<String>,
+}
+
+/// One part of a composition as presented.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "part", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ShownPart {
+    Paragraph {
+        runs: Vec<Run>,
+    },
+    Heading {
+        level: u8,
+        runs: Vec<Run>,
+    },
+    List {
+        ordered: bool,
+        items: Vec<Vec<Run>>,
+    },
+    Quote {
+        runs: Vec<Run>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        citation: Option<String>,
+    },
+    Code {
+        text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        language: Option<String>,
+    },
+    Separator,
+    /// An image or a file ([`Node::Image`] or [`Node::File`]), with an optional caption.
+    Media {
+        node: Node,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        caption: Vec<Run>,
+    },
+    /// Another item ([`Node::Item`]): shown only when the viewer may view it.
+    Embed {
+        node: Node,
+    },
+    Columns {
+        columns: Vec<Vec<ShownPart>>,
+    },
+    Group {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        label: Option<String>,
+        parts: Vec<ShownPart>,
+    },
+    Table {
+        header: bool,
+        rows: Vec<Vec<Vec<Run>>>,
+    },
+}
+
+impl ShownPart {
+    /// The leaf nodes of this part and the parts inside it, in order.
+    fn collect<'a>(&'a self, out: &mut Vec<&'a Node>) {
+        match self {
+            Self::Media { node, .. } | Self::Embed { node } => {
+                out.push(node);
+            }
+            Self::Columns { columns } => {
+                for part in columns.iter().flatten() {
+                    part.collect(out);
+                }
+            }
+            Self::Group { parts, .. } => {
+                for part in parts {
+                    part.collect(out);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Keep the parts of `parts` whose leaf node `keep` accepts (it may change the node), at any
+/// depth; a media or embed part whose node is refused is removed with its caption.
+fn retain_parts(parts: &mut Vec<ShownPart>, keep: &mut dyn FnMut(&mut Node) -> bool) {
+    parts.retain_mut(|part| match part {
+        ShownPart::Media { node, .. } | ShownPart::Embed { node } => keep(node),
+        ShownPart::Columns { columns } => {
+            for column in columns.iter_mut() {
+                retain_parts(column, keep);
+            }
+            true
+        }
+        ShownPart::Group { parts, .. } => {
+            retain_parts(parts, keep);
+            true
+        }
+        _ => true,
+    });
 }
 
 impl Node {
@@ -176,12 +293,40 @@ impl Node {
 }
 
 impl RenderTree {
-    /// Every node of the tree, sections flattened.
+    /// Every node of the tree, sections flattened, and the leaf nodes inside compositions
+    /// (their images, files and embedded items) after the composition node itself.
     pub fn nodes(&self) -> impl Iterator<Item = &Node> {
-        self.items
+        let mut out = Vec::new();
+        for node in self
+            .items
             .iter()
             .flat_map(Item::fields)
             .flat_map(|field| field.values.iter())
+        {
+            out.push(node);
+            if let Node::Composition { parts } = node {
+                for part in parts {
+                    part.collect(&mut out);
+                }
+            }
+        }
+        out.into_iter()
+    }
+
+    /// Keep the nodes `keep` accepts (it may change them, as the server fills titles), at
+    /// every level: a field's values, and the images, files and embedded items inside its
+    /// compositions (a refused one leaves its part out). Fields and sections left empty stay
+    /// until [`prune_empty`](Self::prune_empty).
+    pub fn retain_nodes(&mut self, mut keep: impl FnMut(&mut Node) -> bool) {
+        for field in self.fields_mut() {
+            field.values.retain_mut(|node| match node {
+                Node::Composition { parts } => {
+                    retain_parts(parts, &mut keep);
+                    true
+                }
+                other => keep(other),
+            });
+        }
     }
 
     /// Every node, mutably (the server fills titles and drops nodes it may not show).
@@ -247,6 +392,94 @@ mod tests {
                 "{bad}"
             );
         }
+    }
+
+    #[test]
+    fn composition_parts_have_a_closed_shape_and_their_leaves_are_nodes() {
+        let (a, b, file) = (Uuid::now_v7(), Uuid::now_v7(), Uuid::now_v7());
+        let item = |id| Node::Item {
+            entity_type: "content".into(),
+            id,
+            title: String::new(),
+            link: true,
+        };
+        let composition = Node::Composition {
+            parts: vec![
+                ShownPart::Paragraph {
+                    runs: vec![Run {
+                        text: "<b>x</b>".into(),
+                        marks: vec![Mark::Strong],
+                        link: None,
+                    }],
+                },
+                ShownPart::Embed { node: item(a) },
+                ShownPart::Columns {
+                    columns: vec![
+                        vec![ShownPart::Media {
+                            node: Node::File { file },
+                            caption: Vec::new(),
+                        }],
+                        vec![ShownPart::Group {
+                            label: None,
+                            parts: vec![ShownPart::Embed { node: item(b) }, ShownPart::Separator],
+                        }],
+                    ],
+                },
+            ],
+        };
+        let json = serde_json::to_value(&composition).expect("json");
+        assert_eq!(json["kind"], "composition");
+        assert_eq!(
+            json["parts"][2]["columns"][1][0]["parts"][1],
+            json!({ "part": "separator" })
+        );
+        assert_eq!(
+            serde_json::from_value::<Node>(json).expect("round trip"),
+            composition
+        );
+        for bad in [
+            json!({ "kind": "composition", "parts": [{ "part": "html", "html": "<b>" }] }),
+            json!({ "kind": "composition", "parts": [{ "part": "paragraph", "runs": [], "html": "x" }] }),
+            json!({ "kind": "composition", "parts": [{ "part": "paragraph", "runs": [{ "text": "x", "style": "color:red" }] }] }),
+            json!({ "kind": "composition", "parts": [{ "part": "paragraph", "runs": [{ "text": "x", "marks": ["blink"] }] }] }),
+        ] {
+            assert!(
+                serde_json::from_value::<Node>(bad.clone()).is_err(),
+                "{bad}"
+            );
+        }
+        let mut tree = RenderTree {
+            entity_type: "content".into(),
+            bundle: "page".into(),
+            id: Uuid::now_v7(),
+            presentation: "full".into(),
+            items: vec![Item::Field(FieldItem {
+                key: "field:body".into(),
+                field: "body".into(),
+                label: "Body".into(),
+                label_position: LabelPlacement::None,
+                multiple: false,
+                values: vec![composition],
+                note: None,
+                emphasis: Emphasis::Normal,
+            })],
+        };
+        let items: Vec<Uuid> = tree
+            .nodes()
+            .filter_map(|node| match node {
+                Node::Item { id, .. } => Some(*id),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(items, [a, b]);
+        assert_eq!(tree.nodes().count(), 4);
+        // Refusing `b` removes its part, wherever it is; the others stay.
+        tree.retain_nodes(|node| !matches!(node, Node::Item { id, .. } if *id == b));
+        let left: Vec<String> = tree
+            .nodes()
+            .map(|node| serde_json::to_value(node).expect("json")["kind"].to_string())
+            .collect();
+        assert_eq!(left, ["\"composition\"", "\"item\"", "\"file\""]);
     }
 
     #[test]

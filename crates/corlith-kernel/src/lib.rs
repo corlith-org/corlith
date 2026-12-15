@@ -39,6 +39,10 @@
 //!   same access rules as the admin.
 //! * [`display`]: presentations and entry forms (`corlith-display`): field access, render
 //!   trees, the `present` and `prepare_form` hooks, and forms held to what they offer.
+//! * [`composition`]: the `composition` field type (`corlith-composition`), its presenter
+//!   and editor input, and the save-time checks (author, text format, embedded items).
+//! * [`editorial`]: working copies (server-side autosave), live preview and scheduled
+//!   publishing.
 
 pub mod access;
 pub mod api;
@@ -47,10 +51,12 @@ pub mod assistant;
 pub mod body_limit;
 pub mod bundle_rename;
 pub mod client;
+pub mod composition;
 pub mod config_transfer;
 mod context;
 pub mod display;
 pub mod docs;
+pub mod editorial;
 pub mod extract;
 pub mod governance;
 pub mod harden;

@@ -203,6 +203,38 @@ pub fn schemas() -> Map<String, Value> {
             object(json!({ "safe_html": string() }), &["safe_html"]),
         ),
         (
+            "Run",
+            object(
+                json!({
+                    "text": string(),
+                    "marks": { "type": "array", "items": { "type": "string", "enum": ["strong", "emphasis", "code"] } },
+                    "link": { "type": "string", "description": "An http(s) URL, a mailto: address or a path of this site." },
+                }),
+                &["text"],
+            ),
+        ),
+        (
+            "Composition",
+            object(
+                json!({
+                    "parts": {
+                        "type": "array",
+                        "description": "Parts in order, each with `kind` (paragraph, heading, list, quote, code, separator, image, file, embed, table, columns, group), a unique `id` and the keys of its kind; inline text is a list of Run. Never markup. Embedded items the caller may not view are left out unless the caller may edit the item.",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "kind": string(),
+                                "id": string(),
+                                "text": { "type": "array", "items": reference("Run") },
+                            },
+                            "required": ["kind", "id"],
+                        },
+                    },
+                }),
+                &["parts"],
+            ),
+        ),
+        (
             "FormattedTextOut",
             object(
                 json!({
@@ -228,10 +260,11 @@ pub fn schemas() -> Map<String, Value> {
                     "updated_at": time(),
                     "fields": {
                         "type": "object",
-                        "description": "Field values by field name, as stored; formatted text as FormattedTextOut (or a list of them).",
+                        "description": "Field values by field name, as stored; formatted text as FormattedTextOut (or a list of them); a composition as Composition.",
                         "additionalProperties": {
                             "anyOf": [
                                 reference("FormattedTextOut"),
+                                reference("Composition"),
                                 { "type": "array", "items": reference("FormattedTextOut") },
                                 {},
                             ],

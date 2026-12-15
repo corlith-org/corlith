@@ -43,9 +43,22 @@ pub async fn present(
 ) -> Result<Presented> {
     // Field access is decided on the item as stored, like every access decision.
     let stored = ctx.entities.get_raw(entity.id).await?;
+    present_as(ctx, principal, entity, &stored, bundle, name).await
+}
+
+/// [`present`] with field access decided on `decided_on` (the item as stored; for an item
+/// not saved yet, the unsaved one its author would own): the live preview of a working copy.
+pub async fn present_as(
+    ctx: &AppContext,
+    principal: &corlith_auth::Principal,
+    entity: &Entity,
+    decided_on: &Entity,
+    bundle: &Bundle,
+    name: &str,
+) -> Result<Presented> {
     let visible = ctx
         .display
-        .visible_fields(principal, &stored, bundle)
+        .visible_fields(principal, decided_on, bundle)
         .await?;
     let mut shown = entity.clone();
     shown.fields.retain(|field, _| visible.contains(field));
@@ -69,7 +82,8 @@ pub async fn present(
 }
 
 /// Reference values cut down to the items the tree shows (an item the viewer may not view
-/// was removed from the tree, so its id leaves the values too; eleventh review B18).
+/// was removed from the tree, so its id leaves the values too; eleventh review B18), the
+/// items embedded in compositions included.
 fn keep_shown_references(
     ctx: &AppContext,
     bundle: &Bundle,
@@ -83,6 +97,8 @@ fn keep_shown_references(
             _ => None,
         })
         .collect();
+    // A composition keeps only the embeds the tree shows (the viewer may view them).
+    corlith_kernel::composition::keep_embeds(bundle, &linked, fields);
     let shown = |value: &Value| {
         value
             .as_str()

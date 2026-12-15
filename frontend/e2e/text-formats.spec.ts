@@ -89,7 +89,8 @@ test.describe("formatted text", () => {
       await page.getByRole("combobox", { name: "Text format" }).selectOption(format);
 
       // The server-rendered preview, through the same component as the page.
-      await page.getByRole("button", { name: "Preview" }).click();
+      // (The first Preview button is the field's; the second opens the whole item's preview.)
+      await page.getByRole("button", { name: "Preview" }).first().click();
       const preview = page.getByRole("region", { name: "Preview of Body" });
       await expect(preview).toBeVisible();
       await KEPT[format]?.(page);

@@ -120,6 +120,8 @@ async fn create_form_create_and_validation(db: Db) {
             "meta",
             "menus",
             "menu_link",
+            "working_copy",
+            "composition",
         ],
     );
     assert_eq!(form.props["entity"], Value::Null);
@@ -244,6 +246,9 @@ async fn edit_update_and_stale_revision(db: Db) {
             "meta",
             "menus",
             "menu_link",
+            "working_copy",
+            "composition",
+            "schedule",
         ],
     );
     assert_keys(&form.props["entity"], &ENTITY_KEYS);

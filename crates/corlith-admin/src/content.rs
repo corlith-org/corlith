@@ -263,6 +263,7 @@ async fn form(
 ) -> Result<Response, HttpError> {
     let formats = ctx.text.choices(principal).await?;
     let terms = crate::terms::form_terms(ctx, principal, bundle, &entry_form).await?;
+    let bundle_definition = bundle;
     let bundle = BundleView::from(bundle);
     // The item's alias, page metadata and menu link (`content_paths`).
     let paths = crate::content_paths::props(
@@ -273,6 +274,21 @@ async fn form(
         entity.as_ref().map(|entity| entity.summary.id),
     )
     .await?;
+    // The editor's working copy, the composer's rules and the item's schedule.
+    let offered: std::collections::BTreeSet<String> = entry_form["components"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|component| component["field"].as_str().map(str::to_owned))
+        .collect();
+    let editor = crate::editor::form_props(
+        ctx,
+        principal,
+        bundle_definition,
+        entity.as_ref().map(|entity| entity.summary.id),
+        &offered,
+    )
+    .await?;
     let mut props = Props::new()
         .value("bundle", bundle)
         .value("entity", entity)
@@ -281,7 +297,7 @@ async fn form(
         .value("text_formats", formats)
         .value("media", media)
         .value("upload", crate::media::upload_rules(ctx, principal));
-    for (key, value) in paths {
+    for (key, value) in paths.into_iter().chain(editor) {
         props = props.value(key, value);
     }
     inertia.render("Admin/Content/Form", props).await
@@ -329,6 +345,7 @@ pub async fn create(
     .await
     .map_err(entity_errors)?;
     let address = crate::content_paths::apply(&ctx, &principal, &entity, paths).await?;
+    crate::editor::after_save(&ctx, &principal, &entity.entity_type, &entity.bundle, None).await;
     done(
         &inertia,
         &session,
@@ -416,6 +433,14 @@ pub async fn update(
         other => entity_errors(other),
     })?;
     let address = crate::content_paths::apply(&ctx, &principal, &saved, paths).await?;
+    crate::editor::after_save(
+        &ctx,
+        &principal,
+        &saved.entity_type,
+        &saved.bundle,
+        Some(saved.id),
+    )
+    .await;
     done(
         &inertia,
         &session,

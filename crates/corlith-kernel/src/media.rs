@@ -304,6 +304,8 @@ pub(crate) struct MediaWiring {
     pub producer: Arc<OnceLock<Producer>>,
     /// Where `file.scan` is fired on every upload.
     pub hooks: Arc<HookBus>,
+    /// The field types, for files held inside structured values (compositions).
+    pub field_types: Arc<corlith_entity::FieldTypeRegistry>,
 }
 
 /// Files and media of one application (cheap to clone).
@@ -318,6 +320,7 @@ struct Inner {
     policy: UploadPolicy,
     producer: Arc<OnceLock<Producer>>,
     clock: Arc<dyn Clock>,
+    field_types: Arc<corlith_entity::FieldTypeRegistry>,
 }
 
 impl std::fmt::Debug for MediaService {
@@ -429,6 +432,7 @@ impl MediaService {
                 policy,
                 producer: wiring.producer,
                 clock,
+                field_types: wiring.field_types,
             }),
         })
     }
@@ -753,7 +757,7 @@ impl MediaService {
         bundle: &Bundle,
         fields: &Map<String, Value>,
     ) -> Result<PageMedia> {
-        let ids = field_files(bundle, fields);
+        let ids = field_files(bundle, fields, &self.inner.field_types);
         if ids.is_empty() {
             return Ok(PageMedia::default());
         }
@@ -853,17 +857,32 @@ fn may_manage(principal: &Principal, file: &FileRecord) -> Option<&'static str> 
     (own && principal.can(MEDIA_UPLOAD)).then_some(MEDIA_UPLOAD)
 }
 
-/// The file ids in `bundle`'s `file`/`image` fields of `fields`.
-pub fn field_files(bundle: &Bundle, fields: &Map<String, Value>) -> Vec<Uuid> {
+/// The file ids in `bundle`'s `file`/`image` fields of `fields`, and those held inside
+/// structured values of other field types (a composition's image and file parts).
+pub fn field_files(
+    bundle: &Bundle,
+    fields: &Map<String, Value>,
+    types: &corlith_entity::FieldTypeRegistry,
+) -> Vec<Uuid> {
     let mut ids = Vec::new();
     for field in &bundle.fields {
-        if !matches!(field.field_type.as_str(), "file" | "image") {
-            continue;
-        }
-        match fields.get(field.name.as_str()) {
-            Some(Value::Array(items)) => ids.extend(items.iter().filter_map(FileField::file_id)),
-            Some(value) => ids.extend(FileField::file_id(value)),
-            None => {}
+        let items: Vec<&Value> = match fields.get(field.name.as_str()) {
+            Some(Value::Array(items)) => items.iter().collect(),
+            Some(value) => vec![value],
+            None => Vec::new(),
+        };
+        if matches!(field.field_type.as_str(), "file" | "image") {
+            ids.extend(items.into_iter().filter_map(FileField::file_id));
+        } else if let Some(field_type) = types.get(field.field_type.as_str()) {
+            for item in items {
+                ids.extend(
+                    field_type
+                        .embedded(item, &field.settings)
+                        .files
+                        .into_iter()
+                        .map(|file| file.id),
+                );
+            }
         }
     }
     ids.sort_unstable();

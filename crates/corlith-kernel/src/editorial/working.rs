@@ -1,0 +1,479 @@
+//! Working copies: the server-side autosave of an edit in progress (see the module
+//! documentation). Every function here takes the principal the copy belongs to and touches
+//! only that account's copies: there is no way to read or write another account's.
+
+use std::collections::BTreeSet;
+use std::time::Instant;
+
+use chrono::{DateTime, TimeDelta, Utc};
+use corlith_auth::Principal;
+use corlith_core::{Error, MachineName, Result};
+use corlith_db::Timestamp;
+use corlith_db::sea_query::{Expr, ExprTrait, Order, Query};
+use corlith_db::sqlx::types::Json;
+use corlith_entity::{Bundle, Entity, MAX_TITLE_CHARS, check_draft_fields};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+use uuid::Uuid;
+
+use super::{
+    MAX_PER_ACCOUNT, MAX_WORKING_COPY_BYTES, RETENTION_DAYS, THROTTLED, WORKING_COPIES, db_now,
+};
+use crate::access::{Operation, Target};
+use crate::context::AppContext;
+
+/// What a working copy is of: an existing item, or a new item of a content type.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Subject {
+    Item {
+        entity_type: MachineName,
+        id: Uuid,
+    },
+    New {
+        entity_type: MachineName,
+        bundle: MachineName,
+    },
+}
+
+impl Subject {
+    /// The stored key (`item:<id>` or `new:<type>.<bundle>`).
+    fn key(&self) -> String {
+        match self {
+            Self::Item { id, .. } => format!("item:{}", id.hyphenated()),
+            Self::New {
+                entity_type,
+                bundle,
+            } => format!("new:{entity_type}.{bundle}"),
+        }
+    }
+}
+
+/// The values of an edit in progress: as the content form sends them.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Draft {
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub published: bool,
+    #[serde(default)]
+    pub fields: Map<String, Value>,
+}
+
+/// One account's working copy.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct WorkingCopy {
+    pub id: Uuid,
+    pub entity_type: String,
+    pub bundle: String,
+    pub entity_id: Option<Uuid>,
+    /// The revision of the item the edit started from.
+    pub base_revision: Option<Uuid>,
+    /// The entry form it was made in.
+    pub entry_form: String,
+    pub draft: Draft,
+    pub updated_at: DateTime<Utc>,
+    /// The item has a newer revision than the one the edit started from.
+    pub conflict: bool,
+}
+
+/// The answer to an autosave.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct Saved {
+    pub id: Uuid,
+    pub saved_at: DateTime<Utc>,
+    /// The item changed since the revision the edit started from.
+    pub conflict: bool,
+}
+
+/// The content type of `subject` and its stored item, after checking `principal` may edit
+/// the item (or create one of the type): what may be autosaved or previewed. Anything else
+/// is not found or refused exactly as the edit form would be.
+async fn authorize(
+    ctx: &AppContext,
+    principal: &Principal,
+    subject: &Subject,
+) -> Result<(Bundle, Option<Entity>)> {
+    match subject {
+        Subject::Item { entity_type, id } => {
+            let stored = ctx
+                .entity_access
+                .load(principal, *id, Operation::Update)
+                .await?;
+            if &stored.entity_type != entity_type {
+                return Err(Error::not_found("page"));
+            }
+            let bundle = ctx.bundles.get(&stored.entity_type, &stored.bundle).await?;
+            Ok((bundle, Some(stored)))
+        }
+        Subject::New {
+            entity_type,
+            bundle,
+        } => {
+            let bundle = ctx.bundles.get(entity_type, bundle).await?;
+            ctx.entity_access
+                .authorize(
+                    principal,
+                    Operation::Create,
+                    &Target::new_entity(&bundle.entity_type, &bundle.name),
+                )
+                .await?;
+            Ok((bundle, None))
+        }
+    }
+}
+
+fn account(principal: &Principal) -> Result<Uuid> {
+    principal.user_id().ok_or(Error::Unauthenticated)
+}
+
+/// `draft` held to what entry form `form` offers `principal` (other fields dropped: a field
+/// the form does not offer, a hidden one included, is never stored) and checked like a
+/// save's values, without the `required` rule (an edit in progress may be incomplete).
+async fn checked(
+    ctx: &AppContext,
+    principal: &Principal,
+    bundle: &Bundle,
+    stored: Option<&Entity>,
+    form: &str,
+    mut draft: Draft,
+) -> Result<Draft> {
+    let offer = ctx.display.offer(principal, bundle, stored, form).await?;
+    let offered: BTreeSet<String> = offer.fields().into_iter().collect();
+    draft.fields.retain(|name, _| offered.contains(name));
+    let mut errors = check_draft_fields(bundle, &draft.fields, ctx.bundles.field_types());
+    if draft.title.chars().count() > MAX_TITLE_CHARS || draft.title.chars().any(char::is_control) {
+        errors.add(
+            "title",
+            format!("must be at most {MAX_TITLE_CHARS} characters, without control characters"),
+        );
+    }
+    errors.into_result()?;
+    let bytes = serde_json::to_vec(&draft).map_err(Error::internal)?.len();
+    if bytes > MAX_WORKING_COPY_BYTES {
+        return Err(Error::invalid(
+            "working_copy",
+            format!("is larger than {MAX_WORKING_COPY_BYTES} bytes"),
+        ));
+    }
+    Ok(draft)
+}
+
+/// Autosave `draft` (made in entry form `form`, from `base_revision` of the item) as
+/// `principal`'s working copy of `subject`: authorized as an edit (or a create), held to the
+/// form and checked (see [`checked`]), rate-limited per account, at most
+/// [`MAX_PER_ACCOUNT`] copies per account (the least recently saved is dropped). The item is
+/// never changed. `conflict` reports that the item has a newer revision than `base_revision`.
+pub async fn save(
+    ctx: &AppContext,
+    principal: &Principal,
+    subject: &Subject,
+    form: &str,
+    base_revision: Option<Uuid>,
+    draft: Draft,
+) -> Result<Saved> {
+    let account = account(principal)?;
+    let (bundle, stored) = authorize(ctx, principal, subject).await?;
+    if !ctx.editorial.autosave.admit(account, Instant::now()) {
+        return Err(Error::invalid("working_copy", THROTTLED));
+    }
+    let form = MachineName::new(form).map_err(|_| Error::invalid("entry_form", "is not a name"))?;
+    let draft = checked(
+        ctx,
+        principal,
+        &bundle,
+        stored.as_ref(),
+        form.as_str(),
+        draft,
+    )
+    .await?;
+    let conflict = stored
+        .as_ref()
+        .is_some_and(|stored| base_revision != Some(stored.revision_id));
+    let base_revision = stored.as_ref().and(base_revision);
+    let data = serde_json::to_value(&draft).map_err(Error::internal)?;
+    let bytes = i64::try_from(serde_json::to_vec(&draft).map_err(Error::internal)?.len())
+        .unwrap_or(i64::MAX);
+    let key = subject.key();
+    let now = Timestamp::now();
+    let mut tx = ctx.db.begin_write().await?;
+    let existing: Option<(Uuid,)> = tx
+        .fetch_optional(
+            &Query::select()
+                .column("id")
+                .from(WORKING_COPIES)
+                .and_where(Expr::col("account_id").eq(account))
+                .and_where(Expr::col("subject").eq(key.as_str()))
+                .to_owned(),
+        )
+        .await?;
+    let id = match existing {
+        Some((id,)) => {
+            tx.execute(
+                &Query::update()
+                    .table(WORKING_COPIES)
+                    .value("data", data)
+                    .value("bytes", bytes)
+                    .value("base_revision", base_revision)
+                    .value("entry_form", form.as_str())
+                    .value("updated_at", now)
+                    .and_where(Expr::col("id").eq(id))
+                    .to_owned(),
+            )
+            .await?;
+            id
+        }
+        None => {
+            // Room for one more: the least recently saved copies of this account go first.
+            let held: Vec<(Uuid,)> = tx
+                .fetch_all(
+                    &Query::select()
+                        .column("id")
+                        .from(WORKING_COPIES)
+                        .and_where(Expr::col("account_id").eq(account))
+                        .order_by("updated_at", Order::Asc)
+                        .order_by("id", Order::Asc)
+                        .to_owned(),
+                )
+                .await?;
+            let held_count = i64::try_from(held.len()).unwrap_or(i64::MAX);
+            let excess = usize::try_from(held_count - MAX_PER_ACCOUNT + 1).unwrap_or(0);
+            if excess > 0 {
+                tx.execute(
+                    &Query::delete()
+                        .from_table(WORKING_COPIES)
+                        .and_where(Expr::col("id").is_in(held.iter().take(excess).map(|(id,)| *id)))
+                        .to_owned(),
+                )
+                .await?;
+            }
+            let id = Uuid::now_v7();
+            tx.execute(
+                &Query::insert()
+                    .into_table(WORKING_COPIES)
+                    .columns([
+                        "id",
+                        "account_id",
+                        "subject",
+                        "entity_type",
+                        "bundle",
+                        "entity_id",
+                        "base_revision",
+                        "entry_form",
+                        "data",
+                        "bytes",
+                        "created_at",
+                        "updated_at",
+                    ])
+                    .values([
+                        id.into(),
+                        account.into(),
+                        key.as_str().into(),
+                        bundle.entity_type.as_str().into(),
+                        bundle.name.as_str().into(),
+                        stored.as_ref().map(|stored| stored.id).into(),
+                        base_revision.into(),
+                        form.as_str().into(),
+                        data.into(),
+                        bytes.into(),
+                        now.into(),
+                        now.into(),
+                    ])
+                    .map_err(Error::internal)?
+                    .to_owned(),
+            )
+            .await?;
+            id
+        }
+    };
+    tx.commit().await?;
+    Ok(Saved {
+        id,
+        saved_at: now.as_datetime(),
+        conflict,
+    })
+}
+
+type Row = (
+    Uuid,
+    String,
+    String,
+    Option<Uuid>,
+    Option<Uuid>,
+    String,
+    Json<Value>,
+    Timestamp,
+);
+
+/// `principal`'s own working copy of `subject`, if they have one and may still edit the item
+/// (or create one of the type); `conflict` is decided against the item's current revision.
+pub async fn find(
+    ctx: &AppContext,
+    principal: &Principal,
+    subject: &Subject,
+) -> Result<Option<WorkingCopy>> {
+    let account = account(principal)?;
+    let (_, stored) = authorize(ctx, principal, subject).await?;
+    let row: Option<Row> = ctx
+        .db
+        .fetch_optional(
+            &Query::select()
+                .columns([
+                    "id",
+                    "entity_type",
+                    "bundle",
+                    "entity_id",
+                    "base_revision",
+                    "entry_form",
+                    "data",
+                    "updated_at",
+                ])
+                .from(WORKING_COPIES)
+                .and_where(Expr::col("account_id").eq(account))
+                .and_where(Expr::col("subject").eq(subject.key()))
+                .to_owned(),
+        )
+        .await?;
+    let Some((id, entity_type, bundle, entity_id, base_revision, entry_form, data, updated_at)) =
+        row
+    else {
+        return Ok(None);
+    };
+    let Ok(draft) = serde_json::from_value::<Draft>(data.0) else {
+        tracing::warn!(%id, "a stored working copy does not parse; it is ignored");
+        return Ok(None);
+    };
+    Ok(Some(WorkingCopy {
+        id,
+        entity_type,
+        bundle,
+        entity_id,
+        conflict: stored
+            .as_ref()
+            .is_some_and(|stored| base_revision != Some(stored.revision_id)),
+        base_revision,
+        entry_form,
+        draft,
+        updated_at: updated_at.as_datetime(),
+    }))
+}
+
+/// Delete `principal`'s own working copy of `subject` (after a save, or when they discard
+/// it). Whether there was one.
+pub async fn discard(ctx: &AppContext, principal: &Principal, subject: &Subject) -> Result<bool> {
+    let account = account(principal)?;
+    let deleted = ctx
+        .db
+        .execute(
+            &Query::delete()
+                .from_table(WORKING_COPIES)
+                .and_where(Expr::col("account_id").eq(account))
+                .and_where(Expr::col("subject").eq(subject.key()))
+                .to_owned(),
+        )
+        .await?;
+    Ok(deleted > 0)
+}
+
+/// The item `principal`'s working copy of `subject` describes, unsaved: the stored item (or a
+/// new one they would own) with the copy's title, status and values, for the live preview.
+/// Not found when they have no copy or may no longer edit the item.
+pub async fn preview_item(
+    ctx: &AppContext,
+    principal: &Principal,
+    subject: &Subject,
+) -> Result<(Entity, Bundle)> {
+    let account = account(principal)?;
+    if !ctx.editorial.preview.admit(account, Instant::now()) {
+        return Err(Error::invalid("preview", THROTTLED));
+    }
+    let copy = find(ctx, principal, subject)
+        .await?
+        .ok_or_else(|| Error::not_found("working copy"))?;
+    let (bundle, stored) = authorize(ctx, principal, subject).await?;
+    let mut item = match stored {
+        Some(stored) => stored,
+        None => crate::display::unsaved_item(&bundle, principal),
+    };
+    // Held to the form again: what it offers now may be less than when the copy was made.
+    let draft = checked(
+        ctx,
+        principal,
+        &bundle,
+        (!item.id.is_nil()).then_some(&item),
+        &copy.entry_form,
+        copy.draft,
+    )
+    .await?;
+    item.title = draft.title;
+    item.status = draft.published;
+    for (name, value) in draft.fields {
+        if Value::is_null(&value) {
+            item.fields.remove(&name);
+        } else {
+            item.fields.insert(name, value);
+        }
+    }
+    Ok((item, bundle))
+}
+
+/// Delete working copies not saved for [`RETENTION_DAYS`] days, and those of items that no
+/// longer exist (the `editorial.prune_working_copies` job). How many were deleted.
+pub async fn prune(ctx: &AppContext) -> Result<u64> {
+    let now = db_now(&ctx.db).await?;
+    let cutoff = Timestamp::saturating(now - TimeDelta::days(RETENTION_DAYS));
+    let mut deleted = ctx
+        .db
+        .execute(
+            &Query::delete()
+                .from_table(WORKING_COPIES)
+                .and_where(Expr::col("updated_at").lt(cutoff))
+                .to_owned(),
+        )
+        .await?;
+    let mut after = Uuid::nil();
+    loop {
+        let batch: Vec<(Uuid,)> = ctx
+            .db
+            .fetch_all(
+                &Query::select()
+                    .distinct()
+                    .column("entity_id")
+                    .from(WORKING_COPIES)
+                    .and_where(Expr::col("entity_id").is_not_null())
+                    .and_where(Expr::col("entity_id").gt(after))
+                    .order_by("entity_id", Order::Asc)
+                    .limit(500)
+                    .to_owned(),
+            )
+            .await?;
+        let Some((last,)) = batch.last() else {
+            break;
+        };
+        after = *last;
+        let ids: Vec<Uuid> = batch.iter().map(|(id,)| *id).collect();
+        let existing: BTreeSet<Uuid> = ctx
+            .entities
+            .get_many_raw(&ids)
+            .await?
+            .into_iter()
+            .map(|entity| entity.id)
+            .collect();
+        let gone: Vec<Uuid> = ids
+            .into_iter()
+            .filter(|id| !existing.contains(id))
+            .collect();
+        if !gone.is_empty() {
+            deleted += ctx
+                .db
+                .execute(
+                    &Query::delete()
+                        .from_table(WORKING_COPIES)
+                        .and_where(Expr::col("entity_id").is_in(gone))
+                        .to_owned(),
+                )
+                .await?;
+        }
+    }
+    Ok(deleted)
+}

@@ -214,6 +214,8 @@ pub const WRITERS: &[&str] = &[
     "paths::set_alias, paths::delete_alias, paths::enqueue_regenerate (audit records)",
     "paths::save_redirect, paths::delete_redirect, paths::prune_redirects (audit records)",
     "governance::api_tokens::create, governance::api_tokens::revoke (API tokens: credentials)",
+    "editorial::save_settings (configuration: audit records)",
+    "editorial::schedule::set, editorial::schedule::run_due (scheduled publishing: audit records)",
 ];
 
 /// The tables only the authority gate writes. Modules are handed a database handle that

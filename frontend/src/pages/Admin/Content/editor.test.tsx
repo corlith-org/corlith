@@ -1,0 +1,179 @@
+import { act, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { bundle, entity, ENTITY_ID, entryForm, uploadRules } from "../../../test/fixtures";
+import { renderPage, spyVisits, visit } from "../../../test/harness";
+import type { ContentFormProps, Part, WorkingCopy } from "../../../types/contract";
+import ContentForm from "./Form";
+import Scheduled from "./Scheduled";
+
+const composed = bundle({
+  fields: [{ name: "story", label: "Story", description: "", field_type: "composition", required: false, cardinality: 1, settings: {} }],
+});
+
+function props(overrides: Partial<ContentFormProps> = {}): ContentFormProps {
+  return {
+    bundle: composed,
+    entity: entity({ fields: { story: { parts: [{ kind: "paragraph", id: "a", text: [{ text: "Stored" }] }] } } }),
+    entry_form: entryForm(composed, {
+      components: [
+        { field: "story", input: "composer", control: "composer", settings: {}, required: false, label: "Story", help: "", placeholder: "", section: null },
+      ],
+    }),
+    terms: {},
+    text_formats: [],
+    media: {},
+    upload: uploadRules(),
+    composition: {
+      story: {
+        kinds: [{ name: "paragraph", label: "Paragraph", container: false, inline: true, settings: null }],
+        format: "basic",
+        permitted: true,
+        marks: { strong: true, emphasis: true, code: true },
+        links: { schemes: ["https"], relative: true },
+        max_parts: 10,
+        max_depth: 2,
+      },
+    },
+    working_copy: null,
+    schedule: { allowed: true, time_zone: "Europe/Berlin", publish: { at: "2027-01-01T09:00:00Z", local: "2027-01-01T10:00" }, unpublish: null },
+    ...overrides,
+  };
+}
+
+function copy(overrides: Partial<WorkingCopy> = {}): WorkingCopy {
+  return {
+    id: "0190a000-0000-7000-8000-0000000000cc",
+    entity_type: "content",
+    bundle: "article",
+    entity_id: ENTITY_ID,
+    base_revision: entity().revision_id,
+    entry_form: "default",
+    draft: { title: "Draft title", published: false, fields: { story: { parts: [{ kind: "paragraph", id: "a", text: [{ text: "Unsaved" }] }] } } },
+    updated_at: "2026-12-14T10:00:00Z",
+    conflict: false,
+    ...overrides,
+  };
+}
+
+function mockFetch() {
+  const calls: { url: string; body: unknown; headers: Record<string, string> }[] = [];
+  vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    calls.push({ url, body: JSON.parse(typeof init?.body === "string" ? init.body : "null"), headers: (init?.headers ?? {}) as Record<string, string> });
+    return Promise.resolve(new Response(JSON.stringify({ id: "x", saved_at: "2026-12-14T10:05:00Z", conflict: false }), { status: 200, headers: { "Content-Type": "application/json" } }));
+  });
+  return calls;
+}
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+describe("the content form's editor", () => {
+  it("offers to restore a kept draft, and autosaves only after the choice", async () => {
+    const calls = mockFetch();
+    document.cookie = "XSRF-TOKEN=token-1";
+    renderPage(ContentForm, props({ working_copy: copy() }));
+    expect(screen.getByText("You have unsaved changes")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Preview" })).toBeDisabled();
+    await userEvent.click(screen.getByRole("button", { name: "Restore my changes" }));
+    expect(screen.getByRole("textbox", { name: /^Title/ })).toHaveValue("Draft title");
+    expect(screen.getByRole("textbox", { name: "Paragraph “Unsaved”" })).toHaveTextContent("Unsaved");
+    // Typing triggers an autosave of the form's values, with the CSRF header.
+    await userEvent.type(screen.getByRole("textbox", { name: /^Title/ }), "!");
+    await waitFor(
+      () => {
+        expect(calls.some((call) => call.url === `/admin/content/content/${ENTITY_ID}/working-copy`)).toBe(true);
+      },
+      { timeout: 4000 },
+    );
+    const saved = calls.find((call) => call.url.endsWith("/working-copy"));
+    expect(saved?.body).toMatchObject({ title: "Draft title!", revision_id: entity().revision_id, entry_form: "default" });
+    expect(saved?.headers["X-XSRF-TOKEN"]).toBe("token-1");
+    await waitFor(() => {
+      expect(screen.getByText(/Draft saved/)).toBeInTheDocument();
+    });
+  });
+
+  it("warns before restoring over a newer version, and discards on request", async () => {
+    const calls = mockFetch();
+    renderPage(ContentForm, props({ working_copy: copy({ conflict: true }) }));
+    expect(screen.getByText(/Someone saved this item after you made those changes/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Restore my changes over the newer version" })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Discard them" }));
+    expect(screen.queryByText("You have unsaved changes")).toBeNull();
+    expect(calls.map((call) => call.url)).toContain(`/admin/content/content/${ENTITY_ID}/working-copy/discard`);
+    expect(screen.getByRole("textbox", { name: "Paragraph “Stored”" })).toBeInTheDocument();
+  });
+
+  it("saves the draft before opening the preview in a new window", async () => {
+    const calls = mockFetch();
+    const open = vi.spyOn(window, "open").mockImplementation(() => null);
+    renderPage(ContentForm, props());
+    await userEvent.click(screen.getByRole("button", { name: "Preview" }));
+    await waitFor(() => {
+      expect(open).toHaveBeenCalledWith(`/admin/content/content/${ENTITY_ID}/preview`, "_blank", "noopener");
+    });
+    expect(calls[0]?.url).toBe(`/admin/content/content/${ENTITY_ID}/working-copy`);
+    expect((calls[0]?.body as { fields: { story: { parts: Part[] } } }).fields.story.parts[0]).toMatchObject({ kind: "paragraph" });
+  });
+
+  it("schedules in the site's time zone", async () => {
+    const visits = spyVisits();
+    renderPage(ContentForm, props());
+    expect(screen.getAllByText(/Time zone: Europe\/Berlin/).length).toBeGreaterThan(0);
+    const publish = screen.getByLabelText(/^Publish at/);
+    expect(publish).toHaveValue("2027-01-01T10:00");
+    await userEvent.clear(publish);
+    await act(async () => {
+      await userEvent.type(screen.getByLabelText(/^Unpublish at/), "2027-02-01T08:30");
+    });
+    await userEvent.click(screen.getByRole("button", { name: "Save schedule" }));
+    const sent = visit(visits);
+    expect(sent).toMatchObject({ url: `/admin/content/content/${ENTITY_ID}/schedule`, method: "put" });
+    expect(sent.data).toEqual({ publish_at: "", unpublish_at: "2027-02-01T08:30" });
+  });
+
+  it("has no schedule for users who may not schedule", () => {
+    renderPage(ContentForm, props({ schedule: { allowed: false, time_zone: "UTC", publish: null, unpublish: null } }));
+    expect(screen.queryByRole("button", { name: "Save schedule" })).toBeNull();
+  });
+});
+
+describe("Admin/Content/Scheduled", () => {
+  it("lists scheduled changes in the site's zone and sets the zone", async () => {
+    const visits = spyVisits();
+    renderPage(Scheduled, {
+      items: [
+        {
+          id: "s1",
+          item: ENTITY_ID,
+          entity_type: "content",
+          title: "Hello world",
+          action: "publish",
+          run_at: "2027-01-01T09:00:00Z",
+          local: "2027-01-01T10:00",
+          scheduled_by: "editor",
+          edit_url: `/admin/content/content/${ENTITY_ID}/edit`,
+        },
+      ],
+      time_zone: "Europe/Berlin",
+      can_administer: true,
+    });
+    expect(screen.getByRole("link", { name: "Hello world" })).toHaveAttribute("href", `/admin/content/content/${ENTITY_ID}/edit`);
+    expect(screen.getByText("2027-01-01 10:00")).toBeInTheDocument();
+    expect(screen.getByText("Publish")).toBeInTheDocument();
+    const zone = screen.getByRole("textbox", { name: /Site time zone/ });
+    await userEvent.clear(zone);
+    await userEvent.type(zone, "UTC");
+    await userEvent.click(screen.getByRole("button", { name: "Save time zone" }));
+    expect(visit(visits)).toMatchObject({ url: "/admin/scheduled/settings", method: "put", data: { time_zone: "UTC" } });
+  });
+
+  it("shows an empty state, and no zone form without the permission", () => {
+    renderPage(Scheduled, { items: [], time_zone: "UTC", can_administer: false });
+    expect(screen.getByText("Nothing is scheduled.")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Save time zone" })).toBeNull();
+  });
+});

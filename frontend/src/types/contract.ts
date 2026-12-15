@@ -2,6 +2,7 @@
  * The page contract between the server and the frontend, mirroring `docs/PAGES.md`.
  * Change both sides together. Pages import their prop types from here and nowhere else.
  */
+import type { JsonValue } from "./json";
 import type { UiDocument } from "./ui-document";
 
 // ---------------------------------------------------------------------------------------
@@ -86,6 +87,7 @@ export type BuiltinFieldType =
   | "entity_reference"
   | "file"
   | "image"
+  | "composition"
   | "json";
 
 export interface FieldDefinition {
@@ -445,6 +447,122 @@ export interface ContentFormProps {
   /** Menus the user may add the item to (only with `menus.administer`). */
   menus?: MenuChoice[] | null;
   menu_link?: ContentMenuLink | null;
+  /** The user's own autosaved, unsaved edit of this item (or of a new one), if any. */
+  working_copy?: WorkingCopy | null;
+  /** What the composer offers each composition field. */
+  composition?: Record<string, CompositionRules>;
+  /** The item's scheduled changes (existing items only). */
+  schedule?: ScheduleState | null;
+}
+
+// ---------------------------------------------------------------------------------------
+// Compositions, working copies, preview and scheduling
+// ---------------------------------------------------------------------------------------
+
+/** One part of a stored composition (the value of a `composition` field). */
+export type Part =
+  | { kind: "paragraph"; id: string; text: Run[] }
+  | { kind: "heading"; id: string; level: number; text: Run[] }
+  | { kind: "list"; id: string; ordered: boolean; items: Run[][] }
+  | { kind: "quote"; id: string; text: Run[]; citation?: string }
+  | { kind: "code"; id: string; text: string; language?: string }
+  | { kind: "separator"; id: string }
+  | { kind: "image"; id: string; file: string; alt: string; caption?: Run[] }
+  | { kind: "file"; id: string; file: string; description?: string }
+  | { kind: "embed"; id: string; entity_type: string; item: string }
+  | { kind: "table"; id: string; header: boolean; rows: Run[][][] }
+  | { kind: "columns"; id: string; columns: { parts: Part[] }[] }
+  | { kind: "group"; id: string; label?: string; parts: Part[] };
+
+export type PartKindName = Part["kind"];
+
+/** A composition: `{ parts }`. */
+export interface CompositionValue {
+  parts: Part[];
+}
+
+/** A part kind a composition field offers. */
+export interface OfferedKind {
+  name: PartKindName;
+  label: string;
+  container: boolean;
+  inline: boolean;
+  /** The field's settings for the kind (`null`: the defaults). */
+  settings: Record<string, unknown> | null;
+}
+
+/** What the composer offers one composition field (`composition[field]`). */
+export interface CompositionRules {
+  kinds: OfferedKind[];
+  /** The text format whose marks and links apply. */
+  format: string;
+  /** Whether the user may write in that format. */
+  permitted: boolean;
+  marks: { strong: boolean; emphasis: boolean; code: boolean };
+  links: { schemes: string[]; relative: boolean };
+  max_parts: number;
+  max_depth: number;
+}
+
+/** The user's own autosaved edit. */
+export interface WorkingCopy {
+  id: string;
+  entity_type: string;
+  bundle: string;
+  entity_id: string | null;
+  base_revision: string | null;
+  entry_form: string;
+  draft: { title: string; published: boolean; fields: Record<string, JsonValue> };
+  updated_at: string;
+  /** The item has a newer revision than the one the edit started from. */
+  conflict: boolean;
+}
+
+/** The answer to an autosave. */
+export interface WorkingCopySaved {
+  id: string;
+  saved_at: string;
+  conflict: boolean;
+}
+
+/** One pending scheduled change of an item: UTC and the site's wall-clock time. */
+export interface ScheduledTime {
+  at: string;
+  local: string;
+}
+
+/** `schedule` of `Admin/Content/Form`. */
+export interface ScheduleState {
+  /** The user may schedule (`publishing.schedule`). */
+  allowed: boolean;
+  /** The site's time zone the times are shown and entered in. */
+  time_zone: string;
+  publish: ScheduledTime | null;
+  unpublish: ScheduledTime | null;
+}
+
+/** One row of `Admin/Content/Scheduled`. */
+export interface ScheduledChange {
+  id: string;
+  item: string;
+  entity_type: string;
+  title: string;
+  action: "publish" | "unpublish";
+  run_at: string;
+  local: string;
+  scheduled_by: string | null;
+  edit_url: string;
+}
+
+export interface ScheduledProps {
+  items: ScheduledChange[];
+  time_zone: string;
+  can_administer: boolean;
+}
+
+/** `Site/Preview`: an unsaved working copy shown as the public page would show it. */
+export interface SitePreviewProps extends SiteEntityProps {
+  preview: { presentation: string; presentations: { name: string }[]; edit_url: string };
 }
 
 export interface ContentRevisionsProps {
@@ -1284,7 +1402,35 @@ export type RenderNode =
   | { kind: "markup"; key: string; field: string; index: number; summary?: number }
   | { kind: "image"; file: string; style?: string; alt: string; title?: string }
   | { kind: "file"; file: string }
-  | { kind: "code"; text: string };
+  | { kind: "code"; text: string }
+  | { kind: "composition"; parts: ShownPart[] };
+
+/** A stress mark on a run (a fixed set: never a class or a style). */
+export type Mark = "strong" | "emphasis" | "code";
+
+/**
+ * A span of inline text: plain text (rendered escaped), marks, and optionally a link the
+ * server checked (an `http(s)` URL, `mailto:` or a path of this site).
+ */
+export interface Run {
+  text: string;
+  marks?: Mark[];
+  link?: string;
+}
+
+/** One part of a composition as presented: one component per kind, no markup. */
+export type ShownPart =
+  | { part: "paragraph"; runs: Run[] }
+  | { part: "heading"; level: number; runs: Run[] }
+  | { part: "list"; ordered: boolean; items: Run[][] }
+  | { part: "quote"; runs: Run[]; citation?: string }
+  | { part: "code"; text: string; language?: string }
+  | { part: "separator" }
+  | { part: "media"; node: Extract<RenderNode, { kind: "image" } | { kind: "file" }>; caption?: Run[] }
+  | { part: "embed"; node: Extract<RenderNode, { kind: "item" }> }
+  | { part: "columns"; columns: ShownPart[][] }
+  | { part: "group"; label?: string; parts: ShownPart[] }
+  | { part: "table"; header: boolean; rows: Run[][][] };
 
 export interface RenderField {
   kind: "field";
@@ -1363,7 +1509,8 @@ export type InputControl =
   | "term_select"
   | "term_autocomplete"
   | "upload"
-  | "json";
+  | "json"
+  | "composer";
 
 export interface DisplayChoice {
   name: string;

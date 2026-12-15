@@ -763,8 +763,21 @@ async fn setup_migrates_and_installs_without_http_and_reports_it(db: Db) {
     assert_eq!(
         report.installed_modules,
         [
-            "entity", "auth", "system", "jobs", "mail", "cache", "text", "media", "paths", "api",
-            "display", "terms", "demo"
+            "entity",
+            "auth",
+            "system",
+            "jobs",
+            "mail",
+            "cache",
+            "text",
+            "media",
+            "paths",
+            "api",
+            "display",
+            "terms",
+            "composition",
+            "editorial",
+            "demo"
         ]
     );
     assert!(first.context().roles.get("authenticated").await.is_ok());

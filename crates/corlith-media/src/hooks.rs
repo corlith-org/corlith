@@ -3,7 +3,7 @@
 //!
 //! | Hook | What it does |
 //! |---|---|
-//! | `entity.validate` | claims the referenced temporary files for the save (their garbage-collection grace period restarts, so collection cannot delete them before `entity.saved` records the references); every referenced file exists; a file not already referenced by this entity must be one the *writer* may use ([`Writer`]), so nobody can attach — and so publish — someone else's upload; type, size and dimensions are within the field's settings |
+//! | `entity.validate` | claims the referenced temporary files (those of `file`/`image` fields and those held inside structured values, such as a composition's image and file parts) for the save (their garbage-collection grace period restarts, so collection cannot delete them before `entity.saved` records the references); every referenced file exists; a file not already referenced by this entity must be one the *writer* may use ([`Writer`]), so nobody can attach — and so publish — someone else's upload; type, size and dimensions are within the field's settings |
 //! | `entity.saved` | records which fields reference which files ([`FileStore::sync_references`]): referenced files become permanent, files that lost their last reference temporary |
 //! | `entity.deleted` | removes the entity's references the same way |
 
@@ -13,7 +13,7 @@ use std::sync::Arc;
 use corlith_core::hooks::{HookHandler, handler_fn};
 use corlith_core::{HookBus, MachineName, Result};
 use corlith_entity::hooks::EntityHook;
-use corlith_entity::{Bundle, BundleStore, FieldDefinition};
+use corlith_entity::{Bundle, BundleStore, FieldTypeRegistry};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -50,18 +50,6 @@ pub enum Writer {
 /// Who writes the entity being validated, asked by the `entity.validate` handler.
 pub type WriterOf = Arc<dyn Fn() -> Writer + Send + Sync>;
 
-/// The `file`/`image` fields of a bundle.
-fn file_fields(bundle: &Bundle) -> impl Iterator<Item = (&FieldDefinition, bool)> {
-    bundle
-        .fields
-        .iter()
-        .filter_map(|field| match field.field_type.as_str() {
-            "file" => Some((field, false)),
-            "image" => Some((field, true)),
-            _ => None,
-        })
-}
-
 /// The items of a field value (one value or a list).
 fn items(value: &Value) -> Vec<&Value> {
     match value {
@@ -71,14 +59,51 @@ fn items(value: &Value) -> Vec<&Value> {
     }
 }
 
-/// `(field, file id)` for every file reference in `entity`'s file fields.
-fn references(bundle: &Bundle, entity: &Value) -> Vec<(MachineName, Uuid)> {
+/// One file reference: the field it is in, the file, and whether it is shown as an image.
+/// `nested` marks a file inside a structured value (a composition's image or file part),
+/// checked with the default settings of its kind (`image` or `file`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct FileUse {
+    field: MachineName,
+    id: Uuid,
+    image: bool,
+    nested: bool,
+}
+
+/// Every file reference in `entity`'s file fields, and every file held inside a structured
+/// value of another field type ([`corlith_entity::FieldType::embedded`]).
+fn references(bundle: &Bundle, types: &FieldTypeRegistry, entity: &Value) -> Vec<FileUse> {
     let mut found = Vec::new();
-    for (field, _) in file_fields(bundle) {
+    for field in &bundle.fields {
         let value = &entity["fields"][field.name.as_str()];
+        let image = match field.field_type.as_str() {
+            "file" => false,
+            "image" => true,
+            other => {
+                let Some(field_type) = types.get(other) else {
+                    continue;
+                };
+                for item in items(value) {
+                    for file in field_type.embedded(item, &field.settings).files {
+                        found.push(FileUse {
+                            field: field.name.clone(),
+                            id: file.id,
+                            image: file.image,
+                            nested: true,
+                        });
+                    }
+                }
+                continue;
+            }
+        };
         for item in items(value) {
             if let Some(id) = FileField::file_id(item) {
-                found.push((field.name.clone(), id));
+                found.push(FileUse {
+                    field: field.name.clone(),
+                    id,
+                    image,
+                    nested: false,
+                });
             }
         }
     }
@@ -163,15 +188,16 @@ async fn validate(
     let Some(bundle) = bundle_of(bundles, payload).await? else {
         return Ok(json!({}));
     };
-    let wanted = references(&bundle, payload);
+    let types = bundles.field_types();
+    let wanted = references(&bundle, types, payload);
     if wanted.is_empty() {
         return Ok(json!({}));
     }
-    let before: BTreeSet<Uuid> = references(&bundle, &payload["original"])
+    let before: BTreeSet<Uuid> = references(&bundle, types, &payload["original"])
         .into_iter()
-        .map(|(_, id)| id)
+        .map(|reference| reference.id)
         .collect();
-    let ids: Vec<Uuid> = wanted.iter().map(|(_, id)| *id).collect();
+    let ids: Vec<Uuid> = wanted.iter().map(|reference| reference.id).collect();
     // Claim first, then look: garbage collection cannot delete a claimed file before the
     // save records its reference, and a file it deleted just before is reported missing.
     files.claim_for_save(&ids).await?;
@@ -183,18 +209,23 @@ async fn validate(
         .collect();
     let owner = uuid(&payload["owner_id"]);
     let mut errors: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for (field, image) in file_fields(&bundle) {
-        let settings = FileFieldSettings::parse(&field.settings).unwrap_or_default();
-        for (_, id) in wanted.iter().filter(|(name, _)| name == &field.name) {
-            let file = found.get(id);
-            // A permanent file this entity already used stays usable whoever owns it.
-            let already =
-                before.contains(id) && file.is_some_and(|f| f.status == FileStatus::Permanent);
-            for problem in check(file, &settings, image, writer, owner, already) {
-                let messages = errors.entry(format!("fields.{}", field.name)).or_default();
-                if !messages.contains(&problem) {
-                    messages.push(problem);
-                }
+    for reference in &wanted {
+        let settings = match bundle.field(reference.field.as_str()) {
+            Some(field) if !reference.nested => {
+                FileFieldSettings::parse(&field.settings).unwrap_or_default()
+            }
+            _ => FileFieldSettings::default(),
+        };
+        let file = found.get(&reference.id);
+        // A permanent file this entity already used stays usable whoever owns it.
+        let already = before.contains(&reference.id)
+            && file.is_some_and(|f| f.status == FileStatus::Permanent);
+        for problem in check(file, &settings, reference.image, writer, owner, already) {
+            let messages = errors
+                .entry(format!("fields.{}", reference.field))
+                .or_default();
+            if !messages.contains(&problem) {
+                messages.push(problem);
             }
         }
     }
@@ -209,9 +240,11 @@ async fn saved(files: &FileStore, bundles: &BundleStore, payload: &Value) -> Res
     let Some(bundle) = bundle_of(bundles, payload).await? else {
         return Ok(());
     };
-    files
-        .sync_references(&entity_type, id, &references(&bundle, payload))
-        .await
+    let uses: Vec<(MachineName, Uuid)> = references(&bundle, bundles.field_types(), payload)
+        .into_iter()
+        .map(|reference| (reference.field, reference.id))
+        .collect();
+    files.sync_references(&entity_type, id, &uses).await
 }
 
 async fn deleted(files: &FileStore, payload: &Value) -> Result<()> {

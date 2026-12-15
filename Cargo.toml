@@ -42,6 +42,7 @@ corlith-text = { path = "crates/corlith-text" }
 corlith-paths = { path = "crates/corlith-paths" }
 corlith-api = { path = "crates/corlith-api" }
 corlith-display = { path = "crates/corlith-display" }
+corlith-composition = { path = "crates/corlith-composition" }
 
 # Shared third-party crates: every crate takes versions from here (`dep.workspace = true`).
 argon2 = "0.6"

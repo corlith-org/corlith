@@ -36,6 +36,7 @@ Dependencies point downward only.
 | `corlith-paths` | Aliases (slugs, patterns, canonical paths, reserved prefixes), redirects (open-redirect and loop guards), menus, sitemap, robots.txt and page metadata (wired by the kernel's `paths` module). |
 | `corlith-media` | Files and media: storage backends, the upload pipeline, images and derivatives, file records and usage, serving, upload slots (wired by the kernel's `media` module). |
 | `corlith-display` | Presentations and entry forms: the presenter and input registry with typed settings, the documents and their checks, render trees, and the strict checks of `present` / `prepare_form` hook replies (wired by the kernel's `display` module; term sets by its `terms` module). |
+| `corlith-composition` | Compositions: the `composition` field type (a bounded, typed tree of parts stored as data, never markup), the part kind registry with typed settings, the strict checks, and the `composition` presenter and `composer` input (wired by the kernel's `composition` module; working copies, preview and scheduling by its `editorial` module). |
 | `corlith-api` | The web API's logic: the operation table (routes and the OpenAPI document are both built from it), the error envelope, strict bodies, list queries and cursors, resource shapes, API token text, digests and scope narrowing, CORS and rate-limit rules (wired by the kernel's `api` module). |
 | `corlith` (bin, `crates/corlith-cli`) | `serve`, `healthcheck`, `migrate`, `user`, `role`, `plugin`, `config`, `ai`, `audit`, `db`, `jobs`, `cache`, `mail`, `api` commands (the `Command` enum in `crates/corlith-cli/src/lib.rs` is the list). |
 | `xtask` | Developer automation: build guest plugins, run every test suite, coverage. |
@@ -75,6 +76,13 @@ Outside the Cargo workspace: `sdk/` (guest-side plugin SDK, targets `wasm32-wasi
 | **render tree** | What a presentation yields for one item and viewer: fields and sections of a fixed set of node kinds, no markup. |
 | **field access** | Which fields of an item a viewer may see (`view_fields` hooks); applied before anything is built from the item. |
 | **term set**, **term** | A bundle of the `term` entity type, and its items: classification ("topics", "regions"), a bounded tree. |
+| **composition** | The value of a `composition` field: an ordered, bounded tree of parts, stored as structured data (never markup). |
+| **part**, **part kind** | One unit of a composition (`paragraph`, `heading`, `list`, `quote`, `code`, `separator`, `image`, `file`, `embed`, `table`, and the containers `columns` and `group`), and the registered kinds with their typed settings. |
+| **run** | A span of inline text in a part: plain text with marks (`strong`, `emphasis`, `code`) and an optional checked link. |
+| **composer** | The editor input of a composition field (control `composer`). |
+| **working copy** | An account's own autosaved, unsaved edit of an item (or of a new item of a content type): never published, never shown to anyone else. |
+| **live preview** | A working copy rendered through the public page pipeline in a presentation, for its author only. |
+| **schedule** | A publish-at or unpublish-at time of an item, performed by the jobs system as the scheduling account. |
 
 ## Extension model
 
@@ -217,8 +225,8 @@ they reach the site only through their granted capabilities.
 - An **entity type** (`content`, `term`, `media`, `menu_link`, `block`) has **bundles**
   (`article`, `page`). A bundle has ordered **field definitions**, each of a **field type**
   (`text`, `long_text`, `formatted_text`, `integer`, `decimal`, `boolean`, `datetime`,
-  `email`, `url`, `list`, `entity_reference`, `json`, and `file`/`image` from the media
-  module) with settings, `required` and
+  `email`, `url`, `list`, `entity_reference`, `json`, `file`/`image` from the media
+  module and `composition` from the composition module) with settings, `required` and
   cardinality. A `formatted_text` value is `{value, format}`: the author's source and a text
   format's name (see "Text formats").
 - Storage is one `entities` table with a JSONB `fields` column plus `entity_revisions` and
@@ -954,6 +962,92 @@ applies them; `corlith_kernel::terms` (module `terms`) builds classification on 
   published content referencing it through a term reference field of any content bundle, the
   query restricted to what the visitor may view (totals count only those), paginated, cached
   for visitors like every public page.
+
+## Compositions and the content editor (`corlith-composition`)
+
+*Written, awaiting independent verification.* The crate holds the model, the registry and the
+checks (pure); `corlith_kernel::composition` (module `composition`) registers the field type, its
+presenter and input and checks saves; `corlith_kernel::editorial` (module `editorial`) adds
+working copies, the live preview and scheduled publishing; the admin's `editor` handlers and the
+frontend's `Composer` are the editor.
+
+- **Values are data.** A composition is `{"parts": [...]}`; each part has a `kind` from the fixed
+  registry (`PartKinds`), an `id` (1–32 of `a-z0-9_-`, unique in the value) and its own keys;
+  every object refuses keys it does not declare. Inline text is a list of runs (`{text, marks?,
+  link?}`), never markup: there is no second sanitising path, because nothing in a composition
+  is ever parsed as HTML (the text formats' sanitiser stays the only one, for `formatted_text`).
+  Links are `http(s)` URLs, `mailto:` addresses or this site's own paths (`/…`, never `//…`, no
+  whitespace, controls, backslashes or invisible characters).
+- **Checked on every save.** Before parsing, JSON nesting (at most 48) and size (the field's
+  `max_bytes`, at most 512 KiB); then the strict shape; then the field's limits and per-kind
+  settings: kinds offered (`kinds`, each with typed settings: heading levels, list and table
+  sizes, code languages, columns 2–4, embeddable entity types), parts (`max_parts`, at most
+  1000) and container depth (`max_depth`, at most 4), lengths of every text, no control
+  characters. Messages name positions and limits, never the author's text. The kernel then checks
+  what needs the site: a composition that is not kept as stored needs an author (the principal of
+  the `EntityAccess` operation, or the site), who must hold the permission of the field's text
+  format (`format`, default `basic`), whose markup decides which marks and links runs may carry
+  (`strong` needs `strong`/`b`, a link needs `a` with `href` and the scheme, relative paths need
+  `allow_relative`); every item embedded anew must be one the author may view, refused with the
+  pipeline's own message for a missing item (existence is not revealed).
+- **Authority-carrying values.** The field type answers `load_may_rewrite() == false`: an
+  `entity.load` reply may keep or hide a composition, never change or add one, and a `presave` or
+  `normalize_field` handler may not introduce one (`hook_introduced`): plugins cannot inject
+  parts. Items and files inside a value are reported by `FieldType::embedded`, so the
+  system-wide rules cover them: embedded items are checked against storage and kept in the
+  reference index (deleting an embedded item is refused while it is embedded: the policy is
+  always `restrict`), files go through the media hooks (the writer rule for new references,
+  image type checks, usage tracking, private files on pages) exactly as `file`/`image` fields.
+- **Shown as a tree.** The `composition` presenter yields one `Node::Composition` of
+  `ShownPart`s (closed shapes); images and files are the tree's `image`/`file` nodes, embedded
+  items `item` nodes, resolved per viewer like reference fields (`RenderTree::retain_nodes`
+  reaches inside compositions; an item the viewer may not view is removed with its part). Page
+  props and API answers carry only the embeds the viewer may view (`composition::keep_embeds`,
+  `viewable_embeds`; an API caller who may edit the item gets the value as stored). Links that
+  fail the checks are dropped when shown, the text kept.
+- **Working copies** (`editorial::working`, table `working_copies`): one per account and item
+  (or per account and content type for a new item), held to the entry form the author edits in
+  (fields it does not offer — hidden ones included — are dropped), checked like a save's values
+  without the `required` rule (`corlith_entity::check_draft_fields`), at most 1 MiB, at most 25
+  per account (the least recently saved goes), deleted after a successful save through the form,
+  pruned after 30 days or when their item is gone (`editorial.prune_working_copies`, hourly).
+  Every read and write is the requesting account's own: no function takes another account's id.
+  A copy records the revision it started from; one older than the item's current revision is a
+  *conflict*, reported to the editor, who may restore it only by an explicit choice (a save
+  through the form still checks the revision it sends). Autosaves and previews are
+  rate-limited per account (token buckets per process: a burst of 30, then one a second; a burst
+  of 10 previews, then one a second).
+- **Live preview**: the working copy through the public page pipeline (field access,
+  presentation, render tree, rendered text, media, layout) as `Site/Preview`, for its author only,
+  `Cache-Control: no-store`, `X-Robots-Tag: noindex, nofollow`, page metadata `noindex`, outside
+  the page cache (admin routes, signed-in). It is opened in a new window, never framed, so the
+  content security policy is unchanged (`frame-ancestors 'none'`; no script-policy change). There
+  is no share link.
+- **Scheduled publishing** (`editorial::schedule`, table `publication_schedule`): a pending
+  publish-at or unpublish-at per item and action, set by an account holding
+  `publishing.schedule` that may edit the item (setting a time replaces the pending one; times
+  must be in the future by the database's clock and within ten years). The
+  `editorial.publish_due` job (every minute; each tick fires on one instance) claims each due row
+  with one compare-and-swap (`pending` → `running` with a five-minute lease; a `running` row whose
+  lease ran out is taken over), performs it, and finishes it (`done`, `skipped`, `failed`, with an
+  outcome). Performing resolves the scheduling account **at execution time**: blocked or deleted,
+  without `publishing.schedule`, or no longer allowed to edit the item (`EntityAccess::update`
+  refuses) — nothing changes and the row is `skipped`. An item already in the wanted state is
+  not saved again, so a schedule never runs twice. The change is an ordinary save (hooks, page
+  cache tags, aliases, sitemap). Setting, cancelling, performing and skipping are audited
+  (`content.schedule.set|cancel|run|skip`). Times are stored in UTC and shown and entered in the
+  site's time zone, the configuration document `editorial.settings` (`time_zone`, an IANA name;
+  owned by `publishing.administer`, changed through the authority gate, audited
+  `editorial.settings.update`).
+- **The editor** (`frontend/src/components/Composer.tsx`, no third-party editor library): parts
+  added from a menu (a button, or `/` in an empty paragraph), moved up, down, into a group or
+  column and out with buttons (the generic tree helpers of `lib/tree.ts`), removed; inline text
+  edited in place in a region this component fills with `createElement` and reads back as text
+  plus a fixed set of elements (marks and links applied to runs, only those the field's format
+  allows; Ctrl+B, Ctrl+I, Ctrl+E, Ctrl+K); paste and drop insert plain text only (the clipboard's
+  markup is never read); undo and redo (Ctrl+Z, Ctrl+Shift+Z / Ctrl+Y); every change announced in
+  a live region; focus kept on the control used. Autosave runs a few seconds after the last
+  change, once the user has decided about a kept copy.
 
 ## Web API (`corlith-api`)
 

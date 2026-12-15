@@ -31,8 +31,8 @@ pub use crate::config::{
 pub use crate::entity::{DEFAULT_LANGCODE, Entity, EntityData, NewEntity, Revision, RevisionMeta};
 pub use crate::entity_type::{EntityTypeDef, EntityTypeRegistry};
 pub use crate::field_type::{
-    FORMATTED_TEXT, FieldType, FieldTypeRegistry, FormattedText, ReferenceTarget,
-    canonical_datetime,
+    Embedded, EmbeddedFile, FORMATTED_TEXT, FieldType, FieldTypeRegistry, FormattedText,
+    ReferenceTarget, canonical_datetime,
 };
 pub use crate::hooks::{BundleHook, EntityHook, FieldHook, MAX_HOOK_DEPTH, hook_depth};
 pub use crate::kv::{KvLimits, KvNamespace, KvStore, KvUsage, MAX_KV_KEY_BYTES};
@@ -44,7 +44,9 @@ pub use crate::references::{
     EntityKind, IndexedReference, MAX_REFERENCE_CASCADE, OnDelete, Referrer,
 };
 pub use crate::schema::SCHEMA;
-pub use crate::service::{EntityService, HOOK_DELETED, HOOK_PRESAVE, HOOK_SAVED, MAX_TITLE_CHARS};
+pub use crate::service::{
+    EntityService, HOOK_DELETED, HOOK_PRESAVE, HOOK_SAVED, MAX_TITLE_CHARS, check_draft_fields,
+};
 pub use crate::storage::{DbEntityStorage, EntityStorage, EntityTransaction};
 
 /// Provider name for this module's migrations and built-in registrations.

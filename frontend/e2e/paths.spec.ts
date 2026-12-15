@@ -50,7 +50,7 @@ test.describe.serial("addresses and menus", () => {
     await alias.getByRole("textbox", { name: "Alias" }).fill(firstAlias);
     await page.getByRole("group", { name: "Page metadata" }).getByRole("textbox", { name: "Description" }).fill(`About ${token}`);
     await page.getByRole("checkbox", { name: "Published" }).check();
-    await submit(page, () => page.getByRole("button", { name: "Save" }).click());
+    await submit(page, () => page.getByRole("button", { name: "Save", exact: true }).click());
 
     await page.goto(firstAlias);
     await expect(page.getByRole("heading", { level: 1, name: title })).toBeVisible();
@@ -63,7 +63,7 @@ test.describe.serial("addresses and menus", () => {
     const alias = page.getByRole("group", { name: "URL alias" });
     await expect(alias.getByRole("checkbox", { name: "Set the alias by hand" })).toBeChecked();
     await alias.getByRole("textbox", { name: "Alias" }).fill(secondAlias);
-    await submit(page, () => page.getByRole("button", { name: "Save" }).click());
+    await submit(page, () => page.getByRole("button", { name: "Save", exact: true }).click());
 
     await page.goto(firstAlias);
     await page.waitForURL(new RegExp(`${secondAlias}$`));
@@ -80,7 +80,7 @@ test.describe.serial("addresses and menus", () => {
     const menu = page.getByRole("group", { name: "Add to menu" });
     await menu.getByRole("checkbox", { name: "Show in a menu" }).check();
     await menu.getByRole("combobox", { name: "Menu" }).selectOption("main");
-    await submit(page, () => page.getByRole("button", { name: "Save" }).click());
+    await submit(page, () => page.getByRole("button", { name: "Save", exact: true }).click());
 
     await page.goto("/");
     const link = page.getByRole("banner").getByRole("navigation", { name: "Main" }).getByRole("link", { name: title, exact: true });
@@ -105,7 +105,7 @@ test.describe.serial("addresses and menus", () => {
     // At the top, "Move up" is disabled: focus moves to the link's first usable button.
     await expect(page.getByRole("button", { name: `Move up: ${secondTitle}` })).toBeDisabled();
     await expect(page.getByRole("button", { name: `Move down: ${secondTitle}` })).toBeFocused();
-    await submit(page, () => page.getByRole("button", { name: "Save" }).click());
+    await submit(page, () => page.getByRole("button", { name: "Save", exact: true }).click());
 
     await page.goto("/");
     const links = await headerLinks(page);

@@ -89,6 +89,8 @@ pub enum Control {
     TermAutocomplete,
     Upload,
     Json,
+    /// The composition editor (`composition` fields).
+    Composer,
 }
 
 /// What the admin needs to offer a presenter or an input.
@@ -180,6 +182,7 @@ impl Registry {
             "image" => "image",
             "file" => "file_link",
             "json" => "code",
+            "composition" => "composition",
             _ => "plain",
         };
         self.presenter(preferred)
@@ -199,6 +202,7 @@ impl Registry {
             "list" => "select",
             "entity_reference" => "reference_search",
             "file" | "image" => "upload",
+            "composition" => "composer",
             _ => "json",
         };
         self.input(preferred)

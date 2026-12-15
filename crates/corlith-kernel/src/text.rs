@@ -269,7 +269,7 @@ pub(crate) fn current_author() -> Option<AuthorKind> {
         .flatten()
 }
 
-fn may_use(author: &AuthorKind, format: &TextFormat) -> bool {
+pub(crate) fn may_use(author: &AuthorKind, format: &TextFormat) -> bool {
     match author {
         AuthorKind::Site => true,
         AuthorKind::Principal(principal) => principal.can(&format.permission_name()),
@@ -288,25 +288,41 @@ struct Table {
     formats: BTreeMap<String, Arc<CompiledFormat>>,
 }
 
-/// Per-account token buckets of previews (per process).
-#[derive(Debug, Default)]
-struct PreviewLimiter {
+/// Per-account token buckets (per process): `burst` requests at once, then one every
+/// `interval_ms`. Used for text previews and by the editorial module (autosave, preview).
+#[derive(Debug)]
+pub(crate) struct PreviewLimiter {
     buckets: Mutex<HashMap<Uuid, (f64, Instant)>>,
+    burst: f64,
+    interval_ms: f64,
+}
+
+impl Default for PreviewLimiter {
+    fn default() -> Self {
+        Self::new(PREVIEW_BURST, PREVIEW_INTERVAL_MS)
+    }
 }
 
 impl PreviewLimiter {
-    fn admit(&self, account: Uuid, now: Instant) -> bool {
+    pub(crate) fn new(burst: f64, interval_ms: f64) -> Self {
+        Self {
+            buckets: Mutex::new(HashMap::new()),
+            burst,
+            interval_ms,
+        }
+    }
+
+    pub(crate) fn admit(&self, account: Uuid, now: Instant) -> bool {
+        let (burst, interval) = (self.burst, self.interval_ms);
         let mut buckets = self.buckets.lock().unwrap_or_else(PoisonError::into_inner);
         if buckets.len() > 10_000 {
             buckets.retain(|_, (tokens, at)| {
-                *tokens
-                    + now.saturating_duration_since(*at).as_millis() as f64 / PREVIEW_INTERVAL_MS
-                    < PREVIEW_BURST
+                *tokens + now.saturating_duration_since(*at).as_millis() as f64 / interval < burst
             });
         }
-        let (tokens, at) = buckets.entry(account).or_insert((PREVIEW_BURST, now));
-        let refill = now.saturating_duration_since(*at).as_millis() as f64 / PREVIEW_INTERVAL_MS;
-        *tokens = (*tokens + refill).min(PREVIEW_BURST);
+        let (tokens, at) = buckets.entry(account).or_insert((burst, now));
+        let refill = now.saturating_duration_since(*at).as_millis() as f64 / interval;
+        *tokens = (*tokens + refill).min(burst);
         *at = now;
         if *tokens < 1.0 {
             return false;
