@@ -1,0 +1,160 @@
+# The browser end-to-end stack (`cargo xtask e2e`): deterministic, throwaway, production
+# mode. Its own project, so tearing it down (`down -v`) never touches the development
+# database in compose.yaml.
+#
+# Requires target/plugins/dev-key/ from `cargo xtask package-plugins` (the dev signing key
+# the example plugin package is signed with; this stack trusts it and nothing else).
+#
+# TEST ONLY. Every value below is throwaway and unsafe on purpose: a published admin password,
+# plain http and plaintext SMTP allowed by name, a ledger key generated per run by
+# `cargo xtask e2e` (CORLITH_E2E_LEDGER_KEY; compose refuses to start without it). Never copy
+# any of it into a real configuration (production refuses the ledger key these files used to
+# publish, see `PUBLISHED_TEST_LEDGER_KEYS`).
+name: corlith-e2e
+
+x-app: &app
+  build:
+    context: .
+    target: runtime
+  image: corlith:latest
+  env_file:
+    # CORLITH_PLUGINS__TRUSTED_KEYS for the dev key (written by `corlith plugin keygen`).
+    - path: target/plugins/dev-key/trusted-keys.env
+      required: true
+  environment:
+    CORLITH_APP__ENVIRONMENT: production
+    CORLITH_APP__BASE_URL: http://127.0.0.1:8080
+    # Test only: links over plain http (production refuses it unless named), and clients
+    # reach the app directly through the published port (no proxy in front).
+    CORLITH_APP__ALLOW_INSECURE_BASE_URL: "true"
+    CORLITH_HTTP__BEHIND_PROXY: "false"
+    CORLITH_DATABASE__URL: postgres://corlith:corlith@db:5432/corlith
+    CORLITH_PLUGINS__ALLOW_UNSIGNED: "false"
+    # A throwaway ledger key for this throwaway stack, generated per run by `cargo xtask e2e`:
+    # production refuses to install plugins without one (`corlith plugin ledger-key generate`
+    # makes a real one).
+    CORLITH_PLUGINS__LEDGER_KEY: "${CORLITH_E2E_LEDGER_KEY:?set by cargo xtask e2e (a throwaway key per run)}"
+    # Public pages are rendered by the `ssr` service. Plain http is allowed because it is
+    # this stack's private network (its port is not published).
+    CORLITH_SSR__ENABLED: "true"
+    CORLITH_SSR__URL: http://ssr:13714
+    CORLITH_SSR__ALLOW_INSECURE_HTTP: "true"
+    # Mail goes to the `mail` catcher below over this stack's private network (plain SMTP is
+    # allowed explicitly, as production requires); sign-up is open so the browser specs can register.
+    CORLITH_MAIL__TRANSPORT: smtp
+    CORLITH_MAIL__HOST: mail
+    CORLITH_MAIL__PORT: "1025"
+    CORLITH_MAIL__TLS: none
+    CORLITH_MAIL__ALLOW_PLAINTEXT: "true"
+    CORLITH_MAIL__FROM: "Corlith E2E <no-reply@example.com>"
+    CORLITH_ACCOUNTS__REGISTRATION: open
+    # The web API (off by default) for `e2e/api.spec.ts`.
+    CORLITH_API__ENABLED: "true"
+
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: corlith
+      POSTGRES_PASSWORD: corlith
+      POSTGRES_DB: corlith
+    # Throwaway: the data lives in memory and disappears with the container.
+    tmpfs:
+      - /var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U corlith -d corlith"]
+      interval: 1s
+      timeout: 3s
+      retries: 60
+
+  # One-shot, through the CLI: migrate and create the admin the Playwright specs log in as.
+  # Everything else (roles, grants, content) the specs create through the admin interface.
+  seed:
+    <<: *app
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      CORLITH_APP__ENVIRONMENT: production
+      CORLITH_APP__BASE_URL: http://127.0.0.1:8080
+      # Test only: links over plain http (production refuses it unless named), and clients
+      # reach the app directly through the published port (no proxy in front).
+      CORLITH_APP__ALLOW_INSECURE_BASE_URL: "true"
+      CORLITH_HTTP__BEHIND_PROXY: "false"
+      CORLITH_DATABASE__URL: postgres://corlith:corlith@db:5432/corlith
+      CORLITH_PLUGINS__ALLOW_UNSIGNED: "false"
+      # Test only: the Playwright specs log in with this published password.
+      E2E_ADMIN_PASSWORD: correct-horse-battery-staple
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - >-
+        corlith migrate &&
+        printf '%s\n' "$$E2E_ADMIN_PASSWORD" |
+        corlith user create admin admin@example.com --role administrator --password-stdin
+    healthcheck:
+      disable: true
+    restart: "no"
+
+  # The mail catcher: plain SMTP on this stack's private network (the port is not published),
+  # no authentication, any recipient; the specs read the messages through its HTTP API on
+  # http://127.0.0.1:18269 (localhost only, not a default port).
+  mail:
+    image: axllent/mailpit:v1.35.0
+    environment:
+      MP_MAX_MESSAGES: "1000"
+    ports:
+      - "127.0.0.1:18269:8025"
+    healthcheck:
+      test: ["CMD", "/mailpit", "readyz"]
+      interval: 1s
+      timeout: 3s
+      retries: 60
+
+  # The render service (Dockerfile stage `ssr`). The specs stop and restart it to prove that
+  # pages keep working without it (frontend/e2e/ssr.spec.ts).
+  ssr:
+    build:
+      context: .
+      target: ssr
+    image: corlith-ssr:latest
+
+  app:
+    <<: *app
+    depends_on:
+      seed:
+        condition: service_completed_successfully
+      ssr:
+        condition: service_healthy
+      mail:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:8080:8080"
+
+  # The same site with public sign-up closed (the default), on its own port: the browser specs
+  # prove that its sign-up routes are not found. Its workers are off: the main instance sends mail.
+  app-closed:
+    <<: *app
+    depends_on:
+      app:
+        condition: service_healthy
+    environment:
+      CORLITH_APP__ENVIRONMENT: production
+      CORLITH_APP__BASE_URL: http://127.0.0.1:8081
+      # Test only: links over plain http (production refuses it unless named), and clients
+      # reach the app directly through the published port (no proxy in front).
+      CORLITH_APP__ALLOW_INSECURE_BASE_URL: "true"
+      CORLITH_HTTP__BEHIND_PROXY: "false"
+      CORLITH_DATABASE__URL: postgres://corlith:corlith@db:5432/corlith
+      CORLITH_PLUGINS__ALLOW_UNSIGNED: "false"
+      CORLITH_PLUGINS__LEDGER_KEY: "${CORLITH_E2E_LEDGER_KEY:?set by cargo xtask e2e (a throwaway key per run)}"
+      CORLITH_SSR__ENABLED: "true"
+      CORLITH_SSR__URL: http://ssr:13714
+      CORLITH_SSR__ALLOW_INSECURE_HTTP: "true"
+      CORLITH_MAIL__TRANSPORT: smtp
+      CORLITH_MAIL__HOST: mail
+      CORLITH_MAIL__PORT: "1025"
+      CORLITH_MAIL__TLS: none
+      CORLITH_MAIL__ALLOW_PLAINTEXT: "true"
+      CORLITH_JOBS__WORKERS: "false"
+    ports:
+      - "127.0.0.1:8081:8080"

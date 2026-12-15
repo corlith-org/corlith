@@ -1,0 +1,62 @@
+[package]
+name = "corlith-plugin"
+description = "Plugin manifest, signed packages, the wasmtime sandbox and the capability broker."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+# In-memory `Host` implementation for tests (used by this crate's integration tests and by
+# downstream crates that want to exercise plugins without the real services).
+testing = []
+
+[dependencies]
+corlith-core.workspace = true
+async-trait.workspace = true
+ed25519-dalek.workspace = true
+flate2.workspace = true
+hex.workspace = true
+rand.workspace = true
+reqwest.workspace = true
+semver.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+hmac.workspace = true
+tar.workspace = true
+tokio.workspace = true
+toml.workspace = true
+tracing.workspace = true
+# Trimmed to the component model + async + Cranelift: no GC, WAT, profiling, debugger or
+# component-model-async (WASI p3) support is needed by the sandbox. `cache` is wasmtime's
+# on-disk compile cache: the only safe (no `unsafe`) way to load compiled code; the
+# runtime wraps it so only artifacts whose digest the state store vouches for are loaded
+# (see `runtime::cache`).
+wasmtime = { workspace = true, features = [
+    "runtime",
+    "std",
+    "cranelift",
+    "parallel-compilation",
+    "component-model",
+    "async",
+    "cache",
+] }
+wasmtime-wasi = { workspace = true, features = ["p2"] }
+# Decompresses cache entries so their code can be checked before wasmtime sees them (the
+# same version wasmtime's cache uses).
+zstd.workspace = true
+
+[dev-dependencies]
+corlith-plugin = { path = ".", features = ["testing"] }
+# Only to check that every hook name the entity crate can fire is classified, and that the
+# broker's key/value limits never exceed the store's (tests/policy.rs).
+corlith-entity.workspace = true
+proptest.workspace = true
+rcgen.workspace = true
+tempfile.workspace = true
+tokio-rustls.workspace = true

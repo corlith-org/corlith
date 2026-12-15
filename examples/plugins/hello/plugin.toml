@@ -1,0 +1,42 @@
+# The reference plugin. Everything a plugin does is declared here and reviewed by the site
+# administrator before any of its code runs.
+id = "hello"
+name = "Hello"
+version = "0.1.0"
+description = "Greets visitors, counts page views and adds a greeting to every page."
+author = "Corlith contributors"
+license = "MIT OR Apache-2.0"
+api_version = "0.2"
+
+# Deny by default: only what is listed here can be granted.
+capabilities = ["log", "kv"]
+
+[[hooks]]
+name = "page.props"
+priority = 10
+
+# Mounted at /plugins/hello/<path>.
+[[routes]]
+method = "GET"
+path = ""
+permission = "plugin.hello.view"
+
+[[routes]]
+method = "POST"
+path = "greet"
+permission = "plugin.hello.greet"
+
+[[permissions]]
+id = "plugin.hello.view"
+title = "View the hello page"
+
+[[permissions]]
+id = "plugin.hello.greet"
+title = "Change the greeting"
+description = "Set the name the plugin greets on every page."
+restricted = false
+
+[config.greeting]
+type = "string"
+title = "Greeting word"
+default = "Hello"

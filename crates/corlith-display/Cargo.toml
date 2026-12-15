@@ -1,0 +1,19 @@
+[package]
+name = "corlith-display"
+description = "Presentations and entry forms: which fields an item shows or edits, in what order and how; the presenter and input registry with typed settings; the render tree; strict checks of what hooks may change."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+chrono.workspace = true
+corlith-core.workspace = true
+corlith-entity.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+uuid.workspace = true

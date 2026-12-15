@@ -1,0 +1,640 @@
+//! API tokens (`corlith_api::token`) through the authority gate.
+//!
+//! A token is a credential: whoever holds it acts as its owner (narrowed to its scope) until
+//! it expires or is revoked. So making and revoking one are authority changes: under the
+//! gate's lock, in one transaction with an audit record (`api.token.create`,
+//! `api.token.revoke`), and `api_tokens` is one of the [`super::AUTHORITY_TABLES`] (no other
+//! code writes it; reading it is this module's too).
+//!
+//! # Rules
+//!
+//! * **For oneself.** A signed-in account makes tokens for itself with `api.tokens.own`
+//!   ([`API_TOKENS_OWN`]); the admin interface asks for the password again first (a stolen
+//!   session cannot mint a lasting credential).
+//! * **For another account** only with full authority (an administrator, the command line):
+//!   a token for someone else is the power to act as them.
+//! * **Scope.** Optional; each entry a declared permission the owner holds when the token is
+//!   made. Whatever the scope says, a request made with the token holds only what the owner
+//!   holds at that moment (`corlith_api::token::effective_principal`).
+//! * **Lifetime.** Every token expires (default 90 days, at most 365). A token also stops
+//!   when its owner's credentials change — a new password or address, a new status or new
+//!   roles bump the account's credential epoch, which ends sessions and API tokens alike —
+//!   and when its owner is blocked or deleted (deleting the account deletes its tokens).
+//! * **Revoking.** The owner may always revoke their own tokens; others' need
+//!   `api.tokens.administer` (restricted) or full authority. Someone who may not see a token
+//!   is told it does not exist.
+//! * **No authority through the gate.** A request authenticated by a token never reaches
+//!   the gate with the owner's authority: the web API offers no operation that changes
+//!   authority (the one gate entry it calls, [`revoke`] of the request's own token, only
+//!   reduces it), and a token's principal never carries the administrator flag.
+
+use chrono::{DateTime, Utc};
+use corlith_api::shape::TokenRecord;
+use corlith_api::token::{self, Presented, TokenKey, TokenText};
+use corlith_core::{Error, MachineName, Result};
+use corlith_db::schema::{
+    Column, ForeignKey, Index, Migration, OnDelete, Step, Table, Type, Unique,
+};
+use corlith_db::sea_query::{Expr, ExprTrait, Func, Order, Query};
+use corlith_db::{Db, Timestamp};
+use serde_json::{Value, json};
+use uuid::Uuid;
+
+use super::{Actor, Authority, NO_AUTHORITY, Plan, Target, authority};
+use crate::context::AppContext;
+
+/// Who may make tokens for themselves (declared by the kernel's `api` module).
+pub const API_TOKENS_OWN: &str = "api.tokens.own";
+/// Who may see and revoke every account's tokens (restricted).
+pub const API_TOKENS_ADMINISTER: &str = "api.tokens.administer";
+/// Audit actions.
+pub const TOKEN_CREATE: &str = "api.token.create";
+pub const TOKEN_REVOKE: &str = "api.token.revoke";
+
+/// Why a token is not made for another account.
+pub const OTHERS_ONLY_BY_ADMINS: &str =
+    "Only administrators can make API tokens for another account.";
+
+/// The tokens table (an authority table).
+pub const TOKENS_TABLE: &str = "api_tokens";
+/// When each token was last used (written on the request path, not authority).
+pub const USE_TABLE: &str = "api_token_use";
+/// Results of creates sent with an `Idempotency-Key`.
+pub const IDEMPOTENCY_TABLE: &str = "api_idempotency";
+
+const TOKENS: Table = Table::new(TOKENS_TABLE)
+    .columns(&[
+        Column::new("id", Type::Uuid),
+        Column::new("prefix", Type::Text { max: Some(12) }),
+        Column::new("digest", Type::Text { max: Some(64) }),
+        Column::new("user_id", Type::Uuid),
+        Column::new("name", Type::Text { max: Some(80) }),
+        // Space-separated permission ids; null: everything the owner may do.
+        Column::new("scopes", Type::Text { max: None }).nullable(),
+        Column::new("credential_epoch", Type::BigInt),
+        Column::new("created_by", Type::Uuid).nullable(),
+        Column::new("created_at", Type::Timestamp),
+        Column::new("expires_at", Type::Timestamp),
+        Column::new("revoked_at", Type::Timestamp).nullable(),
+        Column::new("revoked_by", Type::Uuid).nullable(),
+    ])
+    .primary_key(&["id"])
+    .uniques(&[Unique::new("api_tokens_prefix_key", &["prefix"])])
+    .foreign_keys(&[
+        ForeignKey::new("api_tokens_user_fk", &["user_id"], "users", &["id"])
+            .on_delete(OnDelete::Cascade),
+    ]);
+
+const USE: Table = Table::new(USE_TABLE)
+    .columns(&[
+        Column::new("token_id", Type::Uuid),
+        Column::new("last_used_at", Type::Timestamp).nullable(),
+    ])
+    .primary_key(&["token_id"])
+    .foreign_keys(&[ForeignKey::new(
+        "api_token_use_token_fk",
+        &["token_id"],
+        TOKENS_TABLE,
+        &["id"],
+    )
+    .on_delete(OnDelete::Cascade)]);
+
+const IDEMPOTENCY: Table = Table::new(IDEMPOTENCY_TABLE)
+    .columns(&[
+        Column::new("id", Type::Uuid),
+        Column::new("user_id", Type::Uuid),
+        Column::new("idempotency_key", Type::Text { max: Some(64) }),
+        Column::new("request_digest", Type::Text { max: Some(64) }),
+        // Null while the create runs.
+        Column::new("status", Type::Int).nullable(),
+        Column::new("response", Type::Text { max: None }).nullable(),
+        Column::new("created_at", Type::Timestamp),
+    ])
+    .primary_key(&["id"])
+    .uniques(&[Unique::new(
+        "api_idempotency_key",
+        &["user_id", "idempotency_key"],
+    )])
+    .foreign_keys(&[
+        ForeignKey::new("api_idempotency_user_fk", &["user_id"], "users", &["id"])
+            .on_delete(OnDelete::Cascade),
+    ]);
+
+/// The web API's schema (applied by the kernel's `api` module).
+pub const SCHEMA: &[Migration] = &[Migration::new(
+    crate::api::API_MODULE,
+    "0001_create_api_tokens",
+    &[
+        Step::CreateTable(TOKENS),
+        Step::CreateIndex(Index::new(
+            "api_tokens_user_idx",
+            TOKENS_TABLE,
+            &["user_id"],
+        )),
+        Step::CreateTable(USE),
+        Step::CreateTable(IDEMPOTENCY),
+        Step::CreateIndex(Index::new(
+            "api_idempotency_created_idx",
+            IDEMPOTENCY_TABLE,
+            &["created_at"],
+        )),
+    ],
+)];
+
+/// Key/value namespace and key of the site's token digest key.
+const KEY_NAMESPACE: &str = "api";
+const KEY_NAME: &str = "token_key";
+
+/// The site's token digest key: random, made once (under the gate's lock, so two instances
+/// starting at once agree) and kept in the kernel's key/value store.
+pub async fn token_key(ctx: &AppContext) -> Result<TokenKey> {
+    let namespace = MachineName::new(KEY_NAMESPACE)?;
+    if let Some(Value::String(key)) = ctx.kv.namespace(namespace.clone()).get(KEY_NAME).await?
+        && let Some(key) = TokenKey::from_hex(&key)
+    {
+        return Ok(key);
+    }
+    let lock = ctx.governance.lock().await?;
+    let stored = ctx.kv.on(lock.db()).namespace(namespace);
+    let key = match stored.get(KEY_NAME).await? {
+        Some(Value::String(text)) if TokenKey::from_hex(&text).is_some() => {
+            TokenKey::from_hex(&text).ok_or_else(|| Error::internal("token key"))?
+        }
+        _ => {
+            let key = TokenKey::generate();
+            stored.set(KEY_NAME, &Value::String(key.to_hex())).await?;
+            key
+        }
+    };
+    lock.release().await?;
+    Ok(key)
+}
+
+/// What [`create`] makes.
+#[derive(Debug, Clone)]
+pub struct NewToken {
+    pub owner: Uuid,
+    pub name: String,
+    /// `None`: everything the owner may do.
+    pub scopes: Option<Vec<String>>,
+    /// Lifetime in days (default 90, at most 365).
+    pub expires_in_days: Option<i64>,
+}
+
+/// A made token: its record, and its text, shown once.
+#[derive(Debug, Clone)]
+pub struct Created {
+    pub record: TokenRecord,
+    pub token: TokenText,
+}
+
+/// A stored token found for a presented one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Authenticated {
+    pub id: Uuid,
+    pub prefix: String,
+    pub name: String,
+    pub owner: Uuid,
+    pub scopes: Option<Vec<String>>,
+    /// The owner's credential epoch when the token was made.
+    pub credential_epoch: i64,
+    pub expires_at: DateTime<Utc>,
+}
+
+type Row = (
+    Uuid,
+    String,
+    Uuid,
+    String,
+    Option<String>,
+    Timestamp,
+    Timestamp,
+    Option<Timestamp>,
+);
+
+/// What [`authenticate`] reads of a token: id, digest, owner, name, scopes, credential
+/// epoch, expiry, revocation.
+type Stored = (
+    Uuid,
+    String,
+    Uuid,
+    String,
+    Option<String>,
+    i64,
+    Timestamp,
+    Option<Timestamp>,
+);
+
+const ROW: [&str; 8] = [
+    "id",
+    "prefix",
+    "user_id",
+    "name",
+    "scopes",
+    "created_at",
+    "expires_at",
+    "revoked_at",
+];
+
+fn split_scopes(scopes: Option<String>) -> Option<Vec<String>> {
+    scopes.map(|text| text.split_whitespace().map(str::to_owned).collect())
+}
+
+fn record(row: Row, owner: Option<String>, last_used_at: Option<DateTime<Utc>>) -> TokenRecord {
+    let (id, prefix, owner_id, name, scopes, created_at, expires_at, revoked_at) = row;
+    TokenRecord {
+        id,
+        prefix: token::display_prefix(&prefix),
+        name,
+        owner_id,
+        owner,
+        scopes: split_scopes(scopes),
+        created_at: created_at.as_datetime(),
+        expires_at: expires_at.as_datetime(),
+        last_used_at,
+        revoked_at: revoked_at.map(|at| at.as_datetime()),
+    }
+}
+
+/// Make a token (see the module's rules). `actor` is who asks (audited).
+pub async fn create(ctx: &AppContext, actor: &Actor, new: NewToken) -> Result<Created> {
+    let name = token::check_name(&new.name)?;
+    let now = Utc::now();
+    let expires_at = token::expiry(now, new.expires_in_days)?;
+    let key = token_key(ctx).await?;
+    if actor.is_powerless() {
+        return Err(Error::access_denied(NO_AUTHORITY));
+    }
+    let lock = ctx.governance.lock().await?;
+    let plan = Plan::current(&lock).await?;
+    let authority = authority(&lock, &plan, actor).await?;
+    let for_self = actor.user_id() == Some(new.owner);
+    match (&authority, for_self) {
+        (Authority::Nothing, _) => return Err(Error::access_denied(NO_AUTHORITY)),
+        (Authority::Full, _) => {}
+        (Authority::Limited(held), true) if held.contains(API_TOKENS_OWN) => {}
+        (Authority::Limited(_), true) => {
+            return Err(Error::access_denied(format!(
+                "Making API tokens needs the `{API_TOKENS_OWN}` permission."
+            )));
+        }
+        (Authority::Limited(_), false) => {
+            return Err(Error::access_denied(OTHERS_ONLY_BY_ADMINS));
+        }
+    }
+    let owner = match lock.users.get(new.owner).await {
+        Ok(owner) if owner.is_active() => owner,
+        Ok(_) | Err(Error::NotFound(_)) => {
+            return Err(Error::invalid(
+                "owner",
+                "API tokens are made only for active accounts",
+            ));
+        }
+        Err(error) => return Err(error),
+    };
+    let scopes = match &new.scopes {
+        None => None,
+        Some(requested) => {
+            let (is_admin, held) = plan.actor(&lock, owner.id).await?.unwrap_or_default();
+            Some(token::check_scopes(
+                requested,
+                |permission| lock.permissions.contains(permission),
+                |permission| is_admin || held.contains(permission),
+            )?)
+        }
+    };
+    let db = lock.db();
+    let (active,): (i64,) = db
+        .fetch_one(
+            &Query::select()
+                .expr(Func::count(Expr::col("id")))
+                .from(TOKENS_TABLE)
+                .and_where(Expr::col("user_id").eq(owner.id))
+                .and_where(Expr::col("revoked_at").is_null())
+                .and_where(Expr::col("expires_at").gt(Timestamp::from_datetime(now)?))
+                .to_owned(),
+        )
+        .await?;
+    if u64::try_from(active).unwrap_or(u64::MAX) >= token::MAX_ACTIVE_PER_ACCOUNT {
+        return Err(Error::invalid(
+            "name",
+            format!(
+                "an account may hold at most {} active API tokens; revoke one first",
+                token::MAX_ACTIVE_PER_ACCOUNT
+            ),
+        ));
+    }
+    let epoch = lock.users.credential_epoch(owner.id).await?;
+    let id = Uuid::now_v7();
+    let created_at = Timestamp::from_datetime(now)?;
+    let expires = Timestamp::from_datetime(expires_at)?;
+    let (prefix, text, secret) = token::generate();
+    db.execute(
+        &Query::insert()
+            .into_table(TOKENS_TABLE)
+            .columns([
+                "id",
+                "prefix",
+                "digest",
+                "user_id",
+                "name",
+                "scopes",
+                "credential_epoch",
+                "created_by",
+                "created_at",
+                "expires_at",
+            ])
+            .values([
+                id.into(),
+                prefix.clone().into(),
+                key.digest(&prefix, &secret).into(),
+                owner.id.into(),
+                name.clone().into(),
+                scopes.as_ref().map(|scopes| scopes.join(" ")).into(),
+                epoch.into(),
+                actor.user_id().into(),
+                created_at.into(),
+                expires.into(),
+            ])
+            .map_err(Error::internal)?
+            .to_owned(),
+    )
+    .await?;
+    db.execute(
+        &Query::insert()
+            .into_table(USE_TABLE)
+            .columns(["token_id", "last_used_at"])
+            .values([id.into(), Option::<Timestamp>::None.into()])
+            .map_err(Error::internal)?
+            .to_owned(),
+    )
+    .await?;
+    let display = token::display_prefix(&prefix);
+    lock.record(
+        actor,
+        TOKEN_CREATE,
+        Target::of("api_token", display.clone()),
+        json!({
+            "token": id,
+            "prefix": display,
+            "owner": { "id": owner.id, "username": owner.username },
+            "name": name,
+            "scopes": scopes,
+            "expires_at": expires_at,
+        }),
+    )
+    .await?;
+    lock.release().await?;
+    Ok(Created {
+        record: TokenRecord {
+            id,
+            prefix: display,
+            name,
+            owner_id: owner.id,
+            owner: Some(owner.username),
+            scopes,
+            created_at: created_at.as_datetime(),
+            expires_at: expires.as_datetime(),
+            last_used_at: None,
+            revoked_at: None,
+        },
+        token: text,
+    })
+}
+
+/// Revoke token `id` (see the module's rules); revoking a revoked token changes nothing.
+pub async fn revoke(ctx: &AppContext, actor: &Actor, id: Uuid) -> Result<TokenRecord> {
+    if actor.is_powerless() {
+        return Err(Error::access_denied(NO_AUTHORITY));
+    }
+    let lock = ctx.governance.lock().await?;
+    let db = lock.db();
+    let row: Option<Row> = db
+        .fetch_optional(
+            &Query::select()
+                .columns(ROW)
+                .from(TOKENS_TABLE)
+                .and_where(Expr::col("id").eq(id))
+                .to_owned(),
+        )
+        .await?;
+    let Some(row) = row else {
+        return Err(Error::not_found("API token"));
+    };
+    let owner_id = row.2;
+    if actor.user_id() != Some(owner_id) {
+        let plan = Plan::current(&lock).await?;
+        match authority(&lock, &plan, actor).await? {
+            Authority::Full => {}
+            Authority::Limited(held) if held.contains(API_TOKENS_ADMINISTER) => {}
+            // Someone who may not manage it is told it does not exist.
+            _ => return Err(Error::not_found("API token")),
+        }
+    }
+    let owner = lock
+        .users
+        .get(owner_id)
+        .await
+        .ok()
+        .map(|user| user.username);
+    let mut revoked = record(row, owner, None);
+    if revoked.revoked_at.is_some() {
+        lock.release().await?;
+        return Ok(revoked);
+    }
+    let now = Timestamp::now();
+    db.execute(
+        &Query::update()
+            .table(TOKENS_TABLE)
+            .value("revoked_at", now)
+            .value("revoked_by", actor.user_id())
+            .and_where(Expr::col("id").eq(id))
+            .and_where(Expr::col("revoked_at").is_null())
+            .to_owned(),
+    )
+    .await?;
+    lock.record(
+        actor,
+        TOKEN_REVOKE,
+        Target::of("api_token", revoked.prefix.clone()),
+        json!({
+            "token": id,
+            "prefix": revoked.prefix,
+            "owner": { "id": owner_id, "username": revoked.owner },
+            "name": revoked.name,
+        }),
+    )
+    .await?;
+    lock.release().await?;
+    revoked.revoked_at = Some(now.as_datetime());
+    Ok(revoked)
+}
+
+/// The stored token `presented` stands for, if it exists, its digest matches (compared in
+/// constant time), and it is neither revoked nor expired at `now`. Whether its owner may
+/// still sign in is the caller's to check (with the returned credential epoch).
+pub async fn authenticate(
+    db: &Db,
+    key: &TokenKey,
+    presented: &Presented,
+    now: DateTime<Utc>,
+) -> Result<Option<Authenticated>> {
+    let row: Option<Stored> = db
+        .fetch_optional(
+            &Query::select()
+                .columns([
+                    "id",
+                    "digest",
+                    "user_id",
+                    "name",
+                    "scopes",
+                    "credential_epoch",
+                    "expires_at",
+                    "revoked_at",
+                ])
+                .from(TOKENS_TABLE)
+                .and_where(Expr::col("prefix").eq(presented.prefix.as_str()))
+                .to_owned(),
+        )
+        .await?;
+    let Some((id, digest, owner, name, scopes, credential_epoch, expires_at, revoked_at)) = row
+    else {
+        return Ok(None);
+    };
+    if !key.verify(presented, &digest) || revoked_at.is_some() || expires_at.as_datetime() <= now {
+        return Ok(None);
+    }
+    Ok(Some(Authenticated {
+        id,
+        prefix: token::display_prefix(&presented.prefix),
+        name,
+        owner,
+        scopes: split_scopes(scopes),
+        credential_epoch,
+        expires_at: expires_at.as_datetime(),
+    }))
+}
+
+/// Tokens, newest first: `owner`'s, or every account's (`None`); one page and the total.
+pub async fn list(
+    ctx: &AppContext,
+    owner: Option<Uuid>,
+    offset: u64,
+    limit: u64,
+) -> Result<(Vec<TokenRecord>, u64)> {
+    let mut select = Query::select();
+    select.columns(ROW).from(TOKENS_TABLE);
+    let mut count = Query::select();
+    count.expr(Func::count(Expr::col("id"))).from(TOKENS_TABLE);
+    if let Some(owner) = owner {
+        select.and_where(Expr::col("user_id").eq(owner));
+        count.and_where(Expr::col("user_id").eq(owner));
+    }
+    let rows: Vec<Row> = ctx
+        .db
+        .fetch_all(
+            &select
+                .order_by("created_at", Order::Desc)
+                .order_by("id", Order::Desc)
+                .limit(limit)
+                .offset(offset)
+                .to_owned(),
+        )
+        .await?;
+    let (total,): (i64,) = ctx.db.fetch_one(&count).await?;
+    let ids: Vec<Uuid> = rows.iter().map(|row| row.0).collect();
+    let used: Vec<(Uuid, Option<Timestamp>)> = if ids.is_empty() {
+        Vec::new()
+    } else {
+        ctx.db
+            .fetch_all(
+                &Query::select()
+                    .columns(["token_id", "last_used_at"])
+                    .from(USE_TABLE)
+                    .and_where(Expr::col("token_id").is_in(ids.iter().copied()))
+                    .to_owned(),
+            )
+            .await?
+    };
+    let owners = ctx
+        .users
+        .summaries(&rows.iter().map(|row| row.2).collect::<Vec<_>>())
+        .await?;
+    Ok((
+        rows.into_iter()
+            .map(|row| {
+                let last = used
+                    .iter()
+                    .find(|(token, _)| *token == row.0)
+                    .and_then(|(_, at)| at.as_ref().map(Timestamp::as_datetime));
+                let owner = owners.get(&row.2).map(|summary| summary.username.clone());
+                record(row, owner, last)
+            })
+            .collect(),
+        u64::try_from(total).unwrap_or_default(),
+    ))
+}
+
+/// One token by id (for the command line and the admin), if it exists.
+pub async fn find(ctx: &AppContext, id: Uuid) -> Result<Option<TokenRecord>> {
+    let row: Option<Row> = ctx
+        .db
+        .fetch_optional(
+            &Query::select()
+                .columns(ROW)
+                .from(TOKENS_TABLE)
+                .and_where(Expr::col("id").eq(id))
+                .to_owned(),
+        )
+        .await?;
+    Ok(match row {
+        Some(row) => {
+            let owner = ctx.users.get(row.2).await.ok().map(|user| user.username);
+            Some(record(row, owner, None))
+        }
+        None => None,
+    })
+}
+
+/// The id of the token whose public prefix is `prefix` (`crlt_<12 hex>` or the 12 digits).
+pub async fn id_by_prefix(ctx: &AppContext, prefix: &str) -> Result<Option<Uuid>> {
+    let digits = prefix.strip_prefix(token::TOKEN_PREFIX).unwrap_or(prefix);
+    let row: Option<(Uuid,)> = ctx
+        .db
+        .fetch_optional(
+            &Query::select()
+                .column("id")
+                .from(TOKENS_TABLE)
+                .and_where(Expr::col("prefix").eq(digits))
+                .to_owned(),
+        )
+        .await?;
+    Ok(row.map(|(id,)| id))
+}
+
+/// Whether `actor` may see and revoke every account's tokens (read now, outside the lock:
+/// for listings only; [`revoke`] decides again under the lock).
+pub async fn administers(ctx: &AppContext, actor: &Actor) -> Result<bool> {
+    Ok(super::authority_now(ctx, actor)
+        .await?
+        .holds(API_TOKENS_ADMINISTER))
+}
+
+#[cfg(test)]
+mod tests {
+    use corlith_db::Dialect;
+    use corlith_db::schema::render;
+
+    use super::*;
+
+    #[test]
+    fn schema_renders_on_every_dialect() {
+        // The tokens and idempotency tables reference `users` (the auth crate's schema).
+        let with_users: Vec<Migration> =
+            corlith_auth::SCHEMA.iter().chain(SCHEMA).copied().collect();
+        for dialect in [Dialect::Postgres, Dialect::MySql, Dialect::Sqlite] {
+            assert!(render(&with_users, dialect).is_ok(), "{dialect:?}");
+        }
+        assert!(super::super::AUTHORITY_TABLES.contains(&TOKENS_TABLE));
+    }
+}

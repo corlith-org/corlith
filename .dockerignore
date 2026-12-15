@@ -1,0 +1,13 @@
+# Keep the build context small and free of local state and secrets.
+.git
+**/target
+**/node_modules
+frontend/coverage
+frontend/test-results
+frontend/playwright-report
+public/build
+public/ssr
+storage
+corlith.toml
+.env
+*.key

@@ -1,0 +1,22 @@
+# Workspace-wide lint configuration. A crate's own clippy.toml replaces this one for that
+# crate: only `crates/corlith-db` (the one trust boundary for SQL text) has one.
+#
+# SQL reaches the database only through the db crate: no other crate may build SQL text,
+# mark it safe or run it directly (`crates/corlith-db/tests/trust_boundary.rs` checks the
+# sources too).
+disallowed-types = [
+    { path = "sqlx::AssertSqlSafe", reason = "SQL text is marked safe only inside corlith-db" },
+]
+disallowed-methods = [
+    { path = "sqlx::query", reason = "run sea-query statements through corlith_db::Db / Tx" },
+    { path = "sqlx::query_as", reason = "run sea-query statements through corlith_db::Db / Tx" },
+    { path = "sqlx::query_scalar", reason = "run sea-query statements through corlith_db::Db / Tx" },
+    { path = "sqlx::query_with", reason = "run sea-query statements through corlith_db::Db / Tx" },
+    { path = "sqlx::query_as_with", reason = "run sea-query statements through corlith_db::Db / Tx" },
+    { path = "sqlx::query_scalar_with", reason = "run sea-query statements through corlith_db::Db / Tx" },
+    { path = "sqlx::raw_sql", reason = "use a schema migration (corlith_db::schema) instead" },
+    { path = "sea_query::Expr::cust", reason = "use corlith_db::frag" },
+    { path = "sea_query::Expr::cust_with_values", reason = "use corlith_db::frag" },
+    { path = "sea_query::Expr::cust_with_expr", reason = "use corlith_db::frag" },
+    { path = "sea_query::Expr::cust_with_exprs", reason = "use corlith_db::frag" },
+]

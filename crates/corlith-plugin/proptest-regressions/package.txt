@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 147e023233c070d6f1ca7d0011885e28e1a7e132b1975f9429f002199f268335 # shrinks to entries = [Generated { path: "assets/_", kind: Regular, data: [], declared: None, link: None }, Generated { path: "assets/_/_", kind: Regular, data: [], declared: None, link: None }], with_base = true

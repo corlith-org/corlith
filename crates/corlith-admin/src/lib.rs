@@ -1,0 +1,330 @@
+//! The admin module: every page and action of docs/PAGES.md (admin area, login, public
+//! site pages and plugin pages), as an `corlith_kernel::Module`.
+//!
+//! Handlers stay thin: gates come from [`support`], props from [`view`], entity access
+//! from the kernel's `EntityAccess`, errors and redirects from `corlith-http`.
+
+pub mod account;
+pub mod api_tokens;
+mod assistant;
+mod audit;
+mod auth;
+mod caches;
+mod config;
+mod content;
+mod content_paths;
+mod dashboard;
+mod display;
+mod jobs;
+mod mail;
+mod media;
+mod menus;
+mod paths;
+mod people;
+pub mod permissions;
+mod plugins;
+mod presented;
+mod redirects;
+mod roles;
+mod site;
+mod structure;
+pub mod support;
+mod terms;
+mod text_formats;
+pub mod view;
+
+use axum::extract::DefaultBodyLimit;
+use axum::handler::Handler;
+use corlith_core::Permission;
+use corlith_kernel::{MenuItem, Module, Registrar, Routes};
+
+pub use crate::auth::{FAILED as LOGIN_FAILED, throttled as login_throttled};
+pub use crate::config::WRONG_PASSWORD as CONFIG_WRONG_PASSWORD;
+pub use crate::content::STALE as STALE_REVISION;
+use crate::permissions::{
+    ADMIN_ACCESS, ASSISTANT_USE, AUDIT_VIEW, CACHE_ADMINISTER, CONFIG_ADMINISTER, JOBS_ADMINISTER,
+    MAIL_ADMINISTER, PLUGIN_ADMINISTER, ROLE_ADMINISTER, STRUCTURE_ADMINISTER, USER_VIEW,
+};
+pub use crate::plugins::{MULTIPART_OVERHEAD as PLUGIN_MULTIPART_OVERHEAD, json_to_form};
+
+/// Module and provider name.
+pub const PROVIDER: &str = "admin";
+
+/// The admin module.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct AdminModule;
+
+impl Module for AdminModule {
+    fn name(&self) -> &'static str {
+        PROVIDER
+    }
+
+    fn version(&self) -> &'static str {
+        env!("CARGO_PKG_VERSION")
+    }
+
+    fn dependencies(&self) -> &'static [&'static str] {
+        &[corlith_kernel::system::SYSTEM]
+    }
+
+    fn permissions(&self) -> Vec<Permission> {
+        permissions::declared()
+    }
+
+    fn register(&self, registrar: &mut Registrar) {
+        let items = [
+            MenuItem::new("dashboard", "Dashboard", "/admin")
+                .icon("gauge")
+                .weight(0),
+            MenuItem::new("content", "Content", "/admin/content/content")
+                .icon("file-text")
+                .weight(10),
+            MenuItem::new("structure", "Structure", "/admin/structure")
+                .icon("blocks")
+                .requires(STRUCTURE_ADMINISTER)
+                .weight(20),
+            MenuItem::new("people", "People", "/admin/people")
+                .icon("users")
+                .requires(USER_VIEW)
+                .weight(30),
+            MenuItem::new("roles", "Roles", "/admin/people/roles")
+                .requires(ROLE_ADMINISTER)
+                .parent("people"),
+            MenuItem::new("permissions", "Permissions", "/admin/people/permissions")
+                .requires(ROLE_ADMINISTER)
+                .parent("people"),
+            MenuItem::new("plugins", "Plugins", "/admin/plugins")
+                .icon("puzzle")
+                .requires(PLUGIN_ADMINISTER)
+                .weight(40),
+            MenuItem::new("assistant", "Assistant", "/admin/assistant")
+                .icon("sparkles")
+                .requires(ASSISTANT_USE)
+                .weight(50),
+            MenuItem::new("config", "Configuration", "/admin/config")
+                .icon("settings")
+                .requires(CONFIG_ADMINISTER)
+                .weight(60),
+            MenuItem::new("audit", "Audit log", "/admin/audit")
+                .icon("scroll-text")
+                .requires(AUDIT_VIEW)
+                .weight(70),
+            MenuItem::new("jobs", "Jobs", "/admin/jobs")
+                .icon("list-checks")
+                .requires(JOBS_ADMINISTER)
+                .weight(80),
+            MenuItem::new("mail", "Mail", "/admin/mail")
+                .icon("mail")
+                .requires(MAIL_ADMINISTER)
+                .weight(85),
+            MenuItem::new("caches", "Caches", "/admin/caches")
+                .icon("database-zap")
+                .requires(CACHE_ADMINISTER)
+                .weight(90),
+            MenuItem::new("text_formats", "Text formats", "/admin/text-formats")
+                .icon("type")
+                .requires(corlith_kernel::text::TEXT_ADMINISTER)
+                .weight(95),
+            MenuItem::new("media", "Media", "/admin/media")
+                .icon("image")
+                .requires(corlith_kernel::media::MEDIA_UPLOAD)
+                .weight(15),
+            MenuItem::new("paths", "URL aliases", "/admin/paths")
+                .icon("link")
+                .requires(corlith_kernel::paths::PATHS_ADMINISTER)
+                .weight(25),
+            MenuItem::new("redirects", "Redirects", "/admin/redirects")
+                .icon("corner-up-right")
+                .requires(corlith_kernel::paths::REDIRECTS_ADMINISTER)
+                .weight(26),
+            MenuItem::new("menus", "Menus", "/admin/menus")
+                .icon("menu")
+                .requires(corlith_kernel::paths::MENUS_ADMINISTER)
+                .weight(27),
+            MenuItem::new("terms", "Terms", "/admin/terms")
+                .icon("tags")
+                .weight(12),
+            MenuItem::new("api_tokens", "API tokens", api_tokens::INDEX)
+                .icon("key")
+                .requires(corlith_kernel::governance::api_tokens::API_TOKENS_OWN)
+                .weight(97),
+        ];
+        for item in items {
+            registrar.menu_item(item.requires(ADMIN_ACCESS));
+        }
+    }
+
+    fn routes(&self) -> Routes {
+        Routes::new()
+            .get("/login", auth::page)
+            .post("/login", auth::login)
+            .post("/logout", auth::logout)
+            // Account self-service: the pages exist only when the site enables them (the
+            // handlers answer like any unknown URL otherwise).
+            .get("/register", account::register_page)
+            .post("/register", account::register)
+            .get("/verify", account::verify_page)
+            .post("/verify", account::verify)
+            .get("/forgot-password", account::forgot_page)
+            .post("/forgot-password", account::forgot)
+            .get("/reset-password", account::reset_page)
+            .post("/reset-password", account::reset)
+            // Never stored by any cache, whatever the answer (seventh review X9).
+            .no_store("/login")
+            .no_store("/logout")
+            .no_store("/register")
+            .no_store("/verify")
+            .no_store("/forgot-password")
+            .no_store("/reset-password")
+            // Public pages: rendered on the server when `ssr` is enabled.
+            .page("/", site::home)
+            .page("/content/{id}", site::entity)
+            .page("/term/{id}", terms::page)
+            .get("/admin", dashboard::index)
+            // Term sets and their trees (`terms`); terms themselves are edited as items.
+            .get("/admin/terms", terms::index)
+            .post("/admin/terms", terms::create)
+            .get("/admin/terms/{set}", terms::tree)
+            .put("/admin/terms/{set}", terms::save_tree)
+            .get("/admin/content/{type}", content::index)
+            .get("/admin/content/{type}/new/{bundle}", content::create_form)
+            .post("/admin/content/{type}/new/{bundle}", content::create)
+            .get("/admin/content/{type}/{id}", content::show)
+            .put("/admin/content/{type}/{id}", content::update)
+            .delete("/admin/content/{type}/{id}", content::delete)
+            .get("/admin/content/{type}/{id}/references", content::references)
+            .get("/admin/references", content::reference_search)
+            .get("/admin/content/{type}/{id}/edit", content::edit_form)
+            .get("/admin/content/{type}/{id}/revisions", content::revisions)
+            .post(
+                "/admin/content/{type}/{id}/revisions/{revision}/revert",
+                content::revert,
+            )
+            .get("/admin/structure", structure::index)
+            .post("/admin/structure/{type}", structure::create)
+            .get("/admin/structure/{type}/new", structure::create_form)
+            .put("/admin/structure/{type}/{bundle}", structure::update)
+            .delete("/admin/structure/{type}/{bundle}", structure::delete)
+            .post("/admin/structure/{type}/{bundle}/rename", structure::rename)
+            .get(
+                "/admin/structure/{type}/{bundle}/edit",
+                structure::edit_form,
+            )
+            // Presentations and entry forms of a content type (`display`).
+            .get("/admin/structure/{type}/{bundle}/display", display::index)
+            .get(
+                "/admin/structure/{type}/{bundle}/presentations/{name}",
+                display::presentation,
+            )
+            .put(
+                "/admin/structure/{type}/{bundle}/presentations/{name}",
+                display::save_presentation,
+            )
+            .delete(
+                "/admin/structure/{type}/{bundle}/presentations/{name}",
+                display::reset_presentation,
+            )
+            .get(
+                "/admin/structure/{type}/{bundle}/entry-forms/{name}",
+                display::entry_form,
+            )
+            .put(
+                "/admin/structure/{type}/{bundle}/entry-forms/{name}",
+                display::save_entry_form,
+            )
+            .delete(
+                "/admin/structure/{type}/{bundle}/entry-forms/{name}",
+                display::reset_entry_form,
+            )
+            .get("/admin/people", people::index)
+            .post("/admin/people", people::create)
+            .get("/admin/people/new", people::create_form)
+            .get("/admin/people/permissions", people::permissions)
+            .put("/admin/people/permissions", people::save_permissions)
+            .get("/admin/people/roles", roles::index)
+            .post("/admin/people/roles", roles::create)
+            .get("/admin/people/roles/new", roles::create_form)
+            .put("/admin/people/roles/{role}", roles::update)
+            .delete("/admin/people/roles/{role}", roles::delete)
+            .get("/admin/people/roles/{role}/edit", roles::edit_form)
+            .post(
+                "/admin/people/{id}/resend-verification",
+                people::resend_verification,
+            )
+            .put("/admin/people/{id}", people::update)
+            .delete("/admin/people/{id}", people::delete)
+            .get("/admin/people/{id}/edit", people::edit_form)
+            .get("/admin/config", config::index)
+            .put("/admin/config", config::save)
+            .get("/admin/config/export", config::export)
+            .post("/admin/config/import/preview", config::preview)
+            .post("/admin/config/import", config::import)
+            .get("/admin/audit", audit::index)
+            .get("/admin/jobs", jobs::index)
+            .post("/admin/jobs/purge", jobs::purge)
+            .post("/admin/jobs/{id}/retry", jobs::retry)
+            .post("/admin/jobs/{id}/cancel", jobs::cancel)
+            .get("/admin/mail", mail::index)
+            .post("/admin/mail/suppress", mail::suppress)
+            .post("/admin/mail/unsuppress", mail::unsuppress)
+            .get("/admin/caches", caches::index)
+            .post("/admin/caches/clear", caches::clear)
+            .get("/admin/text-formats", text_formats::index)
+            .get("/admin/text-formats/{name}", text_formats::form)
+            .put("/admin/text-formats/{name}", text_formats::save)
+            .put("/admin/text-formats/{name}/roles", text_formats::save_roles)
+            .post("/admin/text/preview", text_formats::preview)
+            .get("/admin/paths", paths::aliases)
+            .post("/admin/paths/regenerate", paths::regenerate)
+            .get("/admin/paths/patterns", paths::patterns)
+            .put("/admin/paths/patterns/{bundle}", paths::save_pattern)
+            .get("/admin/paths/settings", paths::settings)
+            .put("/admin/paths/settings", paths::save_settings)
+            .put("/admin/paths/{id}", paths::update_alias)
+            .delete("/admin/paths/{id}", paths::delete_alias)
+            .get("/admin/redirects", redirects::index)
+            .post("/admin/redirects", redirects::create)
+            .post("/admin/redirects/prune", redirects::prune)
+            .put("/admin/redirects/{id}", redirects::update)
+            .delete("/admin/redirects/{id}", redirects::delete)
+            .get("/admin/menus", menus::index)
+            .post("/admin/menus", menus::create)
+            .get("/admin/menus/{name}", menus::form)
+            .put("/admin/menus/{name}", menus::save)
+            .delete("/admin/menus/{name}", menus::delete)
+            // The account's API tokens; a new token's text is in one response only.
+            .get(api_tokens::INDEX, api_tokens::index)
+            .post(api_tokens::INDEX, api_tokens::create)
+            .delete("/admin/account/tokens/{id}", api_tokens::revoke)
+            .no_store(api_tokens::INDEX)
+            .no_store("/admin/account/tokens/{id}")
+            .get("/admin/media", media::index)
+            // The request body limit of the whole stack bounds uploads; axum's smaller
+            // default for multipart bodies does not apply here.
+            .post(
+                "/admin/media",
+                media::upload.layer(DefaultBodyLimit::disable()),
+            )
+            .get("/admin/media/{id}", media::show)
+            .delete("/admin/media/{id}", media::delete)
+            .get("/admin/assistant", assistant::index)
+            .post("/admin/assistant", assistant::draft)
+            .post("/admin/assistant/stream", assistant::stream)
+            .get("/admin/plugins", plugins::index)
+            .post("/admin/plugins", plugins::install)
+            .post("/admin/plugins/keys/revoke", plugins::revoke_key)
+            .delete("/admin/plugins/{id}", plugins::uninstall)
+            .post("/admin/plugins/{id}/enable", plugins::enable)
+            .post("/admin/plugins/{id}/disable", plugins::disable)
+            .post("/admin/plugins/{id}/activate", plugins::activate)
+            .post("/admin/plugins/{id}/rollback", plugins::rollback)
+            .post("/admin/plugins/{id}/recover", plugins::recover)
+            .post("/admin/plugins/{id}/approve", plugins::approve)
+            .post("/admin/plugins/{id}/reject", plugins::reject)
+            .put("/admin/plugins/{id}/settings", plugins::save_settings)
+            .get("/plugin-assets/{id}/{version}/{*path}", plugins::asset)
+            .get("/plugins/{id}", plugins::mount_redirect)
+            .any("/plugins/{id}/", plugins::route)
+            .any("/plugins/{id}/{*path}", plugins::route)
+    }
+}

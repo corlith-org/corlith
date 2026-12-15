@@ -1,0 +1,2655 @@
+//! **The authority gate.** Every change of authority passes through this module: accounts
+//! (creating, changing, blocking, deleting), their credentials (password, email address,
+//! verification), role assignment, roles themselves, permission grants and the writes
+//! that move or retire grants with content structure or plugins. Whoever asks — an
+//! administrator in the admin interface, the command line, a configuration import, the
+//! installer, the self-service account flows or a plugin — is named by a typed [`Actor`],
+//! and the rules below are checked and the change written **in one transaction under one
+//! site-wide lock**, together with an [audit record](AuditEntry) of the change.
+//!
+//! # Rules
+//!
+//! *An actor confers, removes or takes over only what it fully holds.*
+//!
+//! * **Authority of the actor.** The command line ([`Actor::operator`]) and the installer
+//!   ([`Actor::system`]) have full authority (every change they make is audited), as has a
+//!   signed-in administrator. Any other signed-in, active user is *limited* to the
+//!   permissions they hold. A plugin ([`Actor::plugin`]) has no authority at all — no
+//!   capability lets a plugin change authority — and neither has an anonymous visitor, a
+//!   blocked account or a self-service token holder outside its own flow. An actor without
+//!   authority is refused ([`NO_AUTHORITY`]).
+//! * **"Covers".** A limited actor *covers* a role when the role is not an administrator
+//!   role and every permission it confers is declared, held by the actor and not
+//!   restricted.
+//! * **Taking over an account.** A limited actor may change the username, email address,
+//!   password, status or existence of another account only if it covers every role that
+//!   account holds ([`ACCOUNT_BEYOND_ACTOR`]; administrators' accounts:
+//!   [`ADMIN_ACCOUNT`]). This closes resetting the password or address of an account that
+//!   holds a restricted power (and its variants: address change followed by a reset,
+//!   blocking, deleting and re-creating). Changing one's own account is not a takeover;
+//!   the role rules still apply to it. The implicit `authenticated` role is not counted:
+//!   every account, the actor's included, holds it.
+//! * **Assigning roles.** A limited actor may add or remove (on creation too) only roles it
+//!   covers ([`ROLE_BEYOND_ACTOR`]); administrator roles are assigned and removed only by
+//!   administrators ([`ADMIN_ROLES_ONLY_BY_ADMINS`]).
+//! * **Roles.** A limited actor may create non-administrator roles (they start empty),
+//!   and may change or delete only roles it covers ([`ROLE_CHANGE_BEYOND_ACTOR`]). Only
+//!   administrators change whether a role is an administrator role ([`ADMIN_FLAG`]) or
+//!   delete an administrator role ([`ADMIN_ROLE_DELETE`]).
+//! * **Grants.** A limited actor may grant or revoke only permissions it holds
+//!   ([`NOT_HELD`], [`REVOKE_NOT_HELD`]) and that are not restricted
+//!   ([`RESTRICTED_BY_ADMINS`], [`REVOKE_RESTRICTED_BY_ADMINS`]): restricted permissions
+//!   are granted and revoked only with full authority. Restricted permissions are never
+//!   granted to `anonymous` ([`grant_refusal`]) and to `authenticated` (every signed-in
+//!   user) only with explicit confirmation ([`needs_confirmation`]). Grants of permissions
+//!   no longer declared confer nothing and may always be revoked.
+//! * **The site is kept.** The site never goes from having an active administrator to
+//!   having none ([`LAST_ADMIN`]), nor from having an active account that can administer
+//!   roles to having none ([`LAST_ROLE_ADMINISTRATOR`]); nobody blocks or deletes their own
+//!   account ([`SELF_BLOCK`]), removes their own administrator access ([`SELF_DEMOTE`]) or
+//!   — for a limited actor — the access to the page they are using ([`SELF_LOCKOUT`],
+//!   the permissions passed as `keep`).
+//! * **Credentials follow the account.** A new email address, a new status, a change of
+//!   roles or a new password ends every session of the account and voids its outstanding
+//!   tokens, and a new address must be confirmed again — in the same transaction (the
+//!   auth crate's writers do this, see `corlith_auth::UserService::update`).
+//!
+//! * **Plugins are authority too** ([`plugins`]). Installing, staging, approving, rejecting,
+//!   enabling (with the granted capabilities), disabling, uninstalling, activating or
+//!   rolling back a plugin, changing its settings and revoking a publisher key are
+//!   authority changes: the same lock, the same transaction, an audit record each. A
+//!   granted capability confers authority, so a limited actor grants only capabilities
+//!   whose permissions it holds ([`plugins::capability_permissions`]); enabling and
+//!   approving need the password re-entered; revoking a key needs full authority.
+//! * **Content structure.** Creating, changing, renaming and deleting a bundle (a
+//!   bundle declares permissions) run under the lock and are audited
+//!   ([`crate::EntityAccess::create_bundle`] and its siblings).
+//!
+//! # Writers
+//!
+//! The functions of this module are **the** writers of users, roles, user-role
+//! assignments, permission grants, plugin trust and authority-bearing configuration
+//! ([`WRITERS`]); `tests/authority_writers.rs` parses the workspace sources and fails when
+//! any other code writes those tables, calls the auth crate's raw mutators or the plugin
+//! manager's lifecycle, or handles a witness. The raw layer needs a witness
+//! ([`corlith_auth::Authorized`]) from the gate's own mint, made when the application is
+//! built and owned by the gate; modules get a guarded database handle that cannot write
+//! the authority tables ([`AUTHORITY_TABLES`]). Native modules are compiled in and trusted:
+//! this is defence in depth, not a sandbox (`docs/ARCHITECTURE.md`, "Trust").
+//!
+//! # Concurrency and atomicity
+//!
+//! Every entry point runs under one site-wide lock ([`Governance::lock`]), on every
+//! backend: a process-local mutex (one process never ties up more than one connection
+//! waiting) and one database transaction (a [`Scope`]) that first updates the single
+//! `governance_lock` row — on Postgres and MySQL/MariaDB that row lock serializes every
+//! process until the transaction ends; on SQLite the transaction is `BEGIN IMMEDIATE`. The
+//! checks read fresh state *after* the lock is taken, and every read and write — the
+//! audit record included — runs in that transaction on its one connection: it commits as
+//! a whole or not at all.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+use std::sync::Arc;
+
+use corlith_auth::{
+    ANONYMOUS_ROLE, AUTHENTICATED_ROLE, AccessService, Authorized, GateMint, NewRole, NewUser,
+    Role, RoleService, RoleUpdate, User, UserService, UserStatus, UserUpdate,
+};
+use corlith_core::{Error, MachineName, Permission, PermissionRegistry, Result, ValidationErrors};
+use corlith_db::sea_query::{Expr, ExprTrait, Query};
+use corlith_db::{Db, Scope};
+use serde::Serialize;
+use serde_json::{Value, json};
+use uuid::Uuid;
+
+use crate::context::AppContext;
+
+pub mod api_tokens;
+pub mod audit;
+pub mod plugins;
+
+pub use audit::{
+    AUDIT_TABLE, AuditEntry, AuditPage, AuditQuery, ChainReport, audit_log, verify_audit_chain,
+};
+pub use plugins::{
+    Maintenance, PublisherKey, REVOKE_KEY_ADMIN_ONLY, maintain, publisher_keys, recover_version,
+    revoke_publisher_key,
+};
+
+/// Why a restricted permission cannot be granted to `anonymous`.
+pub const ANONYMOUS_RESTRICTED: &str =
+    "Restricted permissions cannot be granted to visitors who are not signed in.";
+/// What granting a restricted permission to `authenticated` needs.
+pub const AUTHENTICATED_RESTRICTED: &str = "Granting a restricted permission to every signed-in user \
+     needs confirmation.";
+pub const LAST_ADMIN: &str = "The site must keep at least one active administrator.";
+pub const SELF_BLOCK: &str = "You cannot block your own account.";
+pub const SELF_DELETE: &str = "You cannot delete your own account.";
+pub const SELF_DEMOTE: &str = "You cannot remove your own administrator access.";
+pub const SELF_LOCKOUT: &str = "You cannot remove your own access to this page.";
+pub const ADMIN_FLAG: &str =
+    "Only administrators can change whether a role is an administrator role.";
+pub const LAST_ROLE_ADMINISTRATOR: &str =
+    "The site must keep at least one active account that can administer roles.";
+pub const ADMIN_ROLES_ONLY_BY_ADMINS: &str =
+    "Only administrators can assign or remove administrator roles.";
+/// Why a non-administrator may not assign or remove a role.
+pub const ROLE_BEYOND_ACTOR: &str = "You can only assign or remove roles whose permissions you \
+     hold yourself and that carry no restricted permission.";
+pub const ADMIN_ACCOUNT: &str = "Only administrators can change an administrator's account.";
+/// Why a non-administrator may not change another account (finding T1).
+pub const ACCOUNT_BEYOND_ACTOR: &str = "You can only change accounts whose roles you could \
+     assign yourself: every permission they confer held by you, none of them restricted.";
+pub const ADMIN_ROLE_DELETE: &str = "Only administrators can delete an administrator role.";
+/// Why a non-administrator may not change or delete a role.
+pub const ROLE_CHANGE_BEYOND_ACTOR: &str = "You can only change or delete roles whose \
+     permissions you hold yourself and that carry no restricted permission.";
+pub const NOT_HELD: &str = "You can only grant permissions you hold yourself.";
+pub const RESTRICTED_BY_ADMINS: &str = "Only administrators can grant restricted permissions.";
+pub const REVOKE_NOT_HELD: &str = "You can only revoke permissions you hold yourself.";
+pub const REVOKE_RESTRICTED_BY_ADMINS: &str =
+    "Only administrators can revoke restricted permissions.";
+/// Why an actor without authority (a plugin, a visitor, a blocked account) is refused.
+pub const NO_AUTHORITY: &str = "This actor cannot change accounts, roles or permissions.";
+pub const PENDING_ONLY_BY_SIGN_UP: &str =
+    "Only a self-registration is pending; choose active or blocked.";
+/// Why a pending sign-up cannot be given roles (seventh review X4).
+pub const PENDING_NO_ROLES: &str = "A pending sign-up gets roles only once its address is \
+     confirmed (or you make it active): until then anyone who knows the address can ask for a \
+     fresh confirmation link.";
+
+/// Who can administer roles (declared by `corlith-auth`); see the rules.
+pub const ROLE_ADMINISTER: &str = "role.administer";
+/// Active users read per query when checking [`LAST_ROLE_ADMINISTRATOR`].
+const USER_BATCH: i64 = 500;
+
+/// The registered writers of authority: the only functions allowed to write `users`,
+/// `roles`, `user_roles`, `role_permissions`, the audit log, plugin trust and
+/// authority-bearing configuration, or to call the auth crate's raw mutators and the plugin
+/// manager's lifecycle. `tests/authority_writers.rs` enforces it over the workspace sources.
+pub const WRITERS: &[&str] = &[
+    "governance::create_user",
+    "governance::update_user",
+    "governance::set_user_status",
+    "governance::set_password",
+    "governance::delete_user",
+    "governance::create_role",
+    "governance::create_role_with_grants",
+    "governance::update_role",
+    "governance::delete_role",
+    "governance::save_grants",
+    "governance::grant",
+    "governance::revoke_forbidden_grants",
+    "governance::verify_email",
+    "governance::reset_password",
+    "governance::start_registration (background: the mail worker's sign-up job)",
+    "governance::start_password_reset (background: the mail worker's reset job)",
+    "governance::prune_sign_ups (background: the scheduled mail prune)",
+    "governance::import_config",
+    "governance::write_site",
+    "governance::plugins::install",
+    "governance::plugins::enable",
+    "governance::plugins::approve",
+    "governance::plugins::reject",
+    "governance::plugins::disable",
+    "governance::plugins::uninstall",
+    "governance::plugins::activate",
+    "governance::plugins::rollback",
+    "governance::plugins::save_settings",
+    "governance::plugins::revoke_publisher_key",
+    "governance::plugins::recover_version",
+    "governance::plugins::maintain (background: probation and soak)",
+    "governance::plugins::restore_revocations (startup)",
+    "governance::plugins::adopt_ledger_key_at_startup (startup)",
+    "EntityAccess::create_bundle",
+    "EntityAccess::update_bundle",
+    "EntityAccess::delete_bundle (GovernanceLock::revoke_retired)",
+    "bundle_rename::rename_bundle (GovernanceLock::move_grants)",
+    "text::save_format",
+    "text::install_formats (installation)",
+    "paths::save_pattern, paths::save_settings (configuration: audit records)",
+    "paths::create_menu, paths::save_menu, paths::delete_menu (configuration: audit records)",
+    "paths::install_menus (installation)",
+    "paths::set_alias, paths::delete_alias, paths::enqueue_regenerate (audit records)",
+    "paths::save_redirect, paths::delete_redirect, paths::prune_redirects (audit records)",
+    "governance::api_tokens::create, governance::api_tokens::revoke (API tokens: credentials)",
+];
+
+/// The tables only the authority gate writes. Modules are handed a database handle that
+/// refuses to write them ([`corlith_db::Db::guarded`]): `AppContext::db`.
+pub const AUTHORITY_TABLES: &[&str] = &[
+    "users",
+    "roles",
+    "user_roles",
+    "role_permissions",
+    "user_tokens",
+    api_tokens::TOKENS_TABLE,
+    audit::AUDIT_TABLE,
+    crate::plugins::LEDGER_TABLE,
+    crate::plugins::STATE_TABLE,
+];
+
+/// Who administers plugins (declared by the admin module).
+pub const PLUGIN_ADMINISTER: &str = "plugin.administer";
+/// The permission that administers background jobs (declared by the admin module).
+pub const JOBS_ADMINISTER: &str = "jobs.administer";
+/// The permission that administers the cache (declared by the admin module).
+pub const CACHE_ADMINISTER: &str = "cache.administer";
+
+/// The permission that administers outbound mail (declared by the admin module).
+pub const MAIL_ADMINISTER: &str = "mail.administer";
+/// The permission that administers accounts (declared by `corlith-auth`).
+pub const USER_ADMINISTER: &str = "user.administer";
+/// Audit actions of mail administration (family `mail.`) and of a resent sign-up link.
+pub const MAIL_SUPPRESS: &str = "mail.suppress";
+pub const MAIL_UNSUPPRESS: &str = "mail.unsuppress";
+pub const MAIL_TEST: &str = "mail.test";
+pub const USER_RESEND_VERIFICATION: &str = "user.resend_verification";
+
+/// Audit actions of the operations pages (the families of the audit page's filter).
+pub const JOB_RETRY: &str = "job.retry";
+pub const JOB_CANCEL: &str = "job.cancel";
+pub const JOB_PURGE: &str = "job.purge";
+pub const CACHE_CLEAR: &str = "cache.clear";
+
+/// Store the (validated) site settings under the gate's lock: the write moves the decision
+/// epoch and the cache entries built from the document are invalidated in the same
+/// transaction ([`AppContext::save_site`](crate::AppContext::save_site)).
+pub(crate) async fn write_site(ctx: &AppContext, site: &crate::SiteConfig) -> Result<()> {
+    let lock = ctx.governance.lock().await?;
+    ctx.config
+        .on(lock.db())
+        .set_as(crate::SITE_CONFIG, site)
+        .await?;
+    lock.release().await
+}
+
+/// Hash `password` before the gate's lock is taken (fifth review V5), for an actor that could
+/// use it: one without authority, or a password that fails the policy, gets `None` and the
+/// change reports its error under the lock as before (the hash is then made there, if at all).
+async fn prepare_password(
+    ctx: &AppContext,
+    actor: &Actor,
+    password: &str,
+    username: &str,
+    email: &str,
+) -> Option<corlith_auth::PreparedPassword> {
+    if password.is_empty() || actor.is_powerless() {
+        return None;
+    }
+    if !matches!(
+        authority_now(ctx, actor).await,
+        Ok(Authority::Full | Authority::Limited(_))
+    ) {
+        return None;
+    }
+    corlith_auth::validate_password(password, username, email)
+        .into_result()
+        .ok()?;
+    ctx.users.prepare_password(password).await.ok()
+}
+
+/// Run the job operation `operation` as `actor`, audited as `action` on the job `target`
+/// (fifth review V11). The audit record of the attempt is written **first**, in its own gate
+/// transaction, with `permission` checked under the lock (an actor without it is refused and
+/// nothing runs); then the operation runs (it commits on its own: the gate's transaction must
+/// not wait for another connection to the same database); then the result is recorded
+/// (`outcome` summarises a success; a failure is recorded as such). So an operation that
+/// happened always has a record, whatever happens to the actor's permission or the process
+/// meanwhile. The records carry `phase`: `attempted`, then `completed` or `failed`.
+pub async fn run_job_action<T, F, Fut>(
+    ctx: &AppContext,
+    actor: &Actor,
+    action: &str,
+    target: &str,
+    intent: Value,
+    operation: F,
+    outcome: impl FnOnce(&T) -> Value,
+) -> Result<T>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = Result<T>>,
+{
+    run_action(
+        ctx,
+        actor,
+        JOBS_ADMINISTER,
+        action,
+        Target::job(target),
+        intent,
+        operation,
+        outcome,
+    )
+    .await
+}
+
+/// [`run_job_action`] for the cache.
+pub async fn run_cache_action<T, F, Fut>(
+    ctx: &AppContext,
+    actor: &Actor,
+    action: &str,
+    target: &str,
+    intent: Value,
+    operation: F,
+    outcome: impl FnOnce(&T) -> Value,
+) -> Result<T>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = Result<T>>,
+{
+    run_action(
+        ctx,
+        actor,
+        CACHE_ADMINISTER,
+        action,
+        Target::cache(target),
+        intent,
+        operation,
+        outcome,
+    )
+    .await
+}
+
+/// [`run_job_action`] for outbound mail: audited as `action` on the address `target`,
+/// gated by `mail.administer`.
+pub async fn run_mail_action<T, F, Fut>(
+    ctx: &AppContext,
+    actor: &Actor,
+    action: &str,
+    target: &str,
+    intent: Value,
+    operation: F,
+    outcome: impl FnOnce(&T) -> Value,
+) -> Result<T>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = Result<T>>,
+{
+    run_action(
+        ctx,
+        actor,
+        MAIL_ADMINISTER,
+        action,
+        Target::mail(target),
+        intent,
+        operation,
+        outcome,
+    )
+    .await
+}
+
+/// [`run_job_action`] for an operation on one account that is not an authority change (a
+/// resent sign-up link): audited as `action` on `user`, gated by `user.administer`.
+pub async fn run_user_action<T, F, Fut>(
+    ctx: &AppContext,
+    actor: &Actor,
+    action: &str,
+    user: &User,
+    intent: Value,
+    operation: F,
+    outcome: impl FnOnce(&T) -> Value,
+) -> Result<T>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = Result<T>>,
+{
+    run_action(
+        ctx,
+        actor,
+        USER_ADMINISTER,
+        action,
+        Target::user(user),
+        intent,
+        operation,
+        outcome,
+    )
+    .await
+}
+
+/// [`run_job_action`] for files and media (`crate::media`): audited as `action` on the file
+/// `target`, gated by `permission` (`media.upload` or `media.administer`) under the lock.
+#[allow(clippy::too_many_arguments)]
+pub async fn run_media_action<T, F, Fut>(
+    ctx: &AppContext,
+    actor: &Actor,
+    permission: &str,
+    action: &str,
+    target: &str,
+    intent: Value,
+    operation: F,
+    outcome: impl FnOnce(&T) -> Value,
+) -> Result<T>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = Result<T>>,
+{
+    run_action(
+        ctx,
+        actor,
+        permission,
+        action,
+        Target::file(target),
+        intent,
+        operation,
+        outcome,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_action<T, F, Fut>(
+    ctx: &AppContext,
+    actor: &Actor,
+    permission: &str,
+    action: &str,
+    target: Target,
+    intent: Value,
+    operation: F,
+    outcome: impl FnOnce(&T) -> Value,
+) -> Result<T>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = Result<T>>,
+{
+    let lock = ctx.governance.lock().await?;
+    lock.require(actor, permission).await?;
+    lock.record(
+        actor,
+        action,
+        target.clone(),
+        phased("attempted", &intent, None),
+    )
+    .await?;
+    lock.release().await?;
+    let done = operation().await;
+    // The operation has happened (or failed): its result is recorded without asking for the
+    // permission again, which would leave the record out for an actor who lost it meanwhile.
+    let lock = ctx.governance.lock().await?;
+    let recorded = match &done {
+        Ok(value) => {
+            lock.record(
+                actor,
+                action,
+                target,
+                phased("completed", &intent, Some(outcome(value))),
+            )
+            .await
+        }
+        Err(error) => {
+            let reason = truncate(&error.to_string(), 200);
+            lock.record(
+                actor,
+                action,
+                target,
+                phased("failed", &intent, Some(json!({ "error": reason }))),
+            )
+            .await
+        }
+    };
+    recorded?;
+    lock.release().await?;
+    done
+}
+
+/// An audit summary: `intent` (and `result`, when there is one) as one object with `phase`.
+fn phased(phase: &str, intent: &Value, result: Option<Value>) -> Value {
+    let mut summary = serde_json::Map::new();
+    summary.insert("phase".to_owned(), json!(phase));
+    for part in [Some(intent), result.as_ref()].into_iter().flatten() {
+        match part {
+            Value::Object(fields) => {
+                for (key, value) in fields {
+                    summary.insert(key.clone(), value.clone());
+                }
+            }
+            other => {
+                summary.insert("detail".to_owned(), other.clone());
+            }
+        }
+    }
+    Value::Object(summary)
+}
+
+/// Who administers content structure (declared by the admin module).
+pub const STRUCTURE_ADMINISTER: &str = "structure.administer";
+
+/// Why `permission` can never be granted to `role`, if it cannot: a restricted permission to
+/// `anonymous`, and a permission only trusted roles may hold
+/// ([`crate::media::TRUSTED_ROLES_ONLY`]: uploading files) to `anonymous` or `authenticated`.
+pub fn grant_refusal(role: &str, permission: &Permission) -> Option<&'static str> {
+    if role == ANONYMOUS_ROLE && permission.restricted {
+        return Some(ANONYMOUS_RESTRICTED);
+    }
+    let broad = role == ANONYMOUS_ROLE || role == AUTHENTICATED_ROLE;
+    (broad && crate::media::TRUSTED_ROLES_ONLY.contains(&permission.id.as_str()))
+        .then_some(crate::media::TRUSTED_ROLES_ONLY_REASON)
+}
+
+/// Whether granting `permission` to `role` needs explicit confirmation.
+pub fn needs_confirmation(role: &str, permission: &Permission) -> bool {
+    role == AUTHENTICATED_ROLE && permission.restricted
+}
+
+/// Roles that can be assigned explicitly (not `anonymous` / `authenticated`).
+pub fn assignable(roles: &[Role]) -> impl Iterator<Item = &Role> {
+    roles
+        .iter()
+        .filter(|role| role.name != ANONYMOUS_ROLE && role.name != AUTHENTICATED_ROLE)
+}
+
+/// Where a change came from, as the audit log records it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Source {
+    /// The admin interface.
+    Admin,
+    /// The command line.
+    Cli,
+    /// A configuration import (admin or command line).
+    Import,
+    /// The installer and startup repairs.
+    System,
+    /// The self-service account flows (sign-up, confirmation, reset).
+    SelfService,
+    /// A plugin host call.
+    Plugin,
+    /// The web API (`/api/v1/…`).
+    Api,
+}
+
+impl Source {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Admin => "admin",
+            Self::Cli => "cli",
+            Self::Import => "import",
+            Self::System => "system",
+            Self::SelfService => "self-service",
+            Self::Plugin => "plugin",
+            Self::Api => "api",
+        }
+    }
+
+    /// Every source, for filters.
+    pub const ALL: [Self; 7] = [
+        Self::Admin,
+        Self::Cli,
+        Self::Import,
+        Self::System,
+        Self::SelfService,
+        Self::Plugin,
+        Self::Api,
+    ];
+}
+
+/// Who is acting (see the module's rules).
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ActorKind {
+    /// A signed-in user; their authority is read under the lock.
+    User(Uuid),
+    /// A visitor who is not signed in.
+    Anonymous,
+    /// The command line: full authority, audited.
+    Operator,
+    /// The installer and startup repairs: full authority, audited.
+    System,
+    /// A plugin: never any authority.
+    Plugin(MachineName),
+    /// Whoever holds a self-service token (or asks for one): no authority beyond the flow.
+    TokenHolder,
+}
+
+/// Where a request-path change came from, as the audit log records it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Origin {
+    /// The client address (behind the trusted proxies), when known.
+    pub ip: Option<String>,
+    /// A short digest of the session id (never the id itself: it is a credential).
+    pub session: Option<String>,
+}
+
+impl Origin {
+    /// The digest of `session_id` recorded for it: the first 16 hex digits of its SHA-256.
+    pub fn session_digest(session_id: &str) -> String {
+        use sha2::{Digest, Sha256};
+        hex::encode(&Sha256::digest(session_id.as_bytes())[..8])
+    }
+}
+
+/// The typed actor every gate entry point requires.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Actor {
+    kind: ActorKind,
+    source: Source,
+    origin: Origin,
+}
+
+impl Actor {
+    /// A signed-in user acting through the admin interface.
+    pub fn user(id: Uuid) -> Self {
+        Self {
+            kind: ActorKind::User(id),
+            source: Source::Admin,
+            origin: Origin::default(),
+        }
+    }
+
+    /// The request's principal (anonymous visitors have no authority).
+    pub fn principal(principal: &corlith_auth::Principal) -> Self {
+        match principal.user_id() {
+            Some(id) => Self::user(id),
+            None => Self {
+                kind: ActorKind::Anonymous,
+                source: Source::Admin,
+                origin: Origin::default(),
+            },
+        }
+    }
+
+    /// The command-line operator: full authority, audited.
+    pub fn operator() -> Self {
+        Self {
+            kind: ActorKind::Operator,
+            source: Source::Cli,
+            origin: Origin::default(),
+        }
+    }
+
+    /// The installer and startup repairs: full authority, audited.
+    pub fn system() -> Self {
+        Self {
+            kind: ActorKind::System,
+            source: Source::System,
+            origin: Origin::default(),
+        }
+    }
+
+    /// A plugin. Plugins never have authority over accounts, roles or permissions.
+    pub fn plugin(id: MachineName) -> Self {
+        Self {
+            kind: ActorKind::Plugin(id),
+            source: Source::Plugin,
+            origin: Origin::default(),
+        }
+    }
+
+    /// Whoever uses a self-service flow.
+    pub fn token_holder() -> Self {
+        Self {
+            kind: ActorKind::TokenHolder,
+            source: Source::SelfService,
+            origin: Origin::default(),
+        }
+    }
+
+    /// The same actor, recorded as acting from `origin` (a request's client and session).
+    #[must_use]
+    pub fn from_origin(mut self, origin: Origin) -> Self {
+        self.origin = origin;
+        self
+    }
+
+    /// Where this actor's request came from.
+    pub fn origin(&self) -> &Origin {
+        &self.origin
+    }
+
+    /// Whether the actor has no authority at all whatever it holds (a plugin, a visitor, a
+    /// token holder).
+    pub(crate) fn is_powerless(&self) -> bool {
+        matches!(
+            self.kind,
+            ActorKind::Anonymous | ActorKind::Plugin(_) | ActorKind::TokenHolder
+        )
+    }
+
+    /// The same actor, recorded as acting through `source` (e.g. [`Source::Import`]).
+    #[must_use]
+    pub fn via(mut self, source: Source) -> Self {
+        self.source = source;
+        self
+    }
+
+    pub fn source(&self) -> Source {
+        self.source
+    }
+
+    /// The signed-in user acting, if any.
+    pub fn user_id(&self) -> Option<Uuid> {
+        match self.kind {
+            ActorKind::User(id) => Some(id),
+            _ => None,
+        }
+    }
+
+    /// Whether this is the command-line operator.
+    pub fn is_operator(&self) -> bool {
+        self.kind == ActorKind::Operator
+    }
+
+    /// Whether this actor has full authority without reading anything (operator, system).
+    pub fn is_unlimited(&self) -> bool {
+        matches!(self.kind, ActorKind::Operator | ActorKind::System)
+    }
+}
+
+impl fmt::Display for Actor {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match &self.kind {
+            ActorKind::User(id) => write!(f, "user {id}"),
+            ActorKind::Anonymous => f.write_str("anonymous visitor"),
+            ActorKind::Operator => f.write_str("command-line operator"),
+            ActorKind::System => f.write_str("system"),
+            ActorKind::Plugin(id) => write!(f, "plugin {id}"),
+            ActorKind::TokenHolder => f.write_str("self-service"),
+        }
+    }
+}
+
+/// What an actor may do, read under the lock (or, for reads such as an export, now).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Authority {
+    Full,
+    /// The permissions held (the implicit `authenticated` role included).
+    Limited(BTreeSet<String>),
+    Nothing,
+}
+
+impl Authority {
+    /// Whether this authority includes `permission`.
+    pub fn holds(&self, permission: &str) -> bool {
+        match self {
+            Self::Full => true,
+            Self::Limited(held) => held.contains(permission),
+            Self::Nothing => false,
+        }
+    }
+}
+
+/// The site-wide lock for authority changes. Owns the services it rebinds to the lock's
+/// transaction.
+#[derive(Debug, Clone)]
+pub struct Governance {
+    db: Db,
+    users: UserService,
+    roles: RoleService,
+    access: AccessService,
+    permissions: Arc<PermissionRegistry>,
+    /// The witness mint of the raw layer: made when the application is built, owned here
+    /// and never handed out (the user and role services admit only its witnesses).
+    mint: Arc<GateMint>,
+    local: Arc<tokio::sync::Mutex<()>>,
+    committed: Arc<std::sync::OnceLock<CommitHook>>,
+    /// The application's cache, invalidated inside every change's transaction.
+    cache: Arc<std::sync::OnceLock<corlith_cache::Cache>>,
+    /// What this process recorded of self-service requests this hour (eighth review Y9).
+    self_service: Arc<std::sync::Mutex<SelfServiceAudit>>,
+    /// Re-declares the permissions that stored configuration defines, in the lock's
+    /// transaction, every time the lock is taken (ninth review Z6).
+    declarations: Arc<std::sync::OnceLock<DeclareHook>>,
+}
+
+/// What [`Governance::on_lock_declare`] runs: re-declare permissions from the configuration
+/// the given (locked) database handle reads.
+pub type Declare = Arc<
+    dyn Fn(Db) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + Send>>
+        + Send
+        + Sync,
+>;
+
+/// A [`Declare`] callback, shown in debug output by its presence only.
+#[derive(Clone)]
+struct DeclareHook(Declare);
+
+impl fmt::Debug for DeclareHook {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("DeclareHook")
+    }
+}
+
+/// The self-service request records of one process and hour: how many were written one by one
+/// per action, and how many were only counted past [`SELF_SERVICE_AUDIT_PER_HOUR`] (recorded
+/// as one summary row when the hour is over, or by the hourly prune, whichever comes first).
+/// Per process, and kept in memory: N instances write N times the cap, and the counts of a
+/// process that stops before recording them are lost (the pending accounts themselves stay
+/// in the accounts table, and their pruning is audited with its count).
+#[derive(Debug, Default)]
+struct SelfServiceAudit {
+    hour: i64,
+    written: BTreeMap<&'static str, u64>,
+    /// Records written one by one this hour per action and active account (ninth review Z8).
+    per_account: BTreeMap<(&'static str, Uuid), u64>,
+    counted: BTreeMap<&'static str, u64>,
+    /// Up to [`SELF_SERVICE_SUMMARY_IDS`] account ids per action among those only counted.
+    samples: BTreeMap<&'static str, Vec<Uuid>>,
+}
+
+/// Counts of self-service records not written one by one, by action, the hour they began and
+/// some of the accounts they were about.
+type Uncounted = (
+    i64,
+    BTreeMap<&'static str, u64>,
+    BTreeMap<&'static str, Vec<Uuid>>,
+);
+
+impl SelfServiceAudit {
+    /// Count one record of `action` about `user` at `hour`: whether to write it one by one,
+    /// and an earlier hour's counts to record first. A record about an *active* account is
+    /// written one by one up to [`SELF_SERVICE_AUDIT_PER_ACCOUNT`] per account, action and
+    /// hour, whatever else was asked (ninth review Z8: a flood about other addresses cannot
+    /// hide a real account's reset link); the per-action cap
+    /// [`SELF_SERVICE_AUDIT_PER_HOUR`] applies to the rest (sign-ups and links of accounts
+    /// not active yet, which anyone can create).
+    fn count(
+        &mut self,
+        action: &'static str,
+        user: Uuid,
+        active: bool,
+        hour: i64,
+    ) -> (bool, Option<Uncounted>) {
+        let earlier = if self.hour == hour {
+            None
+        } else {
+            let earlier = self.take();
+            self.written.clear();
+            self.per_account.clear();
+            self.hour = hour;
+            earlier
+        };
+        let (written, cap) = if active {
+            (
+                self.per_account.entry((action, user)).or_default(),
+                SELF_SERVICE_AUDIT_PER_ACCOUNT,
+            )
+        } else {
+            (
+                self.written.entry(action).or_default(),
+                SELF_SERVICE_AUDIT_PER_HOUR,
+            )
+        };
+        let one_by_one = *written < cap;
+        if one_by_one {
+            *written += 1;
+        }
+        if !one_by_one {
+            *self.counted.entry(action).or_default() += 1;
+            let samples = self.samples.entry(action).or_default();
+            if samples.len() < SELF_SERVICE_SUMMARY_IDS && !samples.contains(&user) {
+                samples.push(user);
+            }
+        }
+        (one_by_one, earlier)
+    }
+
+    /// The counts not recorded yet, if any (they are recorded now).
+    fn take(&mut self) -> Option<Uncounted> {
+        let counted = std::mem::take(&mut self.counted);
+        let samples = std::mem::take(&mut self.samples);
+        (!counted.is_empty()).then_some((self.hour, counted, samples))
+    }
+}
+
+/// A [`Committed`] callback, shown in debug output by its presence only.
+#[derive(Clone)]
+struct CommitHook(Committed);
+
+impl fmt::Debug for CommitHook {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("CommitHook")
+    }
+}
+
+/// Called after every committed authority change (the application forgets cached access
+/// decisions there, so none outlives a revocation).
+pub type Committed = Arc<dyn Fn() + Send + Sync>;
+
+/// Held while a change is checked and applied. Its services run in the lock's
+/// transaction and are private to this module (the gate is the only writer);
+/// [`release`](Self::release) commits, dropping it rolls everything back.
+#[derive(Debug)]
+pub struct GovernanceLock {
+    users: UserService,
+    roles: RoleService,
+    access: AccessService,
+    permissions: Arc<PermissionRegistry>,
+    mint: Arc<GateMint>,
+    scope: Scope,
+    committed: Option<CommitHook>,
+    cache: Option<corlith_cache::Cache>,
+    _local: tokio::sync::OwnedMutexGuard<()>,
+}
+
+impl GovernanceLock {
+    /// A witness for one raw change made under this lock.
+    pub(crate) fn witness(&self) -> Authorized {
+        self.mint.witness()
+    }
+
+    /// A database handle in the lock's transaction, for the kernel's own services that
+    /// must join it (content structure, configuration, plugin state). Not public: raw
+    /// SQL in the gate's transaction would need no witness.
+    pub(crate) fn db(&self) -> Db {
+        self.scope.db()
+    }
+
+    /// Commit the change and release the lock.
+    pub async fn release(self) -> Result<()> {
+        let Self {
+            users,
+            roles,
+            access,
+            scope,
+            committed,
+            cache,
+            _local,
+            ..
+        } = self;
+        drop((users, roles, access));
+        if let Some(cache) = &cache {
+            // Last in the transaction (it holds the cache's sequence lock until the end):
+            // every cached entry that depends on authority is invalid from the instant this
+            // change is visible, on every instance, even if this process dies right after
+            // the commit.
+            let mut tx = scope.db().begin_write().await?;
+            cache
+                .invalidate_in(&mut tx, &[crate::pages::authority_tag()?])
+                .await?;
+            tx.commit().await?;
+        }
+        // The decision epoch moves as the very last write: its row is held only until the
+        // commit that follows, and entity transactions (which move it the same way, last)
+        // can never be waiting for something this transaction holds (fifth review V5).
+        scope
+            .db()
+            .execute(&crate::plugins::decision_epoch_bump())
+            .await?;
+        scope.commit().await?;
+        if let Some(cache) = &cache {
+            // After the commit: this process's memory tier forgets at once (the recorded
+            // invalidation reaches the other instances' within `cache.sync_interval_ms`). A
+            // failure stays pending, is retried, and until it lands reads miss.
+            if let Err(error) = cache
+                .invalidate_tags(&[crate::pages::authority_tag()?])
+                .await
+            {
+                tracing::warn!(%error, "the cache invalidation after an authority change failed; it stays pending");
+            }
+        }
+        if let Some(CommitHook(committed)) = committed {
+            committed();
+        }
+        Ok(())
+    }
+
+    /// Refuse `actor` unless it has full authority or holds `permission` (read under the
+    /// lock).
+    pub(crate) async fn require(&self, actor: &Actor, permission: &str) -> Result<Authority> {
+        if actor.is_powerless() {
+            return Err(Error::access_denied(NO_AUTHORITY));
+        }
+        let plan = Plan::current(self).await?;
+        let authority = authority(self, &plan, actor).await?;
+        match &authority {
+            Authority::Nothing => Err(Error::access_denied(NO_AUTHORITY)),
+            Authority::Limited(held) if !held.contains(permission) => Err(Error::access_denied(
+                format!("This change needs the `{permission}` permission."),
+            )),
+            _ => Ok(authority),
+        }
+    }
+
+    /// Move every role's grant of each `old` permission to its `new` one (a bundle
+    /// rename: the same authority under a new name). Audited per role.
+    pub(crate) async fn move_grants(
+        &self,
+        actor: &Actor,
+        moves: &[(String, String)],
+        reason: &str,
+    ) -> Result<()> {
+        let plan = Plan::current(self).await?;
+        refuse_nothing(&authority(self, &plan, actor).await?)?;
+        for (role, grants) in &plan.grants {
+            let mut moved = Vec::new();
+            for (old, new) in moves {
+                if grants.contains(old) {
+                    self.roles.grant(&self.witness(), role, new).await?;
+                    self.roles.revoke(&self.witness(), role, old).await?;
+                    moved.push(json!({ "from": old, "to": new }));
+                }
+            }
+            if !moved.is_empty() {
+                self.record(
+                    actor,
+                    "role.grants.move",
+                    Target::role(role),
+                    json!({ "moved": moved, "reason": reason }),
+                )
+                .await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Revoke every role's grants of `retired` permissions (their bundle or plugin is
+    /// gone, so they confer nothing any more). Audited per role.
+    pub(crate) async fn revoke_retired(
+        &self,
+        actor: &Actor,
+        retired: impl Fn(&str) -> bool,
+        reason: &str,
+    ) -> Result<()> {
+        let plan = Plan::current(self).await?;
+        refuse_nothing(&authority(self, &plan, actor).await?)?;
+        for (role, grants) in &plan.grants {
+            let revoked: Vec<&String> = grants.iter().filter(|p| retired(p)).collect();
+            for permission in &revoked {
+                self.roles.revoke(&self.witness(), role, permission).await?;
+            }
+            if !revoked.is_empty() {
+                self.record(
+                    actor,
+                    "role.grants.retire",
+                    Target::role(role),
+                    json!({ "revoked": revoked, "reason": reason }),
+                )
+                .await?;
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Governance {
+    /// The gate over `db` (an unguarded handle). `mint` is the one the user and role
+    /// services are bound to ([`corlith_auth::UserService::bound_to`]); the gate owns it.
+    pub fn new(
+        db: Db,
+        users: UserService,
+        roles: RoleService,
+        access: AccessService,
+        permissions: Arc<PermissionRegistry>,
+        mint: GateMint,
+    ) -> Self {
+        Self {
+            db,
+            users,
+            roles,
+            access,
+            permissions,
+            mint: Arc::new(mint),
+            local: Arc::new(tokio::sync::Mutex::new(())),
+            committed: Arc::new(std::sync::OnceLock::new()),
+            cache: Arc::new(std::sync::OnceLock::new()),
+            self_service: Arc::default(),
+            declarations: Arc::new(std::sync::OnceLock::new()),
+        }
+    }
+
+    /// Run `declare` in every lock's transaction, before anything is checked (set once): the
+    /// permissions that stored configuration defines (text formats) are then those of the
+    /// shared configuration, not of whichever instance last changed it (ninth review Z6).
+    pub(crate) fn on_lock_declare(&self, declare: Declare) {
+        let _ = self.declarations.set(DeclareHook(declare));
+    }
+
+    /// Invalidate `cache` inside every change's transaction from now on (set once).
+    pub fn attach_cache(&self, cache: corlith_cache::Cache) {
+        let _ = self.cache.set(cache);
+    }
+
+    /// Run `committed` after every committed change from now on (set once).
+    pub fn on_commit(&self, committed: Committed) {
+        let _ = self.committed.set(CommitHook(committed));
+    }
+
+    /// Wait for the lock; the services are rebound to its transaction.
+    pub async fn lock(&self) -> Result<GovernanceLock> {
+        let local = Arc::clone(&self.local).lock_owned().await;
+        let scope = Scope::begin(&self.db).await?;
+        let db = scope.db();
+        let locked = db
+            .execute(
+                &Query::update()
+                    .table("governance_lock")
+                    .value("changes", Expr::col("changes").add(1))
+                    .and_where(Expr::col("id").eq(1))
+                    .to_owned(),
+            )
+            .await?;
+        if locked != 1 {
+            return Err(Error::internal("the governance lock row is missing"));
+        }
+        if let Some(DeclareHook(declare)) = self.declarations.get() {
+            declare(db.clone()).await?;
+        }
+        Ok(GovernanceLock {
+            users: self.users.on(db.clone()),
+            roles: self.roles.on(db.clone()),
+            access: self.access.on(db),
+            permissions: Arc::clone(&self.permissions),
+            mint: Arc::clone(&self.mint),
+            scope,
+            committed: self.committed.get().cloned(),
+            cache: self.cache.get().cloned(),
+            _local: local,
+        })
+    }
+}
+
+fn truncate(text: &str, max: usize) -> String {
+    text.chars().take(max).collect()
+}
+
+/// What an audit record is about.
+#[derive(Debug, Clone)]
+pub(crate) struct Target {
+    kind: &'static str,
+    name: String,
+}
+
+impl Target {
+    fn user(user: &User) -> Self {
+        Self {
+            kind: "user",
+            name: format!("{} ({})", user.username, user.id),
+        }
+    }
+
+    pub(crate) fn role(name: &str) -> Self {
+        Self {
+            kind: "role",
+            name: name.to_owned(),
+        }
+    }
+
+    pub(crate) fn config(name: &str) -> Self {
+        Self {
+            kind: "config",
+            name: name.to_owned(),
+        }
+    }
+
+    pub(crate) fn job(id: &str) -> Self {
+        Self {
+            kind: "job",
+            name: id.to_owned(),
+        }
+    }
+
+    pub(crate) fn cache(name: &str) -> Self {
+        Self {
+            kind: "cache",
+            name: name.to_owned(),
+        }
+    }
+
+    pub(crate) fn mail(address: &str) -> Self {
+        Self {
+            kind: "mail",
+            name: address.to_owned(),
+        }
+    }
+
+    pub(crate) fn plugin(id: &str) -> Self {
+        Self {
+            kind: "plugin",
+            name: id.to_owned(),
+        }
+    }
+
+    pub(crate) fn file(id: &str) -> Self {
+        Self {
+            kind: "file",
+            name: id.to_owned(),
+        }
+    }
+
+    pub(crate) fn key(fingerprint: String) -> Self {
+        Self {
+            kind: "key",
+            name: fingerprint,
+        }
+    }
+
+    pub(crate) fn bundle(entity_type: &str, name: &str) -> Self {
+        Self {
+            kind: "bundle",
+            name: format!("{entity_type}.{name}"),
+        }
+    }
+
+    /// A target of another kind (`alias`, `redirect`): what the kernel's own modules record.
+    pub(crate) fn of(kind: &'static str, name: impl Into<String>) -> Self {
+        Self {
+            kind,
+            name: name.into(),
+        }
+    }
+}
+
+/// Roles and grants as they would be after a change, for checking invariants.
+#[derive(Clone)]
+struct Plan {
+    roles: Vec<Role>,
+    grants: BTreeMap<String, BTreeSet<String>>,
+    /// Users whose roles or status change: id → (status, roles).
+    users: BTreeMap<Uuid, (UserStatus, Vec<String>)>,
+    deleted_user: Option<Uuid>,
+}
+
+impl Plan {
+    async fn current(g: &GovernanceLock) -> Result<Self> {
+        let matrix = g.roles.matrix().await?;
+        Ok(Self {
+            roles: matrix.roles,
+            grants: matrix.grants,
+            users: BTreeMap::new(),
+            deleted_user: None,
+        })
+    }
+
+    fn is_admin_role(&self, name: &str) -> bool {
+        self.roles
+            .iter()
+            .any(|role| role.name == name && role.is_admin)
+    }
+
+    /// `(active, roles)` of a user under this plan.
+    async fn user(&self, g: &GovernanceLock, id: Uuid) -> Result<Option<(bool, Vec<String>)>> {
+        if self.deleted_user == Some(id) {
+            return Ok(None);
+        }
+        if let Some((status, roles)) = self.users.get(&id) {
+            return Ok(Some((*status == UserStatus::Active, roles.clone())));
+        }
+        let user = match g.users.get(id).await {
+            Ok(user) => user,
+            Err(Error::NotFound(_)) => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        Ok(Some((
+            user.status == UserStatus::Active,
+            g.users.roles_of(id).await?,
+        )))
+    }
+
+    async fn is_active_admin(&self, g: &GovernanceLock, id: Uuid) -> Result<bool> {
+        Ok(match self.user(g, id).await? {
+            Some((active, roles)) => active && roles.iter().any(|role| self.is_admin_role(role)),
+            None => false,
+        })
+    }
+
+    /// Active administrators after the change.
+    async fn admins(&self, g: &GovernanceLock) -> Result<usize> {
+        let mut candidates: BTreeSet<Uuid> =
+            g.users.active_admin_ids().await?.into_iter().collect();
+        candidates.extend(self.users.keys().copied());
+        let mut count = 0;
+        for id in candidates {
+            if self.is_active_admin(g, id).await? {
+                count += 1;
+            }
+        }
+        Ok(count)
+    }
+
+    /// Whether a user with `roles` (and `authenticated`) can administer roles.
+    fn can_administer_roles(&self, roles: &[String]) -> bool {
+        roles
+            .iter()
+            .map(String::as_str)
+            .chain([AUTHENTICATED_ROLE])
+            .any(|role| {
+                self.is_admin_role(role)
+                    || self
+                        .grants
+                        .get(role)
+                        .is_some_and(|grants| grants.contains(ROLE_ADMINISTER))
+            })
+    }
+
+    /// Whether at least one active account can administer roles under this plan.
+    async fn has_role_administrator(&self, g: &GovernanceLock) -> Result<bool> {
+        for (id, (status, roles)) in &self.users {
+            if self.deleted_user != Some(*id)
+                && *status == UserStatus::Active
+                && self.can_administer_roles(roles)
+            {
+                return Ok(true);
+            }
+        }
+        let mut offset = 0;
+        loop {
+            let page = g
+                .users
+                .list(&corlith_auth::UserQuery {
+                    status: Some(UserStatus::Active),
+                    limit: USER_BATCH,
+                    offset,
+                    ..corlith_auth::UserQuery::default()
+                })
+                .await?;
+            let ids: Vec<Uuid> = page
+                .users
+                .iter()
+                .map(|user| user.id)
+                .filter(|id| self.deleted_user != Some(*id) && !self.users.contains_key(id))
+                .collect();
+            let roles = g.users.roles_of_many(&ids).await?;
+            if ids
+                .iter()
+                .any(|id| self.can_administer_roles(roles.get(id).map_or(&[][..], Vec::as_slice)))
+            {
+                return Ok(true);
+            }
+            let read = i64::try_from(page.users.len()).unwrap_or(i64::MAX);
+            offset += read;
+            if read < USER_BATCH || offset >= page.total {
+                return Ok(false);
+            }
+        }
+    }
+
+    /// Refuse when the change would leave the site without an active account that can
+    /// administer roles, if it has one now (`before`).
+    async fn keeps_role_administration(
+        &self,
+        g: &GovernanceLock,
+        before: &Plan,
+        field: Option<&str>,
+    ) -> Result<()> {
+        if self.has_role_administrator(g).await? || !before.has_role_administrator(g).await? {
+            return Ok(());
+        }
+        Err(match field {
+            Some(field) => Error::invalid(field, LAST_ROLE_ADMINISTRATOR),
+            None => Error::conflict(LAST_ROLE_ADMINISTRATOR),
+        })
+    }
+
+    /// Both site-keeping invariants.
+    async fn keeps_the_site(
+        &self,
+        g: &GovernanceLock,
+        before: &Plan,
+        field: Option<&str>,
+    ) -> Result<()> {
+        self.keeps_an_admin(g, field).await?;
+        self.keeps_role_administration(g, before, field).await
+    }
+
+    /// `(is_admin, permissions)` of an active `actor` under this plan; `None` when the
+    /// account is missing or not active.
+    async fn actor(
+        &self,
+        g: &GovernanceLock,
+        actor: Uuid,
+    ) -> Result<Option<(bool, BTreeSet<String>)>> {
+        let Some((active, mut roles)) = self.user(g, actor).await? else {
+            return Ok(None);
+        };
+        if !active {
+            return Ok(None);
+        }
+        roles.push(AUTHENTICATED_ROLE.to_owned());
+        let is_admin = roles.iter().any(|role| self.is_admin_role(role));
+        let permissions = roles
+            .iter()
+            .filter_map(|role| self.grants.get(role))
+            .flatten()
+            .cloned()
+            .collect();
+        Ok(Some((is_admin, permissions)))
+    }
+
+    /// Whether `actor` (a user) keeps every permission in `keep` under this plan, or is an
+    /// administrator.
+    async fn keeps(&self, g: &GovernanceLock, actor: Uuid, keep: &[&str]) -> Result<bool> {
+        Ok(match self.actor(g, actor).await? {
+            Some((true, _)) => true,
+            Some((false, permissions)) => keep.iter().all(|p| permissions.contains(*p)),
+            None => keep.is_empty(),
+        })
+    }
+
+    /// Refuse when the change would leave the site without an active administrator it has
+    /// now. `field` is the key of the validation error, or `None` for a conflict.
+    async fn keeps_an_admin(&self, g: &GovernanceLock, field: Option<&str>) -> Result<()> {
+        if g.users.active_admin_ids().await?.is_empty() || self.admins(g).await? > 0 {
+            return Ok(());
+        }
+        Err(match field {
+            Some(field) => Error::invalid(field, LAST_ADMIN),
+            None => Error::conflict(LAST_ADMIN),
+        })
+    }
+}
+
+/// The authority of `actor`, read under the lock (see the module's rules).
+async fn authority(g: &GovernanceLock, plan: &Plan, actor: &Actor) -> Result<Authority> {
+    Ok(match &actor.kind {
+        ActorKind::Operator | ActorKind::System => Authority::Full,
+        ActorKind::User(id) => match plan.actor(g, *id).await? {
+            Some((true, _)) => Authority::Full,
+            Some((false, held)) => Authority::Limited(held),
+            None => Authority::Nothing,
+        },
+        ActorKind::Anonymous | ActorKind::Plugin(_) | ActorKind::TokenHolder => Authority::Nothing,
+    })
+}
+
+fn refuse_nothing(authority: &Authority) -> Result<()> {
+    match authority {
+        Authority::Nothing => Err(Error::access_denied(NO_AUTHORITY)),
+        Authority::Full | Authority::Limited(_) => Ok(()),
+    }
+}
+
+/// Why a limited actor holding `held` does not cover `role`, if it does not: an
+/// administrator role, or a permission it confers that is undeclared, not held or
+/// restricted.
+fn beyond(
+    g: &GovernanceLock,
+    plan: &Plan,
+    held: &BTreeSet<String>,
+    role: &str,
+) -> Option<&'static str> {
+    if plan.is_admin_role(role) {
+        return Some(ADMIN_ROLES_ONLY_BY_ADMINS);
+    }
+    let exceeds = plan.grants.get(role).is_some_and(|grants| {
+        grants.iter().any(|permission| {
+            !held.contains(permission)
+                || g.permissions
+                    .get(permission)
+                    .is_none_or(|declared| declared.restricted)
+        })
+    });
+    exceeds.then_some(ROLE_BEYOND_ACTOR)
+}
+
+/// The takeover rule: a limited actor may change another account only if it covers every
+/// role that account holds. Changing one's own account is not a takeover.
+async fn guard_account(
+    g: &GovernanceLock,
+    plan: &Plan,
+    authority: &Authority,
+    actor: &Actor,
+    target: Uuid,
+) -> Result<()> {
+    refuse_nothing(authority)?;
+    let Authority::Limited(held) = authority else {
+        return Ok(());
+    };
+    if actor.user_id() == Some(target) {
+        return Ok(());
+    }
+    for role in g.users.roles_of(target).await? {
+        match beyond(g, plan, held, &role) {
+            Some(ADMIN_ROLES_ONLY_BY_ADMINS) => return Err(Error::access_denied(ADMIN_ACCOUNT)),
+            Some(_) => return Err(Error::access_denied(ACCOUNT_BEYOND_ACTOR)),
+            None => {}
+        }
+    }
+    Ok(())
+}
+
+/// Refuse role changes (added or removed roles, `changed`) a limited actor may not make.
+fn check_role_changes<'a>(
+    g: &GovernanceLock,
+    plan: &Plan,
+    authority: &Authority,
+    changed: impl IntoIterator<Item = &'a String>,
+    errors: &mut ValidationErrors,
+) {
+    let Authority::Limited(held) = authority else {
+        return;
+    };
+    for role in changed {
+        match beyond(g, plan, held, role) {
+            Some(ADMIN_ROLES_ONLY_BY_ADMINS) => {
+                errors.add("roles", ADMIN_ROLES_ONLY_BY_ADMINS);
+            }
+            Some(reason) => {
+                errors.add("roles", format!("`{role}`: {reason}"));
+            }
+            None => {}
+        }
+    }
+}
+
+/// A user's account and role assignment, as an administration form submits it.
+#[derive(Debug, Clone)]
+pub struct UserChange {
+    pub username: String,
+    pub email: String,
+    pub status: UserStatus,
+    pub roles: Vec<String>,
+    /// A new password; `None` keeps the current one.
+    pub password: Option<String>,
+}
+
+fn check_assignable(roles: &[Role], requested: &[String], errors: &mut ValidationErrors) {
+    for name in requested {
+        if !assignable(roles).any(|role| &role.name == name) {
+            errors.add("roles", format!("`{name}` cannot be assigned"));
+        }
+    }
+}
+
+/// The audit summary of an account.
+fn account_summary(user: &User, roles: &[String]) -> Value {
+    json!({
+        "username": user.username,
+        "email": user.email,
+        "status": user.status,
+        "roles": roles,
+    })
+}
+
+/// Create an account with `change.roles`, all checked first; the account and its roles
+/// are written in one transaction.
+pub async fn create_user(ctx: &AppContext, actor: &Actor, change: UserChange) -> Result<User> {
+    let prepared = match &change.password {
+        Some(password) => {
+            prepare_password(ctx, actor, password, &change.username, &change.email).await
+        }
+        None => None,
+    };
+    let lock = ctx.governance.lock().await?;
+    let g = &lock;
+    let plan = Plan::current(g).await?;
+    let authority = authority(g, &plan, actor).await?;
+    refuse_nothing(&authority)?;
+    let mut errors = ValidationErrors::new();
+    check_assignable(&plan.roles, &change.roles, &mut errors);
+    check_role_changes(g, &plan, &authority, &change.roles, &mut errors);
+    if change.status == UserStatus::Pending {
+        errors.add("status", PENDING_ONLY_BY_SIGN_UP);
+    }
+    errors.into_result()?;
+    let mut new = NewUser::new(
+        change.username,
+        change.email,
+        change.password.unwrap_or_default(),
+    );
+    new.status = change.status;
+    let user = match prepared {
+        Some(prepared) => g.users.create_prepared(&g.witness(), new, prepared).await?,
+        None => g.users.create(&g.witness(), new).await?,
+    };
+    g.users
+        .assign_roles(&g.witness(), user.id, change.roles.clone())
+        .await?;
+    g.record(
+        actor,
+        "user.create",
+        Target::user(&user),
+        json!({ "after": account_summary(&user, &change.roles) }),
+    )
+    .await?;
+    lock.release().await?;
+    Ok(user)
+}
+
+/// Change an account. A limited actor editing their own account must still hold every
+/// permission in `keep` afterwards. Validation errors are keyed `status`, `roles`,
+/// `password` and the account fields.
+pub async fn update_user(
+    ctx: &AppContext,
+    actor: &Actor,
+    id: Uuid,
+    change: UserChange,
+    keep: &[&str],
+) -> Result<User> {
+    let prepared = match change
+        .password
+        .as_deref()
+        .filter(|password| !password.is_empty())
+    {
+        Some(password) => {
+            prepare_password(ctx, actor, password, &change.username, &change.email).await
+        }
+        None => None,
+    };
+    let lock = ctx.governance.lock().await?;
+    let g = &lock;
+    let target = g.users.get(id).await?;
+    let before = Plan::current(g).await?;
+    let mut plan = before.clone();
+    let authority = authority(g, &before, actor).await?;
+    guard_account(g, &before, &authority, actor, target.id).await?;
+    let mut errors = ValidationErrors::new();
+    check_assignable(&plan.roles, &change.roles, &mut errors);
+    let current_roles = g.users.roles_of(target.id).await?;
+    let current: BTreeSet<String> = current_roles.iter().cloned().collect();
+    let requested: BTreeSet<String> = change.roles.iter().cloned().collect();
+    check_role_changes(
+        g,
+        &before,
+        &authority,
+        current.symmetric_difference(&requested),
+        &mut errors,
+    );
+    if change.status == UserStatus::Pending && target.status != UserStatus::Pending {
+        errors.add("status", PENDING_ONLY_BY_SIGN_UP);
+    }
+    if change.status == UserStatus::Pending && !requested.is_empty() {
+        errors.add("roles", PENDING_NO_ROLES);
+    }
+    let is_self = actor.user_id() == Some(target.id);
+    if is_self && change.status == UserStatus::Blocked {
+        errors.add("status", SELF_BLOCK);
+    }
+    let actor_is_admin = matches!(authority, Authority::Full) && actor.user_id().is_some();
+    if is_self && actor_is_admin && !change.roles.iter().any(|role| plan.is_admin_role(role)) {
+        errors.add("roles", SELF_DEMOTE);
+    }
+    plan.users
+        .insert(target.id, (change.status, change.roles.clone()));
+    // (Blocking yourself is already refused above.)
+    if let Some(actor) = actor.user_id()
+        && is_self
+        && change.status == UserStatus::Active
+        && !plan.keeps(g, actor, keep).await?
+    {
+        errors.add("roles", SELF_LOCKOUT);
+    }
+    errors.into_result()?;
+    plan.keeps_the_site(g, &before, Some("roles")).await?;
+
+    let password = change.password.filter(|password| !password.is_empty());
+    if let Some(password) = &password {
+        // Checked before anything is written so a weak password changes nothing.
+        corlith_auth::validate_password(password, &change.username, &change.email).into_result()?;
+    }
+    let user = g
+        .users
+        .update(
+            &g.witness(),
+            target.id,
+            UserUpdate {
+                username: Some(change.username),
+                email: Some(change.email),
+                status: Some(change.status),
+            },
+        )
+        .await?;
+    g.users
+        .assign_roles(&g.witness(), user.id, change.roles.clone())
+        .await?;
+    if let Some(password) = &password {
+        match prepared {
+            Some(prepared) => {
+                g.users
+                    .set_password_prepared(&g.witness(), user.id, password, prepared)
+                    .await?;
+            }
+            None => {
+                g.users
+                    .set_password(&g.witness(), user.id, password)
+                    .await?;
+            }
+        }
+    }
+    g.record(
+        actor,
+        "user.update",
+        Target::user(&user),
+        json!({
+            "before": account_summary(&target, &current_roles),
+            "after": account_summary(&user, &change.roles),
+            "password_changed": password.is_some(),
+        }),
+    )
+    .await?;
+    lock.release().await?;
+    if password.is_some() {
+        // After the change is committed: a failure to queue the notice never undoes it.
+        ctx.mail.password_changed(&user, None).await;
+    }
+    Ok(user)
+}
+
+/// Block or unblock an account (no form fields).
+pub async fn set_user_status(
+    ctx: &AppContext,
+    actor: &Actor,
+    id: Uuid,
+    status: UserStatus,
+) -> Result<User> {
+    let lock = ctx.governance.lock().await?;
+    let g = &lock;
+    let target = g.users.get(id).await?;
+    let before = Plan::current(g).await?;
+    let authority = authority(g, &before, actor).await?;
+    guard_account(g, &before, &authority, actor, target.id).await?;
+    if actor.user_id() == Some(target.id) && status == UserStatus::Blocked {
+        return Err(Error::conflict(SELF_BLOCK));
+    }
+    if status == UserStatus::Pending {
+        return Err(Error::invalid("status", PENDING_ONLY_BY_SIGN_UP));
+    }
+    let mut plan = before.clone();
+    plan.users
+        .insert(target.id, (status, g.users.roles_of(target.id).await?));
+    plan.keeps_the_site(g, &before, None).await?;
+    let user = g
+        .users
+        .update(
+            &g.witness(),
+            target.id,
+            UserUpdate {
+                status: Some(status),
+                ..UserUpdate::default()
+            },
+        )
+        .await?;
+    g.record(
+        actor,
+        "user.status",
+        Target::user(&user),
+        json!({ "before": target.status, "after": user.status }),
+    )
+    .await?;
+    lock.release().await?;
+    Ok(user)
+}
+
+/// Replace an account's password (checked against the policy). Ends its sessions and
+/// voids its tokens.
+pub async fn set_password(ctx: &AppContext, actor: &Actor, id: Uuid, password: &str) -> Result<()> {
+    let prepared = match ctx.users.get(id).await {
+        Ok(account) => {
+            prepare_password(ctx, actor, password, &account.username, &account.email).await
+        }
+        Err(_) => None,
+    };
+    let lock = ctx.governance.lock().await?;
+    let g = &lock;
+    let target = g.users.get(id).await?;
+    let plan = Plan::current(g).await?;
+    let authority = authority(g, &plan, actor).await?;
+    guard_account(g, &plan, &authority, actor, target.id).await?;
+    match prepared {
+        Some(prepared) => {
+            g.users
+                .set_password_prepared(&g.witness(), target.id, password, prepared)
+                .await?;
+        }
+        None => {
+            g.users
+                .set_password(&g.witness(), target.id, password)
+                .await?;
+        }
+    }
+    g.record(
+        actor,
+        "user.password",
+        Target::user(&target),
+        json!({ "password_changed": true }),
+    )
+    .await?;
+    lock.release().await?;
+    ctx.mail.password_changed(&target, None).await;
+    Ok(())
+}
+
+/// Delete an account; returns it as it was.
+pub async fn delete_user(ctx: &AppContext, actor: &Actor, id: Uuid) -> Result<User> {
+    let lock = ctx.governance.lock().await?;
+    let g = &lock;
+    let target = g.users.get(id).await?;
+    let before = Plan::current(g).await?;
+    let authority = authority(g, &before, actor).await?;
+    guard_account(g, &before, &authority, actor, target.id).await?;
+    if actor.user_id() == Some(target.id) {
+        return Err(Error::conflict(SELF_DELETE));
+    }
+    let roles = g.users.roles_of(target.id).await?;
+    let mut plan = before.clone();
+    plan.deleted_user = Some(target.id);
+    if plan.admins(g).await? == 0 && !g.users.active_admin_ids().await?.is_empty() {
+        return Err(Error::conflict(
+            "the last active administrator cannot be deleted",
+        ));
+    }
+    plan.keeps_role_administration(g, &before, None).await?;
+    g.users.delete(&g.witness(), target.id).await?;
+    g.record(
+        actor,
+        "user.delete",
+        Target::user(&target),
+        json!({ "before": account_summary(&target, &roles) }),
+    )
+    .await?;
+    lock.release().await?;
+    Ok(target)
+}
+
+/// Check and apply grant changes inside the lock (see [`save_grants`]).
+async fn apply_grants(
+    g: &GovernanceLock,
+    actor: &Actor,
+    grants: BTreeMap<String, Vec<String>>,
+    confirmed: bool,
+    keep: &[&str],
+) -> Result<()> {
+    let before = Plan::current(g).await?;
+    let authority = authority(g, &before, actor).await?;
+    refuse_nothing(&authority)?;
+    let mut plan = before.clone();
+    let mut errors = ValidationErrors::new();
+    let mut changes = Vec::new();
+    let mut unconfirmed = Vec::new();
+    for (name, granted) in grants {
+        let key = format!("grants.{name}");
+        let Some(role) = plan.roles.iter().find(|role| role.name == name) else {
+            errors.add(key, "is not a role");
+            continue;
+        };
+        if role.is_admin {
+            continue;
+        }
+        let current = plan.grants.get(&name).cloned().unwrap_or_default();
+        let wanted: BTreeSet<String> = granted.iter().cloned().collect();
+        for id in &granted {
+            match g.permissions.get(id) {
+                None => {
+                    errors.add(key.clone(), format!("`{id}` is not a declared permission"));
+                }
+                Some(permission) => {
+                    let new = !current.contains(id);
+                    if let Some(reason) = grant_refusal(&name, &permission) {
+                        errors.add(key.clone(), format!("{}: {reason}", permission.title));
+                    } else if let Authority::Limited(held) = &authority
+                        && new
+                    {
+                        if permission.restricted {
+                            errors.add(
+                                key.clone(),
+                                format!("{}: {RESTRICTED_BY_ADMINS}", permission.title),
+                            );
+                        } else if !held.contains(id) {
+                            errors.add(key.clone(), format!("{}: {NOT_HELD}", permission.title));
+                        }
+                    } else if needs_confirmation(&name, &permission) && new {
+                        unconfirmed.push(permission.title.clone());
+                    }
+                }
+            }
+        }
+        // Revocations: a limited actor may take away only what it could give.
+        if let Authority::Limited(held) = &authority {
+            for id in current.difference(&wanted) {
+                // Grants of permissions no longer declared confer nothing.
+                let Some(permission) = g.permissions.get(id) else {
+                    continue;
+                };
+                if permission.restricted {
+                    errors.add(
+                        key.clone(),
+                        format!("{}: {REVOKE_RESTRICTED_BY_ADMINS}", permission.title),
+                    );
+                } else if !held.contains(id) {
+                    errors.add(
+                        key.clone(),
+                        format!("{}: {REVOKE_NOT_HELD}", permission.title),
+                    );
+                }
+            }
+        }
+        plan.grants.insert(name.clone(), wanted.clone());
+        if wanted != current {
+            changes.push((name, current, wanted));
+        }
+    }
+    if !confirmed && !unconfirmed.is_empty() {
+        errors.add(
+            "confirm_restricted",
+            format!("{AUTHENTICATED_RESTRICTED} ({})", unconfirmed.join(", ")),
+        );
+    }
+    if let Some(actor) = actor.user_id()
+        && !plan.keeps(g, actor, keep).await?
+    {
+        errors.add("grants", SELF_LOCKOUT);
+    }
+    errors.into_result()?;
+    plan.keeps_role_administration(g, &before, Some("grants"))
+        .await?;
+    for (role, current, wanted) in changes {
+        g.roles
+            .set_permissions(&g.witness(), &role, wanted.iter().cloned())
+            .await?;
+        g.record(
+            actor,
+            "role.grants",
+            Target::role(&role),
+            json!({
+                "granted": wanted.difference(&current).collect::<Vec<_>>(),
+                "revoked": current.difference(&wanted).collect::<Vec<_>>(),
+            }),
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+/// Replace the grants of the named roles. Admin roles hold everything implicitly and are
+/// skipped. A restricted permission newly granted to `authenticated` needs `confirmed`.
+/// A limited actor must still hold every permission in `keep` afterwards. Errors are
+/// keyed `grants.<role>`, `grants` and `confirm_restricted`.
+pub async fn save_grants(
+    ctx: &AppContext,
+    actor: &Actor,
+    grants: BTreeMap<String, Vec<String>>,
+    confirmed: bool,
+    keep: &[&str],
+) -> Result<()> {
+    let lock = ctx.governance.lock().await?;
+    apply_grants(&lock, actor, grants, confirmed, keep).await?;
+    lock.release().await
+}
+
+/// Grant one permission to `role`, under the same rules as [`save_grants`]
+/// (`confirmed` for [`needs_confirmation`]). Errors are keyed `permissions`.
+pub async fn grant(
+    ctx: &AppContext,
+    actor: &Actor,
+    role: &str,
+    permission: &str,
+    confirmed: bool,
+) -> Result<()> {
+    let declared = ctx.permissions.get(permission).ok_or_else(|| {
+        Error::invalid(
+            "permissions",
+            format!("`{permission}` is not a declared permission"),
+        )
+    })?;
+    if let Some(reason) = grant_refusal(role, &declared) {
+        return Err(Error::invalid(
+            "permissions",
+            format!("`{permission}`: {reason}"),
+        ));
+    }
+    if needs_confirmation(role, &declared) && !confirmed {
+        return Err(Error::invalid(
+            "permissions",
+            format!("`{permission}`: {AUTHENTICATED_RESTRICTED}"),
+        ));
+    }
+    let lock = ctx.governance.lock().await?;
+    let mut granted: BTreeSet<String> =
+        lock.roles.permissions_of(role).await?.into_iter().collect();
+    if granted.insert(permission.to_owned()) {
+        apply_grants(
+            &lock,
+            actor,
+            BTreeMap::from([(role.to_owned(), granted.into_iter().collect())]),
+            confirmed,
+            &[],
+        )
+        .await
+        .map_err(|error| match error {
+            Error::Validation(errors) => {
+                let messages: Vec<String> = errors
+                    .iter()
+                    .flat_map(|(_, messages)| messages.iter().cloned())
+                    .collect();
+                Error::invalid("permissions", messages.join("; "))
+            }
+            other => other,
+        })?;
+    }
+    lock.release().await
+}
+
+/// Revoke from `anonymous` and `authenticated` what [`grant_refusal`] refuses them
+/// (granted before the rule existed, or declared restricted later). Returns the revoked
+/// permission ids.
+pub async fn revoke_forbidden_grants(ctx: &AppContext, actor: &Actor) -> Result<Vec<String>> {
+    let lock = ctx.governance.lock().await?;
+    let plan = Plan::current(&lock).await?;
+    if !matches!(authority(&lock, &plan, actor).await?, Authority::Full) {
+        return Err(Error::access_denied(NO_AUTHORITY));
+    }
+    let revoked = revoke_forbidden_locked(&lock, actor).await?;
+    lock.release().await?;
+    Ok(revoked)
+}
+
+/// [`revoke_forbidden_grants`] inside a lock the caller holds (and whose change made them
+/// forbidden: ninth review Z6, a format made restricted loses its forbidden grants in the
+/// same transaction, on whichever instance changed it). Checks no authority.
+pub(crate) async fn revoke_forbidden_locked(
+    g: &GovernanceLock,
+    actor: &Actor,
+) -> Result<Vec<String>> {
+    let mut revoked = Vec::new();
+    for role in [ANONYMOUS_ROLE, AUTHENTICATED_ROLE] {
+        let mut from_role = Vec::new();
+        for id in g.roles.permissions_of(role).await? {
+            if let Some(permission) = g.permissions.get(&id)
+                && grant_refusal(role, &permission).is_some()
+            {
+                g.roles.revoke(&g.witness(), role, &id).await?;
+                from_role.push(id);
+            }
+        }
+        if !from_role.is_empty() {
+            g.record(
+                actor,
+                "role.grants.forbidden",
+                Target::role(role),
+                json!({ "revoked": from_role }),
+            )
+            .await?;
+        }
+        revoked.extend(from_role);
+    }
+    Ok(revoked)
+}
+
+/// Create a role inside the lock.
+async fn create_role_locked(g: &GovernanceLock, actor: &Actor, new: NewRole) -> Result<Role> {
+    let plan = Plan::current(g).await?;
+    let authority = authority(g, &plan, actor).await?;
+    refuse_nothing(&authority)?;
+    if new.is_admin && !matches!(authority, Authority::Full) {
+        return Err(Error::invalid("is_admin", ADMIN_FLAG));
+    }
+    let role = g.roles.create(&g.witness(), new).await?;
+    g.record(
+        actor,
+        "role.create",
+        Target::role(&role.name),
+        json!({ "after": role }),
+    )
+    .await?;
+    Ok(role)
+}
+
+/// Create a role. Only full authority creates an administrator role.
+pub async fn create_role(ctx: &AppContext, actor: &Actor, new: NewRole) -> Result<Role> {
+    let lock = ctx.governance.lock().await?;
+    let role = create_role_locked(&lock, actor, new).await?;
+    lock.release().await?;
+    Ok(role)
+}
+
+/// Create a role holding `grants`, atomically: if a grant is refused, no role is created.
+pub async fn create_role_with_grants(
+    ctx: &AppContext,
+    actor: &Actor,
+    new: NewRole,
+    grants: Vec<String>,
+    confirmed: bool,
+) -> Result<Role> {
+    let lock = ctx.governance.lock().await?;
+    let role = create_role_locked(&lock, actor, new).await?;
+    apply_grants(
+        &lock,
+        actor,
+        BTreeMap::from([(role.name.clone(), grants)]),
+        confirmed,
+        &[],
+    )
+    .await?;
+    lock.release().await?;
+    Ok(role)
+}
+
+/// Change a role's label, weight or administrator flag. Errors are keyed `label`,
+/// `weight` and `is_admin`.
+pub async fn update_role(
+    ctx: &AppContext,
+    actor: &Actor,
+    name: &str,
+    update: RoleUpdate,
+) -> Result<Role> {
+    let lock = ctx.governance.lock().await?;
+    let g = &lock;
+    let role = g.roles.get(name).await?;
+    let before = Plan::current(g).await?;
+    let authority = authority(g, &before, actor).await?;
+    refuse_nothing(&authority)?;
+    let flag_changes = update
+        .is_admin
+        .is_some_and(|is_admin| is_admin != role.is_admin);
+    if let Authority::Limited(held) = &authority {
+        if flag_changes {
+            return Err(Error::invalid("is_admin", ADMIN_FLAG));
+        }
+        if beyond(g, &before, held, name).is_some() {
+            return Err(Error::access_denied(ROLE_CHANGE_BEYOND_ACTOR));
+        }
+    }
+    if let Some(is_admin) = update.is_admin
+        && flag_changes
+    {
+        let mut plan = before.clone();
+        for planned in &mut plan.roles {
+            if planned.name == name {
+                planned.is_admin = is_admin;
+            }
+        }
+        if let Some(actor) = actor.user_id()
+            && !role.locked
+            && !plan.actor(g, actor).await?.is_some_and(|(admin, _)| admin)
+        {
+            return Err(Error::invalid("is_admin", SELF_DEMOTE));
+        }
+        if !role.locked {
+            plan.keeps_the_site(g, &before, Some("is_admin")).await?;
+        }
+    }
+    let updated = g.roles.update(&g.witness(), name, update).await?;
+    g.record(
+        actor,
+        "role.update",
+        Target::role(name),
+        json!({ "before": role, "after": updated }),
+    )
+    .await?;
+    lock.release().await?;
+    Ok(updated)
+}
+
+/// Delete a role, its grants and assignments. Built-in roles cannot be deleted.
+/// `keep` as for [`save_grants`].
+pub async fn delete_role(
+    ctx: &AppContext,
+    actor: &Actor,
+    name: &str,
+    keep: &[&str],
+) -> Result<Role> {
+    let lock = ctx.governance.lock().await?;
+    let g = &lock;
+    let role = g.roles.get(name).await?;
+    if role.locked {
+        return Err(Error::conflict(format!(
+            "role `{name}` is built in and cannot be deleted"
+        )));
+    }
+    let before = Plan::current(g).await?;
+    let authority = authority(g, &before, actor).await?;
+    refuse_nothing(&authority)?;
+    if let Authority::Limited(held) = &authority {
+        match beyond(g, &before, held, name) {
+            Some(ADMIN_ROLES_ONLY_BY_ADMINS) => {
+                return Err(Error::access_denied(ADMIN_ROLE_DELETE));
+            }
+            Some(_) => return Err(Error::access_denied(ROLE_CHANGE_BEYOND_ACTOR)),
+            None => {}
+        }
+    }
+    let mut plan = before.clone();
+    plan.roles.retain(|planned| planned.name != name);
+    plan.grants.remove(name);
+    if let Some(actor) = actor.user_id() {
+        let was_admin = matches!(authority, Authority::Full);
+        let is_admin = plan.actor(g, actor).await?.is_some_and(|(admin, _)| admin);
+        if was_admin && !is_admin {
+            return Err(Error::conflict(SELF_DEMOTE));
+        }
+        if !plan.keeps(g, actor, keep).await? {
+            return Err(Error::conflict(SELF_LOCKOUT));
+        }
+    }
+    plan.keeps_the_site(g, &before, None).await?;
+    let grants = before.grants.get(name).cloned().unwrap_or_default();
+    g.roles.delete(&g.witness(), name).await?;
+    g.record(
+        actor,
+        "role.delete",
+        Target::role(name),
+        json!({ "before": role, "grants": grants }),
+    )
+    .await?;
+    lock.release().await?;
+    Ok(role)
+}
+
+/// Start a sign-up ([`UserService::start_registration`]) through the gate, from the mail
+/// worker's request job (seventh review X8): it creates a pending account or issues a fresh
+/// confirmation link, each audited (`user.sign_up`, `user.verification_link`) as the
+/// self-service actor. The answer is what the requester sees; the notice goes to the
+/// application's notifier, after the change is committed only.
+pub async fn start_registration(
+    governance: &Governance,
+    sign_up: corlith_auth::SignUp,
+) -> Result<corlith_auth::RequestOutcome> {
+    let lock = governance.lock().await?;
+    let requested = lock
+        .users
+        .start_registration(&lock.witness(), sign_up, None)
+        .await?;
+    record_request(governance, &lock, requested.effect).await?;
+    record_pruned(&lock, requested.pruned).await?;
+    lock.release().await?;
+    Ok(requested.outcome)
+}
+
+/// Start a password reset ([`UserService::start_password_reset`]) through the gate, from the
+/// mail worker's request job: a reset link issued to an account is audited
+/// (`user.reset_link`).
+pub async fn start_password_reset(
+    governance: &Governance,
+    email: &str,
+) -> Result<corlith_auth::RequestOutcome> {
+    let lock = governance.lock().await?;
+    let requested = lock
+        .users
+        .start_password_reset(&lock.witness(), email, None)
+        .await?;
+    record_request(governance, &lock, requested.effect).await?;
+    lock.release().await?;
+    Ok(requested.outcome)
+}
+
+/// How many records of one self-service request action (`user.sign_up`,
+/// `user.verification_link`, `user.reset_link`) one process writes one by one per hour
+/// (eighth review Y9): the rest are counted and recorded together as one
+/// `user.self_service_summary` row, so a flood of requests within the admission buckets does
+/// not grow the hash-chained audit by a row per request.
+pub const SELF_SERVICE_AUDIT_PER_HOUR: u64 = 100;
+
+/// How many records of one self-service action about one *active* account one process writes
+/// one by one per hour, beside the per-action cap (ninth review Z8). The auth flow sends an
+/// address at most a few links an hour, so this is never reached by a real user's requests.
+pub const SELF_SERVICE_AUDIT_PER_ACCOUNT: u64 = 10;
+
+/// How many account ids a `user.self_service_summary` record names per action.
+pub const SELF_SERVICE_SUMMARY_IDS: usize = 20;
+
+/// The audit record of what a self-service request wrote (nothing for no write): one by one
+/// up to [`SELF_SERVICE_AUDIT_PER_HOUR`] per action and hour, then counted (eighth review Y9).
+async fn record_request(
+    governance: &Governance,
+    lock: &GovernanceLock,
+    effect: corlith_auth::RequestEffect,
+) -> Result<()> {
+    use corlith_auth::{RequestEffect, TokenPurpose};
+    let (user_id, action) = match effect {
+        RequestEffect::SignedUp { user_id } => (user_id, "user.sign_up"),
+        RequestEffect::LinkIssued {
+            user_id,
+            purpose: TokenPurpose::VerifyEmail,
+        } => (user_id, "user.verification_link"),
+        RequestEffect::LinkIssued { user_id, .. } => (user_id, "user.reset_link"),
+        _ => return Ok(()),
+    };
+    let hour = chrono::Utc::now().timestamp().div_euclid(3600);
+    let user = lock.users.get(user_id).await?;
+    let (one_by_one, earlier) = governance
+        .self_service
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .count(action, user.id, user.is_active(), hour);
+    if let Some(earlier) = earlier {
+        record_uncounted(lock, earlier).await?;
+    }
+    if !one_by_one {
+        return Ok(());
+    }
+    lock.record(
+        &Actor::token_holder(),
+        action,
+        Target::user(&user),
+        json!({ "status": user.status }),
+    )
+    .await
+}
+
+/// Delete the unconfirmed sign-ups that are over ([`UserService::prune_sign_ups`]) through the
+/// gate, on the mail module's schedule whether or not sign-up is open (seventh review X10).
+/// Audited as the system when anything was deleted (`user.sign_ups_pruned`).
+pub async fn prune_sign_ups(ctx: &AppContext) -> Result<u64> {
+    let lock = ctx.governance.lock().await?;
+    let pruned = lock.users.prune_sign_ups(&lock.witness()).await?;
+    record_pruned(&lock, pruned).await?;
+    // The self-service requests only counted so far (eighth review Y9).
+    let uncounted = ctx
+        .governance
+        .self_service
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .take();
+    if let Some(uncounted) = uncounted {
+        record_uncounted(&lock, uncounted).await?;
+    }
+    lock.release().await?;
+    Ok(pruned)
+}
+
+/// One `user.self_service_summary` record: how many self-service request records of each
+/// action were counted instead of written one by one, since `hour` began (eighth review Y9).
+async fn record_uncounted(
+    lock: &GovernanceLock,
+    (hour, counted, samples): Uncounted,
+) -> Result<()> {
+    let since = chrono::DateTime::from_timestamp(hour.saturating_mul(3600), 0)
+        .map(|at| at.to_rfc3339())
+        .unwrap_or_default();
+    lock.record(
+        &Actor::system(),
+        "user.self_service_summary",
+        Target::config("accounts"),
+        json!({
+            "since": since,
+            "per_hour_one_by_one": SELF_SERVICE_AUDIT_PER_HOUR,
+            "per_account_one_by_one": SELF_SERVICE_AUDIT_PER_ACCOUNT,
+            "counted": counted,
+            // Some of the accounts concerned, to start an investigation from.
+            "accounts": samples,
+        }),
+    )
+    .await
+}
+
+/// The audit record of deleted sign-ups that were over (nothing when none were).
+async fn record_pruned(lock: &GovernanceLock, pruned: u64) -> Result<()> {
+    if pruned == 0 {
+        return Ok(());
+    }
+    lock.record(
+        &Actor::system(),
+        "user.sign_ups_pruned",
+        Target::config("accounts"),
+        json!({ "deleted": pruned }),
+    )
+    .await
+}
+
+/// Finish a sign-up ([`UserService::verify_email`]) through the gate: the token proves
+/// the address; the account becomes active with the username and password its holder
+/// chose. Audited. `client_ip` is the requester's, for the redemption budget.
+pub async fn verify_email(
+    ctx: &AppContext,
+    token: &str,
+    username: &str,
+    password: &str,
+    client_ip: Option<std::net::IpAddr>,
+) -> Result<User> {
+    let actor = Actor::token_holder();
+    // Everything that does not need the lock comes first: the redemption budgets, a token
+    // that cannot be redeemed (so a flood of bogus ones never takes, or queues for, the gate),
+    // the claim that lets only one redemption of a token hash, and the hashing itself (fifth
+    // review V5, seventh review X3).
+    let prepared = ctx
+        .users
+        .prepare_verification(token, username, password, client_ip)
+        .await?;
+    let lock = ctx.governance.lock().await?;
+    let user = lock
+        .users
+        .verify_email_prepared(&lock.witness(), token, username, password, prepared)
+        .await?;
+    lock.record(
+        &actor,
+        "user.verify_email",
+        Target::user(&user),
+        json!({ "status": user.status }),
+    )
+    .await?;
+    lock.release().await?;
+    Ok(user)
+}
+
+/// Finish a password reset ([`UserService::reset_password`]) through the gate. Audited.
+pub async fn reset_password(
+    ctx: &AppContext,
+    token: &str,
+    password: &str,
+    client_ip: Option<std::net::IpAddr>,
+) -> Result<User> {
+    let actor = Actor::token_holder();
+    // As `verify_email`: budgets, bogus tokens, the claim and the hash, before the lock.
+    let prepared = ctx.users.prepare_reset(token, password, client_ip).await?;
+    let lock = ctx.governance.lock().await?;
+    let user = lock
+        .users
+        .reset_password_prepared(&lock.witness(), token, password, prepared)
+        .await?;
+    lock.record(
+        &actor,
+        "user.password_reset",
+        Target::user(&user),
+        json!({ "password_changed": true }),
+    )
+    .await?;
+    lock.release().await?;
+    Ok(user)
+}
+
+/// The authority of `actor` now, outside the lock (for reads such as an export).
+pub async fn authority_now(ctx: &AppContext, actor: &Actor) -> Result<Authority> {
+    Ok(match &actor.kind {
+        ActorKind::Operator | ActorKind::System => Authority::Full,
+        ActorKind::User(id) => {
+            let principal = ctx.access.principal_for(Some(*id)).await?;
+            if !principal.is_authenticated() {
+                Authority::Nothing
+            } else if principal.is_admin {
+                Authority::Full
+            } else {
+                Authority::Limited(principal.permissions)
+            }
+        }
+        ActorKind::Anonymous | ActorKind::Plugin(_) | ActorKind::TokenHolder => Authority::Nothing,
+    })
+}
+
+/// Import configuration `documents` (see [`crate::config_transfer`] for the namespace
+/// rules) through the gate: under the lock, in one transaction with its audit record and
+/// with the grants of bundles it deletes retired. With `dry_run` nothing changes and only
+/// what would change is returned (the same checks run). Content problems are reported on
+/// the `archive` field; a document of a namespace the actor does not administer is
+/// refused with access denied.
+pub async fn import_config(
+    ctx: &AppContext,
+    actor: &Actor,
+    mut documents: crate::config_transfer::Documents,
+    dry_run: bool,
+) -> Result<corlith_entity::ImportSummary> {
+    use crate::config_transfer::{
+        check_namespaces, check_plugin_settings, on_archive, restore_secrets, stage,
+    };
+    // Who may import what is decided first (and again under the lock).
+    check_namespaces(&authority_now(ctx, actor).await?, &documents)?;
+    // Under the lock with the plugin state this process holds being the stored one: no
+    // plugin can change (that takes the lock too) between the settings check and the write.
+    let lock = plugins::lock_with_current_plugins(ctx).await?;
+    let g = &lock;
+    let plan = Plan::current(g).await?;
+    let authority = authority(g, &plan, actor).await?;
+    refuse_nothing(&authority)?;
+    check_namespaces(&authority, &documents)?;
+    check_plugin_settings(ctx, &documents, &ctx.plugins.manager().list().await?)?;
+    let config = ctx.config.on(g.db());
+    let stored = config.list("").await?;
+    // Text formats: widening one needs full authority, as in the admin.
+    crate::text::check_import(&authority, &documents.0, &stored)?;
+    // Presentations and entry forms against the bundles they describe (imported or stored).
+    crate::display::check_import(&ctx.display, &documents.0, &stored)?;
+    restore_secrets(ctx, &mut documents, &stored)?;
+    let dir = stage(&authority, &documents, &stored)?;
+    if dry_run {
+        let mut summary = config.diff_dir(dir.path()).await.map_err(on_archive)?;
+        // The same refusals as the import itself (sixth review W7), and its warnings.
+        drop(config);
+        summary.warnings = plugins::bundle_changes(
+            ctx,
+            &summary.deleted,
+            &summary.updated,
+            &stored,
+            &documents.0,
+        )
+        .await?
+        .0;
+        return Ok(summary);
+    }
+    let (mut summary, events) = config
+        .import_from_dir_deferred(dir.path())
+        .await
+        .map_err(on_archive)?;
+    drop(config);
+    // A bundle plugins restrict is not deleted, nor a field of it, by an import either (fifth
+    // review V2, sixth review W7: the refusal rolls the whole import back with the lock); plugins
+    // not running that would restrict it get the change recorded against them.
+    let (warnings, changes) = plugins::bundle_changes(
+        ctx,
+        &summary.deleted,
+        &summary.updated,
+        &stored,
+        &documents.0,
+    )
+    .await?;
+    summary.warnings = warnings;
+    let noted = ctx.plugins.note_while_dormant(lock.db(), &changes).await?;
+    // Grants of deleted bundles' permissions are retired with them.
+    let deleted_bundles: BTreeSet<String> = summary
+        .deleted
+        .iter()
+        .filter_map(|name| name.strip_prefix("bundle."))
+        .map(|bundle| format!("{bundle}."))
+        .collect();
+    if !deleted_bundles.is_empty() {
+        lock.revoke_retired(
+            actor,
+            |permission| {
+                deleted_bundles
+                    .iter()
+                    .any(|prefix| permission.starts_with(prefix.as_str()))
+            },
+            "bundle deleted by a configuration import",
+        )
+        .await?;
+    }
+    // Grants of deleted text formats' permissions too (ninth review Z5): a format recreated
+    // later under the same name starts with no grants, rather than reviving old ones unseen.
+    let deleted_formats: BTreeSet<String> = summary
+        .deleted
+        .iter()
+        .filter_map(|name| name.strip_prefix(crate::text::FORMAT_PREFIX))
+        .map(|format| format!("{}{format}.use", crate::text::FORMAT_PREFIX))
+        .collect();
+    if !deleted_formats.is_empty() {
+        lock.revoke_retired(
+            actor,
+            |permission| deleted_formats.contains(permission),
+            "text format deleted by a configuration import",
+        )
+        .await?;
+    }
+    // The formats' permissions as imported, and grants they now forbid revoked, in this
+    // transaction (ninth review Z6).
+    if summary
+        .created
+        .iter()
+        .chain(&summary.updated)
+        .chain(&summary.deleted)
+        .any(|name| name.starts_with(crate::text::FORMAT_PREFIX))
+    {
+        ctx.text.declare_from(lock.db()).await?;
+        revoke_forbidden_locked(&lock, actor).await?;
+    }
+    if !summary.is_empty() {
+        lock.record(
+            actor,
+            "config.import",
+            Target::config("configuration"),
+            json!({
+                "created": summary.created,
+                "updated": summary.updated,
+                "deleted": summary.deleted,
+            }),
+        )
+        .await?;
+    }
+    lock.release().await?;
+    drop(noted);
+    // After the commit: other readers see the new structure when the events arrive.
+    events.fire().await;
+    ctx.entity_access.sync_permissions().await?;
+    let formats: Vec<String> = [&summary.created, &summary.updated, &summary.deleted]
+        .into_iter()
+        .flatten()
+        .filter(|name| name.starts_with(crate::text::FORMAT_PREFIX))
+        .cloned()
+        .collect();
+    if !formats.is_empty() {
+        crate::text::after_change(ctx, &formats).await;
+    }
+    Ok(summary)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn restricted_permissions_and_the_implicit_roles() {
+        let open = Permission::new("p", "a.b", "Open");
+        let restricted = Permission::new("p", "a.c", "Restricted").restricted();
+        assert_eq!(grant_refusal(ANONYMOUS_ROLE, &open), None);
+        assert_eq!(
+            grant_refusal(ANONYMOUS_ROLE, &restricted),
+            Some(ANONYMOUS_RESTRICTED)
+        );
+        assert_eq!(grant_refusal(AUTHENTICATED_ROLE, &restricted), None);
+        assert!(needs_confirmation(AUTHENTICATED_ROLE, &restricted));
+        assert!(!needs_confirmation(AUTHENTICATED_ROLE, &open));
+        assert!(!needs_confirmation("editor", &restricted));
+    }
+
+    #[test]
+    fn implicit_roles_are_not_assignable() {
+        let role = |name: &str| Role {
+            name: name.to_owned(),
+            label: name.to_owned(),
+            weight: 0,
+            is_admin: false,
+            locked: false,
+        };
+        let roles = [
+            role(ANONYMOUS_ROLE),
+            role(AUTHENTICATED_ROLE),
+            role("editor"),
+        ];
+        let names: Vec<&str> = assignable(&roles).map(|r| r.name.as_str()).collect();
+        assert_eq!(names, ["editor"]);
+        let mut errors = ValidationErrors::new();
+        check_assignable(&roles, &["editor".into(), "anonymous".into()], &mut errors);
+        assert_eq!(errors.get("roles").len(), 1);
+    }
+
+    #[test]
+    fn actors_and_sources() {
+        let id = Uuid::now_v7();
+        assert_eq!(Actor::user(id).user_id(), Some(id));
+        assert_eq!(Actor::user(id).source(), Source::Admin);
+        assert_eq!(Actor::operator().source(), Source::Cli);
+        assert!(Actor::operator().is_unlimited() && Actor::system().is_unlimited());
+        assert!(!Actor::user(id).is_unlimited());
+        let plugin = Actor::plugin(MachineName::new("p").expect("name"));
+        assert_eq!(plugin.source(), Source::Plugin);
+        assert_eq!(plugin.user_id(), None);
+        assert_eq!(
+            Actor::operator().via(Source::Import).source(),
+            Source::Import
+        );
+        assert_eq!(
+            Actor::principal(&corlith_auth::Principal::default()).user_id(),
+            None
+        );
+        for source in Source::ALL {
+            assert!(!source.as_str().is_empty());
+        }
+        assert_eq!(Actor::system().to_string(), "system");
+        assert_eq!(truncate("abcdef", 3), "abc");
+    }
+}

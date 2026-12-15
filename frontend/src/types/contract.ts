@@ -1,0 +1,1553 @@
+/**
+ * The page contract between the server and the frontend, mirroring `docs/PAGES.md`.
+ * Change both sides together. Pages import their prop types from here and nowhere else.
+ */
+import type { UiDocument } from "./ui-document";
+
+// ---------------------------------------------------------------------------------------
+// Shared props (present on every page)
+// ---------------------------------------------------------------------------------------
+
+export type FlashLevel = "success" | "info" | "warning" | "error";
+
+export interface FlashMessage {
+  level: FlashLevel;
+  message: string;
+}
+
+export interface CurrentUser {
+  id: string;
+  username: string;
+  email: string;
+}
+
+export interface Auth {
+  user: CurrentUser | null;
+  roles: string[];
+  /** Empty for admins; check `is_admin` first. */
+  permissions: string[];
+  is_admin: boolean;
+}
+
+export interface MenuItem {
+  label: string;
+  href: string;
+  icon?: string;
+  children?: MenuItem[];
+}
+
+/**
+ * Validation errors: the first message per submitted field name (`fields.<name>` for entity
+ * fields). `{}` when valid.
+ */
+export type ValidationErrors = Record<string, string>;
+
+// A type alias (not an interface) so it is assignable to Inertia's `PageProps` index type.
+export type SharedProps = {
+  site: { name: string };
+  auth: Auth;
+  errors: ValidationErrors;
+  /** Previous form input; only present after a validation failure. */
+  old?: Record<string, unknown>;
+  /** Admin navigation, already filtered by access. */
+  menu: MenuItem[];
+};
+
+/**
+ * Page-level flash data (Inertia's `page.flash`, not a prop): messages shown once.
+ */
+export interface PageFlash {
+  messages?: FlashMessage[];
+}
+
+// ---------------------------------------------------------------------------------------
+// Shared shapes
+// ---------------------------------------------------------------------------------------
+
+export interface Paginated<T> {
+  items: T[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+/** The twelve built-in field types; plugins may register others. */
+export type BuiltinFieldType =
+  | "text"
+  | "long_text"
+  | "formatted_text"
+  | "integer"
+  | "decimal"
+  | "boolean"
+  | "datetime"
+  | "email"
+  | "url"
+  | "list"
+  | "entity_reference"
+  | "file"
+  | "image"
+  | "json";
+
+export interface FieldDefinition {
+  name: string;
+  label: string;
+  description: string;
+  /** A {@link BuiltinFieldType} or a custom type name. */
+  field_type: string;
+  required: boolean;
+  /** `null` = unlimited; `1` = single value. */
+  cardinality: number | null;
+  /** e.g. `{ max_length }`, `{ allowed_values }`, `{ target_type, target_bundles }`. */
+  settings: Record<string, unknown>;
+}
+
+export interface Bundle {
+  entity_type: string;
+  name: string;
+  label: string;
+  description: string;
+  fields: FieldDefinition[];
+}
+
+export interface EntitySummary {
+  id: string;
+  entity_type: string;
+  bundle: string;
+  title: string;
+  published: boolean;
+  /** Owner username. */
+  owner: string | null;
+  updated_at: string;
+}
+
+export interface Entity extends EntitySummary {
+  revision_id: string;
+  created_at: string;
+  /** Single value, or array when cardinality != 1. */
+  fields: Record<string, unknown>;
+}
+
+/** `pending`: a self-registration whose address is not confirmed yet. */
+export type UserStatus = "active" | "blocked" | "pending";
+
+export interface UserSummary {
+  id: string;
+  username: string;
+  email: string;
+  status: UserStatus;
+  roles: string[];
+  last_login_at: string | null;
+}
+
+export interface RoleOption {
+  name: string;
+  label: string;
+}
+
+export interface RoleInfo extends RoleOption {
+  is_admin: boolean;
+}
+
+export interface PermissionInfo {
+  id: string;
+  title: string;
+  description: string;
+  restricted: boolean;
+  provider: string;
+  /** Role name → why this permission can never be granted to that role. */
+  unavailable: Record<string, string>;
+}
+
+export interface RoleRow {
+  name: string;
+  label: string;
+  weight: number;
+  is_admin: boolean;
+  /** Built in: cannot be deleted, and its administrator flag cannot change. */
+  locked: boolean;
+}
+
+export interface ImportPreview {
+  /** SHA-256 of the previewed archive; the apply request must name it. */
+  digest: string;
+  created: string[];
+  updated: string[];
+  deleted: string[];
+}
+
+export interface Revision {
+  id: string;
+  title: string;
+  author: string | null;
+  message: string;
+  created_at: string;
+  current: boolean;
+}
+
+export type PluginStatus = "installed" | "enabled" | "disabled" | "needs_review";
+/** Signature combined with the installed files' integrity: `modified` voids any signature. */
+export type PluginTrust = "trusted" | "untrusted_key" | "unsigned" | "modified";
+export type PluginIntegrity = "intact" | "modified" | "missing";
+
+export interface PluginRequirement {
+  id: string;
+  /** Semver requirement, e.g. `^1.2`. */
+  requirement: string;
+  installed: string | null;
+  enabled: boolean;
+  /** Installed, enabled and in range. */
+  satisfied: boolean;
+}
+
+export interface PluginVersion {
+  version: string;
+  current: boolean;
+  /** The rollback target. */
+  previous: boolean;
+  trust: PluginTrust;
+  granted: string[];
+  /** The restrictions activating this version would remove from the running one (empty: none). */
+  removes: string[];
+}
+
+export interface PluginCapability {
+  id: string;
+  description: string;
+  /** Reaches data or systems beyond the plugin's own. */
+  sensitive: boolean;
+  granted: boolean;
+}
+
+/** A hook as the consent screen shows it. */
+export interface PluginHook {
+  name: string;
+  /** What the plugin sees and can change, or why it is refused. */
+  description: string;
+  /** Whether its reply counts with the requested capabilities (`false`: read only). */
+  influences: boolean;
+  /** Why the plugin cannot have this hook; it will not start until resolved. */
+  problem: string | null;
+}
+
+export interface PluginPermission {
+  id: string;
+  title: string;
+  description: string;
+  restricted: boolean;
+}
+
+export interface PluginDeclaredRoute {
+  method: string;
+  /** Under the plugin's mount, e.g. `/plugins/hello/greet`. */
+  path: string;
+  permission: string;
+}
+
+export type PluginSettingKind = "string" | "integer" | "number" | "boolean";
+
+export interface PluginSetting {
+  name: string;
+  title: string;
+  description: string;
+  required: boolean;
+  set: boolean;
+  /** The declared type of the setting. */
+  kind: PluginSettingKind;
+  /** The value the plugin sees (stored, else its default); `null` when it has none. */
+  value: string | number | boolean | null;
+}
+
+/** `PUT /admin/plugins/{id}/settings`: `null` reverts a setting to its default. Errors are
+ * keyed `settings.<name>`. */
+export interface SavePluginSettingsPayload {
+  settings: Record<string, string | number | boolean | null>;
+  /** Required (error keyed `password`) for a plugin whose `removal` is not empty: its
+   * settings can switch its restrictions off. */
+  password?: string;
+}
+
+export interface PluginStorage {
+  keys: number;
+  bytes: number;
+  max_keys: number;
+  max_bytes: number;
+}
+
+export interface PluginRoute {
+  path: string;
+  label: string;
+}
+
+export interface PluginInfo {
+  id: string;
+  name: string;
+  version: string;
+  description: string;
+  author: string;
+  status: PluginStatus;
+  /** Loaded and handling hooks and requests. */
+  active: boolean;
+  trust: PluginTrust;
+  integrity: PluginIntegrity;
+  /** Plugin interface version the component was built against. */
+  api_version: string;
+  deprecations: string[];
+  capabilities: PluginCapability[];
+  /** Links into `Admin/Plugins/Page`. */
+  routes: PluginRoute[];
+  requires: PluginRequirement[];
+  /** Enabled plugins depending on this one: they block disabling or uninstalling it. */
+  dependents: string[];
+  /** Every installed version, lowest first. */
+  versions: PluginVersion[];
+  /** The manifest's digest, shown for reference. */
+  manifest_sha256: string;
+  /** Consent is bound to this digest (the whole package and its signer): sent back with the grant. */
+  consent_sha256: string;
+  hooks: PluginHook[];
+  permissions: PluginPermission[];
+  declared_routes: PluginDeclaredRoute[];
+  settings: PluginSetting[];
+  /** Fingerprints of the previous and current publisher keys (`null`: unsigned). */
+  publisher_change: { previous: string | null; current: string | null } | null;
+  /** Components listed by the package's SBOM (`null`: it carries none). */
+  sbom_components: number | null;
+  /** Stopped by the circuit breaker after repeated faults. */
+  suspended: boolean;
+  /** Key/value usage against the plugin's quota. */
+  storage: PluginStorage | null;
+  /** A version staged for review beside this (running) one: it keeps running until the
+   * update is approved or discarded. */
+  candidate: PluginCandidate | null;
+  /** It restricts access, listings, saves or deletions (or declares itself so). */
+  security_critical: boolean;
+  /** Set while it is meant to be enabled but is held (not running) with its restrictions
+   * still denying in its place: why. */
+  held: string | null;
+  /** What disabling or uninstalling it removes, itemised (empty unless security-critical):
+   * the confirmation sends back exactly these as `confirm_restrictions`. */
+  removal: string[];
+  /** The sentence the disable/uninstall confirmation shows. */
+  disable_warning: string | null;
+  /** The version `removal` describes: the confirmation is bound to it (another version is refused). */
+  removal_version: string;
+  /** The consent digest of that version, sent back with the confirmation. */
+  removal_consent_sha256: string;
+  /** The restrictions enabling this version removes (what its recent versions restricted and
+   * it does not): the consent dialog lists them and sends them back as `acknowledge_removed`. */
+  removed_restrictions: string[];
+  /** Earlier versions it can be recovered to: only while it is held after a publisher key
+   * revocation (otherwise empty). */
+  recoverable: RecoverableVersion[];
+}
+
+/** An installed version a held plugin may be recovered to. */
+export interface RecoverableVersion {
+  version: string;
+  /** The digest recorded at install: the decision names it. */
+  contents_sha256: string;
+  /** It is the version that is held now. */
+  current: boolean;
+  /** Its own signer is revoked too. */
+  signer_revoked: boolean;
+  restrictions: string[];
+  /** What recovering it removes: the decision must list exactly these (`accept_removed`). */
+  removes: string[];
+}
+
+/** A publisher (signing) key the site trusts or has revoked. */
+export interface PublisherKey {
+  /** 64 lowercase hex digits. */
+  key: string;
+  fingerprint: string;
+  /** The `plugins.trusted_keys` scope (`null`: any id, or not trusted). */
+  scope: string | null;
+  /** Trusted by the site's settings. */
+  trusted: boolean;
+  /** Why it was revoked (`null`: not revoked). Revocation is permanent. */
+  revoked: string | null;
+}
+
+/** What a consent dialog shows and binds the grant to: a plugin's own version or a staged update. */
+export type PluginConsentSubject = Pick<
+  PluginInfo,
+  | "id"
+  | "name"
+  | "version"
+  | "trust"
+  | "capabilities"
+  | "hooks"
+  | "permissions"
+  | "declared_routes"
+  | "settings"
+  | "publisher_change"
+  | "sbom_components"
+  | "manifest_sha256"
+  | "consent_sha256"
+  | "security_critical"
+  | "removed_restrictions"
+>;
+
+/** A version staged for review beside the running one. */
+export interface PluginCandidate extends PluginConsentSubject {
+  /** Why it needs review, one sentence each. */
+  reasons: string[];
+  /** RFC 3339 time from which it may activate: it only waits for the site's minimum release age. */
+  soak_until: string | null;
+  /** Set when this is a version the system rolled back after it failed its probation: why. */
+  rolled_back: string | null;
+}
+
+export interface PluginDraft {
+  summary: string;
+  requested_capabilities: { capability: string; reason: string }[];
+  /** Crates the draft declares besides the SDK (from the allow-list). */
+  dependencies: { name: string; features: string[] }[];
+  /** For a customisation: how its capabilities differ from the original's. */
+  capability_changes: { kept: string[]; removed: string[]; added: string[] } | null;
+  warnings: string[];
+  files: { path: string; content: string }[];
+}
+
+// ---------------------------------------------------------------------------------------
+// Per-page props (page-specific part; every page also receives SharedProps)
+// ---------------------------------------------------------------------------------------
+
+export interface DashboardProps {
+  stats: { content: number; users: number; plugins: number };
+  recent: EntitySummary[];
+  /** Configuration the running site found unsafe (for example requests through a proxy it was not told about). */
+  warnings: string[];
+}
+
+export interface ContentIndexProps {
+  entity_type: string;
+  bundles: Bundle[];
+  items: Paginated<EntitySummary>;
+  filters: { bundle: string; status: string; q: string };
+}
+
+export interface ContentFormProps {
+  bundle: Bundle;
+  entity: Entity | null;
+  /** The entry form the item is edited in: what it offers, in order. */
+  entry_form: EntryFormOffer;
+  /** For fields with a term input: the term set and its terms. */
+  terms: FormTerms;
+  /** Every text format, each marked with whether the user may write in it. */
+  text_formats: TextFormatChoice[];
+  /** The files its file and image fields reference, by id. */
+  media: Record<string, FileView>;
+  upload: UploadRules;
+  /** The item's alias and its content type's pattern (content items only). */
+  path?: ContentPathState | null;
+  meta?: ContentMetaState | null;
+  /** Menus the user may add the item to (only with `menus.administer`). */
+  menus?: MenuChoice[] | null;
+  menu_link?: ContentMenuLink | null;
+}
+
+export interface ContentRevisionsProps {
+  entity: EntitySummary;
+  revisions: Revision[];
+}
+
+/** One referencing entity on `Admin/Content/References`. */
+export interface ReferrerView {
+  id: string;
+  entity_type: string;
+  bundle: string;
+  title: string;
+  /** The referencing field. */
+  field: string;
+  /** Edit page, when the user may edit it. */
+  edit_url: string | null;
+}
+
+export interface ContentReferencesProps {
+  entity: EntitySummary;
+  referrers: ReferrerView[];
+  /** Referrers the user may not view (only counted). */
+  hidden: number;
+}
+
+/** One result of `GET /admin/references` (the reference picker). */
+export interface ReferenceCandidate {
+  id: string;
+  title: string;
+  bundle: string;
+  published: boolean;
+}
+
+export interface StructureIndexProps {
+  entity_types: { name: string; label: string; bundles: Bundle[] }[];
+}
+
+export interface FieldTypeOption {
+  name: string;
+  label: string;
+}
+
+export interface StructureFormProps {
+  entity_type: string;
+  bundle: Bundle | null;
+  field_types: FieldTypeOption[];
+}
+
+export interface PeopleIndexProps {
+  users: Paginated<UserSummary>;
+  filters: { q: string };
+  /** Public sign-up is open, so a pending sign-up's link can be sent again. */
+  registration_open: boolean;
+}
+
+/** One recorded change of authority (`Admin/Audit/Index`). */
+export interface AuditEntry {
+  id: string;
+  at: string;
+  /** `admin`, `cli`, `import`, `system`, `self-service`, `plugin` or `api`. */
+  source: string;
+  /** `user`, `operator`, `system`, `plugin`, `token` or `anonymous`. */
+  actor_kind: string;
+  actor_id: string | null;
+  actor_name: string;
+  /** E.g. `user.update`, `role.grants`, `config.import`. */
+  action: string;
+  target_kind: string;
+  target: string;
+  /** Before/after summary of the change. */
+  summary: unknown;
+  /** Position in the hash chain (`null`: written before the chain existed). */
+  seq: number | null;
+  /** Client address of a request-path change, when known. */
+  ip: string | null;
+  /** Digest of the session of a request-path change (never the session id). */
+  session: string | null;
+}
+
+/** The verification of the audit log's hash chain (`Admin/Audit/Index`). */
+export interface AuditChain {
+  intact: boolean;
+  problem: string | null;
+  records: number;
+  unchained: number;
+  head_seq: number | null;
+  head_hash: string | null;
+}
+
+export interface AuditIndexProps {
+  entries: Paginated<AuditEntry>;
+  filters: { action: string; source: string; q: string };
+  /** Action families offered as a filter (`user.`, `role.`, `config.`, `plugin.`, `bundle.`, `job.`, `cache.`). */
+  actions: string[];
+  sources: string[];
+  chain: AuditChain;
+}
+
+export interface PeopleFormProps {
+  user: Pick<UserSummary, "id" | "username" | "email" | "status" | "roles"> | null;
+  roles: RoleOption[];
+}
+
+export interface PermissionsProps {
+  roles: RoleInfo[];
+  permissions: PermissionInfo[];
+  /** Role name → granted permission ids. */
+  grants: Record<string, string[]>;
+  /** Roles to which newly granting a restricted permission needs confirmation. */
+  confirm_restricted_roles: string[];
+}
+
+export interface RolesIndexProps {
+  roles: RoleRow[];
+  /** Whether the visitor may change administrator flags (administrators only). */
+  can_set_admin: boolean;
+}
+
+export interface RoleFormProps {
+  role: RoleRow | null;
+  can_set_admin: boolean;
+}
+
+export interface PluginsIndexProps {
+  plugins: PluginInfo[];
+  allow_unsigned: boolean;
+  /** Largest package the upload accepts, in bytes. */
+  max_upload_bytes: number;
+  /** Every trusted key and every revoked one, revoked ones marked. */
+  publisher_keys: PublisherKey[];
+  /** Whether the publisher ledger is authenticated by `plugins.ledger_key` (kept outside the database); `false` is shown as a warning. */
+  ledger_authenticated: boolean;
+  /** A configured ledger key was not adopted at start (entries beyond the exported head) and waits for `corlith plugin ledger-adopt`; plugins are held meanwhile. */
+  ledger_adoption_pending: boolean;
+}
+
+export interface PluginPageProps {
+  plugin: { id: string; name: string };
+  document: UiDocument;
+}
+
+export interface ConfigProps {
+  /** The site settings (not `site`: that shared prop belongs to the kernel). */
+  site_settings: { name: string; front_page_bundle: string };
+  export_available: boolean;
+  /** Set after an archive was uploaded for preview. */
+  import_preview: ImportPreview | null;
+  /** Largest configuration archive the import accepts, in bytes. */
+  max_archive_bytes: number;
+}
+
+export interface AssistantProps {
+  configured: boolean;
+  draft: PluginDraft | null;
+}
+
+export interface SiteHomeProps {
+  /** Each item's fields are only those the visitor may see and its tree shows. */
+  items: Paginated<Entity>;
+  /** Item id → the address to link it with (its alias, else `/content/<id>`), also for the items the trees link to. */
+  urls: Record<string, string>;
+  /** Item id → its tree in the `summary` presentation. */
+  displays: Record<string, RenderTree>;
+  /** Rendered formatted text of the trees, by `markup` node key. */
+  markup: Record<string, SafeHtml>;
+  /** The files the trees show, by id. */
+  media: Record<string, FileView>;
+  layout?: Layout;
+}
+
+export interface SiteEntityProps {
+  bundle: Bundle;
+  /** Its fields are only those the visitor may see and its tree shows. */
+  entity: Entity;
+  /** The files its file and image fields show, by id. */
+  media: Record<string, FileView>;
+  /** The item in its `full` presentation. */
+  display: RenderTree;
+  /** Rendered formatted text of the tree, by `markup` node key. */
+  markup: Record<string, SafeHtml>;
+  /** Item id → address, for the items the tree links to. */
+  urls: Record<string, string>;
+  layout?: Layout;
+}
+
+export interface ErrorProps {
+  status: number;
+  message: string;
+}
+
+// ---------------------------------------------------------------------------------------
+// Form payloads (request bodies the pages send)
+// ---------------------------------------------------------------------------------------
+
+export interface LoginPayload {
+  identifier: string;
+  password: string;
+}
+
+/** Which account links the login page offers (`Auth/Login`). */
+export interface LoginProps {
+  accounts: { registration: boolean; password_reset: boolean };
+}
+
+/** `POST /register`: the address only (the username is chosen on the link's page). */
+export interface RegisterPayload {
+  email: string;
+}
+
+export interface ForgotPasswordPayload {
+  email: string;
+}
+
+/** The page a mailed link leads to (`Auth/Verify`, `Auth/ResetPassword`): the token from the URL, '' when it has none. */
+export interface TokenPageProps {
+  token: string;
+}
+
+export interface TokenPayload {
+  token: string;
+  /** `POST /verify` only: the username the link's holder chooses. */
+  username?: string;
+  password: string;
+  password_confirmation: string;
+}
+
+/** A suppressed address (`Admin/Mail/Index`). */
+export interface MailSuppression {
+  address: string;
+  reason: "bounce" | "complaint" | "manual";
+  created_at: string;
+}
+
+export interface MailIndexProps {
+  transport: {
+    kind: "smtp" | "log" | "custom";
+    /** Mail really leaves the site (false: it is only logged). */
+    configured: boolean;
+    host: string | null;
+    port: number | null;
+    tls: "start_tls" | "implicit" | "none" | null;
+    from: string;
+  };
+  accounts: { registration: boolean; password_reset: boolean };
+  queue: { queue: string; pending: number; running: number; dead: number };
+  suppressions: MailSuppression[];
+  paging: { offset: number; page_size: number; more: boolean };
+}
+
+export interface MailAddressPayload {
+  email: string;
+}
+
+export interface ContentPayload {
+  title: string;
+  published: boolean;
+  fields: Record<string, unknown>;
+  revision_id?: string;
+  path?: { alias: string; manual: boolean };
+  meta?: { title: string; description: string; noindex: boolean };
+  /** `null` removes the item's menu link; absent: unchanged. */
+  menu?: { menu: string; parent: string | null; title: string } | null;
+  /** The entry form the values were entered in (`default` when absent). */
+  entry_form?: string;
+}
+
+export interface UserPayload {
+  username: string;
+  email: string;
+  status: UserStatus;
+  roles: string[];
+  password?: string;
+}
+
+export interface PermissionsPayload {
+  grants: Record<string, string[]>;
+  /** Confirms newly granting restricted permissions to every signed-in user. */
+  confirm_restricted?: boolean;
+}
+
+export interface RolePayload {
+  /** Only when creating. */
+  name?: string;
+  label: string;
+  weight: number;
+  is_admin: boolean;
+}
+
+export interface EnablePluginPayload {
+  capabilities: string[];
+  /** `PluginInfo.consent_sha256` of what was reviewed. */
+  consent_sha256: string;
+  /** The administrator's current password (step-up: granting capabilities is an authority change). */
+  password: string;
+  /** `PluginInfo.removed_restrictions`, each acknowledged (exactly the list shown). */
+  acknowledge_removed: string[];
+}
+
+/** `POST /admin/plugins/{id}/approve`: make the staged update the running version. */
+export interface ApprovePluginPayload {
+  version: string;
+  capabilities: string[];
+  /** `PluginCandidate.consent_sha256` of what was reviewed. */
+  consent_sha256: string;
+  /** The administrator's current password (step-up). */
+  password: string;
+  /** `PluginCandidate.removed_restrictions`, each acknowledged (exactly the list shown). */
+  acknowledge_removed: string[];
+}
+
+export interface ActivatePluginPayload {
+  version: string;
+}
+
+/** `POST /admin/plugins/{id}/disable` and `DELETE /admin/plugins/{id}`: for a
+ * security-critical plugin exactly its `removal` items (as a set), bound to its
+ * `removal_version` and `removal_consent_sha256` (another version is refused on `plugin`),
+ * else `[]`. Errors are keyed `confirm_restrictions` and `confirm_version`. */
+export interface RemovePluginPayload {
+  confirm_restrictions: string[];
+  confirm_version?: string;
+  confirm_consent_sha256?: string;
+  /** The administrator's current password: required (error keyed `password`) when
+   * `removal` is not empty; removing a restriction needs full authority and the step-up. */
+  password?: string;
+}
+
+/** `POST /admin/plugins/{id}/recover` (administrators only): run a listed earlier version of a
+ * held plugin despite its revoked signer. Errors are keyed `version`, `plugin` (a digest or
+ * restriction list that is not the one shown), `reason` and `password`. */
+export interface RecoverPluginPayload {
+  version: string;
+  /** `RecoverableVersion.contents_sha256`. */
+  contents_sha256: string;
+  /** Exactly the version's `removes`, each acknowledged. */
+  accept_removed: string[];
+  reason: string;
+  /** The acting administrator's current password. */
+  password: string;
+}
+
+/** `POST /admin/plugins/keys/revoke` (administrators only). Errors are keyed `key`,
+ * `reason` and `password`. */
+export interface RevokeKeyPayload {
+  key: string;
+  reason: string;
+  /** The acting administrator's current password. */
+  password: string;
+}
+
+export interface ConfigPayload {
+  name: string;
+  front_page_bundle: string;
+}
+
+export interface AssistantPayload {
+  instructions: string;
+  plugin_id: string;
+}
+
+/**
+ * One line of `POST /admin/assistant/stream` (newline-delimited JSON): progress events
+ * while the model works, then exactly one `draft` or `error`.
+ */
+export type AssistantEvent =
+  | { type: "round"; round: number }
+  | { type: "text"; text: string }
+  | { type: "tool"; name: string }
+  | { type: "rejected"; round: number; problems: number }
+  | { type: "draft"; draft: PluginDraft }
+  | { type: "error"; code: string; message: string; fields: Record<string, string[]> };
+
+export type JobState = "pending" | "running" | "succeeded" | "dead" | "cancelled";
+
+export interface JobCount {
+  queue: string;
+  state: JobState;
+  count: number;
+}
+
+/** A job as administrators see it: never its payload, only its own redacted summary. */
+export interface JobRow {
+  id: string;
+  queue: string;
+  job_type: string;
+  state: JobState;
+  priority: number;
+  attempts: number;
+  max_attempts: number;
+  run_at: string;
+  created_at: string;
+  updated_at: string;
+  started_at: string | null;
+  finished_at: string | null;
+  lease_expires_at: string | null;
+  locked_by: string | null;
+  unique_key: string | null;
+  producer: string;
+  /** Redacted and bounded. */
+  last_error: string | null;
+  cancel_requested: boolean;
+  summary: unknown;
+  /** The payload was erased when the job finished (a sensitive job): it cannot be retried. */
+  payload_erased: boolean;
+  payload_bytes: number;
+}
+
+export interface ScheduleRow {
+  /** `<producer>/<name>`, e.g. `module:kernel/kernel.jobs_prune`. */
+  name: string;
+  /** The timing as stored, e.g. `every:3600000000us`. */
+  spec: string;
+  /** `null` until a scheduler has seen the schedule. */
+  next_at: string | null;
+  last_fired_at: string | null;
+  /** This server has it registered. */
+  registered: boolean;
+}
+
+export interface JobsIndexProps {
+  counts: JobCount[];
+  queues: string[];
+  states: JobState[];
+  jobs: Paginated<JobRow>;
+  filters: { state: string; queue: string; type: string };
+  schedules: ScheduleRow[];
+  /** What this server process has done since it started. */
+  metrics: { succeeded: number; retried: number; dead: number; recovered: number; schedules_fired: number };
+}
+
+export interface CachesIndexProps {
+  cache: {
+    backend: "none" | "memory" | "database" | "chain";
+    pages_enabled: boolean;
+    page_ttl_secs: number;
+    page_http_max_age_secs: number;
+    /** Invalidations that failed and are retried (`null`: everything is waiting for one). */
+    pending_invalidations: number | null;
+  };
+  /** What the page cache has done in this server process. */
+  pages: { hits: number; misses: number; bypassed: number };
+}
+
+// ---------------------------------------------------------------------------------------
+// Formatted text
+// ---------------------------------------------------------------------------------------
+
+/**
+ * Markup the server's text formats produced: sanitised, and safe **only as the content of
+ * an element**. It is an object, never a string, so it cannot be passed where a string goes
+ * (an attribute, a title, a meta tag); the one component that renders it is
+ * `components/FormattedText`.
+ */
+export interface SafeHtml {
+  readonly safe_html: string;
+}
+
+/** The stored value of a `formatted_text` field: what the author wrote, and its format. */
+export interface FormattedTextValue {
+  value: string;
+  format: string;
+}
+
+/** A format as the content form offers it. */
+export interface TextFormatChoice {
+  name: string;
+  label: string;
+  /** The user may write in it (others are shown for a stored value, never offered). */
+  permitted: boolean;
+}
+
+/** `POST /admin/text/preview { format, value }` answers this. */
+export interface TextPreview {
+  html: SafeHtml;
+}
+
+/** One filter of a format (`{ filter: "markdown", raw_html, tables, strikethrough }`, …). */
+export interface TextFilterConfig {
+  filter: string;
+  [option: string]: unknown;
+}
+
+export interface TextPolicy {
+  /** Element → the attributes it keeps. */
+  elements: Record<string, string[]>;
+  global_attributes: string[];
+  url_schemes: string[];
+  classes: Record<string, string[]>;
+  links: { nofollow: boolean; allow_target_blank: boolean; allow_relative: boolean };
+  heading_ids: boolean;
+  id_prefix: string;
+  /** Hosts whose HTTPS images are kept (besides the site's own), and the largest size. */
+  images: { hosts: string[]; max_dimension: number };
+}
+
+export interface TextLimits {
+  max_input_bytes: number;
+  max_output_bytes: number;
+  max_depth: number;
+  max_elements: number;
+}
+
+/** A text format as stored (`text.format.<name>`). */
+export interface TextFormatConfig {
+  name: string;
+  label: string;
+  version: number;
+  filters: TextFilterConfig[];
+  policy: TextPolicy;
+  limits: TextLimits;
+  trusted_only: boolean;
+}
+
+export interface TextFormatRow {
+  name: string;
+  label: string;
+  version: number;
+  /** Its permission is restricted: it keeps more than basic HTML. */
+  restricted: boolean;
+  trusted_only: boolean;
+  filters: TextFilterConfig[];
+  elements: number;
+  /** Roles that may use it (administrator roles always may). */
+  roles: string[];
+}
+
+export interface TextFormatsIndexProps {
+  formats: TextFormatRow[];
+}
+
+export interface TextFormatRole {
+  name: string;
+  label: string;
+  is_admin: boolean;
+  granted: boolean;
+  /** Why it can never be granted to this role (`null`: it can). */
+  unavailable: string | null;
+}
+
+export interface TextFormatsFormProps {
+  format: TextFormatConfig;
+  restricted: boolean;
+  roles: TextFormatRole[];
+  /** What a format may be configured with. */
+  universe: {
+    elements: { name: string; attributes: string[] }[];
+    global_attributes: string[];
+    url_schemes: string[];
+    filters: string[];
+    /** `text.image_hosts`: the only hosts a format may take images from. */
+    image_hosts: string[];
+    max_image_dimension: number;
+    limits_ceiling: TextLimits;
+  };
+  /** The user may make a format keep more (administrators only). */
+  can_loosen: boolean;
+  confirm_restricted_roles: string[];
+}
+
+// ---------------------------------------------------------------------------------------
+// Paths, menus and page metadata
+// ---------------------------------------------------------------------------------------
+
+/** One link of a navigation menu on a public page. */
+export interface NavLink {
+  id: string;
+  /** Text, never markup. */
+  title: string;
+  href: string;
+  /** http(s), mailto or tel elsewhere. */
+  external: boolean;
+  /** The page shown. */
+  active: boolean;
+  /** The page shown, or a link below this one. */
+  in_trail: boolean;
+  children: NavLink[];
+}
+
+export interface Breadcrumb {
+  title: string;
+  /** `null` for the page itself (the last crumb). */
+  href: string | null;
+}
+
+export interface PageMetadata {
+  title: string;
+  /** Plain text; empty: no tag. */
+  description: string;
+  noindex: boolean;
+  og: { title: string; description: string; type: "website" | "article"; url: string; site_name: string };
+}
+
+/** Public-page layout data (absent on the `Error` page). */
+export interface Layout {
+  /** Absolute, built from the configured base URL. */
+  canonical_url: string;
+  menus: Record<string, NavLink[]>;
+  breadcrumbs: Breadcrumb[];
+  meta: PageMetadata;
+}
+
+export interface ContentPathState {
+  alias: string;
+  manual: boolean;
+  /** The content type's alias pattern; empty when it has none. */
+  pattern: string;
+}
+
+export interface ContentMetaState {
+  title: string;
+  description: string;
+  noindex: boolean;
+}
+
+export interface MenuChoice {
+  name: string;
+  label: string;
+  /** Parents to choose from, in tree order. */
+  links: { id: string; title: string; depth: number }[];
+}
+
+export interface ContentMenuLink {
+  menu: string;
+  id: string;
+  parent: string | null;
+  title: string;
+}
+
+export interface AliasRow {
+  id: string;
+  path: string;
+  entity_type: string;
+  entity_id: string;
+  /** `null`: the item no longer exists. */
+  title: string | null;
+  manual: boolean;
+  updated_at: string;
+  edit_url: string | null;
+}
+
+export interface RegenerateStatus {
+  state: "queued" | "running" | "done" | "failed";
+  bundle: string | null;
+  total: number;
+  done: number;
+  changed: number;
+  started_at: string | null;
+  finished_at: string | null;
+  error: string | null;
+}
+
+export interface PathsAliasesProps {
+  aliases: Paginated<AliasRow>;
+  filters: { q: string };
+  bundles: { name: string; label: string; has_pattern: boolean }[];
+  regenerate: RegenerateStatus | null;
+}
+
+export interface PathPatternRow {
+  name: string;
+  label: string;
+  alias: string;
+  title: string;
+  description: string;
+}
+
+export interface PathsPatternsProps {
+  bundles: PathPatternRow[];
+  tokens: { name: string; description: string }[];
+}
+
+export interface PathsSettingsProps {
+  settings: { transliterate: boolean; case: "redirect" | "not_found"; sitemap: boolean; robots: string };
+  default_robots: string;
+  sitemap_url: string;
+  robots_url: string;
+}
+
+export interface RedirectRow {
+  id: string;
+  source: string;
+  /** Shown: a path, a URL or an item's path. */
+  target: string;
+  target_kind: "path" | "url" | "item";
+  status: number;
+  automatic: boolean;
+  hits: number;
+  last_used_at: string | null;
+  created_at: string;
+}
+
+export interface RedirectsIndexProps {
+  redirects: Paginated<RedirectRow>;
+  filters: { q: string };
+  statuses: number[];
+  /** The user holds the restricted `redirects.external`. */
+  can_external: boolean;
+}
+
+export interface RedirectPayload {
+  source: string;
+  target: string;
+  status: number;
+}
+
+export interface MenuSummary {
+  name: string;
+  label: string;
+  links: number;
+  built_in: boolean;
+}
+
+export interface MenusIndexProps {
+  menus: MenuSummary[];
+}
+
+export type MenuLinkTarget =
+  | { kind: "item"; id: string }
+  | { kind: "path"; path: string }
+  | { kind: "url"; url: string };
+
+export interface MenuLinkInput {
+  /** `[a-z0-9_-]{1,32}`, unique in the menu. */
+  id: string;
+  /** May be empty for an item link (the item's title is shown). */
+  title: string;
+  target: MenuLinkTarget;
+  weight: number;
+  enabled: boolean;
+  children: MenuLinkInput[];
+}
+
+/** `Admin/Menus/Form`: the menu with its whole link tree. */
+export interface MenusFormProps {
+  /** Not `menu`: that is the shared admin navigation. */
+  menu_definition: { name: string; label: string; links: MenuLinkInput[] };
+  limits: { max_depth: number; max_links: number };
+  /** The content items the menu links to, by id, for their labels. */
+  items: Record<string, { title: string; path: string; published: boolean }>;
+}
+
+// ---------------------------------------------------------------------------------------
+// Files and media
+// ---------------------------------------------------------------------------------------
+
+export interface FileView {
+  id: string;
+  /** A sanitised display name, never a path. */
+  filename: string;
+  /** The sniffed type: the only one ever served. */
+  mime: string;
+  size: number;
+  width: number | null;
+  height: number | null;
+  visibility: "public" | "private";
+  /** A raster image (shown inline; image fields take only these). */
+  image: boolean;
+  /** `/files/<id>`: checked on every request. */
+  url: string;
+  /** Signed URLs of the site's image styles (a private file's expire after an hour). */
+  styles: Record<string, string>;
+  created_at: string;
+}
+
+export interface UploadRules {
+  /** The user holds `media.upload`. */
+  allowed: boolean;
+  max_bytes: number;
+  types: string[];
+  /** Extensions of the accepted types (the `accept` list). */
+  extensions: string[];
+  /** Where to upload: `/admin/media`. */
+  url: string;
+}
+
+/** The value of a `file` field. */
+export interface FileValue {
+  file_id: string;
+  description?: string;
+}
+
+/** The value of an `image` field. */
+export interface ImageValue {
+  file_id: string;
+  alt?: string;
+  title?: string;
+}
+
+export type MediaRow = FileView & { owner: string | null; usage: number };
+
+export interface MediaIndexProps {
+  files: Paginated<MediaRow>;
+  upload: UploadRules;
+  /** The user administers media: every file is listed, not only their own. */
+  all_files: boolean;
+}
+
+export interface MediaUsage {
+  entity_type: string;
+  field: string;
+  /** Present only when the user may view the item. */
+  entity: { id: string; title: string; entity_type: string } | null;
+}
+
+export interface MediaShowProps {
+  file: FileView;
+  owner: string | null;
+  status: "temporary" | "permanent";
+  sha256: string;
+  usage: MediaUsage[];
+  can_delete: boolean;
+}
+
+// ---------------------------------------------------------------------------------------
+// Presentations, entry forms and render trees (the display layer)
+// ---------------------------------------------------------------------------------------
+
+/** Where a field's label goes. */
+export type LabelPlacement = "top" | "beside" | "none" | "screen_reader";
+
+/** How an extension stressed an item (a fixed set, never a class or a style). */
+export type Emphasis = "normal" | "strong" | "muted";
+
+export type TimeStyle = "date" | "date_time" | "relative";
+
+/**
+ * One presented value. The frontend has one component per kind; nothing here is markup.
+ * `markup` names rendered formatted text the server sends beside the tree (`markup[key]`).
+ */
+export type RenderNode =
+  | { kind: "text"; text: string; multiline?: boolean }
+  | { kind: "time"; datetime: string; style: TimeStyle }
+  | { kind: "link"; href: string; text: string }
+  | { kind: "email"; address: string }
+  | { kind: "item"; entity_type: string; id: string; title: string; link: boolean }
+  | { kind: "markup"; key: string; field: string; index: number; summary?: number }
+  | { kind: "image"; file: string; style?: string; alt: string; title?: string }
+  | { kind: "file"; file: string }
+  | { kind: "code"; text: string };
+
+export interface RenderField {
+  kind: "field";
+  key: string;
+  field: string;
+  label: string;
+  label_position: LabelPlacement;
+  multiple: boolean;
+  values: RenderNode[];
+  note?: string;
+  emphasis?: Emphasis;
+}
+
+export interface RenderSection {
+  kind: "section";
+  key: string;
+  label: string;
+  items: RenderField[];
+  note?: string;
+  emphasis?: Emphasis;
+}
+
+/** An item as one presentation shows it to the viewer (only fields they may see). */
+export interface RenderTree {
+  entity_type: string;
+  bundle: string;
+  id: string;
+  presentation: string;
+  items: (RenderField | RenderSection)[];
+}
+
+/** What a page needs beside its trees. */
+export interface RenderContext {
+  /** Rendered formatted text by `markup` node key (sanitised by the server). */
+  markup: Record<string, SafeHtml>;
+  /** Item id → address, for `item` nodes that link. */
+  urls: Record<string, string>;
+  /** The files the trees show, by id. */
+  media: Record<string, FileView>;
+}
+
+export interface DisplaySection {
+  name: string;
+  label: string;
+}
+
+export interface PresentationComponent {
+  field: string;
+  presenter: string;
+  settings: Record<string, unknown>;
+  label: LabelPlacement;
+  section?: string | null;
+}
+
+export interface EntryFormComponentDefinition {
+  field: string;
+  input: string;
+  settings: Record<string, unknown>;
+  /** Required by this form (a field the definition requires always is). */
+  required: boolean;
+  help: string;
+  section?: string | null;
+}
+
+/** The frontend's fixed set of controls an input renders with. */
+export type InputControl =
+  | "text_line"
+  | "text_area"
+  | "formatted_editor"
+  | "number"
+  | "checkbox"
+  | "date_time"
+  | "select"
+  | "radios"
+  | "reference_search"
+  | "term_select"
+  | "term_autocomplete"
+  | "upload"
+  | "json";
+
+export interface DisplayChoice {
+  name: string;
+  label: string;
+  control?: InputControl;
+}
+
+export interface DisplayDocumentRef {
+  name: string;
+  /** Stored (changed from the built-in default, or a custom one). */
+  customised: boolean;
+}
+
+/** `Admin/Display/Index`: a content type's presentations and entry forms. */
+export interface DisplayIndexProps {
+  bundle: Bundle;
+  presentations: DisplayDocumentRef[];
+  entry_forms: DisplayDocumentRef[];
+  max_documents: number;
+}
+
+/** `Admin/Display/Presentation`: one presentation with every field placed. */
+export interface DisplayPresentationProps {
+  bundle: Bundle;
+  document: { name: string; label: string; components: PresentationComponent[]; hidden: string[]; sections: DisplaySection[] };
+  customised: boolean;
+  /** `full` and `summary` always exist: they are reset, never deleted. */
+  built_in: boolean;
+  /** Field name → the presenters that can show it. */
+  presenters: Record<string, DisplayChoice[]>;
+  image_styles: string[];
+}
+
+/** `Admin/Display/EntryForm`: one entry form with every field placed. */
+export interface DisplayEntryFormProps {
+  bundle: Bundle;
+  document: { name: string; label: string; components: EntryFormComponentDefinition[]; hidden: string[]; sections: DisplaySection[] };
+  customised: boolean;
+  built_in: boolean;
+  /** Field name → the inputs that can edit it. */
+  inputs: Record<string, DisplayChoice[]>;
+}
+
+export interface PresentationPayload {
+  label: string;
+  components: PresentationComponent[];
+  hidden: string[];
+  sections: DisplaySection[];
+}
+
+export interface EntryFormPayload {
+  label: string;
+  components: EntryFormComponentDefinition[];
+  hidden: string[];
+  sections: DisplaySection[];
+}
+
+/** One component of the entry form a content form is shown in. */
+export interface OfferedComponent {
+  field: string;
+  input: string;
+  control: InputControl | null;
+  settings: Record<string, unknown>;
+  /** Required by the field definition or by the form. */
+  required: boolean;
+  label: string;
+  help: string;
+  placeholder: string;
+  section: string | null;
+}
+
+/** `entry_form` of `Admin/Content/Form`: what the form offers, in order. */
+export interface EntryFormOffer {
+  name: string;
+  label: string;
+  components: OfferedComponent[];
+  sections: DisplaySection[];
+  /** The content type's entry forms, to switch to. */
+  choices: { name: string }[];
+}
+
+/** `Admin/Content/Show`: an item as a presentation shows it to the user. */
+export interface ContentShowProps extends RenderContext {
+  entity: EntitySummary;
+  bundle: Bundle;
+  presentation: string;
+  presentations: { name: string }[];
+  display: RenderTree;
+  /** The user may edit the item. */
+  editable: boolean;
+}
+
+// ---------------------------------------------------------------------------------------
+// Term sets and terms
+// ---------------------------------------------------------------------------------------
+
+export interface TermNode {
+  id: string;
+  title: string;
+  published: boolean;
+  weight: number;
+  children: TermNode[];
+}
+
+export interface TermSetSummary {
+  name: string;
+  label: string;
+  description: string;
+  /** Has the `parent` and `weight` fields (otherwise a flat list). */
+  hierarchical: boolean;
+  /** The user may add terms to it. */
+  can_create: boolean;
+}
+
+/** `Admin/Terms/Index`. */
+export interface TermsIndexProps {
+  term_sets: TermSetSummary[];
+  /** The user may add term sets (`structure.administer`). */
+  can_administer: boolean;
+}
+
+/** `Admin/Terms/Tree`: the terms of a set the user may view, to rearrange. */
+export interface TermsTreeProps {
+  term_set: Bundle;
+  tree: TermNode[];
+  hierarchical: boolean;
+  max_depth: number;
+  can_create: boolean;
+  can_edit: boolean;
+}
+
+export interface TermTreePayload {
+  tree: { id: string; parent: string | null; weight: number }[];
+}
+
+/** `terms` of `Admin/Content/Form`: per field with a term input, what it picks from. */
+export type FormTerms = Record<string, { set: string | null; tree: TermNode[]; can_create: boolean }>;
+
+/** `Site/Term`: a term, the terms below it and the content that references it. */
+export interface SiteTermProps extends RenderContext {
+  term_set: Bundle;
+  term: Entity;
+  display: RenderTree;
+  children: TermNode[];
+  items: Paginated<Entity>;
+  /** Item id → its tree in the `summary` presentation. */
+  displays: Record<string, RenderTree>;
+  layout?: Layout;
+}
+/** One API token of `Admin/Account/Tokens` (never its secret). */
+export interface ApiTokenRow {
+  id: string;
+  /** `crlt_<12 hex digits>`: names the token without revealing it. */
+  prefix: string;
+  name: string;
+  owner: { id: string; username: string | null };
+  /** `null`: everything the account may do; otherwise only these permissions. */
+  scopes: string[] | null;
+  created_at: string;
+  expires_at: string;
+  last_used_at: string | null;
+  revoked_at: string | null;
+  state: "active" | "expired" | "revoked";
+}
+
+/** `Admin/Account/Tokens`: the signed-in account's own API tokens. */
+export interface ApiTokensProps {
+  tokens: ApiTokenRow[];
+  /** The permissions the account holds: what a scope may name. */
+  scopes: { id: string; title: string }[];
+  /** The account holds `api.tokens.own`. */
+  can_create: boolean;
+  /** `[api] enabled`: whether the site answers the API at all. */
+  api_enabled: boolean;
+  lifetime: { default_days: number; max_days: number };
+  /** The token just made: its text, shown this once. */
+  created: { token: string; record: ApiTokenRow } | null;
+}
+
+export interface ApiTokenPayload {
+  name: string;
+  /** `null`: the default lifetime. */
+  expires_in_days: number | null;
+  /** `null`: everything the account may do. */
+  scopes: string[] | null;
+  password: string;
+}

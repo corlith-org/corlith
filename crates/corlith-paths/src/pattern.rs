@@ -1,0 +1,326 @@
+//! Patterns: text with `{token}` placeholders, filled from a content item.
+//!
+//! The replacer is deliberately small: a pattern is parsed once into literal text and
+//! tokens from a fixed list ([`Token`]); an unknown token, an unclosed `{` or a stray `}` is
+//! refused when the pattern is saved ([`Pattern::parse`]). Filling it ([`Pattern::render`])
+//! only concatenates: a value is never parsed again, so a title containing `{id}` stays that
+//! text, and nothing in a pattern or a value can run code or reach anything but the values
+//! given. `{{` and `}}` write literal braces.
+
+use std::fmt;
+
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+/// Longest pattern, in characters.
+pub const MAX_PATTERN_CHARS: usize = 512;
+/// Most tokens in one pattern.
+pub const MAX_TOKENS: usize = 32;
+
+/// The values a pattern may use.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Token {
+    /// The item's title.
+    Title,
+    /// The machine name of its content type (bundle).
+    Type,
+    /// The label of its content type.
+    TypeLabel,
+    /// Its id.
+    Id,
+    /// Its creation date: `2026-12-14`, or one part of it.
+    CreatedDate,
+    CreatedYear,
+    CreatedMonth,
+    CreatedDay,
+    /// The site's name.
+    Site,
+}
+
+impl Token {
+    /// Every token, as written in a pattern, with what it stands for (the admin lists them).
+    pub const ALL: [(Token, &'static str, &'static str); 9] = [
+        (Token::Title, "title", "the title"),
+        (Token::Type, "type", "the content type's machine name"),
+        (Token::TypeLabel, "type_label", "the content type's label"),
+        (Token::Id, "id", "the item's id"),
+        (
+            Token::CreatedDate,
+            "created",
+            "the creation date (2026-12-14)",
+        ),
+        (
+            Token::CreatedYear,
+            "created_year",
+            "the year it was created",
+        ),
+        (
+            Token::CreatedMonth,
+            "created_month",
+            "the month it was created (01-12)",
+        ),
+        (
+            Token::CreatedDay,
+            "created_day",
+            "the day it was created (01-31)",
+        ),
+        (Token::Site, "site", "the site's name"),
+    ];
+
+    pub fn name(self) -> &'static str {
+        Self::ALL
+            .iter()
+            .find(|(token, _, _)| *token == self)
+            .map_or("", |(_, name, _)| name)
+    }
+
+    fn from_name(name: &str) -> Option<Self> {
+        Self::ALL
+            .iter()
+            .find(|(_, known, _)| *known == name)
+            .map(|(token, _, _)| *token)
+    }
+}
+
+/// Why a pattern was refused.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PatternError {
+    TooLong,
+    TooManyTokens,
+    Unknown(String),
+    Unclosed,
+    StrayBrace,
+    Forbidden,
+}
+
+impl fmt::Display for PatternError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::TooLong => write!(f, "is longer than {MAX_PATTERN_CHARS} characters"),
+            Self::TooManyTokens => write!(f, "has more than {MAX_TOKENS} tokens"),
+            Self::Unknown(name) => {
+                let known: Vec<String> = Token::ALL
+                    .iter()
+                    .map(|(_, name, _)| format!("{{{name}}}"))
+                    .collect();
+                write!(
+                    f,
+                    "uses the unknown token {{{name}}} (known: {})",
+                    known.join(", ")
+                )
+            }
+            Self::Unclosed => f.write_str("has a `{` without its `}` (write `{{` for a brace)"),
+            Self::StrayBrace => f.write_str("has a `}` without its `{` (write `}}` for a brace)"),
+            Self::Forbidden => f.write_str("contains control or invisible characters"),
+        }
+    }
+}
+
+impl std::error::Error for PatternError {}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Part {
+    Text(String),
+    Token(Token),
+}
+
+/// A parsed pattern. Serialized as its source text; deserializing parses (and so refuses
+/// what [`Pattern::parse`] refuses).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Pattern {
+    source: String,
+    parts: Vec<Part>,
+}
+
+/// The values of one item.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TokenValues {
+    pub title: String,
+    pub bundle: String,
+    pub bundle_label: String,
+    pub id: String,
+    pub created: DateTime<Utc>,
+    pub site: String,
+}
+
+impl TokenValues {
+    fn get(&self, token: Token) -> String {
+        match token {
+            Token::Title => self.title.clone(),
+            Token::Type => self.bundle.clone(),
+            Token::TypeLabel => self.bundle_label.clone(),
+            Token::Id => self.id.clone(),
+            Token::CreatedDate => self.created.format("%Y-%m-%d").to_string(),
+            Token::CreatedYear => self.created.format("%Y").to_string(),
+            Token::CreatedMonth => self.created.format("%m").to_string(),
+            Token::CreatedDay => self.created.format("%d").to_string(),
+            Token::Site => self.site.clone(),
+        }
+    }
+}
+
+impl Pattern {
+    /// Parse `source` (see the module documentation). An empty pattern is valid and renders
+    /// as nothing.
+    pub fn parse(source: &str) -> Result<Self, PatternError> {
+        if source.chars().count() > MAX_PATTERN_CHARS {
+            return Err(PatternError::TooLong);
+        }
+        if source.chars().any(crate::canonical::is_invisible)
+            || source.chars().any(char::is_control)
+        {
+            return Err(PatternError::Forbidden);
+        }
+        let mut parts = Vec::new();
+        let mut text = String::new();
+        let mut tokens = 0;
+        let mut chars = source.chars().peekable();
+        while let Some(c) = chars.next() {
+            match c {
+                '{' if chars.peek() == Some(&'{') => {
+                    chars.next();
+                    text.push('{');
+                }
+                '}' if chars.peek() == Some(&'}') => {
+                    chars.next();
+                    text.push('}');
+                }
+                '}' => return Err(PatternError::StrayBrace),
+                '{' => {
+                    let mut name = String::new();
+                    loop {
+                        match chars.next() {
+                            Some('}') => break,
+                            Some('{') | None => return Err(PatternError::Unclosed),
+                            Some(c) => name.push(c),
+                        }
+                    }
+                    let token = Token::from_name(name.trim())
+                        .ok_or_else(|| PatternError::Unknown(name.clone()))?;
+                    tokens += 1;
+                    if tokens > MAX_TOKENS {
+                        return Err(PatternError::TooManyTokens);
+                    }
+                    if !text.is_empty() {
+                        parts.push(Part::Text(std::mem::take(&mut text)));
+                    }
+                    parts.push(Part::Token(token));
+                }
+                c => text.push(c),
+            }
+        }
+        if !text.is_empty() {
+            parts.push(Part::Text(text));
+        }
+        Ok(Self {
+            source: source.to_owned(),
+            parts,
+        })
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.source
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.parts.is_empty()
+    }
+
+    /// The tokens it uses, in order.
+    pub fn tokens(&self) -> impl Iterator<Item = Token> + '_ {
+        self.parts.iter().filter_map(|part| match part {
+            Part::Token(token) => Some(*token),
+            Part::Text(_) => None,
+        })
+    }
+
+    /// The pattern filled with `values`, each value passed through `value` first (an alias
+    /// pattern cleans each value as one segment, so a `/` in a title cannot add a segment).
+    pub fn render(&self, values: &TokenValues, value: impl Fn(&str) -> String) -> String {
+        let mut out = String::new();
+        for part in &self.parts {
+            match part {
+                Part::Text(text) => out.push_str(text),
+                Part::Token(token) => out.push_str(&value(&values.get(*token))),
+            }
+        }
+        out
+    }
+}
+
+impl fmt::Display for Pattern {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.source)
+    }
+}
+
+impl Serialize for Pattern {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.source)
+    }
+}
+
+impl<'de> Deserialize<'de> for Pattern {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let source = String::deserialize(deserializer)?;
+        Self::parse(&source).map_err(serde::de::Error::custom)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn values() -> TokenValues {
+        TokenValues {
+            title: "Hello {id} World".into(),
+            bundle: "article".into(),
+            bundle_label: "Article".into(),
+            id: "0193".into(),
+            created: DateTime::parse_from_rfc3339("2026-03-04T05:06:07Z")
+                .expect("date")
+                .with_timezone(&Utc),
+            site: "Corlith".into(),
+        }
+    }
+
+    #[test]
+    fn tokens_are_replaced_once() {
+        let pattern = Pattern::parse("{type}/{created_year}/{ title }").expect("valid");
+        assert_eq!(
+            pattern.render(&values(), str::to_owned),
+            "article/2026/Hello {id} World"
+        );
+        let braces =
+            Pattern::parse("{{title}} {created} {created_month}-{created_day}").expect("valid");
+        assert_eq!(
+            braces.render(&values(), str::to_owned),
+            "{title} 2026-03-04 03-04"
+        );
+        assert!(Pattern::parse("").expect("empty").is_empty());
+    }
+
+    #[test]
+    fn bad_patterns_are_refused() {
+        assert_eq!(
+            Pattern::parse("{nope}"),
+            Err(PatternError::Unknown("nope".into()))
+        );
+        assert_eq!(Pattern::parse("{title"), Err(PatternError::Unclosed));
+        assert_eq!(Pattern::parse("{ti{tle}"), Err(PatternError::Unclosed));
+        assert_eq!(Pattern::parse("title}"), Err(PatternError::StrayBrace));
+        assert_eq!(Pattern::parse("a\u{202e}b"), Err(PatternError::Forbidden));
+        assert_eq!(
+            Pattern::parse(&"{id}".repeat(33)),
+            Err(PatternError::TooManyTokens)
+        );
+        assert_eq!(Pattern::parse(&"x".repeat(513)), Err(PatternError::TooLong));
+        assert!(
+            PatternError::Unknown("x".into())
+                .to_string()
+                .contains("{title}")
+        );
+        let parsed: Result<Pattern, _> = serde_json::from_value(serde_json::json!("{bad}"));
+        assert!(parsed.is_err());
+    }
+}

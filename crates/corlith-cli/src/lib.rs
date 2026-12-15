@@ -1,0 +1,930 @@
+//! The `corlith` command line.
+//!
+//! Commands are thin: they parse arguments, call the kernel's services (built exactly as
+//! the server builds them, see [`Environment`]) and print the outcome. There is no business
+//! logic here. Every command function writes to an [`Io`] so tests can drive it.
+//!
+//! Secrets are never taken from plain arguments: passwords come from standard input
+//! (`--password-stdin`) or `CORLITH_PASSWORD`, signing keys from files.
+
+pub mod ai;
+pub mod api;
+pub mod audit;
+pub mod config;
+pub mod db;
+pub mod jobs;
+mod logging;
+pub mod mail;
+pub mod plugin;
+pub mod role;
+pub mod serve;
+pub mod user;
+
+use std::io::{BufRead, Write};
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use std::sync::Arc;
+
+use clap::{Args, Parser, Subcommand};
+use corlith_admin::AdminModule;
+use corlith_ai::{ModelProvider, PluginAssistant};
+use corlith_core::{Error, Result, Settings, brand};
+use corlith_db::Db;
+use corlith_kernel::{App, AppBuilder, Setup};
+
+pub use crate::logging::LogFormat;
+
+/// Environment variable holding a password for `user create` / `user password`.
+pub const PASSWORD_ENV: &str = "CORLITH_PASSWORD";
+
+#[derive(Debug, Parser)]
+#[command(name = brand::SLUG, version, about = "Corlith content management framework")]
+pub struct Cli {
+    /// Settings file; `CORLITH_SECTION__KEY` environment variables override it.
+    #[arg(long, global = true, value_name = "FILE", default_value = brand::SETTINGS_FILE)]
+    pub settings: PathBuf,
+    /// Log format (logs go to standard error; `RUST_LOG` sets the level).
+    #[arg(long, global = true, value_enum, default_value_t = LogFormat::Text, env = "CORLITH_LOG_FORMAT")]
+    pub log_format: LogFormat,
+    #[command(subcommand)]
+    pub command: Command,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum Command {
+    /// Run the web server on `http.bind` until Ctrl-C or SIGTERM.
+    Serve,
+    /// Exit successfully only if the server on `http.bind` reports itself healthy.
+    Healthcheck,
+    /// Apply pending database migrations and install new modules.
+    Migrate,
+    /// Manage user accounts.
+    #[command(subcommand)]
+    User(UserCommand),
+    /// Create and list roles.
+    #[command(subcommand)]
+    Role(RoleCommand),
+    /// Sign, verify, install and manage sandboxed plugins.
+    #[command(subcommand)]
+    Plugin(PluginCommand),
+    /// Export and import configuration as YAML files.
+    #[command(subcommand)]
+    Config(ConfigCommand),
+    /// The AI plugin-authoring assistant.
+    #[command(subcommand)]
+    Ai(AiCommands),
+    /// Check the audit log of authority changes.
+    #[command(subcommand)]
+    Audit(AuditCommand),
+    /// Database administration.
+    #[command(subcommand)]
+    Db(DbCommand),
+    /// Background jobs: run workers, list, retry, cancel and prune.
+    #[command(subcommand)]
+    Jobs(JobsCommand),
+    /// The cache.
+    #[command(subcommand)]
+    Cache(CacheCommand),
+    /// Outbound mail: send a test message, manage the suppression list.
+    #[command(subcommand)]
+    Mail(MailCommand),
+    /// The web API: make, list and revoke API tokens.
+    #[command(subcommand)]
+    Api(ApiCommand),
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ApiCommand {
+    /// API tokens (each acts as its owner, narrowed to its scope, until it expires or is
+    /// revoked).
+    #[command(subcommand)]
+    Token(TokenCommand),
+}
+
+#[derive(Debug, Subcommand)]
+pub enum TokenCommand {
+    /// Make a token for USER and print it (once).
+    Create {
+        /// The account the token acts as.
+        #[arg(long)]
+        user: String,
+        /// What the token is for.
+        #[arg(long)]
+        name: String,
+        /// A permission the token may use (repeat); none: everything the account may do.
+        #[arg(long = "scope", value_name = "PERMISSION")]
+        scopes: Vec<String>,
+        /// Lifetime in days (default 90, at most 365).
+        #[arg(long)]
+        expires_in_days: Option<i64>,
+    },
+    /// List tokens (never their secrets), newest first.
+    List {
+        /// Only this account's.
+        #[arg(long)]
+        user: Option<String>,
+    },
+    /// Revoke a token, by id or by its `crlt_…` prefix.
+    Revoke { token: String },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum JobsCommand {
+    /// Run workers and the scheduler for the configured queues (`[jobs.queues]`) until
+    /// Ctrl-C or SIGTERM, for running them apart from the web server (set
+    /// `jobs.workers = false` there). Running jobs finish within the grace period, the rest
+    /// are handed back.
+    Work,
+    /// List jobs, newest first (never their payloads).
+    List {
+        /// Only jobs in this state: pending, running, succeeded, dead or cancelled.
+        #[arg(long)]
+        state: Option<String>,
+        /// Only this queue.
+        #[arg(long)]
+        queue: Option<String>,
+        /// Only this job type.
+        #[arg(long = "type", value_name = "TYPE")]
+        job_type: Option<String>,
+        /// At most this many (default 50, at most 500).
+        #[arg(long, default_value_t = 50)]
+        limit: u32,
+    },
+    /// Run a dead or cancelled job again, from its first attempt.
+    Retry { id: String },
+    /// Cancel a pending job at once, or ask the worker of a running one to stop it.
+    Cancel { id: String },
+    /// Delete finished jobs: past their retention (`[jobs.retention]`), or with `--state`,
+    /// those in that final state that finished at least `--older-than-hours` ago.
+    Prune {
+        /// A final state: succeeded, dead or cancelled.
+        #[arg(long)]
+        state: Option<String>,
+        /// With `--state`: only jobs that finished at least this long ago.
+        #[arg(long, default_value_t = 0, requires = "state")]
+        older_than_hours: u64,
+        /// With `--state`: only this queue.
+        #[arg(long, requires = "state")]
+        queue: Option<String>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum MailCommand {
+    /// Send a test message to ADDRESS straight through the configured transport and report
+    /// whether it accepted it (the log transport only logs).
+    Test { address: String },
+    /// Stop all mail to ADDRESS (it is skipped, not sent, until `unsuppress`).
+    Suppress { address: String },
+    /// Allow mail to ADDRESS again.
+    Unsuppress { address: String },
+    /// List suppressed addresses, newest first.
+    Suppressions {
+        /// At most this many (default 100, at most 500).
+        #[arg(long, default_value_t = 100)]
+        limit: u32,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum CacheCommand {
+    /// Clear every cache, on every instance (the site is slower until it warms up again).
+    Clear,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum AuditCommand {
+    /// Recompute the audit log's hash chain: fails if a record was changed, removed from
+    /// the middle or added outside the chain, and prints the head to note elsewhere.
+    Verify,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum DbCommand {
+    /// Create the low-privilege runtime role (Postgres, MySQL/MariaDB; run as the schema
+    /// owner): no DDL, and no changing or deleting audit records or ledger entries.
+    Harden {
+        /// The role's name (lowercase letters, digits and underscores).
+        #[arg(long)]
+        role: String,
+        #[command(flatten)]
+        password: PasswordArgs,
+    },
+}
+
+/// `ai …`: the assistant's commands ([`AiCommand`]) and building a draft.
+#[derive(Debug, Subcommand)]
+pub enum AiCommands {
+    #[command(flatten)]
+    Assistant(AiCommand),
+    /// Build a draft directory inside the build sandbox container and write the validated
+    /// component (nothing is compiled on this machine).
+    Build {
+        /// The draft directory (as `ai draft` wrote it).
+        #[arg(value_name = "DIR")]
+        dir: PathBuf,
+        /// Where to write the component (default: `<DIR>.wasm`); must not exist.
+        #[arg(long, value_name = "FILE")]
+        out: Option<PathBuf>,
+        /// The developer-workspace image drafts are built in (`docker/dev.Dockerfile`).
+        #[arg(long, value_name = "IMAGE", default_value = corlith_kernel::assistant::DEFAULT_IMAGE)]
+        image: String,
+        /// Build only in the image with exactly this id (`sha256:` and 64 hex digits, as
+        /// `docker image inspect --format {{.Id}}` prints it): a tag moved to another image,
+        /// or an image rebuilt since, is refused.
+        #[arg(long, value_name = "SHA256", value_parser = parse_image_digest)]
+        image_digest: Option<String>,
+    },
+}
+
+/// An image id as `docker image inspect` prints it: `sha256:` and 64 hex digits (kept in
+/// lower case, as Docker prints it).
+fn parse_image_digest(value: &str) -> std::result::Result<String, String> {
+    let value = value.trim();
+    let hex = value.strip_prefix("sha256:").unwrap_or_default();
+    if hex.len() == 64 && hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        Ok(value.to_ascii_lowercase())
+    } else {
+        Err("expected `sha256:` followed by 64 hex digits".to_owned())
+    }
+}
+
+/// Where a password comes from. Never a plain argument (it would end up in shell history
+/// and process listings).
+#[derive(Debug, Clone, Default, Args)]
+pub struct PasswordArgs {
+    /// Read the password from the first line of standard input (otherwise
+    /// `CORLITH_PASSWORD` is used).
+    #[arg(long)]
+    pub password_stdin: bool,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum UserCommand {
+    /// Create an active user account.
+    Create {
+        username: String,
+        email: String,
+        /// Role to assign (repeatable), e.g. `administrator`.
+        #[arg(long = "role", value_name = "ROLE")]
+        roles: Vec<String>,
+        #[command(flatten)]
+        password: PasswordArgs,
+    },
+    /// Set a user's password.
+    Password {
+        username: String,
+        #[command(flatten)]
+        password: PasswordArgs,
+    },
+    /// Block a user: they can no longer log in.
+    Block { username: String },
+    /// Unblock a user.
+    Unblock { username: String },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum RoleCommand {
+    /// Create a role (not an administrator role) with the given permissions.
+    Create {
+        /// Machine name, e.g. `editor`.
+        name: String,
+        /// Human-readable label, e.g. `Editor`.
+        label: String,
+        /// Permission to grant (repeatable), e.g. `admin.access`.
+        #[arg(long = "grant", value_name = "PERMISSION")]
+        grants: Vec<String>,
+    },
+    /// List roles and their permissions.
+    List,
+}
+
+/// `corlith plugin ledger-key …`.
+#[derive(Debug, Subcommand)]
+pub enum LedgerKeyCommand {
+    /// Print a new random ledger key (64 hex digits) to put in the settings file as
+    /// `plugins.ledger_key` (or `CORLITH_PLUGINS__LEDGER_KEY`). It is shown once and kept nowhere.
+    Generate,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum PluginCommand {
+    /// The publisher ledger key (`plugins.ledger_key`).
+    #[command(subcommand)]
+    LedgerKey(LedgerKeyCommand),
+    /// Adopt the configured `plugins.ledger_key` for a publisher ledger that has entries beyond
+    /// the head last exported (so the key was not adopted at start and plugins are held). With no
+    /// option it lists those entries; to adopt, decide on every one of them with `--accept` or
+    /// `--reject` (its hash, as listed). Accepted entries are vouched for like the rest; rejected
+    /// ones stay in the ledger but are never trusted. Audited with both lists.
+    LedgerAdopt {
+        /// Accept this surplus ledger entry (its hash, repeatable).
+        #[arg(long = "accept", value_name = "ENTRY_HASH")]
+        accept: Vec<String>,
+        /// Reject this surplus ledger entry (its hash, repeatable).
+        #[arg(long = "reject", value_name = "ENTRY_HASH")]
+        reject: Vec<String>,
+    },
+    /// Generate an ed25519 signing key pair into a directory.
+    Keygen {
+        #[arg(long, value_name = "DIR")]
+        out: PathBuf,
+        /// Succeed without changes when the directory already holds a key pair.
+        #[arg(long)]
+        keep_existing: bool,
+    },
+    /// Pack a plugin directory (`plugin.toml`, `plugin.wasm`, optional `assets/`).
+    Pack {
+        /// The plugin directory.
+        src: PathBuf,
+        /// The package to write (`.tar.gz`).
+        #[arg(long, value_name = "FILE")]
+        out: PathBuf,
+        /// Secret key file (from `plugin keygen`); the package is signed when given.
+        #[arg(long, value_name = "FILE")]
+        key: Option<PathBuf>,
+        /// Use this compiled component instead of `<src>/plugin.wasm`.
+        #[arg(long, value_name = "FILE")]
+        component: Option<PathBuf>,
+        /// Include this CycloneDX JSON software bill of materials (instead of
+        /// `<src>/sbom.cdx.json`); it is validated against the manifest.
+        #[arg(long, value_name = "FILE")]
+        sbom: Option<PathBuf>,
+        /// Hand the plugin over from the previous signing key to `--key`: the secret key
+        /// file of the key the installed versions are signed with. Sites then let this
+        /// package upgrade those versions without a new review.
+        #[arg(long, value_name = "PREVIOUS_KEY_FILE", requires = "key")]
+        rotation: Option<PathBuf>,
+        /// When the release was published (RFC 3339, for example `2026-12-13T09:00:00Z`;
+        /// default: now). The signature covers it (signature version 3), and sites with a
+        /// minimum release age (`plugins.release_age`) measure the age of the release from it.
+        /// Only a signed package carries one.
+        #[arg(long, value_name = "RFC3339", requires = "key")]
+        published_at: Option<String>,
+    },
+    /// Check a package and whether this site's trust policy accepts it.
+    Verify {
+        file: PathBuf,
+        /// Additionally trust this hex public key, or `@file` holding one (repeatable).
+        #[arg(long = "trust", value_name = "PUBLIC_KEY")]
+        trusted_keys: Vec<String>,
+    },
+    /// Install a package (it starts disabled).
+    Install { file: PathBuf },
+    /// Grant capabilities and enable an installed plugin.
+    Enable {
+        id: String,
+        /// Capability to grant (repeatable); every requested capability is required.
+        #[arg(
+            long = "grant",
+            value_name = "CAPABILITY",
+            required_unless_present = "grant_all_requested",
+            conflicts_with = "grant_all_requested"
+        )]
+        grants: Vec<String>,
+        /// Grant exactly what the plugin's manifest requests.
+        #[arg(long)]
+        grant_all_requested: bool,
+        /// The consent digest `plugin review` showed (the whole package and its signer):
+        /// consent is bound to it, so a package changed since it was reviewed is refused.
+        #[arg(long, value_name = "SHA256")]
+        reviewed: String,
+        /// A restriction `plugin review` lists as removed by enabling it (repeat for each):
+        /// the list must be exactly the one shown.
+        #[arg(long = "accept-removed", value_name = "HOOK")]
+        accept_removed: Vec<String>,
+    },
+    /// Show what a plugin asks for (capabilities, hooks, routes, permissions, settings,
+    /// publisher, SBOM) and the digest to enable it with.
+    Review {
+        id: String,
+        /// Review the update staged beside the running version instead.
+        #[arg(long)]
+        candidate: bool,
+    },
+    /// Approve the update staged for review beside the running version: it replaces the
+    /// running version with the capabilities granted here.
+    Approve {
+        id: String,
+        /// The staged version (as `plugin review --candidate` shows it).
+        version: String,
+        /// Capability to grant (repeatable); every requested capability is required.
+        #[arg(
+            long = "grant",
+            value_name = "CAPABILITY",
+            required_unless_present = "grant_all_requested",
+            conflicts_with = "grant_all_requested"
+        )]
+        grants: Vec<String>,
+        /// Grant exactly what the staged version requests.
+        #[arg(long)]
+        grant_all_requested: bool,
+        /// The consent digest `plugin review --candidate` showed.
+        #[arg(long, value_name = "SHA256")]
+        reviewed: String,
+        /// A restriction `plugin review --candidate` lists as removed by approving it
+        /// (repeat for each): the list must be exactly the one shown.
+        #[arg(long = "accept-removed", value_name = "HOOK")]
+        accept_removed: Vec<String>,
+    },
+    /// Discard the update staged for review; the running version is unchanged.
+    Reject { id: String },
+    /// Disable a plugin (its grants are kept). A security-critical plugin needs the
+    /// confirmation `plugin list` prints: every restriction it removes (`--confirm-restriction`),
+    /// bound to the version and consent digest shown (`--confirm-version`, `--confirm-digest`);
+    /// a confirmation for another version than the one installed now is refused.
+    Disable {
+        id: String,
+        /// One restriction this removes (repeat for each).
+        #[arg(long = "confirm-restriction")]
+        confirm: Vec<String>,
+        /// The version the confirmation was shown for.
+        #[arg(long = "confirm-version", value_name = "VERSION")]
+        confirm_version: Option<String>,
+        /// The consent digest shown with it.
+        #[arg(long = "confirm-digest", value_name = "SHA256")]
+        confirm_digest: Option<String>,
+    },
+    /// Uninstall a plugin and delete its files (security-critical: as for `disable`).
+    Uninstall {
+        id: String,
+        /// One restriction this removes (repeat for each).
+        #[arg(long = "confirm-restriction")]
+        confirm: Vec<String>,
+        /// The version the confirmation was shown for.
+        #[arg(long = "confirm-version", value_name = "VERSION")]
+        confirm_version: Option<String>,
+        /// The consent digest shown with it.
+        #[arg(long = "confirm-digest", value_name = "SHA256")]
+        confirm_digest: Option<String>,
+    },
+    /// Run an earlier installed version of a plugin held after its publisher's key was
+    /// revoked, despite that revocation: an itemised, audited decision. `plugin list`
+    /// names the recoverable versions with their contents digests and what each removes.
+    Recover {
+        id: String,
+        /// The installed version to run.
+        #[arg(long, value_name = "VERSION")]
+        version: String,
+        /// Its contents digest, as `plugin list` shows it.
+        #[arg(long, value_name = "SHA256")]
+        contents: String,
+        /// A restriction running it removes (repeat for each): exactly the ones listed.
+        #[arg(long = "accept-removed", value_name = "HOOK")]
+        accept_removed: Vec<String>,
+        /// Why (recorded in the audit log).
+        #[arg(long)]
+        reason: String,
+    },
+    /// List the publisher keys: trusted by the settings, revoked (with the reason).
+    Keys,
+    /// Revoke a publisher key for good: every plugin it signed stops (security-critical
+    /// ones keep denying until disabled or uninstalled) and nothing it signed installs or
+    /// runs again. Audited.
+    RevokeKey {
+        /// The public key, 64 hex digits.
+        key: String,
+        /// Why (recorded with the revocation).
+        #[arg(long)]
+        reason: String,
+    },
+    /// List installed plugins: versions, trust, interface, dependencies and dependents.
+    List,
+    /// List the installed versions of a plugin.
+    Versions { id: String },
+    /// Make an installed version the active one (one that needs review must be enabled
+    /// again with its grants).
+    Activate { id: String, version: String },
+    /// Return to the version that was active before the current one.
+    Rollback { id: String },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ConfigCommand {
+    /// Write every configuration document to `<dir>/<name>.yml`.
+    Export { dir: PathBuf },
+    /// Make the stored configuration match `<dir>` exactly.
+    Import {
+        dir: PathBuf,
+        /// Only show what would change.
+        #[arg(long)]
+        dry_run: bool,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum AiCommand {
+    /// Draft a plugin from instructions and write its source files.
+    Draft {
+        /// What the plugin should do, or `@path` to read the instructions from a file.
+        #[arg(long)]
+        instructions: String,
+        /// Directory to write the draft into (must not exist or be empty).
+        #[arg(long, value_name = "DIR")]
+        out: PathBuf,
+        /// Suggested plugin id.
+        #[arg(long)]
+        plugin_id: Option<String>,
+    },
+    /// Run the qualification suite against the configured model: exits non-zero unless
+    /// the model qualifies for plugin authoring.
+    Qualify {
+        /// The plugin SDK crate the compile check builds drafts against.
+        #[arg(
+            long,
+            value_name = "DIR",
+            env = "CORLITH_PLUGIN_SDK",
+            default_value = "sdk/corlith-plugin-sdk"
+        )]
+        sdk: PathBuf,
+        /// The developer-workspace image drafts are compiled in (`docker/dev.Dockerfile`;
+        /// drafts are never compiled on this machine itself).
+        #[arg(long, value_name = "IMAGE", default_value = corlith_kernel::assistant::DEFAULT_IMAGE)]
+        image: String,
+        /// Compile only in the image with exactly this id (see `ai build --image-digest`).
+        #[arg(long, value_name = "SHA256", value_parser = parse_image_digest)]
+        image_digest: Option<String>,
+        /// Skip the sandboxed compile check (manifest and behaviour checks still run).
+        #[arg(long)]
+        no_compile: bool,
+    },
+}
+
+/// What commands run against: settings plus, for tests, an existing database and model
+/// provider.
+#[derive(Default)]
+pub struct Environment {
+    pub settings: Settings,
+    /// Use this database instead of connecting with `database.url`.
+    pub db: Option<Db>,
+    /// Use this model provider instead of the one configured by `ai` settings.
+    pub provider: Option<Arc<dyn ModelProvider>>,
+    /// The value of [`PASSWORD_ENV`].
+    pub password_env: Option<String>,
+    /// Deliver mail through this transport instead of the one `[mail]` describes (tests).
+    pub mail_transport: Option<Arc<dyn corlith_mail::Transport>>,
+}
+
+impl std::fmt::Debug for Environment {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Never the password, and settings only through their own (secret-free) summary.
+        f.debug_struct("Environment")
+            .field("db", &self.db.is_some())
+            .field("provider", &self.provider.is_some())
+            .field("mail_transport", &self.mail_transport.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Environment {
+    /// Settings from `file` and the environment, plus [`PASSWORD_ENV`].
+    pub fn load(file: &Path) -> Result<Self> {
+        Ok(Self {
+            settings: Settings::load_from(file)?,
+            password_env: std::env::var(PASSWORD_ENV).ok(),
+            ..Self::default()
+        })
+    }
+
+    /// The application builder, configured exactly as the server's.
+    pub fn builder(&self) -> AppBuilder {
+        let mut builder = App::builder(self.settings.clone()).module(AdminModule);
+        if let Some(db) = &self.db {
+            builder = builder.db(db.clone());
+        }
+        if let Some(provider) = &self.provider {
+            builder = builder.model_provider(Arc::clone(provider));
+        }
+        if let Some(transport) = &self.mail_transport {
+            builder = builder.mail_transport(Arc::clone(transport));
+        }
+        builder
+    }
+
+    /// Migrate and install, without the HTTP stack.
+    pub async fn setup(&self) -> Result<Setup> {
+        self.builder().setup().await
+    }
+
+    /// The plugin assistant, without touching the database.
+    pub fn assistant(&self) -> Result<Option<PluginAssistant>> {
+        match &self.provider {
+            Some(provider) => Ok(Some(corlith_kernel::assistant::plugin_assistant(
+                Arc::clone(provider),
+                corlith_kernel::default_assistant_config(),
+            ))),
+            None => corlith_kernel::assistant_from_settings(&self.settings),
+        }
+    }
+
+    /// The model provider: the injected one, else the one `ai` settings configure.
+    pub fn model_provider(&self) -> Result<Option<Arc<dyn ModelProvider>>> {
+        if let Some(provider) = &self.provider {
+            return Ok(Some(Arc::clone(provider)));
+        }
+        if !corlith_ai::is_configured(&self.settings.ai) {
+            return Ok(None);
+        }
+        corlith_ai::provider_from_settings(&self.settings.ai).map(Some)
+    }
+}
+
+/// Standard output and input of a command.
+pub struct Io<'a> {
+    pub out: &'a mut dyn Write,
+    pub input: &'a mut dyn BufRead,
+}
+
+impl std::fmt::Debug for Io<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Io").finish_non_exhaustive()
+    }
+}
+
+impl Io<'_> {
+    /// Print one line of output.
+    pub fn line(&mut self, text: impl std::fmt::Display) -> Result<()> {
+        writeln!(self.out, "{text}").map_err(|error| Error::internal(format!("output: {error}")))
+    }
+}
+
+/// Run a parsed command (`serve` stops on Ctrl-C or SIGTERM).
+pub async fn run(command: Command, env: &Environment, io: &mut Io<'_>) -> Result<()> {
+    match command {
+        Command::Serve => Box::pin(serve::run(env, serve::shutdown_signal())).await,
+        Command::Healthcheck => Box::pin(serve::healthcheck(env, io)).await,
+        Command::Migrate => Box::pin(migrate(env, io)).await,
+        // Boxed: each command's future is large (debug builds especially), and an enum
+        // of all of them would be as large as the largest on the caller's stack.
+        Command::User(command) => Box::pin(user::run(command, env, io)).await,
+        Command::Role(command) => Box::pin(role::run(command, env, io)).await,
+        Command::Plugin(command) => Box::pin(plugin::run(command, env, io)).await,
+        Command::Config(command) => Box::pin(config::run(command, env, io)).await,
+        Command::Audit(command) => Box::pin(audit::run(command, env, io)).await,
+        Command::Db(command) => Box::pin(db::run(command, env, io)).await,
+        Command::Jobs(command) => Box::pin(jobs::run(command, env, io)).await,
+        Command::Cache(command) => Box::pin(jobs::cache(command, env, io)).await,
+        Command::Mail(command) => Box::pin(mail::run(command, env, io)).await,
+        Command::Api(command) => Box::pin(api::run(command, env, io)).await,
+        Command::Ai(AiCommands::Assistant(command)) => Box::pin(ai::run(command, env, io)).await,
+        Command::Ai(AiCommands::Build {
+            dir,
+            out,
+            image,
+            image_digest,
+        }) => {
+            let sandbox = corlith_kernel::assistant::Sandbox {
+                image,
+                digest: image_digest,
+                ..corlith_kernel::assistant::Sandbox::default()
+            };
+            Box::pin(ai::build(&dir, out.as_deref(), sandbox, io)).await
+        }
+    }
+}
+
+/// `migrate`: apply migrations and module installs, and list what changed.
+pub async fn migrate(env: &Environment, io: &mut Io<'_>) -> Result<()> {
+    let setup = env.setup().await?;
+    let report = setup.report();
+    if report.migrations.is_empty()
+        && report.installed_modules.is_empty()
+        && report.reference_index.is_none()
+    {
+        return io.line("Nothing to do: the database is up to date.");
+    }
+    for migration in &report.migrations {
+        io.line(format!(
+            "Applied migration {}/{}",
+            migration.provider, migration.name
+        ))?;
+    }
+    for module in &report.installed_modules {
+        io.line(format!("Installed module {module}"))?;
+    }
+    if let Some(written) = report.reference_index {
+        io.line(format!(
+            "Built the entity reference index ({written} references)"
+        ))?;
+    }
+    Ok(())
+}
+
+/// Entry point of the binary: parse, set up logging, run, report errors.
+/// Stack of the thread commands run on: clap's parser and the commands' futures are deep
+/// in debug builds, deeper than the main thread's default stack on Windows (1 MiB).
+const COMMAND_STACK_BYTES: usize = 16 * 1024 * 1024;
+
+pub fn main() -> ExitCode {
+    match std::thread::Builder::new()
+        .name("corlith".to_owned())
+        .stack_size(COMMAND_STACK_BYTES)
+        .spawn(run_main)
+        .map(std::thread::JoinHandle::join)
+    {
+        Ok(Ok(code)) => code,
+        Ok(Err(panic)) => std::panic::resume_unwind(panic),
+        Err(error) => {
+            eprintln!("Error: could not start: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run_main() -> ExitCode {
+    let cli = Cli::parse();
+    let default_level = match cli.command {
+        Command::Serve | Command::Jobs(JobsCommand::Work) => "info",
+        _ => "warn",
+    };
+    logging::init(cli.log_format, default_level);
+    let runtime = match tokio::runtime::Runtime::new() {
+        Ok(runtime) => runtime,
+        Err(error) => {
+            eprintln!("Error: could not start the async runtime: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    // On the heap: every command's future together is too large for the main thread's
+    // stack in debug builds.
+    let result = runtime.block_on(Box::pin(async {
+        let env = Environment::load(&cli.settings)?;
+        let mut stdout = std::io::stdout().lock();
+        let mut stdin = std::io::stdin().lock();
+        let mut io = Io {
+            out: &mut stdout,
+            input: &mut stdin,
+        };
+        run(cli.command, &env, &mut io).await
+    }));
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("Error: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::CommandFactory;
+
+    use super::*;
+
+    #[test]
+    fn cli_definition_is_valid() {
+        Cli::command().debug_assert();
+    }
+
+    /// The plugin author guide documents every `plugin` subcommand and each of its options,
+    /// so a new required option (such as `enable --reviewed`) cannot go undocumented.
+    #[test]
+    fn the_author_guide_documents_every_plugin_command_and_option() {
+        let guide = include_str!("../../../docs/plugins/authoring.md");
+        let mut cli = Cli::command();
+        let plugin = cli
+            .find_subcommand_mut("plugin")
+            .expect("the plugin command");
+        let mut missing = Vec::new();
+        for command in plugin.get_subcommands() {
+            let name = command.get_name();
+            if !guide.contains(&format!("corlith plugin {name}")) {
+                missing.push(format!("corlith plugin {name}"));
+            }
+            for option in command.get_arguments().filter_map(|arg| arg.get_long()) {
+                if !guide.contains(&format!("--{option}")) {
+                    missing.push(format!("corlith plugin {name} --{option}"));
+                }
+            }
+        }
+        assert!(
+            missing.is_empty(),
+            "docs/plugins/authoring.md does not mention {missing:?}"
+        );
+    }
+
+    #[test]
+    fn every_subcommand_has_help() {
+        fn walk(command: &mut clap::Command, path: &mut Vec<String>, seen: &mut usize) {
+            *seen += 1;
+            let mut args = vec!["corlith".to_owned()];
+            args.extend(path.iter().cloned());
+            args.push("--help".to_owned());
+            let error = Cli::try_parse_from(&args).expect_err("--help exits");
+            assert_eq!(
+                error.kind(),
+                clap::error::ErrorKind::DisplayHelp,
+                "{args:?}"
+            );
+            assert!(!error.to_string().is_empty());
+            for sub in command.get_subcommands_mut() {
+                if sub.get_name() == "help" {
+                    continue;
+                }
+                path.push(sub.get_name().to_owned());
+                walk(sub, path, seen);
+                path.pop();
+            }
+        }
+        let mut command = Cli::command();
+        command.build();
+        let mut seen = 0;
+        walk(&mut command, &mut Vec::new(), &mut seen);
+        // corlith, serve, healthcheck, migrate, user(4), role(2), plugin(19, with `ledger-key` and its `generate`), config(2),
+        // ai(3: draft, qualify, build), audit(1: verify), db(1: harden), jobs(5: work, list,
+        // retry, cancel, prune), cache(1: clear), mail(4: test, suppress, unsuppress, suppressions), api(token: create, list, revoke) and their groups.
+        assert_eq!(
+            seen,
+            1 + 3
+                + (1 + 4)
+                + (1 + 2)
+                + (1 + 19 + 1)
+                + (1 + 2)
+                + (1 + 3)
+                + (1 + 1)
+                + (1 + 1)
+                + (1 + 5)
+                + (1 + 1)
+                + (1 + 4)
+                + (1 + (1 + 3))
+        );
+    }
+
+    #[test]
+    fn passwords_and_keys_are_never_plain_arguments() {
+        let command = Cli::command();
+        let mut stack = vec![&command];
+        while let Some(command) = stack.pop() {
+            for arg in command.get_arguments() {
+                let id = arg.get_id().as_str();
+                assert!(
+                    !(id.contains("password") && arg.get_action().takes_values()),
+                    "`{id}` must not take a password value"
+                );
+            }
+            stack.extend(command.get_subcommands());
+        }
+        assert!(
+            Cli::try_parse_from(["corlith", "user", "create", "a", "a@x", "--password", "x"])
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn enable_needs_grants_or_grant_all() {
+        assert!(Cli::try_parse_from(["corlith", "plugin", "enable", "hello"]).is_err());
+        assert!(
+            Cli::try_parse_from([
+                "corlith",
+                "plugin",
+                "enable",
+                "hello",
+                "--grant",
+                "log",
+                "--grant-all-requested"
+            ])
+            .is_err()
+        );
+        // Consent is bound to a reviewed manifest: the digest is required.
+        assert!(
+            Cli::try_parse_from([
+                "corlith", "plugin", "enable", "hello", "--grant", "log", "--grant", "kv",
+            ])
+            .is_err()
+        );
+        let cli = Cli::try_parse_from([
+            "corlith",
+            "plugin",
+            "enable",
+            "hello",
+            "--grant",
+            "log",
+            "--grant",
+            "kv",
+            "--reviewed",
+            "ab12",
+        ])
+        .expect("parses");
+        assert!(matches!(
+            cli.command,
+            Command::Plugin(PluginCommand::Enable { ref grants, grant_all_requested: false, ref reviewed, .. })
+                if grants == &["log", "kv"] && reviewed == "ab12"
+        ));
+    }
+
+    #[test]
+    fn settings_file_and_log_format_are_global() {
+        let cli = Cli::try_parse_from([
+            "corlith",
+            "migrate",
+            "--settings",
+            "x.toml",
+            "--log-format",
+            "json",
+        ])
+        .expect("parses");
+        assert_eq!(cli.settings, Path::new("x.toml"));
+        assert_eq!(cli.log_format, LogFormat::Json);
+    }
+}

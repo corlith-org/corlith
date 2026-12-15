@@ -1,0 +1,399 @@
+//! `Db::connect` settings, transactions and SQLite write locking, on the backend
+//! `TEST_DATABASE_URL` selects.
+
+use std::time::{Duration, Instant};
+
+use corlith_core::Error;
+use corlith_core::settings::DatabaseSettings;
+use corlith_db::schema::{Column, Migration, Step, Table, Type};
+use corlith_db::sea_query::{Expr, ExprTrait, Func, Query};
+use corlith_db::{Backend, Db, Dialect, SQLITE_BUSY_TIMEOUT, SqlxPool};
+
+const NOTES: Migration = Migration::new(
+    "test",
+    "0001_notes",
+    &[Step::CreateTable(
+        Table::new("notes")
+            .columns(&[
+                Column::new("id", Type::Int),
+                Column::new("body", Type::Text { max: Some(100) }),
+            ])
+            .primary_key(&["id"]),
+    )],
+);
+
+fn insert(id: i32) -> corlith_db::sea_query::InsertStatement {
+    Query::insert()
+        .into_table("notes")
+        .columns(["id", "body"])
+        .values_panic([id.into(), format!("note {id}").into()])
+        .to_owned()
+}
+
+async fn count(db: &Db) -> i64 {
+    let (n,): (i64,) = db
+        .fetch_one(
+            &Query::select()
+                .expr(Func::count(Expr::col("id")))
+                .from("notes")
+                .to_owned(),
+        )
+        .await
+        .expect("count");
+    n
+}
+
+#[corlith_db::test]
+async fn every_connection_gets_the_configured_session(db: Db) {
+    // Hold several connections at once so more than one is checked.
+    match db.sqlx_pool().expect("a pool") {
+        SqlxPool::Postgres(pool) => {
+            let mut a = pool.acquire().await.expect("a");
+            let mut b = pool.acquire().await.expect("b");
+            for conn in [&mut a, &mut b] {
+                let (isolation,): (String,) = sqlx::query_as("SHOW transaction_isolation")
+                    .fetch_one(&mut **conn)
+                    .await
+                    .expect("isolation");
+                assert_eq!(isolation, "read committed");
+            }
+        }
+        SqlxPool::MySql(pool) => {
+            let mut a = pool.acquire().await.expect("a");
+            let mut b = pool.acquire().await.expect("b");
+            for conn in [&mut a, &mut b] {
+                let row: (String, String, String, String) = sqlx::query_as(
+                    "SELECT @@SESSION.transaction_isolation, @@SESSION.time_zone, \
+                     @@SESSION.character_set_connection, @@SESSION.collation_connection",
+                )
+                .fetch_one(&mut **conn)
+                .await
+                .expect("session variables");
+                assert_eq!(
+                    row,
+                    (
+                        "READ-COMMITTED".to_owned(),
+                        "+00:00".to_owned(),
+                        "utf8mb4".to_owned(),
+                        "utf8mb4_bin".to_owned()
+                    )
+                );
+            }
+        }
+        SqlxPool::Sqlite(pool) => {
+            let mut a = pool.acquire().await.expect("a");
+            let mut b = pool.acquire().await.expect("b");
+            for conn in [&mut a, &mut b] {
+                let (journal,): (String,) = sqlx::query_as("PRAGMA journal_mode")
+                    .fetch_one(&mut **conn)
+                    .await
+                    .expect("journal_mode");
+                let (foreign_keys,): (i64,) = sqlx::query_as("PRAGMA foreign_keys")
+                    .fetch_one(&mut **conn)
+                    .await
+                    .expect("foreign_keys");
+                let (busy,): (i64,) = sqlx::query_as("PRAGMA busy_timeout")
+                    .fetch_one(&mut **conn)
+                    .await
+                    .expect("busy_timeout");
+                assert_eq!(journal, "wal");
+                assert_eq!(foreign_keys, 1);
+                assert_eq!(
+                    u128::try_from(busy).expect("positive"),
+                    SQLITE_BUSY_TIMEOUT.as_millis()
+                );
+            }
+        }
+    }
+}
+
+#[corlith_db::test]
+async fn reports_its_backend_and_dialect(db: Db) {
+    let url = corlith_db::testing::test_database_url().expect("a test database URL");
+    let expected = match db.sqlx_pool().expect("a pool") {
+        SqlxPool::MySql(pool) => {
+            let (version,): (String,) = sqlx::query_as("SELECT VERSION()")
+                .fetch_one(pool)
+                .await
+                .expect("version");
+            if version.contains("MariaDB") {
+                Backend::MariaDb
+            } else {
+                Backend::MySql
+            }
+        }
+        _ if url.starts_with("sqlite") => Backend::Sqlite,
+        _ => Backend::Postgres,
+    };
+    assert_eq!(db.backend(), expected, "{}", expected.name());
+    assert_eq!(db.dialect(), expected.dialect());
+    let tx = db.begin().await.expect("begin");
+    assert_eq!((tx.backend(), tx.dialect()), (db.backend(), db.dialect()));
+    tx.rollback().await.expect("rollback");
+}
+
+#[corlith_db::test]
+async fn transactions_commit_roll_back_and_isolate(db: Db) {
+    db.migrate(&[NOTES]).await.expect("migrates");
+    assert!(db.table_exists("notes").await.expect("exists"));
+    assert!(!db.table_exists("nope").await.expect("exists"));
+
+    let mut tx = db.begin().await.expect("begin");
+    assert_eq!(tx.execute(&insert(1)).await.expect("insert"), 1);
+    // Uncommitted rows are invisible to other connections...
+    assert_eq!(count(&db).await, 0);
+    // ...and visible inside the transaction.
+    let (n,): (i64,) = tx
+        .fetch_one(
+            &Query::select()
+                .expr(Func::count(Expr::col("id")))
+                .from("notes")
+                .to_owned(),
+        )
+        .await
+        .expect("count in tx");
+    assert_eq!(n, 1);
+    tx.rollback().await.expect("rollback");
+    assert_eq!(count(&db).await, 0);
+
+    let mut tx = db.begin().await.expect("begin");
+    tx.execute(&insert(2)).await.expect("insert");
+    tx.commit().await.expect("commit");
+    assert_eq!(count(&db).await, 1);
+
+    // Dropping without commit rolls back.
+    {
+        let mut tx = db.begin_write().await.expect("begin_write");
+        tx.execute(&insert(3)).await.expect("insert");
+    }
+    assert_eq!(count(&db).await, 1);
+
+    let mut tx = db.begin_write().await.expect("begin_write");
+    let rows: Vec<(i32, String)> = tx
+        .fetch_all(
+            &Query::select()
+                .columns(["id", "body"])
+                .from("notes")
+                .to_owned(),
+        )
+        .await
+        .expect("rows");
+    assert_eq!(rows, [(2, "note 2".to_owned())]);
+    let missing: Option<(i32,)> = tx
+        .fetch_optional(
+            &Query::select()
+                .column("id")
+                .from("notes")
+                .and_where(Expr::col("id").eq(99))
+                .to_owned(),
+        )
+        .await
+        .expect("query");
+    assert!(missing.is_none());
+    let not_found = tx
+        .fetch_one::<(i32,)>(
+            &Query::select()
+                .column("id")
+                .from("notes")
+                .and_where(Expr::col("id").eq(99))
+                .to_owned(),
+        )
+        .await;
+    assert!(matches!(not_found, Err(Error::NotFound(_))));
+    tx.execute(&insert(4)).await.expect("insert");
+    tx.commit().await.expect("commit");
+    assert_eq!(count(&db).await, 2);
+}
+
+/// The claim behind `begin_write`: a deferred SQLite transaction that reads and then writes
+/// fails with `SQLITE_BUSY` at once — the busy timeout does not help — when another writer
+/// committed in between. `BEGIN IMMEDIATE` instead queues the second writer.
+#[corlith_db::test]
+async fn sqlite_writers_queue_behind_begin_write(db: Db) {
+    db.migrate(&[NOTES]).await.expect("migrates");
+    let read = Query::select().column("id").from("notes").to_owned();
+    if db.backend() != Backend::Sqlite {
+        // Elsewhere `begin_write` is an ordinary transaction.
+        let mut tx = db.begin_write().await.expect("begin_write");
+        tx.fetch_all::<(i32,)>(&read).await.expect("read");
+        tx.execute(&insert(1)).await.expect("write");
+        tx.commit().await.expect("commit");
+        return;
+    }
+
+    // Deferred: read, let another writer commit, then try to write.
+    let mut deferred = db.begin().await.expect("begin");
+    deferred.fetch_all::<(i32,)>(&read).await.expect("read");
+    let mut other = db.begin_write().await.expect("other writer");
+    other.execute(&insert(1)).await.expect("other writes");
+    other.commit().await.expect("other commits");
+    let started = Instant::now();
+    let failed = deferred.execute(&insert(2)).await;
+    assert!(
+        matches!(&failed, Err(Error::Storage(m)) if m.contains("database is locked") || m.contains("busy")),
+        "{failed:?}"
+    );
+    assert!(
+        started.elapsed() < SQLITE_BUSY_TIMEOUT / 2,
+        "failed without waiting for the busy timeout"
+    );
+    deferred.rollback().await.expect("rollback");
+
+    // Immediate: the second writer waits for the first to commit, then succeeds.
+    let mut first = db.begin_write().await.expect("first writer");
+    first.fetch_all::<(i32,)>(&read).await.expect("read");
+    let second_db = db.clone();
+    let second = tokio::spawn(async move {
+        let started = Instant::now();
+        let mut second = second_db.begin_write().await.expect("second writer");
+        let waited = started.elapsed();
+        second
+            .fetch_all::<(i32,)>(&Query::select().column("id").from("notes").to_owned())
+            .await
+            .expect("read");
+        second.execute(&insert(3)).await.expect("second writes");
+        second.commit().await.expect("second commits");
+        waited
+    });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    first.execute(&insert(2)).await.expect("first writes");
+    first.commit().await.expect("first commits");
+    let waited = second.await.expect("second task");
+    assert!(
+        waited >= Duration::from_millis(250),
+        "second writer queued: {waited:?}"
+    );
+    assert_eq!(count(&db).await, 3);
+}
+
+#[tokio::test]
+async fn connect_refuses_unknown_schemes_and_bad_urls() {
+    let settings = |url: &str| DatabaseSettings {
+        url: url.to_owned(),
+        max_connections: 1,
+        ..DatabaseSettings::default()
+    };
+    let unknown = Db::connect(&settings("oracle://scott:tiger@db/orcl")).await;
+    assert!(matches!(&unknown, Err(Error::Config(m)) if !m.contains("tiger")));
+    // Failures that do not need a retry loop (a server that does not answer is covered by
+    // `connect_gives_up_after_the_connect_timeout`).
+    for url in [
+        "postgres://nobody:x@127.0.0.1:99999/none",
+        "mysql://nobody:x@127.0.0.1:99999/none",
+        "sqlite:///definitely/not/a/dir/x.db",
+    ] {
+        let result = Db::connect(&settings(url)).await;
+        assert!(matches!(result, Err(Error::Storage(_))), "{url}");
+    }
+}
+
+#[tokio::test]
+async fn connect_opens_a_sqlite_file_and_creates_it() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("app.db");
+    let url = format!("sqlite://{}", path.display().to_string().replace('\\', "/"));
+    let db = Db::connect(&DatabaseSettings {
+        url,
+        max_connections: 2,
+        ..DatabaseSettings::default()
+    })
+    .await
+    .expect("connects");
+    assert_eq!(db.backend(), Backend::Sqlite);
+    assert_eq!(db.dialect(), Dialect::Sqlite);
+    db.migrate(&[NOTES]).await.expect("migrates");
+    db.close().await;
+    assert!(path.exists());
+}
+
+#[tokio::test]
+async fn connect_reaches_the_configured_test_server() {
+    let url = corlith_db::testing::test_database_url().expect("a test database URL");
+    if url.starts_with("sqlite") {
+        return; // Covered by connect_opens_a_sqlite_file_and_creates_it.
+    }
+    let db = Db::connect(&DatabaseSettings {
+        url,
+        max_connections: 1,
+        ..DatabaseSettings::default()
+    })
+    .await
+    .expect("connects");
+    assert!(!db.table_exists("definitely_absent").await.expect("query"));
+    db.close().await;
+}
+
+/// A server that accepts connections but never answers: connecting fails after
+/// `connect_timeout_secs`, not after the pool's default 30 s.
+#[tokio::test]
+async fn connect_gives_up_after_the_connect_timeout() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("listener");
+    let port = listener.local_addr().expect("address").port();
+    let silent = tokio::spawn(async move {
+        let mut held = Vec::new();
+        while let Ok((socket, _)) = listener.accept().await {
+            held.push(socket);
+        }
+    });
+    for url in [
+        format!("postgres://u:p@127.0.0.1:{port}/db"),
+        format!("mysql://u:p@127.0.0.1:{port}/db"),
+    ] {
+        let started = std::time::Instant::now();
+        let result = Db::connect(&DatabaseSettings {
+            url: url.clone(),
+            max_connections: 1,
+            connect_timeout_secs: 1,
+            ..DatabaseSettings::default()
+        })
+        .await;
+        assert!(matches!(result, Err(Error::Storage(_))), "{url}");
+        let took = started.elapsed();
+        assert!(took < Duration::from_secs(10), "{url} took {took:?}");
+    }
+    silent.abort();
+}
+
+/// Third review T11: the SQLite database and its WAL/SHM files are readable by their
+/// owner only, whatever the process umask (and an existing readable file is narrowed).
+#[cfg(unix)]
+#[tokio::test]
+async fn t11_sqlite_files_are_owner_only() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("site.db");
+    let settings = DatabaseSettings {
+        url: format!("sqlite://{}", path.display()),
+        ..DatabaseSettings::default()
+    };
+    let db = Db::connect(&settings).await.expect("connects");
+    db.migrate(&[NOTES])
+        .await
+        .expect("writes, so the WAL exists");
+    assert!(path.exists(), "the database file exists");
+    let mut checked = 0;
+    for suffix in ["", "-wal", "-shm"] {
+        let file = dir.path().join(format!("site.db{suffix}"));
+        if let Ok(metadata) = std::fs::metadata(&file) {
+            checked += 1;
+            assert_eq!(
+                metadata.permissions().mode() & 0o077,
+                0,
+                "{}",
+                file.display()
+            );
+        }
+    }
+    assert!(
+        checked >= 2,
+        "the database and its WAL were checked ({checked} files)"
+    );
+    db.close().await;
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).expect("chmod");
+    let db = Db::connect(&settings).await.expect("reconnects");
+    let mode = std::fs::metadata(&path).expect("file").permissions().mode();
+    assert_eq!(mode & 0o077, 0, "narrowed on open");
+    db.close().await;
+}

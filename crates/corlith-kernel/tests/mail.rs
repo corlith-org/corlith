@@ -1,0 +1,249 @@
+//! Mail in the kernel: `[mail]` is validated with the environment before anything starts, the
+//! mailer's producer is minted by the kernel with exactly the mail job types on the `mail`
+//! queue, and the password-changed notice follows a password change made through the
+//! authority gate.
+
+use std::sync::Arc;
+
+use corlith_auth::{NewUser, UserStatus};
+use corlith_core::settings::{MailSection, Registration};
+use corlith_core::{Environment, Error, Settings};
+use corlith_db::Db;
+use corlith_jobs::testing::InlineRunner;
+use corlith_kernel::governance::{self, Actor};
+use corlith_kernel::jobs::{JobFilter, JobState};
+use corlith_kernel::{AppBuilder, mail};
+use corlith_mail::testing::MemoryTransport;
+use serde_json::{Value, json};
+
+fn section(value: Value) -> MailSection {
+    serde_json::from_value(value).expect("section")
+}
+
+fn production(mail: Value) -> Settings {
+    let mut settings = Settings::default();
+    settings.app.environment = Environment::Production;
+    settings.mail = section(mail);
+    settings
+}
+
+#[test]
+fn production_refuses_plaintext_smtp_unless_allowed() {
+    let plaintext = json!({ "transport": "smtp", "host": "mail.example.com", "tls": "none" });
+    let error = mail::mail_settings(&production(plaintext.clone())).expect_err("refused");
+    assert!(matches!(error, Error::Config(_)));
+    assert!(error.to_string().contains("allow_plaintext"), "{error}");
+    let mut allowed = plaintext.clone();
+    allowed["allow_plaintext"] = json!(true);
+    mail::mail_settings(&production(allowed)).expect("explicitly allowed");
+    // Development may use a local catcher, and encrypted SMTP is fine anywhere.
+    let mut development = production(plaintext);
+    development.app.environment = Environment::Development;
+    mail::mail_settings(&development).expect("development");
+    mail::mail_settings(&production(
+        json!({ "transport": "smtp", "host": "mail.example.com" }),
+    ))
+    .expect("start_tls");
+    // Unknown keys and wrong types are configuration errors naming the section.
+    let error = mail::mail_settings(&production(json!({ "port": "many" }))).expect_err("refused");
+    assert!(
+        error
+            .to_string()
+            .starts_with("invalid configuration: mail:"),
+        "{error}"
+    );
+    let error =
+        mail::mail_settings(&production(json!({ "tls_mode": "none" }))).expect_err("misspelt");
+    assert!(error.to_string().contains("mail.tls_mode"), "{error}");
+    assert!(
+        mail::mail_settings(&Settings::default()).is_ok(),
+        "the default is the log transport"
+    );
+}
+
+#[test]
+fn the_password_is_never_shown() {
+    let settings = Settings {
+        mail: section(
+            json!({ "transport": "smtp", "host": "h", "username": "u", "password": "hunter2-secret" }),
+        ),
+        ..Settings::default()
+    };
+    assert!(!format!("{settings:?}").contains("hunter2-secret"));
+    assert!(
+        !serde_json::to_string(&settings)
+            .expect("json")
+            .contains("hunter2-secret")
+    );
+    // The mail crate still gets it.
+    assert_eq!(
+        mail::mail_settings(&settings)
+            .expect("valid")
+            .password
+            .as_deref(),
+        Some("hunter2-secret")
+    );
+}
+
+#[corlith_db::test]
+async fn a_bad_mail_section_stops_the_start(db: Db) {
+    let error = AppBuilder::testing(db)
+        .settings(|settings| settings.mail = section(json!({ "transport": "smtp" })))
+        .build()
+        .await
+        .expect_err("no host");
+    assert!(error.to_string().contains("mail.host"), "{error}");
+}
+
+#[corlith_db::test]
+async fn open_registration_needs_a_transport_and_mail_makes_it_start(db: Db) {
+    let error = AppBuilder::testing(db.clone())
+        .settings(|settings| settings.accounts.registration = Registration::Open)
+        .build()
+        .await
+        .expect_err("log transport");
+    assert!(
+        error.to_string().contains("accounts.registration"),
+        "{error}"
+    );
+    // SMTP configured (nothing connects at startup), or a transport from the builder.
+    let smtp = AppBuilder::testing(db.clone())
+        .settings(|settings| {
+            settings.accounts.registration = Registration::Open;
+            settings.mail = section(
+                json!({ "transport": "smtp", "host": "127.0.0.1", "port": 1, "tls": "none" }),
+            );
+        })
+        .build()
+        .await
+        .expect("starts");
+    assert_eq!(smtp.context().mail.transport_kind(), "smtp");
+    assert!(smtp.context().mail.registration_open());
+    let custom = AppBuilder::testing(db)
+        .mail_transport(Arc::new(MemoryTransport::new()))
+        .settings(|settings| settings.accounts.registration = Registration::Open)
+        .build()
+        .await
+        .expect("starts");
+    assert_eq!(custom.context().mail.transport_kind(), "custom");
+}
+
+#[corlith_db::test]
+async fn the_mailers_producer_is_the_kernels_and_holds_only_mail(db: Db) {
+    let transport = MemoryTransport::new();
+    let app = AppBuilder::testing(db)
+        .mail_transport(Arc::new(transport.clone()))
+        .build()
+        .await
+        .expect("builds");
+    let ctx = app.context();
+    let email = ctx
+        .mail
+        .mailer()
+        .compose(
+            "account.password_changed",
+            corlith_mail::Mailbox::parse("a@example.com").expect("address"),
+            &json!({ "site_name": "S", "reset_link": "http://x" }),
+            false,
+        )
+        .expect("composes");
+    ctx.mail.mailer().send(email).await.expect("queued");
+    let jobs = ctx
+        .jobs
+        .jobs()
+        .list(&JobFilter {
+            queue: Some("mail".to_owned()),
+            ..JobFilter::default()
+        })
+        .await
+        .expect("lists");
+    assert_eq!(jobs.len(), 1);
+    assert_eq!(jobs[0].producer, "module:mail");
+    assert_eq!(jobs[0].job_type, "mail.send");
+    assert_eq!(jobs[0].state, JobState::Pending);
+    // The mail module's name is reserved: no application module can take its producer.
+    assert!(corlith_kernel::is_reserved("mail"));
+    // The worker serves the mail queue by default.
+    assert!(ctx.jobs.settings().queues.contains_key("mail"));
+    InlineRunner::new(ctx.jobs.jobs().clone())
+        .run_due()
+        .await
+        .expect("runs");
+    assert_eq!(transport.sent().len(), 1);
+}
+
+async fn alice(ctx: &corlith_kernel::AppContext) -> corlith_auth::User {
+    ctx.users
+        .create(
+            &corlith_auth::testing::authorized(),
+            NewUser::new("alice", "alice@example.com", "correct horse battery staple"),
+        )
+        .await
+        .expect("creates")
+}
+
+#[corlith_db::test]
+async fn a_password_change_through_the_gate_sends_the_notice_only_where_mail_is_sent(db: Db) {
+    // Log transport: nothing leaves the site, so nothing is queued.
+    let quiet = AppBuilder::testing(db.clone())
+        .build()
+        .await
+        .expect("builds");
+    let user = alice(quiet.context()).await;
+    governance::set_password(
+        quiet.context(),
+        &Actor::system(),
+        user.id,
+        "another good passphrase 1",
+    )
+    .await
+    .expect("changed");
+    let queued = quiet
+        .context()
+        .jobs
+        .matching(&JobFilter {
+            queue: Some("mail".to_owned()),
+            ..JobFilter::default()
+        })
+        .await
+        .expect("counts");
+    assert_eq!(queued, 0);
+    drop(quiet);
+
+    let transport = MemoryTransport::new();
+    let app = AppBuilder::testing(db)
+        .mail_transport(Arc::new(transport.clone()))
+        .build()
+        .await
+        .expect("builds");
+    let ctx = app.context();
+    governance::set_password(
+        ctx,
+        &Actor::system(),
+        user.id,
+        "yet another good passphrase 2",
+    )
+    .await
+    .expect("changed");
+    InlineRunner::new(ctx.jobs.jobs().clone())
+        .run_due()
+        .await
+        .expect("runs");
+    let mails = transport.sent();
+    assert_eq!(mails.len(), 1);
+    assert_eq!(mails[0].to[0].address(), "alice@example.com");
+    assert!(mails[0].subject.contains("password was changed"));
+
+    // A blocked account is not written to.
+    governance::set_user_status(ctx, &Actor::system(), user.id, UserStatus::Blocked)
+        .await
+        .expect("blocked");
+    governance::set_password(ctx, &Actor::system(), user.id, "a third good passphrase 3")
+        .await
+        .expect("changed");
+    InlineRunner::new(ctx.jobs.jobs().clone())
+        .run_due()
+        .await
+        .expect("runs");
+    assert_eq!(transport.sent().len(), 1);
+}

@@ -1,0 +1,261 @@
+# The web API
+
+Corlith has a versioned HTTP API under `/api/v1/…` through which programs — and AI agents —
+read and write the site. It is a plain REST design with JSON bodies. It runs every read and
+write through the same services as the admin interface, so it has **exactly the admin's
+access rules**: nothing the admin would refuse, hide or check is skipped here.
+
+This guide was written from the code (`crates/corlith-api`, `crates/corlith-kernel/src/api`,
+`crates/corlith-kernel/src/governance/api_tokens.rs`). The machine-readable description is
+`GET /api/v1/openapi.json`, generated from the same operation table the routes are built from.
+
+> Status: written, awaiting independent verification (see `docs/ROADMAP.md`).
+
+## Turning it on
+
+The API is **off by default**: it is a second way into the site, so a site opens it
+deliberately. In `corlith.toml`:
+
+```toml
+[api]
+enabled = true
+# Origins whose pages may call the API from a browser with a token (default: none).
+cors_origins = ["https://app.example.org"]
+# Requests per minute per token or signed-in account, and per client address (per process).
+requests_per_minute = 600
+client_requests_per_minute = 1200
+# Largest request body the API reads, in bytes.
+max_body_bytes = 1048576
+```
+
+or `CORLITH_API__ENABLED=true` in the environment. While it is off every `/api/…` request
+answers `404` with the code `api_disabled`. Tokens can be made either way.
+
+## Authenticating
+
+### API tokens
+
+A token looks like `crlt_3f9a1c2b0d4e_<64 hex digits>`. The part up to the second `_`
+(`crlt_3f9a1c2b0d4e`) is its **prefix**: it names the token in lists and the audit log and
+is not secret. Send the whole token as a bearer token:
+
+```sh
+curl -H "Authorization: Bearer $CORLITH_TOKEN" https://site.example/api/v1/me
+```
+
+Make one:
+
+- in the admin: **API tokens** (`/admin/account/tokens`), for your own account. You need the
+  permission *Use API tokens* (`api.tokens.own`) and must enter your password again. The token
+  is shown **once**, in the answer to the request that made it;
+- on the command line, for any account (as the operator):
+
+  ```sh
+  corlith api token create --user alice --name "CI deploy" --expires-in-days 30 \
+      --scope content.view_published --scope content.article.create
+  corlith api token list --user alice
+  corlith api token revoke crlt_3f9a1c2b0d4e
+  ```
+
+What a token may do:
+
+- **Never more than its owner.** Every request resolves the owner's permissions as they are
+  at that moment: a role that loses a permission, an account that is blocked, deleted or not
+  confirmed takes effect on the next request.
+- **Scope.** A token may be narrowed to a list of permissions (each one the owner holds when
+  the token is made). A scope entry the owner later loses grants nothing.
+- **Never the administrator flag.** An administrator's unscoped token holds every declared
+  permission explicitly, but is not an "administrator": a token never reaches the authority
+  gate with an administrator's authority. The API has no operation that changes accounts,
+  roles, permissions, plugins or configuration, and no operation that makes tokens (a token
+  cannot mint tokens).
+- **Expiry.** Every token expires: 90 days unless you choose, at most 365.
+- **Credentials follow the account.** A new password or address, a new status (blocked, even
+  if unblocked later) or new roles end every API token of the account, as they end its
+  sessions. Make a new token afterwards.
+- **Revoking** stops a token at once. The owner may revoke their own tokens (in the admin,
+  with `DELETE /api/v1/tokens/current`, or the CLI); others' need the restricted *Administer
+  API tokens* (`api.tokens.administer`) or the command line.
+
+Tokens are stored only as a keyed digest (HMAC-SHA256 under a random per-site key kept in the
+site's key/value store); a presented token is compared with it in constant time. Making and
+revoking a token are audited (`api.token.create`, `api.token.revoke`), never with the secret.
+Any credential that does not verify — unknown, malformed, wrong secret, expired, revoked,
+blocked owner — gets the same `401 unauthenticated`.
+
+### The session cookie
+
+From the site's own pages, a signed-in browser may call the API with its session cookie.
+Reads need nothing more. **Writes** (`POST`, `PATCH`, `DELETE`) need the site's CSRF
+protection: the `X-XSRF-TOKEN` header with the value of the `XSRF-TOKEN` cookie, and — when
+the browser sends one — an `Origin` equal to the site's. Otherwise: `403 csrf_failed`.
+
+When a request sends `Authorization`, the session is not looked at.
+
+### Anonymous
+
+Without credentials the API answers what a visitor who is not signed in may see (published
+content, by default). Operations that need an account answer `401`.
+
+## Conventions
+
+- **Errors** are always `{"error": {"code": "…", "message": "…", "fields": {…}}}`
+  (`fields` only for `validation_failed`). Branch on `code`, never on `message`:
+
+  | Status | Code | When |
+  |---|---|---|
+  | 400 | `invalid_body`, `invalid_query`, `invalid_cursor` | not JSON, too deeply nested, unknown member; unknown, repeated or out-of-bounds parameter; a cursor of another query |
+  | 401 | `unauthenticated` | no usable credentials |
+  | 403 | `forbidden`, `csrf_failed` | not allowed; cookie write without the CSRF token |
+  | 404 | `not_found`, `route_not_found`, `api_disabled` | nothing here **or nothing you may see** (the two answers are identical); no such operation; API off |
+  | 409 | `conflict`, `idempotency_in_progress` | something references the item; the same `Idempotency-Key` is still running |
+  | 412 / 428 | `precondition_failed` / `precondition_required` | stale `If-Match` / an update without `If-Match` |
+  | 413 / 415 | `payload_too_large` / `unsupported_media_type` | body over `max_body_bytes`; body not `application/json` |
+  | 422 | `validation_failed`, `idempotency_mismatch` | values break a rule; a reused `Idempotency-Key` with another body |
+  | 429 | `rate_limited` | over a budget; see `Retry-After` |
+  | 500 | `internal` | a fault (detail only in the server's log) |
+
+- **Bodies** are `application/json`, at most `max_body_bytes`, nested at most 32 levels, and
+  strict: a member an operation does not take is refused, never ignored. `owner`, `owner_id`,
+  `status`, `revision`, `revision_id`, `created_at`, `id` and `type` cannot be set: the
+  owner is the creating account, revisions and times are the site's.
+- **Caching**: every response is `Cache-Control: no-store` (the description excepted) and
+  `Vary: Authorization, Cookie, Origin`.
+- **CORS** is off unless `cors_origins` lists origins. A listed origin gets exactly its own
+  origin back, never `*` and never `Access-Control-Allow-Credentials`: a page elsewhere can
+  use a token it holds, never a visitor's cookie.
+- **Rate limits**: per client address (before anything else) and per token or account; both
+  are counted per server process.
+
+## Content
+
+Content items are grouped by content type (`article`, `page`, …).
+
+| Operation | Path |
+|---|---|
+| Content types you may read or write | `GET /api/v1/types` |
+| One content type with its fields | `GET /api/v1/types/{type}` |
+| List items | `GET /api/v1/types/{type}/items` |
+| Create | `POST /api/v1/types/{type}/items` |
+| Read | `GET /api/v1/types/{type}/items/{id}` |
+| Change | `PATCH /api/v1/types/{type}/items/{id}` |
+| Delete | `DELETE /api/v1/types/{type}/items/{id}` |
+| History (editors) | `GET /api/v1/types/{type}/items/{id}/revisions` and `…/revisions/{revision}` |
+
+An item:
+
+```json
+{
+  "id": "0193…",
+  "type": "article",
+  "revision": "0193…",
+  "editable": true,
+  "title": "Hello",
+  "published": true,
+  "owner": "alice",
+  "created_at": "2026-12-14T10:00:00Z",
+  "updated_at": "2026-12-14T10:00:00Z",
+  "fields": {
+    "body": { "format": "basic", "rendered": { "safe_html": "<p>Hi</p>" }, "value": "<p>Hi</p>" },
+    "rating": 4
+  }
+}
+```
+
+- `editable`: whether you may change it.
+- **Formatted text** comes as `{"format", "rendered"}`; `rendered` is the sanitised markup as
+  `{"safe_html": "…"}`, the same value the site's pages place. The author's source
+  (`"value"`) is included **only when you may edit the item**. To write formatted text, send
+  `{"value": "…", "format": "basic"}`; you need the format's permission, as in the content
+  form.
+- File and image fields hold file ids; `GET /api/v1/files/{id}` gives a file's metadata (if
+  you may see the file) and its `url`.
+
+### Listing
+
+```sh
+curl -H "Authorization: Bearer $T" \
+  "https://site.example/api/v1/types/article/items?where.rating.gte=3&order=updated_at:desc&limit=10&select=title,rating"
+```
+
+| Parameter | |
+|---|---|
+| `limit` | 1–100 (default 20) |
+| `cursor` | the previous page's `next_cursor`; keep the other parameters the same |
+| `order` | up to 2 of `title`, `created_at`, `updated_at` or a field, each `:asc` or `:desc` (default `created_at:desc`) |
+| `select` | members to return (`title`, `published`, `owner`, `created_at`, `updated_at`, field names) |
+| `expand` | up to 3 reference fields: the items they point to come back in `expanded` (by id), one level deep, only those you may view |
+| `where.<name>.<op>` | up to 8 conditions (below) |
+
+Conditions: `where.title.contains=…`, `where.published.eq=true|false`, `where.owner.eq=me`;
+on fields — text, long text, email, URL and list fields: `eq`, `ne`, `in`, `contains`;
+integer and decimal: `eq`, `ne`, `in`, `gt`, `gte`, `lt`, `lte`; boolean: `eq`, `ne`; date and
+time: `gt`, `gte`, `lt`, `lte` (RFC 3339); reference: `eq`, `ne`, `in` (item ids); any field
+`is_null` / `is_not_null` (value `true`). `in` takes up to 50 comma-separated values.
+Formatted text, JSON, file and image fields cannot be filtered or sorted on (a formatted
+text's source is not shown to everyone, so filtering on it would reveal it).
+
+The answer is `{"items", "total", "next_cursor", "expanded"}`. Every list is restricted **in
+the database** to the items you may view, so `total`, filters and sorting can never count or
+reveal an item you may not see. Cursors are opaque, bound to their query, and reach at most
+10 000 items deep: filter instead of paging further.
+
+### Writing
+
+```sh
+# Create (201, Location and ETag headers)
+curl -X POST -H "Authorization: Bearer $T" -H "Content-Type: application/json" \
+  -H "Idempotency-Key: import-2026-12-14-1" \
+  -d '{"title": "Hello", "published": false, "fields": {"rating": 4}}' \
+  https://site.example/api/v1/types/article/items
+
+# Change: send the ETag you read as If-Match
+curl -X PATCH -H "Authorization: Bearer $T" -H "Content-Type: application/json" \
+  -H 'If-Match: "0193a1b2c3d47e8f9a0b1c2d3e4f5a6b"' \
+  -d '{"title": "Hello again", "fields": {"rating": null}}' \
+  https://site.example/api/v1/types/article/items/0193a1b2-c3d4-7e8f-9a0b-1c2d3e4f5a6b
+
+# Delete (If-Match optional)
+curl -X DELETE -H "Authorization: Bearer $T" \
+  https://site.example/api/v1/types/article/items/0193a1b2-c3d4-7e8f-9a0b-1c2d3e4f5a6b
+```
+
+- Writing needs what the admin's content form needs: `admin.access` (in the token's scope,
+  if it has one) besides the content type's own permission; without it `403`. A field the
+  content type's field access hides from you cannot be set (`422`), and keeps its value.
+- Creates and changes run the content form's pipeline: the same permission checks, the
+  `entity.presave` / `entity.validate` hooks and the plugins subscribed to them, text format
+  checks, file usage, alias generation from the content type's pattern, reference integrity.
+- `PATCH` changes only what you send; a field set to `null` is emptied. It needs `If-Match`
+  with the item's current `ETag` (the revision): without it `428`, with a stale one `412`.
+- `published` follows the admin's rule: whoever may edit an item may publish it.
+- `Idempotency-Key` (1–64 of letters, digits, `-_.:`) on a create: the same key with the same
+  body from the same credential (token, or your session) within 24 hours answers with the
+  item the first request created, read again as you may see it now
+  (`Idempotent-Replayed: true`), instead of creating again; with another body `422
+  idempotency_mismatch`. Keys of one token are not seen by another token of the account.
+- An item you may not even see answers `404` to a change, delete or history request — never
+  `403`, which would reveal it exists. `403` means you can see it but not change it.
+
+## Accounts, menus and paths
+
+| Operation | Path |
+|---|---|
+| Who you are, what this request may do, the credential used | `GET /api/v1/me` |
+| Your API tokens (never their secrets) | `GET /api/v1/tokens` |
+| Revoke the token of this request | `DELETE /api/v1/tokens/current` |
+| Accounts (`admin.access` and `user.view`; `email` is `null` but for your own account or with `user.administer`; `q` searches names and addresses and needs `user.administer`) | `GET /api/v1/users?q=…` |
+| One account (yours, or any with `admin.access` and `user.view`) | `GET /api/v1/users/{id}` |
+| Menus as you see them | `GET /api/v1/menus`, `GET /api/v1/menus/{name}` |
+| What a path of the site shows | `GET /api/v1/paths/resolve?path=/about` |
+| A file's metadata | `GET /api/v1/files/{id}` |
+
+`paths/resolve` answers `{"kind": "item", "path", "item", "type"}` for an alias, or
+`{"kind": "redirect", "path", "status", "location"}`; the alias of an item you may not view
+answers like an unknown path.
+
+## What the API does not do (yet)
+
+See `docs/ROADMAP.md`, "Open items": content types and fields are read-only here, files cannot
+be uploaded through the API, there is no API for terms and other entity types, cursors are
+positions (not keyset), and rate limits and the last-used time are kept per process.

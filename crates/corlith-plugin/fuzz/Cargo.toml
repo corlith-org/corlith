@@ -1,0 +1,48 @@
+# cargo-fuzz targets for the plugin crate's untrusted-input parsers. A workspace of its own
+# (outside the host workspace, like the SDK and the example guests). See README.md.
+[package]
+name = "corlith-plugin-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+license = "MIT OR Apache-2.0"
+
+[package.metadata]
+cargo-fuzz = true
+
+[workspace]
+members = ["."]
+
+[dependencies]
+corlith-plugin = { path = ".." }
+libfuzzer-sys = "0.4"
+tempfile = "3"
+toml = "1"
+
+[[bin]]
+name = "manifest"
+path = "fuzz_targets/manifest.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "unpack"
+path = "fuzz_targets/unpack.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "signature"
+path = "fuzz_targets/signature.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "archive"
+path = "fuzz_targets/archive.rs"
+test = false
+doc = false
+bench = false

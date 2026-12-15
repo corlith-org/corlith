@@ -1,0 +1,519 @@
+//! Entity, bundle and field hooks: their names, payloads and the rules they run by.
+//!
+//! # Names
+//!
+//! Every hook exists at three scopes, fired broad to narrow:
+//!
+//! | Scope | Entity hooks | Bundle hooks | Field hooks |
+//! |---|---|---|---|
+//! | every entity type | `entity.<event>` | `bundle.<event>` | `field.<event>` |
+//! | one entity type | `entity.<type>.<event>` | `bundle.<type>.<event>` | `field.<type>.<event>` |
+//! | one bundle | `entity.<type>.<bundle>.<event>` | `bundle.<type>.<bundle>.<event>` | `field.<type>.<bundle>.<event>` |
+//!
+//! Segment counts differ per scope, so names never collide whatever the entity types and
+//! bundles are called. Build names with [`EntityHook`], [`BundleHook`] and [`FieldHook`]
+//! rather than by hand. Field normalisation adds two narrower scopes (see
+//! [`EntityHook::NormalizeField`]).
+//!
+//! # The table
+//!
+//! `E` is an entity serialised as [`Entity`](crate::Entity); extra keys sit beside the
+//! entity's own keys at the top level. "Veto" means the first handler error aborts the
+//! operation and is returned to the caller; "isolated" means a failing handler is logged and
+//! skipped. Every filter and collect hook vetoes: a failing handler never lets an operation
+//! through unchanged (a sandboxed plugin's failure is first mapped by its hook class —
+//! `corlith_plugin::FAILURE_TABLE` — so a class that may be skipped answers with the
+//! unchanged payload instead of an error). Filters run **before** the write transaction opens (no locks are held while
+//! extension code runs, so a handler may itself save entities); notifications run **after**
+//! commit (they only ever see committed state). Nothing runs inside the transaction.
+//!
+//! | Hook (`entity.` + event) | Style | Payload → reply | Failure | When |
+//! |---|---|---|---|---|
+//! | `load` | filter chain | `{"entities": [E…]}` → same; only the presentation (title, langcode and fields) of each entity is taken back — `id`, type, bundle, `status`, `owner_id`, revision and timestamps never change, so access decisions are unaffected (and should use `EntityService::get_raw`); adding, dropping or re-ordering entities discards the result | veto | after a read, once per scope per batch |
+//! | `presave` | filter chain | `E` + `original` (`E` or `null`) → `E`; a field whose values carry authority (`FieldType::load_may_rewrite` is `false`: formatted text, files) may only keep, reorder or drop items that were submitted or are stored — a new item is a validation error (the handler's value is not the saving principal's) | veto | before the transaction |
+//! | `normalize_field` | filter chain | `{entity_type, bundle, field, field_type, settings, value}` → same with `value` changed; held to the same rule as `presave` | veto | before validation, per non-empty field |
+//! | `validate` | collect | `E` + `original` + `errors` (core errors) → `{"errors": {key: [msg…]}}` (additions only) | veto | before the transaction |
+//! | `inserted` | notify | `E` | isolated | after commit (create) |
+//! | `updated` | notify | `E` + `original` | isolated | after commit (update, revert, `set_null`) |
+//! | `saved` | notify | `E` | isolated | after commit, after `inserted`/`updated` |
+//! | `revision_created` | notify | `E` + `revision` | isolated | after commit, after `saved` |
+//! | `revision_reverted` | notify | `E` + `revision` + `reverted_from` (the restored revision) | isolated | after commit, after `revision_created` |
+//! | `predelete` | veto check | `E` + `context` (the deleter's, from `EntityService::delete_with_context`; `null` otherwise) + `deleted_with` (the id of the entity whose deletion cascades to this one; `null` for that entity itself) (reply ignored) | veto | before the transaction, for every entity a delete removes, cascaded ones included |
+//! | `deleted` | notify | `E` | isolated | after commit, per removed entity |
+//! | `restrict_query` | collect | `{entity_type, bundle, query, context}` → `{"restrictions": [Restriction…]}` | veto (fail closed) | before a query runs |
+//!
+//! | Hook | Style | Payload | Failure | When |
+//! |---|---|---|---|---|
+//! | `bundle.created` / `updated` / `deleted` | notify | `{"bundle": Bundle, "original": Bundle or null}` | isolated | after commit (also after a config import) |
+//! | `bundle.renamed` | notify | `{"bundle": new, "original": old}`; the bundle-scoped name uses the **old** bundle name | isolated | after commit |
+//! | `field.created` / `updated` / `deleted` | notify | `{"entity_type", "bundle", "field": FieldDefinition, "original": FieldDefinition or null}` | isolated | after commit, after the bundle event |
+//!
+//! *Collect* hooks call every handler with the same payload and combine what they return,
+//! so no handler can undo another's contribution: validation errors are only ever added,
+//! and query restrictions are only ever ANDed (see [`Restriction`](crate::Restriction)).
+//!
+//! # Re-entrancy
+//!
+//! A handler may create, update or delete entities. Operations started from a handler count
+//! as nested; beyond [`MAX_HOOK_DEPTH`] levels the nested operation fails with a plugin
+//! error (a filter's failure then vetoes its outer operation; a notification's is
+//! isolated). Depth is tracked per task: work a handler spawns onto another task starts
+//! again at zero.
+
+use std::future::Future;
+
+use corlith_core::{Error, HookBus, MachineName, Result};
+use serde_json::Value;
+
+/// How deeply entity operations may nest through hook handlers.
+pub const MAX_HOOK_DEPTH: u32 = 8;
+
+tokio::task_local! {
+    static DEPTH: u32;
+}
+
+/// Current nesting depth of entity operations on this task (0 outside any operation).
+pub fn hook_depth() -> u32 {
+    DEPTH.try_with(|depth| *depth).unwrap_or(0)
+}
+
+/// Run one entity operation one level deeper, refusing beyond [`MAX_HOOK_DEPTH`].
+pub(crate) async fn nested<T>(operation: impl Future<Output = Result<T>>) -> Result<T> {
+    let depth = hook_depth();
+    if depth >= MAX_HOOK_DEPTH {
+        return Err(Error::plugin(format!(
+            "entity operations nested more than {MAX_HOOK_DEPTH} levels deep through hook \
+             handlers"
+        )));
+    }
+    DEPTH.scope(depth + 1, operation).await
+}
+
+/// The hooks of the entity lifecycle. See the [module docs](self) for the full table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum EntityHook {
+    Load,
+    Presave,
+    /// Field value normalisation. Besides the three usual scopes it fires per field type
+    /// ([`for_field_type`](Self::for_field_type)) and per field
+    /// ([`for_field`](Self::for_field)), in the order: every entity, field type, entity
+    /// type, bundle, field.
+    NormalizeField,
+    Validate,
+    Inserted,
+    Updated,
+    Saved,
+    RevisionCreated,
+    RevisionReverted,
+    Predelete,
+    Deleted,
+    RestrictQuery,
+}
+
+impl EntityHook {
+    pub const ALL: [Self; 12] = [
+        Self::Load,
+        Self::Presave,
+        Self::NormalizeField,
+        Self::Validate,
+        Self::Inserted,
+        Self::Updated,
+        Self::Saved,
+        Self::RevisionCreated,
+        Self::RevisionReverted,
+        Self::Predelete,
+        Self::Deleted,
+        Self::RestrictQuery,
+    ];
+
+    /// The event word, e.g. `saved`.
+    pub const fn event(self) -> &'static str {
+        match self {
+            Self::Load => "load",
+            Self::Presave => "presave",
+            Self::NormalizeField => "normalize_field",
+            Self::Validate => "validate",
+            Self::Inserted => "inserted",
+            Self::Updated => "updated",
+            Self::Saved => "saved",
+            Self::RevisionCreated => "revision_created",
+            Self::RevisionReverted => "revision_reverted",
+            Self::Predelete => "predelete",
+            Self::Deleted => "deleted",
+            Self::RestrictQuery => "restrict_query",
+        }
+    }
+
+    /// The hook for every entity type, e.g. `entity.saved`.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Load => "entity.load",
+            Self::Presave => "entity.presave",
+            Self::NormalizeField => "entity.normalize_field",
+            Self::Validate => "entity.validate",
+            Self::Inserted => "entity.inserted",
+            Self::Updated => "entity.updated",
+            Self::Saved => "entity.saved",
+            Self::RevisionCreated => "entity.revision_created",
+            Self::RevisionReverted => "entity.revision_reverted",
+            Self::Predelete => "entity.predelete",
+            Self::Deleted => "entity.deleted",
+            Self::RestrictQuery => "entity.restrict_query",
+        }
+    }
+
+    /// Whether a handler error aborts the operation (otherwise it is logged and skipped).
+    pub const fn vetoes(self) -> bool {
+        matches!(
+            self,
+            Self::Presave | Self::Validate | Self::Predelete | Self::RestrictQuery
+        )
+    }
+
+    /// Whether the hook runs after the write commits (otherwise before it starts, or with
+    /// no transaction at all for reads).
+    pub const fn after_commit(self) -> bool {
+        matches!(
+            self,
+            Self::Inserted
+                | Self::Updated
+                | Self::Saved
+                | Self::RevisionCreated
+                | Self::RevisionReverted
+                | Self::Deleted
+        )
+    }
+
+    /// e.g. `entity.content.saved`.
+    pub fn for_type(self, entity_type: &MachineName) -> String {
+        format!("entity.{entity_type}.{}", self.event())
+    }
+
+    /// e.g. `entity.content.article.saved`.
+    pub fn for_bundle(self, entity_type: &MachineName, bundle: &MachineName) -> String {
+        format!("entity.{entity_type}.{bundle}.{}", self.event())
+    }
+
+    /// e.g. `entity.content.article.body.normalize_field`.
+    pub fn for_field(
+        self,
+        entity_type: &MachineName,
+        bundle: &MachineName,
+        field: &MachineName,
+    ) -> String {
+        format!("entity.{entity_type}.{bundle}.{field}.{}", self.event())
+    }
+
+    /// e.g. `field_type.text.normalize_field`.
+    pub fn for_field_type(self, field_type: &MachineName) -> String {
+        format!("field_type.{field_type}.{}", self.event())
+    }
+
+    /// The three scoped names, broad to narrow.
+    pub fn scoped(self, entity_type: &MachineName, bundle: &MachineName) -> [String; 3] {
+        [
+            self.name().to_owned(),
+            self.for_type(entity_type),
+            self.for_bundle(entity_type, bundle),
+        ]
+    }
+}
+
+/// Bundle lifecycle notifications.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum BundleHook {
+    Created,
+    Updated,
+    Deleted,
+    Renamed,
+}
+
+impl BundleHook {
+    pub const ALL: [Self; 4] = [Self::Created, Self::Updated, Self::Deleted, Self::Renamed];
+
+    pub const fn event(self) -> &'static str {
+        match self {
+            Self::Created => "created",
+            Self::Updated => "updated",
+            Self::Deleted => "deleted",
+            Self::Renamed => "renamed",
+        }
+    }
+
+    /// e.g. `bundle.created`.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Created => "bundle.created",
+            Self::Updated => "bundle.updated",
+            Self::Deleted => "bundle.deleted",
+            Self::Renamed => "bundle.renamed",
+        }
+    }
+
+    /// e.g. `bundle.content.created`.
+    pub fn for_type(self, entity_type: &MachineName) -> String {
+        format!("bundle.{entity_type}.{}", self.event())
+    }
+
+    /// e.g. `bundle.content.article.created`.
+    pub fn for_bundle(self, entity_type: &MachineName, bundle: &MachineName) -> String {
+        format!("bundle.{entity_type}.{bundle}.{}", self.event())
+    }
+
+    pub fn scoped(self, entity_type: &MachineName, bundle: &MachineName) -> [String; 3] {
+        [
+            self.name().to_owned(),
+            self.for_type(entity_type),
+            self.for_bundle(entity_type, bundle),
+        ]
+    }
+}
+
+/// Field definition lifecycle notifications.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum FieldHook {
+    Created,
+    Updated,
+    Deleted,
+}
+
+impl FieldHook {
+    pub const ALL: [Self; 3] = [Self::Created, Self::Updated, Self::Deleted];
+
+    pub const fn event(self) -> &'static str {
+        match self {
+            Self::Created => "created",
+            Self::Updated => "updated",
+            Self::Deleted => "deleted",
+        }
+    }
+
+    /// e.g. `field.created`.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Created => "field.created",
+            Self::Updated => "field.updated",
+            Self::Deleted => "field.deleted",
+        }
+    }
+
+    /// e.g. `field.content.created`.
+    pub fn for_type(self, entity_type: &MachineName) -> String {
+        format!("field.{entity_type}.{}", self.event())
+    }
+
+    /// e.g. `field.content.article.created`.
+    pub fn for_bundle(self, entity_type: &MachineName, bundle: &MachineName) -> String {
+        format!("field.{entity_type}.{bundle}.{}", self.event())
+    }
+
+    pub fn scoped(self, entity_type: &MachineName, bundle: &MachineName) -> [String; 3] {
+        [
+            self.name().to_owned(),
+            self.for_type(entity_type),
+            self.for_bundle(entity_type, bundle),
+        ]
+    }
+}
+
+/// Thread `value` through every handler of every hook in `names`; the first error vetoes.
+pub(crate) async fn filter_veto(
+    bus: &HookBus,
+    names: &[String],
+    mut value: Value,
+) -> Result<Value> {
+    for name in names {
+        value = bus.try_filter(name, value).await?;
+    }
+    Ok(value)
+}
+
+/// Notify every handler of every hook in `names`; failures are logged by the bus.
+pub(crate) async fn notify(bus: &HookBus, names: &[String], payload: &Value) {
+    for name in names {
+        bus.dispatch(name, payload).await;
+    }
+}
+
+/// Call every handler of every hook in `names` with the same payload and return their
+/// replies; the first handler error is returned instead, and so is a closed bus.
+pub(crate) async fn collect(
+    bus: &HookBus,
+    names: &[String],
+    payload: &Value,
+) -> Result<Vec<Value>> {
+    // A closed bus has lost its handlers: collecting nothing would let a restricted
+    // query through, so it fails closed instead.
+    if bus.is_closed() {
+        return Err(Error::internal(corlith_core::hooks::BUS_CLOSED));
+    }
+    let mut replies = Vec::new();
+    for name in names {
+        for outcome in bus.dispatch(name, payload).await {
+            replies.push(outcome.result?);
+        }
+    }
+    Ok(replies)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use corlith_core::handler_fn;
+    use serde_json::json;
+
+    use super::*;
+
+    fn name(s: &str) -> MachineName {
+        MachineName::new(s).expect("valid")
+    }
+
+    #[tokio::test]
+    async fn a_closed_bus_vetoes_instead_of_collecting_nothing() {
+        let bus = HookBus::new();
+        let names = vec!["entity.restrict_query".to_owned()];
+        assert!(
+            collect(&bus, &names, &json!({}))
+                .await
+                .expect("open")
+                .is_empty()
+        );
+        bus.close();
+        assert!(collect(&bus, &names, &json!({})).await.is_err());
+        assert!(filter_veto(&bus, &names, json!({})).await.is_err());
+    }
+
+    #[test]
+    fn names_follow_one_scheme_and_never_collide() {
+        let (t, b, f) = (name("content"), name("article"), name("body"));
+        let mut seen = BTreeSet::new();
+        for hook in EntityHook::ALL {
+            let [general, by_type, by_bundle] = hook.scoped(&t, &b);
+            assert_eq!(general, format!("entity.{}", hook.event()));
+            assert_eq!(by_type, format!("entity.content.{}", hook.event()));
+            assert_eq!(
+                by_bundle,
+                format!("entity.content.article.{}", hook.event())
+            );
+            for each in [general, by_type, by_bundle] {
+                assert!(seen.insert(each));
+            }
+        }
+        for hook in BundleHook::ALL {
+            let [general, by_type, by_bundle] = hook.scoped(&t, &b);
+            assert_eq!(general, format!("bundle.{}", hook.event()));
+            assert_eq!(by_type, format!("bundle.content.{}", hook.event()));
+            assert_eq!(
+                by_bundle,
+                format!("bundle.content.article.{}", hook.event())
+            );
+            for each in [general, by_type, by_bundle] {
+                assert!(seen.insert(each));
+            }
+        }
+        for hook in FieldHook::ALL {
+            let [general, by_type, by_bundle] = hook.scoped(&t, &b);
+            assert_eq!(general, format!("field.{}", hook.event()));
+            assert_eq!(by_type, format!("field.content.{}", hook.event()));
+            assert_eq!(by_bundle, format!("field.content.article.{}", hook.event()));
+            for each in [general, by_type, by_bundle] {
+                assert!(seen.insert(each));
+            }
+        }
+        assert_eq!(
+            EntityHook::NormalizeField.for_field(&t, &b, &f),
+            "entity.content.article.body.normalize_field"
+        );
+        assert_eq!(
+            EntityHook::NormalizeField.for_field_type(&name("text")),
+            "field_type.text.normalize_field"
+        );
+        assert_eq!(crate::HOOK_PRESAVE, EntityHook::Presave.name());
+        assert_eq!(crate::HOOK_SAVED, EntityHook::Saved.name());
+        assert_eq!(crate::HOOK_DELETED, EntityHook::Deleted.name());
+    }
+
+    #[test]
+    fn veto_and_placement_flags_match_the_table() {
+        let vetoing: Vec<&str> = EntityHook::ALL
+            .iter()
+            .filter(|hook| hook.vetoes())
+            .map(|hook| hook.event())
+            .collect();
+        assert_eq!(
+            vetoing,
+            ["presave", "validate", "predelete", "restrict_query"]
+        );
+        let after: Vec<&str> = EntityHook::ALL
+            .iter()
+            .filter(|hook| hook.after_commit())
+            .map(|hook| hook.event())
+            .collect();
+        assert_eq!(
+            after,
+            [
+                "inserted",
+                "updated",
+                "saved",
+                "revision_created",
+                "revision_reverted",
+                "deleted"
+            ]
+        );
+        assert!(
+            EntityHook::ALL
+                .iter()
+                .all(|hook| !(hook.vetoes() && hook.after_commit()))
+        );
+    }
+
+    #[tokio::test]
+    async fn depth_is_bounded_and_scoped_to_the_task() {
+        assert_eq!(hook_depth(), 0);
+        fn dive(levels: u32) -> std::pin::Pin<Box<dyn Future<Output = Result<u32>> + Send>> {
+            Box::pin(nested(async move {
+                if levels == 0 {
+                    Ok(hook_depth())
+                } else {
+                    dive(levels - 1).await
+                }
+            }))
+        }
+        assert_eq!(
+            dive(MAX_HOOK_DEPTH - 1).await.expect("within"),
+            MAX_HOOK_DEPTH
+        );
+        assert!(matches!(dive(MAX_HOOK_DEPTH).await, Err(Error::Plugin(_))));
+        assert_eq!(hook_depth(), 0);
+    }
+
+    #[tokio::test]
+    async fn runners_veto_isolate_and_collect() {
+        let bus = HookBus::new();
+        bus.register(
+            "a",
+            "ok",
+            0,
+            handler_fn(|v: Value| async move { Ok(json!(v.as_i64().unwrap_or(0) + 1)) }),
+        );
+        bus.register(
+            "b",
+            "broken",
+            0,
+            handler_fn(|_| async { Err(Error::plugin("no")) }),
+        );
+        let both = ["a".to_owned(), "b".to_owned()];
+        assert!(filter_veto(&bus, &both, json!(1)).await.is_err());
+        assert_eq!(
+            filter_veto(&bus, &both[..1], json!(1)).await.expect("ok"),
+            json!(2)
+        );
+        assert!(collect(&bus, &both, &json!(1)).await.is_err());
+        assert_eq!(
+            collect(&bus, &both[..1], &json!(1)).await.expect("ok"),
+            [json!(2)]
+        );
+        notify(&bus, &both, &json!(1)).await;
+    }
+}

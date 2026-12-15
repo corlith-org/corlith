@@ -1,0 +1,41 @@
+# cargo-fuzz targets for the media crate's untrusted-input parsers. A workspace of its own
+# (outside the host workspace, like the plugin crate's fuzz targets). See README.md.
+[package]
+name = "corlith-media-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+license = "MIT OR Apache-2.0"
+
+[package.metadata]
+cargo-fuzz = true
+
+[workspace]
+members = ["."]
+
+[dependencies]
+corlith-media = { path = ".." }
+libfuzzer-sys = "0.4"
+quick-xml = "0.41"
+tempfile = "3"
+
+[[bin]]
+name = "sniff"
+path = "fuzz_targets/sniff.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "svg"
+path = "fuzz_targets/svg.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "image_metadata"
+path = "fuzz_targets/image_metadata.rs"
+test = false
+doc = false
+bench = false

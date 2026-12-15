@@ -1,0 +1,1405 @@
+//! The operations of the web API. Each reads and writes through the services the admin
+//! interface uses: [`crate::EntityAccess`] for every item (views restricted in the database,
+//! the deny-wins access hooks, the save pipeline and its hooks), the authority gate for
+//! tokens, the text service for formatted text, the media service's access check for files
+//! and the paths service for menus and aliases.
+//!
+//! **Fields.** Only the fields the display layer's field access lets the caller see are shown
+//! (`DisplayService::visible_fields`, decided on the stored item, hide wins), for items,
+//! expanded items and revisions alike; while a content type has field access handlers, its
+//! fields cannot be filtered or sorted on (which items match would reveal hidden values).
+//! Writes are held to what the content type's default entry form offers the caller
+//! (`DisplayService::offer`, `apply_offer`), as the admin's content form is: a field the form
+//! does not offer cannot be set.
+//!
+//! **Existence.** Whatever a caller may not view answers exactly like something that does
+//! not exist (`not_found`), before any other check that could tell the two apart: an update,
+//! delete or revision read first asks whether the caller may *view* the item, and only then
+//! whether they may change it (403 for an item they can see but not change).
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use axum::body::{Body, Bytes};
+use axum::extract::{FromRequestParts, Path, Query, Request};
+use axum::http::header::{CONTENT_TYPE, ETAG, IF_MATCH, LOCATION};
+use axum::http::request::Parts;
+use axum::http::{HeaderMap, HeaderValue, StatusCode};
+use axum::response::{IntoResponse, Response};
+use corlith_api::input::{ItemChanges, NewItem, known_fields, merge};
+use corlith_api::operations::{Operation, OperationId};
+use corlith_api::query::{ListRequest, Selection};
+use corlith_api::shape::{self, ItemView};
+use corlith_api::{ApiError, Code, body, etag, query};
+use corlith_auth::{Principal, UserQuery};
+use corlith_core::{Error, MachineName};
+use corlith_db::Timestamp;
+use corlith_db::sea_query::{Expr, ExprTrait, Query as Sql};
+use corlith_entity::{Bundle, Entity};
+use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
+use uuid::Uuid;
+
+use super::auth::{Caller, Credential};
+use super::{ApiState, error_response, framework_error};
+use crate::access::{
+    BUNDLE_ACTIONS, Operation as Access, Target, bundle_permission, view_permission,
+};
+use crate::context::AppContext;
+use crate::governance::api_tokens::{self, IDEMPOTENCY_TABLE};
+use crate::governance::{Actor, STRUCTURE_ADMINISTER, Source};
+
+type Outcome = std::result::Result<Response, ApiError>;
+
+/// Items `expand` returns at most per response.
+pub const MAX_EXPANDED: usize = 50;
+/// How long an `Idempotency-Key` is remembered.
+pub const IDEMPOTENCY_HOURS: i64 = 24;
+/// Who may list and read other accounts, with [`ADMIN_ACCESS`] (declared by `corlith-auth`).
+const USER_VIEW: &str = "user.view";
+/// Who may see every account's e-mail address and search by it (declared by `corlith-auth`).
+const USER_ADMINISTER: &str = "user.administer";
+/// What the administration interface requires; the API's account reads and content writes
+/// require it too, so a permission means the same on every surface (eleventh review B4).
+const ADMIN_ACCESS: &str = "admin.access";
+
+/// One call of an operation.
+struct Call {
+    state: ApiState,
+    caller: Caller,
+    op: &'static Operation,
+    params: BTreeMap<String, String>,
+    query: Vec<(String, String)>,
+    headers: HeaderMap,
+    body: Bytes,
+}
+
+impl Call {
+    fn ctx(&self) -> &AppContext {
+        &self.state.ctx
+    }
+
+    fn principal(&self) -> &Principal {
+        &self.caller.principal
+    }
+
+    fn param(&self, name: &str) -> &str {
+        self.params.get(name).map_or("", String::as_str)
+    }
+
+    /// The id in path parameter `name`; anything else is not found.
+    fn id(&self, name: &str) -> std::result::Result<Uuid, ApiError> {
+        Uuid::try_parse(self.param(name)).map_err(|_| ApiError::not_found())
+    }
+
+    /// No query parameters at all.
+    fn no_query(&self) -> std::result::Result<(), ApiError> {
+        match self.query.first() {
+            None => Ok(()),
+            Some((key, _)) => Err(ApiError::query(format!("unknown query parameter `{key}`"))),
+        }
+    }
+}
+
+fn json(status: StatusCode, value: &Value) -> Response {
+    (status, axum::Json(value)).into_response()
+}
+
+fn with_etag(mut response: Response, revision: Uuid) -> Response {
+    if let Ok(value) = HeaderValue::from_str(&etag::of(revision)) {
+        response.headers_mut().insert(ETAG, value);
+    }
+    response
+}
+
+/// Read the request into a [`Call`] and run the operation (see [`super::mount`] for what
+/// ran before).
+pub(super) async fn dispatch(
+    state: ApiState,
+    op: &'static Operation,
+    request: Request,
+) -> Response {
+    match prepare(state, op, request).await {
+        Ok(call) => match run(call).await {
+            Ok(response) => response,
+            Err(error) => error_response(&error),
+        },
+        Err(error) => error_response(&error),
+    }
+}
+
+async fn prepare(
+    state: ApiState,
+    op: &'static Operation,
+    request: Request,
+) -> std::result::Result<Call, ApiError> {
+    let (mut parts, body): (Parts, Body) = request.into_parts();
+    let caller = parts
+        .extensions
+        .get::<Caller>()
+        .cloned()
+        .ok_or_else(|| ApiError::new(Code::Internal))?;
+    if op.needs_account && !caller.principal.is_authenticated() {
+        return Err(ApiError::new(Code::Unauthenticated));
+    }
+    let params = if op.path.contains('{') {
+        let Path(params): Path<BTreeMap<String, String>> =
+            Path::from_request_parts(&mut parts, &state)
+                .await
+                .map_err(|_| ApiError::not_found())?;
+        params
+    } else {
+        BTreeMap::new()
+    };
+    let Query(query): Query<Vec<(String, String)>> = Query::try_from_uri(&parts.uri)
+        .map_err(|_| ApiError::query("the query string is not valid"))?;
+    let max = state.settings().max_body_bytes;
+    let declared = parts
+        .headers
+        .get(axum::http::header::CONTENT_LENGTH)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse::<u64>().ok());
+    if declared.is_some_and(|length| length > u64::try_from(max).unwrap_or(u64::MAX)) {
+        return Err(ApiError::new(Code::PayloadTooLarge));
+    }
+    let bytes = axum::body::to_bytes(body, max)
+        .await
+        .map_err(|_| ApiError::new(Code::PayloadTooLarge))?;
+    if op.request.is_some() {
+        let is_json = parts
+            .headers
+            .get(CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.split(';').next())
+            .is_some_and(|kind| kind.trim().eq_ignore_ascii_case("application/json"));
+        if !is_json {
+            return Err(ApiError::new(Code::UnsupportedMediaType));
+        }
+    } else if !bytes.iter().all(u8::is_ascii_whitespace) {
+        return Err(ApiError::with_message(
+            Code::InvalidBody,
+            "This operation takes no body.",
+        ));
+    }
+    Ok(Call {
+        state,
+        caller,
+        op,
+        params,
+        query,
+        headers: parts.headers,
+        body: bytes,
+    })
+}
+
+async fn run(call: Call) -> Outcome {
+    match call.op.id {
+        OperationId::Index => index(&call),
+        OperationId::OpenApi => openapi(&call),
+        OperationId::Me => me(&call).await,
+        OperationId::ListTokens => list_tokens(&call).await,
+        OperationId::RevokeCurrentToken => revoke_current_token(&call).await,
+        OperationId::ListUsers => list_users(&call).await,
+        OperationId::GetUser => get_user(&call).await,
+        OperationId::ListTypes => list_types(&call).await,
+        OperationId::GetType => get_type(&call).await,
+        OperationId::ListItems => list_items(&call).await,
+        OperationId::CreateItem => create_item(&call).await,
+        OperationId::GetItem => get_item(&call).await,
+        OperationId::UpdateItem => update_item(&call).await,
+        OperationId::DeleteItem => delete_item(&call).await,
+        OperationId::ListRevisions => list_revisions(&call).await,
+        OperationId::GetRevision => get_revision(&call).await,
+        OperationId::GetFile => get_file(&call).await,
+        OperationId::ListMenus => list_menus(&call).await,
+        OperationId::GetMenu => get_menu(&call).await,
+        OperationId::ResolvePath => resolve_path(&call).await,
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// The API itself
+// ---------------------------------------------------------------------------------------
+
+fn index(call: &Call) -> Outcome {
+    call.no_query()?;
+    Ok(json(
+        StatusCode::OK,
+        &json!({
+            "name": "Corlith web API",
+            "version": "v1",
+            "openapi": format!("{}/openapi.json", corlith_api::BASE),
+            "authenticated": call.principal().is_authenticated(),
+        }),
+    ))
+}
+
+fn openapi(call: &Call) -> Outcome {
+    call.no_query()?;
+    let mut response = json(StatusCode::OK, &corlith_api::openapi::document());
+    // The same for everyone: shared caches may keep it a while.
+    response.headers_mut().insert(
+        axum::http::header::CACHE_CONTROL,
+        HeaderValue::from_static("public, max-age=300"),
+    );
+    Ok(response)
+}
+
+// ---------------------------------------------------------------------------------------
+// Accounts and tokens
+// ---------------------------------------------------------------------------------------
+
+/// Every permission the principal holds (an administrator's session: every declared one).
+fn effective_permissions(ctx: &AppContext, principal: &Principal) -> Vec<String> {
+    if principal.is_admin {
+        ctx.permissions.all().into_iter().map(|p| p.id).collect()
+    } else {
+        principal.permissions.iter().cloned().collect()
+    }
+}
+
+async fn me(call: &Call) -> Outcome {
+    call.no_query()?;
+    let ctx = call.ctx();
+    let principal = call.principal();
+    let user = principal.user.as_ref().ok_or(Code::Unauthenticated)?;
+    let credential = match &call.caller.credential {
+        Credential::Token { id, .. } => {
+            let record = api_tokens::find(ctx, *id).await.map_err(framework_error)?;
+            json!({
+                "kind": "token",
+                "token": record.map(|record| record.to_json(chrono::Utc::now())),
+            })
+        }
+        _ => json!({ "kind": "session", "token": null }),
+    };
+    Ok(json(
+        StatusCode::OK,
+        &json!({
+            "id": user.id,
+            "username": user.username,
+            "email": user.email,
+            "roles": principal.roles,
+            "permissions": effective_permissions(ctx, principal),
+            "credential": credential,
+        }),
+    ))
+}
+
+async fn list_tokens(call: &Call) -> Outcome {
+    let (limit, offset) = query::page(&call.query, &[])?;
+    let owner = call.principal().user_id().ok_or(Code::Unauthenticated)?;
+    let (records, total) = api_tokens::list(call.ctx(), Some(owner), offset, u64::from(limit))
+        .await
+        .map_err(framework_error)?;
+    let now = chrono::Utc::now();
+    let returned = records.len();
+    let fingerprint = corlith_api::cursor::fingerprint(&call.query);
+    Ok(json(
+        StatusCode::OK,
+        &shape::page(
+            records.iter().map(|record| record.to_json(now)).collect(),
+            total,
+            query::next_cursor(&fingerprint, offset, returned, total),
+        ),
+    ))
+}
+
+async fn revoke_current_token(call: &Call) -> Outcome {
+    call.no_query()?;
+    let Credential::Token { id, .. } = &call.caller.credential else {
+        return Err(ApiError::with_message(
+            Code::Forbidden,
+            "Only a request made with an API token can revoke it.",
+        ));
+    };
+    let owner = call.principal().user_id().ok_or(Code::Unauthenticated)?;
+    let actor = Actor::user(owner)
+        .via(Source::Api)
+        .from_origin(call.caller.origin.clone());
+    api_tokens::revoke(call.ctx(), &actor, *id)
+        .await
+        .map_err(framework_error)?;
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+async fn user_json(
+    ctx: &AppContext,
+    principal: &Principal,
+    user: &corlith_auth::User,
+) -> std::result::Result<Value, ApiError> {
+    let roles = ctx.users.roles_of(user.id).await.map_err(framework_error)?;
+    Ok(shape::user(
+        user.id,
+        &user.username,
+        may_see_email(principal, user.id).then_some(user.email.as_str()),
+        user.status.as_str(),
+        &roles,
+    ))
+}
+
+/// Whether the principal may list and read other accounts: what the admin's People page
+/// needs (`admin.access` and `user.view`; eleventh review B4). `user.view` alone may be
+/// granted to every signed-in account (author profile links), so it is not enough.
+fn may_list_users(principal: &Principal) -> bool {
+    principal.can(ADMIN_ACCESS) && principal.can(USER_VIEW)
+}
+
+/// Whether the principal may see `user`'s e-mail address: their own, or as someone who
+/// administers accounts.
+fn may_see_email(principal: &Principal, user: Uuid) -> bool {
+    principal.user_id() == Some(user) || principal.can(USER_ADMINISTER)
+}
+
+async fn list_users(call: &Call) -> Outcome {
+    let principal = call.principal();
+    if !may_list_users(principal) {
+        return Err(ApiError::new(Code::Forbidden));
+    }
+    let (limit, offset) = query::page(&call.query, &["q"])?;
+    let search = call
+        .query
+        .iter()
+        .find(|(key, _)| key == "q")
+        .map(|(_, value)| value.trim().to_owned())
+        .filter(|value| !value.is_empty());
+    // `q` matches e-mail addresses too: only for those who may see them (no address
+    // oracle).
+    if search.is_some() && !principal.can(USER_ADMINISTER) {
+        return Err(ApiError::with_message(
+            Code::Forbidden,
+            "Searching accounts needs the permission to administer users.",
+        ));
+    }
+    if search
+        .as_ref()
+        .is_some_and(|q| q.chars().count() > query::MAX_VALUE_CHARS)
+    {
+        return Err(ApiError::query("`q` is too long"));
+    }
+    let ctx = call.ctx();
+    let list = ctx
+        .users
+        .list(&UserQuery {
+            search,
+            status: None,
+            limit: i64::from(limit),
+            offset: i64::try_from(offset).unwrap_or(i64::MAX),
+        })
+        .await
+        .map_err(framework_error)?;
+    let ids: Vec<Uuid> = list.users.iter().map(|user| user.id).collect();
+    let roles = ctx
+        .users
+        .roles_of_many(&ids)
+        .await
+        .map_err(framework_error)?;
+    let total = u64::try_from(list.total).unwrap_or_default();
+    let items: Vec<Value> = list
+        .users
+        .iter()
+        .map(|user| {
+            shape::user(
+                user.id,
+                &user.username,
+                may_see_email(principal, user.id).then_some(user.email.as_str()),
+                user.status.as_str(),
+                roles.get(&user.id).map_or(&[][..], Vec::as_slice),
+            )
+        })
+        .collect();
+    let fingerprint = corlith_api::cursor::fingerprint(&call.query);
+    let next = query::next_cursor(&fingerprint, offset, items.len(), total);
+    Ok(json(StatusCode::OK, &shape::page(items, total, next)))
+}
+
+async fn get_user(call: &Call) -> Outcome {
+    call.no_query()?;
+    let id = call.id("id")?;
+    let principal = call.principal();
+    // Another account than one's own is not found without what the People page needs.
+    if principal.user_id() != Some(id) && !may_list_users(principal) {
+        return Err(ApiError::not_found());
+    }
+    let user = call.ctx().users.get(id).await.map_err(framework_error)?;
+    Ok(json(
+        StatusCode::OK,
+        &user_json(call.ctx(), principal, &user).await?,
+    ))
+}
+
+// ---------------------------------------------------------------------------------------
+// Content types
+// ---------------------------------------------------------------------------------------
+
+fn content_type_name() -> std::result::Result<MachineName, ApiError> {
+    MachineName::new(crate::CONTENT).map_err(framework_error)
+}
+
+/// Whether the principal may read or write items of `bundle` at all (otherwise the type is
+/// not found): a view permission of the entity type, a permission of the bundle, or
+/// structure administration.
+fn type_visible(principal: &Principal, bundle: &Bundle) -> bool {
+    let entity_type = bundle.entity_type.as_str();
+    principal.can(&view_permission(entity_type, true))
+        || principal.can(&view_permission(entity_type, false))
+        || principal.can(STRUCTURE_ADMINISTER)
+        || BUNDLE_ACTIONS.iter().any(|action| {
+            principal.can(&bundle_permission(
+                entity_type,
+                bundle.name.as_str(),
+                action,
+            ))
+        })
+}
+
+/// The content type in the path, if the caller may see it.
+async fn visible_type(call: &Call) -> std::result::Result<Bundle, ApiError> {
+    let name = MachineName::new(call.param("type")).map_err(|_| ApiError::not_found())?;
+    let bundle = call
+        .ctx()
+        .bundles
+        .get(&content_type_name()?, &name)
+        .await
+        .map_err(framework_error)?;
+    if type_visible(call.principal(), &bundle) {
+        Ok(bundle)
+    } else {
+        Err(ApiError::not_found())
+    }
+}
+
+async fn list_types(call: &Call) -> Outcome {
+    call.no_query()?;
+    let bundles = call
+        .ctx()
+        .bundles
+        .list(&content_type_name()?)
+        .await
+        .map_err(framework_error)?;
+    let items: Vec<Value> = bundles
+        .iter()
+        .filter(|bundle| type_visible(call.principal(), bundle))
+        .map(shape::content_type)
+        .collect();
+    Ok(json(StatusCode::OK, &json!({ "items": items })))
+}
+
+async fn get_type(call: &Call) -> Outcome {
+    call.no_query()?;
+    let bundle = visible_type(call).await?;
+    Ok(json(StatusCode::OK, &shape::content_type(&bundle)))
+}
+
+// ---------------------------------------------------------------------------------------
+// Items
+// ---------------------------------------------------------------------------------------
+
+/// Not found for everything that tells the caller nothing more than "no".
+fn hidden(error: Error) -> ApiError {
+    match error {
+        Error::NotFound(_) | Error::AccessDenied(_) | Error::Unauthenticated => {
+            ApiError::not_found()
+        }
+        other => framework_error(other),
+    }
+}
+
+/// The item `id` of `bundle` as the principal may view it (load hooks applied), or not found.
+async fn viewable(
+    ctx: &AppContext,
+    principal: &Principal,
+    bundle: &Bundle,
+    id: Uuid,
+) -> std::result::Result<Entity, ApiError> {
+    let entity = ctx
+        .entity_access
+        .load(principal, id, Access::View)
+        .await
+        .map_err(hidden)?;
+    if entity.entity_type != bundle.entity_type || entity.bundle != bundle.name {
+        return Err(ApiError::not_found());
+    }
+    Ok(entity)
+}
+
+/// The item `id` as stored, after checking the principal may view it (else not found) and
+/// may `operation` it (else forbidden: they know it exists).
+async fn changeable(
+    ctx: &AppContext,
+    principal: &Principal,
+    bundle: &Bundle,
+    id: Uuid,
+    operation: Access,
+) -> std::result::Result<Entity, ApiError> {
+    viewable(ctx, principal, bundle, id).await?;
+    ctx.entity_access
+        .load(principal, id, operation)
+        .await
+        .map_err(|error| match error {
+            Error::NotFound(_) => ApiError::not_found(),
+            Error::AccessDenied(message) => ApiError::with_message(Code::Forbidden, message),
+            Error::Unauthenticated => ApiError::new(Code::Unauthenticated),
+            other => framework_error(other),
+        })
+}
+
+/// `items` (as shown to the principal) presented, with whether each is editable (decided
+/// on the stored entity, hooks included); and the items with only the fields the principal
+/// may see, which everything else in the response is built from (`expand` included:
+/// eleventh review B2).
+async fn present(
+    ctx: &AppContext,
+    principal: &Principal,
+    bundles: &BTreeMap<(String, String), Bundle>,
+    items: &[Entity],
+    select: Option<&Selection>,
+) -> std::result::Result<(Vec<Value>, Vec<Entity>), ApiError> {
+    if items.is_empty() {
+        return Ok((Vec::new(), Vec::new()));
+    }
+    let ids: Vec<Uuid> = items.iter().map(|item| item.id).collect();
+    let stored = ctx
+        .entities
+        .get_many_raw(&ids)
+        .await
+        .map_err(framework_error)?;
+    let owners: Vec<Uuid> = items.iter().filter_map(|item| item.owner_id).collect();
+    let names = if owners.is_empty() {
+        BTreeMap::new()
+    } else {
+        ctx.users
+            .summaries(&owners)
+            .await
+            .map_err(framework_error)?
+    };
+    let mut out = Vec::with_capacity(items.len());
+    let mut shown = Vec::with_capacity(items.len());
+    for item in items {
+        let key = (item.entity_type.to_string(), item.bundle.to_string());
+        let Some(bundle) = bundles.get(&key) else {
+            continue;
+        };
+        let Some(raw) = stored.iter().find(|raw| raw.id == item.id) else {
+            continue;
+        };
+        let editable = ctx
+            .entity_access
+            .allows(principal, Access::Update, &Target::entity(raw))
+            .await
+            .map_err(framework_error)?;
+        // Hidden fields are in nothing the answer is built from (rendered text included).
+        let item = ctx
+            .display
+            .restrict(principal, item, raw, bundle)
+            .await
+            .map_err(framework_error)?;
+        let item = &item;
+        let rendered = ctx
+            .text
+            .rendered_fields(bundle, &item.fields)
+            .await
+            .map_err(framework_error)?;
+        let owner = item
+            .owner_id
+            .and_then(|id| names.get(&id))
+            .map(|summary| summary.username.as_str());
+        out.push(shape::item(
+            item,
+            &ItemView {
+                bundle,
+                owner,
+                editable,
+                rendered: &rendered,
+                select,
+            },
+        ));
+        shown.push(item.clone());
+    }
+    Ok((out, shown))
+}
+
+fn one_bundle(bundle: &Bundle) -> BTreeMap<(String, String), Bundle> {
+    BTreeMap::from([(
+        (bundle.entity_type.to_string(), bundle.name.to_string()),
+        bundle.clone(),
+    )])
+}
+
+/// The items `fields` of `items` reference, as far as the principal may view them (at most
+/// [`MAX_EXPANDED`]; content items only; one level). `items` are as [`present`] left them,
+/// with only the fields the principal may see: expanding a hidden field is expanding an
+/// empty one. An item the caller may not view is left out exactly as one that does not exist.
+async fn expanded(
+    ctx: &AppContext,
+    principal: &Principal,
+    items: &[Entity],
+    fields: &[MachineName],
+) -> std::result::Result<Map<String, Value>, ApiError> {
+    let mut wanted: Vec<Uuid> = Vec::new();
+    for item in items {
+        for field in fields {
+            let values = match item.fields.get(field.as_str()) {
+                Some(Value::Array(values)) => values.clone(),
+                Some(value) => vec![value.clone()],
+                None => Vec::new(),
+            };
+            for value in values {
+                if let Some(id) = value.as_str().and_then(|text| Uuid::try_parse(text).ok())
+                    && !wanted.contains(&id)
+                    && wanted.len() < MAX_EXPANDED
+                {
+                    wanted.push(id);
+                }
+            }
+        }
+    }
+    let mut out = Map::new();
+    if wanted.is_empty() {
+        return Ok(out);
+    }
+    let content = content_type_name()?;
+    let stored = ctx
+        .entities
+        .get_many_raw(&wanted)
+        .await
+        .map_err(framework_error)?;
+    let mut visible = Vec::new();
+    for raw in &stored {
+        if raw.entity_type == content
+            && ctx
+                .entity_access
+                .allows(principal, Access::View, &Target::entity(raw))
+                .await
+                .map_err(framework_error)?
+        {
+            visible.push(raw.id);
+        }
+    }
+    let shown = ctx
+        .entities
+        .get_many(&visible)
+        .await
+        .map_err(framework_error)?;
+    let mut bundles = BTreeMap::new();
+    for item in &shown {
+        let key = (item.entity_type.to_string(), item.bundle.to_string());
+        if let std::collections::btree_map::Entry::Vacant(slot) = bundles.entry(key) {
+            match ctx.bundles.get(&item.entity_type, &item.bundle).await {
+                Ok(bundle) => {
+                    slot.insert(bundle);
+                }
+                Err(Error::NotFound(_)) => {}
+                Err(error) => return Err(framework_error(error)),
+            }
+        }
+    }
+    for value in present(ctx, principal, &bundles, &shown, None).await?.0 {
+        if let Some(id) = value.get("id").and_then(Value::as_str) {
+            out.insert(id.to_owned(), value);
+        }
+    }
+    Ok(out)
+}
+
+/// The fields a write may set: `submitted` held to what the default entry form offers the
+/// principal for `stored` (a new item: `None`), as the admin's content form is. Naming a
+/// field the form does not offer is a validation error (never silently dropped).
+async fn offered_fields(
+    ctx: &AppContext,
+    principal: &Principal,
+    bundle: &Bundle,
+    stored: Option<&Entity>,
+    named: impl Iterator<Item = &String>,
+    submitted: Map<String, Value>,
+) -> std::result::Result<Map<String, Value>, ApiError> {
+    let offer = ctx
+        .display
+        .offer(principal, bundle, stored, corlith_display::DEFAULT_FORM)
+        .await
+        .map_err(framework_error)?;
+    let offered = offer.fields();
+    let mut problems = BTreeMap::new();
+    for name in named {
+        if !offered.contains(name) {
+            problems.insert(
+                format!("fields.{name}"),
+                vec!["is not offered to you by this content type's entry form".to_owned()],
+            );
+        }
+    }
+    if !problems.is_empty() {
+        return Err(ApiError {
+            fields: Some(problems),
+            ..ApiError::new(Code::ValidationFailed)
+        });
+    }
+    crate::display::apply_offer(&offer, submitted, stored.map(|entity| &entity.fields))
+        .map_err(framework_error)
+}
+
+async fn list_items(call: &Call) -> Outcome {
+    let ctx = call.ctx();
+    let principal = call.principal();
+    let bundle = visible_type(call).await?;
+    let request = ListRequest::parse(&bundle, &call.query)?;
+    if request.uses_fields() && ctx.display.field_access_hooked(&bundle) {
+        return Err(ApiError::query(
+            "this content type hides fields from some callers: its fields cannot be filtered \
+             or sorted on",
+        ));
+    }
+    // Restricted in the database to what the principal may view: the total counts only those.
+    let page = ctx
+        .entity_access
+        .query(principal, request.to_query(&bundle, principal.user_id()))
+        .await
+        .map_err(framework_error)?;
+    let (items, shown) = present(
+        ctx,
+        principal,
+        &one_bundle(&bundle),
+        &page.items,
+        request.select.as_ref(),
+    )
+    .await?;
+    let expanded = expanded(ctx, principal, &shown, &request.expand).await?;
+    Ok(json(
+        StatusCode::OK,
+        &json!({
+            "items": items,
+            "total": page.total,
+            "next_cursor": request.next_cursor(page.items.len(), page.total),
+            "expanded": expanded,
+        }),
+    ))
+}
+
+/// `{"item", "expanded"}` for one item, with its `ETag`.
+async fn item_response(
+    ctx: &AppContext,
+    principal: &Principal,
+    bundle: &Bundle,
+    entity: &Entity,
+    select: Option<&Selection>,
+    expand: &[MachineName],
+    status: StatusCode,
+) -> Outcome {
+    let (mut items, shown) = present(
+        ctx,
+        principal,
+        &one_bundle(bundle),
+        std::slice::from_ref(entity),
+        select,
+    )
+    .await?;
+    let item = items.pop().ok_or_else(|| ApiError::new(Code::Internal))?;
+    let expanded = expanded(ctx, principal, &shown, expand).await?;
+    Ok(with_etag(
+        json(status, &json!({ "item": item, "expanded": expanded })),
+        entity.revision_id,
+    ))
+}
+
+async fn get_item(call: &Call) -> Outcome {
+    let ctx = call.ctx();
+    let bundle = visible_type(call).await?;
+    let (select, expand) = query::read_options(&bundle, &call.query)?;
+    let id = call.id("id")?;
+    let entity = viewable(ctx, call.principal(), &bundle, id).await?;
+    item_response(
+        ctx,
+        call.principal(),
+        &bundle,
+        &entity,
+        select.as_ref(),
+        &expand,
+        StatusCode::OK,
+    )
+    .await
+}
+
+/// The `Idempotency-Key` of the request, if any (checked).
+fn idempotency_key(headers: &HeaderMap) -> std::result::Result<Option<String>, ApiError> {
+    let Some(value) = headers.get("idempotency-key") else {
+        return Ok(None);
+    };
+    let key = value.to_str().unwrap_or_default();
+    if key.is_empty()
+        || key.len() > 64
+        || !key
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':'))
+    {
+        return Err(ApiError::field(
+            "Idempotency-Key",
+            "1 to 64 letters, digits, `-`, `_`, `.` or `:`",
+        ));
+    }
+    Ok(Some(key.to_owned()))
+}
+
+/// What an idempotent create found: run it (the claim is ours), or the item an earlier
+/// create with the key made (answered with a fresh read for the caller).
+enum Claim {
+    Run(Uuid),
+    Replay(Uuid),
+}
+
+/// The stored form of `key` for the credential `credential` (a token, or the account's
+/// session): keys are per credential, so one token's create is never answered to another
+/// credential of the same account (eleventh review B11).
+fn credential_key(credential: &Credential, key: &str) -> String {
+    let tag = match credential {
+        Credential::Token { id, .. } => format!("token:{id}"),
+        Credential::Session => "session".to_owned(),
+        Credential::Anonymous => "anonymous".to_owned(),
+    };
+    let mut hasher = Sha256::new();
+    hasher.update(tag.as_bytes());
+    hasher.update(b"\0");
+    hasher.update(key.as_bytes());
+    hex::encode(hasher.finalize())
+}
+
+/// Claim `key` (as [`credential_key`] stores it) for `user`'s create with `digest`, or find
+/// the item it made.
+async fn claim(
+    ctx: &AppContext,
+    user: Uuid,
+    key: &str,
+    digest: &str,
+) -> std::result::Result<Claim, ApiError> {
+    let now = chrono::Utc::now();
+    let cutoff = Timestamp::from_datetime(now - chrono::TimeDelta::hours(IDEMPOTENCY_HOURS))
+        .map_err(framework_error)?;
+    // Forget results past their lifetime (indexed by time; cheap).
+    ctx.db
+        .execute(
+            &Sql::delete()
+                .from_table(IDEMPOTENCY_TABLE)
+                .and_where(Expr::col("created_at").lt(cutoff))
+                .to_owned(),
+        )
+        .await
+        .map_err(framework_error)?;
+    let id = Uuid::now_v7();
+    // Whether this request's row is the one stored decides who runs the create (the number
+    // of rows an ignored insert reports differs between backends).
+    ctx.db
+        .execute(
+            &Sql::insert()
+                .into_table(IDEMPOTENCY_TABLE)
+                .columns([
+                    "id",
+                    "user_id",
+                    "idempotency_key",
+                    "request_digest",
+                    "created_at",
+                ])
+                .values([
+                    id.into(),
+                    user.into(),
+                    key.into(),
+                    digest.into(),
+                    Timestamp::from_datetime(now)
+                        .map_err(framework_error)?
+                        .into(),
+                ])
+                .map_err(|error| framework_error(Error::internal(error)))?
+                .on_conflict(corlith_db::insert_ignore(&["user_id", "idempotency_key"]))
+                .to_owned(),
+        )
+        .await
+        .map_err(framework_error)?;
+    let found: Option<(Uuid, String, Option<i32>, Option<String>)> = ctx
+        .db
+        .fetch_optional(
+            &Sql::select()
+                .columns(["id", "request_digest", "status", "response"])
+                .from(IDEMPOTENCY_TABLE)
+                .and_where(Expr::col("user_id").eq(user))
+                .and_where(Expr::col("idempotency_key").eq(key))
+                .to_owned(),
+        )
+        .await
+        .map_err(framework_error)?;
+    match found {
+        Some((owner, _, _, _)) if owner == id => Ok(Claim::Run(id)),
+        Some((_, stored, _, _)) if stored != digest => {
+            Err(ApiError::new(Code::IdempotencyMismatch))
+        }
+        // Only the created item's id is stored; the answer is read afresh for the caller.
+        Some((_, _, Some(_), Some(body))) => serde_json::from_str::<Value>(&body)
+            .ok()
+            .and_then(|stored| stored.get("id")?.as_str()?.parse().ok())
+            .map(Claim::Replay)
+            .ok_or_else(|| ApiError::new(Code::Internal)),
+        // Running now (or the row went between the two statements): try again shortly.
+        _ => Err(ApiError::new(Code::IdempotencyInProgress)),
+    }
+}
+
+/// Store the result of claim `id` (or give the claim up after a failure).
+async fn settle(ctx: &AppContext, id: Uuid, result: Option<(StatusCode, &Value)>) {
+    let written = match result {
+        Some((status, body)) => {
+            ctx.db
+                .execute(
+                    &Sql::update()
+                        .table(IDEMPOTENCY_TABLE)
+                        .value("status", i32::from(status.as_u16()))
+                        .value("response", body.to_string())
+                        .and_where(Expr::col("id").eq(id))
+                        .to_owned(),
+                )
+                .await
+        }
+        None => {
+            ctx.db
+                .execute(
+                    &Sql::delete()
+                        .from_table(IDEMPOTENCY_TABLE)
+                        .and_where(Expr::col("id").eq(id))
+                        .to_owned(),
+                )
+                .await
+        }
+    };
+    if let Err(error) = written {
+        tracing::warn!(%error, "could not record an idempotent create");
+    }
+}
+
+async fn create_item(call: &Call) -> Outcome {
+    call.no_query()?;
+    let ctx = call.ctx();
+    let principal = call.principal();
+    let user = principal.user_id().ok_or(Code::Unauthenticated)?;
+    let bundle = visible_type(call).await?;
+    may_write(principal)?;
+    let input: NewItem = body::decode(&call.body)?;
+    known_fields(&bundle, &input.fields)?;
+    let named: Vec<String> = input.fields.keys().cloned().collect();
+    let fields = offered_fields(ctx, principal, &bundle, None, named.iter(), input.fields).await?;
+    let claim = match idempotency_key(&call.headers)? {
+        Some(key) => {
+            let mut hasher = Sha256::new();
+            hasher.update(bundle.name.as_str().as_bytes());
+            hasher.update(b"\0");
+            hasher.update(&call.body);
+            let digest = hex::encode(hasher.finalize());
+            let key = credential_key(&call.caller.credential, &key);
+            match claim(ctx, user, &key, &digest).await? {
+                Claim::Replay(id) => return replay(call, &bundle, id).await,
+                Claim::Run(id) => Some(id),
+            }
+        }
+        None => None,
+    };
+    let created = ctx
+        .entity_access
+        .create(
+            principal,
+            bundle.entity_type.clone(),
+            bundle.name.clone(),
+            crate::EntityEdit {
+                title: input.title,
+                published: input.published,
+                fields,
+            },
+        )
+        .await;
+    let entity = match created {
+        Ok(entity) => entity,
+        Err(error) => {
+            if let Some(id) = claim {
+                settle(ctx, id, None).await;
+            }
+            return Err(framework_error(error));
+        }
+    };
+    let response = item_response(
+        ctx,
+        principal,
+        &bundle,
+        &entity,
+        None,
+        &[],
+        StatusCode::CREATED,
+    )
+    .await;
+    let mut response = match response {
+        Ok(response) => response,
+        Err(error) => {
+            if let Some(id) = claim {
+                settle(ctx, id, None).await;
+            }
+            return Err(error);
+        }
+    };
+    with_location(&mut response, &bundle, entity.id);
+    if let Some(id) = claim {
+        // Only the created item's id is kept: a replay reads it afresh for its caller.
+        settle(
+            ctx,
+            id,
+            Some((StatusCode::CREATED, &json!({ "id": entity.id }))),
+        )
+        .await;
+    }
+    Ok(response)
+}
+
+fn with_location(response: &mut Response, bundle: &Bundle, id: Uuid) {
+    let location = format!("{}/types/{}/items/{id}", corlith_api::BASE, bundle.name);
+    if let Ok(value) = HeaderValue::from_str(&location) {
+        response.headers_mut().insert(LOCATION, value);
+    }
+}
+
+/// The answer to a repeated create: the item it made, read now as the caller may see it
+/// (not found when they may not), never a stored response — a replay discloses nothing a
+/// fresh read would not (eleventh review B11).
+async fn replay(call: &Call, bundle: &Bundle, id: Uuid) -> Outcome {
+    let ctx = call.ctx();
+    let entity = viewable(ctx, call.principal(), bundle, id).await?;
+    let mut response = item_response(
+        ctx,
+        call.principal(),
+        bundle,
+        &entity,
+        None,
+        &[],
+        StatusCode::CREATED,
+    )
+    .await?;
+    with_location(&mut response, bundle, id);
+    response
+        .headers_mut()
+        .insert("idempotent-replayed", HeaderValue::from_static("true"));
+    Ok(response)
+}
+
+/// Content writes need what the admin's content forms need (`admin.access`) beside the
+/// content permission itself, so a role that cannot reach the forms cannot write through
+/// the API either (eleventh review B4).
+fn may_write(principal: &Principal) -> std::result::Result<(), ApiError> {
+    if principal.can(ADMIN_ACCESS) {
+        Ok(())
+    } else {
+        Err(ApiError::with_message(
+            Code::Forbidden,
+            "Changing content needs the permission to use the administration interface.",
+        ))
+    }
+}
+
+/// The revision `If-Match` names: required for updates (428 without), optional for deletes.
+fn if_match(headers: &HeaderMap, required: bool) -> std::result::Result<Option<Uuid>, ApiError> {
+    let mut values = headers.get_all(IF_MATCH).iter();
+    let Some(value) = values.next() else {
+        return if required {
+            Err(ApiError::new(Code::PreconditionRequired))
+        } else {
+            Ok(None)
+        };
+    };
+    if values.next().is_some() {
+        return Err(ApiError::new(Code::PreconditionFailed));
+    }
+    value
+        .to_str()
+        .ok()
+        .and_then(etag::parse_if_match)
+        .map(Some)
+        .ok_or_else(|| ApiError::new(Code::PreconditionFailed))
+}
+
+async fn update_item(call: &Call) -> Outcome {
+    call.no_query()?;
+    let ctx = call.ctx();
+    let principal = call.principal();
+    let bundle = visible_type(call).await?;
+    let id = call.id("id")?;
+    let stored = changeable(ctx, principal, &bundle, id, Access::Update).await?;
+    may_write(principal)?;
+    let expected = if_match(&call.headers, true)?.ok_or(Code::PreconditionRequired)?;
+    let changes: ItemChanges = body::decode(&call.body)?;
+    if let Some(fields) = &changes.fields {
+        known_fields(&bundle, fields)?;
+    }
+    if expected != stored.revision_id {
+        return Err(ApiError::new(Code::PreconditionFailed));
+    }
+    let changed = changes.fields.unwrap_or_default();
+    let named: Vec<String> = changed.keys().cloned().collect();
+    let merged = merge(&stored.fields, changed);
+    let fields =
+        offered_fields(ctx, principal, &bundle, Some(&stored), named.iter(), merged).await?;
+    let edit = crate::EntityEdit {
+        title: changes.title.unwrap_or_else(|| stored.title.clone()),
+        published: changes.published.unwrap_or(stored.status),
+        fields,
+    };
+    let saved = ctx
+        .entity_access
+        .update(principal, id, expected, edit)
+        .await
+        .map_err(|error| match error {
+            Error::Conflict(_) => ApiError::new(Code::PreconditionFailed),
+            other => framework_error(other),
+        })?;
+    let shown = viewable(ctx, principal, &bundle, saved.id)
+        .await
+        .unwrap_or(saved);
+    item_response(ctx, principal, &bundle, &shown, None, &[], StatusCode::OK).await
+}
+
+async fn delete_item(call: &Call) -> Outcome {
+    call.no_query()?;
+    let ctx = call.ctx();
+    let principal = call.principal();
+    let bundle = visible_type(call).await?;
+    let id = call.id("id")?;
+    let stored = changeable(ctx, principal, &bundle, id, Access::Delete).await?;
+    may_write(principal)?;
+    if let Some(expected) = if_match(&call.headers, false)?
+        && expected != stored.revision_id
+    {
+        return Err(ApiError::new(Code::PreconditionFailed));
+    }
+    ctx.entity_access
+        .delete(principal, id)
+        .await
+        .map_err(|error| match error {
+            // The entity crate's message may name referrers the caller cannot see.
+            Error::Conflict(_) => ApiError::with_message(
+                Code::Conflict,
+                "Something references this item, so it cannot be deleted while it does.",
+            ),
+            Error::AccessDenied(message) => ApiError::with_message(Code::Forbidden, message),
+            other => framework_error(other),
+        })?;
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+async fn usernames(
+    ctx: &AppContext,
+    ids: impl IntoIterator<Item = Option<Uuid>>,
+) -> std::result::Result<BTreeMap<Uuid, String>, ApiError> {
+    let ids: Vec<Uuid> = ids
+        .into_iter()
+        .flatten()
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    if ids.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    Ok(ctx
+        .users
+        .summaries(&ids)
+        .await
+        .map_err(framework_error)?
+        .into_iter()
+        .map(|(id, summary)| (id, summary.username))
+        .collect())
+}
+
+async fn list_revisions(call: &Call) -> Outcome {
+    call.no_query()?;
+    let ctx = call.ctx();
+    let bundle = visible_type(call).await?;
+    let id = call.id("id")?;
+    // As in the admin: an item's history is for those who may edit it.
+    let stored = changeable(ctx, call.principal(), &bundle, id, Access::Update).await?;
+    let revisions = ctx.entities.revisions(id).await.map_err(framework_error)?;
+    let authors = usernames(ctx, revisions.iter().map(|r| r.author_id)).await?;
+    let items: Vec<Value> = revisions
+        .iter()
+        .map(|revision| {
+            shape::revision_summary(
+                revision,
+                revision
+                    .author_id
+                    .and_then(|a| authors.get(&a))
+                    .map(String::as_str),
+                revision.id == stored.revision_id,
+            )
+        })
+        .collect();
+    Ok(json(StatusCode::OK, &json!({ "items": items })))
+}
+
+async fn get_revision(call: &Call) -> Outcome {
+    call.no_query()?;
+    let ctx = call.ctx();
+    let bundle = visible_type(call).await?;
+    let id = call.id("id")?;
+    let stored = changeable(ctx, call.principal(), &bundle, id, Access::Update).await?;
+    let revision_id = call.id("revision")?;
+    let revision = ctx
+        .entities
+        .get_revision(revision_id)
+        .await
+        .map_err(hidden)?;
+    if revision.entity_id != id {
+        return Err(ApiError::not_found());
+    }
+    let authors = usernames(ctx, [revision.author_id]).await?;
+    let visible = ctx
+        .display
+        .visible_fields(call.principal(), &stored, &bundle)
+        .await
+        .map_err(framework_error)?;
+    let mut revision = revision;
+    revision.fields.retain(|field, _| visible.contains(field));
+    let rendered = ctx
+        .text
+        .rendered_fields(&bundle, &revision.fields)
+        .await
+        .map_err(framework_error)?;
+    Ok(json(
+        StatusCode::OK,
+        &shape::revision(
+            &revision,
+            &bundle,
+            revision
+                .author_id
+                .and_then(|a| authors.get(&a))
+                .map(String::as_str),
+            revision.id == stored.revision_id,
+            &rendered,
+        ),
+    ))
+}
+
+// ---------------------------------------------------------------------------------------
+// Files, menus and paths
+// ---------------------------------------------------------------------------------------
+
+async fn get_file(call: &Call) -> Outcome {
+    call.no_query()?;
+    let ctx = call.ctx();
+    let id = call.id("id")?;
+    let file = ctx.media.files().get(id).await.map_err(hidden)?;
+    if !ctx
+        .media
+        .may_view(ctx, call.principal(), &file)
+        .await
+        .map_err(framework_error)?
+    {
+        return Err(ApiError::not_found());
+    }
+    let view = serde_json::to_value(ctx.media.view(&file))
+        .map_err(|error| framework_error(Error::internal(error)))?;
+    Ok(json(StatusCode::OK, &view))
+}
+
+async fn menus(
+    call: &Call,
+) -> std::result::Result<BTreeMap<String, Vec<corlith_paths::menu::ResolvedLink>>, ApiError> {
+    crate::paths::resolved_menus(call.ctx(), call.principal())
+        .await
+        .map_err(framework_error)
+}
+
+async fn list_menus(call: &Call) -> Outcome {
+    call.no_query()?;
+    let items: Vec<Value> = menus(call)
+        .await?
+        .into_iter()
+        .map(|(name, links)| json!({ "name": name, "links": links }))
+        .collect();
+    Ok(json(StatusCode::OK, &json!({ "items": items })))
+}
+
+async fn get_menu(call: &Call) -> Outcome {
+    call.no_query()?;
+    let name = call.param("name").to_owned();
+    let links = menus(call)
+        .await?
+        .remove(&name)
+        .ok_or_else(ApiError::not_found)?;
+    Ok(json(
+        StatusCode::OK,
+        &json!({ "name": name, "links": links }),
+    ))
+}
+
+async fn resolve_path(call: &Call) -> Outcome {
+    let ctx = call.ctx();
+    let principal = call.principal();
+    let mut path = None;
+    for (key, value) in &call.query {
+        match (key.as_str(), &path) {
+            ("path", None) => path = Some(value.clone()),
+            ("path", Some(_)) => return Err(ApiError::query("`path` may be given only once")),
+            _ => return Err(ApiError::query(format!("unknown query parameter `{key}`"))),
+        }
+    }
+    let path = path.ok_or_else(|| ApiError::query("`path` is required"))?;
+    if path.chars().count() > 2048 || !path.starts_with('/') {
+        return Err(ApiError::query(
+            "`path` is a path on this site, starting with `/`",
+        ));
+    }
+    let canonical =
+        corlith_paths::canonical::canonicalise(&path).ok_or_else(ApiError::not_found)?;
+    if let Some(alias) = ctx
+        .paths
+        .alias_at(&canonical)
+        .await
+        .map_err(framework_error)?
+    {
+        if alias.entity_type != crate::CONTENT {
+            return Err(ApiError::not_found());
+        }
+        let entity = ctx
+            .entity_access
+            .load(principal, alias.entity_id, Access::View)
+            .await
+            .map_err(hidden)?;
+        return Ok(json(
+            StatusCode::OK,
+            &json!({
+                "kind": "item",
+                "path": alias.path,
+                "item": entity.id,
+                "type": entity.bundle,
+            }),
+        ));
+    }
+    if let Some(redirect) = ctx
+        .paths
+        .redirect_at(&canonical)
+        .await
+        .map_err(framework_error)?
+    {
+        use corlith_paths::store::StoredTarget;
+        let location = match &redirect.target {
+            StoredTarget::Path { path } => corlith_paths::encode(path),
+            StoredTarget::Url { url } => url.clone(),
+            StoredTarget::Item { id, .. } => {
+                ctx.entity_access
+                    .load(principal, *id, Access::View)
+                    .await
+                    .map_err(hidden)?;
+                match ctx.paths.alias_of(*id).await.map_err(framework_error)? {
+                    Some(alias) => corlith_paths::encode(&alias),
+                    None => format!("/content/{}", id.hyphenated()),
+                }
+            }
+        };
+        return Ok(json(
+            StatusCode::OK,
+            &json!({
+                "kind": "redirect",
+                "path": canonical,
+                "status": redirect.status.code(),
+                "location": location,
+            }),
+        ));
+    }
+    Err(ApiError::not_found())
+}

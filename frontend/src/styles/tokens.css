@@ -1,0 +1,69 @@
+/* Design tokens. Colours meet WCAG AA contrast for text on their paired backgrounds. */
+:root {
+  color-scheme: light dark;
+
+  --font-sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-mono: ui-monospace, "Cascadia Code", "SFMono-Regular", Menlo, Consolas, monospace;
+  --text-sm: 0.875rem;
+  --text-md: 1rem;
+  --text-lg: 1.25rem;
+  --text-xl: 1.75rem;
+  --leading: 1.5;
+
+  --space-1: 0.25rem;
+  --space-2: 0.5rem;
+  --space-3: 0.75rem;
+  --space-4: 1rem;
+  --space-6: 1.5rem;
+  --space-8: 2rem;
+
+  --radius: 6px;
+  --sidebar-width: 15rem;
+  --content-width: 72rem;
+
+  --color-bg: #ffffff;
+  --color-surface: #f5f6f8;
+  --color-border: #c9ced6;
+  --color-text: #1b1f24;
+  --color-muted: #4f5966;
+  --color-link: #0b57d0;
+  --color-primary: #0b57d0;
+  --color-on-primary: #ffffff;
+  --color-danger: #b3261e;
+  --color-on-danger: #ffffff;
+  --color-focus: #e8710a;
+
+  --color-success-bg: #e6f4ea;
+  --color-success-fg: #13652e;
+  --color-info-bg: #e8f0fe;
+  --color-info-fg: #0b4aa8;
+  --color-warning-bg: #fef7e0;
+  --color-warning-fg: #7a4a00;
+  --color-danger-bg: #fce8e6;
+  --color-danger-fg: #a1221a;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --color-bg: #15181c;
+    --color-surface: #1f2329;
+    --color-border: #3c434d;
+    --color-text: #e8eaed;
+    --color-muted: #aab2bd;
+    --color-link: #8ab4f8;
+    --color-primary: #8ab4f8;
+    --color-on-primary: #0b1d3a;
+    --color-danger: #f2b8b5;
+    --color-on-danger: #3c0d0a;
+    --color-focus: #fdd663;
+
+    --color-success-bg: #0f2e1a;
+    --color-success-fg: #81c995;
+    --color-info-bg: #0f2240;
+    --color-info-fg: #aecbfa;
+    --color-warning-bg: #3a2a05;
+    --color-warning-fg: #fdd663;
+    --color-danger-bg: #3c1412;
+    --color-danger-fg: #f6aea9;
+  }
+}

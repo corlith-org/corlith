@@ -1,0 +1,44 @@
+# A guest built against the previous plugin interface, corlith:plugin@0.1.0 (frozen in
+# wit/frozen/plugin@0.1.0.wit). The host's tests run it side by side with guests built
+# against the current interface. Never edit it to follow the current interface: it exists
+# to prove that the previous one keeps working.
+id = "legacy"
+name = "Legacy interface fixture"
+version = "0.1.0"
+description = "Built against the frozen 0.1 interface."
+author = "Corlith contributors"
+license = "MIT OR Apache-2.0"
+api_version = "0.1"
+capabilities = ["log", "kv"]
+
+[[hooks]]
+name = "legacy.echo"
+
+[[hooks]]
+name = "legacy.denied"
+
+[[hooks]]
+name = "legacy.fail"
+
+
+[[hooks]]
+name = "legacy.all"
+
+[[routes]]
+method = "GET"
+path = ""
+permission = "plugin.legacy.view"
+
+[[routes]]
+method = "GET"
+path = "items/{id}"
+permission = "plugin.legacy.view"
+
+[[routes]]
+method = "POST"
+path = "fail"
+permission = "plugin.legacy.view"
+
+[[permissions]]
+id = "plugin.legacy.view"
+title = "View legacy output"

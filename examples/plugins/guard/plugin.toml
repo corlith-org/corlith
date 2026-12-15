@@ -1,0 +1,21 @@
+# End-to-end fixture: a security-critical restriction plugin. It runs the `hostile` test
+# component (whose spy answers every hook it receives), packaged with this manifest by
+# `cargo xtask e2e`: it subscribes to content access decisions with write authority, so the
+# plugins page treats it as security-critical (itemised confirmation before disabling or
+# uninstalling, denying stubs while held). Never install this on a real site.
+id = "guard"
+name = "Guard fixture"
+version = "1.0.0"
+description = "Restricts access to content (test fixture)."
+author = "Corlith contributors"
+license = "MIT OR Apache-2.0"
+api_version = "0.2"
+capabilities = ["kv", "config:read", "entity:read:content", "entity:write:content"]
+
+[[hooks]]
+name = "entity.content.access"
+
+[config.deny_access]
+type = "boolean"
+title = "Deny every access"
+description = "When on, every content access decision this plugin is asked for is refused."

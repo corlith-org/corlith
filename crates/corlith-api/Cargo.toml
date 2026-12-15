@@ -1,0 +1,28 @@
+[package]
+name = "corlith-api"
+description = "The web API's logic: resource shapes, strict JSON bodies, list queries and cursors, the error envelope, API token format and hashing, CORS and rate-limit rules, and the OpenAPI document generated from the operation table."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+base64.workspace = true
+chrono.workspace = true
+corlith-auth.workspace = true
+corlith-core.workspace = true
+corlith-entity.workspace = true
+hex.workspace = true
+hmac.workspace = true
+rand.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true

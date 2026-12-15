@@ -1,0 +1,130 @@
+/** URL builders for the routes in docs/PAGES.md (one place to change them). */
+
+const seg = encodeURIComponent;
+
+/** `/admin/content/{type}` or a path below one entity: `/admin/content/{type}/{id}/{...rest}`. */
+export function contentUrl(entityType: string, id?: string, ...rest: string[]): string {
+  return ["/admin/content", seg(entityType), ...(id === undefined ? [] : [seg(id)]), ...rest.map(seg)].join("/");
+}
+
+export function newContentUrl(entityType: string, bundle: string): string {
+  return `/admin/content/${seg(entityType)}/new/${seg(bundle)}`;
+}
+
+export function structureUrl(entityType?: string, ...rest: string[]): string {
+  return ["/admin/structure", ...(entityType === undefined ? [] : [seg(entityType)]), ...rest.map(seg)].join("/");
+}
+
+export function peopleUrl(id?: string, ...rest: string[]): string {
+  return ["/admin/people", ...(id === undefined ? [] : [seg(id)]), ...rest.map(seg)].join("/");
+}
+
+export function pluginAdminUrl(
+  id?: string,
+  action?: "enable" | "disable" | "activate" | "rollback" | "settings" | "approve" | "reject" | "recover",
+): string {
+  return ["/admin/plugins", ...(id === undefined ? [] : [seg(id)]), ...(action === undefined ? [] : [action])].join("/");
+}
+
+export function publicEntityUrl(id: string): string {
+  return `/content/${seg(id)}`;
+}
+
+export function rolesUrl(name?: string, ...rest: string[]): string {
+  return ["/admin/people/roles", ...(name === undefined ? [] : [seg(name)]), ...rest.map(seg)].join("/");
+}
+
+export const PLUGIN_KEY_REVOKE_URL = "/admin/plugins/keys/revoke";
+export const AUDIT_URL = "/admin/audit";
+export const JOBS_URL = "/admin/jobs";
+export const JOBS_PURGE_URL = "/admin/jobs/purge";
+export const CACHES_URL = "/admin/caches";
+export const CACHES_CLEAR_URL = "/admin/caches/clear";
+
+export function jobUrl(id: string, action: "retry" | "cancel"): string {
+  return `/admin/jobs/${seg(id)}/${action}`;
+}
+export const CONFIG_URL = "/admin/config";
+export const CONFIG_EXPORT_URL = "/admin/config/export";
+export const CONFIG_IMPORT_PREVIEW_URL = "/admin/config/import/preview";
+export const CONFIG_IMPORT_URL = "/admin/config/import";
+
+export const REGISTER_URL = "/register";
+export const VERIFY_URL = "/verify";
+export const FORGOT_PASSWORD_URL = "/forgot-password";
+export const RESET_PASSWORD_URL = "/reset-password";
+export const LOGIN_URL = "/login";
+export const MAIL_URL = "/admin/mail";
+export const MAIL_SUPPRESS_URL = "/admin/mail/suppress";
+export const MAIL_UNSUPPRESS_URL = "/admin/mail/unsuppress";
+
+export function resendVerificationUrl(id: string): string {
+  return `/admin/people/${seg(id)}/resend-verification`;
+}
+
+export const TEXT_PREVIEW_URL = "/admin/text/preview";
+export const TEXT_FORMATS_URL = "/admin/text-formats";
+
+export function textFormatUrl(name: string, ...rest: string[]): string {
+  return [TEXT_FORMATS_URL, seg(name), ...rest.map(seg)].join("/");
+}
+
+export const PATHS_URL = "/admin/paths";
+export const PATHS_PATTERNS_URL = "/admin/paths/patterns";
+export const PATHS_SETTINGS_URL = "/admin/paths/settings";
+export const PATHS_REGENERATE_URL = "/admin/paths/regenerate";
+
+export function pathAliasUrl(id: string): string {
+  return `${PATHS_URL}/${seg(id)}`;
+}
+
+export function pathPatternUrl(bundle: string): string {
+  return `${PATHS_PATTERNS_URL}/${seg(bundle)}`;
+}
+
+export const REDIRECTS_URL = "/admin/redirects";
+export const REDIRECTS_PRUNE_URL = "/admin/redirects/prune";
+
+export function redirectUrl(id: string): string {
+  return `${REDIRECTS_URL}/${seg(id)}`;
+}
+
+export const MENUS_URL = "/admin/menus";
+
+export function menuUrl(name: string): string {
+  return `${MENUS_URL}/${seg(name)}`;
+}
+
+export const MEDIA_URL = "/admin/media";
+
+export function mediaUrl(id: string): string {
+  return `${MEDIA_URL}/${seg(id)}`;
+}
+
+/** A content type's presentations and entry forms. */
+export function displayUrl(entityType: string, bundle: string): string {
+  return structureUrl(entityType, bundle, "display");
+}
+
+export function presentationUrl(entityType: string, bundle: string, name: string): string {
+  return structureUrl(entityType, bundle, "presentations", name);
+}
+
+export function entryFormUrl(entityType: string, bundle: string, name: string): string {
+  return structureUrl(entityType, bundle, "entry-forms", name);
+}
+
+export const TERMS_URL = "/admin/terms";
+
+export function termSetUrl(set: string): string {
+  return `${TERMS_URL}/${seg(set)}`;
+}
+
+export function publicTermUrl(id: string): string {
+  return `/term/${seg(id)}`;
+}
+export const API_TOKENS_URL = "/admin/account/tokens";
+
+export function apiTokenUrl(id: string): string {
+  return `${API_TOKENS_URL}/${seg(id)}`;
+}

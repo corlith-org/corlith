@@ -1,0 +1,110 @@
+//! Test support (feature `testing`): a transport that records messages in memory and can be
+//! told to fail. Never use it in production.
+
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex, PoisonError};
+
+use async_trait::async_trait;
+
+use crate::message::Email;
+use crate::transport::{SendError, Transport};
+
+/// Records every message it accepts. Clones share the record.
+#[derive(Debug, Clone, Default)]
+pub struct MemoryTransport {
+    sent: Arc<Mutex<Vec<Email>>>,
+    failures: Arc<Mutex<VecDeque<SendError>>>,
+}
+
+impl MemoryTransport {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Every message accepted so far, oldest first.
+    pub fn sent(&self) -> Vec<Email> {
+        self.sent
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Remove and return every message accepted so far.
+    pub fn take(&self) -> Vec<Email> {
+        std::mem::take(&mut *self.sent.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    /// The most recent message to `address` (case-insensitive), if any.
+    pub fn last_to(&self, address: &str) -> Option<Email> {
+        let address = address.to_lowercase();
+        self.sent()
+            .into_iter()
+            .rev()
+            .find(|email| email.recipients().any(|m| m.folded() == address))
+    }
+
+    /// Make the next send fail with `error` (queued: one failure per call).
+    pub fn fail_next(&self, error: SendError) {
+        self.failures
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push_back(error);
+    }
+}
+
+#[async_trait]
+impl Transport for MemoryTransport {
+    async fn send(&self, email: &Email) -> Result<(), SendError> {
+        if let Some(error) = self
+            .failures
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .pop_front()
+        {
+            return Err(error);
+        }
+        email
+            .validate()
+            .map_err(|error| SendError::permanent(format!("invalid message: {error}")))?;
+        self.sent
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(email.clone());
+        Ok(())
+    }
+}
+
+/// [`AccountFlows`](crate::AccountFlows) that run the auth flows on `users` directly, with the
+/// test witness instead of an application's authority gate (features `testing` and `auth`;
+/// tests only).
+#[cfg(feature = "auth")]
+pub fn ungated_flows(users: corlith_auth::UserService) -> Arc<dyn crate::AccountFlows> {
+    Arc::new(UngatedFlows(users))
+}
+
+#[cfg(feature = "auth")]
+struct UngatedFlows(corlith_auth::UserService);
+
+#[cfg(feature = "auth")]
+#[async_trait]
+impl crate::AccountFlows for UngatedFlows {
+    async fn request_password_reset(
+        &self,
+        email: &str,
+    ) -> corlith_core::Result<corlith_auth::RequestOutcome> {
+        self.0
+            .start_password_reset(&corlith_auth::testing::authorized(), email, None)
+            .await
+            .map(|requested| requested.outcome)
+    }
+
+    async fn request_registration(
+        &self,
+        sign_up: corlith_auth::SignUp,
+    ) -> corlith_core::Result<corlith_auth::RequestOutcome> {
+        self.0
+            .start_registration(&corlith_auth::testing::authorized(), sign_up, None)
+            .await
+            .map(|requested| requested.outcome)
+    }
+}

@@ -1,0 +1,39 @@
+import "@testing-library/jest-dom/vitest";
+import { cleanup } from "@testing-library/react";
+import { afterEach, vi } from "vitest";
+import { resetHarness } from "./harness";
+
+import type * as InertiaReactModule from "@inertiajs/react";
+
+type InertiaReact = typeof InertiaReactModule;
+
+// jsdom does not implement modal dialogs; emulate the parts the components use. (Server
+// render tests run in the `node` environment, which has no DOM at all.)
+const hasDialog = typeof HTMLDialogElement !== "undefined";
+if (hasDialog && typeof HTMLDialogElement.prototype.showModal !== "function") {
+  HTMLDialogElement.prototype.showModal = function showModal(this: HTMLDialogElement) {
+    this.setAttribute("open", "");
+  };
+}
+if (hasDialog && typeof HTMLDialogElement.prototype.close !== "function") {
+  HTMLDialogElement.prototype.close = function close(this: HTMLDialogElement) {
+    if (this.hasAttribute("open")) {
+      this.removeAttribute("open");
+      this.dispatchEvent(new Event("close"));
+    }
+  };
+}
+
+// Pages read their page object through `usePage`, which needs the provider that
+// `createInertiaApp` mounts. Tests supply the page object from the harness instead, and
+// `<Head>` (which needs the head manager) writes `document.title` so titles are testable.
+vi.mock("@inertiajs/react", async (importOriginal) => {
+  const actual = await importOriginal<InertiaReact>();
+  const harness = await import("./harness");
+  return { ...actual, usePage: harness.usePageStub, Head: harness.HeadStub };
+});
+
+afterEach(() => {
+  cleanup();
+  resetHarness();
+});

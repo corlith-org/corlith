@@ -1,0 +1,206 @@
+//! Who is calling: an API token, the session cookie, or nobody.
+//!
+//! * **Token** (`Authorization: Bearer crlt_…`). The token must parse, its digest must match
+//!   (constant time), it must be neither revoked nor expired, and its owner must still sign
+//!   in with the credential epoch the token was made under (so a new password, address,
+//!   status or roles end it, as they end sessions). Its principal is the owner's **as
+//!   resolved now**, narrowed to the token's scope and without the administrator flag
+//!   ([`corlith_api::token::effective_principal`]). Every failure is the same 401. The session
+//!   is not consulted at all.
+//! * **Session** (no `Authorization`). The site's own principal resolution
+//!   ([`crate::principal::resolve`]). A write (`POST`, `PATCH`, `DELETE`) must pass the site's
+//!   CSRF check: the session's `X-XSRF-TOKEN` and, when sent, the site's own `Origin`.
+//! * **Nobody**: the anonymous principal (what visitors may see).
+
+use axum::extract::Request;
+use axum::http::header::AUTHORIZATION;
+use chrono::{DateTime, Utc};
+use corlith_api::token::{self, effective_principal};
+use corlith_api::{ApiError, Code};
+use corlith_auth::Principal;
+use corlith_db::Timestamp;
+use corlith_db::sea_query::{Expr, ExprTrait, Query};
+use corlith_http::session::Session;
+use uuid::Uuid;
+
+use super::{ApiState, framework_error};
+use crate::governance::Origin;
+use crate::governance::api_tokens::{self, USE_TABLE};
+
+/// How often a token's last use is written, at most.
+const TOUCH_EVERY_SECS: i64 = 60;
+
+/// The credential a request was made with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Credential {
+    Anonymous,
+    Session,
+    Token {
+        id: Uuid,
+        prefix: String,
+        name: String,
+        scopes: Option<Vec<String>>,
+        expires_at: DateTime<Utc>,
+    },
+}
+
+/// The caller of an API request (in the request's extensions).
+#[derive(Debug, Clone)]
+pub struct Caller {
+    pub principal: Principal,
+    pub credential: Credential,
+    /// Where it came from (the audit log records it for the changes it makes).
+    pub origin: Origin,
+}
+
+impl Caller {
+    /// The key of the per-credential budget: the token, or the signed-in account.
+    pub(crate) fn budget_key(&self) -> Option<String> {
+        match &self.credential {
+            Credential::Token { id, .. } => Some(format!("token:{id}")),
+            Credential::Session => self.principal.user_id().map(|id| format!("user:{id}")),
+            Credential::Anonymous => None,
+        }
+    }
+}
+
+fn unauthenticated() -> ApiError {
+    ApiError::new(Code::Unauthenticated)
+}
+
+/// The bearer token of the request, if it sends one; a malformed or repeated
+/// `Authorization` is refused.
+fn bearer(request: &Request) -> Result<Option<String>, ApiError> {
+    let mut values = request.headers().get_all(AUTHORIZATION).iter();
+    let Some(value) = values.next() else {
+        return Ok(None);
+    };
+    if values.next().is_some() {
+        return Err(unauthenticated());
+    }
+    let text = value.to_str().map_err(|_| unauthenticated())?;
+    let (scheme, credentials) = text.trim().split_once(' ').ok_or_else(unauthenticated)?;
+    if !scheme.eq_ignore_ascii_case("bearer") {
+        return Err(unauthenticated());
+    }
+    Ok(Some(credentials.trim().to_owned()))
+}
+
+/// Resolve the caller of `request` (see the module documentation).
+pub(crate) async fn authenticate(
+    state: &ApiState,
+    request: Request,
+) -> Result<(Request, Caller), ApiError> {
+    let ctx = &state.ctx;
+    let ip = crate::client::request_client_ip(ctx, request.extensions(), request.headers())
+        .map(|ip| ip.to_string());
+    if let Some(text) = bearer(&request)? {
+        let presented = token::parse(&text).ok_or_else(unauthenticated)?;
+        let key = state.key().await.map_err(framework_error)?;
+        let now = Utc::now();
+        let found = api_tokens::authenticate(&ctx.db, key, &presented, now)
+            .await
+            .map_err(framework_error)?
+            .ok_or_else(unauthenticated)?;
+        let owner = ctx
+            .access
+            .principal_for_session(Some(found.owner), found.credential_epoch)
+            .await
+            .map_err(framework_error)?;
+        let declared: Vec<String> = ctx
+            .permissions
+            .all()
+            .into_iter()
+            .map(|permission| permission.id)
+            .collect();
+        let principal = effective_principal(&owner, found.scopes.as_deref(), &declared)
+            .ok_or_else(unauthenticated)?;
+        // Plugin decisions cached before a change committed elsewhere are not used.
+        ctx.plugins.sync_decisions().await;
+        corlith_core::hooks::set_acting_class(crate::access::principal_class(&principal));
+        touch(state, found.id, now).await;
+        let caller = Caller {
+            principal,
+            credential: Credential::Token {
+                id: found.id,
+                prefix: found.prefix,
+                name: found.name,
+                scopes: found.scopes,
+                expires_at: found.expires_at,
+            },
+            origin: Origin { ip, session: None },
+        };
+        return Ok((request, caller));
+    }
+    let (parts, body) = request.into_parts();
+    let principal = crate::principal::resolve(ctx, &parts)
+        .await
+        .map_err(framework_error)?;
+    let session = parts.extensions.get::<Session>().cloned();
+    let credential = if principal.is_authenticated() {
+        Credential::Session
+    } else {
+        Credential::Anonymous
+    };
+    let safe = matches!(
+        parts.method,
+        axum::http::Method::GET | axum::http::Method::HEAD
+    );
+    if credential == Credential::Session && !safe {
+        let Some(session) = &session else {
+            return Err(ApiError::new(Code::CsrfFailed));
+        };
+        let trusted = corlith_http::csrf::verify(state.csrf(), session, &parts.headers)
+            .await
+            .map_err(framework_error)?;
+        if !trusted {
+            tracing::warn!(method = %parts.method, path = parts.uri.path(), "API CSRF check failed");
+            return Err(ApiError::new(Code::CsrfFailed));
+        }
+    }
+    let origin = Origin {
+        ip,
+        session: session
+            .as_ref()
+            .and_then(Session::id)
+            .map(|id| Origin::session_digest(&id.to_string())),
+    };
+    Ok((
+        Request::from_parts(parts, body),
+        Caller {
+            principal,
+            credential,
+            origin,
+        },
+    ))
+}
+
+/// Record that token `id` was used, at most once a minute (a failure is only logged).
+async fn touch(state: &ApiState, id: Uuid, now: DateTime<Utc>) {
+    let cutoff = now - chrono::TimeDelta::seconds(TOUCH_EVERY_SECS);
+    let (Ok(now), Ok(cutoff)) = (
+        Timestamp::from_datetime(now),
+        Timestamp::from_datetime(cutoff),
+    ) else {
+        return;
+    };
+    let written = state
+        .ctx
+        .db
+        .execute(
+            &Query::update()
+                .table(USE_TABLE)
+                .value("last_used_at", now)
+                .and_where(Expr::col("token_id").eq(id))
+                .and_where(
+                    Expr::col("last_used_at")
+                        .is_null()
+                        .or(Expr::col("last_used_at").lt(cutoff)),
+                )
+                .to_owned(),
+        )
+        .await;
+    if let Err(error) = written {
+        tracing::warn!(%error, "could not record an API token's last use");
+    }
+}

@@ -1,0 +1,1541 @@
+//! The entity service: the save and delete pipelines, revisions, reference integrity and
+//! queries. Hook names, payloads, failure handling and transaction placement are documented
+//! in [`crate::hooks`].
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+use corlith_core::{Error, HookBus, MachineName, Result, ValidationErrors};
+use corlith_db::Db;
+use serde::Serialize;
+use serde_json::{Value, json};
+use uuid::Uuid;
+
+use crate::bundle::{Bundle, BundleStore};
+use crate::entity::{Entity, EntityData, NewEntity, Revision, RevisionMeta, now};
+use crate::field_type::{FieldTypeRegistry, ReferenceTarget};
+use crate::hooks::{self, EntityHook};
+use crate::query::{EntityQuery, MAX_RESTRICTION_SIZE, Page, Restriction};
+use crate::references::{
+    self, EntityKind, IndexedReference, MAX_REFERENCE_CASCADE, OnDelete, Referrer,
+};
+use crate::storage::{DbEntityStorage, EntityStorage, EntityTransaction};
+
+/// `entity.presave`; see [`crate::hooks`].
+pub const HOOK_PRESAVE: &str = EntityHook::Presave.name();
+/// `entity.saved`; see [`crate::hooks`].
+pub const HOOK_SAVED: &str = EntityHook::Saved.name();
+/// `entity.deleted`; see [`crate::hooks`].
+pub const HOOK_DELETED: &str = EntityHook::Deleted.name();
+
+/// Longest accepted title, in characters.
+pub const MAX_TITLE_CHARS: usize = 255;
+const MAX_LANGCODE_CHARS: usize = 12;
+/// Entities per batch when rebuilding the reference index.
+const SCAN_BATCH: u32 = 200;
+
+/// Creates, changes, deletes and finds entities.
+///
+/// Save pipeline (create, update, revert, and `set_null` reference removal):
+///
+/// 1. `presave` filter (veto) → `normalize_field` filters → core normalisation and
+///    validation (including that referenced entities exist) → `validate` (veto, additive).
+///    No transaction is open and no lock is held while these run.
+/// 2. One transaction: share-lock the bundle document and the referenced entities, re-check
+///    both, write the row, the revision and the reference index (an update only if the
+///    revision is still the one edited).
+/// 3. After commit: `inserted` or `updated`, `saved`, `revision_created`
+///    (and `revision_reverted`), all isolated.
+///
+/// Delete pipeline: plan the reference policies ([`OnDelete`]), `predelete` (veto) for
+/// every entity to be removed, the `set_null` updates through steps 1 above, then one
+/// transaction that locks the entities, re-checks the references and writes everything,
+/// then the notifications. Access control is the caller's concern, except that list
+/// queries pass through `restrict_query`.
+#[derive(Debug, Clone)]
+pub struct EntityService {
+    storage: Arc<dyn EntityStorage>,
+    hooks: Arc<HookBus>,
+    bundles: BundleStore,
+}
+
+/// A save that passed the filters and validation.
+struct Prepared {
+    entity: Entity,
+    /// References to re-check inside the transaction.
+    references: Vec<Reference>,
+    index: Vec<IndexedReference>,
+}
+
+/// What one delete removes and changes.
+struct DeletePlan {
+    /// The entity asked for first, then cascaded ones in discovery order.
+    deletes: Vec<Entity>,
+    /// Referrers that lose references, with the fields to clear.
+    detach: Vec<(Entity, BTreeSet<MachineName>)>,
+}
+
+impl EntityService {
+    /// The service over SQL storage on `db`.
+    /// Also attaches `hooks` to `bundles` for bundle and field events.
+    pub fn new(db: impl Into<Db>, hooks: Arc<HookBus>, bundles: BundleStore) -> Self {
+        Self::with_storage(Arc::new(DbEntityStorage::new(db)), hooks, bundles)
+    }
+
+    /// The service over any [`EntityStorage`] backend.
+    pub fn with_storage(
+        storage: Arc<dyn EntityStorage>,
+        hooks: Arc<HookBus>,
+        bundles: BundleStore,
+    ) -> Self {
+        bundles.attach_hooks(Arc::clone(&hooks));
+        Self {
+            storage,
+            hooks,
+            bundles,
+        }
+    }
+
+    pub fn bundles(&self) -> &BundleStore {
+        &self.bundles
+    }
+
+    pub fn hooks(&self) -> &Arc<HookBus> {
+        &self.hooks
+    }
+
+    pub fn storage(&self) -> &Arc<dyn EntityStorage> {
+        &self.storage
+    }
+
+    /// Create an entity and its first revision.
+    pub async fn create(&self, new: NewEntity, meta: RevisionMeta) -> Result<Entity> {
+        hooks::nested(self.create_inner(new, meta)).await
+    }
+
+    async fn create_inner(&self, new: NewEntity, meta: RevisionMeta) -> Result<Entity> {
+        self.bundles
+            .entity_types()
+            .require("entity_type", new.entity_type.as_str())?;
+        let bundle = self.bundle_for(&new.entity_type, &new.bundle).await?;
+        let at = now();
+        let mut entity = Entity {
+            id: Uuid::now_v7(),
+            entity_type: new.entity_type,
+            bundle: new.bundle,
+            title: String::new(),
+            status: false,
+            owner_id: None,
+            langcode: String::new(),
+            fields: serde_json::Map::new(),
+            revision_id: Uuid::now_v7(),
+            created_at: at,
+            updated_at: at,
+        };
+        entity.apply(new.data);
+        let prepared = self.prepare(entity, None, &bundle).await?;
+
+        let mut tx = self.storage.begin().await?;
+        self.recheck(tx.as_mut(), &prepared, &bundle).await?;
+        tx.insert(&prepared.entity, &meta, &prepared.index).await?;
+        tx.commit().await?;
+        self.after_save(&prepared.entity, None, &meta, None).await;
+        Ok(prepared.entity)
+    }
+
+    /// Replace an entity's data, recording a new revision.
+    ///
+    /// `expected_revision` is the revision the caller edited; if the entity has moved on
+    /// since, nothing is written and [`Error::Conflict`] is returned.
+    ///
+    /// `data` replaces everything editable, so build it from [`get_raw`](Self::get_raw)
+    /// (the stored entity), not from [`get`](Self::get), whose title and fields may have
+    /// been altered for display by `load` handlers — or use [`edit`](Self::edit).
+    pub async fn update(
+        &self,
+        id: Uuid,
+        expected_revision: Uuid,
+        data: EntityData,
+        meta: RevisionMeta,
+    ) -> Result<Entity> {
+        hooks::nested(self.update_inner(id, expected_revision, data, meta, None)).await
+    }
+
+    /// Change an entity starting from its stored data (never a `load`-filtered copy):
+    /// `change` edits the stored [`EntityData`], and the result is saved like
+    /// [`update`](Self::update), conditional on `expected_revision`.
+    pub async fn edit(
+        &self,
+        id: Uuid,
+        expected_revision: Uuid,
+        meta: RevisionMeta,
+        change: impl FnOnce(&mut EntityData) -> Result<()>,
+    ) -> Result<Entity> {
+        hooks::nested(async move {
+            let current = self.load_raw(id).await?;
+            if current.revision_id != expected_revision {
+                return Err(stale(id));
+            }
+            let mut data = current.data();
+            change(&mut data)?;
+            self.update_inner(id, expected_revision, data, meta, None)
+                .await
+        })
+        .await
+    }
+
+    async fn update_inner(
+        &self,
+        id: Uuid,
+        expected_revision: Uuid,
+        data: EntityData,
+        meta: RevisionMeta,
+        reverted_from: Option<Revision>,
+    ) -> Result<Entity> {
+        let current = self.load_raw(id).await?;
+        if current.revision_id != expected_revision {
+            return Err(stale(id));
+        }
+        // The stored entity's bundle is gone only if it was renamed (moving the entity) or
+        // deleted after the entity was read: a concurrent change, reported as such — never
+        // as a problem with the editor's input.
+        let bundle = match self.bundle_for(&current.entity_type, &current.bundle).await {
+            Err(Error::Validation(_)) => return Err(stale(id)),
+            other => other?,
+        };
+        let mut entity = current.clone();
+        entity.apply(data);
+        entity.revision_id = Uuid::now_v7();
+        entity.updated_at = now();
+        let prepared = self.prepare(entity, Some(&current), &bundle).await?;
+
+        let mut tx = self.storage.begin().await?;
+        // The bundle existed when the save was prepared: gone now means it was renamed or
+        // deleted meanwhile, a concurrent change (as above).
+        self.recheck(tx.as_mut(), &prepared, &bundle)
+            .await
+            .map_err(|error| match error {
+                Error::Validation(errors) if !errors.get("bundle").is_empty() => stale(id),
+                other => other,
+            })?;
+        if !tx
+            .update(&prepared.entity, expected_revision, &meta, &prepared.index)
+            .await?
+        {
+            // Someone saved (or deleted) between our read and this write.
+            return Err(stale(id));
+        }
+        tx.commit().await?;
+        self.after_save(
+            &prepared.entity,
+            Some(&current),
+            &meta,
+            reverted_from.as_ref(),
+        )
+        .await;
+        Ok(prepared.entity)
+    }
+
+    /// Delete an entity and its revisions, applying the [`OnDelete`] policy of every
+    /// reference to it (and, for `cascade`, to the entities removed with it).
+    ///
+    /// `restrict` references refuse the delete with a conflict naming the referrer;
+    /// `set_null` referrers are saved without the reference (a new revision each, through
+    /// the full save pipeline; if that leaves one invalid the delete is refused);
+    /// `cascade` referrers are deleted too, through the same pipeline. Everything happens
+    /// in one transaction, at most [`MAX_REFERENCE_CASCADE`] entities, cycles and
+    /// self-references included.
+    ///
+    /// Same as [`delete_with_context`](Self::delete_with_context) with a `null` context.
+    pub async fn delete(&self, id: Uuid) -> Result<()> {
+        self.delete_with_context(id, Value::Null).await
+    }
+
+    /// [`delete`](Self::delete) on behalf of someone: `context` (for example the account and
+    /// its roles) reaches the `predelete` handlers of *every* entity the delete removes,
+    /// cascaded ones included, beside `deleted_with` (the entity whose deletion cascades to
+    /// this one). A cascade therefore cannot remove an entity its initiator's access hooks
+    /// would refuse to delete: one veto refuses the whole delete.
+    pub async fn delete_with_context(&self, id: Uuid, context: Value) -> Result<()> {
+        hooks::nested(self.delete_inner(id, context)).await
+    }
+
+    async fn delete_inner(&self, id: Uuid, context: Value) -> Result<()> {
+        let root = self.load_raw(id).await?;
+        let plan = self.plan_delete(root).await?;
+        for entity in &plan.deletes {
+            let names = EntityHook::Predelete.scoped(&entity.entity_type, &entity.bundle);
+            let deleted_with = if entity.id == id {
+                Value::Null
+            } else {
+                json!(id)
+            };
+            let payload = with_keys(
+                to_json(entity),
+                [("context", context.clone()), ("deleted_with", deleted_with)],
+            );
+            hooks::filter_veto(&self.hooks, &names, payload).await?;
+        }
+        let deleting: BTreeSet<Uuid> = plan.deletes.iter().map(|entity| entity.id).collect();
+        let mut detached = Vec::new();
+        for (original, fields) in &plan.detach {
+            let bundle = self
+                .bundle_for(&original.entity_type, &original.bundle)
+                .await?;
+            let mut next = original.clone();
+            for field in fields {
+                references::detach(&mut next, field, &deleting);
+            }
+            next.revision_id = Uuid::now_v7();
+            next.updated_at = now();
+            let prepared = match self.prepare(next, Some(original), &bundle).await {
+                Err(Error::Validation(errors)) => {
+                    return Err(Error::conflict(format!(
+                        "deleting entity {id} would leave entity {} invalid: {errors}",
+                        original.id
+                    )));
+                }
+                other => other?,
+            };
+            detached.push((original, prepared, bundle));
+        }
+
+        let ids: Vec<Uuid> = plan.deletes.iter().map(|entity| entity.id).collect();
+        let meta = RevisionMeta::new(None, format!("Removed references to deleted entity {id}"));
+        let mut tx = self.storage.begin().await?;
+        let locked = tx.lock_for_delete(&ids).await?;
+        if !locked.iter().any(|entity| entity.id == id) {
+            return Err(missing(id));
+        }
+        if locked.len() != ids.len() {
+            return Err(Error::conflict(format!(
+                "entities affected by deleting {id} changed meanwhile; try again"
+            )));
+        }
+        let allowed: BTreeSet<(Uuid, &MachineName)> = plan
+            .detach
+            .iter()
+            .flat_map(|(entity, fields)| fields.iter().map(|field| (entity.id, field)))
+            .collect();
+        for referrer in tx.references_to(&ids).await? {
+            if !deleting.contains(&referrer.source_id)
+                && !allowed.contains(&(referrer.source_id, &referrer.field))
+            {
+                return Err(Error::conflict(format!(
+                    "entity {} gained a reference from entity {} while being deleted; try \
+                     again",
+                    referrer.target_id, referrer.source_id
+                )));
+            }
+        }
+        for (original, prepared, bundle) in &detached {
+            self.recheck(tx.as_mut(), prepared, bundle).await?;
+            if !tx
+                .update(
+                    &prepared.entity,
+                    original.revision_id,
+                    &meta,
+                    &prepared.index,
+                )
+                .await?
+            {
+                return Err(stale(original.id));
+            }
+        }
+        tx.delete(&ids).await?;
+        tx.commit().await?;
+
+        for (original, prepared, _) in &detached {
+            self.after_save(&prepared.entity, Some(original), &meta, None)
+                .await;
+        }
+        let mut locked: BTreeMap<Uuid, Entity> = locked
+            .into_iter()
+            .map(|entity| (entity.id, entity))
+            .collect();
+        for planned in &plan.deletes {
+            let entity = locked
+                .remove(&planned.id)
+                .unwrap_or_else(|| planned.clone());
+            let names = EntityHook::Deleted.scoped(&entity.entity_type, &entity.bundle);
+            hooks::notify(&self.hooks, &names, &to_json(&entity)).await;
+        }
+        Ok(())
+    }
+
+    /// Follow `cascade` references to the full set of entities to delete, then decide what
+    /// happens to every other referrer.
+    async fn plan_delete(&self, root: Entity) -> Result<DeletePlan> {
+        let root_id = root.id;
+        let too_many = || {
+            Error::conflict(format!(
+                "deleting entity {root_id} would affect more than {MAX_REFERENCE_CASCADE} \
+                 entities"
+            ))
+        };
+        let mut bundles = BTreeMap::new();
+        let mut deleting = BTreeSet::from([root_id]);
+        let mut deletes = vec![root];
+        let mut frontier = vec![root_id];
+        let mut edges = Vec::new();
+        while !frontier.is_empty() {
+            let found = self.storage.references_to(&frontier).await?;
+            let mut cascade = Vec::new();
+            for referrer in &found {
+                if !deleting.contains(&referrer.source_id)
+                    && !cascade.contains(&referrer.source_id)
+                    && self.policy(&mut bundles, referrer).await? == OnDelete::Cascade
+                {
+                    cascade.push(referrer.source_id);
+                }
+            }
+            edges.extend(found);
+            if deleting.len() + cascade.len() > MAX_REFERENCE_CASCADE {
+                return Err(too_many());
+            }
+            let mut loaded: BTreeMap<Uuid, Entity> = self
+                .storage
+                .load_many(&cascade)
+                .await?
+                .into_iter()
+                .map(|entity| (entity.id, entity))
+                .collect();
+            frontier = Vec::new();
+            for id in cascade {
+                if let Some(entity) = loaded.remove(&id) {
+                    deleting.insert(id);
+                    deletes.push(entity);
+                    frontier.push(id);
+                }
+            }
+        }
+
+        let mut detach: BTreeMap<Uuid, BTreeSet<MachineName>> = BTreeMap::new();
+        for referrer in edges {
+            if deleting.contains(&referrer.source_id) {
+                continue;
+            }
+            match self.policy(&mut bundles, &referrer).await? {
+                OnDelete::Restrict => {
+                    return Err(Error::conflict(format!(
+                        "entity {} is referenced by entity {} (field `{}`); remove the \
+                         reference first",
+                        referrer.target_id, referrer.source_id, referrer.field
+                    )));
+                }
+                OnDelete::SetNull | OnDelete::Cascade => {
+                    detach
+                        .entry(referrer.source_id)
+                        .or_default()
+                        .insert(referrer.field);
+                }
+            }
+        }
+        if deleting.len() + detach.len() > MAX_REFERENCE_CASCADE {
+            return Err(too_many());
+        }
+        let ids: Vec<Uuid> = detach.keys().copied().collect();
+        let mut originals: BTreeMap<Uuid, Entity> = self
+            .storage
+            .load_many(&ids)
+            .await?
+            .into_iter()
+            .map(|entity| (entity.id, entity))
+            .collect();
+        let detach = detach
+            .into_iter()
+            .filter_map(|(id, fields)| originals.remove(&id).map(|entity| (entity, fields)))
+            .collect();
+        Ok(DeletePlan { deletes, detach })
+    }
+
+    /// The delete policy of the field a referrer points through (`Restrict` when the bundle
+    /// or field is gone).
+    async fn policy(
+        &self,
+        bundles: &mut BTreeMap<(MachineName, MachineName), Option<Bundle>>,
+        referrer: &Referrer,
+    ) -> Result<OnDelete> {
+        let key = (referrer.entity_type.clone(), referrer.bundle.clone());
+        if !bundles.contains_key(&key) {
+            let bundle = match self.bundles.get(&key.0, &key.1).await {
+                Ok(bundle) => Some(bundle),
+                Err(Error::NotFound(_)) => None,
+                Err(error) => return Err(error),
+            };
+            bundles.insert(key.clone(), bundle);
+        }
+        Ok(bundles
+            .get(&key)
+            .and_then(Option::as_ref)
+            .and_then(|bundle| bundle.field(referrer.field.as_str()))
+            .map_or(OnDelete::Restrict, |field| {
+                OnDelete::from_settings(&field.settings)
+            }))
+    }
+
+    /// Every index entry pointing at entity `id`: who references it, through which field.
+    pub async fn references_to(&self, id: Uuid) -> Result<Vec<Referrer>> {
+        self.storage.references_to(&[id]).await
+    }
+
+    /// Recompute the reference index from the stored entities (after an upgrade that adds
+    /// the index, or after editing rows by hand). Returns the number of index rows written.
+    pub async fn rebuild_reference_index(&self) -> Result<u64> {
+        let mut after = Uuid::nil();
+        let mut written = 0_u64;
+        let mut bundles: BTreeMap<(MachineName, MachineName), Option<Bundle>> = BTreeMap::new();
+        loop {
+            let batch = self.storage.scan(after, SCAN_BATCH).await?;
+            let Some(last) = batch.last() else {
+                break;
+            };
+            after = last.id;
+            let mut tx = self.storage.begin().await?;
+            for entity in &batch {
+                let key = (entity.entity_type.clone(), entity.bundle.clone());
+                if !bundles.contains_key(&key) {
+                    let bundle = match self.bundles.get(&key.0, &key.1).await {
+                        Ok(bundle) => Some(bundle),
+                        Err(Error::NotFound(_)) => None,
+                        Err(error) => return Err(error),
+                    };
+                    bundles.insert(key.clone(), bundle);
+                }
+                let rows = bundles
+                    .get(&key)
+                    .and_then(Option::as_ref)
+                    .map(|bundle| {
+                        references::index_rows(entity, bundle, self.bundles.field_types())
+                    })
+                    .unwrap_or_default();
+                written += u64::try_from(rows.len()).unwrap_or(u64::MAX);
+                tx.replace_references(entity.id, &rows).await?;
+            }
+            tx.commit().await?;
+        }
+        Ok(written)
+    }
+
+    /// One entity as stored, without the `load` filters. Use this (or
+    /// [`get_many_raw`](Self::get_many_raw)) for access decisions and as the base of an
+    /// update; use [`get`](Self::get) for display.
+    pub async fn get_raw(&self, id: Uuid) -> Result<Entity> {
+        self.load_raw(id).await
+    }
+
+    /// The stored entities with these ids, in the order given, without the `load` filters;
+    /// unknown ids are skipped.
+    pub async fn get_many_raw(&self, ids: &[Uuid]) -> Result<Vec<Entity>> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut found: BTreeMap<Uuid, Entity> = self
+            .storage
+            .load_many(ids)
+            .await?
+            .into_iter()
+            .map(|entity| (entity.id, entity))
+            .collect();
+        Ok(ids.iter().filter_map(|id| found.remove(id)).collect())
+    }
+
+    /// One entity, after the `load` filters (which may change only its presentation: title,
+    /// langcode and fields).
+    pub async fn get(&self, id: Uuid) -> Result<Entity> {
+        let entity = self.load_raw(id).await?;
+        self.loaded(vec![entity])
+            .await?
+            .pop()
+            .ok_or_else(|| missing(id))
+    }
+
+    /// The entities with these ids, in the order given, after the `load` filters (one
+    /// round per hook scope for the whole batch); unknown ids are skipped.
+    pub async fn get_many(&self, ids: &[Uuid]) -> Result<Vec<Entity>> {
+        let ordered = self.get_many_raw(ids).await?;
+        self.loaded(ordered).await
+    }
+
+    /// Revisions of an entity, newest first.
+    pub async fn revisions(&self, id: Uuid) -> Result<Vec<Revision>> {
+        self.load_raw(id).await?;
+        self.storage.revisions(id).await
+    }
+
+    pub async fn get_revision(&self, revision_id: Uuid) -> Result<Revision> {
+        self.storage
+            .revision(revision_id)
+            .await?
+            .ok_or_else(|| Error::not_found(format!("revision {revision_id}")))
+    }
+
+    /// Restore the title, status and fields of an earlier revision as a new revision.
+    ///
+    /// Runs the full save pipeline, so the old values must still be valid for the current
+    /// bundle. An empty `meta.log` becomes "Reverted to revision <id>". Fires
+    /// `revision_reverted` after the usual save events.
+    pub async fn revert_to_revision(
+        &self,
+        id: Uuid,
+        revision_id: Uuid,
+        mut meta: RevisionMeta,
+    ) -> Result<Entity> {
+        hooks::nested(async move {
+            let revision = self.get_revision(revision_id).await?;
+            if revision.entity_id != id {
+                return Err(Error::not_found(format!(
+                    "revision {revision_id} of entity {id}"
+                )));
+            }
+            let current = self.load_raw(id).await?;
+            if meta.log.is_empty() {
+                meta.log = format!("Reverted to revision {revision_id}");
+            }
+            let data = EntityData {
+                title: revision.title.clone(),
+                status: revision.status,
+                fields: revision.fields.clone(),
+                ..current.data()
+            };
+            self.update_inner(id, current.revision_id, data, meta, Some(revision))
+                .await
+        })
+        .await
+    }
+
+    /// Run a query after `restrict_query` handlers have narrowed it; items pass through
+    /// the `load` filters as one batch.
+    pub async fn query(&self, query: &EntityQuery) -> Result<Page<Entity>> {
+        let restricted = self.restrict(query).await?;
+        let mut page = self.storage.query(&restricted).await?;
+        page.items = self.loaded(std::mem::take(&mut page.items)).await?;
+        Ok(page)
+    }
+
+    /// `query` with every restriction the `restrict_query` handlers ask for ANDed on.
+    async fn restrict(&self, query: &EntityQuery) -> Result<EntityQuery> {
+        let hook = EntityHook::RestrictQuery;
+        let entity_type = query.entity_type().clone();
+        let description = query.describe();
+        let mut restricted = query.clone();
+        for name in [hook.name().to_owned(), hook.for_type(&entity_type)] {
+            for restriction in self
+                .restrictions(&name, &entity_type, None, &description, query.context())
+                .await?
+            {
+                restricted = restricted.restrict(restriction);
+            }
+        }
+        let bundles = if query.bundle_filter().is_empty() {
+            self.bundles.names(&entity_type).await?
+        } else {
+            query.bundle_filter().to_vec()
+        };
+        for bundle in bundles {
+            let name = hook.for_bundle(&entity_type, &bundle);
+            for restriction in self
+                .restrictions(
+                    &name,
+                    &entity_type,
+                    Some(&bundle),
+                    &description,
+                    query.context(),
+                )
+                .await?
+            {
+                restricted.restrict_bundle(bundle.clone(), restriction);
+            }
+        }
+        if restricted.restriction_size() > MAX_RESTRICTION_SIZE {
+            return Err(Error::plugin(format!(
+                "query restrictions exceed the limit of {MAX_RESTRICTION_SIZE} items"
+            )));
+        }
+        Ok(restricted)
+    }
+
+    /// Every handler of `name` is called with the same payload; their restrictions are
+    /// combined. Any handler error, or a reply that is not a list of restrictions, fails
+    /// the query (fail closed).
+    async fn restrictions(
+        &self,
+        name: &str,
+        entity_type: &MachineName,
+        bundle: Option<&MachineName>,
+        description: &Value,
+        context: &Value,
+    ) -> Result<Vec<Restriction>> {
+        // Fails on a closed bus: missing handlers must not mean "no restriction".
+        if self.hooks.idle([name])? {
+            return Ok(Vec::new());
+        }
+        let payload = json!({
+            "entity_type": entity_type,
+            "bundle": bundle,
+            "query": description,
+            "context": context,
+        });
+        let mut restrictions = Vec::new();
+        for reply in hooks::collect(&self.hooks, &[name.to_owned()], &payload).await? {
+            match reply.get("restrictions") {
+                None | Some(Value::Null) => {}
+                Some(list) => {
+                    let parsed: Vec<Restriction> =
+                        serde_json::from_value(list.clone()).map_err(|error| {
+                            Error::plugin(format!(
+                                "{name} returned an invalid restriction: {error}"
+                            ))
+                        })?;
+                    restrictions.extend(parsed);
+                }
+            }
+        }
+        Ok(restrictions)
+    }
+
+    /// A stored entity without the `load` filters (the pipeline's view of the truth).
+    async fn load_raw(&self, id: Uuid) -> Result<Entity> {
+        self.storage.load(id).await?.ok_or_else(|| missing(id))
+    }
+
+    /// Pass loaded entities through the `load` filters: the general hook with the whole
+    /// batch, then each entity type's and each bundle's with their part of it. A failing
+    /// handler fails the load (fail closed: a plugin's `load` hook may hide or redact
+    /// fields; the plugin host answers failures of hooks whose class may be skipped with
+    /// the unchanged payload instead).
+    async fn loaded(&self, mut entities: Vec<Entity>) -> Result<Vec<Entity>> {
+        if entities.is_empty() {
+            return Ok(entities);
+        }
+        let hook = EntityHook::Load;
+        let mut by_type: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+        let mut by_bundle: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+        for (index, entity) in entities.iter().enumerate() {
+            by_type
+                .entry(hook.for_type(&entity.entity_type))
+                .or_default()
+                .push(index);
+            by_bundle
+                .entry(hook.for_bundle(&entity.entity_type, &entity.bundle))
+                .or_default()
+                .push(index);
+        }
+        let everything: Vec<usize> = (0..entities.len()).collect();
+        self.load_round(hook.name(), &mut entities, &everything)
+            .await?;
+        for (name, indices) in by_type.iter().chain(&by_bundle) {
+            self.load_round(name, &mut entities, indices).await?;
+        }
+        Ok(entities)
+    }
+
+    async fn load_round(
+        &self,
+        hook: &str,
+        entities: &mut [Entity],
+        indices: &[usize],
+    ) -> Result<()> {
+        if self.hooks.idle([hook])? {
+            return Ok(());
+        }
+        let batch: Vec<&Entity> = indices.iter().filter_map(|&i| entities.get(i)).collect();
+        let payload = json!({ "entities": batch });
+        let result = self.hooks.try_filter(hook, payload).await?;
+        let altered: Option<Vec<Entity>> = result
+            .get("entities")
+            .and_then(|list| serde_json::from_value(list.clone()).ok());
+        let Some(altered) = altered.filter(|altered| {
+            altered.len() == indices.len()
+                && altered
+                    .iter()
+                    .zip(indices)
+                    .all(|(new, &i)| entities.get(i).is_some_and(|old| old.id == new.id))
+        }) else {
+            tracing::warn!(hook, "load handlers returned a malformed batch; discarded");
+            return Ok(());
+        };
+        let mut bundles: BTreeMap<(MachineName, MachineName), Option<Bundle>> = BTreeMap::new();
+        for (new, &i) in altered.into_iter().zip(indices) {
+            let Some(entity) = entities.get_mut(i) else {
+                continue;
+            };
+            let key = (entity.entity_type.clone(), entity.bundle.clone());
+            if !bundles.contains_key(&key) {
+                let bundle = match self.bundles.get(&key.0, &key.1).await {
+                    Ok(bundle) => Some(bundle),
+                    Err(Error::NotFound(_)) => None,
+                    Err(error) => return Err(error),
+                };
+                bundles.insert(key.clone(), bundle);
+            }
+            let bundle = bundles.get(&key).and_then(Option::as_ref);
+            // Presentation only: identity, ownership, status, revision and timestamps
+            // stay as stored whatever a handler returns, and the fields stay values of
+            // their field types (ninth review Z1).
+            entity.title = new.title;
+            entity.langcode = new.langcode;
+            entity.fields = typed_load_fields(
+                new.fields,
+                &entity.fields,
+                bundle,
+                self.bundles.field_types(),
+            );
+        }
+        Ok(())
+    }
+
+    async fn bundle_for(&self, entity_type: &MachineName, bundle: &MachineName) -> Result<Bundle> {
+        match self.bundles.get(entity_type, bundle).await {
+            Err(Error::NotFound(_)) => Err(unknown_bundle(entity_type, bundle)),
+            other => other,
+        }
+    }
+
+    /// Presave, field normalisation, validation and the validate hook.
+    async fn prepare(
+        &self,
+        mut entity: Entity,
+        original: Option<&Entity>,
+        bundle: &Bundle,
+    ) -> Result<Prepared> {
+        // What the writer submitted, before any handler altered it (eleventh review B1).
+        let submitted = entity.fields.clone();
+        let names = EntityHook::Presave.scoped(&entity.entity_type, &entity.bundle);
+        let payload = with_keys(to_json(&entity), [("original", to_json(&original))]);
+        let altered = hooks::filter_veto(&self.hooks, &names, payload).await?;
+        let altered: Entity = serde_json::from_value(altered).map_err(|error| {
+            Error::plugin(format!(
+                "{HOOK_PRESAVE} returned an invalid entity: {error}"
+            ))
+        })?;
+        entity.apply(altered.data());
+        self.normalize_fields(&mut entity, bundle).await?;
+        let introduced = hook_introduced(
+            &entity.fields,
+            &submitted,
+            original.map(|original| &original.fields),
+            bundle,
+            self.bundles.field_types(),
+        );
+
+        let (mut errors, references) =
+            check_entity(&mut entity, bundle, self.bundles.field_types());
+        for field in introduced {
+            errors.add(
+                format!("fields.{field}"),
+                "was changed by an extension's hook to a value that was neither submitted nor \
+                 stored; such a field may only keep a submitted or stored value",
+            );
+        }
+        let ids: Vec<Uuid> = references.iter().map(|reference| reference.id).collect();
+        let kinds = if ids.is_empty() {
+            BTreeMap::new()
+        } else {
+            self.storage.kinds(&ids).await?
+        };
+        reference_errors(&references, &kinds, &mut errors);
+        self.validate_hook(&entity, original, &mut errors).await?;
+        errors.into_result()?;
+        let index = references::index_rows(&entity, bundle, self.bundles.field_types());
+        Ok(Prepared {
+            entity,
+            references,
+            index,
+        })
+    }
+
+    /// Run the `normalize_field` filters over each non-empty field value.
+    /// A failing handler fails the save (fail closed), as for `presave`.
+    async fn normalize_fields(&self, entity: &mut Entity, bundle: &Bundle) -> Result<()> {
+        let hook = EntityHook::NormalizeField;
+        let (entity_type, bundle_name) = (entity.entity_type.clone(), entity.bundle.clone());
+        for definition in &bundle.fields {
+            let Some(value) = entity
+                .fields
+                .get(definition.name.as_str())
+                .filter(|value| !is_empty_value(value))
+            else {
+                continue;
+            };
+            let names = [
+                hook.name().to_owned(),
+                hook.for_field_type(&definition.field_type),
+                hook.for_type(&entity_type),
+                hook.for_bundle(&entity_type, &bundle_name),
+                hook.for_field(&entity_type, &bundle_name, &definition.name),
+            ];
+            if self.hooks.idle(names.iter().map(String::as_str))? {
+                continue;
+            }
+            let payload = json!({
+                "entity_type": entity_type,
+                "bundle": bundle_name,
+                "field": definition.name,
+                "field_type": definition.field_type,
+                "settings": definition.settings,
+                "value": value,
+            });
+            let result = hooks::filter_veto(&self.hooks, &names, payload).await?;
+            match result.get("value") {
+                Some(value) => {
+                    entity
+                        .fields
+                        .insert(definition.name.to_string(), value.clone());
+                }
+                None => tracing::warn!(
+                    field = %definition.name,
+                    "normalize_field handlers returned no `value`; kept the original"
+                ),
+            }
+        }
+        Ok(())
+    }
+
+    /// Ask `validate` handlers for additional errors and merge them in.
+    async fn validate_hook(
+        &self,
+        entity: &Entity,
+        original: Option<&Entity>,
+        errors: &mut ValidationErrors,
+    ) -> Result<()> {
+        let names = EntityHook::Validate.scoped(&entity.entity_type, &entity.bundle);
+        if self.hooks.idle(names.iter().map(String::as_str))? {
+            return Ok(());
+        }
+        let payload = with_keys(
+            to_json(entity),
+            [
+                ("original", to_json(&original)),
+                ("errors", to_json(&*errors)),
+            ],
+        );
+        for reply in hooks::collect(&self.hooks, &names, &payload).await? {
+            merge_errors(errors, &reply)?;
+        }
+        Ok(())
+    }
+
+    /// Inside the write transaction: lock and re-check what validation relied on.
+    async fn recheck(
+        &self,
+        tx: &mut dyn EntityTransaction,
+        prepared: &Prepared,
+        bundle: &Bundle,
+    ) -> Result<()> {
+        let entity = &prepared.entity;
+        let (entity_type, name) = (&entity.entity_type, &entity.bundle);
+        let Some(stored) = tx.lock_bundle(entity_type, name).await? else {
+            return Err(unknown_bundle(entity_type, name));
+        };
+        let stored: Bundle = serde_json::from_value(stored).map_err(|error| {
+            Error::config(format!(
+                "config `{}` is malformed: {error}",
+                Bundle::config_name(entity_type, name)
+            ))
+        })?;
+        if &stored != bundle {
+            return Err(Error::conflict(format!(
+                "bundle `{entity_type}.{name}` changed while entity {} was being saved; try \
+                 again",
+                entity.id
+            )));
+        }
+        let ids: Vec<Uuid> = prepared
+            .references
+            .iter()
+            .map(|reference| reference.id)
+            .collect();
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let kinds = tx.lock_targets(&ids).await?;
+        let mut errors = ValidationErrors::new();
+        reference_errors(&prepared.references, &kinds, &mut errors);
+        errors.into_result()
+    }
+
+    /// The after-commit notifications of a save.
+    async fn after_save(
+        &self,
+        entity: &Entity,
+        original: Option<&Entity>,
+        meta: &RevisionMeta,
+        reverted_from: Option<&Revision>,
+    ) {
+        let (entity_type, bundle) = (&entity.entity_type, &entity.bundle);
+        let plain = to_json(entity);
+        match original {
+            None => {
+                let names = EntityHook::Inserted.scoped(entity_type, bundle);
+                hooks::notify(&self.hooks, &names, &plain).await;
+            }
+            Some(original) => {
+                let names = EntityHook::Updated.scoped(entity_type, bundle);
+                let payload = with_keys(plain.clone(), [("original", to_json(original))]);
+                hooks::notify(&self.hooks, &names, &payload).await;
+            }
+        }
+        let names = EntityHook::Saved.scoped(entity_type, bundle);
+        hooks::notify(&self.hooks, &names, &plain).await;
+
+        let revision = Revision {
+            id: entity.revision_id,
+            entity_id: entity.id,
+            title: entity.title.clone(),
+            status: entity.status,
+            fields: entity.fields.clone(),
+            author_id: meta.author_id,
+            log: meta.log.clone(),
+            created_at: entity.updated_at,
+        };
+        let payload = with_keys(plain, [("revision", to_json(&revision))]);
+        let names = EntityHook::RevisionCreated.scoped(entity_type, bundle);
+        hooks::notify(&self.hooks, &names, &payload).await;
+        if let Some(restored) = reverted_from {
+            let payload = with_keys(payload, [("reverted_from", to_json(restored))]);
+            let names = EntityHook::RevisionReverted.scoped(entity_type, bundle);
+            hooks::notify(&self.hooks, &names, &payload).await;
+        }
+    }
+}
+
+/// Serialise a payload part. The types serialised here (entities, revisions, validation
+/// errors) always succeed; `null` stands in should that ever change.
+fn to_json(value: &impl Serialize) -> Value {
+    serde_json::to_value(value).unwrap_or_default()
+}
+
+/// Add keys beside an entity's own in a hook payload.
+fn with_keys<const N: usize>(base: Value, extra: [(&str, Value); N]) -> Value {
+    match base {
+        Value::Object(mut map) => {
+            for (key, value) in extra {
+                map.insert(key.to_owned(), value);
+            }
+            Value::Object(map)
+        }
+        other => other,
+    }
+}
+
+/// Merge the `errors` of a `validate` reply into `errors` (additions only; a message
+/// already present for the key is not repeated).
+fn merge_errors(errors: &mut ValidationErrors, reply: &Value) -> Result<()> {
+    let malformed = || {
+        Error::plugin(format!(
+            "{} returned malformed errors (expected an object of message lists)",
+            EntityHook::Validate.name()
+        ))
+    };
+    let added = match reply.get("errors") {
+        None | Some(Value::Null) => return Ok(()),
+        Some(Value::Object(added)) => added,
+        Some(_) => return Err(malformed()),
+    };
+    for (key, messages) in added {
+        let messages: Vec<&str> = match messages {
+            Value::String(message) => vec![message.as_str()],
+            Value::Array(items) => items
+                .iter()
+                .map(|item| item.as_str().ok_or_else(malformed))
+                .collect::<Result<_>>()?,
+            _ => return Err(malformed()),
+        };
+        for message in messages {
+            if !errors.get(key).iter().any(|existing| existing == message) {
+                errors.add(key.clone(), message);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Check references against the stored kinds of their targets.
+///
+/// Every way a reference can be wrong — no such entity, another entity type, another
+/// bundle — gets **the same message**, stated from the field's own settings: telling
+/// them apart would reveal the existence, type and bundle of entities the editor may not
+/// be allowed to see (second review L10). The message never echoes the id.
+fn reference_errors(
+    references: &[Reference],
+    kinds: &BTreeMap<Uuid, EntityKind>,
+    errors: &mut ValidationErrors,
+) {
+    for reference in references {
+        let target = &reference.target;
+        let fits = kinds.get(&reference.id).is_some_and(|kind| {
+            kind.entity_type == target.entity_type
+                && (target.bundles.is_empty() || target.bundles.contains(&kind.bundle))
+        });
+        if !fits {
+            errors.add(
+                format!("fields.{}", reference.field),
+                reference_message(target),
+            );
+        }
+    }
+}
+
+/// What a reference field accepts, as its one error message.
+fn reference_message(target: &ReferenceTarget) -> String {
+    let mut message = format!("must reference an existing `{}` entity", target.entity_type);
+    if !target.bundles.is_empty() {
+        let allowed: Vec<&str> = target.bundles.iter().map(MachineName::as_str).collect();
+        message.push_str(&format!(" of one of these bundles: {}", allowed.join(", ")));
+    }
+    message
+}
+
+fn unknown_bundle(entity_type: &MachineName, bundle: &MachineName) -> Error {
+    Error::invalid("bundle", format!("unknown bundle `{entity_type}.{bundle}`"))
+}
+
+fn missing(id: Uuid) -> Error {
+    Error::not_found(format!("entity {id}"))
+}
+
+fn stale(id: Uuid) -> Error {
+    Error::conflict(format!(
+        "entity {id} was changed by someone else; reload and try again"
+    ))
+}
+
+/// A reference value that needs an existence check.
+#[derive(Debug)]
+struct Reference {
+    field: MachineName,
+    id: Uuid,
+    target: ReferenceTarget,
+}
+
+fn is_empty_value(value: &Value) -> bool {
+    match value {
+        Value::Null => true,
+        Value::String(text) => text.is_empty(),
+        Value::Array(items) => items.is_empty(),
+        _ => false,
+    }
+}
+
+/// One field value checked against its definition: the value normalised (`None` when it is
+/// not even the right shape: a list for a multi-valued field), the problems found (keyed by
+/// item for a multi-valued field) and the references still to be checked against storage.
+struct CheckedField {
+    value: Option<Value>,
+    problems: Vec<String>,
+    references: Vec<Reference>,
+}
+
+fn check_field(
+    definition: &crate::FieldDefinition,
+    value: Value,
+    field_type: &dyn crate::FieldType,
+) -> CheckedField {
+    let settings = &definition.settings;
+    let mut problems = Vec::new();
+    let mut references = Vec::new();
+    let items = if definition.cardinality.is_multiple() {
+        let Value::Array(items) = value else {
+            return CheckedField {
+                value: None,
+                problems: vec!["must be a list of values".to_owned()],
+                references,
+            };
+        };
+        if !definition.cardinality.allows(items.len()) {
+            problems.push(format!("allows at most {} values", definition.cardinality));
+        }
+        items
+    } else {
+        vec![value]
+    };
+    let mut normalized = Vec::with_capacity(items.len());
+    for (index, item) in items.into_iter().enumerate() {
+        let item = field_type.normalize(item, settings);
+        let found = if item.is_null() {
+            vec!["must not be empty".to_owned()]
+        } else {
+            field_type.validate_value(&item, settings)
+        };
+        if found.is_empty()
+            && let (Some(target), Some(id)) = (
+                field_type.reference_target(settings),
+                item.as_str().and_then(|text| Uuid::parse_str(text).ok()),
+            )
+        {
+            references.push(Reference {
+                field: definition.name.clone(),
+                id,
+                target,
+            });
+        }
+        for problem in found {
+            problems.push(if definition.cardinality.is_multiple() {
+                format!("item {}: {problem}", index + 1)
+            } else {
+                problem
+            });
+        }
+        normalized.push(item);
+    }
+    let value = if definition.cardinality.is_multiple() {
+        Value::Array(normalized)
+    } else {
+        normalized.pop().unwrap_or_default()
+    };
+    CheckedField {
+        value: Some(value),
+        problems,
+        references,
+    }
+}
+
+/// The fields a `load` handler returned, held to the bundle's field types as a save is
+/// (ninth review Z1): a value the handler changed is kept only if it is a valid value of its
+/// field (normalised as a save would); a changed value that is not, or a key that is no
+/// field of the bundle, is dropped — never replaced by the stored value, which the handler
+/// may have meant to hide. Values the handler left as stored are kept as they are.
+///
+/// Fields whose values carry authority when shown (formatted text, files, references: see
+/// [`FieldType::load_may_rewrite`](crate::FieldType::load_may_rewrite)) may only be kept or
+/// hidden (tenth review A3, A4): a changed value is kept only when every item of it is an
+/// item stored in the field (a multi-valued field may lose items); otherwise it is dropped.
+/// No capability lifts this: a plugin that means to change such a value saves it, where the
+/// author rules apply.
+fn typed_load_fields(
+    returned: serde_json::Map<String, Value>,
+    stored: &serde_json::Map<String, Value>,
+    bundle: Option<&Bundle>,
+    field_types: &crate::FieldTypeRegistry,
+) -> serde_json::Map<String, Value> {
+    let mut kept = serde_json::Map::new();
+    for (name, value) in returned {
+        if stored.get(&name) == Some(&value) {
+            kept.insert(name, value);
+            continue;
+        }
+        let definition =
+            bundle.and_then(|bundle| bundle.fields.iter().find(|f| f.name.as_str() == name));
+        let Some(definition) = definition else {
+            tracing::warn!(field = %name, "a load handler returned a value for no field; dropped");
+            continue;
+        };
+        if is_empty_value(&value) {
+            // Hidden: as if the field had no value.
+            continue;
+        }
+        let Some(field_type) = field_types.get(definition.field_type.as_str()) else {
+            continue;
+        };
+        if !field_type.load_may_rewrite()
+            || field_type.reference_target(&definition.settings).is_some()
+        {
+            match stored_items_only(definition, value, stored.get(&name)) {
+                Some(value) => {
+                    kept.insert(name, value);
+                }
+                None => tracing::warn!(
+                    field = %name,
+                    "a load handler introduced a value the field does not store; dropped"
+                ),
+            }
+            continue;
+        }
+        let checked = check_field(definition, value, field_type.as_ref());
+        match checked.value {
+            Some(value) if checked.problems.is_empty() => {
+                kept.insert(name, value);
+            }
+            _ => tracing::warn!(
+                field = %name,
+                "a load handler returned an invalid value for the field; dropped"
+            ),
+        }
+    }
+    kept
+}
+
+/// `value` (a load reply's value for `definition`) when it only keeps items of `stored`: for
+/// a multi-valued field a list, no longer than the stored one, whose every item is a stored
+/// item; for a single value, the stored value itself (handled before this is asked).
+fn stored_items_only(
+    definition: &crate::FieldDefinition,
+    value: Value,
+    stored: Option<&Value>,
+) -> Option<Value> {
+    if !definition.cardinality.is_multiple() {
+        return (stored == Some(&value)).then_some(value);
+    }
+    let (Value::Array(items), Some(Value::Array(stored))) = (&value, stored) else {
+        return None;
+    };
+    // Each item at most as often as it is stored (a stored item is not repeated to multiply
+    // it: eleventh review B20).
+    let fits = items.iter().all(|item| {
+        let wanted = items.iter().filter(|other| *other == item).count();
+        wanted <= stored.iter().filter(|other| *other == item).count()
+    });
+    fits.then_some(value)
+}
+
+/// The fields whose value a `presave` or `normalize_field` handler introduced although the
+/// field's values carry authority (eleventh review B1): fields of a type whose
+/// [`FieldType::load_may_rewrite`](crate::FieldType::load_may_rewrite) is `false` (formatted
+/// text: its format is the author's privilege; files and images: attaching one is the
+/// writer's privilege). The authority rules for such values judge the principal who started
+/// the save; a value a handler supplies is the handler's, not that principal's, and a
+/// handler (a plugin, in practice) has no authority of its own to attach files or author
+/// text. So every item of such a field after the handlers must be an item the writer
+/// submitted or the item already stores (normalised as the field type normalises); a
+/// handler may keep, reorder or drop those items, never introduce one. Empty values are
+/// not checked (dropping is allowed).
+fn hook_introduced(
+    after: &serde_json::Map<String, Value>,
+    submitted: &serde_json::Map<String, Value>,
+    stored: Option<&serde_json::Map<String, Value>>,
+    bundle: &Bundle,
+    field_types: &FieldTypeRegistry,
+) -> Vec<MachineName> {
+    let mut introduced = Vec::new();
+    for definition in &bundle.fields {
+        let name = definition.name.as_str();
+        let Some(value) = after.get(name).filter(|value| !is_empty_value(value)) else {
+            continue;
+        };
+        if submitted.get(name) == Some(value) {
+            continue;
+        }
+        let Some(field_type) = field_types.get(definition.field_type.as_str()) else {
+            continue;
+        };
+        if field_type.load_may_rewrite() {
+            continue;
+        }
+        let items = |value: Option<&Value>| -> Vec<Value> {
+            let list = match value {
+                None => Vec::new(),
+                Some(Value::Array(items)) if definition.cardinality.is_multiple() => items.clone(),
+                Some(value) => vec![value.clone()],
+            };
+            list.into_iter()
+                .filter(|item| !is_empty_value(item))
+                .map(|item| field_type.normalize(item, &definition.settings))
+                .collect()
+        };
+        let mut known = items(submitted.get(name));
+        known.extend(items(stored.and_then(|stored| stored.get(name))));
+        let after = items(Some(value));
+        let kept = after.iter().all(|item| {
+            let wanted = after.iter().filter(|other| *other == item).count();
+            wanted <= known.iter().filter(|other| *other == item).count()
+        });
+        if !kept {
+            introduced.push(definition.name.clone());
+        }
+    }
+    introduced
+}
+
+/// The storage-free part of validation. Normalizes `entity.fields` in place (empty values
+/// dropped, per-type normalization applied) and returns the problems found plus the
+/// references still to be checked against storage.
+fn check_entity(
+    entity: &mut Entity,
+    bundle: &Bundle,
+    field_types: &FieldTypeRegistry,
+) -> (ValidationErrors, Vec<Reference>) {
+    let mut errors = ValidationErrors::new();
+    let mut references = Vec::new();
+
+    entity.title = entity.title.trim().to_owned();
+    if entity.title.is_empty() {
+        errors.add("title", "is required");
+    } else if entity.title.chars().count() > MAX_TITLE_CHARS {
+        errors.add(
+            "title",
+            format!("must be at most {MAX_TITLE_CHARS} characters"),
+        );
+    }
+    let langcode_ok = !entity.langcode.is_empty()
+        && entity.langcode.len() <= MAX_LANGCODE_CHARS
+        && entity
+            .langcode
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-');
+    if !langcode_ok {
+        errors.add(
+            "langcode",
+            "must be a language code such as `en` or `pt-br`",
+        );
+    }
+
+    let mut incoming = std::mem::take(&mut entity.fields);
+    for definition in &bundle.fields {
+        let key = format!("fields.{}", definition.name);
+        let value = incoming
+            .remove(definition.name.as_str())
+            .filter(|value| !is_empty_value(value));
+        let Some(value) = value else {
+            if definition.required {
+                errors.add(key, "is required");
+            }
+            continue;
+        };
+        let Some(field_type) = field_types.get(definition.field_type.as_str()) else {
+            errors.add(
+                key,
+                format!("field type `{}` is not available", definition.field_type),
+            );
+            continue;
+        };
+        let checked = check_field(definition, value, field_type.as_ref());
+        for problem in checked.problems {
+            errors.add(key.clone(), problem);
+        }
+        references.extend(checked.references);
+        let Some(stored) = checked.value else {
+            continue;
+        };
+        entity.fields.insert(definition.name.to_string(), stored);
+    }
+    for unknown in incoming.keys() {
+        errors.add(format!("fields.{unknown}"), "is not a field of this bundle");
+    }
+    (errors, references)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::num::NonZeroU32;
+
+    use serde_json::json;
+
+    use super::*;
+    use crate::bundle::{Cardinality, FieldDefinition};
+
+    fn name(s: &str) -> MachineName {
+        MachineName::new(s).expect("valid")
+    }
+
+    fn bundle() -> Bundle {
+        Bundle::new(name("content"), name("article"), "Article")
+            .with_field(
+                FieldDefinition::new(name("body"), "Body", name("long_text")).required(true),
+            )
+            .with_field(
+                FieldDefinition::new(name("tags"), "Tags", name("text"))
+                    .cardinality(Cardinality::Limited(NonZeroU32::new(2).expect("2"))),
+            )
+            .with_field(FieldDefinition::new(name("when"), "When", name("datetime")))
+            .with_field(
+                FieldDefinition::new(name("related"), "Related", name("entity_reference"))
+                    .cardinality(Cardinality::Unlimited)
+                    .settings(json!({ "target_type": "content" })),
+            )
+            .with_field(FieldDefinition::new(name("gone"), "Gone", name("vanished")))
+    }
+
+    fn entity(title: &str, fields: Value) -> Entity {
+        let Value::Object(fields) = fields else {
+            panic!("fields must be an object")
+        };
+        Entity {
+            id: Uuid::now_v7(),
+            entity_type: name("content"),
+            bundle: name("article"),
+            title: title.into(),
+            status: false,
+            owner_id: None,
+            langcode: "en".into(),
+            fields,
+            revision_id: Uuid::now_v7(),
+            created_at: now(),
+            updated_at: now(),
+        }
+    }
+
+    fn check(entity: &mut Entity) -> (ValidationErrors, Vec<Reference>) {
+        check_entity(entity, &bundle(), &FieldTypeRegistry::new())
+    }
+
+    #[test]
+    fn valid_entities_are_normalized() {
+        let target = Uuid::now_v7();
+        let mut e = entity(
+            "  Hello  ",
+            json!({
+                "body": "text",
+                "tags": ["a", "b"],
+                "when": "2024-01-01T02:00:00+02:00",
+                "related": [target.simple().to_string()],
+                "gone": null,
+            }),
+        );
+        let (errors, references) = check(&mut e);
+        assert!(errors.is_empty(), "{errors}");
+        assert_eq!(e.title, "Hello");
+        assert_eq!(e.fields["when"], json!("2024-01-01T00:00:00.000000Z"));
+        assert_eq!(e.fields["related"], json!([target.to_string()]));
+        assert!(!e.fields.contains_key("gone"));
+        assert_eq!(references.len(), 1);
+        assert_eq!(references[0].id, target);
+        assert_eq!(references[0].field.as_str(), "related");
+    }
+
+    #[test]
+    fn reports_every_problem_under_field_keys() {
+        let mut e = entity(
+            " ",
+            json!({
+                "tags": ["ok", 5, "x"],
+                "when": "yesterday",
+                "related": "not-a-list",
+                "gone": "value",
+                "extra": 1,
+            }),
+        );
+        e.langcode = "en_US!".into();
+        let (errors, references) = check(&mut e);
+        assert!(references.is_empty());
+        assert_eq!(errors.get("title"), ["is required"]);
+        assert_eq!(errors.get("langcode").len(), 1);
+        assert_eq!(errors.get("fields.body"), ["is required"]);
+        assert_eq!(
+            errors.get("fields.tags"),
+            ["allows at most 2 values", "item 2: must be a string"]
+        );
+        assert_eq!(
+            errors.get("fields.when"),
+            ["must be an RFC 3339 date and time"]
+        );
+        assert_eq!(errors.get("fields.related"), ["must be a list of values"]);
+        assert_eq!(
+            errors.get("fields.gone"),
+            ["field type `vanished` is not available"]
+        );
+        assert_eq!(
+            errors.get("fields.extra"),
+            ["is not a field of this bundle"]
+        );
+    }
+
+    #[test]
+    fn titles_langcodes_and_null_items() {
+        let mut e = entity(
+            &"t".repeat(MAX_TITLE_CHARS + 1),
+            json!({ "body": "b", "tags": [null] }),
+        );
+        e.langcode = String::new();
+        let (errors, _) = check(&mut e);
+        assert_eq!(errors.get("title"), ["must be at most 255 characters"]);
+        assert_eq!(errors.get("langcode").len(), 1);
+        assert_eq!(errors.get("fields.tags"), ["item 1: must not be empty"]);
+
+        let mut e = entity("ok", json!({ "body": "", "tags": [] }));
+        let (errors, _) = check(&mut e);
+        assert_eq!(errors.get("fields.body"), ["is required"]);
+        assert!(errors.get("fields.tags").is_empty());
+        assert!(e.fields.is_empty());
+    }
+}

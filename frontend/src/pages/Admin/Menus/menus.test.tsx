@@ -1,0 +1,134 @@
+import { screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it } from "vitest";
+import { renderPage, spyVisits, visit } from "../../../test/harness";
+import type { MenuLinkInput, MenusFormProps, MenusIndexProps } from "../../../types/contract";
+import MenusForm from "./Form";
+import MenusIndex from "./Index";
+
+describe("Admin/Menus/Index", () => {
+  const props: MenusIndexProps = {
+    menus: [
+      { name: "main", label: "Main menu", links: 3, built_in: true },
+      { name: "side", label: "Side menu", links: 0, built_in: false },
+    ],
+  };
+
+  it("lists the menus; only custom ones can be deleted", () => {
+    renderPage(MenusIndex, props);
+    expect(document.title).toBe("Menus");
+    expect(screen.getByRole("link", { name: "Main menu" })).toHaveAttribute("href", "/admin/menus/main");
+    expect(screen.getByRole("link", { name: "Side menu" })).toHaveAttribute("href", "/admin/menus/side");
+    expect(screen.getByText("Built in")).toBeInTheDocument();
+    expect(screen.getByText("Custom")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Delete the menu Main menu" })).not.toBeInTheDocument();
+  });
+
+  it("deletes a custom menu after confirmation", async () => {
+    const visits = spyVisits();
+    renderPage(MenusIndex, props);
+    await userEvent.click(screen.getByRole("button", { name: "Delete the menu Side menu" }));
+    expect(visits).not.toHaveBeenCalled();
+    await userEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Delete" }));
+    expect(visit(visits)).toMatchObject({ url: "/admin/menus/side", method: "delete" });
+  });
+
+  it("creates a menu and shows errors", async () => {
+    const visits = spyVisits();
+    renderPage(MenusIndex, props, { errors: { name: "the name is taken" } });
+    const form = screen.getByRole("form", { name: "Add a menu" });
+    expect(within(form).getByRole("textbox", { name: /Machine name/ })).toHaveAccessibleDescription(/the name is taken/);
+    await userEvent.type(within(form).getByRole("textbox", { name: "Name shown" }), "Help");
+    await userEvent.type(within(form).getByRole("textbox", { name: /Machine name/ }), "help");
+    await userEvent.click(within(form).getByRole("button", { name: "Add menu" }));
+    expect(visit(visits)).toMatchObject({ url: "/admin/menus", method: "post", data: { name: "help", label: "Help" } });
+  });
+
+  it("has an empty state", () => {
+    renderPage(MenusIndex, { menus: [] });
+    expect(screen.getByText("There are no menus.")).toBeInTheDocument();
+  });
+});
+
+function link(id: string, title: string, children: MenuLinkInput[] = []): MenuLinkInput {
+  return { id, title, target: { kind: "path", path: `/${id}` }, weight: 9, enabled: true, children };
+}
+
+function formProps(overrides: Partial<MenusFormProps> = {}): MenusFormProps {
+  return {
+    menu_definition: { name: "main", label: "Main menu", links: [link("about", "About"), link("team", "Team"), link("contact", "Contact")] },
+    limits: { max_depth: 3, max_links: 50 },
+    items: {},
+    ...overrides,
+  };
+}
+
+const button = (name: string) => screen.getByRole("button", { name });
+
+describe("Admin/Menus/Form", () => {
+  it("shows the menu's links in a tree editor", () => {
+    renderPage(MenusForm, formProps());
+    expect(document.title).toBe("Menu: Main menu");
+    expect(screen.getByRole("textbox", { name: /Name shown/ })).toHaveValue("Main menu");
+    expect(screen.getByRole("group", { name: "Link About" })).toBeInTheDocument();
+    expect(screen.getByText("3 of 50 links, up to 3 levels deep.")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Back to the menus" })).toHaveAttribute("href", "/admin/menus");
+  });
+
+  it("saves the whole tree with each weight set to its position among its siblings", async () => {
+    const visits = spyVisits();
+    renderPage(MenusForm, formProps());
+    await userEvent.click(button("Move up: Contact"));
+    await userEvent.click(button("Indent: Contact"));
+    await userEvent.click(button("Move up: Team"));
+    await userEvent.click(button("Save"));
+    const sent = visit(visits);
+    expect(sent).toMatchObject({ url: "/admin/menus/main", method: "put" });
+    const { label, links } = sent.data as { label: string; links: MenuLinkInput[] };
+    expect(label).toBe("Main menu");
+    expect(links.map((item) => [item.id, item.weight])).toEqual([
+      ["team", 0],
+      ["about", 1],
+    ]);
+    expect(links[1]?.children.map((item) => [item.id, item.weight])).toEqual([["contact", 0]]);
+    expect(links[1]?.children[0]).toEqual({ id: "contact", title: "Contact", target: { kind: "path", path: "/contact" }, weight: 0, enabled: true, children: [] });
+  });
+
+  it("saves a new name and a link added with a generated id", async () => {
+    const visits = spyVisits();
+    renderPage(MenusForm, formProps({ menu_definition: { name: "main", label: "Main menu", links: [link("link-2", "Two")] } }));
+    const name = screen.getByRole("textbox", { name: /Name shown/ });
+    await userEvent.clear(name);
+    await userEvent.type(name, "Primary");
+    await userEvent.selectOptions(screen.getByRole("combobox", { name: "Links to" }), "url");
+    await userEvent.type(screen.getByRole("textbox", { name: "Link text" }), "Docs");
+    await userEvent.type(screen.getByRole("textbox", { name: "Web address" }), "https://example.org/");
+    await userEvent.click(button("Add link"));
+    await userEvent.click(button("Save"));
+    const { label, links } = visit(visits).data as { label: string; links: MenuLinkInput[] };
+    expect(label).toBe("Primary");
+    expect(links.map((item) => [item.id, item.title, item.weight])).toEqual([
+      ["link-2", "Two", 0],
+      ["link-3", "Docs", 1],
+    ]);
+  });
+
+  it("shows the errors of the menu, the tree and single links", () => {
+    renderPage(MenusForm, formProps(), { errors: { label: "the name is empty", links: "too many links", "links.team": "the path is reserved" } });
+    expect(screen.getByRole("textbox", { name: /Name shown/ })).toHaveAccessibleDescription("the name is empty");
+    expect(screen.getByText("too many links")).toBeInTheDocument();
+    expect(within(screen.getByRole("group", { name: "Link Team" })).getByRole("alert")).toHaveTextContent("the path is reserved");
+  });
+
+  it("labels item links by the item's title", () => {
+    renderPage(
+      MenusForm,
+      formProps({
+        menu_definition: { name: "main", label: "Main menu", links: [{ ...link("x", ""), target: { kind: "item", id: "i1" } }] },
+        items: { i1: { title: "Hello item", path: "/hello", published: true } },
+      }),
+    );
+    expect(screen.getByRole("group", { name: "Link Hello item" })).toBeInTheDocument();
+    expect(screen.getByText("Item: Hello item")).toBeInTheDocument();
+  });
+});

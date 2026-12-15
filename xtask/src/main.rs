@@ -1,0 +1,1639 @@
+//! Developer automation, run as `cargo xtask <command>`.
+//!
+//! Every command is a list of [`Step`]s executed in order, so adding a check to `test` or
+//! `ci` is a one-line change and each tool invocation is spelled exactly once.
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitCode};
+
+use clap::{Parser, Subcommand, ValueEnum};
+
+#[derive(Debug, Parser)]
+#[command(about = "Corlith developer tasks")]
+struct Cli {
+    #[command(subcommand)]
+    task: Task,
+}
+
+#[derive(Debug, Subcommand)]
+enum Task {
+    /// Start the development services (Postgres).
+    Up,
+    /// Stop the development services.
+    Down,
+    /// Build the example guest plugins for wasm32-wasip2.
+    Plugins,
+    /// Build the guests and package `hello` as target/plugins/hello.tar.gz, signed with the
+    /// dev key in target/plugins/dev-key/ (generated if absent), using the `corlith` CLI.
+    PackagePlugins,
+    /// Run the application image with the development database (http://localhost:8000).
+    Dev,
+    /// Format check and lints for Rust and the frontend.
+    Lint,
+    /// Run every Rust test suite.
+    TestRust,
+    /// Run the multi-database suites (db, auth, http) against one database backend, or
+    /// against all four in turn (compiled once). CI runs one job per backend.
+    TestDb {
+        /// The backend; all four when omitted.
+        backend: Option<DbBackend>,
+    },
+    /// Run the frontend unit tests.
+    TestFrontend,
+    /// Run the browser end-to-end tests against the full Docker stack, which is torn down
+    /// afterwards even when a step fails: Postgres (compose.e2e.yaml) or the single-container
+    /// SQLite install (compose.e2e.sqlite.yaml).
+    E2e {
+        /// The database the stack runs on.
+        #[arg(long, value_enum, default_value_t = E2eDb::Postgres)]
+        db: E2eDb,
+    },
+    /// Run everything CI runs, in CI order.
+    Ci,
+    /// Rust coverage report (requires `cargo install cargo-llvm-cov`).
+    Coverage,
+    /// Dependency audits: `cargo deny check` on every Rust workspace (requires
+    /// `cargo install cargo-deny --locked`) and `npm audit` of the frontend's production
+    /// dependencies (high severity fails); the full npm tree is reported, not enforced.
+    Audit,
+    /// Fuzz the untrusted-input parsers of the plugin, media and text crates with cargo-fuzz
+    /// (nightly toolchain, `cargo install cargo-fuzz`). libFuzzer runs on Linux and macOS
+    /// only; elsewhere this explains why and only checks that the targets compile.
+    Fuzz {
+        /// One target (plugin: `manifest`, `unpack`, `signature`, `archive`; media: `sniff`,
+        /// `svg`, `image_metadata`; text: `render`, `sanitise`); all when omitted.
+        target: Option<String>,
+        /// Seconds per target.
+        #[arg(long, default_value_t = 60)]
+        seconds: u64,
+    },
+}
+
+/// The databases the browser end-to-end suite runs against.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum E2eDb {
+    /// compose.e2e.yaml: the application with a Postgres service.
+    Postgres,
+    /// compose.e2e.sqlite.yaml: one application container, its SQLite file on a volume.
+    Sqlite,
+}
+
+/// The database backends the db crate is tested against.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum DbBackend {
+    Postgres,
+    Mysql,
+    Mariadb,
+    Sqlite,
+}
+
+/// One external command, relative to the repository root, with extra environment.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Step {
+    dir: &'static str,
+    program: &'static str,
+    args: &'static [&'static str],
+    env: &'static [(&'static str, &'static str)],
+}
+
+const fn step(dir: &'static str, program: &'static str, args: &'static [&'static str]) -> Step {
+    Step {
+        dir,
+        program,
+        args,
+        env: &[],
+    }
+}
+
+const FRONTEND: &str = "frontend";
+const GUESTS: &str = "examples/plugins";
+
+// `objectstore` serves the media crate's S3 tests and `mail` the mail crate's SMTP tests
+// ([`TEST_SMTP`]); every Rust test run starts them with the database.
+const UP: Step = step(
+    ".",
+    "docker",
+    &["compose", "up", "-d", "--wait", "db", "objectstore", "mail"],
+);
+// The db crate's legacy Postgres tests always need `db`, whatever the backend under test.
+const UP_MYSQL: Step = step(
+    ".",
+    "docker",
+    &[
+        "compose",
+        "up",
+        "-d",
+        "--wait",
+        "db",
+        "objectstore",
+        "mysql",
+    ],
+);
+const UP_MARIADB: Step = step(
+    ".",
+    "docker",
+    &[
+        "compose",
+        "up",
+        "-d",
+        "--wait",
+        "db",
+        "objectstore",
+        "mariadb",
+    ],
+);
+const UP_ALL_DATABASES: Step = step(
+    ".",
+    "docker",
+    &[
+        "compose",
+        "up",
+        "-d",
+        "--wait",
+        "db",
+        "objectstore",
+        "mysql",
+        "mariadb",
+    ],
+);
+/// `TEST_DATABASE_URL` per backend: the compose services (see compose.yaml).
+const POSTGRES_URL: &str = "postgres://corlith:corlith@127.0.0.1:54329/corlith";
+const MYSQL_URL: &str = "mysql://root:corlith@127.0.0.1:33069/corlith";
+const MARIADB_URL: &str = "mysql://root:corlith@127.0.0.1:33079/corlith";
+const SQLITE_URL: &str = "sqlite:";
+/// Crates without database tests, left out of the per-backend runs (they run once, in
+/// `cargo xtask ci`). `every_database_test_runs_on_every_backend` fails if one of them
+/// gains a database test (the `corlith_db::test` attribute); every other workspace crate
+/// runs on every backend.
+#[cfg(test)]
+const NO_DATABASE_TESTS: &[&str] = &["corlith-core", "corlith-plugin", "corlith-ai", "xtask"];
+/// Every crate's database tests (the whole workspace but [`NO_DATABASE_TESTS`]), against
+/// the backend `$url` names.
+macro_rules! test_db {
+    ($url:expr) => {
+        Step {
+            dir: ".",
+            program: "cargo",
+            args: &[
+                "test",
+                "--workspace",
+                "--all-features",
+                "--exclude",
+                "corlith-core",
+                "--exclude",
+                "corlith-plugin",
+                "--exclude",
+                "corlith-ai",
+                "--exclude",
+                "xtask",
+            ],
+            env: &[("TEST_DATABASE_URL", $url)],
+        }
+    };
+}
+const TEST_DB_POSTGRES: Step = test_db!(POSTGRES_URL);
+const TEST_DB_MYSQL: Step = test_db!(MYSQL_URL);
+const TEST_DB_MARIADB: Step = test_db!(MARIADB_URL);
+const TEST_DB_SQLITE: Step = test_db!(SQLITE_URL);
+const DOWN: Step = step(".", "docker", &["compose", "--profile", "app", "down"]);
+const DEV: Step = step(
+    ".",
+    "docker",
+    &[
+        "compose",
+        "--profile",
+        "app",
+        "up",
+        "-d",
+        "--build",
+        "--wait",
+        "app",
+    ],
+);
+const PLUGINS: Step = step(
+    GUESTS,
+    "cargo",
+    &["build", "--release", "--target", "wasm32-wasip2"],
+);
+/// Run the `corlith` CLI from this workspace.
+macro_rules! corlith {
+    ($($arg:literal),* $(,)?) => {
+        step(".", "cargo", &["run", "--quiet", "--package", "corlith-cli", "--", $($arg),*])
+    };
+}
+const KEYGEN: Step = corlith!(
+    "plugin",
+    "keygen",
+    "--out",
+    "target/plugins/dev-key",
+    "--keep-existing"
+);
+const PACK_HELLO: Step = corlith!(
+    "plugin",
+    "pack",
+    "examples/plugins/hello",
+    "--component",
+    "examples/plugins/target/wasm32-wasip2/release/hello.wasm",
+    "--key",
+    "target/plugins/dev-key/signing.key",
+    "--out",
+    "target/plugins/hello.tar.gz",
+);
+/// The security-critical end-to-end fixture (`examples/plugins/guard`: a restriction
+/// manifest over the `hostile` test component), signed with the dev key.
+const PACK_GUARD: Step = corlith!(
+    "plugin",
+    "pack",
+    "examples/plugins/guard",
+    "--component",
+    "examples/plugins/target/wasm32-wasip2/release/hostile.wasm",
+    "--key",
+    "target/plugins/dev-key/signing.key",
+    "--out",
+    "target/plugins/guard.tar.gz",
+);
+const VERIFY_HELLO: Step = corlith!(
+    "plugin",
+    "verify",
+    "target/plugins/hello.tar.gz",
+    "--trust",
+    "@target/plugins/dev-key/signing.pub",
+);
+const E2E_COMPOSE: &str = "compose.e2e.yaml";
+const E2E_UP: Step = step(
+    ".",
+    "docker",
+    &[
+        "compose",
+        "-f",
+        E2E_COMPOSE,
+        "up",
+        "-d",
+        "--build",
+        "--wait",
+        "app",
+        "app-closed",
+    ],
+);
+const E2E_SQLITE_COMPOSE: &str = "compose.e2e.sqlite.yaml";
+const E2E_SQLITE_UP: Step = step(
+    ".",
+    "docker",
+    &[
+        "compose",
+        "-f",
+        E2E_SQLITE_COMPOSE,
+        "up",
+        "-d",
+        "--build",
+        "--wait",
+        "app",
+        "app-closed",
+    ],
+);
+const E2E_SQLITE_DOWN: Step = step(
+    ".",
+    "docker",
+    &[
+        "compose",
+        "-f",
+        E2E_SQLITE_COMPOSE,
+        "down",
+        "--volumes",
+        "--remove-orphans",
+    ],
+);
+const E2E_DOWN: Step = step(
+    ".",
+    "docker",
+    &[
+        "compose",
+        "-f",
+        E2E_COMPOSE,
+        "down",
+        "--volumes",
+        "--remove-orphans",
+    ],
+);
+const PLAYWRIGHT_BROWSER: Step = step(
+    FRONTEND,
+    "npm",
+    &["exec", "--", "playwright", "install", "chromium"],
+);
+const FMT: Step = step(".", "cargo", &["fmt", "--all", "--check"]);
+const CLIPPY: Step = step(
+    ".",
+    "cargo",
+    &[
+        "clippy",
+        "--workspace",
+        "--all-targets",
+        "--all-features",
+        "--",
+        "-D",
+        "warnings",
+    ],
+);
+const TEST_RUST: Step = step(".", "cargo", &["test", "--workspace", "--all-features"]);
+/// The release build of the server binary, exactly as the Dockerfile runs it: optimised
+/// builds compute deeper layouts (async state machines nested past the compiler's query
+/// depth fail only there), so CI builds it early instead of first meeting it inside the
+/// end-to-end image build.
+const RELEASE_BUILD: Step = step(
+    ".",
+    "cargo",
+    &[
+        "build",
+        "--release",
+        "--locked",
+        "--package",
+        "corlith-cli",
+        "--bin",
+        "corlith",
+    ],
+);
+/// The mail crate's SMTP tests against the compose `mail` service (`#[ignore]`d in a plain
+/// `cargo test`, which has no relay); no database, so they run once, not per backend.
+const TEST_SMTP: Step = step(
+    ".",
+    "cargo",
+    &[
+        "test",
+        "--package",
+        "corlith-mail",
+        "--all-features",
+        "--test",
+        "smtp",
+        "--",
+        "--include-ignored",
+    ],
+);
+const NPM_CI: Step = step(FRONTEND, "npm", &["ci"]);
+const FRONTEND_LINT: Step = step(FRONTEND, "npm", &["run", "lint"]);
+const FRONTEND_TYPES: Step = step(FRONTEND, "npm", &["run", "typecheck"]);
+const FRONTEND_TEST: Step = step(FRONTEND, "npm", &["run", "test:coverage"]);
+const FRONTEND_BUILD: Step = step(FRONTEND, "npm", &["run", "build"]);
+const E2E: Step = step(FRONTEND, "npm", &["run", "e2e"]);
+/// The same suite against the SQLite stack: the SSR spec stops and restarts that stack's
+/// render service.
+const E2E_ON_SQLITE: Step = Step {
+    dir: FRONTEND,
+    program: "npm",
+    args: &["run", "e2e"],
+    env: &[("E2E_COMPOSE_FILE", "../compose.e2e.sqlite.yaml")],
+};
+const COVERAGE: Step = step(
+    ".",
+    "cargo",
+    &[
+        "llvm-cov",
+        "--workspace",
+        "--all-features",
+        "--fail-under-lines",
+        "90",
+        "--html",
+    ],
+);
+
+/// One cargo-fuzz crate: its directory and its targets (its Cargo.toml `[[bin]]`s). Target
+/// names are unique across crates.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct FuzzCrate {
+    dir: &'static str,
+    targets: &'static [&'static str],
+    check: Step,
+    deny: Step,
+}
+
+/// `cargo deny check` of one fuzz crate's own workspace.
+macro_rules! deny_fuzz {
+    ($dir:literal) => {
+        step(
+            ".",
+            "cargo",
+            &[
+                "deny",
+                "--manifest-path",
+                concat!($dir, "/Cargo.toml"),
+                "--config",
+                "deny.toml",
+                "check",
+            ],
+        )
+    };
+}
+
+/// Every fuzz crate: the plugin crate's package and manifest parsers, the media crate's
+/// sniffing, SVG check and image metadata walk, the text crate's renderer and sanitiser.
+const FUZZ_CRATES: &[FuzzCrate] = &[
+    FuzzCrate {
+        dir: "crates/corlith-plugin/fuzz",
+        targets: &["manifest", "unpack", "signature", "archive"],
+        check: step("crates/corlith-plugin/fuzz", "cargo", &["check", "--bins"]),
+        deny: deny_fuzz!("crates/corlith-plugin/fuzz"),
+    },
+    FuzzCrate {
+        dir: "crates/corlith-media/fuzz",
+        targets: &["sniff", "svg", "image_metadata"],
+        check: step("crates/corlith-media/fuzz", "cargo", &["check", "--bins"]),
+        deny: deny_fuzz!("crates/corlith-media/fuzz"),
+    },
+    FuzzCrate {
+        dir: "crates/corlith-text/fuzz",
+        targets: &["render", "sanitise"],
+        check: step("crates/corlith-text/fuzz", "cargo", &["check", "--bins"]),
+        deny: deny_fuzz!("crates/corlith-text/fuzz"),
+    },
+];
+
+/// Every fuzz target's name.
+fn fuzz_targets() -> Vec<&'static str> {
+    FUZZ_CRATES
+        .iter()
+        .flat_map(|krate| krate.targets.iter().copied())
+        .collect()
+}
+
+/// The fuzz crate a target belongs to.
+fn fuzz_crate_of(target: &str) -> Option<&'static FuzzCrate> {
+    FUZZ_CRATES
+        .iter()
+        .find(|krate| krate.targets.contains(&target))
+}
+const DENY: Step = step(".", "cargo", &["deny", "check"]);
+const DENY_GUESTS: Step = step(
+    ".",
+    "cargo",
+    &[
+        "deny",
+        "--manifest-path",
+        "examples/plugins/Cargo.toml",
+        "--config",
+        "deny.toml",
+        "check",
+    ],
+);
+const NPM_AUDIT: Step = step(
+    FRONTEND,
+    "npm",
+    &["audit", "--omit=dev", "--audit-level=high"],
+);
+/// The whole tree, development tools included: reported, never failing the task.
+const NPM_AUDIT_FULL: Step = step(FRONTEND, "npm", &["audit"]);
+
+/// The `cargo fuzz run` arguments for one target and time box.
+fn fuzz_args(target: &str, seconds: u64) -> Vec<String> {
+    [
+        "+nightly",
+        "fuzz",
+        "run",
+        target,
+        "--",
+        &format!("-max_total_time={seconds}"),
+        "-rss_limit_mb=2048",
+        "-max_len=262144",
+    ]
+    .map(str::to_owned)
+    .to_vec()
+}
+
+/// Run the fuzz targets where libFuzzer works; elsewhere say why and check they compile.
+fn fuzz(root: &Path, target: Option<&str>, seconds: u64, supported: bool) -> Result<(), String> {
+    let targets: Vec<&str> = match target {
+        Some(target) if fuzz_crate_of(target).is_some() => vec![target],
+        Some(target) => {
+            return Err(format!(
+                "unknown fuzz target `{target}` (known: {})",
+                fuzz_targets().join(", ")
+            ));
+        }
+        None => fuzz_targets(),
+    };
+    if !supported {
+        eprintln!(
+            "xtask: libFuzzer (cargo-fuzz) runs on Linux and macOS only, so nothing is fuzzed \
+             here; CI fuzzes every target on Linux (.github/workflows/fuzz.yml). Checking that \
+             the targets compile instead."
+        );
+        let mut checked: Vec<&str> = Vec::new();
+        for target in targets {
+            let Some(krate) = fuzz_crate_of(target) else {
+                continue;
+            };
+            if !checked.contains(&krate.dir) {
+                checked.push(krate.dir);
+                run(root, &krate.check)?;
+            }
+        }
+        return Ok(());
+    }
+    for target in targets {
+        let Some(krate) = fuzz_crate_of(target) else {
+            continue;
+        };
+        let args = fuzz_args(target, seconds);
+        eprintln!("\n==> [{}] cargo {}", krate.dir, args.join(" "));
+        let mut command = Command::new("cargo");
+        if let Some(dir) = target_dir_for(root, krate.dir, std::env::var_os("CARGO_TARGET_DIR")) {
+            command.env("CARGO_TARGET_DIR", dir);
+        }
+        let status = command
+            .args(&args)
+            .current_dir(root.join(krate.dir))
+            .status()
+            .map_err(|error| format!("could not start cargo fuzz: {error}"))?;
+        if !status.success() {
+            return Err(format!(
+                "fuzz target `{target}` failed with {status}; the input is in \
+                 {}/artifacts/{target}/",
+                krate.dir
+            ));
+        }
+    }
+    Ok(())
+}
+
+impl Task {
+    /// Steps whose failure is reported but does not fail the task.
+    fn advisory(&self) -> Vec<Step> {
+        match self {
+            Self::Audit => vec![NPM_AUDIT_FULL],
+            _ => Vec::new(),
+        }
+    }
+
+    fn steps(&self) -> Vec<Step> {
+        match self {
+            Self::Audit => [DENY, DENY_GUESTS]
+                .into_iter()
+                .chain(FUZZ_CRATES.iter().map(|krate| krate.deny.clone()))
+                .chain([NPM_AUDIT])
+                .collect(),
+            // Not a fixed list of steps: see `fuzz`.
+            Self::Fuzz { .. } => Vec::new(),
+            Self::Up => vec![UP],
+            Self::Down => vec![DOWN],
+            Self::Plugins => vec![PLUGINS],
+            Self::PackagePlugins => vec![PLUGINS, KEYGEN, PACK_HELLO, VERIFY_HELLO],
+            Self::Dev => vec![UP, DEV],
+            Self::Lint => vec![FMT, CLIPPY, FRONTEND_LINT, FRONTEND_TYPES],
+            Self::TestRust => vec![UP, PLUGINS, TEST_RUST, TEST_SMTP],
+            // The kernel, admin and CLI suites load the example plugin: build it first.
+            Self::TestDb { backend: None } => vec![
+                UP_ALL_DATABASES,
+                PLUGINS,
+                TEST_DB_POSTGRES,
+                TEST_DB_MYSQL,
+                TEST_DB_MARIADB,
+                TEST_DB_SQLITE,
+            ],
+            Self::TestDb {
+                backend: Some(DbBackend::Postgres),
+            } => vec![UP, PLUGINS, TEST_DB_POSTGRES],
+            Self::TestDb {
+                backend: Some(DbBackend::Mysql),
+            } => vec![UP_MYSQL, PLUGINS, TEST_DB_MYSQL],
+            Self::TestDb {
+                backend: Some(DbBackend::Mariadb),
+            } => vec![UP_MARIADB, PLUGINS, TEST_DB_MARIADB],
+            Self::TestDb {
+                backend: Some(DbBackend::Sqlite),
+            } => vec![UP, PLUGINS, TEST_DB_SQLITE],
+            Self::TestFrontend => vec![FRONTEND_TEST],
+            Self::E2e {
+                db: E2eDb::Postgres,
+            } => vec![
+                PLUGINS,
+                KEYGEN,
+                PACK_HELLO,
+                VERIFY_HELLO,
+                PACK_GUARD,
+                PLAYWRIGHT_BROWSER,
+                E2E_DOWN,
+                E2E_UP,
+                E2E,
+            ],
+            Self::E2e { db: E2eDb::Sqlite } => vec![
+                PLUGINS,
+                KEYGEN,
+                PACK_HELLO,
+                VERIFY_HELLO,
+                PACK_GUARD,
+                PLAYWRIGHT_BROWSER,
+                E2E_SQLITE_DOWN,
+                E2E_SQLITE_UP,
+                E2E_ON_SQLITE,
+            ],
+            Self::Ci => vec![
+                UP,
+                NPM_CI,
+                FMT,
+                CLIPPY,
+                RELEASE_BUILD,
+                FRONTEND_LINT,
+                FRONTEND_TYPES,
+                PLUGINS,
+                TEST_RUST,
+                TEST_SMTP,
+                FRONTEND_TEST,
+                FRONTEND_BUILD,
+                KEYGEN,
+                PACK_HELLO,
+                VERIFY_HELLO,
+                PACK_GUARD,
+                PLAYWRIGHT_BROWSER,
+                E2E_DOWN,
+                E2E_UP,
+                E2E,
+            ],
+            Self::Coverage => vec![UP, PLUGINS, COVERAGE],
+        }
+    }
+
+    /// Steps that run after [`steps`](Self::steps) whether they succeeded or not.
+    fn cleanup(&self) -> Vec<Step> {
+        match self {
+            Self::E2e {
+                db: E2eDb::Postgres,
+            }
+            | Self::Ci => vec![E2E_DOWN],
+            Self::E2e { db: E2eDb::Sqlite } => vec![E2E_SQLITE_DOWN],
+            _ => Vec::new(),
+        }
+    }
+}
+
+/// The repository root: the parent of this crate's manifest directory.
+fn repo_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_default()
+}
+
+/// `npm` and friends are `.cmd` shims on Windows, which `Command` does not resolve itself.
+fn resolve_program(program: &str, windows: bool) -> String {
+    if windows && program == "npm" {
+        format!("{program}.cmd")
+    } else {
+        program.to_owned()
+    }
+}
+
+/// The variable the end-to-end compose files read their throwaway ledger key from (they refuse
+/// to start without it, so no fixed key is ever published).
+const E2E_LEDGER_KEY_VAR: &str = "CORLITH_E2E_LEDGER_KEY";
+
+/// A throwaway ledger key for the end-to-end stacks, made once per `cargo xtask` run: 64 hex
+/// digits from the standard library's per-process random hasher keys (not a cryptographic
+/// generator, and it need not be: it guards a test stack that lives for one run).
+fn e2e_ledger_key() -> &'static str {
+    static KEY: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    KEY.get_or_init(|| {
+        use std::hash::{BuildHasher, Hasher};
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.as_nanos());
+        (0..4_u64)
+            .map(|part| {
+                let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
+                hasher.write_u64(part);
+                hasher.write_u128(nanos);
+                hasher.write_u32(std::process::id());
+                format!("{:016x}", hasher.finish())
+            })
+            .collect()
+    })
+}
+
+fn run(root: &Path, step: &Step) -> Result<(), String> {
+    let env: String = step
+        .env
+        .iter()
+        .map(|(name, value)| format!("{name}={value} "))
+        .collect();
+    let rendered = format!("{env}{} {}", step.program, step.args.join(" "));
+    eprintln!("\n==> [{}] {rendered}", step.dir);
+    let mut command = Command::new(resolve_program(step.program, cfg!(windows)));
+    if step.program == "cargo"
+        && let Some(dir) = target_dir_for(root, step.dir, std::env::var_os("CARGO_TARGET_DIR"))
+    {
+        command.env("CARGO_TARGET_DIR", dir);
+    }
+    let status = command
+        .args(step.args)
+        .envs(step.env.iter().copied())
+        // The e2e stacks (and the specs that restart their services) read it; harmless elsewhere.
+        .env(E2E_LEDGER_KEY_VAR, e2e_ledger_key())
+        .current_dir(root.join(step.dir))
+        .status()
+        .map_err(|error| format!("could not start `{rendered}`: {error}"))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("`{rendered}` failed with {status}"))
+    }
+}
+
+/// Where a cargo step run in `step_dir` builds (`None`: cargo's own default). A relative
+/// `CARGO_TARGET_DIR` (`set`) means the repository root's, also for steps run elsewhere;
+/// an absolute one is passed on. Unset, the workspace (`.`) and the guests' own workspace
+/// (`examples/plugins`, whose `target/` the packaging steps and tests read) use their
+/// default; every other crate run on its own (the fuzz crates) builds into the root
+/// `target/`, so no nested `target/` directory ever appears
+/// (`no_target_directories_outside_the_two_intended_ones`).
+fn target_dir_for(root: &Path, step_dir: &str, set: Option<std::ffi::OsString>) -> Option<PathBuf> {
+    match set.map(PathBuf::from) {
+        Some(dir) if dir.is_relative() => Some(root.join(dir)),
+        Some(dir) => Some(dir),
+        None if step_dir == "." || step_dir == GUESTS => None,
+        None => Some(root.join("target")),
+    }
+}
+
+/// Run `steps` in order, stopping at the first failure, then every `cleanup` step
+/// regardless. The first failure is reported.
+fn execute(
+    steps: &[Step],
+    cleanup: &[Step],
+    mut run: impl FnMut(&Step) -> Result<(), String>,
+) -> Result<(), String> {
+    let outcome = steps.iter().try_for_each(&mut run);
+    // Every cleanup step runs, even after one of them fails.
+    let mut cleaned = Ok(());
+    for step in cleanup {
+        let result = run(step);
+        if cleaned.is_ok() {
+            cleaned = result;
+        }
+    }
+    outcome.and(cleaned)
+}
+
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+    let root = repo_root();
+    if let Task::Fuzz { target, seconds } = &cli.task {
+        let supported = cfg!(any(target_os = "linux", target_os = "macos"));
+        return match fuzz(&root, target.as_deref(), *seconds, supported) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(message) => {
+                eprintln!("xtask: {message}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    for step in cli.task.advisory() {
+        if let Err(message) = run(&root, &step) {
+            eprintln!("xtask: (advisory, not failing) {message}");
+        }
+    }
+    match execute(&cli.task.steps(), &cli.task.cleanup(), |step| {
+        run(&root, step)
+    }) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(message) => {
+            eprintln!("xtask: {message}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::CommandFactory;
+
+    use super::*;
+
+    #[test]
+    fn cli_definition_is_valid() {
+        Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn ci_runs_every_check_the_individual_tasks_run() {
+        let ci = Task::Ci.steps();
+        for task in [
+            Task::Lint,
+            Task::TestRust,
+            Task::TestFrontend,
+            Task::E2e {
+                db: E2eDb::Postgres,
+            },
+        ] {
+            for step in task.steps() {
+                assert!(ci.contains(&step), "ci is missing {step:?} from {task:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn database_is_started_before_anything_that_needs_it() {
+        // E2e brings up its own throwaway database (compose.e2e.yaml).
+        for task in [Task::TestRust, Task::Dev, Task::Ci, Task::Coverage] {
+            assert_eq!(task.steps().first(), Some(&UP), "{task:?}");
+        }
+        for task in db_tasks() {
+            let up = task.steps().first().cloned().expect("has steps");
+            assert_eq!(
+                &up.args[..5],
+                ["compose", "up", "-d", "--wait", "db"],
+                "{task:?}"
+            );
+        }
+    }
+
+    fn db_tasks() -> Vec<Task> {
+        [
+            None,
+            Some(DbBackend::Postgres),
+            Some(DbBackend::Mysql),
+            Some(DbBackend::Mariadb),
+            Some(DbBackend::Sqlite),
+        ]
+        .into_iter()
+        .map(|backend| Task::TestDb { backend })
+        .collect()
+    }
+
+    #[test]
+    fn test_db_runs_the_db_suite_against_each_backend() {
+        let url = |step: &Step| {
+            assert_eq!(step.args[..3], ["test", "--workspace", "--all-features"]);
+            let excluded: Vec<&str> = step
+                .args
+                .windows(2)
+                .filter(|pair| pair[0] == "--exclude")
+                .map(|pair| pair[1])
+                .collect();
+            assert_eq!(excluded, NO_DATABASE_TESTS);
+            assert_eq!(step.env.len(), 1);
+            assert_eq!(step.env[0].0, "TEST_DATABASE_URL");
+            step.env[0].1
+        };
+        let all = Task::TestDb { backend: None }.steps();
+        assert_eq!(all[1], PLUGINS);
+        let urls: Vec<&str> = all[2..].iter().map(url).collect();
+        assert_eq!(urls, [POSTGRES_URL, MYSQL_URL, MARIADB_URL, SQLITE_URL]);
+        // Each single-backend task starts the server its URL needs (plus `db`).
+        for (backend, service, test) in [
+            (DbBackend::Postgres, "db", TEST_DB_POSTGRES),
+            (DbBackend::Mysql, "mysql", TEST_DB_MYSQL),
+            (DbBackend::Mariadb, "mariadb", TEST_DB_MARIADB),
+            (DbBackend::Sqlite, "db", TEST_DB_SQLITE),
+        ] {
+            let steps = Task::TestDb {
+                backend: Some(backend),
+            }
+            .steps();
+            assert_eq!(steps.len(), 3);
+            assert!(steps[0].args.contains(&service), "{backend:?}");
+            assert_eq!(steps[1], PLUGINS);
+            assert_eq!(steps[2], test);
+            assert!(all.contains(&steps[2]));
+        }
+    }
+
+    /// Every crate with a database test runs in `test-db`: none is excluded.
+    #[test]
+    fn every_database_test_runs_on_every_backend() {
+        fn mentions(dir: &std::path::Path, needle: &str) -> bool {
+            std::fs::read_dir(dir)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .any(|entry| {
+                    let path = entry.path();
+                    if path.is_dir() {
+                        mentions(&path, needle)
+                    } else {
+                        path.extension().is_some_and(|ext| ext == "rs")
+                            && std::fs::read_to_string(&path)
+                                .is_ok_and(|text| text.contains(needle))
+                    }
+                })
+        }
+        let root = repo_root();
+        let mut checked = 0;
+        for name in NO_DATABASE_TESTS {
+            let dir = if *name == "xtask" {
+                root.join("xtask")
+            } else {
+                root.join("crates").join(name)
+            };
+            assert!(dir.is_dir(), "{name} exists");
+            assert!(
+                // Built at run time, so this test's own source does not match.
+                !mentions(&dir, &["#[corlith_db", "::test]"].concat()),
+                "{name} has database tests but is excluded from test-db"
+            );
+            checked += 1;
+        }
+        assert_eq!(checked, NO_DATABASE_TESTS.len());
+    }
+
+    /// Tests that need a compose service other than a database run somewhere, with it
+    /// started first: the media crate's S3 tests (`objectstore`, part of every Rust test
+    /// run, so every run starts it) and the mail crate's `#[ignore]`d SMTP tests (`mail`,
+    /// run with `--include-ignored` by `test-rust` and `ci`) — never silently ignored.
+    #[test]
+    fn service_backed_tests_run_with_their_services() {
+        let smtp = std::fs::read_to_string(repo_root().join("crates/corlith-mail/tests/smtp.rs"))
+            .expect("smtp tests");
+        assert!(
+            smtp.contains("#[ignore"),
+            "the SMTP tests are ignored by default"
+        );
+        for task in [Task::TestRust, Task::Ci] {
+            let steps = task.steps();
+            assert!(steps.contains(&TEST_SMTP), "{task:?} runs the SMTP tests");
+            assert!(TEST_SMTP.args.contains(&"--include-ignored"));
+            let up = steps.first().expect("steps");
+            assert!(
+                up.args.contains(&"mail") && up.args.contains(&"objectstore"),
+                "{task:?}"
+            );
+            let smtp_at = steps.iter().position(|s| s == &TEST_SMTP);
+            assert!(smtp_at > Some(0));
+        }
+        for task in db_tasks() {
+            let up = task.steps().first().cloned().expect("steps");
+            assert!(
+                up.args.contains(&"objectstore"),
+                "{task:?} starts the object store"
+            );
+        }
+        let compose = std::fs::read_to_string(repo_root().join("compose.yaml")).expect("compose");
+        for service in ["  mail:", "  objectstore:"] {
+            assert!(compose.contains(service), "{service}");
+        }
+    }
+
+    /// Cargo runs started by xtask outside the workspace and the guests' workspace (the fuzz
+    /// crates) build into the root `target/`; a relative `CARGO_TARGET_DIR` is the root's.
+    #[test]
+    fn nested_crates_build_into_the_root_target() {
+        let root = Path::new("/repo");
+        assert_eq!(target_dir_for(root, ".", None), None);
+        assert_eq!(target_dir_for(root, GUESTS, None), None);
+        assert_eq!(
+            target_dir_for(root, FUZZ_CRATES[0].dir, None),
+            Some(root.join("target"))
+        );
+        assert_eq!(
+            target_dir_for(root, "crates/corlith-media/fuzz", None),
+            Some(root.join("target"))
+        );
+        assert_eq!(
+            target_dir_for(root, FUZZ_CRATES[0].dir, Some("mine".into())),
+            Some(root.join("mine"))
+        );
+        let absolute = std::env::temp_dir().join("elsewhere");
+        assert_eq!(
+            target_dir_for(root, ".", Some(absolute.clone().into_os_string())),
+            Some(absolute)
+        );
+        for krate in FUZZ_CRATES {
+            assert_eq!(
+                krate.check.dir, krate.dir,
+                "the fuzz check runs in the fuzz crate"
+            );
+        }
+    }
+
+    /// No build output lands anywhere but the root `target/` and the guests'
+    /// `examples/plugins/target/`: a nested `target/` directory (a fuzz crate or a guest
+    /// built with its own default) fails this check.
+    #[test]
+    fn no_target_directories_outside_the_two_intended_ones() {
+        fn walk(dir: &Path, root: &Path, found: &mut Vec<String>) {
+            let Ok(entries) = std::fs::read_dir(dir) else {
+                return;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                    continue;
+                }
+                let name = entry.file_name().to_string_lossy().into_owned();
+                let relative = path
+                    .strip_prefix(root)
+                    .unwrap_or(&path)
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                if matches!(name.as_str(), ".git" | "node_modules") {
+                    continue;
+                }
+                if name == "target" {
+                    if relative != "target" && relative != "examples/plugins/target" {
+                        found.push(relative);
+                    }
+                    continue;
+                }
+                walk(&path, root, found);
+            }
+        }
+        let root = repo_root();
+        let mut found = Vec::new();
+        walk(&root, &root, &mut found);
+        assert!(
+            found.is_empty(),
+            "build output outside the root `target/` and `examples/plugins/target/`: {found:?}"
+        );
+    }
+
+    /// Every `crates/*/src/**/*.rs` file is reachable from its crate root through `mod`
+    /// declarations (`mod name;` and `#[path = "…"]`): a source file nothing compiles is
+    /// dead weight that hides what the crate does, so orphans cannot accumulate (18 once did).
+    #[test]
+    fn every_source_file_is_reachable_from_its_crate_root() {
+        use std::collections::BTreeSet;
+
+        /// The files `file` declares as modules: `(path)` of each `mod name;` / `#[path]`.
+        fn declared(file: &Path) -> Vec<PathBuf> {
+            let text = std::fs::read_to_string(file).unwrap_or_default();
+            let stem = file
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or_default();
+            let dir = file.parent().unwrap_or(file);
+            // Where `mod name;` looks: beside a crate root or `mod.rs`, else in a directory of
+            // the file's own name.
+            let module_dir = if matches!(stem, "lib" | "main" | "mod") {
+                dir.to_path_buf()
+            } else {
+                dir.join(stem)
+            };
+            let mut found = Vec::new();
+            let mut path_attribute: Option<String> = None;
+            for line in text.lines() {
+                let line = line.trim();
+                if let Some(rest) = line.strip_prefix("#[path") {
+                    path_attribute = rest.split('"').nth(1).map(str::to_owned);
+                    continue;
+                }
+                if line.starts_with("//") || line.starts_with("#[") {
+                    continue;
+                }
+                let mut words = line.split_whitespace();
+                let mut word = words.next();
+                if word.is_some_and(|w| w == "pub" || w.starts_with("pub(")) {
+                    word = words.next();
+                }
+                let Some(name) = (word == Some("mod"))
+                    .then(|| words.next())
+                    .flatten()
+                    .and_then(|name| name.strip_suffix(';'))
+                else {
+                    path_attribute = None;
+                    continue;
+                };
+                match path_attribute.take() {
+                    Some(path) => found.push(dir.join(path)),
+                    None => {
+                        let flat = module_dir.join(format!("{name}.rs"));
+                        found.push(if flat.is_file() {
+                            flat
+                        } else {
+                            module_dir.join(name).join("mod.rs")
+                        });
+                    }
+                }
+            }
+            found
+        }
+        fn reach(root: &Path, seen: &mut BTreeSet<PathBuf>) {
+            let mut stack = vec![root.to_path_buf()];
+            while let Some(file) = stack.pop() {
+                let file = std::fs::canonicalize(&file).unwrap_or(file);
+                if seen.insert(file.clone()) {
+                    stack.extend(declared(&file));
+                }
+            }
+        }
+        fn sources(dir: &Path, found: &mut Vec<PathBuf>) {
+            for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    sources(&path, found);
+                } else if path.extension().is_some_and(|ext| ext == "rs") {
+                    found.push(std::fs::canonicalize(&path).unwrap_or(path));
+                }
+            }
+        }
+        let crates = repo_root().join("crates");
+        let mut orphans = Vec::new();
+        for krate in std::fs::read_dir(&crates).expect("crates").flatten() {
+            let src = krate.path().join("src");
+            if !src.is_dir() {
+                continue;
+            }
+            let mut seen = BTreeSet::new();
+            let mut roots = vec![src.join("lib.rs"), src.join("main.rs")];
+            if let Ok(bins) = std::fs::read_dir(src.join("bin")) {
+                roots.extend(bins.flatten().map(|entry| entry.path()));
+            }
+            for root in roots.iter().filter(|root| root.is_file()) {
+                reach(root, &mut seen);
+            }
+            let mut all = Vec::new();
+            sources(&src, &mut all);
+            orphans.extend(all.into_iter().filter(|file| !seen.contains(file)));
+        }
+        assert!(
+            orphans.is_empty(),
+            "source files no `mod` declaration reaches (delete them, or declare them): {orphans:?}"
+        );
+    }
+
+    #[test]
+    fn test_db_urls_match_the_compose_services() {
+        let compose = std::fs::read_to_string(repo_root().join("compose.yaml")).unwrap_or_default();
+        for (service, port) in [("db", "54329"), ("mysql", "33069"), ("mariadb", "33079")] {
+            assert!(compose.contains(&format!("\n  {service}:\n")), "{service}");
+            assert!(
+                compose.contains(&format!("- \"127.0.0.1:{port}:")),
+                "{service} publishes {port} on loopback"
+            );
+        }
+        assert!(POSTGRES_URL.contains(":54329/"));
+        assert!(MYSQL_URL.contains(":33069/"));
+        assert!(MARIADB_URL.contains(":33079/"));
+    }
+
+    #[test]
+    fn ci_runs_the_db_suite_once_per_backend() {
+        let workflow = std::fs::read_to_string(repo_root().join(".github/workflows/ci.yml"))
+            .unwrap_or_default();
+        assert!(workflow.contains("cargo xtask test-db ${{ matrix.backend }}"));
+        for backend in DbBackend::value_variants() {
+            let name = backend
+                .to_possible_value()
+                .map(|value| value.get_name().to_owned())
+                .unwrap_or_default();
+            assert!(
+                workflow.contains(&format!("- {name}\n")),
+                "the matrix lists {name}"
+            );
+        }
+    }
+
+    /// The release binary is built early in `ci`, with the arguments the Dockerfile uses, so
+    /// a failure only an optimised build shows (such as an async state machine past the
+    /// compiler's query depth) fails fast instead of inside the end-to-end image build.
+    #[test]
+    fn ci_builds_the_release_binary_as_the_image_does_early() {
+        let steps = Task::Ci.steps();
+        let release = position(&steps, &RELEASE_BUILD);
+        assert!(
+            release < position(&steps, &TEST_RUST),
+            "before the long tests"
+        );
+        assert!(
+            release < position(&steps, &E2E_UP),
+            "before the image build"
+        );
+        let dockerfile =
+            std::fs::read_to_string(repo_root().join("Dockerfile")).unwrap_or_default();
+        let command = format!("cargo {}", RELEASE_BUILD.args.join(" "));
+        assert!(
+            dockerfile.contains(&command),
+            "the Dockerfile runs `{command}`"
+        );
+    }
+
+    fn position(steps: &[Step], wanted: &Step) -> usize {
+        steps
+            .iter()
+            .position(|step| step == wanted)
+            .unwrap_or_else(|| panic!("{wanted:?} missing"))
+    }
+
+    #[test]
+    fn the_example_plugin_is_packaged_with_the_cli_after_the_wasm_build() {
+        for task in [
+            Task::PackagePlugins,
+            Task::E2e {
+                db: E2eDb::Postgres,
+            },
+            Task::Ci,
+        ] {
+            let steps = task.steps();
+            let order = [PLUGINS, KEYGEN, PACK_HELLO, VERIFY_HELLO].map(|s| position(&steps, &s));
+            assert!(order.windows(2).all(|pair| pair[0] < pair[1]), "{task:?}");
+        }
+        for step in [KEYGEN, PACK_HELLO, VERIFY_HELLO] {
+            assert_eq!(
+                &step.args[..6],
+                ["run", "--quiet", "--package", "corlith-cli", "--", "plugin"]
+            );
+        }
+        // The key is reused, never regenerated, and the package goes where the spec looks.
+        assert!(KEYGEN.args.contains(&"--keep-existing"));
+        assert!(PACK_HELLO.args.contains(&"target/plugins/hello.tar.gz"));
+        assert!(
+            std::fs::read_to_string(repo_root().join("frontend/e2e/plugins.spec.ts"))
+                .is_ok_and(|spec| spec.contains("../target/plugins/hello.tar.gz"))
+        );
+    }
+
+    #[test]
+    fn e2e_runs_against_a_fresh_stack_and_always_tears_it_down() {
+        for task in [
+            Task::E2e {
+                db: E2eDb::Postgres,
+            },
+            Task::Ci,
+        ] {
+            let steps = task.steps();
+            let (down, up, e2e) = (
+                position(&steps, &E2E_DOWN),
+                position(&steps, &E2E_UP),
+                position(&steps, &E2E),
+            );
+            assert!(down < up && up < e2e, "{task:?}");
+            assert!(
+                position(&steps, &PACK_HELLO) < up,
+                "the stack trusts the dev key"
+            );
+            assert!(position(&steps, &PLAYWRIGHT_BROWSER) < e2e);
+            assert_eq!(task.cleanup(), [E2E_DOWN], "{task:?}");
+        }
+        assert!(E2E_UP.args.contains(&"--wait") && E2E_UP.args.contains(&"--build"));
+        assert!(E2E_DOWN.args.contains(&"--volumes"));
+        assert!(Task::Lint.cleanup().is_empty());
+        assert_eq!(Task::Dev.steps(), [UP, DEV]);
+    }
+
+    /// Seventh review X12: the e2e stacks publish no ledger key; each run makes its own.
+    #[test]
+    fn x12_the_e2e_ledger_key_is_made_per_run() {
+        let key = e2e_ledger_key();
+        assert_eq!(key.len(), 64);
+        assert!(key.bytes().all(|byte| byte.is_ascii_hexdigit()));
+        assert_eq!(key, e2e_ledger_key(), "one key per run");
+        for file in [E2E_COMPOSE, E2E_SQLITE_COMPOSE] {
+            let text = std::fs::read_to_string(repo_root().join(file)).unwrap_or_default();
+            assert!(
+                text.contains(&format!("${{{E2E_LEDGER_KEY_VAR}:?")),
+                "{file} reads the key, required"
+            );
+            assert!(!text.contains("e2e0e2e0"), "{file} publishes no key");
+            assert!(
+                text.contains("TEST ONLY"),
+                "{file} says it is for tests only"
+            );
+        }
+    }
+
+    #[test]
+    fn both_e2e_stacks_catch_mail_and_serve_a_closed_site() {
+        for (file, up) in [(E2E_COMPOSE, E2E_UP), (E2E_SQLITE_COMPOSE, E2E_SQLITE_UP)] {
+            let text = std::fs::read_to_string(repo_root().join(file)).unwrap_or_default();
+            assert!(
+                text.contains("  mail:\n    image: axllent/mailpit"),
+                "{file}"
+            );
+            assert!(
+                text.contains("\"127.0.0.1:18269:8025\""),
+                "{file}: the catcher's API, localhost only"
+            );
+            assert!(
+                text.contains("CORLITH_ACCOUNTS__REGISTRATION: open"),
+                "{file}"
+            );
+            assert!(text.contains("  app-closed:\n"), "{file}");
+            assert!(text.contains("\"127.0.0.1:8081:8080\""), "{file}");
+            assert!(
+                up.args.contains(&"app-closed"),
+                "{file}: the closed site is started"
+            );
+        }
+    }
+
+    #[test]
+    fn e2e_on_sqlite_runs_the_single_container_stack() {
+        let task = Task::E2e { db: E2eDb::Sqlite };
+        let steps = task.steps();
+        let (down, up, e2e) = (
+            position(&steps, &E2E_SQLITE_DOWN),
+            position(&steps, &E2E_SQLITE_UP),
+            position(&steps, &E2E_ON_SQLITE),
+        );
+        assert!(down < up && up < e2e);
+        assert!(!steps.contains(&E2E_UP), "not the Postgres stack");
+        let spec = std::fs::read_to_string(repo_root().join("frontend/e2e/ssr.spec.ts"))
+            .unwrap_or_default();
+        assert!(
+            spec.contains("process.env.E2E_COMPOSE_FILE"),
+            "the SSR spec follows it"
+        );
+        assert!(
+            repo_root()
+                .join("frontend")
+                .join(E2E_ON_SQLITE.env[0].1)
+                .is_file()
+        );
+        assert_eq!(task.cleanup(), [E2E_SQLITE_DOWN]);
+        // No database service, no database URL: the default SQLite file in the volume.
+        let compose = std::fs::read_to_string(repo_root().join(E2E_SQLITE_COMPOSE))
+            .expect("compose.e2e.sqlite.yaml");
+        assert!(!compose.contains("DATABASE__URL"));
+        assert!(!compose.contains("postgres"));
+        assert!(compose.contains("data:/app/storage"));
+        let workflow = std::fs::read_to_string(repo_root().join(".github/workflows/ci.yml"))
+            .unwrap_or_default();
+        assert!(workflow.contains("cargo xtask e2e --db sqlite"));
+    }
+
+    #[test]
+    fn cleanup_runs_after_success_and_after_failure() {
+        let (a, b, c) = (
+            step(".", "a", &[]),
+            step(".", "b", &[]),
+            step(".", "c", &[]),
+        );
+        let mut ran = Vec::new();
+        let result = execute(&[a.clone(), b.clone()], std::slice::from_ref(&c), |s| {
+            ran.push(s.program);
+            if s.program == "a" {
+                Err("a failed".to_owned())
+            } else {
+                Ok(())
+            }
+        });
+        assert_eq!(result, Err("a failed".to_owned()));
+        assert_eq!(ran, ["a", "c"], "b is skipped, cleanup still runs");
+
+        ran.clear();
+        let result = execute(&[a, b], &[c], |s| {
+            ran.push(s.program);
+            if s.program == "c" {
+                Err("c failed".to_owned())
+            } else {
+                Ok(())
+            }
+        });
+        assert_eq!(
+            result,
+            Err("c failed".to_owned()),
+            "a failing cleanup fails the task"
+        );
+        assert_eq!(ran, ["a", "b", "c"]);
+    }
+
+    #[test]
+    fn app_ports_are_published_on_loopback_only() {
+        for file in [
+            "compose.yaml",
+            "compose.e2e.yaml",
+            "compose.e2e.sqlite.yaml",
+        ] {
+            let text = std::fs::read_to_string(repo_root().join(file)).unwrap_or_default();
+            // Port mappings are the only quoted list items with a colon in these files.
+            let ports: Vec<&str> = text
+                .lines()
+                .map(str::trim)
+                .filter(|line| line.starts_with("- \"") && line.contains(':'))
+                .collect();
+            assert!(!ports.is_empty(), "{file}");
+            for line in ports {
+                assert!(line.starts_with("- \"127.0.0.1:"), "{file}: {line}");
+            }
+        }
+    }
+
+    /// The instructions (comments left out) of the runtime (default) stage of the
+    /// Dockerfile.
+    fn runtime_stage(dockerfile: &str) -> String {
+        dockerfile
+            .split_once("AS runtime")
+            .map(|(_, stage)| stage)
+            .unwrap_or_default()
+            .lines()
+            .filter(|line| !line.trim_start().starts_with('#'))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    #[test]
+    fn the_image_defaults_to_production_and_development_is_explicit() {
+        let dockerfile =
+            std::fs::read_to_string(repo_root().join("Dockerfile")).unwrap_or_default();
+        let runtime = runtime_stage(&dockerfile);
+        assert!(
+            runtime.contains("CORLITH_APP__ENVIRONMENT=production"),
+            "the runtime image runs in production mode unless told otherwise"
+        );
+        // The runtime stage is the last one, so `docker build .` produces it.
+        assert!(!runtime.contains("\nFROM "), "runtime is the final stage");
+        // Nothing in the image weakens production: no development settings baked in.
+        for unsafe_setting in ["ALLOW_UNSIGNED", "DEV_SERVER_URL", "=development"] {
+            assert!(!runtime.contains(unsafe_setting), "{unsafe_setting}");
+        }
+        let compose = std::fs::read_to_string(repo_root().join("compose.yaml")).unwrap_or_default();
+        let app = compose
+            .split_once("\n  app:\n")
+            .map(|(_, rest)| rest)
+            .and_then(|rest| rest.split("\n  workspace:\n").next())
+            .unwrap_or_default();
+        assert!(
+            app.contains("CORLITH_APP__ENVIRONMENT: development"),
+            "the dev profile says it is development"
+        );
+        let e2e = std::fs::read_to_string(repo_root().join(E2E_COMPOSE)).unwrap_or_default();
+        assert!(e2e.contains("CORLITH_APP__ENVIRONMENT: production"));
+        assert!(!e2e.contains("CORLITH_APP__ENVIRONMENT: development"));
+    }
+
+    #[test]
+    fn every_step_directory_is_inside_the_repository() {
+        let all = [
+            Task::Up,
+            Task::Down,
+            Task::Dev,
+            Task::Plugins,
+            Task::PackagePlugins,
+            Task::E2e {
+                db: E2eDb::Postgres,
+            },
+            Task::Ci,
+            Task::Coverage,
+            Task::TestDb { backend: None },
+            Task::Audit,
+        ];
+        for step in all
+            .iter()
+            .flat_map(|task| [task.steps(), task.cleanup()].concat())
+        {
+            assert!(!step.dir.contains(".."), "{step:?}");
+            assert!(Path::new(step.dir).is_relative(), "{step:?}");
+        }
+        assert!(repo_root().join("Cargo.toml").exists());
+    }
+
+    #[test]
+    fn audit_checks_every_rust_workspace_and_the_frontend() {
+        let steps = Task::Audit.steps();
+        assert_eq!(steps[0], DENY);
+        for manifest in [
+            "examples/plugins/Cargo.toml",
+            "crates/corlith-plugin/fuzz/Cargo.toml",
+            "crates/corlith-media/fuzz/Cargo.toml",
+            "crates/corlith-text/fuzz/Cargo.toml",
+        ] {
+            assert!(
+                steps.iter().any(|step| step.args.contains(&manifest)),
+                "{manifest} is not audited"
+            );
+        }
+        assert!(steps.contains(&NPM_AUDIT));
+        assert!(NPM_AUDIT.args.contains(&"--omit=dev"));
+        assert!(NPM_AUDIT.args.contains(&"--audit-level=high"));
+        // The full tree is a report: never one of the failing steps.
+        assert_eq!(Task::Audit.advisory(), [NPM_AUDIT_FULL]);
+        assert!(!steps.contains(&NPM_AUDIT_FULL));
+        assert!(Task::Lint.advisory().is_empty());
+        assert!(repo_root().join("deny.toml").is_file());
+        let workflow = std::fs::read_to_string(repo_root().join(".github/workflows/ci.yml"))
+            .unwrap_or_default();
+        assert!(workflow.contains("cargo xtask audit"), "CI runs the audit");
+    }
+
+    #[test]
+    fn fuzz_targets_match_the_fuzz_crates_and_the_workflow() {
+        let workflow = std::fs::read_to_string(repo_root().join(".github/workflows/fuzz.yml"))
+            .unwrap_or_default();
+        let mut seen = std::collections::BTreeSet::new();
+        for krate in FUZZ_CRATES {
+            let manifest = std::fs::read_to_string(repo_root().join(krate.dir).join("Cargo.toml"))
+                .unwrap_or_default();
+            assert_eq!(
+                manifest.matches("[[bin]]").count(),
+                krate.targets.len(),
+                "{}",
+                krate.dir
+            );
+            for target in krate.targets {
+                assert!(seen.insert(*target), "{target} is a target of two crates");
+                assert!(
+                    manifest.contains(&format!("name = \"{target}\"")),
+                    "{target}"
+                );
+                // Every target is fuzzed in CI, in its own crate.
+                assert!(
+                    workflow.contains(&format!(
+                        "- target: {target}\n            dir: {}\n",
+                        krate.dir
+                    )),
+                    "{target} not fuzzed in CI"
+                );
+                assert!(
+                    repo_root()
+                        .join(krate.dir)
+                        .join(format!("fuzz_targets/{target}.rs"))
+                        .is_file()
+                );
+            }
+        }
+        assert!(workflow.contains("cargo xtask fuzz ${{ matrix.target }}"));
+        assert!(workflow.contains("workspaces: ${{ matrix.dir }}"));
+        let args = fuzz_args("unpack", 42);
+        assert_eq!(&args[..4], ["+nightly", "fuzz", "run", "unpack"]);
+        assert!(args.contains(&"-max_total_time=42".to_owned()));
+        let unknown = fuzz(&repo_root(), Some("nope"), 1, false);
+        assert!(unknown.is_err_and(|message| message.contains("unknown fuzz target")));
+        assert_eq!(
+            fuzz_crate_of("svg").map(|krate| krate.dir),
+            Some("crates/corlith-media/fuzz")
+        );
+        assert_eq!(
+            fuzz_crate_of("sanitise").map(|krate| krate.dir),
+            Some("crates/corlith-text/fuzz")
+        );
+        assert!(
+            Task::Fuzz {
+                target: None,
+                seconds: 1
+            }
+            .steps()
+            .is_empty()
+        );
+    }
+
+    /// The media crate's hostile-image corpus (`tests/hostile_images.rs`, measured at the
+    /// allocator) and the codec cost-model checks (`tests/review4.rs`) run in the routine
+    /// checks: `cargo xtask test-rust` and `ci` run the whole workspace's tests, nothing
+    /// excludes the media crate or ignores those tests, and CI runs them once more under a
+    /// memory cgroup (eighth review, media precondition 7).
+    #[test]
+    fn the_hostile_image_tests_run_in_the_routine_checks() {
+        assert!(Task::TestRust.steps().contains(&TEST_RUST));
+        assert!(Task::Ci.steps().contains(&TEST_RUST));
+        assert!(TEST_RUST.args.contains(&"--workspace"));
+        assert!(!TEST_RUST.args.contains(&"--exclude"));
+        for test in ["hostile_images", "review4"] {
+            let source = std::fs::read_to_string(
+                repo_root()
+                    .join("crates/corlith-media/tests")
+                    .join(format!("{test}.rs")),
+            )
+            .unwrap_or_default();
+            assert!(!source.is_empty(), "{test} exists");
+            assert!(!source.contains("#[ignore"), "{test} has ignored tests");
+        }
+        let workflow = std::fs::read_to_string(repo_root().join(".github/workflows/ci.yml"))
+            .unwrap_or_default();
+        assert!(workflow.contains("hostile-images:"));
+        assert!(workflow.contains("MemoryMax="));
+        assert!(workflow.contains("--test hostile_images --test review4"));
+    }
+
+    #[test]
+    fn workflow_actions_are_pinned_to_commits() {
+        for file in ["ci.yml", "fuzz.yml"] {
+            let text = std::fs::read_to_string(repo_root().join(".github/workflows").join(file))
+                .unwrap_or_default();
+            for line in text.lines().filter(|line| line.contains("uses:")) {
+                let reference = line
+                    .split("uses:")
+                    .nth(1)
+                    .and_then(|rest| rest.split('@').nth(1))
+                    .unwrap_or_default();
+                let sha = reference.split_whitespace().next().unwrap_or_default();
+                assert!(
+                    sha.len() == 40 && sha.chars().all(|c| c.is_ascii_hexdigit()),
+                    "{file}: `{}` is not pinned to a commit",
+                    line.trim()
+                );
+                assert!(
+                    reference.contains("# "),
+                    "{file}: `{}` has no version comment",
+                    line.trim()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn resolves_windows_shims() {
+        assert_eq!(resolve_program("npm", true), "npm.cmd");
+        assert_eq!(resolve_program("npm", false), "npm");
+        assert_eq!(resolve_program("cargo", true), "cargo");
+    }
+
+    #[test]
+    fn run_reports_failures_and_successes() {
+        let root = repo_root();
+        assert!(run(&root, &step(".", "cargo", &["--version"])).is_ok());
+        let with_env = Step {
+            env: &[("CARGO_TERM_COLOR", "never")],
+            ..step(".", "cargo", &["--version"])
+        };
+        assert!(run(&root, &with_env).is_ok());
+        let failed = run(&root, &step(".", "cargo", &["no-such-subcommand-xyz"]));
+        assert!(failed.is_err_and(|message| message.contains("failed")));
+        let missing = run(&root, &step(".", "definitely-not-a-program", &[]));
+        assert!(missing.is_err_and(|message| message.contains("could not start")));
+    }
+}

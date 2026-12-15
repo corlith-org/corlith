@@ -1,0 +1,36 @@
+[package]
+name = "corlith-auth"
+description = "Identity and authorization: users, roles, permission grants, password hashing, principals."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+# Exposes `corlith_auth::testing` (an in-memory `RecordingNotifier` that keeps account
+# tokens readable) for this and other crates' tests. Never enable it in production builds.
+testing = []
+
+[dependencies]
+argon2.workspace = true
+async-trait.workspace = true
+chrono.workspace = true
+corlith-core.workspace = true
+corlith-db.workspace = true
+hex.workspace = true
+rand.workspace = true
+serde.workspace = true
+sha2.workspace = true
+sqlx.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+unicode-normalization.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+corlith-auth = { workspace = true, features = ["testing"] }
+serde_json.workspace = true

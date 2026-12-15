@@ -1,0 +1,17 @@
+/target/
+**/target/
+node_modules/
+/frontend/dist/
+/public/build/
+/public/ssr/
+/storage/
+.env
+.env.local
+*.log
+/coverage/
+/frontend/coverage/
+/frontend/test-results/
+/frontend/playwright-report/
+.DS_Store
+.idea/
+/.claude/worktrees/

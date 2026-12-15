@@ -1,0 +1,130 @@
+//! This crate's tables, in the dialect-neutral DSL of `corlith_db::schema`.
+
+use corlith_db::schema::{
+    Check, Column, ForeignKey, Index, Migration, OnDelete, Step, Table, Type,
+};
+
+use crate::PROVIDER;
+
+const NAME: Type = Type::Text { max: Some(64) };
+const KEY: Type = Type::Text { max: Some(512) };
+const MIME: Type = Type::Text { max: Some(127) };
+
+/// One row per stored file.
+const FILES: Table = Table::new("files")
+    .columns(&[
+        Column::new("id", Type::Uuid),
+        // The storage backend holding the bytes, and the key inside it.
+        Column::new("backend", NAME),
+        Column::new("storage_key", KEY),
+        Column::new("size", Type::BigInt),
+        // SHA-256 of the stored bytes, hex.
+        Column::new("sha256", Type::Text { max: Some(64) }),
+        // The sniffed type: the only type ever served.
+        Column::new("mime", MIME),
+        // The sanitized display name (never a path).
+        Column::new("filename", Type::Text { max: Some(255) }),
+        Column::new("owner_id", Type::Uuid).nullable(),
+        Column::new("visibility", Type::Text { max: Some(16) }),
+        Column::new("status", Type::Text { max: Some(16) }),
+        Column::new("width", Type::Int).nullable(),
+        Column::new("height", Type::Int).nullable(),
+        Column::new("created_at", Type::Timestamp),
+        Column::new("updated_at", Type::Timestamp),
+    ])
+    .primary_key(&["id"])
+    .checks(&[
+        Check::new("files_status_check", "status IN ('temporary', 'permanent')"),
+        Check::new(
+            "files_visibility_check",
+            "visibility IN ('public', 'private')",
+        ),
+        Check::new("files_size_check", "size >= 0"),
+    ]);
+
+/// Which entity field references which file: the usage that keeps files permanent.
+const REFERENCES: Table = Table::new("file_references")
+    .columns(&[
+        Column::new("file_id", Type::Uuid),
+        Column::new("entity_id", Type::Uuid),
+        Column::new("entity_type", NAME),
+        Column::new("field_name", NAME),
+    ])
+    .primary_key(&["file_id", "entity_id", "field_name"])
+    .foreign_keys(&[ForeignKey::new(
+        "file_references_file_id_fkey",
+        &["file_id"],
+        "files",
+        &["id"],
+    )
+    .on_delete(OnDelete::Cascade)]);
+
+/// Generated image derivatives, so they are removed with their file.
+const DERIVATIVES: Table = Table::new("file_derivatives")
+    .columns(&[
+        Column::new("file_id", Type::Uuid),
+        Column::new("style", NAME),
+        Column::new("digest", Type::Text { max: Some(16) }),
+        Column::new("backend", NAME),
+        Column::new("storage_key", KEY),
+        Column::new("mime", MIME),
+        Column::new("size", Type::BigInt),
+        Column::new("created_at", Type::Timestamp),
+    ])
+    .primary_key(&["file_id", "style", "digest"])
+    .foreign_keys(&[ForeignKey::new(
+        "file_derivatives_file_id_fkey",
+        &["file_id"],
+        "files",
+        &["id"],
+    )
+    .on_delete(OnDelete::Cascade)]);
+
+/// Usage per quota scope (`site`, `user:<id>`), locked by every write that changes it.
+const QUOTA: Table = Table::new("file_quota")
+    .columns(&[
+        Column::new("scope", NAME),
+        Column::new("files", Type::BigInt),
+        Column::new("bytes", Type::BigInt),
+    ])
+    .primary_key(&["scope"]);
+
+/// The media tables. Apply with `Db::migrate`.
+pub const SCHEMA: &[Migration] = &[Migration::new(
+    PROVIDER,
+    "0001_create",
+    &[
+        Step::CreateTable(FILES),
+        Step::CreateIndex(Index::new("files_sha256", "files", &["sha256", "owner_id"])),
+        Step::CreateIndex(Index::new(
+            "files_status",
+            "files",
+            &["status", "updated_at"],
+        )),
+        Step::CreateIndex(Index::new("files_owner", "files", &["owner_id"])),
+        Step::CreateTable(REFERENCES),
+        Step::CreateIndex(Index::new(
+            "file_references_entity",
+            "file_references",
+            &["entity_id"],
+        )),
+        Step::CreateTable(DERIVATIVES),
+        Step::CreateTable(QUOTA),
+    ],
+)];
+
+#[cfg(test)]
+mod tests {
+    use corlith_db::Dialect;
+    use corlith_db::schema::render;
+
+    use super::*;
+
+    #[test]
+    fn the_schema_is_valid_on_every_dialect() {
+        for dialect in [Dialect::Postgres, Dialect::MySql, Dialect::Sqlite] {
+            let statements = render(SCHEMA, dialect).expect("the schema is valid");
+            assert_eq!(statements.len(), 8, "{dialect:?}");
+        }
+    }
+}

@@ -1,0 +1,134 @@
+//! The request [`Principal`] extractor and the per-request principal cache.
+
+use std::ops::Deref;
+use std::sync::Arc;
+
+use axum::extract::{FromRef, FromRequestParts, Request};
+use axum::http::request::Parts;
+use axum::middleware::Next;
+use axum::response::Response;
+use corlith_core::{Error, Result};
+use corlith_http::HttpError;
+use corlith_http::session::{self, Session};
+use tokio::sync::OnceCell;
+
+use crate::context::AppContext;
+use crate::governance::Origin;
+
+/// The acting principal of the current request.
+///
+/// Derefs to [`corlith_auth::Principal`], so handlers gate with
+/// `principal.require("permission")?`: an anonymous visitor is redirected to the login
+/// page, a signed-in user without the permission gets the 403 `Error` page.
+#[derive(Debug, Clone)]
+pub struct Principal(pub corlith_auth::Principal, Origin);
+
+impl Principal {
+    /// The principal as the authority gate's actor ([`crate::governance::Actor`]), with
+    /// where the request came from (the audit log records it).
+    pub fn actor(&self) -> crate::governance::Actor {
+        crate::governance::Actor::principal(&self.0).from_origin(self.1.clone())
+    }
+}
+
+impl Deref for Principal {
+    type Target = corlith_auth::Principal;
+
+    fn deref(&self) -> &corlith_auth::Principal {
+        &self.0
+    }
+}
+
+impl<S> FromRequestParts<S> for Principal
+where
+    AppContext: FromRef<S>,
+    S: Send + Sync,
+{
+    type Rejection = HttpError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, HttpError> {
+        let ctx = AppContext::from_ref(state);
+        let principal = resolve(&ctx, parts).await?;
+        let origin = Origin {
+            ip: crate::client::request_client_ip(&ctx, &parts.extensions, &parts.headers)
+                .map(|ip| ip.to_string()),
+            session: parts
+                .extensions
+                .get::<Session>()
+                .and_then(Session::id)
+                .map(|id| Origin::session_digest(&id.to_string())),
+        };
+        Ok(Self(principal, origin))
+    }
+}
+
+/// Session key holding the account's credential epoch at sign-in (kernel-owned).
+pub const CREDENTIAL_EPOCH_KEY: &str = "kernel.credential_epoch";
+
+/// Sign `user` in on `session` (id cycled, CSRF token rotated) and remember the
+/// credential epoch the login reported, so a later password change, reset or
+/// `end_sessions` ends this session.
+pub async fn sign_in(session: &Session, user: uuid::Uuid, credential_epoch: i64) -> Result<()> {
+    session::login(session, user).await?;
+    session
+        .insert(CREDENTIAL_EPOCH_KEY, credential_epoch)
+        .await
+        .map_err(|error| Error::internal(format!("session: {error}")))
+}
+
+/// The epoch stored at sign-in; sessions from before epochs were stored count as 0.
+async fn credential_epoch(session: &Session) -> Result<i64> {
+    Ok(session
+        .get::<i64>(CREDENTIAL_EPOCH_KEY)
+        .await
+        .map_err(|error| Error::internal(format!("session: {error}")))?
+        .unwrap_or(0))
+}
+
+/// Per-request cache cell, inserted by [`cache_layer`]. Shared by every copy of the
+/// request head (the Inertia layer snapshots it), so the principal is resolved once.
+#[derive(Debug, Clone, Default)]
+struct PrincipalCache(Arc<OnceCell<corlith_auth::Principal>>);
+
+/// Middleware installing the per-request principal cache. Install outermost. The request
+/// runs in a principal-class scope ([`corlith_core::hooks::acting`]) that [`resolve`]
+/// fills: every hook a plugin gets while serving the request is attributed to the class
+/// of the request's principal (the one place the class is derived from it).
+pub async fn cache_layer(mut request: Request, next: Next) -> Response {
+    request.extensions_mut().insert(PrincipalCache::default());
+    corlith_core::hooks::acting(next.run(request)).await
+}
+
+/// The principal for this request: the session's user resolved through
+/// `AccessService::principal_for_session` with the credential epoch stored at sign-in,
+/// cached for the rest of the request. A session whose user no longer resolves (blocked,
+/// deleted, or signed in before the password last changed) is ended on the spot.
+pub async fn resolve(ctx: &AppContext, parts: &Parts) -> Result<corlith_auth::Principal> {
+    let lookup = async {
+        let session = parts.extensions.get::<Session>();
+        let user_id = match session {
+            Some(session) => session::current_user_id(session).await?,
+            None => None,
+        };
+        let epoch = match (session, user_id) {
+            (Some(session), Some(_)) => credential_epoch(session).await?,
+            _ => 0,
+        };
+        let principal = ctx.access.principal_for_session(user_id, epoch).await?;
+        if let (Some(session), Some(_)) = (session, user_id)
+            && !principal.is_authenticated()
+        {
+            session::logout(session).await?;
+        }
+        // Plugin decisions cached before a change committed elsewhere are not used for
+        // this request (once per request: the principal is cached).
+        ctx.plugins.sync_decisions().await;
+        Ok::<_, Error>(principal)
+    };
+    let principal = match parts.extensions.get::<PrincipalCache>() {
+        Some(cache) => cache.0.get_or_try_init(|| lookup).await.cloned()?,
+        None => lookup.await?,
+    };
+    corlith_core::hooks::set_acting_class(crate::access::principal_class(&principal));
+    Ok(principal)
+}

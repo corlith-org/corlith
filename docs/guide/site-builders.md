@@ -1,0 +1,608 @@
+# Site builders guide
+
+This guide is for the person who builds and looks after a site in the Corlith admin: you sign
+in, set up people and roles, define content types, write content, move configuration between
+sites, and install plugins.
+
+> **Status: pre-release.** The admin described here is what exists today. Several things you
+> may expect are not built yet, among them a block-based editor, scheduled publishing, media
+> uploads, menus, themes, translations and workflow states. [docs/ROADMAP.md](../ROADMAP.md)
+> lists what is planned.
+
+Other guides: [self-hosting](self-hosting.md) (settings, mail and servers),
+[command line](command-line.md), [agents](agents.md). The index is [README.md](README.md).
+
+## Sign in
+
+Open `/login` on your site. Enter your **username or email address** and your password.
+
+- Every failure shows the same message, whether the account is unknown, blocked or the
+  password is wrong. This is on purpose.
+- After several failed attempts you are asked to wait. The wait applies to the account and to
+  your network address, and is the same for accounts that do not exist.
+- The first administrator is made by whoever runs the server, with the command
+  `corlith user create` (see the [command line guide](command-line.md#people-and-roles)).
+
+The admin is at `/admin`. The menu on the left shows only what your roles allow. If a section
+is missing, you do not hold its permission.
+
+If your site has password reset turned on (it is on by default, and works when the server can
+send mail), the login page has a **Forgot your password?** link. If sign-up is open, it has a
+**Create an account** link. See [Sign-up and password reset](#sign-up-and-password-reset).
+
+## Confirm with your password
+
+For some changes, Corlith asks you to enter your current password again before it acts. This is
+called step-up confirmation. It means a stolen session, or a screen left open, cannot make the
+most sensitive changes alone.
+
+You are asked for your password to:
+
+- apply a configuration import,
+- enable a plugin, approve a staged plugin update, or change a plugin's settings that could
+  lift its restrictions,
+- disable or uninstall a plugin that restricts access, and recover a held plugin,
+- revoke a publisher key.
+
+A wrong password is refused. After five wrong confirmations within 15 minutes, further
+attempts are refused until the oldest one is more than 15 minutes old. Failed confirmations
+are counted separately from sign-in failures, and only for you.
+
+## People, roles and permissions
+
+### People
+
+**People** (`/admin/people`, needs `user.view`) lists accounts with their status (`active`,
+`blocked` or `pending`), roles and last sign-in. Search by name or address.
+
+To add someone, choose to create a person and give a username, email address, status,
+roles and a password. The password must be at least 12 characters.
+
+Changing a person's email address, status, roles or password ends all of their sessions, so they
+have to sign in again. A changed address also has to be confirmed again.
+
+You cannot block or delete your own account, and you cannot remove your own administrator
+access. The site never goes from having an active administrator to having none.
+
+### Roles
+
+A role is a named set of permissions. **Roles** (`/admin/people/roles`, needs `role.administer`)
+lists them.
+
+- `anonymous` is what every visitor who is not signed in holds.
+- `authenticated` is what every signed-in person holds.
+- `administrator` holds every permission. Built-in roles cannot be deleted.
+- You can create your own roles, for example `editor`. A role has a machine name, a label and
+  a weight that orders the lists. Only administrators can mark a role as an administrator role.
+
+### Permissions
+
+**Permissions** (`/admin/people/permissions`) is one grid: a row for each permission and a
+column for each role. Tick a box to grant it.
+
+Every module and plugin declares its own permissions. Each content type adds
+`<type>.view_published` and `<type>.view_unpublished`, and each bundle (see
+[Content types](#content-types-and-fields)) adds permissions to create, edit own, edit any, delete
+own and delete any.
+
+Some permissions are marked **restricted**, because they reach far. These are: administer users,
+administer roles, administer content structure, administer site configuration, use the assistant,
+administer plugins, administer jobs, administer the cache, administer mail and view the audit
+log. Restricted permissions are never granted to `anonymous`. Granting one to `authenticated`
+(everybody who signs in) needs an explicit confirmation.
+
+### Who can change what
+
+You can only hand out authority you hold yourself. A person who is not an administrator is
+limited like this:
+
+- They can grant or revoke only permissions they hold, and never restricted ones.
+- They can create roles (which start empty), and change or delete only roles whose permissions
+  they all hold.
+- They can change another account (its username, address, password, status) only if every role
+  that account holds is one they could assign themselves. They cannot touch an administrator's
+  account.
+- They cannot assign or remove administrator roles.
+
+Administrators are not limited this way. The command-line operator also has full authority.
+The rules are enforced in one place, and every change is recorded in the [audit log](#the-audit-log).
+
+## Content types and fields
+
+Corlith models content as typed items.
+
+- An **entity type** is a family of content, such as `content`.
+- A **bundle** is a kind within it, such as an `article` or a `page`. Each bundle has its own
+  fields and its own permissions.
+- A **field** has a machine name, a label, a description, a field type, whether it is required,
+  and how many values it may hold.
+
+**Structure** (`/admin/structure`, needs `structure.administer`) lists entity types and their
+bundles. You can create a bundle, edit its fields, rename it and delete it.
+
+Field types:
+
+| Type | Holds |
+|---|---|
+| `text` | A short line of text (with a maximum length setting). |
+| `long_text` | A longer block of text. |
+| `formatted_text` | Text with markup, written in a [text format](#text-formats) (an `allowed_formats` setting limits which). |
+| `integer` | A whole number. |
+| `decimal` | A decimal number. |
+| `boolean` | Yes or no. |
+| `datetime` | A date and time. |
+| `email` | An email address. |
+| `url` | A web address. |
+| `list` | One value from a list of allowed values. |
+| `entity_reference` | A link to other content, chosen with a search picker. |
+| `json` | Structured data. |
+| `file` | An uploaded file, with an optional description (settings: `allowed_types`, `max_size`). |
+| `image` | An uploaded image with its alternative text, required unless the field's `alt_required` setting is off (settings: `allowed_types`, `max_size`, `max_width`, `max_height`). |
+
+Plugins can add field types.
+
+Things to know:
+
+- Cardinality sets how many values a field may hold: one, or a number, or unlimited.
+- A reference field says what happens to the referring item when the target is deleted:
+  `restrict` (the default: refuse to delete while something refers to it), `set_null` (save the
+  referrers without the reference) or `cascade` (delete the referrers too).
+- **Renaming a bundle** moves its content, its permissions and every role's grants with it, in
+  one step. Renaming or deleting a bundle is refused while an enabled or held plugin subscribes
+  to it by name. The message names the plugins. Disabled plugins only produce a warning.
+- **Deleting a bundle** is refused while it still has content. When it succeeds, its permissions
+  are removed and every role's grants of them are revoked. Removing a field deletes the values
+  stored in it. Think before you do either.
+- Bundles and fields are stored as configuration. You can move them between sites with
+  [export and import](#configuration-export-and-import).
+
+## Content
+
+**Content** (`/admin/content/content`) lists items you may see. Filter by bundle and status
+(published or not), or search by title.
+
+To create an item, pick a bundle, fill in the title and fields, and choose whether it is
+**published**. Only published items are shown to visitors who hold `<type>.view_published`.
+
+- **Revisions.** Every save makes a revision. The **Revisions** page shows who saved what and
+  when, and lets you revert to an earlier one.
+- **Edit conflicts.** If someone else saved while you were editing, your save is refused with
+  "This content was changed by someone else after you opened it." Reload and apply your changes
+  again.
+- **References.** Deleting an item that others refer to with `restrict` is refused, and a page
+  shows what refers to it. Referrers you may not view are only counted.
+- **What you can see and do** depends on your permissions: view published or unpublished,
+  and create, edit and delete for each bundle (your own, or anyone's). Lists show, and count,
+  only what you may view.
+
+The public site shows a front page that lists content, and a page for each item at
+`/content/<id>`. For visitors who are not signed in these pages are cached for a short time. The
+**Caches** page (`/admin/caches`, needs `cache.administer`) shows how the cache is doing and
+clears it.
+
+## How items are shown and edited
+
+Each content type has **presentations** (how its items are shown) and **entry forms** (how
+they are edited). Open them from **Structure**: the **Display of …** link beside a content type
+(`/admin/structure/<type>/<bundle>/display`). You need `structure.administer`.
+
+- **Presentations.** `full` is an item's own page, `summary` is how it appears in listings (the
+  front page, term pages). You can add more, for example a "card". For each field choose
+  whether it is shown, in what order, **how** (its presenter: plain text, shortened text,
+  formatted text, a number with decimals, a date, a link, the title of a referenced item, an
+  image in one of the site's image styles, …), where its **label** goes (above, beside, for
+  screen readers only, or not at all), and which **section** groups it. Settings are entered as
+  JSON; the page lists what each presenter accepts. Settings are data only: no presenter takes
+  a template or markup. A page sends only the fields its presentation shows, but **hiding a
+  field in a presentation is not access control**: the field is still readable through the web
+  API and other presentations by anyone who may see it. To keep a field from some people, use
+  field access (a module's or plugin's `view_fields` rule), which every page, form, listing and
+  API answer follows.
+- **Entry forms.** `default` is the form editors get. You can add others (a short "quick" form);
+  editors switch between them at the top of the content form. For each field choose whether it
+  is offered, in what order, with which input (a text line, a text area, a drop-down list or
+  radio buttons, a term picker, …), help text and a section. A form can make a field
+  **required** that the content type does not require. It can never do the opposite: a
+  required field cannot be hidden, and the form cannot make it optional. A field a form does
+  not offer keeps its value when the item is saved through that form.
+- **New fields** added to a content type later are shown and offered with their defaults until
+  you place or hide them.
+- Every change is recorded in the audit log (`display.`) and moved between sites with
+  [export and import](#configuration-export-and-import) (`presentation.*`, `entry_form.*`). An
+  import with an unknown presenter, invalid settings, a field the content type does not have or
+  a hidden required field is refused as a whole.
+- **Reset** puts a built-in presentation or form back to its default; a custom one is deleted.
+- The admin shows an item as a presentation shows it: open it from the content list, or
+  **View** on its edit form, and switch presentations at the top.
+
+What a visitor sees also depends on **field access**: a module or plugin may hide some fields
+from some visitors (for example a field only editors may see). Hidden fields are left out of
+the page entirely, whatever the presentation says.
+
+## Terms
+
+**Terms** (`/admin/terms`) are how content is filed: a **term set** ("Topics", "Regions") holds
+terms arranged as a tree, up to 8 levels deep.
+
+- **Add a term set** on the Terms page (needs `structure.administer`). A term set is a content
+  type of the `term` kind: you can add fields to it under Structure, give it presentations and
+  entry forms, and export it as configuration. Terms themselves are content: they are not
+  exported.
+- **Add terms** with **Add a term to …**, and edit them like any item (revisions included).
+  Who may add, edit and delete the terms of a set is set per set on the Permissions page
+  (`term.<set>.create`, `edit own`, `edit any`, …). Published terms can be seen by everyone.
+- **Arrange the tree** on the set's page with the keyboard: every term has move up, move down,
+  indent and outdent buttons. **Save the arrangement** checks the whole tree first: a term
+  cannot end up below itself, and the tree cannot get deeper than allowed.
+- **Deleting a term** moves its children to the top level. A term that content refers to cannot
+  be deleted while it does (as for any referenced item).
+- **Filing content.** Add a field of type *Entity reference* with target type `term` and the
+  set in its target bundles. In the entry form, edit it with **Pick from the term tree** or
+  **Type term names**; with `{"create_new": true}` an editor who may add terms to the set can
+  add one by typing its name.
+- **Term pages.** Every term has a public page at `/term/<id>` listing the published content
+  filed under it that the visitor may see, 20 to a page, and the terms below it. Visitors only
+  ever see, and count, what they may view.
+
+## Files and images
+
+**Media** (`/admin/media`) is the library of uploaded files. It needs one of two permissions,
+both restricted (only administrators grant them):
+
+- `media.upload` — upload files and images, see your own uploads, and delete your own files
+  that nothing uses;
+- `media.administer` — see every file, private ones included, and delete any file nothing uses.
+
+Neither can be granted to the built-in `anonymous` or `authenticated` roles, not even with
+confirmation: where sign-up is open, anyone can become a signed-in user, and uploading is for
+people you trust. Create a role (an *Editor*, say), grant it `media.upload`, and assign it to
+the people who write content.
+
+- **Uploading.** Upload from the library page or straight from a file or image field of the
+  content form; a progress bar shows the upload. Each file is checked from its contents: its
+  real type must be allowed and must match its name and what the browser said it was; web pages,
+  scripts and programs are always refused; SVG images (only if the site allows them) must pass a
+  strict check and are always downloaded, never shown in the page; images are checked against
+  decompression bombs and re-encoded, which drops hidden metadata such as GPS positions. The
+  file's name is only a label: it is never used to store the file. Too many uploads at once
+  (per person, per address or for the site) are refused with "try again shortly".
+- **Public or private.** A public file can be fetched by anyone with its address. A private
+  file is sent only to its uploader, to people with `media.administer`, and to anyone who may
+  view an item that shows it; to everyone else it does not exist. Pages that show a private file
+  are never cached.
+- **Alternative text.** Image fields ask for a short description of the image for people who
+  cannot see it. It is required unless the field says otherwise.
+- **Only your own uploads** (or files with no owner) can be attached to content, so nobody can
+  attach someone else's upload by guessing its id. Editing someone else's item keeps the files
+  it already shows.
+- **Deleting.** A file is deleted only when nothing uses it; its page lists where it is used.
+  Files uploaded but never used are deleted automatically after a grace period (six hours by
+  default).
+- **In formatted text.** Formats that allow images (`rich`, `markdown`) may show this site's
+  files by their address (`/files/<id>`); images from other hosts follow the text format's
+  image hosts.
+
+Every upload, refused or not, and every deletion is recorded in the audit log (`media.upload`,
+`media.delete`).
+
+## Addresses, redirects and menus
+
+*Written, awaiting independent verification.*
+
+**Addresses (aliases).** Every content item has an internal address, `/content/<id>`. Give it
+a readable one in the content form's "URL alias" section: tick "Set the alias by hand" and
+type it (`/about/team`). What you type is cleaned: lower case, letters and digits kept, every
+run of anything else becomes `-`, accents are removed (switch transliteration off in
+**URL aliases → Settings** to keep them). If another page already has the address, yours
+gets `-2`, `-3` and so on; the confirmation message names the address given. Addresses that
+start with a part the site uses itself (`/admin`, `/login`, `/content`, `/plugins`, …) are
+refused. Visiting the internal address of an item with an alias takes the visitor to the
+alias.
+
+**Patterns.** In **URL aliases → Patterns** give a content type an alias pattern such as
+`articles/{created_year}/{title}`: new items get it, and an item whose alias was generated
+follows its title when the title changes (an alias set by hand is kept). The page title and
+description patterns (`{title} | {site}`) are used when an item sets none. The tokens are
+listed on the page; an unknown token is refused when you save. **Regenerate aliases** brings
+existing items in line with the patterns in the background; the page shows its progress.
+
+**Redirects.** When an address changes, the old one keeps working: it answers with a
+permanent redirect to the page. Under **Redirects** you can also make your own from any free
+path to a path on this site (permission `redirects.administer`) or to another site (also
+the restricted `redirects.external`), with status 301, 302, 307 or 308. Redirects that would
+loop, or chain through more than five redirects, are refused. Uses are counted; automatic
+redirects nobody used for a while can be deleted from the same page.
+
+**Menus.** **Menus** holds the main and footer menus and any you add. A link points at a
+content item (it shows the item's current address and is hidden from visitors who cannot
+see the item), a path on this site, or an `http`, `https`, `mailto:` or `tel:` address. Use
+the Move up, Move down, Indent and Outdent buttons to arrange the tree (they work from the
+keyboard). A content item can also be put in a menu from its form ("Add to menu",
+permission `menus.administer`). Public pages show the main menu in the header, the footer
+menu in the footer, and breadcrumbs.
+
+**Page metadata and search engines.** The content form's "Page metadata" sets the page title
+and description used in search results and link previews, and "Hide from search engines"
+(`noindex`, and the page is left out of the sitemap). `/sitemap.xml` lists the front page and
+every published page visitors can see; `/robots.txt` is edited under **URL aliases →
+Settings**. Patterns, settings and menus travel with configuration export and import;
+aliases, redirects and per-page metadata are content and do not.
+
+## Text formats
+
+A formatted-text field stores what the author wrote and the **text format** it is written in.
+The format decides what the text becomes on the page: which filters run (paragraphs from line
+breaks, Markdown, links for bare addresses, heading anchors) and which markup is kept.
+Everything else is removed by the sanitiser, whatever the format says: no format can keep
+scripts, styles, event handlers, forms, frames or embedded objects.
+
+| Format | Keeps | Who may use it by default |
+|---|---|---|
+| Plain text (`plain`) | Nothing: all markup is shown as text; paragraphs, line breaks and links are added. | Every signed-in user |
+| Basic HTML (`basic`) | Paragraphs, emphasis, links, lists, quotes, code and headings 2–6. | Every signed-in user |
+| Rich HTML (`rich`) | Basic HTML plus images, tables, figures and more, with heading anchors. | Nobody (grant it) |
+| Markdown (`markdown`) | Markdown, kept to what Rich HTML keeps (no heading 1). | Nobody (grant it) |
+
+- **Who may write in a format** is its permission, `text.format.<name>.use`. A format that keeps
+  more than Basic HTML has a *restricted* permission: only administrators grant it, never to
+  visitors who are not signed in, and to every signed-in user only after confirming. The
+  content form offers only the formats you may use. When you edit something someone else wrote
+  in a format you may not use, you can change its other fields and keep that text as it is;
+  changing it, or restoring it from a revision, needs the permission.
+- **Preview** in the content form shows the text exactly as the page will (the server renders
+  it with the same rules).
+- **Text formats** (`/admin/text-formats`, needs `text.administer`) lists the formats. A
+  format's page shows what it keeps and lets you change its name, filters, kept elements and
+  attributes, link handling, image hosts, size limits and who may use it. Every change is in
+  the audit log. Making a format keep more (an element, an attribute, a kind of address, an
+  image host, a larger limit, or no longer escaping markup) needs an administrator; making it
+  stricter does not.
+- **Images** in Rich HTML and Markdown come from this site only, unless the site's operator
+  lists other image hosts (`[text] image_hosts`, see the self-hosting guide) and the format
+  allows them. Images are loaded lazily, send no referrer, and sizes above the format's limit
+  (2000 pixels by default) are removed.
+- Formats are configuration: [export and import](#configuration-export-and-import) carries them
+  (`text.format.<name>`), and an import that makes a format keep more needs an administrator.
+- If a format is deleted (only an import can), text written in it is shown as plain text.
+
+## Site configuration
+
+**Configuration** (`/admin/config`, needs `config.administer`) has two parts.
+
+The site settings are the site name and the bundle used for the front page.
+
+### Configuration export and import
+
+Configuration is content structure (bundles and fields), the site settings and plugin settings.
+You can export it as a `.tar.gz` of YAML files, one per document, and import it on another site.
+This is how you move a structure from a test site to the live site.
+
+- **Export** downloads only the parts you administer. Secret plugin settings appear as
+  `[secret: kept as stored]`.
+- **Import** has two steps. First **preview**: you upload the archive and Corlith shows what it
+  would create, update and delete. Nothing changes. Then **apply**: you confirm the preview
+  and enter your password (see [Confirm with your password](#confirm-with-your-password)).
+  Applying uses the same archive you previewed; a different one is refused.
+- Importing is all or nothing. If any document is invalid, nothing is applied. The preview
+  also reports bundle renames or deletions that plugins would block.
+- An import makes the stored configuration match the archive, in the parts you administer.
+  Bundles that are not in the archive are deleted. Read the preview.
+- What an archive can contain depends on your permissions: `system.site` needs
+  `config.administer`, `bundle.*` needs `structure.administer`, `plugin.<id>.<key>` needs
+  `plugin.administer`, and `text.format.*` needs `text.administer` (and an administrator when
+  the import makes a format keep more). A document you do not administer refuses the import.
+- Archive size is limited (4 MiB compressed). Documents site-local to a server are never
+  exported or imported.
+
+Operators can do the same from the command line with `corlith config export` and
+`corlith config import --dry-run`.
+
+## The audit log
+
+**Audit log** (`/admin/audit`, needs `audit.view`) records every change of authority, newest
+first: accounts, credentials, roles, permissions, configuration imports, plugin trust and
+consent, content structure, and the jobs, cache and mail actions an administrator takes.
+
+Each entry shows:
+
+- when it happened and what the action was (for example `user.`, `role.`, `config.`,
+  `plugin.`, `bundle.`, `job.`, `cache.` and `mail.` families),
+- who did it (a person, the command-line operator, the system, a plugin, or someone using a
+  sign-up or reset link),
+- where it came from: the admin, the command line, a configuration import, the system,
+  self-service or a plugin,
+- the target and a summary, the client address and a short digest of the session (never the
+  session itself).
+
+You can filter by action family and source, and search by actor or target.
+
+The log is append-only in the database, and it is a hash chain. The page shows whether the
+chain is intact. If it is not, the page says why. Someone with command-line access can run
+`corlith audit verify` to check it too.
+
+## Sign-up and password reset
+
+Two settings control how people get accounts. They are set by whoever runs the server, in
+`[accounts]`; see the [self-hosting guide](self-hosting.md#accounts).
+
+- **Sign-up** (`accounts.registration`) is **closed** by default. When it is `open`, the login
+  page has a **Create an account** link. A visitor enters only an email address. They are mailed
+  a link. On the page it opens they choose a username and a password. Nobody can claim an
+  address they cannot read mail for. The answer to the sign-up form is the same whether or not
+  the address already has an account.
+- **Password reset** (`accounts.password_reset`) is **on** by default. A **Forgot your
+  password?** link asks for an email address and mails a link to choose a new password.
+  Resetting a password ends every session of the account, and the owner is mailed a notice that
+  the password was changed. Administrators changing a password also trigger that notice.
+
+Both need the server to send mail. If mail is only logged (the default `log` transport), the
+pages do not exist and the login page shows no links.
+
+Sign-ups that have not confirmed their address appear in **People** with the status
+**pending**. A pending account has no roles, cannot sign in, and cannot be given roles. You can
+**delete** it, or **resend** the link to the stored address (the old link stops working). Pending
+sign-ups are removed automatically when their link has expired, and at the latest three days
+after they were created. This also happens while sign-up is closed.
+
+Links are single-use, and are tried only a limited number of times. A link that is invalid,
+expired or used shows one message that does not say which.
+
+## The Mail page
+
+**Mail** (`/admin/mail`, needs `mail.administer`) shows how the site sends mail. It never shows
+a password.
+
+- **Transport.** `smtp` with its host, port and security mode, or `log`. The page says whether
+  mail is configured. With `log`, nothing is sent and sign-up and reset are off.
+- **Accounts.** Whether sign-up and password reset are on.
+- **Queue.** How many mail jobs are pending, running and dead. Dead jobs link to the Jobs page,
+  where an administrator with `jobs.administer` can retry them.
+- **Suppression list.** Addresses that no mail is sent to, with the reason (`bounce`,
+  `complaint` or `manual`) and the date. You can add an address and remove one. Each change is
+  audited. Corlith does not read bounce reports itself, so the list holds what someone added.
+
+To change the transport, host or sender, ask whoever runs the server; those are settings, not
+admin pages.
+
+## Install and review plugins
+
+A plugin is a package that adds behaviour to your site. It runs in a sandbox. It has no access
+to your server, files or network except what you explicitly grant. The **Plugins** page
+(`/admin/plugins`, needs `plugin.administer`) lists them.
+
+### Trust
+
+A package carries a signature from its publisher. Your site installs a package only if it is
+signed by a key the site operator has trusted (`plugins.trusted_keys`). A package signed by an
+unknown key, or not signed, is refused. This cannot be turned off on a production site.
+
+Once a plugin is installed, its publisher's key is **pinned** to it. A later version signed by a
+different key is not trusted automatically; it waits for your review.
+
+### Install
+
+Upload the package on the Plugins page. A new plugin starts **disabled**, with nothing
+granted. Installing does not run it.
+
+### Review and enable
+
+Choose to enable it. A dialog lists exactly what the plugin asks for:
+
+- the **capabilities** it wants (for example reading or writing a content type, keeping its own
+  stored data, reading configuration, or fetching from named web hosts),
+- the **hooks** it listens to,
+- its **routes** and the **permissions** it declares,
+- the settings it needs,
+- the publisher, and the contents of its software bill of materials,
+- a note if the publisher key changed.
+
+You must grant everything it asks for, or not enable it. You cannot grant less, because it
+could not start. You cannot grant more than it asked for.
+
+To enable it you enter your password. The dialog also carries a digest of the exact package
+you reviewed. If the package changes between your review and your click, the action is refused.
+
+If enabling a plugin would remove a restriction that an earlier version of it supplied (a plugin
+that restricts who can see or change content), the dialog says "This change removes these
+restrictions" and asks you to tick each one. Only a full administrator can do that.
+
+You can grant only capabilities whose matching permissions you hold. Reading and writing a
+content type match the view, create, edit and delete permissions of that type. Anything else is
+for administrators only.
+
+### Upgrades: staging, soak period and probation
+
+A new version of an installed plugin is handled in one of three ways.
+
+1. **Needs review.** If the new version asks for more than before, declares new hooks, routes
+   or permissions, cannot start, or is signed by a different key, it is **staged**. The running
+   version keeps running. The plugin's card shows the staged update with **Review update**
+   and **Discard update**. Review it like a new plugin, then approve (with your password) or
+   discard it.
+2. **Security-critical plugins.** A plugin that supplies access, query restriction, validation
+   or deletion checks is **security-critical**, because a bad update changes who can see or
+   change content. By default (`plugins.install_gate = "stage_security_critical"`) its upgrades
+   are always staged for your approval, even when they ask for nothing new.
+3. **Everything else activates by itself**, but only after a **soak period**. By default a
+   release must be at least 24 hours old before it replaces the running version on its own.
+   While it waits, the card shows "Waiting to soak until ...". The wait gives the publisher
+   and others time to notice a stolen key or a bad release and revoke the key before it reaches
+   your site. You can approve a waiting update early. Rejecting a release, or staging it for
+   review for any other reason, resets its wait.
+
+A version that has just been activated is on **probation** for a short time, about ten minutes
+by default. If it crashes or times out repeatedly during that time, Corlith rolls it back to the
+version it replaced. The failed version is staged for review. The card shows "Rolled back
+automatically" with the reason, and the audit log records it.
+
+You can also move between installed versions yourself with the version list: **activate** one,
+or **roll back** to the one before. A version that needs review stays off until you enable it
+again. The list shows what switching would remove.
+
+### Disable and uninstall
+
+**Disable** stops a plugin and removes its hooks and permissions, but keeps its grants.
+**Uninstall** deletes the plugin, all its versions, its stored data, its settings and every
+role's grants of its permissions. A plugin you cannot disable because other plugins depend on it
+says so.
+
+For a **security-critical** plugin, disabling or uninstalling removes protection, so you must
+confirm each restriction that goes away, enter your password, and be a full administrator. The
+confirmation is tied to the version you were shown. If the plugin was upgraded since, you are
+asked again.
+
+### When a publisher key is revoked
+
+If a publisher's key is stolen or the publisher is no longer trusted, an administrator can
+**revoke** it (full authority, password required, with a reason). This is permanent.
+Everything signed with that key stops, and nothing it signed installs or runs again.
+
+A **security-critical** plugin signed with a revoked key is **held**. It stays installed and its
+restrictions keep denying, so a plugin that guarded content does not simply vanish and open that
+content to everybody. You then choose:
+
+- **Disable or uninstall** it, confirming each restriction that goes away.
+- **Recover** an earlier installed version of it, despite the revoked key. You must name the
+  version and its recorded contents digest, tick each restriction the older version would
+  remove, give a reason, and enter your password. The decision is an exemption for exactly those
+  contents. It is audited.
+
+### Ledger warnings
+
+The Plugins page may warn that the publisher ledger is **not authenticated**, or that a ledger
+key is **waiting to be adopted** or that the ledger was **tampered with**. These are things
+the person who runs the server must resolve; see
+[Authenticate the plugin ledger](self-hosting.md#authenticate-the-plugin-ledger). Plugins that
+depend on the ledger are held until then.
+
+### Plugin pages
+
+A plugin can add pages. They are shown marked as third-party content. A plugin page cannot show
+a form with a password, token or card-number field.
+
+For writing plugins, see [docs/plugins/authoring.md](../plugins/authoring.md).
+
+## The assistant
+
+If the server has a model configured, **Assistant** (`/admin/assistant`, needs `assistant.use`)
+lets you describe a plugin in plain language and get a draft. It never installs or enables
+anything. A draft still goes through the same review, consent and signing rules as any other
+plugin. It sends your instructions to the configured model provider, which may cost money.
+Without a model configured, the page says the assistant is not configured. See
+[agents.md](agents.md).
+
+## Jobs and caches
+
+- **Jobs** (`/admin/jobs`, needs `jobs.administer`) shows background jobs by state and queue,
+  and the schedules. You can retry a dead or cancelled job, cancel a pending or running one,
+  and delete finished jobs. Payloads are never shown.
+- **Caches** (`/admin/caches`, needs `cache.administer`) shows what the page cache did and lets
+  you clear every cache on every server. The site is slower until it warms up again.
+
+## The dashboard
+
+The **Dashboard** (`/admin`) shows counts of content, people and plugins, recent content you may
+see, and **warnings**: things the running site found unsafe, such as requests that arrive
+through a reverse proxy nobody configured, or a plugin ledger that is not authenticated.
+Warnings are one sentence each and are normally empty. If you see one, tell whoever runs the
+server; the [self-hosting guide](self-hosting.md#start-up-checks-in-production) explains them.

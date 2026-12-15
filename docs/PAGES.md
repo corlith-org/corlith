@@ -1,0 +1,550 @@
+# Page contract
+
+The server renders a page by naming a React component and passing props. This file is the
+contract between `corlith-admin` (which produces the props) and `frontend/` (which renders
+them). Change both sides together.
+
+Conventions: JSON keys are `snake_case`; ids are UUID strings; timestamps are RFC 3339
+strings; forms submit with the Inertia client (JSON body) and receive validation errors in
+the shared `errors` prop keyed by the same field names they sent. `DELETE`/`PUT` are real
+HTTP methods. Every mutating request carries the `X-XSRF-TOKEN` header (the client does
+this automatically from the `XSRF-TOKEN` cookie).
+
+## Shared props (present on every page)
+
+```ts
+interface SharedProps {
+  site: { name: string };
+  auth: {
+    user: { id: string; username: string; email: string } | null;
+    roles: string[];
+    permissions: string[];   // empty for admins; check is_admin first
+    is_admin: boolean;
+  };
+  errors: Record<string, string>;        // first message per field; {} when valid
+  old?: Record<string, unknown>;         // previous form input; only after a validation failure
+  menu: MenuItem[];                      // admin navigation, already filtered by access
+}
+interface MenuItem { label: string; href: string; icon?: string; children?: MenuItem[] }
+```
+
+Flash messages are not a prop. They arrive on the page object itself (Inertia's page-level
+`flash`) as `page.flash.messages: { level: "success" | "info" | "warning" | "error";
+message: string }[]` and are shown once.
+
+A failed CSRF check renders the `Error` page with status 403.
+
+## Shared shapes
+
+```ts
+interface Paginated<T> { items: T[]; total: number; limit: number; offset: number }
+interface FieldDefinition {
+  name: string; label: string; description: string;
+  field_type: string;            // text | long_text | formatted_text | integer | decimal
+                                 // | boolean | datetime | email | url | list
+                                 // | entity_reference | json | file | image | <custom>
+  required: boolean;
+  cardinality: number | null;    // null = unlimited; 1 = single value
+  settings: Record<string, unknown>;   // e.g. { max_length }, { allowed_values: string[] },
+                                       // { target_type, target_bundles,
+                                       //   on_delete: "restrict" | "set_null" | "cascade" },
+                                       // { allowed_formats?: string[] } (formatted_text)
+}
+interface Bundle {
+  entity_type: string; name: string; label: string; description: string;
+  fields: FieldDefinition[];
+}
+interface EntitySummary {
+  id: string; entity_type: string; bundle: string; title: string;
+  published: boolean; owner: string | null;   // owner username
+  updated_at: string;
+}
+interface Entity extends EntitySummary {
+  revision_id: string; created_at: string;
+  fields: Record<string, unknown>;   // single value, or array when cardinality != 1
+}
+// A `formatted_text` value: what the author wrote and its format's machine name. Sent and
+// stored as is; never rendered markup.
+interface FormattedTextValue { value: string; format: string }
+// Markup the server's text formats rendered and sanitised. Safe ONLY as the content of an
+// element: the frontend renders it with `components/FormattedText` (the one place it inserts
+// markup; a lint rule and a test keep it the only one), never in an attribute, a title, a
+// meta tag or a script. It is an object so that it cannot be passed where a string goes.
+interface SafeHtml { safe_html: string }
+interface TextFormatChoice { name: string; label: string; permitted: boolean }
+```
+
+## Pages
+
+| Component | Route | Props | Actions |
+|---|---|---|---|
+| `Auth/Login` | `GET /login` | `{ accounts: { registration: boolean; password_reset: boolean } }` (which links the page offers: "Create an account" to `/register` only while sign-up is open, "Forgot your password?" to `/forgot-password` only while password reset is on) | `POST /login { identifier, password }` (every failure is `errors.identifier`: one uniform message for unknown account / wrong password / blocked, or "Too many attempts. Try again in N minutes." when throttled — the same for known and unknown identifiers); `POST /logout` |
+| `Auth/Register` | `GET /register` (only while `accounts.registration = "open"`; otherwise this and every route below answer exactly like an unknown URL, 404) | `{}` | `POST /register { email }` — the address only: no password and no username (both are chosen from the mailed link, so nobody can plant either on someone else's address, and whether a username is free can never depend on another address; seventh review X1). Shape errors (`email`, including an address in a compatibility form such as full-width letters) are reported; everything else is **identical** whether or not the address has an account: a 302 to `/login` with the flash "If that address can be used, we have sent a message to it. Open the link in it to confirm the address and choose your username and password." — and the same database writes (one queued request, nothing else; what differs is only the message the address's owner receives). A client over its mail budget gets the same flash plus " You have made many requests: wait about N minute(s) before asking again." and nothing is written. Served only through `corlith_mail::AccountRequests`; the client the budgets count is the proxy-aware address |
+| `Auth/Verify` | `GET /verify?token=` (registration open only) | `{ token: string }` — the token of the link when it looks like one (`<uuid>.<64 hex>`), else `""`; the page removes the query from the address bar. Sent with `Cache-Control: no-store` and `Referrer-Policy: no-referrer` | `POST /verify { token, username, password, password_confirmation }` (the token travels in the body, never the URL; the page asks for the username first). Success: 302 to `/login` with the flash "Your address is confirmed and your password is set. You can log in." — **nobody is logged in**; the account carries the chosen username. Errors, shown on the same page (a 302 back to `/verify?token=…` with the token only if it is token-shaped; the page sends no `Referer`, so there is no "back"): `password_confirmation` ("does not match the password", the token is not used up), `token` (one message, "is invalid or has expired", for a token that is unknown, malformed, wrong, expired or already used — checked before anything else, so only a link's holder learns about usernames; the page then shows "The link is invalid or has expired" with a link to ask for a new one; also "has been tried too many times; wait a while and try again" past the redemption budgets, per client and per link, and "is being used by another request; try again in a moment" while another request redeems the same link — for these two the page keeps the form and shows the reason), `username` (shape, or "is already taken"; the token is not used up), `password` (the auth crate's policy, the token is not used up). Audited as `user.verify_email` by the token holder, without the token |
+| `Auth/ForgotPassword` | `GET /forgot-password` (only with a mail transport and `accounts.password_reset`, default on; else 404 like an unknown URL) | `{}` | `POST /forgot-password { email }` (an email address, not a username: finding the account of a username on the request path would make the work depend on whether it exists). A malformed address is `errors.email`; otherwise the answer and the writes are identical for every address: a 302 to `/login` with the flash "If an account uses that address, we have sent a message to it with a link to choose a new password." (plus the wait hint when over the client's budget). Only an active account with a confirmed address receives a link |
+| `Auth/ResetPassword` | `GET /reset-password?token=` (same condition) | `{ token: string }` (as `Auth/Verify`; `no-store`, `no-referrer`) | `POST /reset-password { token, password, password_confirmation }` — as `Auth/Verify` (no username), with the flash "Your password was changed. Log in with the new password." Success ends **every** session of the account (its credential epoch moves on), voids its other links, is audited as `user.password_reset`, and mails the owner a "your password was changed" notice; nobody is logged in |
+| `Admin/Dashboard` | `GET /admin` | `{ stats: { content: number; users: number; plugins: number }, recent: EntitySummary[], warnings: string[] }` (`warnings`: configuration the running site found unsafe, one sentence each and empty normally — requests that arrive from a private or loopback address carrying `X-Forwarded-For` or `Forwarded` while `http.trusted_proxies` is empty, so every visitor shares one client address; the page shows them as a warning notice; `/healthz` lists the same as `warning:` lines after `ok`) | — |
+| `Admin/Content/Index` | `GET /admin/content/{type}?bundle=&status=&q=&offset=` | `{ entity_type: string, bundles: Bundle[], items: Paginated<EntitySummary>, filters: { bundle: string; status: string; q: string } }` (only what the user may view, counted the same way: see "Entity lists" below) | `DELETE /admin/content/{type}/{id}`; refused because a `restrict` reference points at it → 303 to `Admin/Content/References` with an error flash |
+| `Admin/Content/References` | `GET /admin/content/{type}/{id}/references` (needs view access to the item) | `{ entity: EntitySummary, referrers: { id: string; entity_type: string; bundle: string; title: string; field: string; edit_url: string \| null }[], hidden: number }` — referrers the user may not view are only counted in `hidden`; `edit_url` only where the user may edit | — |
+| `Admin/Content/Form` | `GET /admin/content/{type}/new/{bundle}?form=`, `GET /admin/content/{type}/{id}/edit?form=` | `{ bundle: Bundle, entity: Entity \| null, entry_form: EntryFormOffer, terms: FormTerms, text_formats: TextFormatChoice[] }` (`entry_form`: the entry form `?form=` names, default `default` — the components it offers in order, each with its control, settings, label, help, placeholder, requiredness and section, its sections, and the forms to switch to; a field it does not offer is not shown; `terms`: per field with a term input, the term set and the terms the user may view, and whether the user may add one by name) (`text_formats`: every text format, `permitted` when the user holds its `text.format.<name>.use`; a `formatted_text` field offers the permitted ones among its `allowed_formats`, and shows a stored value's other format without offering it) | `POST /admin/content/{type}/new/{bundle}` or `PUT /admin/content/{type}/{id}` with `{ title, published, fields, revision_id?, entry_form? }` (held to the entry form: a field it does not offer keeps its stored value, a value sent for it is ignored; a field it requires must have a value, `fields.<name>` "is required"; an unknown form is 404; a term input with `create_new` takes `{ "new": "<name>" }` items, which become terms when the user holds `term.<set>.create`, else `fields.<name>`) (a `formatted_text` value is `FormattedTextValue`; a format that does not exist, that the user may not use, or text over its limits is an error on `fields.<name>` — a value exactly as already stored is kept without the permission); `POST /admin/text/preview { format, value }` (plain `fetch`, JSON, `X-XSRF-TOKEN`; needs `admin.access` and the format's permission, else 403; at most a burst of 10 and then one every 2 s per account, else 422 on `value`; an unknown format is 422 on `format`) answers `{ html: SafeHtml }`, shown through `FormattedText` |
+| `Admin/Content/Revisions` | `GET /admin/content/{type}/{id}/revisions` | `{ entity: EntitySummary, revisions: { id: string; title: string; author: string \| null; message: string; created_at: string; current: boolean }[] }` | `POST /admin/content/{type}/{id}/revisions/{revision}/revert` |
+| `Admin/Structure/Index` | `GET /admin/structure` | `{ entity_types: { name: string; label: string; bundles: Bundle[] }[] }` | `DELETE /admin/structure/{type}/{bundle}` |
+| `Admin/Structure/Form` | `GET /admin/structure/{type}/new`, `GET /admin/structure/{type}/{bundle}/edit` | `{ entity_type: string, bundle: Bundle \| null, field_types: { name: string; label: string }[] }` | `POST /admin/structure/{type}` or `PUT /admin/structure/{type}/{bundle}` with a full `Bundle` (fields in order); `POST /admin/structure/{type}/{bundle}/rename { new_name }` (entities, permissions and every role's grant of them move with the bundle; 302 to the renamed bundle's edit page; errors: `new_name`) |
+| `Admin/People/Index` | `GET /admin/people?q=&offset=` | `{ users: Paginated<{ id: string; username: string; email: string; status: "active" \| "blocked" \| "pending"; roles: string[]; last_login_at: string \| null }>, filters: { q: string }, registration_open: boolean }` (a `pending` user is a sign-up whose address is not confirmed yet; it cannot log in, carries a placeholder username (`pending-<id>`) until its link's holder chooses one, cannot be given roles, and is deleted when its link expires or at the latest three days after it was created, also once sign-up is closed; `registration_open`: the site's sign-up is open, so a link can be sent again; the resend button is labelled with the address) | `DELETE /admin/people/{id}`; `POST /admin/people/{id}/resend-verification` (`user.administer`; only a pending sign-up, 409 otherwise and 409 while sign-up is closed; sends a fresh link to the stored address through the same request path as the public form — the old link stops working — and is audited as `user.resend_verification`, twice: `attempted` and `completed`) |
+| `Admin/People/Form` | `GET /admin/people/new`, `GET /admin/people/{id}/edit` | `{ user: { id; username; email; status; roles } \| null, roles: { name: string; label: string }[] }` | `POST /admin/people` or `PUT /admin/people/{id}` with `{ username, email, status, roles, password? }` (a non-administrator may change only accounts whose every role they could assign themselves, and assign only such roles: otherwise 403; a new address, status, role set or password ends the account's sessions and links, and a new address is unconfirmed until verified) |
+| `Admin/People/Permissions` | `GET /admin/people/permissions` | `{ roles: { name: string; label: string; is_admin: boolean }[], permissions: { id: string; title: string; description: string; restricted: boolean; provider: string; unavailable: Record<string, string> }[], grants: Record<string, string[]>, confirm_restricted_roles: string[] }` — `unavailable` maps a role name to why the permission can never be granted to it (restricted permissions are never granted to `anonymous`); newly granting a restricted permission to a role in `confirm_restricted_roles` (`authenticated`) needs `confirm_restricted: true` | `PUT /admin/people/permissions { grants, confirm_restricted? }` (errors: `grants.<role>`, `grants`, `confirm_restricted`) |
+| `Admin/People/Roles` | `GET /admin/people/roles` | `{ roles: RoleRow[], can_set_admin: boolean }` | `DELETE /admin/people/roles/{role}` (built-in roles refused with 409) |
+| `Admin/People/RoleForm` | `GET /admin/people/roles/new`, `GET /admin/people/roles/{role}/edit` | `{ role: RoleRow \| null, can_set_admin: boolean }` | `POST /admin/people/roles { name, label, weight, is_admin }` or `PUT /admin/people/roles/{role} { label, weight, is_admin }` (only administrators change `is_admin`; errors: `name`, `label`, `is_admin`) |
+| `Admin/Plugins/Index` | `GET /admin/plugins` | `{ plugins: PluginInfo[], allow_unsigned: boolean, max_upload_bytes: number, publisher_keys: PublisherKey[], ledger_authenticated: boolean, ledger_adoption_pending: boolean }` (`ledger_authenticated` false: no `plugins.ledger_key` vouches for the publisher ledger — the page warns; `ledger_adoption_pending` true: a key is set but the ledger has entries beyond the exported head, so it was not adopted and plugins are held until an operator runs `corlith plugin ledger-adopt` — the page warns) | `POST /admin/plugins` (multipart, field `package`); `POST /admin/plugins/{id}/enable { capabilities: string[], consent_sha256, password }` (the consent digest — package and signer — the dialog showed: a different one is refused on `plugin`; `password` is the acting user's current password — step-up, refused on `password` when missing, wrong or throttled; a non-administrator may grant only capabilities whose permissions it holds — `entity:read:<type>` ↔ both view permissions of the type, `entity:write:<type>` ↔ create, edit-any and delete-any of every bundle of the type, `log` and `kv` ↔ none, anything else administrators only — refused on `capabilities`); `POST /admin/plugins/{id}/approve { version, capabilities: string[], consent_sha256, password, acknowledge_removed: string[] }` (the staged update's digest; the same step-up and capability rule; `acknowledge_removed` must equal, as a set, the candidate's `removed_restrictions` — the restrictions approving it removes from the running version — else a validation error on `acknowledge_removed` naming them; the audit record `plugin.approve` lists them; `enable` takes the same `acknowledge_removed` against `PluginInfo.removed_restrictions`, and the consent dialogs list them first, "This change removes these restrictions: …", with a checkbox each); `POST /admin/plugins/{id}/reject` (discard the staged update); `PUT /admin/plugins/{id}/settings { settings, password? }` (for a plugin whose `removal` list is not empty the settings can lift its restrictions: full administrator authority, 403 otherwise, and `password` — the acting administrator's current password, refused on `password` when missing, wrong or throttled); `POST /admin/plugins/{id}/disable { confirm_restrictions: string[], confirm_version?, confirm_consent_sha256?, password? }` and `DELETE /admin/plugins/{id} { … }` (for a security-critical plugin — one whose `removal` list is not empty — removing its restrictions needs full administrator authority, 403 for anyone else, and `password`, the acting administrator's current password, refused on `password` when missing, wrong or throttled; the client disables the buttons for a non-administrator; for a security-critical plugin `confirm_restrictions` must equal its `removal` list as a set — the client ticks each item — and the confirmation is bound to `removal_version` and `removal_consent_sha256` as shown (`confirm_version`, `confirm_consent_sha256`): a missing or wrong restriction list is a validation error on `confirm_restrictions` naming the items, also for a missing body, a missing version one on `confirm_version`, and a confirmation for another version or other contents than the installed ones — for example after an upgrade — is refused on `plugin`; for any other plugin `[]` or no body); `POST /admin/plugins/keys/revoke { key, reason, password }` (administrators only, 403 otherwise, and the client offers it only when `auth.is_admin`; `password` is the acting administrator's current password; errors: `key` — not 64 hex digits, `reason` — empty, `password` — missing, wrong or throttled; on success a flash and a redirect to `/admin/plugins`. Permanent: nothing the key signed installs or runs, every plugin it signed stops, and security-critical ones are held — still denying — until disabled or uninstalled); `POST /admin/plugins/{id}/recover { version, contents_sha256, accept_removed: string[], reason, password }` (administrators only, 403 otherwise, and the client offers it only when `auth.is_admin` and `recoverable` is not empty, on a held plugin: run an earlier installed version despite its revoked signer; `contents_sha256` is the version's recorded digest and `accept_removed` equals its `removes` as a set, else refused on `plugin`; errors: `version` — not installed, `reason` — empty, `password` — missing, wrong or throttled; through the authority gate, audited as `plugin.recover` with the manager's record); `POST /admin/plugins/{id}/activate { version }`; `POST /admin/plugins/{id}/rollback` (the version list shows what switching removes in `versions[].removes`, behind a confirmation). A refused change (enabled dependents, unmet dependencies, no previous version, nothing staged) is a validation error on `plugin` (`version` for an unknown or malformed version). An upload or version switch that needs review is staged beside the running version (which keeps running), flashed as a warning; after a switch the client opens the update's consent dialog. A staged update that only waits for the site's minimum release age (`plugins.release_age`) carries `soak_until` ("Waiting to soak until …"; the server activates it once it has soaked, audited as `plugin.promote_soaked`, and an administrator may approve it earlier); one that is a version the system rolled back after it failed its probation carries `rolled_back` ("Rolled back automatically: …"; audited as `plugin.probation_failed`) |
+| `Admin/Plugins/Page` | `GET /plugins/{id}/{*path}` | `{ plugin: { id: string; name: string }, document: UiDocument }` (shown marked as third-party content; a document whose form has a non-hidden field named or labelled like a secret — password, token, PIN, card number, … — is refused by the server and not rendered by the client) | forms inside the document post to plugin routes; a plugin rejecting the input (its `invalid` error) sends the visitor back with the message in `errors.form`, a plugin `not_found` is a 404, any other plugin failure the `Error` page (500) |
+| `Admin/Config/Index` | `GET /admin/config` (also the answer to the import preview) | `{ site_settings: { name: string; front_page_bundle: string }, export_available: boolean, import_preview: ImportPreview \| null, max_archive_bytes: number }` | `PUT /admin/config { name, front_page_bundle }`; `GET /admin/config/export` (a `.tar.gz` download of `<name>.yml` files, not an Inertia page); `POST /admin/config/import/preview` (multipart `archive`; renders this page with `import_preview`, nothing changes); `POST /admin/config/import` (multipart `archive`, `digest` from the preview, `password` = the acting user's current password; applies all or nothing; errors: `archive`, `password`). Namespaces: an archive holds `system.site` (needs `config.administer`), `bundle.*`, `presentation.*` and `entry_form.*` (`structure.administer`; a presentation or entry form that does not fit the bundle it names — from the archive or stored — is an `archive` error), `plugin.<id>.<key>` (`plugin.administer`; the plugin must be installed) and `text.format.*` (`text.administer`; a format that would keep more needs full authority, else 403); a document of a namespace the user does not administer refuses the import with 403, an unknown or site-local document (`system.module.*`) is an `archive` error; the export contains only what the user administers; a secret setting is exported and shown as `[secret: kept as stored]`, and sending that back keeps the stored value |
+| `Admin/Audit/Index` | `GET /admin/audit?action=&source=&q=&offset=` (restricted `audit.view`) | `{ entries: Paginated<{ id: string; seq: number \| null; at: string; source: string; actor_kind: string; actor_id: string \| null; actor_name: string; action: string; target_kind: string; target: string; summary: unknown; ip: string \| null; session: string \| null }>, filters: { action: string; source: string; q: string }, actions: string[], sources: string[], chain: { intact: boolean; problem: string \| null; records: number; unchained: number; head_seq: number \| null; head_hash: string \| null } }` — every authority change (accounts, credentials, roles, grants, configuration imports, plugin trust and consent, content structure, text formats), newest first, with where it came from (`ip`, and `session`: a digest, never the id) and the verification of the hash chain (`chain`); `action` filters by family (`user.`, `role.`, `config.`, `plugin.`, `bundle.`, `job.`, `cache.`, `mail.`, `text.`, `paths.`, `redirect.`, `menu.`, `media.`, `display.`), `source` is one of `admin`, `cli`, `import`, `system`, `self-service`, `plugin`, `q` searches the actor's name and the target | — |
+| `Admin/Jobs/Index` | `GET /admin/jobs?state=&queue=&type=&offset=` (restricted `jobs.administer`) | `{ counts: { queue: string; state: JobState; count: number }[], queues: string[], states: JobState[], jobs: Paginated<JobRow>, filters: { state: string; queue: string; type: string }, schedules: ScheduleRow[], metrics: { succeeded: number; retried: number; dead: number; recovered: number; schedules_fired: number } }` where `JobState` is `"pending" \| "running" \| "succeeded" \| "dead" \| "cancelled"`, `JobRow` is `{ id: string; queue: string; job_type: string; state: JobState; priority: number; attempts: number; max_attempts: number; run_at: string; created_at: string; updated_at: string; started_at: string \| null; finished_at: string \| null; lease_expires_at: string \| null; locked_by: string \| null; unique_key: string \| null; producer: string; last_error: string \| null; cancel_requested: boolean; summary: unknown; payload_erased: boolean; payload_bytes: number }` and `ScheduleRow` is `{ name: string; spec: string; next_at: string \| null; last_fired_at: string \| null; registered: boolean }` — the background job queue. A job is shown only through its own redacted `summary` and its redacted, bounded `last_error`: the payload is never sent. `state` ignores unknown values, `queue` and `type` are exact matches, `metrics` count this server process since it started | `POST /admin/jobs/{id}/retry` (a dead or cancelled job runs again from its first attempt; 409 for any other state and for a job whose payload was erased); `POST /admin/jobs/{id}/cancel` (a pending job is cancelled at once, a running one is asked to stop; the flash says which); `POST /admin/jobs/purge { state: "succeeded" \| "dead" \| "cancelled", older_than_hours: number, queue?: string }` (deletes finished jobs; other states and unknown values are validation errors on `state`). Every action is audited (`job.retry`, `job.cancel`, `job.purge`), twice: a record with `summary.phase` `attempted` before it runs (the permission is checked then) and one with `completed` or `failed` after and answers with a redirect back to the page and a flash |
+| `Admin/Mail/Index` | `GET /admin/mail?offset=` (restricted `mail.administer`) | `{ transport: { kind: "smtp" \| "log" \| "custom"; configured: boolean; host: string \| null; port: number \| null; tls: "start_tls" \| "implicit" \| "none" \| null; from: string }, accounts: { registration: boolean; password_reset: boolean }, queue: { queue: string; pending: number; running: number; dead: number }, suppressions: { address: string; reason: "bounce" \| "complaint" \| "manual"; created_at: string }[], paging: { offset: number; page_size: number; more: boolean } }` — how mail is sent (never a credential: `configured` false means the log transport, which only logs, and sign-up and password reset are off), the mail queue's counts (the page links to `/admin/jobs?queue=mail&state=dead`) and the suppression list, newest first | `POST /admin/mail/suppress { email }` and `POST /admin/mail/unsuppress { email }` (an invalid address is `errors.email`; suppressed addresses are skipped by delivery; audited as `mail.suppress` and `mail.unsuppress`, twice each: `attempted`, then `completed` or `failed`) |
+| `Admin/Caches/Index` | `GET /admin/caches` (restricted `cache.administer`) | `{ cache: { backend: "none" \| "memory" \| "database" \| "chain"; pages_enabled: boolean; page_ttl_secs: number; page_http_max_age_secs: number; pending_invalidations: number \| null }, pages: { hits: number; misses: number; bypassed: number } }` — how the cache is set up and what this server process has done with public pages; `pending_invalidations` counts invalidations that failed and are retried (while any is pending nothing is served from the cache; `null`: everything is waiting for one) | `POST /admin/caches/clear` (clears every cache on every server; audited as `cache.clear`) |
+| `Admin/Media/Index` | `GET /admin/media?offset=` (`admin.access` plus `media.upload` or `media.administer`; both restricted and never held by `anonymous` or `authenticated`) | `{ files: Paginated<FileView & { owner: string \| null; usage: number }>, upload: UploadRules, all_files: boolean }` — newest first; every file with `media.administer` (`all_files`), otherwise the user's own; `usage`: how many entity fields reference it. See "Files and media" | `POST /admin/media` (the upload, below); `DELETE /admin/media/{id}` (as on `Admin/Media/Show`) |
+| `Admin/Media/Show` | `GET /admin/media/{id}` (one's own file with `media.upload`, any with `media.administer`; anything else 404) | `{ file: FileView, owner: string \| null, status: "temporary" \| "permanent", sha256: string, usage: { entity_type: string; field: string; entity: { id: string; title: string; entity_type: string } \| null }[], can_delete: boolean }` — `usage` lists every reference (`entity` only when the user may view the item); `can_delete`: nothing references it | `DELETE /admin/media/{id}`: only while nothing references it (else 303 back here with an error flash), audited `media.delete` (`attempted`, then `completed` or `failed`); 303 to `/admin/media` with a flash |
+| `Admin/TextFormats/Index` | `GET /admin/text-formats` (restricted `text.administer`) | `{ formats: { name: string; label: string; version: number; restricted: boolean; trusted_only: boolean; filters: TextFilterConfig[]; elements: number; roles: string[] }[] }` — every format; `restricted`: its permission is restricted (it keeps more than basic HTML); `roles`: the roles that may use it (administrator roles included) | — |
+| `Admin/TextFormats/Form` | `GET /admin/text-formats/{name}` (restricted `text.administer`; 404 for an unknown format) | `{ format: TextFormatConfig, restricted: boolean, roles: { name: string; label: string; is_admin: boolean; granted: boolean; unavailable: string \| null }[], universe: { elements: { name: string; attributes: string[] }[]; global_attributes: string[]; url_schemes: string[]; filters: string[]; image_hosts: string[]; max_image_dimension: number; limits_ceiling: TextLimits }, can_loosen: boolean, confirm_restricted_roles: string[] }` — `format` is the stored `text.format.<name>` document (`corlith_text::TextFormat`: `name`, `label`, `version`, `filters`, `policy` with `elements`, `global_attributes`, `url_schemes`, `classes`, `links`, `heading_ids`, `id_prefix`, `images: { hosts, max_dimension }`, `limits`, `trusted_only`); `universe` is everything a format may keep (`image_hosts` is `text.image_hosts`); `can_loosen`: the user may make it keep more (administrators) | `PUT /admin/text-formats/{name} { label, filters, policy, limits, trusted_only }` (the version moves on; through the authority gate, audited `text.format.update` with what it widened; a change that widens needs an administrator, else 403; anything outside the universe or invalid is an error on `format`; a flash names what it widened); `PUT /admin/text-formats/{name}/roles { roles: string[], confirm_restricted? }` (the roles whose grant of `text.format.<name>.use` changes, through the same writer and rules as `PUT /admin/people/permissions`: errors `grants.<role>`, `grants`, `confirm_restricted`) |
+| `Admin/Paths/Aliases` | `GET /admin/paths?q=&offset=` (`paths.administer`) | `{ aliases: Paginated<AliasRow>, filters: { q: string }, bundles: { name: string; label: string; has_pattern: boolean }[], regenerate: RegenerateStatus \| null }` (see "Paths, menus and page metadata") | `PUT /admin/paths/{id} { path }` (a manual alias; errors `path`); `DELETE /admin/paths/{id}` (its path then redirects to the item); `POST /admin/paths/regenerate { bundle }` (`bundle` empty: every content type; a background job, its progress in `regenerate`) |
+| `Admin/Paths/Patterns` | `GET /admin/paths/patterns` (`paths.administer`) | `{ bundles: { name: string; label: string; alias: string; title: string; description: string }[], tokens: { name: string; description: string }[] }` | `PUT /admin/paths/patterns/{bundle} { alias, title, description }` (unknown tokens and unbalanced braces are errors on the field; audited `paths.pattern.update`) |
+| `Admin/Paths/Settings` | `GET /admin/paths/settings` (`paths.administer`) | `{ settings: { transliterate: boolean; case: "redirect" \| "not_found"; sitemap: boolean; robots: string }, default_robots: string, sitemap_url: string, robots_url: string }` | `PUT /admin/paths/settings { transliterate, case, sitemap, robots }` (errors `robots`; audited `paths.settings.update`) |
+| `Admin/Redirects/Index` | `GET /admin/redirects?q=&offset=` (`redirects.administer`) | `{ redirects: Paginated<RedirectRow>, filters: { q: string }, statuses: number[], can_external: boolean }` (`can_external`: the user holds the restricted `redirects.external`) | `POST /admin/redirects { source, target, status }`, `PUT /admin/redirects/{id} { source, target, status }` (errors `source`, `target`, `status`; an external target needs `redirects.external`, else 403); `DELETE /admin/redirects/{id}`; `POST /admin/redirects/prune { unused_days }` (deletes automatic redirects unused for that many days, 1–3650; errors `unused_days`). Audited `redirect.create`, `redirect.update`, `redirect.delete`, `redirect.prune` |
+| `Admin/Menus/Index` | `GET /admin/menus` (`menus.administer`) | `{ menus: { name: string; label: string; links: number; built_in: boolean }[] }` | `POST /admin/menus { name, label }` (errors `name`, `label`; 302 to the new menu's form); `DELETE /admin/menus/{name}` (`main` and `footer` cannot be deleted: 409). Audited `menu.create`, `menu.delete` |
+| `Admin/Menus/Form` | `GET /admin/menus/{name}` (`menus.administer`; 404 for an unknown menu) | `{ menu_definition: { name: string; label: string; links: MenuLinkInput[] }, limits: { max_depth: number; max_links: number }, items: Record<string, { title: string; path: string; published: boolean }> }` (`items`: the content items the menu links to, for their labels) | `PUT /admin/menus/{name} { label, links: MenuLinkInput[] }` (the whole tree; errors `label`, `links`, `links.<link id>`; audited `menu.update`) |
+| `Admin/Assistant` | `GET /admin/assistant` | `{ configured: boolean, draft: PluginDraft \| null }` | `POST /admin/assistant/stream { instructions, plugin_id }` (streamed, see below); `POST /admin/assistant` (same input, no progress, answers with this page) |
+| `Site/Home` | `GET /?offset=` (an offset is moved to the start of the page it falls in and is at most the last page: `?offset=1000000` is the last page, never an empty one) | `{ items: Paginated<Entity>, displays: Record<string, RenderTree>, markup: Record<string, SafeHtml>, media: Record<string, FileView>, urls: Record<string, string> }` (see "Caching of public pages"; `displays`: item id → its render tree in the `summary` presentation; `markup`, `media`, `urls`: see "Presentations, entry forms and render trees"; each item's `fields` hold only the fields the visitor may see that its tree shows, reference values only for the items the tree shows) | — |
+| `Site/Entity` | `GET /content/{id}` (`content` items only; another type is 404) | `{ bundle: Bundle, entity: Entity, display: RenderTree, markup: Record<string, SafeHtml>, media: Record<string, FileView>, urls: Record<string, string> }` (`display`: the item in its `full` presentation, which the page shows; `entity.fields` holds the source of the fields the visitor may see that the tree shows (a field hidden in the presentation is in no prop), which the frontend never renders as markup; `media`: the files of those fields, see "Files and media") | — |
+| `Site/Term` | `GET /term/{id}?offset=` (a term the visitor may view; anything else 404; offsets as on `Site/Home`, 20 items a page) | `{ term_set: Bundle, term: Entity, display: RenderTree, children: TermNode[], items: Paginated<Entity>, displays: Record<string, RenderTree>, markup, media, urls, layout }` — the term in `full`, the terms directly below it the visitor may view, and the published content items that reference it through a term reference field, restricted in the query to what the visitor may view (`items.total` counts only those) and each in `summary`. Cached for visitors who are not signed in like the other public pages | — |
+| `Admin/Content/Show` | `GET /admin/content/{type}/{id}?presentation=` (view access) | `{ entity: EntitySummary, bundle: Bundle, presentation: string, presentations: { name: string }[], display: RenderTree, markup, urls, media, editable: boolean }` — the item as the presentation (default `full`) shows it to the user, with their field access | — |
+| `Admin/Display/Index` | `GET /admin/structure/{type}/{bundle}/display` (`structure.administer`) | `{ bundle: Bundle, presentations: { name: string; customised: boolean }[], entry_forms: { name: string; customised: boolean }[], max_documents: number }` (`full`, `summary` and `default` always listed first) | `DELETE` of a presentation or entry form (below) |
+| `Admin/Display/Presentation` | `GET /admin/structure/{type}/{bundle}/presentations/{name}` (`structure.administer`; an unknown custom name is 404) | `{ bundle: Bundle, document: { name, label, components: PresentationComponent[], hidden: string[], sections: DisplaySection[] }, customised: boolean, built_in: boolean, presenters: Record<string, { name: string; label: string }[]>, image_styles: string[] }` — every field placed: the stored components, then fields added since with their defaults; `presenters`: per field, those that can show it | `PUT …/presentations/{name} { label, components, hidden, sections }` (creates a custom one under a new name; unknown keys are refused; errors keyed `label`, `components.<field>[.presenter\|.settings\|.section]`, `hidden.<field>`, `sections.<name>.label`, `name`; through the authority gate, audited `display.presentation.update`); `DELETE …/presentations/{name}` (a built-in one back to its default, a custom one deleted; audited `display.presentation.reset`) |
+| `Admin/Display/EntryForm` | `GET /admin/structure/{type}/{bundle}/entry-forms/{name}` (`structure.administer`) | `{ bundle: Bundle, document: { name, label, components: EntryFormComponentDefinition[], hidden: string[], sections: DisplaySection[] }, customised: boolean, built_in: boolean, inputs: Record<string, { name: string; label: string; control: InputControl }[]> }` | `PUT …/entry-forms/{name} { label, components, hidden, sections }` (as presentations; also `hidden.<field>` "is required and cannot be hidden from a form"; audited `display.entry_form.update`); `DELETE …/entry-forms/{name}` (`display.entry_form.reset`) |
+| `Admin/Terms/Index` | `GET /admin/terms` (`admin.access`) | `{ term_sets: { name: string; label: string; description: string; hierarchical: boolean; can_create: boolean }[], can_administer: boolean }` | `POST /admin/terms { name, label, description }` (`structure.administer`: a `term` bundle with the `parent` and `weight` fields, through the gate like every bundle; errors `name`, `label`; 302 to the set's tree) |
+| `Admin/Terms/Tree` | `GET /admin/terms/{set}` (`admin.access`) | `{ term_set: Bundle, tree: TermNode[], hierarchical: boolean, max_depth: number, can_create: boolean, can_edit: boolean }` — the terms the user may view, siblings by weight then title (a term whose parent is not visible, or whose ancestry loops, is at the top level) | `PUT /admin/terms/{set} { tree: { id, parent, weight }[] }` (the whole arrangement, checked first: terms of this set, no cycle, at most `max_depth` levels; then each moved term is saved with the user's own edit access, a revision each; errors on `tree`) |
+| `Admin/Account/Tokens` | `GET /admin/account/tokens` (`admin.access`; every response `no-store`) | `{ tokens: ApiTokenRow[], scopes: { id: string; title: string }[], can_create: boolean, api_enabled: boolean, lifetime: { default_days: number; max_days: number }, created: { token: string; record: ApiTokenRow } \| null }` — the signed-in account's own API tokens, never their secrets (`ApiTokenRow`: `{ id, prefix, name, owner: { id, username }, scopes: string[] \| null, created_at, expires_at, last_used_at, revoked_at, state: "active" \| "expired" \| "revoked" }`); `scopes`: the permissions the account holds; `created`: the token just made, in this one response | `POST /admin/account/tokens { name, expires_in_days?, scopes?, password }` (`api.tokens.own`; the password again under the step-up budget; errors `name`, `expires_in_days`, `scopes`, `password`; answers this page with `created`, never a redirect or a flash; audited `api.token.create`); `DELETE /admin/account/tokens/{id}` (one's own only, another's is 404; audited `api.token.revoke`) |
+| `Error` | any failure | `{ status: number, message: string }` | — |
+
+### Files and media
+
+*Wired for trusted roles, awaiting independent verification* (`crates/corlith-media`,
+`corlith_kernel::media`).
+
+```ts
+interface FileView {
+  id: string; filename: string;          // a sanitised display name, never a path
+  mime: string;                          // the sniffed type: the only one ever served
+  size: number; width: number | null; height: number | null;
+  visibility: "public" | "private";
+  image: boolean;                        // a raster image (shown inline; image fields take only these)
+  url: string;                           // `/files/<id>`: checked on every request
+  styles: Record<string, string>;        // signed URLs of the site's image styles (raster images);
+                                         // a private file's expire after an hour
+  created_at: string;
+}
+interface UploadRules {
+  allowed: boolean;                      // the user holds `media.upload`
+  max_bytes: number;                     // `media.upload.max_bytes`, at most the request body limit
+  types: string[]; extensions: string[]; // accepted types and their extensions (the `accept` list)
+  url: string;                           // where to upload: `/admin/media`
+}
+// Values of `file` and `image` fields (settings: `allowed_types`, `max_size`, and for images
+// `max_width`, `max_height`, `alt_required` — default true):
+interface FileValue { file_id: string; description?: string }
+interface ImageValue { file_id: string; alt?: string; title?: string }
+```
+
+**Uploading.** `POST /admin/media` is a plain same-origin request (`XMLHttpRequest`, so the
+page can show progress): `multipart/form-data` with an optional `visibility` part (`public`,
+the default, or `private`) **before** the `file` part, the session cookie, `X-XSRF-TOKEN` and
+`Accept: application/json`. It needs `admin.access` and `media.upload` (403 otherwise, before
+the body is read). Success is `201 { file: FileView }`; a refused file is `422` with the usual
+JSON error report and the reason on `fields.file` (type not allowed, contents that do not match
+the name or the declared type, an SVG outside the strict allow-list, an image too large or
+malformed, active content, the scanner's refusal, the quota); too many uploads at once for the
+account, the client address or the site is `409` ("try again shortly"); a body over the site's
+limit is `413`. The file is stored under a generated key; what is stored is what the pipeline
+produced (images are re-encoded without their metadata). Every attempt is audited
+`media.upload` (`attempted`, then `completed` with the file's id, type, size and digest, or
+`failed`); the audit page's action families include `media.`.
+
+**Content form.** `Admin/Content/Form` also carries `media: Record<string, FileView>` (the files
+its file and image fields reference, by id) and `upload: UploadRules`. A `file` or `image` input
+uploads through `POST /admin/media` (showing progress), then puts the new id into the value;
+an image needs its alt text unless the field says otherwise (`fields.<name>` errors: a file
+that does not exist, someone else's upload — only one's own or unowned files can be attached —,
+a type, size or dimensions the field does not take, missing alt text).
+
+**Serving.** `GET /files/<id>` (not an Inertia page) sends the stored bytes with the stored
+type, `X-Content-Type-Options: nosniff`, `Content-Security-Policy: default-src 'none'; sandbox`
+and `Content-Disposition: inline` only for raster images, audio, video and plain text
+(`attachment` for everything else, SVG and PDF included); ranges and conditional requests
+work. A public file is `Cache-Control: public, max-age=<media.serve.public_max_age>` (unless the
+response sets a cookie, as for a first-time visitor: then `no-store`). A private file is
+`private, no-store`, and is sent only with a valid signed URL or to a user who owns it,
+administers media or may view an item that references it — anyone else gets the same 404 as
+for a file that does not exist. `GET /files/styles/<style>/<id>?expires=&sig=` sends a
+derivative the site signed (generated by the `media.derive` job after the upload, or on the
+first request, within the image limits).
+
+**Public pages.** `Site/Entity` also carries `media: Record<string, FileView>` (the files its
+file and image fields show). A page that shows a private file is never cached and is sent
+`no-store`; formatted text may show same-site images (`/files/<id>`) under the text formats'
+image rules.
+
+### Caching of public pages
+
+`Site/Home` and `Site/Entity` are cached for visitors who are not signed in. What is cached is the
+page's own props (`items`, or `bundle` and `entity`; `markup` is rendered
+from them for every response, through the text formats' own cache, so cached props never
+hold rendered markup): the data the visitor may see, keyed by the
+URL (`Site/Home` by `offset` only; every spelling of an entity id is one entry); at most 64 variants of one path are stored per epoch, the rest are rendered without the cache. The shared props
+(`auth`, `menu`, `site`), flash messages, form errors and the CSP nonce are built for every response
+and never cached, so the page contract above is unchanged. Visitors who are signed in are always
+rendered fresh (and never receive what was cached for an anonymous visitor), and so is any page when
+a plugin is installed or a module outside the kernel subscribes to `entity.access`, `entity.load`
+or `entity.restrict_query`. The admin is never cached.
+
+The response carries `Cache-Control` and `Vary` derived from the page's cache metadata merged with
+the envelope's (it varies by user and session): never `public`, always `Vary: Cookie` (and
+`X-Inertia`), and `max-age` capped by `cache.page_http_max_age_secs` — the default 0 gives
+`no-store`, so no HTTP cache reuses a page without asking the server.
+
+### Entity lists and the reference picker
+
+Every list of entities shown to a user (`Admin/Dashboard`, `Admin/Content/Index`,
+`Site/Home`, the reference picker) is restricted in the database by the kernel's
+`entity.restrict_query` handler, with the same rule that decides single items: published
+items with `<type>.view_published`, everything with `<type>.view_unpublished`, a bundle's
+items with its `edit_any`/`delete_any`, and the user's own items with `edit_own`/
+`delete_own`. `total` therefore always counts exactly what can be listed. Restrictions of
+other modules and plugins apply to lists and detail pages alike.
+
+`entity_reference` inputs with a `target_type` are a search picker:
+`GET /admin/references?type=<target_type>&bundles=<a,b>&q=<text>` (title search) or
+`&ids=<uuid,…>` (label current values) answers JSON `{ items: { id: string; title:
+string; bundle: string; published: boolean }[] }`, at most 20, restricted like every list.
+It needs `admin.access`; an unknown type is 404.
+
+### Paths, menus and page metadata
+
+*Written, awaiting independent verification* (`crates/corlith-paths`, `corlith_kernel::paths`).
+
+**Public pages.** `Site/Home` and `Site/Entity` also carry the layout prop `layout` (built for
+every response after the page cache, never cached with the page), and `Site/Home` carries
+`urls` (item id → the address to link it with: its alias, else `/content/<id>`). Every
+component that shows a public page reads `layout` through `SiteLayout` (it is absent on the
+`Error` page, which shows no navigation then):
+
+```ts
+interface Layout {
+  canonical_url: string;                 // absolute, from `app.base_url` (never the Host header)
+  menus: Record<string, NavLink[]>;      // every menu by name (`main`, `footer`, custom ones),
+                                         // only the links this visitor may see
+  breadcrumbs: { title: string; href: string | null }[];  // Home first; the page last (href null)
+  meta: {
+    title: string; description: string;  // plain text; empty description: no tag
+    noindex: boolean;                    // `<meta name="robots" content="noindex">`
+    og: { title: string; description: string; type: "website" | "article"; url: string;
+          site_name: string };
+  };
+}
+interface NavLink {
+  id: string; title: string;             // text, never markup
+  href: string; external: boolean;       // external: http(s)/mailto/tel elsewhere
+  active: boolean; in_trail: boolean;    // the page shown / it or a link below it
+  children: NavLink[];
+}
+```
+
+The head of a public page is written with Inertia's `<Head>` from `layout.meta` (title,
+`description` when not empty, `robots` when `noindex`, `og:*`) and `<link rel="canonical"
+href={layout.canonical_url}>`: attribute values are text the renderer escapes, never
+`SafeHtml`; the server keeps only `<title>`, `<meta>` and allow-listed `<link>` elements from the
+render service, rebuilt from their parsed attributes (see "Server-side rendering"). Main navigation is a nested list in the header (`aria-current="page"` on the
+active link), the footer menu in the footer, breadcrumbs a `nav` labelled "Breadcrumb".
+
+**Addresses.** A request whose path matches no route is resolved, in this order: an alias (the
+page of its item, after the same access check as `/content/<id>`: an item the visitor may not
+view answers exactly like an unknown path, 404), a redirect (its status and `Location`; one to an
+item the visitor may not view is a 404 too), else 404. A path that differs from a stored alias or
+redirect only in spelling (letter case, percent-encoding, a trailing slash) answers 301 to the
+stored spelling (letter case: 404 instead under the `not_found` case policy). Visiting
+`/content/<id>` of an item that has an alias answers 301 to the alias. Paths whose first segment
+is a route's (`/admin`, `/login`, `/content`, …) are never aliases or redirect sources.
+`GET /sitemap.xml` (an index) and `GET /sitemap/<n>.xml` (at most 50 000 URLs each: the front
+page and every item a visitor who is not signed in may view, except `noindex` ones, at their
+canonical address) and `GET /robots.txt` are not Inertia pages; the sitemap is 404 while it is
+switched off.
+
+**Shapes used by the admin pages.**
+
+```ts
+interface AliasRow { id: string; path: string; entity_type: string; entity_id: string;
+                     title: string | null;      // null: the item no longer exists
+                     manual: boolean; updated_at: string; edit_url: string | null }
+interface RegenerateStatus { state: "queued" | "running" | "done" | "failed"; bundle: string | null;
+                             total: number; done: number; changed: number;
+                             started_at: string | null; finished_at: string | null;
+                             error: string | null }
+interface RedirectRow { id: string; source: string; target: string;  // shown: path, URL or item path
+                        target_kind: "path" | "url" | "item"; status: number; automatic: boolean;
+                        hits: number; last_used_at: string | null; created_at: string }
+interface MenuLinkInput {
+  id: string;                            // [a-z0-9_-]{1,32}, unique in the menu
+  title: string;                         // may be empty for an item link (its title is shown)
+  target: { kind: "item"; id: string } | { kind: "path"; path: string } | { kind: "url"; url: string };
+  weight: number; enabled: boolean; children: MenuLinkInput[];
+}
+```
+
+Paths in `path` and `source` are cleaned and stored in canonical form; a path that is cleaned
+to nothing, or starts with a reserved segment, is an error on the field. Redirect `target` is a
+path on this site (one leading `/`) or an `http(s)://` URL; anything else (`//host`, `/\host`,
+`javascript:`, user names in URLs, control characters) is an error on `target`. Menu link URLs
+may also be `mailto:` or `tel:`. The menu editor saves the whole tree; its order is the order of
+`links` (the editor writes `weight` as the position), and it offers move up, move down, indent
+and outdent buttons on every link, so it works with the keyboard alone.
+
+**Content form.** `Admin/Content/Form` also carries, for the `content` type: `path: { alias:
+string; manual: boolean; pattern: string }` (the item's alias, whether the author chose it, and
+the content type's alias pattern, empty when there is none), `meta: { title: string;
+description: string; noindex: boolean }`, and — only for users holding `menus.administer`, else
+`null` — `menus: { name: string; label: string; links: { id: string; title: string; depth:
+number }[] }[]` (parents to choose from) and `menu_link: { menu: string; id: string; parent:
+string | null; title: string } | null` (this item's link, if one menu has it). The form sends
+the optional `path: { alias, manual }` (`manual: false`: the alias follows the pattern and the
+title; an empty manual alias removes it), `meta: { title, description, noindex }` and `menu:
+{ menu, parent, title } | null` (`null` removes the item's link; absent: unchanged). Errors:
+`path.alias`, `meta.title`, `meta.description`, `menu`. A wanted alias another page already
+has gets a `-2`, `-3`, … suffix; the flash names the alias given.
+
+### Presentations, entry forms and render trees
+
+*Written, awaiting independent verification* (`crates/corlith-display`,
+`corlith_kernel::display`, `corlith_kernel::terms`).
+
+Pages show items through a **render tree**: the item as one presentation shows it to the viewer.
+
+```ts
+type RenderNode =
+  | { kind: "text"; text: string; multiline?: boolean }
+  | { kind: "time"; datetime: string; style: "date" | "date_time" | "relative" }
+  | { kind: "link"; href: string; text: string }          // absolute http(s) only
+  | { kind: "email"; address: string }
+  | { kind: "item"; entity_type: string; id: string; title: string; link: boolean }
+  | { kind: "markup"; key: string; field: string; index: number; summary?: number }
+  | { kind: "image"; file: string; style?: string; alt: string; title?: string }
+  | { kind: "file"; file: string }
+  | { kind: "code"; text: string };
+interface RenderField { kind: "field"; key: string; field: string; label: string;
+  label_position: "top" | "beside" | "none" | "screen_reader"; multiple: boolean;
+  values: RenderNode[]; note?: string; emphasis?: "normal" | "strong" | "muted" }
+interface RenderSection { kind: "section"; key: string; label: string; items: RenderField[];
+  note?: string; emphasis?: "normal" | "strong" | "muted" }
+interface RenderTree { entity_type: string; bundle: string; id: string; presentation: string;
+  items: (RenderField | RenderSection)[] }
+```
+
+- **Nothing in a tree is markup.** Text is shown as text; `link` only for absolute `http(s)`
+  addresses (checked again by the frontend); `item` titles only for items the viewer may view
+  (the others are removed from the tree, title and all), linked through `urls` (item id →
+  address: an alias, `/content/<id>` or `/term/<id>`); `image` and `file` name files of the
+  page's `media`. Formatted text is a `markup` node: the server renders it through its text
+  format after the page cache and sends it as `markup[key]` (`SafeHtml`), placed only by the
+  frontend's one `FormattedText` component. The frontend renders trees with one fixed set of
+  components (`components/RenderTree.tsx`); own properties only.
+- **Field access** decides what a tree, and every other prop of the page, may hold: a field
+  the viewer may not see is removed from the item's `fields`, its rendered text and its files
+  before the page is built (`entity.view_fields` hooks, hide wins; see `docs/ARCHITECTURE.md`).
+- **Caching.** Trees are part of the cached page props (they hold no rendered markup and
+  nothing that differs between visitors of one principal class); `markup` and `urls` are added
+  after the cache. A presentation change passes the authority gate, which moves the shared
+  change counter every cached page is keyed by.
+
+`EntryFormOffer` (the content form's `entry_form`):
+
+```ts
+interface OfferedComponent { field: string; input: string; control: InputControl | null;
+  settings: Record<string, unknown>; required: boolean; label: string; help: string;
+  placeholder: string; section: string | null }
+interface EntryFormOffer { name: string; label: string; components: OfferedComponent[];
+  sections: { name: string; label: string }[]; choices: { name: string }[] }
+type InputControl = "text_line" | "text_area" | "formatted_editor" | "number" | "checkbox"
+  | "date_time" | "select" | "radios" | "reference_search" | "term_select"
+  | "term_autocomplete" | "upload" | "json";
+type FormTerms = Record<string, { set: string | null; tree: TermNode[]; can_create: boolean }>;
+interface TermNode { id: string; title: string; published: boolean; weight: number;
+  children: TermNode[] }
+```
+
+### Server-side rendering (public pages)
+
+`Site/Home` and `Site/Entity` are declared with `Routes::page`: when `ssr.enabled` is set, a
+full (non-Inertia) visit posts the page object to the render service
+(`frontend/src/ssr.tsx`, `POST {ssr.url}/render`), which answers `{ head: string[], body:
+string }` with `body` = `<script data-page="app" type="application/json">…</script><div
+data-server-rendered="true" id="app">…</div>`. The server keeps only the markup inside the
+root element (refused if it contains `<script`) and the `<title>`, `<meta>` and `<link>` head
+elements; the page data script is always its own escaped copy. The browser hydrates a root
+marked `data-server-rendered` (`hydrateRoot`) and renders any other root from scratch.
+
+Rules for every component a public page renders:
+
+- Render the same markup on the server and in the browser: no `window`/`document` during
+  render, no locale- or time-zone-dependent text before hydration (`<Time>` shows UTC with a
+  fixed locale until hydrated, via `useHydrated()`), no inline `style` attributes.
+- `SafeHtml` props are rendered only by `<FormattedText html={…} />`, as the content of its
+  `div`. Meta tags and titles take text (an entity's title), never `SafeHtml`.
+- Titles and meta tags go through Inertia's `<Head>`. The title callback (`pageTitle`) gets
+  the page title already HTML-escaped and must return HTML (it escapes the site name).
+  `Site/Home` sets `description` and `og:title`; `Site/Entity` sets `description`,
+  `og:title` and `og:type`.
+- `Admin/*` and `Auth/*` pages are never rendered on the server (`Routes::page` refuses
+  `/admin…` paths). Inertia visits always get JSON.
+
+If the render service is down, slow or answers anything unexpected, the same page is sent
+with an empty `<div id="app"></div>` and rendered in the browser; `GET /healthz` adds a line
+`ssr: ok` or `ssr: unavailable` (it stays 200 while the database answers).
+
+Plugin assets: `GET /plugin-assets/{id}/{version}/{*path}` (not an Inertia page) serves a
+file of the *active* version's `assets/` with the plugin crate's hardening headers
+(`nosniff`, a `sandbox` content security policy, `Cross-Origin-Resource-Policy: same-origin`)
+and `Cache-Control: private, max-age=31536000, immutable`. It needs the same access as the
+plugin's pages (a permission of one of its `GET` routes); only passive types are served
+(images, fonts, text, CSV, JSON), anything else — and any other version — is a 404.
+
+A request body over the site's limit is answered with the `Error` page, status 413, and a
+message naming the limit (the body is read and discarded rather than the connection being
+reset; bodies far over the limit are refused with `Connection: close`).
+
+```ts
+interface PluginInfo {
+  id: string; name: string; version: string; description: string; author: string;
+  status: "installed" | "enabled" | "disabled" | "needs_review";
+  active: boolean;                                // loaded and handling hooks/requests
+  trust: PluginTrust;
+  integrity: "intact" | "modified" | "missing";   // installed files vs. install digests
+  api_version: string;                            // plugin interface it was built against
+  deprecations: string[];                         // e.g. a deprecated interface version
+  capabilities: { id: string; description: string; granted: boolean }[];
+  routes: { path: string; label: string }[];      // links into Admin/Plugins/Page
+  requires: { id: string; requirement: string; installed: string | null;
+              enabled: boolean; satisfied: boolean }[];
+  dependents: string[];                           // enabled plugins that depend on it
+  versions: { version: string; current: boolean;  // every installed version, lowest first
+              previous: boolean;                  // the rollback target
+              trust: PluginTrust; granted: string[];
+              removes: string[] }[];            // restrictions switching to it removes from the
+                                                  // running version (empty: none; the dialog lists them)
+  // The consent screen (from the plugin manager's review):
+  manifest_sha256: string;                        // shown for reference
+  consent_sha256: string;                         // consent binds to it (send it back)
+  hooks: { name: string; description: string;     // what it sees and can change
+           influences: boolean;                   // false: read only
+           problem: string | null }[];            // why it is refused
+  permissions: { id: string; title: string; description: string; restricted: boolean }[];
+  declared_routes: { method: string; path: string; permission: string }[];
+  settings: { name: string; title: string; description: string;
+              required: boolean; set: boolean;
+              kind: "string" | "integer" | "number" | "boolean";
+              value: string | number | boolean | null }[];   // what the plugin sees
+  publisher_change: { previous: string | null;    // key fingerprints (null: unsigned)
+                      current: string | null } | null;
+  sbom_components: number | null;                 // null: no SBOM in the package
+  suspended: boolean;                             // paused by the circuit breaker
+  storage: { keys: number; bytes: number;         // key/value use against the quota
+             max_keys: number; max_bytes: number } | null;
+  candidate: PluginCandidate | null;              // an update staged for review beside it
+  security_critical: boolean;                     // restricts access, listings, saves or deletions
+  held: string | null;                            // why it is held: meant to be enabled, not
+                                                  // running, its restrictions still denying
+  removal: string[];                              // what disabling/uninstalling removes, itemised
+                                                  // (empty unless security-critical); sent back
+                                                  // as `confirm_restrictions`
+  disable_warning: string | null;                 // the sentence the confirmation shows
+  removal_version: string;                        // the version `removal` describes: the confirmation is
+  removal_consent_sha256: string;                 // bound to it and its digest (sent back as
+                                                  // `confirm_version`, `confirm_consent_sha256`)
+  removed_restrictions: string[];                 // restrictions enabling this version removes (its recent
+                                                  // versions had them, it does not); each acknowledged
+                                                  // as `acknowledge_removed`
+  recoverable: RecoverableVersion[];              // only while held after its publisher key was revoked
+}
+// An installed version a held plugin may be recovered to (`POST …/recover`).
+interface RecoverableVersion {
+  version: string; contents_sha256: string;       // the recorded digest; the decision names it
+  current: boolean;                               // the version that is held now
+  signer_revoked: boolean;
+  restrictions: string[];
+  removes: string[];                              // what running it removes; sent back as `accept_removed`
+}
+// A staged update: the consent-screen fields of PluginInfo (id, name, version, trust,
+// capabilities, hooks, permissions, declared_routes, settings, publisher_change,
+// sbom_components, manifest_sha256, consent_sha256, security_critical) plus why it needs
+// review.
+interface PluginCandidate {
+  /* …those fields… */ reasons: string[];
+  removed_restrictions: string[];                 // what approving it removes from the running version
+  soak_until: string | null;                      // RFC 3339: it only waits for plugins.release_age
+  rolled_back: string | null;                     // set when the system rolled the running version back
+                                                  // after it failed its probation: why
+}
+// Every trusted key (plugins.trusted_keys) and every revoked one, revoked ones marked.
+interface PublisherKey {
+  key: string;                                    // 64 lowercase hex digits
+  fingerprint: string;
+  scope: string | null;                           // trusted_keys scope (null: any id / not trusted)
+  trusted: boolean;
+  revoked: string | null;                         // the reason (null: not revoked)
+}
+// capabilities[] entries also carry `sensitive: boolean`.
+// The signature, unless the installed files changed after install ("modified" then wins:
+// the files no longer match what was verified, and the plugin will not run).
+type PluginTrust = "trusted" | "untrusted_key" | "unsigned" | "modified";
+interface RoleRow {
+  name: string; label: string; weight: number; is_admin: boolean;
+  locked: boolean;                                // built in: cannot be deleted, admin flag fixed
+}
+interface ImportPreview {
+  digest: string;                                 // SHA-256 of the previewed archive
+  created: string[]; updated: string[]; deleted: string[];   // config document names
+}
+interface PluginDraft {
+  summary: string;
+  requested_capabilities: { capability: string; reason: string }[];
+  dependencies: { name: string; features: string[] }[];   // besides the SDK (allow-listed)
+  capability_changes: { kept: string[]; removed: string[]; added: string[] } | null; // customisations
+  warnings: string[];
+  files: { path: string; content: string }[];
+}
+```
+
+### Streamed assistant drafts
+
+`POST /admin/assistant/stream` is a plain same-origin `fetch` (not an Inertia visit): JSON
+body, session cookie, `X-XSRF-TOKEN` header, `Accept: application/x-ndjson`. Refusals
+(permission, CSRF, invalid input, no provider) come first, as the usual JSON error report
+`{ error: { code, message, fields? } }` with status 401/403/422 (an expired session is a
+redirect, which the page reports as such). Otherwise the answer is `200`,
+`Content-Type: application/x-ndjson; charset=utf-8`, `Cache-Control: no-store`: one JSON
+event per line, in order, ending with exactly one `draft` or `error`:
+
+```ts
+type AssistantEvent =
+  | { type: "round"; round: number }                    // a model turn started (1-based)
+  | { type: "text"; text: string }                      // visible text, append to the last
+  | { type: "tool"; name: string }                      // the model started submitting
+  | { type: "rejected"; round: number; problems: number } // checks failed; it revises
+  | { type: "draft"; draft: PluginDraft }
+  | { type: "error"; code: string; message: string; fields: Record<string, string[]> };
+```
+
+Server-side failures carry the generic message only. Closing the request (the page's
+Cancel button, or leaving the page) stops the generation on the server. Drafts are checked
+with the plugin host's manifest validation before they are accepted.
+
+`UiDocument` is the declarative interface a plugin returns instead of shipping JavaScript.
+Its authoritative definition is the serde type of that name in the plugin crates; the
+frontend renders it with one generic component and must treat every string in it as
+untrusted text (never as HTML).

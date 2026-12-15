@@ -1,0 +1,330 @@
+//! Dashboard, configuration, assistant and the public site, plus the `page.props` hook.
+
+mod common;
+
+use std::sync::Arc;
+
+use axum::http::{Method, StatusCode};
+use common::*;
+use corlith_ai::testing::{MockProvider, placeholder_config, submission, text_reply};
+use corlith_core::handler_fn;
+use corlith_db::Db;
+use corlith_kernel::HOOK_PAGE_PROPS;
+use serde_json::{Value, json};
+
+#[corlith_db::test]
+async fn dashboard(db: Db) {
+    let app = app(db).await;
+    let ctx = app.context();
+    let root = admin(ctx).await;
+    article(ctx, "One", true, Some(&root)).await;
+    article(ctx, "Two", false, None).await;
+    let mut client = login(&app, "root").await;
+    let page = page(&mut client, "/admin", "Admin/Dashboard").await;
+    assert_props(&page, &["stats", "recent", "warnings"]);
+    assert_eq!(page.props["warnings"], json!([]));
+    assert_eq!(
+        page.props["stats"],
+        json!({ "content": 2, "users": 1, "plugins": 0 })
+    );
+    let recent = page.props["recent"].as_array().expect("recent");
+    assert_eq!(recent.len(), 2);
+    assert_keys(&recent[0], &SUMMARY_KEYS);
+    assert_eq!(recent[0]["title"], json!("Two"));
+}
+
+#[corlith_db::test]
+async fn configuration(db: Db) {
+    let app = app(db).await;
+    let ctx = app.context();
+    admin(ctx).await;
+    let mut client = login(&app, "root").await;
+    let page = page(&mut client, "/admin/config", "Admin/Config/Index").await;
+    assert_props(
+        &page,
+        &[
+            "site_settings",
+            "export_available",
+            "import_preview",
+            "max_archive_bytes",
+        ],
+    );
+    assert_eq!(
+        page.props["site_settings"],
+        json!({ "name": "Corlith", "front_page_bundle": "" })
+    );
+    assert_eq!(page.props["export_available"], json!(true));
+
+    let referer = "/admin/config";
+    let response = send(
+        &mut client,
+        Method::PUT,
+        referer,
+        json!({ "name": " ", "front_page_bundle": "nope" }),
+        referer,
+    )
+    .await;
+    let errors = errors_after(&mut client, &response, referer).await;
+    assert_eq!(
+        keys(&errors).into_iter().collect::<Vec<_>>(),
+        ["front_page_bundle", "name"]
+    );
+    let response = send(
+        &mut client,
+        Method::PUT,
+        referer,
+        json!({ "name": "Bad", "front_page_bundle": "Not Valid" }),
+        referer,
+    )
+    .await;
+    let errors = errors_after(&mut client, &response, referer).await;
+    assert_eq!(
+        errors,
+        json!({ "front_page_bundle": "is not a content bundle" })
+    );
+
+    let response = send(
+        &mut client,
+        Method::PUT,
+        referer,
+        json!({ "name": " My Site ", "front_page_bundle": "page" }),
+        referer,
+    )
+    .await;
+    assert_redirect(&response, 303, referer);
+    let next = client.follow(&response, true).await.page();
+    assert_eq!(
+        next.props["site_settings"],
+        json!({ "name": "My Site", "front_page_bundle": "page" })
+    );
+    assert_eq!(ctx.site().await.expect("site").front_page_bundle, "page");
+}
+
+#[corlith_db::test]
+async fn site_pages_and_front_page_bundle(db: Db) {
+    let app = app(db).await;
+    let ctx = app.context();
+    let root = admin(ctx).await;
+    let story = article(ctx, "Story", true, Some(&root)).await;
+    let mut client = visitor(&app).await;
+
+    let home = page(&mut client, "/", "Site/Home").await;
+    assert_props(
+        &home,
+        &["items", "urls", "layout", "displays", "markup", "media"],
+    );
+    assert_keys(&home.props["items"], &PAGINATED_KEYS);
+    assert_eq!(home.props["items"]["limit"], json!(10));
+    let item = &home.props["items"]["items"][0];
+    assert_keys(item, &ENTITY_KEYS);
+    assert_eq!(item["owner"], json!("root"));
+    assert_eq!(item["fields"], json!({ "body": "Body text" }));
+
+    let entity = page(
+        &mut client,
+        &format!("/content/{}", story.id),
+        "Site/Entity",
+    )
+    .await;
+    assert_props(
+        &entity,
+        &[
+            "bundle", "entity", "layout", "media", "display", "markup", "urls",
+        ],
+    );
+    assert_keys(&entity.props["bundle"], &BUNDLE_KEYS);
+    assert_keys(&entity.props["entity"], &ENTITY_KEYS);
+    assert_eq!(
+        client
+            .inertia_get(&format!("/content/{}", uuid::Uuid::now_v7()))
+            .await
+            .status,
+        StatusCode::NOT_FOUND
+    );
+
+    ctx.save_site(corlith_kernel::SiteConfig {
+        name: "S".into(),
+        front_page_bundle: "page".into(),
+    })
+    .await
+    .expect("saved");
+    let home = page(&mut client, "/?offset=0", "Site/Home").await;
+    assert_eq!(home.props["items"]["total"], json!(0));
+
+    // Without the view permission, nothing is listed and nothing can be opened.
+    ctx.roles
+        .revoke(
+            &corlith_auth::testing::authorized(),
+            "anonymous",
+            "content.view_published",
+        )
+        .await
+        .expect("revoke");
+    ctx.save_site(corlith_kernel::SiteConfig {
+        name: "S".into(),
+        front_page_bundle: String::new(),
+    })
+    .await
+    .expect("saved");
+    let home = page(&mut client, "/", "Site/Home").await;
+    assert_eq!(home.props["items"]["items"], json!([]));
+    assert_eq!(
+        client
+            .inertia_get(&format!("/content/{}", story.id))
+            .await
+            .status,
+        StatusCode::NOT_FOUND
+    );
+}
+
+#[corlith_db::test]
+async fn page_props_hook_extends_shared_props_and_failures_do_not_break_pages(db: Db) {
+    let app = app(db).await;
+    let ctx = app.context();
+    ctx.hooks.register(
+        HOOK_PAGE_PROPS,
+        "test",
+        0,
+        handler_fn(|mut props: Value| async move {
+            props["banner"] = json!("Maintenance tonight");
+            props["auth"] = json!({ "is_admin": true });
+            Ok(props)
+        }),
+    );
+    ctx.hooks.register(
+        HOOK_PAGE_PROPS,
+        "broken",
+        1,
+        handler_fn(|_| async { Err(corlith_core::Error::plugin("boom")) }),
+    );
+    ctx.hooks.register(
+        HOOK_PAGE_PROPS,
+        "weird",
+        2,
+        handler_fn(|_| async { Ok(json!("not an object")) }),
+    );
+    let mut client = visitor(&app).await;
+    let page = page(&mut client, "/login", "Auth/Login").await;
+    assert_eq!(
+        page.props["auth"]["is_admin"],
+        json!(false),
+        "core props cannot be replaced"
+    );
+    // The last handler returned garbage, so only the core props survive...
+    assert!(page.props.get("banner").is_none());
+
+    ctx.hooks.remove_provider("weird");
+    let page = common::page(&mut client, "/login", "Auth/Login").await;
+    assert_eq!(page.props["banner"], json!("Maintenance tonight"));
+    assert_eq!(page.props["auth"]["is_admin"], json!(false));
+}
+
+#[corlith_db::test]
+async fn assistant_unconfigured(db: Db) {
+    let app = app(db).await;
+    admin(app.context()).await;
+    let mut client = login(&app, "root").await;
+    let page = page(&mut client, "/admin/assistant", "Admin/Assistant").await;
+    assert_props(&page, &["configured", "draft"]);
+    assert_eq!(page.props["configured"], json!(false));
+    assert_eq!(page.props["draft"], Value::Null);
+    let referer = "/admin/assistant";
+    let response = send(
+        &mut client,
+        Method::POST,
+        referer,
+        json!({ "instructions": "Make a plugin", "plugin_id": "" }),
+        referer,
+    )
+    .await;
+    let errors = errors_after(&mut client, &response, referer).await;
+    assert!(
+        errors["instructions"]
+            .as_str()
+            .expect("message")
+            .contains("not configured")
+    );
+}
+
+#[corlith_db::test]
+async fn assistant_drafts_with_the_injected_provider(db: Db) {
+    let files = plugin_files("greeter");
+    let files: Vec<(&str, &str)> = files
+        .iter()
+        .map(|(p, c)| (p.as_str(), c.as_str()))
+        .collect();
+    let provider = Arc::new(
+        MockProvider::new()
+            .then(Ok(text_reply("thinking out loud")))
+            .then(Ok(submission(
+                &files,
+                &[],
+                &[("log", "Write greetings to the log")],
+                "A greeter",
+            ))),
+    );
+    let app = app_with(db, |builder| {
+        builder
+            .model_provider(provider.clone())
+            .assistant_config(placeholder_config())
+    })
+    .await;
+    admin(app.context()).await;
+    let mut client = login(&app, "root").await;
+    let page = page(&mut client, "/admin/assistant", "Admin/Assistant").await;
+    assert_eq!(page.props["configured"], json!(true));
+
+    let referer = "/admin/assistant";
+    let response = send(
+        &mut client,
+        Method::POST,
+        referer,
+        json!({ "instructions": "  ", "plugin_id": "" }),
+        referer,
+    )
+    .await;
+    let errors = errors_after(&mut client, &response, referer).await;
+    assert!(errors["instructions"].is_string());
+    let response = send(
+        &mut client,
+        Method::POST,
+        referer,
+        json!({ "instructions": "x", "plugin_id": "Bad Id" }),
+        referer,
+    )
+    .await;
+    let errors = errors_after(&mut client, &response, referer).await;
+    assert_eq!(errors, json!({ "plugin_id": "must be a machine name" }));
+
+    let response = send(
+        &mut client,
+        Method::POST,
+        referer,
+        json!({ "instructions": "Greet visitors", "plugin_id": "greeter" }),
+        referer,
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::OK);
+    let page = corlith_http::testing::assert_inertia_component(&response, "Admin/Assistant");
+    let draft = &page.props["draft"];
+    assert_keys(
+        draft,
+        &[
+            "summary",
+            "requested_capabilities",
+            "dependencies",
+            "capability_changes",
+            "warnings",
+            "files",
+        ],
+    );
+    assert_eq!(draft["summary"], json!("A greeter"));
+    assert_eq!(
+        draft["requested_capabilities"],
+        json!([{ "capability": "log", "reason": "Write greetings to the log" }])
+    );
+    assert_eq!(draft["warnings"], json!([]));
+    assert_keys(&draft["files"][0], &["path", "content"]);
+    assert_eq!(draft["files"].as_array().expect("files").len(), 2);
+    assert_eq!(provider.remaining(), 0);
+}

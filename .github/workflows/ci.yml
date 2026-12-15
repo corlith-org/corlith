@@ -1,0 +1,126 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ci:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          components: clippy, rustfmt, llvm-tools-preview
+          targets: wasm32-wasip2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install Playwright browsers
+        working-directory: frontend
+        run: npm ci && npx playwright install --with-deps chromium
+      # One entry point: this job runs exactly what `cargo xtask ci` runs locally.
+      - run: cargo xtask ci
+      - uses: taiki-e/install-action@1e54ed763deecfeabc863155de20b1193a18721b # cargo-llvm-cov
+      - run: cargo xtask coverage
+
+  # Every crate's database tests (db, entity, auth, http sessions, kernel, admin, CLI, and any
+  # crate with a `#[corlith_db::test]`) once per database backend, so a failure names its
+  # backend. The `ci` job runs them on Postgres.
+  # Locally: `cargo xtask test-db` runs all four in turn (compiled once).
+  db:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        backend:
+          - postgres
+          - mysql
+          - mariadb
+          - sqlite
+    name: db (${{ matrix.backend }})
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          targets: wasm32-wasip2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: db
+      - run: cargo xtask test-db ${{ matrix.backend }}
+
+  # The media crate's hostile-image corpus and codec cost-model checks once more, inside a
+  # 1 GiB memory cgroup with no swap: an image job that allocated past its budget would be
+  # killed here even if the counting allocator missed it (eighth review, media precondition 7).
+  # The `ci` job runs the same tests as part of the workspace.
+  hostile-images:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: hostile-images
+      - run: cargo test -p corlith-media --test hostile_images --test review4 --no-run
+      - name: Hostile images under a memory cgroup
+        run: >-
+          sudo systemd-run --scope --quiet -p MemoryMax=1G -p MemorySwapMax=0
+          --uid="$(id -u)" --gid="$(id -g)" --working-directory="$PWD"
+          --setenv=PATH="$PATH" --setenv=HOME="$HOME"
+          --setenv=CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}"
+          --setenv=RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}"
+          cargo test -p corlith-media --test hostile_images --test review4
+
+  # The browser end-to-end suite against the single-container SQLite install
+  # (compose.e2e.sqlite.yaml: no database service, the data on a volume). The `ci` job runs
+  # it against Postgres.
+  e2e-sqlite:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          targets: wasm32-wasip2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: e2e-sqlite
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install Playwright browsers
+        working-directory: frontend
+        run: npm ci && npx playwright install --with-deps chromium
+      - run: cargo xtask e2e --db sqlite
+
+  # Dependency audits (`cargo xtask audit`): cargo-deny (advisories, licences, bans,
+  # sources; deny.toml) on every Rust workspace, and npm audit of the frontend.
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
+        with:
+          tool: cargo-deny
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+      - run: cargo xtask audit

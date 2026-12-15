@@ -1,0 +1,12 @@
+{
+  "src/main.tsx": {
+    "file": "assets/main-4f2a9c1e.js",
+    "src": "src/main.tsx",
+    "isEntry": true,
+    "css": ["assets/main-7b3d2e10.css"],
+    "imports": ["_vendor-0c9e8f21.js"]
+  },
+  "_vendor-0c9e8f21.js": {
+    "file": "assets/vendor-0c9e8f21.js"
+  }
+}

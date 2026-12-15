@@ -1,0 +1,627 @@
+//! Configuration export and import: as one archive (`.tar.gz` of `<name>.yml` files, the
+//! layout `ConfigStore::export_to_dir` writes) from the admin, or as a directory from the
+//! command line — **one planner and one set of checks for both**.
+//!
+//! # Namespaces and who owns them
+//!
+//! Configuration is partitioned into namespaces ([`NAMESPACES`]), each owned by a
+//! permission:
+//!
+//! | Namespace | Owner | Checked against |
+//! |---|---|---|
+//! | `system.site` | `config.administer` | the site settings schema |
+//! | `bundle.*` | `structure.administer` | the bundle schema (fields, references) |
+//! | `plugin.<id>.<key>` | `plugin.administer` | that installed plugin's manifest |
+//! | `text.format.*` | `text.administer` | a text format that compiles; widening one needs full authority (`crate::text::check_import`) |
+//! | `paths.settings`, `paths.pattern.*` | `paths.administer` | path settings (`robots.txt` checked); patterns with known tokens only, an alias pattern not starting with a reserved prefix |
+//! | `menu.*` | `menus.administer` | a menu passing every check of the menu editor (bounded, link targets checked) |
+//! | `presentation.*`, `entry_form.*` | `structure.administer` | known presenters and inputs with valid settings, named like their document; against the bundle (imported or stored): its fields, types that fit, no required field hidden from a form (`crate::display::check_import`) |
+//! | `system.module.*` | site-local: never exported, imported or deleted by an import | — |
+//!
+//! Documents of no registered namespace are neither exported nor imported, and an import
+//! leaves them as they are.
+//!
+//! * **Export** ([`export_documents`]) contains only the namespaces the actor administers.
+//!   Documents marked secret (`ConfigStore::mark_secret`) carry [`REDACTED`] instead of
+//!   their value for everyone but the command-line operator.
+//! * **Import** ([`crate::governance::import_config`]) is a change of authority-bearing
+//!   configuration and runs through the authority gate: under its lock, in one
+//!   transaction, audited. It is authoritative for the namespaces the actor administers
+//!   (within them the store is made to match the documents: created, updated, deleted);
+//!   other namespaces are left alone. A document in a namespace the actor does not
+//!   administer refuses the whole import (403); a document of no registered namespace or
+//!   a site-local one is refused as invalid; every document is validated against its
+//!   namespace's schema before anything changes. [`REDACTED`] for a secret keeps the
+//!   stored value. The command-line operator has full authority, but goes through the same
+//!   planner and checks.
+//!
+//! # Reading an uploaded archive
+//!
+//! [`read_archive`] uses the one hardened archive reader (`corlith_plugin::archive`): in
+//! memory, with hard caps (compressed size, decompressed total, per-file size, entry
+//! count), its shared path policy (no links, directories, special entries, `..`, absolute
+//! paths, drive letters, hidden names or case-insensitive duplicates), and on top of that
+//! only regular files directly at the top level whose name is `<config name>.yml`, the
+//! config name checked by the store's own `validate_config_name`. Nothing from the archive
+//! is used as a path except those validated names, and files are only written into a
+//! fresh private temporary directory.
+
+use std::collections::BTreeMap;
+use std::io::Write;
+use std::path::Path;
+
+use corlith_core::{Error, Result};
+use corlith_entity::{REDACTED, validate_config_name};
+use corlith_plugin::ArchiveLimits;
+use corlith_plugin::archive::{ArchivePolicy, read_tar_gz};
+use flate2::Compression;
+use flate2::write::GzEncoder;
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+
+use crate::context::AppContext;
+use crate::governance::{Actor, Authority};
+
+/// File name offered for the download.
+pub const ARCHIVE_FILE_NAME: &str = "configuration.tar.gz";
+/// Largest accepted archive (compressed).
+pub const MAX_ARCHIVE_BYTES: usize = 4 * 1024 * 1024;
+/// Largest accepted total of the decompressed files.
+pub const MAX_TOTAL_BYTES: u64 = 16 * 1024 * 1024;
+/// Largest accepted single document file.
+pub const MAX_FILE_BYTES: u64 = 1024 * 1024;
+/// Most entries an archive may hold.
+pub const MAX_ENTRIES: usize = 4096;
+/// Longest accepted file name in an archive.
+pub const MAX_NAME_BYTES: usize = 255;
+/// Field key of archive problems.
+pub const FIELD: &str = "archive";
+const EXTENSION: &str = ".yml";
+/// Prefixes of site-local documents (see the module documentation).
+pub const SITE_LOCAL_PREFIXES: &[&str] = &["system.module."];
+
+/// Who owns a namespace.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Owner {
+    /// Administered by holders of this permission.
+    Permission(&'static str),
+    /// Describes this installation: never exported, imported or deleted by an import.
+    SiteLocal,
+}
+
+/// A configuration namespace: the documents named `prefix` (when `exact`) or starting
+/// with it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Namespace {
+    pub prefix: &'static str,
+    pub exact: bool,
+    pub owner: Owner,
+}
+
+/// The registered namespaces (see the module documentation).
+pub const NAMESPACES: &[Namespace] = &[
+    Namespace {
+        prefix: "system.module.",
+        exact: false,
+        owner: Owner::SiteLocal,
+    },
+    Namespace {
+        prefix: crate::context::SITE_CONFIG,
+        exact: true,
+        owner: Owner::Permission("config.administer"),
+    },
+    Namespace {
+        prefix: "bundle.",
+        exact: false,
+        owner: Owner::Permission("structure.administer"),
+    },
+    Namespace {
+        prefix: "plugin.",
+        exact: false,
+        owner: Owner::Permission("plugin.administer"),
+    },
+    Namespace {
+        prefix: crate::text::FORMAT_PREFIX,
+        exact: false,
+        owner: Owner::Permission(crate::text::TEXT_ADMINISTER),
+    },
+    Namespace {
+        prefix: "paths.",
+        exact: false,
+        owner: Owner::Permission(crate::paths::PATHS_ADMINISTER),
+    },
+    Namespace {
+        prefix: corlith_paths::menu::MENU_PREFIX,
+        exact: false,
+        owner: Owner::Permission(crate::paths::MENUS_ADMINISTER),
+    },
+    // Presentations and entry forms describe how bundles are shown and edited: structure.
+    Namespace {
+        prefix: corlith_display::PRESENTATION_PREFIX,
+        exact: false,
+        owner: Owner::Permission("structure.administer"),
+    },
+    Namespace {
+        prefix: corlith_display::ENTRY_FORM_PREFIX,
+        exact: false,
+        owner: Owner::Permission("structure.administer"),
+    },
+];
+
+/// The namespace document `name` belongs to, if any.
+pub fn namespace(name: &str) -> Option<&'static Namespace> {
+    NAMESPACES.iter().find(|namespace| {
+        if namespace.exact {
+            name == namespace.prefix
+        } else {
+            name.starts_with(namespace.prefix)
+        }
+    })
+}
+
+pub fn is_site_local(name: &str) -> bool {
+    namespace(name).is_some_and(|namespace| namespace.owner == Owner::SiteLocal)
+}
+
+/// Whether `authority` administers document `name`: its namespace is registered, not
+/// site-local, and its owning permission is held.
+pub(crate) fn administers(authority: &Authority, name: &str) -> bool {
+    match namespace(name).map(|namespace| namespace.owner) {
+        Some(Owner::Permission(permission)) => authority.holds(permission),
+        Some(Owner::SiteLocal) | None => false,
+    }
+}
+
+fn invalid(message: impl Into<String>) -> Error {
+    Error::invalid(FIELD, message)
+}
+
+/// A validated uploaded archive: config name → YAML file bytes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConfigArchive {
+    files: BTreeMap<String, Vec<u8>>,
+    digest: String,
+}
+
+impl ConfigArchive {
+    /// Hex SHA-256 of the uploaded bytes: what a confirmation must name.
+    pub fn digest(&self) -> &str {
+        &self.digest
+    }
+
+    /// The config names in the archive, sorted.
+    pub fn names(&self) -> impl Iterator<Item = &str> {
+        self.files.keys().map(String::as_str)
+    }
+}
+
+/// Hex SHA-256 of `bytes`.
+pub fn digest(bytes: &[u8]) -> String {
+    hex::encode(Sha256::digest(bytes))
+}
+
+/// The limits of an uploaded archive, for the shared archive reader.
+pub fn archive_limits() -> ArchiveLimits {
+    ArchiveLimits {
+        max_compressed_bytes: MAX_ARCHIVE_BYTES,
+        max_entries: MAX_ENTRIES,
+        max_file_bytes: MAX_FILE_BYTES,
+        max_total_bytes: MAX_TOTAL_BYTES,
+        max_path_bytes: MAX_NAME_BYTES,
+        max_depth: 1,
+    }
+}
+
+/// Check and read an uploaded archive (see the module documentation).
+pub fn read_archive(bytes: &[u8]) -> Result<ConfigArchive> {
+    if bytes.is_empty() {
+        return Err(invalid("choose a configuration archive to upload"));
+    }
+    let policy = ArchivePolicy::new(FIELD, archive_limits()).files_only();
+    let contents = read_tar_gz(bytes, &policy, |path, _kind| {
+        let name = path
+            .strip_suffix(EXTENSION)
+            .filter(|name| validate_config_name(name).is_ok())
+            .ok_or("not a configuration file name (`<name>.yml` at the top level)")?;
+        if is_site_local(name) {
+            return Err(
+                "describes the installation it came from and cannot be imported".to_owned(),
+            );
+        }
+        Ok(())
+    })?;
+    let files = contents
+        .files
+        .into_iter()
+        .filter_map(|(path, data)| Some((path.strip_suffix(EXTENSION)?.to_owned(), data)))
+        .collect();
+    Ok(ConfigArchive {
+        files,
+        digest: digest(bytes),
+    })
+}
+
+/// Every document the actor may export: those of the namespaces it administers, secrets
+/// redacted for everyone but the command-line operator.
+pub async fn export_documents(ctx: &AppContext, actor: &Actor) -> Result<BTreeMap<String, Value>> {
+    let authority = crate::governance::authority_now(ctx, actor).await?;
+    let reveal = actor.is_operator();
+    Ok(ctx
+        .config
+        .list("")
+        .await?
+        .into_iter()
+        .filter(|(name, _)| administers(&authority, name))
+        .map(|(name, value)| {
+            let value = if ctx.config.is_secret(&name) && !reveal {
+                Value::String(REDACTED.to_owned())
+            } else {
+                value
+            };
+            (name, value)
+        })
+        .collect())
+}
+
+/// The documents the actor may export, as YAML files (name → bytes).
+async fn export_files(ctx: &AppContext, actor: &Actor) -> Result<BTreeMap<String, Vec<u8>>> {
+    export_documents(ctx, actor)
+        .await?
+        .into_iter()
+        .map(|(name, value)| {
+            let yaml = serde_yaml_ng::to_string(&value).map_err(Error::internal)?;
+            Ok((format!("{name}{EXTENSION}"), yaml.into_bytes()))
+        })
+        .collect()
+}
+
+/// The documents the actor may export, as an archive.
+pub async fn export_archive(ctx: &AppContext, actor: &Actor) -> Result<Vec<u8>> {
+    let mut builder = tar::Builder::new(GzEncoder::new(Vec::new(), Compression::default()));
+    for (file, data) in export_files(ctx, actor).await? {
+        let mut header = tar::Header::new_gnu();
+        header.set_entry_type(tar::EntryType::Regular);
+        header.set_size(data.len() as u64);
+        header.set_mode(0o644);
+        header.set_mtime(0);
+        builder
+            .append_data(&mut header, &file, data.as_slice())
+            .map_err(Error::internal)?;
+    }
+    let mut encoder = builder.into_inner().map_err(Error::internal)?;
+    encoder.flush().map_err(Error::internal)?;
+    encoder.finish().map_err(Error::internal)
+}
+
+/// Write the documents the actor may export to `dir` as `<name>.yml`, creating `dir` if
+/// needed and removing other `.yml` files, so the directory mirrors the export. Returns the
+/// number of files written.
+pub async fn export_to_dir(ctx: &AppContext, actor: &Actor, dir: &Path) -> Result<usize> {
+    let files = export_files(ctx, actor).await?;
+    std::fs::create_dir_all(dir).map_err(Error::storage)?;
+    for entry in std::fs::read_dir(dir).map_err(Error::storage)? {
+        let path = entry.map_err(Error::storage)?.path();
+        let stale = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.ends_with(EXTENSION) && !files.contains_key(name));
+        if stale {
+            std::fs::remove_file(&path).map_err(Error::storage)?;
+        }
+    }
+    for (file, data) in &files {
+        // `file` is a validated config name plus the extension: a plain file name.
+        std::fs::write(dir.join(file), data).map_err(Error::storage)?;
+    }
+    Ok(files.len())
+}
+
+/// Configuration documents to import, parsed (name → value).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Documents(pub(crate) BTreeMap<String, Value>);
+
+impl Documents {
+    /// Parse every file of an uploaded archive. YAML errors are reported on [`FIELD`].
+    pub fn from_archive(archive: &ConfigArchive) -> Result<Self> {
+        let mut documents = BTreeMap::new();
+        let mut problems = Vec::new();
+        for (name, data) in &archive.files {
+            match serde_yaml_ng::from_slice::<Value>(data) {
+                Ok(value) => {
+                    documents.insert(name.clone(), value);
+                }
+                Err(error) => problems.push(format!("{name}: invalid YAML: {error}")),
+            }
+        }
+        if problems.is_empty() {
+            Ok(Self(documents))
+        } else {
+            Err(invalid(problems.join("; ")))
+        }
+    }
+
+    /// Read every `<name>.yml` file of `dir` (other files are ignored; a `.yml` file whose
+    /// stem is not a config name is an error).
+    pub fn from_dir(dir: &Path) -> Result<Self> {
+        let mut documents = BTreeMap::new();
+        let mut problems = Vec::new();
+        let entries = std::fs::read_dir(dir)
+            .map_err(|error| Error::storage(format!("{}: {error}", dir.display())))?;
+        for entry in entries {
+            let path = entry.map_err(Error::storage)?.path();
+            let Some(name) = path
+                .file_name()
+                .and_then(|file| file.to_str())
+                .and_then(|file| file.strip_suffix(EXTENSION))
+            else {
+                continue;
+            };
+            validate_config_name(name)?;
+            let text = std::fs::read_to_string(&path)
+                .map_err(|error| Error::storage(format!("{}: {error}", path.display())))?;
+            match serde_yaml_ng::from_str::<Value>(&text) {
+                Ok(value) => {
+                    documents.insert(name.to_owned(), value);
+                }
+                Err(error) => problems.push(format!("{name}: invalid YAML: {error}")),
+            }
+        }
+        if problems.is_empty() {
+            Ok(Self(documents))
+        } else {
+            Err(invalid(problems.join("; ")))
+        }
+    }
+
+    /// The config names, sorted.
+    pub fn names(&self) -> impl Iterator<Item = &str> {
+        self.0.keys().map(String::as_str)
+    }
+}
+
+/// Refuse documents of no registered namespace or of a site-local one (invalid), and of a
+/// namespace the actor does not administer (access denied, naming the permission).
+pub(crate) fn check_namespaces(authority: &Authority, documents: &Documents) -> Result<()> {
+    let mut invalid_names = Vec::new();
+    for name in documents.0.keys() {
+        match namespace(name).map(|namespace| namespace.owner) {
+            None => invalid_names.push(format!(
+                "{name}: not configuration this site imports (no registered schema)"
+            )),
+            Some(Owner::SiteLocal) => invalid_names.push(format!(
+                "{name}: describes the installation it came from and cannot be imported"
+            )),
+            Some(Owner::Permission(permission)) if !authority.holds(permission) => {
+                return Err(Error::access_denied(format!(
+                    "importing `{name}` needs the permission `{permission}`"
+                )));
+            }
+            Some(Owner::Permission(_)) => {}
+        }
+    }
+    if invalid_names.is_empty() {
+        Ok(())
+    } else {
+        Err(invalid(invalid_names.join("; ")))
+    }
+}
+
+/// Replace [`REDACTED`] values of secret documents with the stored secret; a redacted
+/// secret that is not stored here cannot be imported.
+pub(crate) fn restore_secrets(
+    ctx: &AppContext,
+    documents: &mut Documents,
+    stored: &BTreeMap<String, Value>,
+) -> Result<()> {
+    let mut missing = Vec::new();
+    for (name, value) in &mut documents.0 {
+        if ctx.config.is_secret(name) && value.as_str() == Some(REDACTED) {
+            match stored.get(name) {
+                Some(current) => *value = current.clone(),
+                None => missing.push(format!(
+                    "{name}: the secret was redacted and is not set here"
+                )),
+            }
+        }
+    }
+    if missing.is_empty() {
+        Ok(())
+    } else {
+        Err(invalid(missing.join("; ")))
+    }
+}
+
+/// A directory holding exactly what the store should contain after the import: the
+/// documents, plus every stored document the actor does not administer (site-local and
+/// unregistered ones included), unchanged.
+pub(crate) fn stage(
+    authority: &Authority,
+    documents: &Documents,
+    stored: &BTreeMap<String, Value>,
+) -> Result<tempfile::TempDir> {
+    let dir = tempfile::tempdir().map_err(Error::storage)?;
+    let kept = stored
+        .iter()
+        .filter(|(name, _)| !administers(authority, name));
+    for (name, value) in kept.chain(documents.0.iter()) {
+        let yaml = serde_yaml_ng::to_string(value).map_err(Error::internal)?;
+        // `name` passed `validate_config_name`: a plain file name.
+        std::fs::write(dir.path().join(format!("{name}{EXTENSION}")), yaml)
+            .map_err(Error::storage)?;
+    }
+    Ok(dir)
+}
+
+/// Problems with document contents are reported on the archive field.
+pub(crate) fn on_archive(error: Error) -> Error {
+    match error {
+        Error::Validation(errors) => {
+            let messages: Vec<String> = errors
+                .iter()
+                .flat_map(|(name, messages)| messages.iter().map(move |m| format!("{name}: {m}")))
+                .collect();
+            invalid(messages.join("; "))
+        }
+        other => other,
+    }
+}
+
+/// Plugin settings (`plugin.<id>.<key>`) must belong to an installed plugin and suit its
+/// manifest's declaration ([`corlith_plugin::Manifest::check_config_value`]), exactly as
+/// the settings form requires. A setting of a plugin not installed here cannot be checked,
+/// so it is refused.
+pub(crate) fn check_plugin_settings(
+    ctx: &AppContext,
+    documents: &Documents,
+    installed: &[corlith_plugin::InstalledPlugin],
+) -> Result<()> {
+    let settings: Vec<(&str, &Value)> = documents
+        .0
+        .iter()
+        .filter(|(name, _)| name.starts_with("plugin."))
+        // A redacted secret is replaced by the stored value, which was checked when saved.
+        .filter(|(name, value)| !(ctx.config.is_secret(name) && value.as_str() == Some(REDACTED)))
+        .map(|(name, value)| (name.as_str(), value))
+        .collect();
+    if settings.is_empty() {
+        return Ok(());
+    }
+    let mut problems = Vec::new();
+    for (name, value) in settings {
+        let Some((id, key)) = name
+            .strip_prefix("plugin.")
+            .and_then(|rest| rest.split_once('.'))
+        else {
+            problems.push(format!(
+                "{name}: not a plugin setting (`plugin.<id>.<key>`)"
+            ));
+            continue;
+        };
+        let Some(plugin) = installed.iter().find(|plugin| plugin.id.as_str() == id) else {
+            problems.push(format!("{name}: plugin `{id}` is not installed here"));
+            continue;
+        };
+        if let Err(error) = plugin.manifest.check_config_value(key, value) {
+            let message = match error {
+                Error::Validation(errors) => errors
+                    .iter()
+                    .flat_map(|(_, messages)| messages.iter().cloned())
+                    .collect::<Vec<_>>()
+                    .join("; "),
+                other => other.to_string(),
+            };
+            problems.push(format!("{name}: {message}"));
+        }
+    }
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(invalid(problems.join("; ")))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn archive(entries: &[(&str, tar::EntryType, &[u8])]) -> Vec<u8> {
+        let mut builder = tar::Builder::new(GzEncoder::new(Vec::new(), Compression::fast()));
+        for (path, kind, data) in entries {
+            let mut header = tar::Header::new_gnu();
+            header.set_entry_type(*kind);
+            header.set_size(data.len() as u64);
+            header.set_mode(0o644);
+            // `set_path` refuses `..`; write the raw name like a hostile archive would.
+            let name = &mut header.as_gnu_mut().expect("gnu").name;
+            name[..path.len()].copy_from_slice(path.as_bytes());
+            header.set_cksum();
+            builder.append(&header, *data).expect("append");
+        }
+        builder.into_inner().expect("tar").finish().expect("gzip")
+    }
+
+    fn refused(bytes: &[u8]) -> String {
+        match read_archive(bytes).expect_err("refused") {
+            Error::Validation(errors) => errors.get(FIELD).join(" "),
+            other => panic!("validation expected, got {other}"),
+        }
+    }
+
+    #[test]
+    fn reads_top_level_config_files() {
+        let bytes = archive(&[
+            ("system.site.yml", tar::EntryType::Regular, b"name: X\n"),
+            ("bundle.content.page.yml", tar::EntryType::Regular, b"{}\n"),
+        ]);
+        let read = read_archive(&bytes).expect("valid");
+        assert_eq!(
+            read.names().collect::<Vec<_>>(),
+            ["bundle.content.page", "system.site"]
+        );
+        assert_eq!(read.digest(), digest(&bytes));
+        assert_eq!(read.digest().len(), 64);
+    }
+
+    #[test]
+    fn refuses_unsafe_or_unexpected_entries() {
+        for (path, kind, why) in [
+            ("../etc.yml", tar::EntryType::Regular, "unsafe entry path"),
+            ("/abs.yml", tar::EntryType::Regular, "unsafe entry path"),
+            ("dir/a.yml", tar::EntryType::Regular, "nested too deeply"),
+            ("C:a.yml", tar::EntryType::Regular, "unsafe entry path"),
+            ("a\\b.yml", tar::EntryType::Regular, "unsafe entry path"),
+            (".hidden.yml", tar::EntryType::Regular, "unsafe entry path"),
+            (
+                "notes.txt",
+                tar::EntryType::Regular,
+                "not a configuration file name",
+            ),
+            ("link.yml", tar::EntryType::Symlink, "only regular files"),
+            ("hard.yml", tar::EntryType::Link, "only regular files"),
+            ("dir", tar::EntryType::Directory, "only regular files"),
+            (
+                "system.module.admin.yml",
+                tar::EntryType::Regular,
+                "cannot be imported",
+            ),
+        ] {
+            let message = refused(&archive(&[(path, kind, b"x: 1\n")]));
+            assert!(message.contains(why), "{path}: {message}");
+        }
+        let twice = archive(&[
+            ("a.yml", tar::EntryType::Regular, b"1"),
+            ("a.yml", tar::EntryType::Regular, b"2"),
+        ]);
+        assert!(refused(&twice).contains("duplicate entry"));
+        let folded = archive(&[
+            ("a.yml", tar::EntryType::Regular, b"1"),
+            ("A.yml", tar::EntryType::Regular, b"2"),
+        ]);
+        assert!(!refused(&folded).is_empty());
+        assert!(refused(b"").contains("choose"));
+        assert!(refused(b"not gzip at all").contains("unreadable archive"));
+        assert!(refused(&vec![0u8; MAX_ARCHIVE_BYTES + 1]).contains("exceeds"));
+        let big = vec![b'a'; usize::try_from(MAX_FILE_BYTES).expect("fits") + 1];
+        assert!(refused(&archive(&[("a.yml", tar::EntryType::Regular, &big)])).contains("exceeds"));
+    }
+
+    #[test]
+    fn caps_entry_count_and_total_size() {
+        let names: Vec<String> = (0..=MAX_ENTRIES).map(|i| format!("n{i}.yml")).collect();
+        let many: Vec<(&str, tar::EntryType, &[u8])> = names
+            .iter()
+            .map(|name| (name.as_str(), tar::EntryType::Regular, &b""[..]))
+            .collect();
+        assert!(refused(&archive(&many)).contains("more than"));
+
+        let chunk = vec![b'a'; usize::try_from(MAX_FILE_BYTES).expect("fits")];
+        let count = usize::try_from(MAX_TOTAL_BYTES / MAX_FILE_BYTES).expect("fits") + 1;
+        let names: Vec<String> = (0..count).map(|i| format!("n{i}.yml")).collect();
+        let big: Vec<(&str, tar::EntryType, &[u8])> = names
+            .iter()
+            .map(|name| (name.as_str(), tar::EntryType::Regular, chunk.as_slice()))
+            .collect();
+        assert!(refused(&archive(&big)).contains("contents exceed"));
+        assert!(is_site_local("system.module.x") && !is_site_local("system.site"));
+    }
+}

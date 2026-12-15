@@ -1,0 +1,126 @@
+import { test as base, expect, type Page } from "@playwright/test";
+
+export { expect };
+
+/** Text of a console message reporting a Content Security Policy violation. */
+export function isCspViolation(text: string): boolean {
+  return /Content Security Policy|Refused to (apply|load|execute|evaluate|connect|frame)/i.test(text);
+}
+
+/**
+ * `test` with a guard every spec gets automatically: the page must not trigger a single
+ * Content Security Policy violation (reported on the console, or as a
+ * `securitypolicyviolation` event) while the test runs. The server sends the production
+ * policy (`script-src 'self'; style-src 'self'`), so any injected `<style>`, inline script
+ * or style attribute in markup fails the test that caused it.
+ */
+export const test = base.extend<{ cspGuard: undefined }>({
+  cspGuard: [
+    async ({ page }, use) => {
+      const violations = await watchCsp(page);
+      await use(undefined);
+      expect(violations, "Content Security Policy violations").toEqual([]);
+    },
+    { auto: true },
+  ],
+});
+
+/** Start collecting CSP violations on `page` (call before the first navigation). */
+export async function watchCsp(page: Page): Promise<string[]> {
+  const violations: string[] = [];
+  page.on("console", (message) => {
+    if (isCspViolation(message.text())) {
+      violations.push(message.text());
+    }
+  });
+  await page.exposeFunction("__reportCspViolation", (text: string) => violations.push(text));
+  await page.addInitScript(() => {
+    document.addEventListener("securitypolicyviolation", (event) => {
+      const report = (window as unknown as { __reportCspViolation?: (text: string) => void }).__reportCspViolation;
+      report?.(`${event.violatedDirective} blocked ${event.blockedURI || "inline"} (${event.sourceFile}:${event.lineNumber})`);
+    });
+  });
+  return violations;
+}
+
+export const ADMIN_USER = process.env.E2E_ADMIN_USER ?? "admin";
+export const ADMIN_PASSWORD = process.env.E2E_ADMIN_PASSWORD ?? "correct-horse-battery-staple";
+
+/** A suffix that keeps names unique across runs against the same database. */
+export function unique(prefix: string): string {
+  return `${prefix}_${Date.now().toString(36)}${Math.floor(Math.random() * 1000).toString(36)}`;
+}
+
+export async function login(page: Page, identifier = ADMIN_USER, password = ADMIN_PASSWORD): Promise<void> {
+  await page.goto("/login");
+  await page.getByLabel("Username or email").fill(identifier);
+  await page.getByLabel("Password", { exact: true }).fill(password);
+  await page.getByRole("button", { name: "Log in" }).click();
+  await expect(page).not.toHaveURL(/\/login$/);
+}
+
+export async function logout(page: Page): Promise<void> {
+  await page.getByRole("button", { name: "Log out" }).click();
+  await expect(page.getByRole("link", { name: "Log in" })).toBeVisible();
+}
+
+/**
+ * Perform `action` (a click that submits through the Inertia client) and wait until the
+ * server has answered the mutating request. Navigating away earlier (e.g. `page.goto`)
+ * would cancel the request, exactly as it would for a person who clicks and leaves.
+ */
+export async function submit(page: Page, action: () => Promise<void>): Promise<void> {
+  const answered = page.waitForResponse((response) => response.request().method() !== "GET");
+  await action();
+  await answered;
+}
+
+/** Click a destructive button, then confirm in the dialog that opens (and wait for it). */
+export async function confirm(page: Page, buttonName: string | RegExp, confirmName: string): Promise<void> {
+  await page.getByRole("button", { name: buttonName }).click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toBeVisible();
+  await submit(page, () => dialog.getByRole("button", { name: confirmName }).click());
+}
+
+/** Create a content bundle (on entity type `content`) with a text and a multi-value field. */
+export async function createBundle(page: Page, label: string): Promise<string> {
+  await page.goto("/admin/structure/content/new");
+  await page.locator("#label").fill(label);
+  const machineName = await page.locator("#name").inputValue();
+  await page.getByRole("button", { name: "Add field" }).click();
+  await page.locator("#def-0-label").fill("Summary");
+  await page.locator("#def-0-type").selectOption("long_text");
+  await page.getByRole("button", { name: "Add field" }).click();
+  await page.locator("#def-1-label").fill("Tags");
+  await page.locator("#def-1-cardinality").selectOption("unlimited");
+  await page.getByRole("button", { name: "Save bundle" }).click();
+  await expect(page.getByRole("link", { name: label, exact: true })).toBeVisible();
+  return machineName;
+}
+
+/** The non-administrator role the permission specs assign (created through the UI). */
+export const EDITOR_ROLE = "Editor";
+const ADMIN_ACCESS_TITLE = "Use the administration interface";
+
+/**
+ * Make sure the `Editor` role exists and may use the admin area, creating it on the Roles
+ * page and granting the permission in the matrix (idempotent across runs).
+ */
+export async function ensureEditorRole(page: Page): Promise<void> {
+  await page.goto("/admin/people/roles");
+  if ((await page.getByRole("link", { name: EDITOR_ROLE, exact: true }).count()) === 0) {
+    await page.getByRole("link", { name: "Add role" }).click();
+    await page.getByLabel("Label").fill(EDITOR_ROLE);
+    await expect(page.getByLabel("Machine name")).toHaveValue("editor");
+    await submit(page, () => page.getByRole("button", { name: "Save role" }).click());
+    await page.goto("/admin/people/roles");
+    await expect(page.getByRole("link", { name: EDITOR_ROLE, exact: true })).toBeVisible();
+  }
+  await page.goto("/admin/people/permissions");
+  const cell = page.getByRole("checkbox", { name: `${EDITOR_ROLE}: ${ADMIN_ACCESS_TITLE}` });
+  if (!(await cell.isChecked())) {
+    await cell.check();
+    await submit(page, () => page.getByRole("button", { name: "Save permissions" }).click());
+  }
+}

@@ -1,0 +1,142 @@
+//! Request bodies of the item operations. Every member is named: anything else — an
+//! `owner`, `owner_id`, `status`, `revision`, `revision_id`, `created_at`, `id` or `type` —
+//! is refused by [`crate::body::decode`], so no request can set what the content form does
+//! not let an editor set. The owner is always the creating caller; revisions, their author and
+//! message and the times are the service's.
+
+use corlith_entity::Bundle;
+use serde::Deserialize;
+use serde_json::{Map, Value};
+
+use crate::error::ApiError;
+
+/// `POST /api/v1/types/{type}/items`.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NewItem {
+    pub title: String,
+    #[serde(default)]
+    pub published: bool,
+    #[serde(default)]
+    pub fields: Map<String, Value>,
+}
+
+/// `PATCH /api/v1/types/{type}/items/{id}`: what to change.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ItemChanges {
+    pub title: Option<String>,
+    pub published: Option<bool>,
+    /// Fields to change; `null` empties one.
+    pub fields: Option<Map<String, Value>>,
+}
+
+/// Refuse field names `bundle` does not have (as validation problems keyed
+/// `fields.<name>`).
+pub fn known_fields(bundle: &Bundle, fields: &Map<String, Value>) -> Result<(), ApiError> {
+    let mut problems = std::collections::BTreeMap::new();
+    for name in fields.keys() {
+        if !bundle
+            .fields
+            .iter()
+            .any(|field| field.name.as_str() == name)
+        {
+            problems.insert(
+                format!("fields.{name}"),
+                vec!["is not a field of this content type".to_owned()],
+            );
+        }
+    }
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(ApiError {
+            fields: Some(problems),
+            ..ApiError::new(crate::Code::ValidationFailed)
+        })
+    }
+}
+
+/// `stored` with `changes` applied: given fields replace the stored ones, `null` removes.
+pub fn merge(stored: &Map<String, Value>, changes: Map<String, Value>) -> Map<String, Value> {
+    let mut merged = stored.clone();
+    for (name, value) in changes {
+        if value.is_null() {
+            merged.remove(&name);
+        } else {
+            merged.insert(name, value);
+        }
+    }
+    merged
+}
+
+#[cfg(test)]
+mod tests {
+    use corlith_core::MachineName;
+    use corlith_entity::FieldDefinition;
+    use serde_json::json;
+
+    use super::*;
+    use crate::Code;
+    use crate::body::decode;
+
+    fn name(value: &str) -> MachineName {
+        MachineName::new(value).expect("valid")
+    }
+
+    #[test]
+    fn protected_members_are_refused() {
+        for member in [
+            "owner",
+            "owner_id",
+            "status",
+            "revision",
+            "revision_id",
+            "created_at",
+            "updated_at",
+            "id",
+            "type",
+            "bundle",
+            "langcode",
+            "log",
+        ] {
+            let body = json!({ "title": "x", member: "y" }).to_string();
+            assert_eq!(
+                decode::<NewItem>(body.as_bytes()).expect_err(member).code,
+                Code::InvalidBody,
+                "{member}"
+            );
+            let body = json!({ member: "y" }).to_string();
+            assert_eq!(
+                decode::<ItemChanges>(body.as_bytes())
+                    .expect_err(member)
+                    .code,
+                Code::InvalidBody,
+                "{member}"
+            );
+        }
+        let ok: NewItem = decode(br#"{"title": "x", "fields": {"a": 1}}"#).expect("valid");
+        assert!(!ok.published);
+    }
+
+    #[test]
+    fn fields_are_checked_and_merged() {
+        let bundle = Bundle::new(name("content"), name("article"), "Article")
+            .with_field(FieldDefinition::new(name("a"), "A", name("text")))
+            .with_field(FieldDefinition::new(name("b"), "B", name("text")));
+        let mut fields = Map::new();
+        fields.insert("a".into(), json!("1"));
+        assert!(known_fields(&bundle, &fields).is_ok());
+        fields.insert("zzz".into(), json!("1"));
+        let error = known_fields(&bundle, &fields).expect_err("unknown");
+        assert!(error.fields.expect("fields").contains_key("fields.zzz"));
+        let mut stored = Map::new();
+        stored.insert("a".into(), json!("old"));
+        stored.insert("b".into(), json!("keep"));
+        let mut changes = Map::new();
+        changes.insert("a".into(), Value::Null);
+        changes.insert("c".into(), json!("new"));
+        let merged = merge(&stored, changes);
+        assert_eq!(Value::Object(merged), json!({ "b": "keep", "c": "new" }));
+    }
+}

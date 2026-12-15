@@ -1,0 +1,356 @@
+//! The built-in modules every application has: `entity` and `auth` (the leaf crates'
+//! schema and permissions) and `system` (default content structure and grants).
+
+use async_trait::async_trait;
+use corlith_auth::{ANONYMOUS_ROLE, AUTHENTICATED_ROLE};
+use corlith_core::{Error, MachineName, Permission, Result};
+use corlith_db::schema::{Check, Column, Index, Migration, Sql, Step, Table, Type};
+use corlith_entity::{Bundle, FieldDefinition};
+
+use crate::access::view_permission;
+use crate::context::AppContext;
+use crate::module::Module;
+
+/// Version of the built-in modules.
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// Schema of `corlith-entity` (config, key/value, entities, revisions).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct EntityModule;
+
+impl Module for EntityModule {
+    fn name(&self) -> &'static str {
+        corlith_entity::PROVIDER
+    }
+
+    fn version(&self) -> &'static str {
+        VERSION
+    }
+
+    fn migrations(&self) -> &'static [Migration] {
+        corlith_entity::SCHEMA
+    }
+}
+
+/// Schema and permissions of `corlith-auth`.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct AuthModule;
+
+impl Module for AuthModule {
+    fn name(&self) -> &'static str {
+        corlith_auth::PROVIDER
+    }
+
+    fn version(&self) -> &'static str {
+        VERSION
+    }
+
+    fn migrations(&self) -> &'static [Migration] {
+        corlith_auth::SCHEMA
+    }
+
+    fn permissions(&self) -> Vec<Permission> {
+        corlith_auth::permissions()
+    }
+}
+
+/// Default content structure (`article` and `page` bundles of `content`) and grants
+/// (`content.view_published` for anonymous and authenticated users).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SystemModule;
+
+/// Name of the built-in system module.
+pub const SYSTEM: &str = "system";
+
+/// Plugin state (installed versions, status, grants) with a revision counter: every save
+/// is a compare-and-swap on `revision`, and other processes notice a change by reading it
+/// (see [`crate::plugins`]).
+pub const PLUGIN_STATE: Table = Table::new("plugin_state")
+    .columns(&[
+        Column::new("id", Type::Int),
+        Column::new("revision", Type::BigInt),
+        Column::new("state", Type::Json),
+        Column::new("updated_at", Type::Timestamp),
+    ])
+    .primary_key(&["id"])
+    .checks(&[
+        Check::new("plugin_state_single_row", "id = 1"),
+        Check::new("plugin_state_revision_positive", "revision > 0"),
+    ]);
+
+/// The row administration changes lock (see [`crate::governance`]): updating it inside
+/// the change's transaction serializes changes across processes on every backend.
+pub const GOVERNANCE_LOCK: Table = Table::new("governance_lock")
+    .columns(&[
+        Column::new("id", Type::Int),
+        Column::new("changes", Type::BigInt),
+    ])
+    .primary_key(&["id"])
+    .checks(&[Check::new("governance_lock_single_row", "id = 1")]);
+
+/// The shared decision epoch: one counter every change a plugin decision may depend on moves
+/// inside its own transaction (fifth review V5). It is **not** the gate's lock row, so an
+/// entity write never waits for the gate; every writer increments it as the *last* write of its
+/// transaction, so it is held only for the instant before the commit and no lock order can
+/// invert (see [`crate::governance`]).
+pub const DECISION_EPOCH: Table = Table::new("decision_epoch")
+    .columns(&[
+        Column::new("id", Type::Int),
+        Column::new("epoch", Type::BigInt),
+    ])
+    .primary_key(&["id"])
+    .checks(&[Check::new("decision_epoch_single_row", "id = 1")]);
+
+/// Continues the count the lock row kept until now, so no epoch ever repeats.
+const SEED_DECISION_EPOCH: &str = "INSERT INTO decision_epoch (id, epoch) \
+     SELECT 1, changes FROM governance_lock WHERE id = 1";
+
+/// The lock row exists from the start, so locking is a plain row update everywhere.
+const SEED_GOVERNANCE_LOCK: &str = "INSERT INTO governance_lock (id, changes) VALUES (1, 0)";
+
+/// The audit log of authority changes (see [`crate::governance`]): one row per change,
+/// written in the change's transaction.
+pub const AUTHORITY_AUDIT: Table = Table::new(crate::governance::AUDIT_TABLE)
+    .columns(&[
+        Column::new("id", Type::Uuid),
+        Column::new("at", Type::Timestamp),
+        Column::new("source", Type::Text { max: Some(16) }),
+        Column::new("actor_kind", Type::Text { max: Some(16) }),
+        Column::new("actor_id", Type::Text { max: Some(64) }).nullable(),
+        Column::new("actor_name", Type::Text { max: Some(128) }),
+        Column::new("action", Type::Text { max: Some(64) }),
+        Column::new("target_kind", Type::Text { max: Some(16) }),
+        Column::new("target", Type::Text { max: Some(255) }),
+        Column::new("summary", Type::Json),
+    ])
+    .primary_key(&["id"]);
+
+/// The publisher ledger of plugins (pins, consent bindings, key revocations; see
+/// [`corlith_plugin::PluginStateStore::ledger`]), apart from the `plugin_state` row:
+/// rows are only ever inserted, in `seq` order. The database refuses updates and deletes
+/// (triggers on every backend, and on Postgres `TRUNCATE` too); no code path issues them
+/// (tripwire test `plugin_ledger::only_inserts_reach_the_ledger`).
+pub const PLUGIN_LEDGER: Table = Table::new(crate::plugins::LEDGER_TABLE)
+    .columns(&[
+        Column::new("seq", Type::BigInt),
+        Column::new("at", Type::Timestamp),
+        Column::new("entry", Type::Json),
+    ])
+    .primary_key(&["seq"])
+    .checks(&[Check::new("plugin_ledger_seq_positive", "seq > 0")]);
+
+const LEDGER_REFUSE_PG: &str = "CREATE FUNCTION plugin_ledger_append_only() RETURNS trigger \
+     LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'plugin_ledger is append-only'; END $$";
+const LEDGER_ROWS_PG: &str = "CREATE TRIGGER plugin_ledger_append_only BEFORE UPDATE OR DELETE \
+     ON plugin_ledger FOR EACH ROW EXECUTE FUNCTION plugin_ledger_append_only()";
+const LEDGER_TRUNCATE_PG: &str = "CREATE TRIGGER plugin_ledger_no_truncate BEFORE TRUNCATE \
+     ON plugin_ledger FOR EACH STATEMENT EXECUTE FUNCTION plugin_ledger_append_only()";
+const LEDGER_UPDATE_MYSQL: &str = "CREATE TRIGGER plugin_ledger_no_update BEFORE UPDATE \
+     ON plugin_ledger FOR EACH ROW \
+     SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'plugin_ledger is append-only'";
+const LEDGER_DELETE_MYSQL: &str = "CREATE TRIGGER plugin_ledger_no_delete BEFORE DELETE \
+     ON plugin_ledger FOR EACH ROW \
+     SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'plugin_ledger is append-only'";
+const LEDGER_UPDATE_SQLITE: &str = "CREATE TRIGGER plugin_ledger_no_update BEFORE UPDATE \
+     ON plugin_ledger BEGIN SELECT RAISE(ABORT, 'plugin_ledger is append-only'); END";
+const LEDGER_DELETE_SQLITE: &str = "CREATE TRIGGER plugin_ledger_no_delete BEFORE DELETE \
+     ON plugin_ledger BEGIN SELECT RAISE(ABORT, 'plugin_ledger is append-only'); END";
+
+/// Schema owned by the kernel itself.
+pub const SCHEMA: &[Migration] = &[CREATE, AUDIT, LEDGER, AUDIT_CHAIN, EPOCH];
+
+/// The decision epoch in a counter of its own (fifth review V5).
+const EPOCH: Migration = Migration::new(
+    SYSTEM,
+    "0005_decision_epoch",
+    &[
+        Step::CreateTable(DECISION_EPOCH),
+        Step::Raw {
+            postgres: Sql::Run(SEED_DECISION_EPOCH),
+            mysql: Sql::Run(SEED_DECISION_EPOCH),
+            sqlite: Sql::Run(SEED_DECISION_EPOCH),
+        },
+    ],
+);
+
+const AUDIT_REFUSE_PG: &str = "CREATE FUNCTION authority_audit_append_only() RETURNS trigger \
+     LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'authority_audit is append-only'; END $$";
+const AUDIT_ROWS_PG: &str = "CREATE TRIGGER authority_audit_append_only BEFORE UPDATE OR DELETE \
+     ON authority_audit FOR EACH ROW EXECUTE FUNCTION authority_audit_append_only()";
+const AUDIT_TRUNCATE_PG: &str = "CREATE TRIGGER authority_audit_no_truncate BEFORE TRUNCATE \
+     ON authority_audit FOR EACH STATEMENT EXECUTE FUNCTION authority_audit_append_only()";
+const AUDIT_UPDATE_MYSQL: &str = "CREATE TRIGGER authority_audit_no_update BEFORE UPDATE \
+     ON authority_audit FOR EACH ROW \
+     SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'authority_audit is append-only'";
+const AUDIT_DELETE_MYSQL: &str = "CREATE TRIGGER authority_audit_no_delete BEFORE DELETE \
+     ON authority_audit FOR EACH ROW \
+     SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'authority_audit is append-only'";
+const AUDIT_UPDATE_SQLITE: &str = "CREATE TRIGGER authority_audit_no_update BEFORE UPDATE \
+     ON authority_audit BEGIN SELECT RAISE(ABORT, 'authority_audit is append-only'); END";
+const AUDIT_DELETE_SQLITE: &str = "CREATE TRIGGER authority_audit_no_delete BEFORE DELETE \
+     ON authority_audit BEGIN SELECT RAISE(ABORT, 'authority_audit is append-only'); END";
+
+/// The audit log's hash chain, origin and append-only guards (fourth review F9; see
+/// [`crate::governance::audit`]). Records written before it keep `seq` empty.
+const AUDIT_CHAIN: Migration = Migration::new(
+    SYSTEM,
+    "0004_audit_chain",
+    &[
+        Step::AddColumn {
+            table: crate::governance::AUDIT_TABLE,
+            column: Column::new("seq", Type::BigInt).nullable(),
+        },
+        Step::AddColumn {
+            table: crate::governance::AUDIT_TABLE,
+            column: Column::new("ip", Type::Text { max: Some(64) }).nullable(),
+        },
+        Step::AddColumn {
+            table: crate::governance::AUDIT_TABLE,
+            column: Column::new("session", Type::Text { max: Some(32) }).nullable(),
+        },
+        Step::AddColumn {
+            table: crate::governance::AUDIT_TABLE,
+            column: Column::new("prev_hash", Type::Text { max: Some(64) }).nullable(),
+        },
+        Step::AddColumn {
+            table: crate::governance::AUDIT_TABLE,
+            column: Column::new("hash", Type::Text { max: Some(64) }).nullable(),
+        },
+        Step::CreateIndex(
+            Index::new(
+                "authority_audit_seq",
+                crate::governance::AUDIT_TABLE,
+                &["seq"],
+            )
+            .unique(),
+        ),
+        Step::Raw {
+            postgres: Sql::Run(AUDIT_REFUSE_PG),
+            mysql: Sql::Run(AUDIT_UPDATE_MYSQL),
+            sqlite: Sql::Run(AUDIT_UPDATE_SQLITE),
+        },
+        Step::Raw {
+            postgres: Sql::Run(AUDIT_ROWS_PG),
+            mysql: Sql::Run(AUDIT_DELETE_MYSQL),
+            sqlite: Sql::Run(AUDIT_DELETE_SQLITE),
+        },
+        Step::Raw {
+            postgres: Sql::Run(AUDIT_TRUNCATE_PG),
+            mysql: Sql::Skip,
+            sqlite: Sql::Skip,
+        },
+    ],
+);
+
+const LEDGER: Migration = Migration::new(
+    SYSTEM,
+    "0003_plugin_ledger",
+    &[
+        Step::CreateTable(PLUGIN_LEDGER),
+        Step::Raw {
+            postgres: Sql::Run(LEDGER_REFUSE_PG),
+            mysql: Sql::Run(LEDGER_UPDATE_MYSQL),
+            sqlite: Sql::Run(LEDGER_UPDATE_SQLITE),
+        },
+        Step::Raw {
+            postgres: Sql::Run(LEDGER_ROWS_PG),
+            mysql: Sql::Run(LEDGER_DELETE_MYSQL),
+            sqlite: Sql::Run(LEDGER_DELETE_SQLITE),
+        },
+        Step::Raw {
+            postgres: Sql::Run(LEDGER_TRUNCATE_PG),
+            mysql: Sql::Skip,
+            sqlite: Sql::Skip,
+        },
+    ],
+);
+
+const CREATE: Migration = Migration::new(
+    SYSTEM,
+    "0001_create",
+    &[
+        Step::CreateTable(PLUGIN_STATE),
+        Step::CreateTable(GOVERNANCE_LOCK),
+        Step::Raw {
+            postgres: Sql::Run(SEED_GOVERNANCE_LOCK),
+            mysql: Sql::Run(SEED_GOVERNANCE_LOCK),
+            sqlite: Sql::Run(SEED_GOVERNANCE_LOCK),
+        },
+    ],
+);
+
+const AUDIT: Migration = Migration::new(
+    SYSTEM,
+    "0002_authority_audit",
+    &[
+        Step::CreateTable(AUTHORITY_AUDIT),
+        Step::CreateIndex(Index::new(
+            "authority_audit_at",
+            crate::governance::AUDIT_TABLE,
+            &["at"],
+        )),
+        Step::CreateIndex(Index::new(
+            "authority_audit_action",
+            crate::governance::AUDIT_TABLE,
+            &["action", "at"],
+        )),
+    ],
+);
+
+fn name(value: &str) -> Result<MachineName> {
+    MachineName::new(value)
+}
+
+fn default_bundles() -> Result<Vec<Bundle>> {
+    let content = name(crate::CONTENT)?;
+    let body = || -> Result<FieldDefinition> {
+        Ok(FieldDefinition::new(
+            name("body")?,
+            "Body",
+            name("long_text")?,
+        ))
+    };
+    Ok(vec![
+        Bundle::new(content.clone(), name("article")?, "Article")
+            .with_field(body()?.description("The text of the article.")),
+        Bundle::new(content, name("page")?, "Basic page").with_field(body()?),
+    ])
+}
+
+#[async_trait]
+impl Module for SystemModule {
+    fn name(&self) -> &'static str {
+        SYSTEM
+    }
+
+    fn version(&self) -> &'static str {
+        VERSION
+    }
+
+    fn dependencies(&self) -> &'static [&'static str] {
+        &[corlith_entity::PROVIDER, corlith_auth::PROVIDER]
+    }
+
+    fn migrations(&self) -> &'static [Migration] {
+        SCHEMA
+    }
+
+    async fn install(&self, ctx: &AppContext) -> Result<()> {
+        for bundle in default_bundles()? {
+            match ctx
+                .entity_access
+                .create_bundle(&crate::governance::Actor::system(), bundle)
+                .await
+            {
+                Ok(_) | Err(Error::Conflict(_)) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        let view = view_permission(crate::CONTENT, true);
+        for role in [ANONYMOUS_ROLE, AUTHENTICATED_ROLE] {
+            crate::governance::grant(ctx, &crate::governance::Actor::system(), role, &view, false)
+                .await?;
+        }
+        Ok(())
+    }
+}

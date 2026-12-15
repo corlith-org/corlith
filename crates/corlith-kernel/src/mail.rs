@@ -1,0 +1,379 @@
+//! Outbound mail and account self-service, wired from `corlith-mail`.
+//!
+//! * **One [`Mailer`]** per application, delivering through the jobs system on the `mail`
+//!   queue, with a producer the kernel mints granted exactly the mail job types
+//!   ([`corlith_mail::grants`]). It never leaves this module's [`MailService`]; modules that
+//!   want to send mail use [`MailService::mailer`], plugins get no access to mail at all.
+//! * **Sign-up and password reset** are served only through [`AccountRequests`], whose
+//!   request path does the same work for every address. The `UserService` is built
+//!   `with_self_service(…, MailNotifier)`; its `start_*` methods run only in the mail worker's
+//!   request jobs, through the authority gate ([`crate::governance::start_registration`],
+//!   audited), never on the request path.
+//! * **The transport** comes from `[mail]` (log in development, SMTP otherwise) unless the
+//!   builder supplies one ([`AppBuilder::mail_transport`](crate::AppBuilder::mail_transport)).
+//!   `[mail]` is validated with the environment before anything starts: production refuses
+//!   plaintext SMTP unless `mail.allow_plaintext` says so.
+//! * **Which pages exist**: password reset needs a configured transport (SMTP, or one
+//!   supplied by the builder) and `accounts.password_reset`; registration additionally needs
+//!   `accounts.registration = "open"`, and a site that opens it without a transport does not
+//!   start.
+//! * **Client addresses** passed to the mail crate come from the proxy-aware resolution of
+//!   [`crate::client`], never from a header the site does not control.
+
+use std::net::IpAddr;
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use corlith_auth::{AccountNotifier, RequestOutcome, SelfServiceConfig, SignUp, User, UserService};
+use corlith_core::settings::{Registration, Settings};
+use corlith_core::{Error, Result};
+use corlith_jobs::{Grants, Jobs, Producer};
+use corlith_mail::{
+    AccountFlows, AccountLinks, AccountRequests, Admitted, ClientKey, MailNotifier, MailSettings,
+    Mailbox, Mailer, Templates, Transport, TransportKind, template,
+};
+use serde_json::{Value, json};
+
+use crate::module::Module;
+
+/// The mail module's name and job producer: also the provider of its tables.
+pub const MAIL_MODULE: &str = corlith_mail::PROVIDER;
+
+/// Where the account pages live (the links in account mail point at these).
+pub const REGISTER_PATH: &str = "/register";
+pub const VERIFY_PATH: &str = "/verify";
+pub const FORGOT_PATH: &str = "/forgot-password";
+pub const RESET_PATH: &str = "/reset-password";
+pub const LOGIN_PATH: &str = "/login";
+
+/// The mail tables, applied like any module's schema (after the jobs tables they use).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct MailModule;
+
+impl Module for MailModule {
+    fn name(&self) -> &'static str {
+        MAIL_MODULE
+    }
+
+    fn version(&self) -> &'static str {
+        env!("CARGO_PKG_VERSION")
+    }
+
+    fn dependencies(&self) -> &'static [&'static str] {
+        &[crate::jobs::JOBS_MODULE]
+    }
+
+    fn migrations(&self) -> &'static [corlith_db::schema::Migration] {
+        corlith_mail::SCHEMA
+    }
+}
+
+/// The grants of the mail producer (the kernel mints it; see [`crate::jobs`]).
+pub(crate) fn grants() -> Grants {
+    corlith_mail::grants()
+}
+
+/// `[mail]` as the mail crate's settings, validated for this environment. The error is a
+/// configuration error naming the setting, surfaced at startup.
+pub fn mail_settings(settings: &Settings) -> Result<MailSettings> {
+    // A misspelt key would otherwise be ignored silently (the section is read by name).
+    if let (Value::Object(known), Value::Object(given)) = (
+        serde_json::to_value(MailSettings::default()).map_err(Error::internal)?,
+        settings.mail.to_value(),
+    ) && let Some(unknown) = given.keys().find(|key| !known.contains_key(*key))
+    {
+        return Err(Error::config(format!(
+            "mail.{unknown} is not a mail setting"
+        )));
+    }
+    let given = settings.mail.to_value();
+    // A mistyped password (a number, say) must not be echoed: serde's message quotes the value
+    // (seventh review X11). Anything wrong with it gets a fixed message.
+    if let Some(password) = given.get("password")
+        && !password.is_string()
+        && !password.is_null()
+    {
+        return Err(Error::config(
+            "mail.password must be a string (quote it); its value is not shown",
+        ));
+    }
+    let parsed: MailSettings = serde_json::from_value(given).map_err(|error| {
+        // Never more than the setting it is about: serde's message can quote a value.
+        Error::config(format!("mail: {}", redact_values(&error.to_string())))
+    })?;
+    parsed.validate(settings.app.environment.is_production())?;
+    Ok(parsed)
+}
+
+/// `message` with every quoted value (between `` ` `` or `"`) blanked, so no setting's value
+/// reaches the start-up error or the log.
+pub(crate) fn redact_values(message: &str) -> String {
+    let mut out = String::with_capacity(message.len());
+    let mut open: Option<char> = None;
+    for c in message.chars() {
+        match open {
+            Some(quote) if c == quote => {
+                out.push('…');
+                out.push(c);
+                open = None;
+            }
+            Some(_) => {}
+            None => {
+                out.push(c);
+                if c == '`' || c == '"' {
+                    open = Some(c);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The validated `[mail]` settings and whether mail really leaves the site (`has_transport`: the
+/// builder supplies one). Refuses a site that opens registration without a way to send the
+/// verification links. Checked before anything starts.
+pub(crate) fn plan(settings: &Settings, has_transport: bool) -> Result<(MailSettings, bool)> {
+    let mail = mail_settings(settings)?;
+    let configured = has_transport || mail.transport == TransportKind::Smtp;
+    if settings.accounts.registration == Registration::Open && !configured {
+        return Err(Error::config(
+            "accounts.registration = \"open\" needs a mail transport to send the verification \
+             links: set mail.transport = \"smtp\" (and mail.host)",
+        ));
+    }
+    Ok((mail, configured))
+}
+
+/// Mail and the account requests of one application (cheap to clone).
+#[derive(Clone)]
+pub struct MailService {
+    mailer: Mailer,
+    requests: AccountRequests,
+    transport: Arc<dyn Transport>,
+    users: UserService,
+    settings: MailSettings,
+    configured: bool,
+    custom_transport: bool,
+    registration: bool,
+    password_reset: bool,
+    links: AccountLinks,
+    site_name: String,
+}
+
+impl std::fmt::Debug for MailService {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MailService")
+            .field("transport", &self.transport)
+            .field("configured", &self.configured)
+            .field("registration", &self.registration)
+            .field("password_reset", &self.password_reset)
+            .finish_non_exhaustive()
+    }
+}
+
+/// What [`MailService::build`] needs besides the settings.
+pub(crate) struct MailWiring {
+    pub jobs: Jobs,
+    pub producer: Producer,
+    pub users: UserService,
+    /// The authority gate the request jobs' account writes go through.
+    pub governance: crate::governance::Governance,
+    /// A transport supplied by the builder instead of `[mail]`'s.
+    pub transport: Option<Arc<dyn Transport>>,
+}
+
+/// The account flows of the request jobs: through the authority gate, and only while the
+/// site still offers them (a request queued before the setting changed is dropped).
+struct GateFlows {
+    governance: crate::governance::Governance,
+    registration: bool,
+    password_reset: bool,
+}
+
+#[async_trait]
+impl AccountFlows for GateFlows {
+    async fn request_password_reset(&self, email: &str) -> Result<RequestOutcome> {
+        if !self.password_reset {
+            tracing::info!("a queued password-reset request was dropped: resets are off");
+            return Ok(RequestOutcome::Accepted);
+        }
+        crate::governance::start_password_reset(&self.governance, email).await
+    }
+
+    async fn request_registration(&self, sign_up: SignUp) -> Result<RequestOutcome> {
+        if !self.registration {
+            tracing::info!("a queued sign-up request was dropped: sign-up is closed");
+            return Ok(RequestOutcome::Accepted);
+        }
+        crate::governance::start_registration(&self.governance, sign_up).await
+    }
+}
+
+/// The user service with the self-service flows enabled: their notices go to the mail
+/// crate's notifier, which hands them to the request jobs.
+pub(crate) fn with_self_service(users: UserService) -> UserService {
+    let notifier: Arc<dyn AccountNotifier> = Arc::new(MailNotifier::new());
+    users.with_self_service(SelfServiceConfig::default(), notifier)
+}
+
+impl MailService {
+    pub(crate) fn build(settings: &Settings, wiring: MailWiring) -> Result<Self> {
+        let (mail, configured) = plan(settings, wiring.transport.is_some())?;
+        let registration = settings.accounts.registration == Registration::Open;
+        let custom_transport = wiring.transport.is_some();
+        let transport = match wiring.transport {
+            Some(transport) => transport,
+            None => mail.transport()?,
+        };
+        let name = settings.app.name.clone();
+        let mailer = Mailer::new(
+            wiring.jobs,
+            wiring.producer.clone(),
+            Arc::clone(&transport),
+            Templates::with_defaults(),
+            mail.mailer_config()?,
+        )?;
+        let mut links = AccountLinks::new(settings.app.base_url.clone());
+        links.verify_path = VERIFY_PATH.to_owned();
+        links.reset_path = RESET_PATH.to_owned();
+        links.forgot_path = FORGOT_PATH.to_owned();
+        links.login_path = LOGIN_PATH.to_owned();
+        links.signup_path = REGISTER_PATH.to_owned();
+        // The request jobs' handlers are registered whatever the settings (they hold the
+        // requests weakly, so nothing outlives a dropped application, seventh review X10): a
+        // request queued before sign-up closed is then dropped by its job, not left without a
+        // handler. Only the pages decide whether new requests can be made.
+        let password_reset = configured && settings.accounts.password_reset;
+        let flows = Arc::new(GateFlows {
+            governance: wiring.governance,
+            registration,
+            password_reset,
+        });
+        let requests = AccountRequests::new(
+            mailer.clone(),
+            wiring.producer,
+            flows,
+            name.clone(),
+            links.clone(),
+        )?;
+        Ok(Self {
+            mailer,
+            requests,
+            transport,
+            users: wiring.users,
+            custom_transport,
+            password_reset,
+            registration,
+            configured,
+            settings: mail,
+            links,
+            site_name: name,
+        })
+    }
+
+    /// The mailer, for mail the site itself decides to send (`send`), and for mail a
+    /// client's request causes (`send_for` with [`client_key`]).
+    pub fn mailer(&self) -> &Mailer {
+        &self.mailer
+    }
+
+    /// The self-service request path (the only one sign-up and reset are served through). A
+    /// site with no account pages has none: the answer is the one of an unknown page.
+    pub fn requests(&self) -> Result<&AccountRequests> {
+        (self.registration || self.password_reset)
+            .then_some(&self.requests)
+            .ok_or_else(|| Error::not_found("page"))
+    }
+
+    /// The transport messages are delivered through (the operator's test message goes
+    /// straight through it).
+    pub fn transport(&self) -> &Arc<dyn Transport> {
+        &self.transport
+    }
+
+    /// The validated `[mail]` settings.
+    pub fn settings(&self) -> &MailSettings {
+        &self.settings
+    }
+
+    /// Whether mail really leaves the site: an SMTP transport, or one supplied by the
+    /// builder. With the log transport it only appears in the log.
+    pub fn is_configured(&self) -> bool {
+        self.configured
+    }
+
+    /// Which transport delivers: `smtp`, `log` (development: messages only appear in the log)
+    /// or `custom` (supplied by the builder).
+    pub fn transport_kind(&self) -> &'static str {
+        if self.custom_transport {
+            "custom"
+        } else if self.settings.transport == TransportKind::Smtp {
+            "smtp"
+        } else {
+            "log"
+        }
+    }
+
+    /// Whether public sign-up pages exist (`accounts.registration = "open"`).
+    pub fn registration_open(&self) -> bool {
+        self.registration
+    }
+
+    /// Whether the password-reset pages exist.
+    pub fn password_reset_enabled(&self) -> bool {
+        self.password_reset
+    }
+
+    /// The links account mail carries.
+    pub fn links(&self) -> &AccountLinks {
+        &self.links
+    }
+
+    /// Tell the owner of `user` that the password changed (and where to go if it was not
+    /// them). Sent to active accounts with a confirmed address only; a failure is logged,
+    /// never returned: the change has happened. With `client` the mail is charged to that
+    /// client's admission (the request caused it), without it the site sends it itself.
+    pub async fn password_changed(&self, user: &User, client: Option<&ClientKey>) {
+        if !self.configured {
+            return;
+        }
+        let result = self.send_password_changed(user, client).await;
+        if let Err(error) = result {
+            tracing::warn!(%error, "could not queue the password-changed notice");
+        }
+    }
+
+    async fn send_password_changed(&self, user: &User, client: Option<&ClientKey>) -> Result<()> {
+        // Only an address its owner confirmed (an administrator-created account counts as
+        // confirmed; changing the address clears it).
+        if !user.is_active() || self.users.email_verified_at(user.id).await?.is_none() {
+            return Ok(());
+        }
+        let to = Mailbox::parse(&user.email)?;
+        let context = json!({
+            "site_name": self.site_name,
+            "reset_link": format!("{}{}", self.links.base_url, self.links.forgot_path),
+        });
+        let email = self
+            .mailer
+            .compose(template::PASSWORD_CHANGED, to, &context, false)?;
+        match client {
+            Some(client) => match self.mailer.send_for(client, email).await? {
+                Admitted::Queued(_) => {}
+                Admitted::Throttled { .. } => {
+                    tracing::info!("the password-changed notice was throttled");
+                }
+            },
+            None => {
+                self.mailer.send(email).await?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The mail client key of a request: its proxy-aware address ([`crate::client`]), or the
+/// shared key of address-less callers.
+pub fn client_key(ip: Option<IpAddr>) -> ClientKey {
+    ClientKey::from(ip)
+}

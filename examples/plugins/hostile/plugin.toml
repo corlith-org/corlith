@@ -1,0 +1,99 @@
+# Deliberately hostile test fixture. Each hook triggers one attack; the host's integration
+# tests install this component (often with a manifest of their own) and assert that every
+# attack fails fast and cleanly. Never install this on a real site.
+id = "hostile"
+name = "Hostile fixture"
+version = "0.1.0"
+description = "Sandbox escape attempts used by the test suite."
+author = "Corlith contributors"
+license = "MIT OR Apache-2.0"
+api_version = "0.2"
+capabilities = ["log", "kv", "http:fetch:api.example.com"]
+
+[[hooks]]
+name = "hostile.loop"
+
+[[hooks]]
+name = "hostile.alloc"
+
+[[hooks]]
+name = "hostile.recurse"
+
+[[hooks]]
+name = "hostile.recurse_shadow"
+
+[[hooks]]
+name = "hostile.static"
+
+[[hooks]]
+name = "hostile.slow"
+
+[[hooks]]
+name = "hostile.sleep"
+
+[[hooks]]
+name = "hostile.spam"
+
+[[hooks]]
+name = "hostile.undeclared"
+
+[[hooks]]
+name = "hostile.wasi"
+
+[[hooks]]
+name = "hostile.oversized"
+
+[[hooks]]
+name = "hostile.panic"
+
+[[hooks]]
+name = "hostile.kv_escape"
+
+[[hooks]]
+name = "hostile.fetch"
+
+
+[[hooks]]
+name = "hostile.resources"
+
+[[hooks]]
+name = "hostile.clock"
+
+[[routes]]
+method = "GET"
+path = "oversized"
+permission = "plugin.hostile.view"
+
+[[routes]]
+method = "GET"
+path = "set-cookie"
+permission = "plugin.hostile.view"
+
+[[routes]]
+method = "GET"
+path = "headers"
+permission = "plugin.hostile.view"
+
+[[routes]]
+method = "GET"
+path = "ui-status"
+permission = "plugin.hostile.view"
+
+[[routes]]
+method = "GET"
+path = "content-type"
+permission = "plugin.hostile.view"
+
+[[routes]]
+method = "GET"
+path = "bad-ui"
+permission = "plugin.hostile.view"
+
+[[routes]]
+method = "GET"
+path = "echo/{kind}/{id}"
+permission = "plugin.hostile.view"
+
+[[permissions]]
+id = "plugin.hostile.view"
+title = "View hostile output"

@@ -1,0 +1,171 @@
+//! This crate's schema, in the dialect-neutral DSL of `corlith_db::schema`.
+//!
+//! [`SCHEMA`] is what `Db::migrate` applies on every backend.
+
+use corlith_db::schema::{
+    Column, ColumnDefault, ForeignKey, Index, Migration, OnDelete, Sql, Step, Table, Type,
+};
+
+use crate::PROVIDER;
+
+/// Longest machine name (entity type, bundle, field, namespace).
+const NAME: Type = Type::Text { max: Some(64) };
+
+const CONFIG: Table = Table::new("config")
+    .columns(&[
+        // Dotted machine names: `bundle.<type>.<bundle>` is at most 136 characters.
+        Column::new("name", Type::Text { max: Some(255) }),
+        Column::new("data", Type::Json),
+        Column::new("updated_at", Type::Timestamp),
+    ])
+    .primary_key(&["name"]);
+
+const KV: Table = Table::new("kv")
+    .columns(&[
+        Column::new("namespace", NAME),
+        Column::new("key", Type::Text { max: Some(512) }),
+        Column::new("value", Type::Json),
+        // Bytes the entry counts against its namespace quota (key plus JSON value).
+        Column::new("size", Type::BigInt),
+        Column::new("updated_at", Type::Timestamp),
+    ])
+    .primary_key(&["namespace", "key"]);
+
+/// Per-namespace usage, locked by every write so quotas hold under concurrency.
+const KV_NAMESPACES: Table = Table::new("kv_namespaces")
+    .columns(&[
+        Column::new("namespace", NAME),
+        Column::new("keys", Type::BigInt),
+        Column::new("bytes", Type::BigInt),
+    ])
+    .primary_key(&["namespace"]);
+
+const ENTITIES: Table = Table::new("entities")
+    .columns(&[
+        Column::new("id", Type::Uuid),
+        Column::new("entity_type", NAME),
+        Column::new("bundle", NAME),
+        Column::new("title", Type::Text { max: Some(255) }),
+        // `title` folded in Rust (lower case can grow a character into three).
+        Column::new("title_folded", Type::Text { max: Some(1024) }),
+        Column::new("status", Type::Bool).default(ColumnDefault::Bool(false)),
+        // Users live in corlith-auth; no foreign key so this crate stays independent of it.
+        Column::new("owner_id", Type::Uuid).nullable(),
+        Column::new("langcode", Type::Text { max: Some(12) }).default(ColumnDefault::Text("und")),
+        Column::new("fields", Type::Json).default(ColumnDefault::Json("{}")),
+        // `fields` with every string value folded in Rust, for case-insensitive search.
+        Column::new("fields_search", Type::Json).default(ColumnDefault::Json("{}")),
+        Column::new("revision_id", Type::Uuid),
+        Column::new("created_at", Type::Timestamp),
+        Column::new("updated_at", Type::Timestamp),
+    ])
+    .primary_key(&["id"]);
+
+const REVISIONS: Table = Table::new("entity_revisions")
+    .columns(&[
+        Column::new("id", Type::Uuid),
+        Column::new("entity_id", Type::Uuid),
+        Column::new("title", Type::Text { max: Some(255) }),
+        Column::new("status", Type::Bool),
+        Column::new("fields", Type::Json),
+        Column::new("author_id", Type::Uuid).nullable(),
+        Column::new("log", Type::Text { max: None }).default(ColumnDefault::Text("")),
+        Column::new("created_at", Type::Timestamp),
+    ])
+    .primary_key(&["id"])
+    .foreign_keys(&[ForeignKey::new(
+        "entity_revisions_entity_id_fkey",
+        &["entity_id"],
+        "entities",
+        &["id"],
+    )
+    .on_delete(OnDelete::Cascade)]);
+
+/// Reverse index of entity reference field values: one row per referencing value, so "who
+/// references this entity?" is an index lookup. Maintained by the entity service in the
+/// same transaction as the entity row; rows go with their source entity.
+const REFERENCES: Table = Table::new("entity_references")
+    .columns(&[
+        Column::new("source_id", Type::Uuid),
+        Column::new("field_name", NAME),
+        Column::new("delta", Type::Int),
+        Column::new("target_id", Type::Uuid),
+    ])
+    .primary_key(&["source_id", "field_name", "delta"])
+    .foreign_keys(&[ForeignKey::new(
+        "entity_references_source_id_fkey",
+        &["source_id"],
+        "entities",
+        &["id"],
+    )
+    .on_delete(OnDelete::Cascade)]);
+
+/// Schema for config, key/value, entities, revisions and the reference index.
+pub const SCHEMA: &[Migration] = &[Migration::new(
+    PROVIDER,
+    "0001_create",
+    &[
+        Step::CreateTable(CONFIG),
+        Step::CreateTable(KV),
+        Step::CreateTable(KV_NAMESPACES),
+        Step::CreateTable(ENTITIES),
+        Step::CreateIndex(Index::new(
+            "entities_type_bundle",
+            "entities",
+            &["entity_type", "bundle"],
+        )),
+        Step::CreateIndex(Index::new(
+            "entities_type_status",
+            "entities",
+            &["entity_type", "status"],
+        )),
+        Step::CreateIndex(Index::new("entities_owner", "entities", &["owner_id"])),
+        Step::CreateIndex(Index::new(
+            "entities_created",
+            "entities",
+            &["entity_type", "created_at"],
+        )),
+        Step::CreateIndex(Index::new(
+            "entities_updated",
+            "entities",
+            &["entity_type", "updated_at"],
+        )),
+        // Field conditions are indexed on Postgres only (see the multi-database design,
+        // "Gaps we could not close").
+        Step::Raw {
+            postgres: Sql::Run("CREATE INDEX entities_fields ON entities USING GIN (fields)"),
+            mysql: Sql::Skip,
+            sqlite: Sql::Skip,
+        },
+        Step::CreateTable(REVISIONS),
+        Step::CreateIndex(Index::new(
+            "entity_revisions_entity",
+            "entity_revisions",
+            &["entity_id", "created_at"],
+        )),
+        Step::CreateTable(REFERENCES),
+        Step::CreateIndex(Index::new(
+            "entity_references_target",
+            "entity_references",
+            &["target_id"],
+        )),
+    ],
+)];
+
+#[cfg(test)]
+mod tests {
+    use corlith_db::Dialect;
+    use corlith_db::schema::render;
+
+    use super::*;
+
+    #[test]
+    fn the_schema_is_valid_on_every_dialect() {
+        for dialect in [Dialect::Postgres, Dialect::MySql, Dialect::Sqlite] {
+            let statements = render(SCHEMA, dialect).expect("the schema is valid");
+            // The GIN index exists on Postgres only.
+            let expected = if dialect == Dialect::Postgres { 14 } else { 13 };
+            assert_eq!(statements.len(), expected, "{dialect:?}");
+        }
+    }
+}

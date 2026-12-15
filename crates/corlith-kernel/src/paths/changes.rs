@@ -1,0 +1,1022 @@
+//! Changes of aliases, redirects, patterns, settings and menus.
+//!
+//! Every change made in the admin runs through the authority gate: under its lock, the
+//! permission checked there, the write and its cache invalidation in one transaction with
+//! the audit record (the conventions of [`crate::governance`]). The content form's alias,
+//! metadata and menu placement are written after the item is saved ([`apply_form`]); the
+//! menu placement is a menu change, so it goes through the gate too.
+
+use std::collections::BTreeMap;
+
+use chrono::{TimeDelta, Utc};
+use corlith_core::{Error, MachineName, Result};
+use corlith_entity::{Direction, Entity, EntityQuery, SortKey};
+use corlith_paths::config::{
+    BundlePatterns, ItemMeta, PathSettings, SETTINGS_DOCUMENT, pattern_document,
+};
+use corlith_paths::menu::{
+    self as menus, BUILT_IN, LinkTarget, MAX_DEPTH, MAX_MENUS, Menu, MenuLink,
+};
+use corlith_paths::pattern::{Pattern, TokenValues};
+use corlith_paths::slug::fit_alias;
+use corlith_paths::store::{self, AliasRequest, PathStore, Redirect, RedirectWrite, StoredTarget};
+use corlith_paths::target::{Target as LinkTargetCheck, parse_target};
+use corlith_paths::{NO_LANGUAGE, Reserved, Status, canonicalise};
+use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::{Value, json};
+use uuid::Uuid;
+
+use super::{
+    ALIAS_DELETE, ALIAS_REGENERATE, ALIAS_UPDATE, ALIASES_TAG, MENU_CREATE, MENU_DELETE,
+    MENU_INSTALL, MENU_UPDATE, MENUS_ADMINISTER, MENUS_TAG, PATHS_ADMINISTER, PATTERN_UPDATE,
+    REDIRECT_CREATE, REDIRECT_DELETE, REDIRECT_PRUNE, REDIRECT_UPDATE, REDIRECTS_ADMINISTER,
+    REDIRECTS_EXTERNAL, REDIRECTS_TAG, SETTINGS_UPDATE, content, site_context,
+};
+use crate::context::AppContext;
+use crate::governance::{Actor, GovernanceLock, Target};
+use crate::jobs::{JobContext, NewJob};
+use crate::principal::Principal;
+
+/// Commit `tx` with the invalidation of `tags` recorded in it, record the audit entry and
+/// release the gate; then this process forgets the tags at once.
+#[allow(clippy::too_many_arguments)]
+async fn finish(
+    ctx: &AppContext,
+    lock: GovernanceLock,
+    mut tx: corlith_db::Tx,
+    tags: &[&str],
+    actor: &Actor,
+    action: &str,
+    target: Target,
+    summary: Value,
+) -> Result<()> {
+    ctx.paths.invalidate_in(&mut tx, tags).await?;
+    tx.commit().await?;
+    lock.record(actor, action, target, summary).await?;
+    lock.release().await?;
+    ctx.paths.invalidated(tags).await;
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------------------
+// Aliases
+// ---------------------------------------------------------------------------------------
+
+/// Give the item of alias `id` the manual alias `path` (cleaned; errors keyed `path`), as
+/// `actor` holding `paths.administer`. Audited `paths.alias.update`.
+pub async fn set_alias(ctx: &AppContext, actor: &Actor, id: Uuid, path: &str) -> Result<String> {
+    let cleaned = ctx.paths.check_alias(path, "path").await?;
+    let lock = ctx.governance.lock().await?;
+    lock.require(actor, PATHS_ADMINISTER).await?;
+    let current = PathStore::new(lock.db())
+        .alias(id)
+        .await?
+        .ok_or_else(|| Error::not_found("alias"))?;
+    let mut tx = lock.db().begin_write().await?;
+    let change = store::assign_alias(
+        &mut tx,
+        &AliasRequest {
+            entity_type: current.entity_type.clone(),
+            entity_id: current.entity_id,
+            langcode: current.langcode.clone(),
+            path: cleaned,
+            manual: true,
+        },
+    )
+    .await?;
+    let path = change.current.path.clone();
+    finish(
+        ctx,
+        lock,
+        tx,
+        &[ALIASES_TAG, REDIRECTS_TAG],
+        actor,
+        ALIAS_UPDATE,
+        Target::of("alias", current.entity_id.to_string()),
+        json!({ "before": current.path, "after": path }),
+    )
+    .await?;
+    Ok(path)
+}
+
+/// Delete alias `id` (its path then redirects to the item), as `actor` holding
+/// `paths.administer`. Audited `paths.alias.delete`.
+pub async fn delete_alias(ctx: &AppContext, actor: &Actor, id: Uuid) -> Result<()> {
+    let lock = ctx.governance.lock().await?;
+    lock.require(actor, PATHS_ADMINISTER).await?;
+    let mut tx = lock.db().begin_write().await?;
+    let removed = store::delete_alias(&mut tx, id, true)
+        .await?
+        .ok_or_else(|| Error::not_found("alias"))?;
+    finish(
+        ctx,
+        lock,
+        tx,
+        &[ALIASES_TAG, REDIRECTS_TAG],
+        actor,
+        ALIAS_DELETE,
+        Target::of("alias", removed.entity_id.to_string()),
+        json!({ "path": removed.path }),
+    )
+    .await
+}
+
+// ---------------------------------------------------------------------------------------
+// Redirects
+// ---------------------------------------------------------------------------------------
+
+/// A redirect source as typed: a path of this site, canonical, not reserved.
+fn redirect_source(reserved: &Reserved, source: &str) -> Result<String> {
+    let source = source.trim();
+    let canonical = canonicalise(source).ok_or_else(|| {
+        Error::invalid(
+            "source",
+            "must be a path on this site starting with one / (no spaces, control characters, \
+             backslashes or . and .. parts)",
+        )
+    })?;
+    if canonical == "/" {
+        return Err(Error::invalid("source", "cannot be the front page"));
+    }
+    if let Some(prefix) = reserved.reserved_by(&canonical) {
+        return Err(Error::invalid(
+            "source",
+            format!("starts with /{prefix}, which belongs to the site itself"),
+        ));
+    }
+    Ok(canonical)
+}
+
+/// A redirect target as typed: a checked path of this site, or a checked external URL (a URL
+/// of this site's own origin counts as a path).
+fn redirect_target(ctx: &AppContext, target: &str) -> Result<StoredTarget> {
+    let checked =
+        parse_target(target).map_err(|error| Error::invalid("target", error.to_string()))?;
+    Ok(match checked {
+        LinkTargetCheck::Internal(path) => StoredTarget::Path { path },
+        LinkTargetCheck::External(url) => {
+            let local = corlith_http::BaseUrl::parse(&ctx.settings.app.base_url)
+                .ok()
+                .and_then(|base| base.local_target(&url));
+            match local.map(|path| parse_target(&path)) {
+                Some(Ok(LinkTargetCheck::Internal(path))) => StoredTarget::Path { path },
+                _ => StoredTarget::Url { url },
+            }
+        }
+    })
+}
+
+/// Create (`id` `None`) or change a redirect as `actor` (`redirects.administer`; an external
+/// target needs `redirects.external` too). Errors keyed `source`, `target` and `status`.
+/// Audited `redirect.create` / `redirect.update`.
+pub async fn save_redirect(
+    ctx: &AppContext,
+    actor: &Actor,
+    id: Option<Uuid>,
+    source: &str,
+    target: &str,
+    status: u16,
+) -> Result<Redirect> {
+    let source = redirect_source(ctx.paths.reserved(), source)?;
+    let target = redirect_target(ctx, target)?;
+    let status = Status::from_code(status)
+        .ok_or_else(|| Error::invalid("status", "must be 301, 302, 307 or 308"))?;
+    let lock = ctx.governance.lock().await?;
+    lock.require(actor, REDIRECTS_ADMINISTER).await?;
+    if matches!(target, StoredTarget::Url { .. }) {
+        lock.require(actor, REDIRECTS_EXTERNAL).await?;
+    }
+    let before = match id {
+        Some(id) => Some(
+            PathStore::new(lock.db())
+                .redirect(id)
+                .await?
+                .ok_or_else(|| Error::not_found("redirect"))?,
+        ),
+        None => None,
+    };
+    let mut tx = lock.db().begin_write().await?;
+    let saved = store::save_redirect(
+        &mut tx,
+        &RedirectWrite {
+            id,
+            langcode: NO_LANGUAGE.to_owned(),
+            source,
+            target,
+            status,
+        },
+    )
+    .await?;
+    finish(
+        ctx,
+        lock,
+        tx,
+        &[REDIRECTS_TAG],
+        actor,
+        if id.is_some() {
+            REDIRECT_UPDATE
+        } else {
+            REDIRECT_CREATE
+        },
+        Target::of("redirect", saved.source.clone()),
+        json!({ "before": before, "after": saved }),
+    )
+    .await?;
+    Ok(saved)
+}
+
+/// Delete redirect `id` as `actor` (`redirects.administer`). Audited `redirect.delete`.
+pub async fn delete_redirect(ctx: &AppContext, actor: &Actor, id: Uuid) -> Result<()> {
+    let lock = ctx.governance.lock().await?;
+    lock.require(actor, REDIRECTS_ADMINISTER).await?;
+    let mut tx = lock.db().begin_write().await?;
+    let deleted = store::delete_redirect(&mut tx, id)
+        .await?
+        .ok_or_else(|| Error::not_found("redirect"))?;
+    finish(
+        ctx,
+        lock,
+        tx,
+        &[REDIRECTS_TAG],
+        actor,
+        REDIRECT_DELETE,
+        Target::of("redirect", deleted.source.clone()),
+        json!({ "redirect": deleted }),
+    )
+    .await
+}
+
+/// Delete the automatic redirects not used for `unused_days` days (1–3650; errors keyed
+/// `unused_days`), as `actor` (`redirects.administer`). Audited `redirect.prune`.
+pub async fn prune_redirects(ctx: &AppContext, actor: &Actor, unused_days: u32) -> Result<u64> {
+    if !(1..=3650).contains(&unused_days) {
+        return Err(Error::invalid("unused_days", "must be 1 to 3650"));
+    }
+    let cutoff = Utc::now() - TimeDelta::days(i64::from(unused_days));
+    let lock = ctx.governance.lock().await?;
+    lock.require(actor, REDIRECTS_ADMINISTER).await?;
+    let mut tx = lock.db().begin_write().await?;
+    let deleted = store::prune_automatic(&mut tx, cutoff).await?;
+    finish(
+        ctx,
+        lock,
+        tx,
+        &[REDIRECTS_TAG],
+        actor,
+        REDIRECT_PRUNE,
+        Target::of("redirect", "automatic"),
+        json!({ "unused_days": unused_days, "deleted": deleted }),
+    )
+    .await?;
+    Ok(deleted)
+}
+
+// ---------------------------------------------------------------------------------------
+// Configuration documents
+// ---------------------------------------------------------------------------------------
+
+/// Write (or with `None` delete) configuration documents under the gate as `actor` holding
+/// `permission`, with one audit record.
+async fn write_documents(
+    ctx: &AppContext,
+    actor: &Actor,
+    permission: &str,
+    documents: Vec<(String, Option<Value>)>,
+    action: &str,
+    target: Target,
+    summary: Value,
+) -> Result<()> {
+    let lock = ctx.governance.lock().await?;
+    lock.require(actor, permission).await?;
+    let config = ctx.config.on(lock.db());
+    for (name, value) in &documents {
+        match value {
+            Some(value) => config.set(name, value).await?,
+            None => {
+                config.delete(name).await?;
+            }
+        }
+    }
+    drop(config);
+    let tx = lock.db().begin_write().await?;
+    finish(ctx, lock, tx, &[MENUS_TAG], actor, action, target, summary).await
+}
+
+/// Why `patterns` cannot be used: an alias pattern whose output (with any values) starts
+/// with a reserved prefix.
+pub(crate) fn pattern_problem(reserved: &Reserved, patterns: &BundlePatterns) -> Option<String> {
+    if patterns.alias.is_empty() {
+        return None;
+    }
+    let sample = TokenValues {
+        title: "x".into(),
+        bundle: patterns.bundle.to_string(),
+        bundle_label: "x".into(),
+        id: "x".into(),
+        created: Utc::now(),
+        site: "x".into(),
+    };
+    let rendered = patterns.alias.render(&sample, |value| {
+        corlith_paths::slug::clean_segment(value, true)
+    });
+    match fit_alias(&rendered, true) {
+        Ok(alias) => reserved
+            .reserved_by(&alias)
+            .map(|prefix| format!("starts with /{prefix}, which belongs to the site itself")),
+        Err(_) => None,
+    }
+}
+
+fn pattern(field: &str, source: &str) -> Result<Pattern> {
+    Pattern::parse(source.trim()).map_err(|error| Error::invalid(field, error.to_string()))
+}
+
+/// Save the patterns of content type `bundle` as `actor` (`paths.administer`). Errors keyed
+/// `alias`, `title`, `description`. Audited `paths.pattern.update`.
+pub async fn save_pattern(
+    ctx: &AppContext,
+    actor: &Actor,
+    bundle: &str,
+    alias: &str,
+    title: &str,
+    description: &str,
+) -> Result<BundlePatterns> {
+    let content = content()?;
+    let bundle = MachineName::new(bundle).map_err(|_| Error::not_found("content type"))?;
+    ctx.bundles.get(&content, &bundle).await?;
+    let mut errors = corlith_core::ValidationErrors::new();
+    let mut parse = |field: &str, source: &str| match pattern(field, source) {
+        Ok(pattern) => pattern,
+        Err(Error::Validation(problems)) => {
+            for message in problems.get(field) {
+                errors.add(field, message.clone());
+            }
+            Pattern::default()
+        }
+        Err(_) => Pattern::default(),
+    };
+    let patterns = BundlePatterns {
+        entity_type: content.clone(),
+        bundle: bundle.clone(),
+        alias: parse("alias", alias),
+        title: parse("title", title),
+        description: parse("description", description),
+    };
+    if let Some(problem) = pattern_problem(ctx.paths.reserved(), &patterns) {
+        errors.add("alias", problem);
+    }
+    errors.into_result()?;
+    let document = pattern_document(content.as_str(), bundle.as_str());
+    let before = ctx.config.get(&document).await?;
+    let empty =
+        patterns.alias.is_empty() && patterns.title.is_empty() && patterns.description.is_empty();
+    write_documents(
+        ctx,
+        actor,
+        PATHS_ADMINISTER,
+        vec![(
+            document.clone(),
+            (!empty)
+                .then(|| serde_json::to_value(&patterns))
+                .transpose()
+                .map_err(Error::internal)?,
+        )],
+        PATTERN_UPDATE,
+        Target::config(&document),
+        json!({ "before": before, "after": patterns }),
+    )
+    .await?;
+    Ok(patterns)
+}
+
+/// Save the path settings as `actor` (`paths.administer`). Errors keyed `robots`. Audited
+/// `paths.settings.update`.
+pub async fn save_settings(
+    ctx: &AppContext,
+    actor: &Actor,
+    settings: PathSettings,
+) -> Result<PathSettings> {
+    let settings = settings.checked().map_err(Error::Validation)?;
+    let before = ctx.config.get(SETTINGS_DOCUMENT).await?;
+    write_documents(
+        ctx,
+        actor,
+        PATHS_ADMINISTER,
+        vec![(
+            SETTINGS_DOCUMENT.to_owned(),
+            Some(serde_json::to_value(&settings).map_err(Error::internal)?),
+        )],
+        SETTINGS_UPDATE,
+        Target::config(SETTINGS_DOCUMENT),
+        json!({ "before": before, "after": settings }),
+    )
+    .await?;
+    Ok(settings)
+}
+
+// ---------------------------------------------------------------------------------------
+// Menus
+// ---------------------------------------------------------------------------------------
+
+/// Create the built-in menus that do not exist yet (installation; audited `menu.install`).
+pub(crate) async fn install_menus(ctx: &AppContext) -> Result<()> {
+    let actor = Actor::system();
+    for (name, label) in BUILT_IN {
+        let document = menus::document(name);
+        if ctx.config.get(&document).await?.is_some() {
+            continue;
+        }
+        let menu = Menu::new(MachineName::new(name)?, label);
+        write_documents(
+            ctx,
+            &actor,
+            MENUS_ADMINISTER,
+            vec![(
+                document.clone(),
+                Some(serde_json::to_value(&menu).map_err(Error::internal)?),
+            )],
+            MENU_INSTALL,
+            Target::config(&document),
+            json!({ "menu": menu }),
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+/// Create an empty menu as `actor` (`menus.administer`). Errors keyed `name` and `label`.
+/// Audited `menu.create`.
+pub async fn create_menu(ctx: &AppContext, actor: &Actor, name: &str, label: &str) -> Result<Menu> {
+    let name = MachineName::new(name.trim()).map_err(|_| {
+        Error::invalid(
+            "name",
+            "must be lower-case letters, digits and underscores, starting with a letter",
+        )
+    })?;
+    let existing = ctx.paths.menus().await?;
+    if existing.iter().any(|menu| menu.name == name) {
+        return Err(Error::invalid("name", "is already a menu"));
+    }
+    if existing.len() >= MAX_MENUS {
+        return Err(Error::invalid(
+            "name",
+            format!("a site has at most {MAX_MENUS} menus"),
+        ));
+    }
+    let menu = Menu::new(name, label)
+        .normalised()
+        .map_err(Error::Validation)?;
+    let document = menus::document(menu.name.as_str());
+    write_documents(
+        ctx,
+        actor,
+        MENUS_ADMINISTER,
+        vec![(
+            document.clone(),
+            Some(serde_json::to_value(&menu).map_err(Error::internal)?),
+        )],
+        MENU_CREATE,
+        Target::config(&document),
+        json!({ "menu": menu }),
+    )
+    .await?;
+    Ok(menu)
+}
+
+/// Replace menu `name`'s label and links as `actor` (`menus.administer`). Errors keyed
+/// `label`, `links` and `links.<id>`. Audited `menu.update` with the menu before and after.
+pub async fn save_menu(
+    ctx: &AppContext,
+    actor: &Actor,
+    name: &str,
+    label: &str,
+    links: Vec<MenuLink>,
+) -> Result<Menu> {
+    let before = ctx.paths.menu(name).await?;
+    let menu = Menu {
+        name: before.name.clone(),
+        label: label.to_owned(),
+        links,
+    }
+    .normalised()
+    .map_err(Error::Validation)?;
+    let document = menus::document(menu.name.as_str());
+    write_documents(
+        ctx,
+        actor,
+        MENUS_ADMINISTER,
+        vec![(
+            document.clone(),
+            Some(serde_json::to_value(&menu).map_err(Error::internal)?),
+        )],
+        MENU_UPDATE,
+        Target::config(&document),
+        json!({ "before": before, "after": menu }),
+    )
+    .await?;
+    Ok(menu)
+}
+
+/// Delete menu `name` as `actor` (`menus.administer`); the built-in menus are refused (409).
+/// Audited `menu.delete`.
+pub async fn delete_menu(ctx: &AppContext, actor: &Actor, name: &str) -> Result<()> {
+    if BUILT_IN.iter().any(|(built_in, _)| *built_in == name) {
+        return Err(Error::conflict(
+            "The main and footer menus cannot be deleted.",
+        ));
+    }
+    let menu = ctx.paths.menu(name).await?;
+    let document = menus::document(menu.name.as_str());
+    write_documents(
+        ctx,
+        actor,
+        MENUS_ADMINISTER,
+        vec![(document.clone(), None)],
+        MENU_DELETE,
+        Target::config(&document),
+        json!({ "menu": menu }),
+    )
+    .await
+}
+
+/// The id of the link the content form gives item `id` (unique, at most 32 characters).
+pub fn item_link_id(id: Uuid) -> String {
+    let simple = id.simple().to_string();
+    format!("i{}", simple.get(1..).unwrap_or(&simple))
+}
+
+/// Remove the link `id` from `links`, putting its children where it was. Whether it was found.
+fn take_link(links: &mut Vec<MenuLink>, id: &str) -> Option<MenuLink> {
+    if let Some(index) = links.iter().position(|link| link.id == id) {
+        let mut removed = links.remove(index);
+        let children = std::mem::take(&mut removed.children);
+        for (offset, child) in children.into_iter().enumerate() {
+            links.insert(index + offset, child);
+        }
+        return Some(removed);
+    }
+    links
+        .iter_mut()
+        .find_map(|link| take_link(&mut link.children, id))
+}
+
+/// The children list of link `parent` (or the top level), and the depth of a link put there.
+fn children_of<'a>(
+    links: &'a mut Vec<MenuLink>,
+    parent: Option<&str>,
+    depth: usize,
+) -> Option<(&'a mut Vec<MenuLink>, usize)> {
+    let Some(parent) = parent else {
+        return Some((links, depth));
+    };
+    for link in links.iter_mut() {
+        if link.id == parent {
+            return Some((&mut link.children, depth + 1));
+        }
+        if let Some(found) = children_of(&mut link.children, Some(parent), depth + 1) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+/// Where the content form puts an item's link.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct MenuPlacement {
+    pub menu: String,
+    #[serde(default)]
+    pub parent: Option<String>,
+    #[serde(default)]
+    pub title: String,
+}
+
+/// The item's link in the menus (where the content form shows it): its menu, its parent and
+/// title.
+pub async fn item_link(ctx: &AppContext, id: Uuid) -> Result<Option<Value>> {
+    let link_id = item_link_id(id);
+    for menu in ctx.paths.menus().await? {
+        for (_, parent, link) in menu.flatten() {
+            if link.id == link_id {
+                return Ok(Some(json!({
+                    "menu": menu.name,
+                    "id": link.id,
+                    "parent": parent,
+                    "title": link.title,
+                })));
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// Put item `id`'s link at `placement` (or, with `None`, take it out of every menu), as
+/// `actor` (`menus.administer`). One audited `menu.update` per menu changed.
+async fn place_item(
+    ctx: &AppContext,
+    actor: &Actor,
+    id: Uuid,
+    placement: Option<&MenuPlacement>,
+) -> Result<()> {
+    let link_id = item_link_id(id);
+    let mut changed: BTreeMap<String, (Menu, Menu)> = BTreeMap::new();
+    for menu in ctx.paths.menus().await? {
+        let mut after = menu.clone();
+        if take_link(&mut after.links, &link_id).is_some() {
+            changed.insert(menu.name.to_string(), (menu, after));
+        }
+    }
+    if let Some(placement) = placement {
+        let (before, mut after) = match changed.remove(&placement.menu) {
+            Some(pair) => pair,
+            None => {
+                let menu = ctx
+                    .paths
+                    .menu(&placement.menu)
+                    .await
+                    .map_err(|_| Error::invalid("menu", "is not a menu"))?;
+                (menu.clone(), menu)
+            }
+        };
+        let Some((siblings, depth)) = children_of(&mut after.links, placement.parent.as_deref(), 1)
+        else {
+            return Err(Error::invalid(
+                "menu",
+                "the parent link is not in that menu",
+            ));
+        };
+        if depth > MAX_DEPTH {
+            return Err(Error::invalid(
+                "menu",
+                format!("menus are at most {MAX_DEPTH} levels deep"),
+            ));
+        }
+        let weight = siblings
+            .iter()
+            .map(|link| link.weight)
+            .max()
+            .map_or(0, |weight| weight.saturating_add(1).min(menus::MAX_WEIGHT));
+        siblings.push(MenuLink {
+            id: link_id,
+            title: placement.title.clone(),
+            target: LinkTarget::Item { id },
+            weight,
+            enabled: true,
+            children: Vec::new(),
+        });
+        changed.insert(placement.menu.clone(), (before, after));
+    }
+    for (_, (before, after)) in changed {
+        let after = after.normalised().map_err(|errors| {
+            let message = errors
+                .iter()
+                .flat_map(|(_, messages)| messages.iter().cloned())
+                .next()
+                .unwrap_or_else(|| "is not valid".to_owned());
+            Error::invalid("menu", message)
+        })?;
+        let document = menus::document(after.name.as_str());
+        write_documents(
+            ctx,
+            actor,
+            MENUS_ADMINISTER,
+            vec![(
+                document.clone(),
+                Some(serde_json::to_value(&after).map_err(Error::internal)?),
+            )],
+            MENU_UPDATE,
+            Target::config(&document),
+            json!({ "before": before, "after": after, "item": id }),
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------------------
+// The content form
+// ---------------------------------------------------------------------------------------
+
+/// Deserialize a present key (even `null`) as `Some`.
+fn present<'de, D, T>(deserializer: D) -> std::result::Result<Option<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    T::deserialize(deserializer).map(Some)
+}
+
+#[derive(Debug, Deserialize)]
+struct PathInput {
+    #[serde(default)]
+    alias: String,
+    #[serde(default)]
+    manual: bool,
+}
+
+#[derive(Debug, Deserialize)]
+struct FormInput {
+    #[serde(default)]
+    path: Option<PathInput>,
+    #[serde(default)]
+    meta: Option<ItemMeta>,
+    #[serde(default, deserialize_with = "present")]
+    menu: Option<Option<MenuPlacement>>,
+}
+
+/// What the content form asks for besides the item itself, checked before the item is saved.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FormPaths {
+    /// `Some(Some(path))`: this manual alias; `Some(None)`: no manual alias (follow the
+    /// pattern, or none); `None`: not sent.
+    alias: Option<(bool, Option<String>)>,
+    meta: Option<ItemMeta>,
+    /// `Some(None)` removes the item's link.
+    menu: Option<Option<MenuPlacement>>,
+}
+
+/// Check the content form's `path`, `meta` and `menu` (errors keyed `path.alias`, `menu`;
+/// changing menus needs `menus.administer`, else 403). Nothing is written yet.
+pub async fn parse_form(
+    ctx: &AppContext,
+    principal: &Principal,
+    entity_type: &MachineName,
+    input: &crate::Input,
+) -> Result<FormPaths> {
+    if entity_type.as_str() != crate::CONTENT {
+        return Ok(FormPaths::default());
+    }
+    let input: FormInput = input.parse()?;
+    let alias = match input.path {
+        None => None,
+        Some(PathInput { manual: false, .. }) => Some((false, None)),
+        Some(PathInput {
+            manual: true,
+            alias,
+        }) if alias.trim().is_empty() => Some((true, None)),
+        Some(PathInput {
+            manual: true,
+            alias,
+        }) => Some((
+            true,
+            Some(ctx.paths.check_alias(&alias, "path.alias").await?),
+        )),
+    };
+    if let Some(Some(placement)) = &input.menu {
+        if !principal.can(MENUS_ADMINISTER) {
+            return Err(Error::access_denied(
+                "Changing menus needs the `menus.administer` permission.",
+            ));
+        }
+        let menu = ctx
+            .paths
+            .menu(&placement.menu)
+            .await
+            .map_err(|_| Error::invalid("menu", "is not a menu"))?;
+        if let Some(parent) = &placement.parent
+            && !menu.flatten().iter().any(|(_, _, link)| &link.id == parent)
+        {
+            return Err(Error::invalid(
+                "menu",
+                "the parent link is not in that menu",
+            ));
+        }
+    } else if matches!(input.menu, Some(None)) && !principal.can(MENUS_ADMINISTER) {
+        return Err(Error::access_denied(
+            "Changing menus needs the `menus.administer` permission.",
+        ));
+    }
+    Ok(FormPaths {
+        alias,
+        meta: input.meta.map(ItemMeta::cleaned),
+        menu: input.menu.map(|placement| {
+            placement.map(|mut placement| {
+                placement.title = corlith_paths::menu::clean_text(
+                    &placement.title,
+                    corlith_paths::menu::MAX_TITLE_CHARS,
+                );
+                placement
+            })
+        }),
+    })
+}
+
+/// Write what [`parse_form`] checked for the saved `entity`; returns its alias afterwards.
+pub async fn apply_form(
+    ctx: &AppContext,
+    principal: &Principal,
+    entity: &Entity,
+    form: FormPaths,
+) -> Result<Option<String>> {
+    if entity.entity_type.as_str() != crate::CONTENT {
+        return Ok(None);
+    }
+    let paths = &ctx.paths;
+    match form.alias {
+        None => {
+            paths.refresh_generated(entity).await?;
+        }
+        Some((true, Some(path))) => {
+            paths
+                .write_alias(&AliasRequest {
+                    entity_type: crate::CONTENT.to_owned(),
+                    entity_id: entity.id,
+                    langcode: NO_LANGUAGE.to_owned(),
+                    path,
+                    manual: true,
+                })
+                .await?;
+        }
+        Some((true, None)) => {
+            paths.remove_alias(entity.id).await?;
+        }
+        Some((false, _)) => {
+            let current = paths
+                .store()
+                .alias_of(crate::CONTENT, entity.id, NO_LANGUAGE)
+                .await?;
+            match paths.generate(entity).await? {
+                Some(wanted) => {
+                    let same = current
+                        .as_ref()
+                        .is_some_and(|alias| alias.path == wanted && !alias.manual);
+                    if !same {
+                        paths
+                            .write_alias(&AliasRequest {
+                                entity_type: crate::CONTENT.to_owned(),
+                                entity_id: entity.id,
+                                langcode: NO_LANGUAGE.to_owned(),
+                                path: wanted,
+                                manual: false,
+                            })
+                            .await?;
+                    }
+                }
+                None if current.as_ref().is_some_and(|alias| alias.manual) => {
+                    paths.remove_alias(entity.id).await?;
+                }
+                None => {}
+            }
+        }
+    }
+    if let Some(meta) = &form.meta
+        && *meta != paths.item_meta(entity.id).await?
+    {
+        paths.write_meta(entity.id, meta).await?;
+    }
+    if let Some(placement) = &form.menu {
+        place_item(ctx, &principal.actor(), entity.id, placement.as_ref()).await?;
+    }
+    paths.alias_of(entity.id).await
+}
+
+// ---------------------------------------------------------------------------------------
+// Regenerating aliases
+// ---------------------------------------------------------------------------------------
+
+/// The background job that brings every generated alias in line with its pattern (and gives
+/// items without an alias one): `bundle` limits it to one content type.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct RegenerateAliases {
+    #[serde(default)]
+    pub bundle: Option<String>,
+}
+
+/// The key/value namespace and key of the regeneration's progress.
+const PROGRESS: (&str, &str) = ("paths", "regenerate");
+
+async fn set_progress(ctx: &AppContext, progress: &Value) {
+    let saved = match MachineName::new(PROGRESS.0) {
+        Ok(namespace) => ctx.kv.namespace(namespace).set(PROGRESS.1, progress).await,
+        Err(error) => Err(error),
+    };
+    if let Err(error) = saved {
+        tracing::warn!(%error, "could not record the progress of alias regeneration");
+    }
+}
+
+/// The progress of the last regeneration (`RegenerateStatus` of docs/PAGES.md), if any.
+pub async fn regenerate_status(ctx: &AppContext) -> Result<Option<Value>> {
+    ctx.kv
+        .namespace(MachineName::new(PROGRESS.0)?)
+        .get(PROGRESS.1)
+        .await
+}
+
+/// Queue the regeneration as `actor` (`paths.administer`; `bundle` empty: every content type).
+/// Audited `paths.alias.regenerate`. Only one runs at a time.
+pub async fn enqueue_regenerate(ctx: &AppContext, actor: &Actor, bundle: &str) -> Result<()> {
+    let bundle = match bundle.trim() {
+        "" => None,
+        name => {
+            let name = MachineName::new(name)
+                .map_err(|_| Error::invalid("bundle", "is not a content type"))?;
+            ctx.bundles
+                .get(&content()?, &name)
+                .await
+                .map_err(|_| Error::invalid("bundle", "is not a content type"))?;
+            Some(name.to_string())
+        }
+    };
+    let producer = ctx
+        .paths
+        .producer()
+        .ok_or_else(|| Error::internal("the paths module has no job producer"))?
+        .clone();
+    let lock = ctx.governance.lock().await?;
+    lock.require(actor, PATHS_ADMINISTER).await?;
+    lock.record(
+        actor,
+        ALIAS_REGENERATE,
+        Target::of("alias", bundle.clone().unwrap_or_else(|| "*".to_owned())),
+        json!({ "bundle": bundle }),
+    )
+    .await?;
+    lock.release().await?;
+    let job = RegenerateAliases {
+        bundle: bundle.clone(),
+    };
+    ctx.jobs
+        .jobs()
+        .enqueue(NewJob::new(&producer, &job)?.unique_key("paths.regenerate"))
+        .await?;
+    set_progress(
+        ctx,
+        &json!({
+            "state": "queued", "bundle": bundle, "total": 0, "done": 0, "changed": 0,
+            "started_at": null, "finished_at": null, "error": null,
+        }),
+    )
+    .await;
+    Ok(())
+}
+
+/// Run the regeneration (the job's handler): each item's generated alias follows its
+/// content type's pattern; manual aliases are kept. Progress is recorded as it goes.
+pub async fn regenerate(
+    ctx: &AppContext,
+    job: &RegenerateAliases,
+    context: &JobContext,
+) -> Result<u64> {
+    let started = Utc::now();
+    let progress = |state: &str, total: u64, done: u64, changed: u64, error: Option<&str>| {
+        json!({
+            "state": state, "bundle": job.bundle, "total": total, "done": done,
+            "changed": changed, "started_at": started,
+            "finished_at": (state == "done" || state == "failed").then(Utc::now),
+            "error": error,
+        })
+    };
+    let outcome = async {
+        let mut query = EntityQuery::new(content()?)
+            .sort(SortKey::CreatedAt, Direction::Asc)
+            .limit(corlith_entity::MAX_LIMIT);
+        if let Some(bundle) = &job.bundle {
+            query = query.bundle(MachineName::new(bundle.as_str())?);
+        }
+        let query = query.with_context(site_context());
+        let (mut offset, mut done, mut changed) = (0_u64, 0_u64, 0_u64);
+        loop {
+            let page = ctx.entities.query(&query.clone().offset(offset)).await?;
+            if page.items.is_empty() {
+                return Ok((page.total, done, changed));
+            }
+            for entity in &page.items {
+                if context.is_cancelled() {
+                    return Err(Error::conflict("the regeneration was cancelled"));
+                }
+                let before = ctx
+                    .paths
+                    .store()
+                    .alias_of(crate::CONTENT, entity.id, NO_LANGUAGE)
+                    .await?;
+                ctx.paths.refresh_generated(entity).await?;
+                let after = ctx
+                    .paths
+                    .store()
+                    .alias_of(crate::CONTENT, entity.id, NO_LANGUAGE)
+                    .await?;
+                if before.map(|a| a.path) != after.map(|a| a.path) {
+                    changed += 1;
+                }
+                done += 1;
+            }
+            offset += page.items.len() as u64;
+            set_progress(ctx, &progress("running", page.total, done, changed, None)).await;
+        }
+    }
+    .await;
+    match outcome {
+        Ok((total, done, changed)) => {
+            set_progress(ctx, &progress("done", total.max(done), done, changed, None)).await;
+            Ok(changed)
+        }
+        Err(error) => {
+            set_progress(
+                ctx,
+                &progress("failed", 0, 0, 0, Some(&error.public_message())),
+            )
+            .await;
+            Err(error)
+        }
+    }
+}

@@ -1,0 +1,201 @@
+import { useState, type ChangeEvent } from "react";
+import { formatBytes } from "../lib/format";
+import { acceptAttribute, precheck, uploadFile, uploadMessage } from "../lib/upload";
+import type { FieldDefinition, FileView, UploadRules } from "../types/contract";
+import type { JsonValue } from "../types/json";
+import { Button } from "./Button";
+import type { ControlProps } from "./Field";
+import { TextInput } from "./inputs";
+
+/** The stored value of a `file` or `image` field. */
+export interface MediaValue {
+  file_id: string;
+  alt?: string;
+  title?: string;
+  description?: string;
+}
+
+/** `value` as a stored file or image value, if it is one. */
+export function asMediaValue(value: unknown): MediaValue | null {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return null;
+  }
+  const { file_id: id, alt, title, description } = value as Record<string, unknown>;
+  if (typeof id !== "string" || id === "") {
+    return null;
+  }
+  return {
+    file_id: id,
+    ...(typeof alt === "string" ? { alt } : {}),
+    ...(typeof title === "string" ? { title } : {}),
+    ...(typeof description === "string" ? { description } : {}),
+  };
+}
+
+/** Whether an image field needs alternative text: yes unless its settings say `alt_required: false`. */
+export const altRequired = (field: FieldDefinition): boolean => field.settings.alt_required !== false;
+
+/** `value` without its blank optional parts (the server treats absent and empty alike for them). */
+function compact(value: MediaValue): JsonValue {
+  const out: Record<string, JsonValue> = { file_id: value.file_id };
+  for (const key of ["alt", "title", "description"] as const) {
+    const part = value[key];
+    if (part !== undefined && part !== "") {
+      out[key] = part;
+    }
+  }
+  return out;
+}
+
+export interface FileInputProps {
+  field: FieldDefinition;
+  value: JsonValue;
+  onChange: (value: JsonValue) => void;
+  control: ControlProps & { "aria-label"?: string };
+  /** The files the form's fields reference, by id. */
+  media: Readonly<Record<string, FileView>>;
+  upload: UploadRules;
+}
+
+/**
+ * The input of a `file` or `image` field: the current file (a thumbnail for an image), an
+ * upload control with progress, the alternative text an image needs, and a way to remove it.
+ * An upload goes to the media library first; the field then holds the new file's id.
+ */
+export function FileInput({ field, value, onChange, control, media, upload }: FileInputProps) {
+  const isImage = field.field_type === "image";
+  const current = asMediaValue(value);
+  const [uploaded, setUploaded] = useState<Record<string, FileView>>({});
+  const [progress, setProgress] = useState<{ name: string; fraction: number } | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [status, setStatus] = useState("");
+  const view = current === null ? undefined : (uploaded[current.file_id] ?? media[current.file_id]);
+  const { required, ...inputControl } = control;
+  const label = control["aria-label"] ?? field.label;
+  const needsAlt = isImage && altRequired(field);
+
+  const choose = async (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (file === undefined) {
+      return;
+    }
+    const refusal = precheck(file, upload);
+    if (refusal !== null) {
+      setError(refusal);
+      return;
+    }
+    setError(null);
+    setStatus(`Uploading ${file.name}.`);
+    setProgress({ name: file.name, fraction: 0 });
+    try {
+      const stored = await uploadFile(upload, file, {
+        onProgress: (fraction) => {
+          setProgress({ name: file.name, fraction });
+        },
+      });
+      if (isImage && !stored.image) {
+        setError(`${stored.filename} is not an image, so it was not attached.`);
+        setStatus("");
+        return;
+      }
+      setUploaded((known) => ({ ...known, [stored.id]: stored }));
+      onChange({ file_id: stored.id });
+      setStatus(`Uploaded ${stored.filename}.`);
+    } catch (failure) {
+      setError(uploadMessage(failure));
+      setStatus("");
+    } finally {
+      setProgress(null);
+    }
+  };
+
+  return (
+    <div className="file-input">
+      {current !== null && (
+        <div className="file-input__current">
+          {isImage && view?.image === true && (
+            <img className="file-input__thumb" src={view.url} alt={current.alt ?? ""} width={view.width ?? undefined} height={view.height ?? undefined} />
+          )}
+          <div>
+            <p>
+              {view === undefined ? (
+                <>File {current.file_id}</>
+              ) : (
+                <>
+                  <a href={view.url}>{view.filename}</a> <small>({formatBytes(view.size)})</small>
+                </>
+              )}
+            </p>
+            {isImage ? (
+              <div className="field">
+                <label htmlFor={`${control.id}-alt`} className={needsAlt ? "field__label field__label--required" : "field__label"}>
+                  Alternative text
+                </label>
+                <TextInput
+                  id={`${control.id}-alt`}
+                  required={needsAlt}
+                  aria-label={control["aria-label"] === undefined ? undefined : `Alternative text of ${label}`}
+                  value={current.alt ?? ""}
+                  onValueChange={(alt) => {
+                    onChange(compact({ ...current, alt }));
+                  }}
+                />
+              </div>
+            ) : (
+              <div className="field">
+                <label htmlFor={`${control.id}-description`} className="field__label">
+                  Description
+                </label>
+                <TextInput
+                  id={`${control.id}-description`}
+                  aria-label={control["aria-label"] === undefined ? undefined : `Description of ${label}`}
+                  value={current.description ?? ""}
+                  onValueChange={(description) => {
+                    onChange(compact({ ...current, description }));
+                  }}
+                />
+              </div>
+            )}
+            <Button
+              variant="ghost"
+              aria-label={`Remove the file from ${label}`}
+              onClick={() => {
+                setStatus("");
+                onChange(null);
+              }}
+            >
+              Remove file
+            </Button>
+          </div>
+        </div>
+      )}
+      {upload.allowed ? (
+        <input
+          {...inputControl}
+          type="file"
+          className="input"
+          required={required === true && current === null}
+          accept={acceptAttribute(upload)}
+          disabled={progress !== null}
+          onChange={(event) => {
+            void choose(event);
+          }}
+        />
+      ) : (
+        <p className="field__description">You may not upload files.{current === null ? "" : " The current file is shown above."}</p>
+      )}
+      {progress !== null && (
+        <progress className="file-input__progress" aria-label={`Uploading ${progress.name}`} max={1} value={progress.fraction} />
+      )}
+      {error !== null && (
+        <p className="field__error" role="alert">
+          {error}
+        </p>
+      )}
+      <p className="visually-hidden" role="status">
+        {status}
+      </p>
+    </div>
+  );
+}

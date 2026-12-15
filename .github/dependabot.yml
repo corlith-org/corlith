@@ -1,0 +1,43 @@
+# Dependency update pull requests. Every update still has to pass CI, including the
+# `cargo deny` and `npm audit` gates (`cargo xtask audit`).
+version: 2
+updates:
+  # The host workspace (Cargo.toml / Cargo.lock at the root).
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 10
+    groups:
+      cargo-minor:
+        update-types: [minor, patch]
+  # Separate workspaces: the example guests, the plugin SDK and the fuzz targets.
+  - package-ecosystem: cargo
+    directories:
+      - /examples/plugins
+      - /sdk/corlith-plugin-sdk
+      - /crates/corlith-plugin/fuzz
+    schedule:
+      interval: weekly
+    groups:
+      guests-minor:
+        update-types: [minor, patch]
+  - package-ecosystem: npm
+    directory: /frontend
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 10
+    groups:
+      npm-minor:
+        update-types: [minor, patch]
+  # Actions are pinned to commit SHAs; Dependabot updates the SHA and the version comment.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+  - package-ecosystem: docker
+    directories:
+      - /
+      - /docker
+    schedule:
+      interval: weekly

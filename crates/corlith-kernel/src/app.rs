@@ -1,0 +1,1177 @@
+//! [`App`] and [`AppBuilder`]: assemble modules, services and the HTTP stack.
+
+use std::collections::BTreeMap;
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::Router;
+use axum::extract::State;
+use axum::http::StatusCode;
+use axum::routing::get;
+use corlith_ai::{AssistantConfig, ModelProvider, PluginAssistant};
+use corlith_auth::{
+    AccessService, AuthConfig, GateMint, PasswordHashing, RoleService, ThrottleConfig, UserService,
+};
+use corlith_core::{Error, HookBus, PermissionRegistry, Result, Settings};
+use corlith_db::Db;
+use corlith_db::schema::Migration;
+use corlith_entity::{
+    BundleStore, ConfigStore, DbEntityStorage, EntityService, EntityTypeRegistry,
+    FieldTypeRegistry, KvStore,
+};
+use corlith_http::inertia::RootTemplate;
+use corlith_http::session::{self, MemoryStore, SessionConfig};
+use corlith_http::vite::Vite;
+use corlith_http::{BaseUrl, HttpError, InertiaConfig, SecurityConfig, static_assets};
+use corlith_plugin::InstallPolicy;
+use serde_json::json;
+use tokio::task::JoinHandle;
+
+use crate::access::EntityAccess;
+use crate::body_limit::{self, BodyLimits};
+use crate::context::{AppContext, HookOwner, Services};
+use crate::governance::{self, Governance};
+use crate::host::KernelHost;
+use crate::jobs::{self, JobDeclarations, JobSystem, JobsModule, KERNEL_PRODUCER};
+use crate::mail::{self, MailModule, MailService, MailWiring};
+use crate::menu::MenuRegistry;
+use crate::module::{Module, Registrar, order_modules};
+use crate::pages::{self, CacheModule, PageCache};
+use crate::plugins::{DEFAULT_WATCH_INTERVAL, PluginWiring, Plugins};
+use crate::principal;
+use crate::routes;
+use crate::shared::KernelSharedProps;
+use crate::ssr::{self, ServerRendering};
+use crate::system::{AuthModule, EntityModule, SystemModule};
+
+/// Vite entry point of the admin frontend.
+pub const FRONTEND_ENTRY: &str = "src/main.tsx";
+/// URL prefix the frontend build is served under.
+pub const ASSET_PATH: &str = "/build";
+/// The assistant's references: the plugin author guide and the manifest reference
+/// (`docs/plugins/`).
+pub fn default_assistant_config() -> AssistantConfig {
+    AssistantConfig::new(
+        crate::docs::AUTHORING_GUIDE,
+        crate::docs::MANIFEST_REFERENCE,
+    )
+}
+
+/// The model provider configured by the `ai` settings, if any.
+fn model_provider_from_settings(settings: &Settings) -> Result<Option<Arc<dyn ModelProvider>>> {
+    if !corlith_ai::is_configured(&settings.ai) {
+        return Ok(None);
+    }
+    Ok(Some(corlith_ai::provider_from_settings(&settings.ai)?))
+}
+
+/// The plugin assistant as the application configures it from `ai` settings (default
+/// references), or `None` when no model provider is configured. Needs no database.
+pub fn assistant_from_settings(settings: &Settings) -> Result<Option<PluginAssistant>> {
+    Ok(model_provider_from_settings(settings)?
+        .map(|provider| crate::assistant::plugin_assistant(provider, default_assistant_config())))
+}
+
+/// Path of the health check: 200 when the database answers, 503 otherwise. Served outside
+/// the session and CSRF layers so probes never create sessions.
+pub const HEALTH_PATH: &str = "/healthz";
+
+/// What [`AppBuilder::setup`] (and therefore [`AppBuilder::build`]) changed.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SetupReport {
+    /// Migrations applied by this run, in order.
+    pub migrations: Vec<Migration>,
+    /// Modules installed for the first time by this run, in dependency order.
+    pub installed_modules: Vec<&'static str>,
+    /// Reference index rows written, when this run had to build the index (a site
+    /// upgraded from before the index existed, or a new one); `None` when it was current.
+    pub reference_index: Option<u64>,
+}
+
+/// Key/value namespace and key recording that the reference index was built.
+const REFERENCE_INDEX_MARKER: (&str, &str) = ("kernel", "reference_index");
+/// Bump to rebuild the index everywhere once (when what it records changes).
+const REFERENCE_INDEX_VERSION: u64 = 1;
+
+/// Build the entity reference index unless this site already has (idempotent; the
+/// marker is written only after a complete rebuild).
+async fn ensure_reference_index(ctx: &AppContext) -> Result<Option<u64>> {
+    let kv = ctx
+        .kv
+        .namespace(corlith_core::MachineName::new(REFERENCE_INDEX_MARKER.0)?);
+    if kv.get(REFERENCE_INDEX_MARKER.1).await? == Some(json!(REFERENCE_INDEX_VERSION)) {
+        return Ok(None);
+    }
+    let written = ctx.entities.rebuild_reference_index().await?;
+    kv.set(REFERENCE_INDEX_MARKER.1, &json!(REFERENCE_INDEX_VERSION))
+        .await?;
+    tracing::info!(written, "built the entity reference index");
+    Ok(Some(written))
+}
+
+/// A migrated and installed application without its HTTP stack: what command-line tools
+/// need. Created by [`AppBuilder::setup`].
+#[derive(Debug)]
+pub struct Setup {
+    ctx: AppContext,
+    report: SetupReport,
+    #[cfg(feature = "testing")]
+    _plugin_dir: Option<tempfile::TempDir>,
+}
+
+impl Setup {
+    pub fn context(&self) -> &AppContext {
+        &self.ctx
+    }
+
+    pub fn report(&self) -> &SetupReport {
+        &self.report
+    }
+}
+
+/// A built application: its context and its router.
+#[derive(Debug)]
+pub struct App {
+    ctx: AppContext,
+    router: Router,
+    report: SetupReport,
+    worker: Option<corlith_jobs::Worker>,
+    plugin_watch: Option<JoinHandle<()>>,
+    cache_retry: Option<JoinHandle<()>>,
+    #[cfg(feature = "testing")]
+    _plugin_dir: Option<tempfile::TempDir>,
+}
+
+impl App {
+    pub fn builder(settings: Settings) -> AppBuilder {
+        AppBuilder::new(settings)
+    }
+
+    pub fn context(&self) -> &AppContext {
+        &self.ctx
+    }
+
+    /// What building this application migrated and installed.
+    pub fn report(&self) -> &SetupReport {
+        &self.report
+    }
+
+    /// The complete router (cheap to clone).
+    pub fn router(&self) -> Router {
+        self.router.clone()
+    }
+
+    /// Serve on `listener` until the process ends. Client addresses are passed to
+    /// handlers (login throttling uses them).
+    pub async fn serve(self, listener: tokio::net::TcpListener) -> Result<()> {
+        self.serve_with_shutdown(listener, std::future::pending())
+            .await
+    }
+
+    /// Serve on `listener` until `shutdown` completes, then stop accepting connections
+    /// and wait for in-flight requests to finish (graceful shutdown).
+    pub async fn serve_with_shutdown<F>(
+        mut self,
+        listener: tokio::net::TcpListener,
+        shutdown: F,
+    ) -> Result<()>
+    where
+        F: Future<Output = ()> + Send + 'static,
+    {
+        let served = axum::serve(
+            listener,
+            self.router
+                .clone()
+                .into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .with_graceful_shutdown(shutdown)
+        .await
+        .map_err(|error| Error::internal(format!("server: {error}")));
+        // Requests are done: running jobs finish (up to the grace period) or are handed back.
+        self.shutdown_workers().await;
+        served
+    }
+
+    /// Stop this application's job workers and scheduler gracefully: running jobs finish
+    /// within `jobs.shutdown_grace_secs`, the rest are handed back (pending again, the
+    /// attempt not counted). `None` when no worker was running.
+    pub async fn shutdown_workers(&mut self) -> Option<corlith_jobs::ShutdownReport> {
+        let worker = self.worker.take()?;
+        Some(worker.shutdown().await)
+    }
+
+    /// Whether this application runs job workers.
+    pub fn has_workers(&self) -> bool {
+        self.worker.is_some()
+    }
+}
+
+impl Drop for App {
+    fn drop(&mut self) {
+        for task in [self.cache_retry.take(), self.plugin_watch.take()]
+            .into_iter()
+            .flatten()
+        {
+            task.abort();
+        }
+    }
+}
+
+/// Configures and builds an [`App`].
+pub struct AppBuilder {
+    settings: Settings,
+    modules: Vec<Arc<dyn Module>>,
+    db: Option<Db>,
+    memory_sessions: bool,
+    cheap_hashing: bool,
+    temporary_plugin_dir: bool,
+    throttle: ThrottleConfig,
+    provider: Option<Arc<dyn ModelProvider>>,
+    assistant_config: Option<AssistantConfig>,
+    vite: Option<Vite>,
+    body_limit: usize,
+    plugin_watch: Option<Duration>,
+    plugin_kv_limits: corlith_entity::KvLimits,
+    plugin_limits: Option<corlith_plugin::Limits>,
+    plugin_clock: Option<Arc<dyn corlith_plugin::Clock>>,
+    plugin_host: Option<HostWrapper>,
+    jobs_workers: bool,
+    worker_adjust: Option<WorkerAdjust>,
+    mail_transport: Option<Arc<dyn corlith_mail::Transport>>,
+}
+
+/// Adjusts the job worker's configuration before it starts.
+type WorkerAdjust = Box<dyn FnOnce(&mut corlith_jobs::WorkerConfig) + Send>;
+
+/// Wraps the kernel's plugin host (tests: to observe or charge host calls).
+type HostWrapper =
+    Box<dyn FnOnce(Arc<dyn corlith_plugin::Host>) -> Arc<dyn corlith_plugin::Host> + Send>;
+
+impl std::fmt::Debug for AppBuilder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AppBuilder")
+            .field(
+                "modules",
+                &self.modules.iter().map(|m| m.name()).collect::<Vec<_>>(),
+            )
+            .field("memory_sessions", &self.memory_sessions)
+            .finish_non_exhaustive()
+    }
+}
+
+impl AppBuilder {
+    pub fn new(settings: Settings) -> Self {
+        Self {
+            settings,
+            modules: Vec::new(),
+            db: None,
+            memory_sessions: false,
+            cheap_hashing: false,
+            temporary_plugin_dir: false,
+            throttle: ThrottleConfig::default(),
+            provider: None,
+            assistant_config: None,
+            vite: None,
+            body_limit: SecurityConfig::DEFAULT_BODY_LIMIT,
+            plugin_watch: Some(DEFAULT_WATCH_INTERVAL),
+            plugin_kv_limits: crate::host::PLUGIN_KV_LIMITS,
+            plugin_limits: None,
+            plugin_clock: None,
+            plugin_host: None,
+            jobs_workers: true,
+            worker_adjust: None,
+            mail_transport: None,
+        }
+    }
+
+    /// The whole application on `db` (from `#[corlith_db::test]`, any backend): in-memory
+    /// sessions, cheap password hashing, a temporary plugin directory, Vite in dev mode and
+    /// no AI key. The single entry point of end-to-end tests.
+    #[cfg(feature = "testing")]
+    pub fn testing(db: Db) -> Self {
+        let mut settings = Settings::default();
+        settings.app.environment = corlith_core::Environment::Test;
+        // No soak period unless a test asks for one (`plugins.release_age`): upgrades
+        // activate at once, as most tests expect.
+        settings.plugins.release_age.minimum_hours = 0;
+        let mut builder = Self::new(settings).db(db).memory_sessions();
+        builder.cheap_hashing = true;
+        builder.temporary_plugin_dir = true;
+        builder.vite = Some(Vite::dev("http://localhost:5173"));
+        // Tests call `Plugins::refresh` (or set an interval) themselves.
+        builder.plugin_watch = None;
+        // Tests start workers when they need them (`jobs_workers`), and read the database on
+        // every cache read so another instance's invalidation is seen at once.
+        builder.jobs_workers = false;
+        builder.settings.cache.sync_interval_ms = 0;
+        builder
+    }
+
+    pub fn module(mut self, module: impl Module) -> Self {
+        self.modules.push(Arc::new(module));
+        self
+    }
+
+    /// Use this database instead of connecting with `database` settings.
+    pub fn db(mut self, db: Db) -> Self {
+        self.db = Some(db);
+        self
+    }
+
+    /// Keep sessions in memory instead of the database.
+    pub fn memory_sessions(mut self) -> Self {
+        self.memory_sessions = true;
+        self
+    }
+
+    /// Keep sessions in the database (the default of [`AppBuilder::new`]; [`testing`](Self::testing)
+    /// keeps them in memory). Expired ones are deleted by the `kernel.sessions_cleanup`
+    /// schedule.
+    pub fn database_sessions(mut self) -> Self {
+        self.memory_sessions = false;
+        self
+    }
+
+    pub fn throttle(mut self, throttle: ThrottleConfig) -> Self {
+        self.throttle = throttle;
+        self
+    }
+
+    /// Model provider for the assistant (overrides `ai.api_key`).
+    pub fn model_provider(mut self, provider: Arc<dyn ModelProvider>) -> Self {
+        self.provider = Some(provider);
+        self
+    }
+
+    pub fn assistant_config(mut self, config: AssistantConfig) -> Self {
+        self.assistant_config = Some(config);
+        self
+    }
+
+    /// Keep plugin packages in `dir` (instead of `plugins.dir`, or the temporary directory
+    /// of [`testing`](Self::testing)); several instances can share one.
+    pub fn plugins_dir(mut self, dir: impl Into<std::path::PathBuf>) -> Self {
+        self.settings.plugins.dir = dir.into();
+        self.temporary_plugin_dir = false;
+        self
+    }
+
+    /// Largest accepted request body, in bytes (default
+    /// [`SecurityConfig::DEFAULT_BODY_LIMIT`]).
+    pub fn body_limit(mut self, bytes: usize) -> Self {
+        self.body_limit = bytes;
+        self
+    }
+
+    /// How often the server checks for plugin changes made by other processes; `None`
+    /// checks only before plugin operations and requests.
+    pub fn plugin_watch(mut self, interval: Option<Duration>) -> Self {
+        self.plugin_watch = interval;
+        self
+    }
+
+    /// The key/value quota of each plugin (default [`crate::host::PLUGIN_KV_LIMITS`]).
+    pub fn plugin_kv_limits(mut self, limits: corlith_entity::KvLimits) -> Self {
+        self.plugin_kv_limits = limits;
+        self
+    }
+
+    /// Plugin admission under test control: these call `limits` and a `clock` (for
+    /// example [`corlith_plugin::ManualClock`]) instead of the settings and system time.
+    #[cfg(feature = "testing")]
+    pub fn plugin_admission(
+        mut self,
+        limits: corlith_plugin::Limits,
+        clock: Arc<dyn corlith_plugin::Clock>,
+    ) -> Self {
+        self.plugin_limits = Some(limits);
+        self.plugin_clock = Some(clock);
+        self
+    }
+
+    /// Wrap the plugin host the kernel builds (tests: charge or observe host calls).
+    #[cfg(feature = "testing")]
+    pub fn plugin_host(
+        mut self,
+        wrap: impl FnOnce(Arc<dyn corlith_plugin::Host>) -> Arc<dyn corlith_plugin::Host>
+        + Send
+        + 'static,
+    ) -> Self {
+        self.plugin_host = Some(Box::new(wrap));
+        self
+    }
+
+    /// Whether [`build`](Self::build) starts this application's job workers and scheduler
+    /// (when `jobs.workers` allows it). On by default; off in [`testing`](Self::testing).
+    pub fn jobs_workers(mut self, run: bool) -> Self {
+        self.jobs_workers = run;
+        self
+    }
+
+    /// Adjust the job worker's configuration before it starts (intervals, grace period).
+    pub fn worker_config(
+        mut self,
+        adjust: impl FnOnce(&mut corlith_jobs::WorkerConfig) + Send + 'static,
+    ) -> Self {
+        self.worker_adjust = Some(Box::new(adjust));
+        self
+    }
+
+    /// Deliver mail through `transport` instead of the one `[mail]` describes (tests give
+    /// the in-memory recorder). Counts as a configured transport: password reset and, when
+    /// `accounts.registration` is open, sign-up work.
+    pub fn mail_transport(mut self, transport: Arc<dyn corlith_mail::Transport>) -> Self {
+        self.mail_transport = Some(transport);
+        self
+    }
+
+    pub fn vite(mut self, vite: Vite) -> Self {
+        self.vite = Some(vite);
+        self
+    }
+
+    /// Adjust the settings before building.
+    pub fn settings(mut self, change: impl FnOnce(&mut Settings)) -> Self {
+        change(&mut self.settings);
+        self
+    }
+
+    /// Migrate, register and install, without the HTTP stack (no Vite manifest or session
+    /// store needed): for command-line tools.
+    pub async fn setup(self) -> Result<Setup> {
+        let prepared = self.prepare().await?;
+        Ok(Setup {
+            ctx: prepared.ctx,
+            report: prepared.report,
+            #[cfg(feature = "testing")]
+            _plugin_dir: prepared.plugin_dir,
+        })
+    }
+
+    /// Migrate, register, install and assemble the router.
+    pub async fn build(mut self) -> Result<App> {
+        // Resolve the frontend first: a missing build fails before anything is migrated.
+        let vite = match self.vite.take() {
+            Some(vite) => vite,
+            None => Vite::from_settings(&self.settings.assets, ASSET_PATH)?,
+        };
+        let memory_sessions = self.memory_sessions;
+        let plugin_watch = self.plugin_watch;
+        let run_workers = self.jobs_workers;
+        let worker_adjust = self.worker_adjust.take();
+        let Prepared {
+            ctx,
+            raw_db,
+            owner,
+            modules,
+            report,
+            #[cfg(feature = "testing")]
+            plugin_dir,
+        } = self.prepare().await?;
+        let base_url = BaseUrl::parse(&ctx.settings.app.base_url)?;
+
+        let assembled = routes::assemble(
+            modules
+                .iter()
+                .map(|module| (module.name(), module.routes()))
+                .collect(),
+        )?;
+        // A path no route matches is an alias, a redirect or not found (`crate::paths`); an
+        // alias's page is rendered by the routes themselves, re-dispatched without this fallback.
+        let direct: Router = assembled
+            .clone()
+            .fallback(not_found)
+            .with_state(ctx.clone());
+        let routes = assembled
+            .fallback(
+                move |State(ctx): State<AppContext>, request: axum::extract::Request| {
+                    crate::paths::fallback(ctx, direct.clone(), request)
+                },
+            )
+            .layer(axum::middleware::from_fn(body_limit::reject))
+            .layer(axum::middleware::from_fn_with_state(
+                ctx.clone(),
+                crate::client::watch_proxy,
+            ))
+            .with_state(ctx.clone());
+
+        let mut inertia = InertiaConfig::new(base_url.clone(), Arc::new(vite), FRONTEND_ENTRY)
+            .with_template(RootTemplate {
+                title: ctx.settings.app.name.clone(),
+                ..RootTemplate::default()
+            })
+            .with_shared(Arc::new(KernelSharedProps::new(ctx.clone())));
+        // Server-side rendering of the pages declared with `Routes::page` (public pages
+        // only; the admin is never rendered on the server).
+        let rendering = ServerRendering::from_settings(&ctx.settings.ssr)?;
+        if let Some(rendering) = &rendering {
+            inertia = inertia.with_ssr(rendering.renderer());
+        }
+        let inertia = Arc::new(inertia);
+        let mut security = SecurityConfig::new(
+            base_url.clone(),
+            ctx.settings.assets.dev_server_url.as_deref(),
+        );
+        security.body_limit = ctx.body_limit;
+        // Images formatted text may show from other hosts (`[text]`, eighth review Y13).
+        security.image_hosts = ctx.settings.text.image_hosts.clone();
+        let session_config = SessionConfig::new(base_url.clone());
+        // The web API shares the session store (cookie access) but none of the page layers.
+        let cors = crate::api::plan(&ctx.settings)?;
+        // Expired database sessions are deleted by the `kernel.sessions_cleanup` schedule.
+        let (router, api) = if memory_sessions {
+            let layer = session::layer(MemoryStore::default(), &session_config);
+            let api = crate::api::mount(&ctx, cors, layer.clone(), security.clone(), base_url);
+            (
+                corlith_http::stack(routes, inertia, layer, security.clone()),
+                api,
+            )
+        } else {
+            let store = session::store_for_role(&raw_db, owner.as_ref()).await?;
+            let layer = session::layer(store, &session_config);
+            let api = crate::api::mount(&ctx, cors, layer.clone(), security.clone(), base_url);
+            (
+                corlith_http::stack(routes, inertia, layer, security.clone()),
+                api,
+            )
+        };
+        let assets = corlith_http::security::apply(
+            static_assets::service(&ctx.settings.assets.build_dir),
+            security.clone(),
+        );
+        let health = corlith_http::security::apply(
+            Router::new()
+                .route(HEALTH_PATH, get(health))
+                .with_state(HealthState {
+                    db: ctx.db.clone(),
+                    cache: ctx.cache.clone(),
+                    warnings: ctx.warnings.clone(),
+                    rendering,
+                    image_work: ctx.media.media().service.image_work().clone(),
+                    jobs: ctx.jobs.jobs().clone(),
+                }),
+            security,
+        );
+        // Layers apply to the routes present when they are added: the health check and
+        // the static assets are merged afterwards so they bypass sessions and CSRF.
+        let router = router
+            .layer(axum::middleware::from_fn(principal::cache_layer))
+            .merge(api)
+            .nest_service(ASSET_PATH, assets)
+            .merge(health)
+            // Outermost: an oversized body is discarded before the limit would reset the
+            // connection, and answered with a readable 413 (see `body_limit`).
+            .layer(axum::middleware::from_fn_with_state(
+                BodyLimits::new(ctx.body_limit),
+                body_limit::drain,
+            ));
+        let plugin_watch =
+            plugin_watch.map(|period| governance::plugins::spawn_watch(&ctx, period));
+        // Pending invalidations are this process's own state: it retries them itself.
+        let cache_retry = Some(pages::spawn_pending_retry(
+            ctx.cache.clone(),
+            pages::PENDING_RETRY_PERIOD,
+        ));
+        let worker = if run_workers && ctx.settings.jobs.workers {
+            Some(ctx.jobs.start_worker_with(|config| {
+                if let Some(adjust) = worker_adjust {
+                    adjust(config);
+                }
+            })?)
+        } else {
+            None
+        };
+
+        Ok(App {
+            ctx,
+            router,
+            report,
+            worker,
+            plugin_watch,
+            cache_retry,
+            #[cfg(feature = "testing")]
+            _plugin_dir: plugin_dir,
+        })
+    }
+
+    /// Everything but the HTTP stack.
+    async fn prepare(self) -> Result<Prepared> {
+        // Only the `testing` feature redirects the plugin directory.
+        #[cfg_attr(not(feature = "testing"), allow(unused_mut))]
+        let mut settings = self.settings;
+        #[cfg(feature = "testing")]
+        let plugin_dir = if self.temporary_plugin_dir {
+            let dir = tempfile::tempdir().map_err(Error::storage)?;
+            settings.plugins.dir = dir.path().join("plugins");
+            // Uploaded files too, unless the test chose a directory.
+            if settings.storage.files_dir
+                == corlith_core::settings::StorageSettings::default().files_dir
+            {
+                settings.storage.files_dir = dir.path().join("files");
+            }
+            Some(dir)
+        } else {
+            None
+        };
+        #[cfg(not(feature = "testing"))]
+        let _ = self.temporary_plugin_dir;
+        settings.validate()?;
+        // A bad `[mail]` (plaintext SMTP in production, no host) or sign-up without a way to
+        // mail the links stops the start here, before the database is touched.
+        mail::plan(&settings, self.mail_transport.is_some())?;
+        crate::text::plan(&settings)?;
+        // `[media]`, and no files directory inside the served static root.
+        let media_settings = crate::media::plan(&settings)?;
+        // `[api] cors_origins` are origins (never `*`).
+        crate::api::plan(&settings)?;
+        for setting in settings.ignored() {
+            tracing::warn!(
+                setting,
+                "{setting} is set but has no effect (it is not used by Corlith)"
+            );
+        }
+
+        let explicit = self.db.is_some();
+        let db = match self.db {
+            Some(db) => db,
+            None => Db::connect(&settings.database).await?,
+        };
+        // A hardened site (`database.owner_url`): the schema owner migrates and grants the
+        // runtime role its privileges; the application itself runs as `database.url`.
+        let owner = match settings.database.owner_url.as_deref() {
+            Some(url) if !explicit => {
+                let mut owner = settings.database.clone();
+                owner.url = url.to_owned();
+                owner.max_connections = 2;
+                Some(Db::connect(&owner).await?)
+            }
+            _ => None,
+        };
+        // The media module's job producer, shared with the media service.
+        let media_producer = Arc::new(std::sync::OnceLock::new());
+        // The paths module's job producer (alias regeneration), shared with its service.
+        let paths_producer = Arc::new(std::sync::OnceLock::new());
+        let mut modules: Vec<Arc<dyn Module>> = vec![
+            Arc::new(EntityModule),
+            Arc::new(AuthModule),
+            Arc::new(SystemModule),
+            Arc::new(JobsModule),
+            Arc::new(MailModule),
+            Arc::new(CacheModule),
+            Arc::new(crate::text::TextModule),
+            Arc::new(crate::media::MediaModule::new(Arc::clone(&media_producer))),
+            Arc::new(crate::paths::PathsModule::new(Arc::clone(&paths_producer))),
+            Arc::new(crate::api::ApiModule),
+            Arc::new(crate::display::DisplayModule),
+            Arc::new(crate::terms::TermsModule),
+        ];
+        crate::module::reject_reserved(&self.modules)?;
+        modules.extend(self.modules);
+        let modules = order_modules(modules)?;
+        let migrations: Vec<Migration> = modules
+            .iter()
+            .flat_map(|module| module.migrations().iter().copied())
+            .collect();
+        let applied = match &owner {
+            Some(owner) => {
+                let applied = owner.apply(&migrations).await?;
+                if let Some(role) = settings.database.runtime_role.as_deref() {
+                    owner
+                        .harden_runtime_role(&corlith_db::RuntimeRole {
+                            name: role,
+                            password: None,
+                            append_only: crate::harden::APPEND_ONLY,
+                        })
+                        .await?;
+                }
+                db.pending(&migrations).await?;
+                applied
+            }
+            // Nothing pending: no DDL at all, so a role without schema privileges starts.
+            None if db.pending(&migrations).await? == 0 => Vec::new(),
+            None => db.apply(&migrations).await?,
+        };
+
+        let hooks = Arc::new(HookBus::new());
+        // Closes the bus if this build fails, or when the application is dropped.
+        let hook_owner = HookOwner::new(Arc::clone(&hooks));
+        let permissions = Arc::new(PermissionRegistry::new());
+        let field_types = Arc::new(FieldTypeRegistry::new());
+        let entity_types = Arc::new(EntityTypeRegistry::new());
+        let menu = Arc::new(MenuRegistry::default());
+        let mut declared: BTreeMap<String, &'static str> = BTreeMap::new();
+        let mut declared_jobs: Vec<(&'static str, JobDeclarations)> = Vec::new();
+        for module in &modules {
+            let mut registrar = Registrar::new(
+                module.name(),
+                Arc::clone(&hooks),
+                Arc::clone(&field_types),
+                Arc::clone(&entity_types),
+                Arc::clone(&menu),
+            );
+            module.register(&mut registrar);
+            let declarations = registrar.finish()?;
+            if !declarations.is_empty() {
+                declared_jobs.push((module.name(), declarations));
+            }
+            for permission in module.permissions() {
+                if let Some(owner) = declared.insert(permission.id.clone(), module.name()) {
+                    return Err(Error::config(if owner == module.name() {
+                        format!(
+                            "module `{owner}` declares permission `{}` twice",
+                            permission.id
+                        )
+                    } else {
+                        format!(
+                            "permission `{}` is declared by both module `{owner}` and module `{}`",
+                            permission.id,
+                            module.name()
+                        )
+                    }));
+                }
+                permissions.register(permission)?;
+            }
+        }
+
+        let hashing = if self.cheap_hashing {
+            PasswordHashing::with_cost(8, 1, 1)?
+        } else {
+            PasswordHashing::default()
+        };
+        let config = ConfigStore::new(db.clone());
+        config.register_schema(Arc::new(crate::context::SiteSchema));
+        let kv = KvStore::new(db.clone());
+        let bundles = BundleStore::new(
+            config.clone(),
+            Arc::clone(&entity_types),
+            Arc::clone(&field_types),
+        );
+        // Every entity write moves the shared decision epoch in its own transaction, so no
+        // instance serves a plugin decision made before it (fourth review F5).
+        let entities = EntityService::with_storage(
+            Arc::new(
+                DbEntityStorage::new(db.clone())
+                    .with_commit_marker(crate::plugins::decision_epoch_bump()),
+            ),
+            Arc::clone(&hooks),
+            bundles.clone(),
+        );
+        // The witness mint of the raw authority layer: made here, bound into the user and
+        // role services, and owned by the authority gate (no process-wide claim).
+        let mint = GateMint::new();
+        let users = mail::with_self_service(UserService::new(
+            db.clone(),
+            AuthConfig {
+                hashing,
+                throttle: self.throttle,
+            },
+        ))
+        .bound_to(&mint)?;
+        let roles = RoleService::new(db.clone(), Arc::clone(&permissions)).bound_to(&mint)?;
+        let access = AccessService::new(db.clone());
+        users.refold_identifiers().await?;
+        let governance = Governance::new(
+            db.clone(),
+            users.clone(),
+            roles.clone(),
+            access.clone(),
+            Arc::clone(&permissions),
+            mint,
+        );
+        let entity_access = EntityAccess::new(
+            Arc::clone(&hooks),
+            Arc::clone(&permissions),
+            governance.clone(),
+            entities.clone(),
+        );
+        entity_access.sync_permissions().await?;
+        entity_access.register_hooks();
+
+        // The cache, invalidated by entity and bundle changes (hooks, after commit) and by
+        // every authority change (inside its transaction).
+        let guarded = db.guarded(governance::AUTHORITY_TABLES);
+        let (cache, settling) = pages::build(&settings.cache, &guarded, &hooks)?;
+        governance.attach_cache(cache.clone());
+
+        let host: Arc<dyn corlith_plugin::Host> = KernelHost::new(
+            entities.clone(),
+            config.clone(),
+            KvStore::with_limits(db.clone(), self.plugin_kv_limits),
+        );
+        let host = match self.plugin_host {
+            Some(wrap) => wrap(host),
+            None => host,
+        };
+        // A ledger written before `plugins.ledger_key` was configured is adopted first, once, through
+        // the gate (audited); only then is the manager opened with the key.
+        let adoption = crate::governance::plugins::adopt_ledger_key_at_startup(
+            &governance,
+            &db,
+            &settings.plugins,
+        )
+        .await?;
+        let plugins = Plugins::open(PluginWiring {
+            settings: settings.plugins.clone(),
+            db: db.clone(),
+            // Compiled code is cached on disk, verified against the plugin state.
+            runtime: crate::plugins::cached_runtime(&settings.plugins.dir)?,
+            host,
+            limits: self.plugin_limits,
+            clock: self.plugin_clock,
+            kv_limits: self.plugin_kv_limits,
+            hooks: Arc::clone(&hooks),
+            permissions: Arc::clone(&permissions),
+            hook_policy: crate::plugins::kernel_hook_policy(
+                modules.iter().map(|module| module.name()),
+            ),
+            // Opened under the gate's lock: what an open appends to the ledger is serialized.
+            gate: Some(governance.clone()),
+        })
+        .await?;
+        let ledger_adopted = adoption == crate::governance::plugins::StartupAdoption::Adopted;
+        // Production without a ledger key and with plugins installed does not start (sixth
+        // review W10), unless the operator accepted that explicitly.
+        crate::governance::plugins::check_ledger_key_at_startup(
+            &governance,
+            &settings,
+            plugins.any_installed(),
+        )
+        .await?;
+
+        let provider = match self.provider {
+            Some(provider) => Some(provider),
+            None => model_provider_from_settings(&settings)?,
+        };
+        let assistant_config = self
+            .assistant_config
+            .unwrap_or_else(default_assistant_config);
+        let assistant = provider.map(|provider| {
+            Arc::new(crate::assistant::plugin_assistant(
+                provider,
+                assistant_config,
+            ))
+        });
+
+        let plugins = Arc::new(plugins);
+        if ledger_adopted && let Err(error) = crate::plugins::export_ledger_head(&plugins).await {
+            tracing::error!(%error, "could not export the publisher ledger head after adopting the key");
+        }
+        let pages = PageCache::new(
+            &cache,
+            &settings.cache,
+            guarded.clone(),
+            Arc::clone(&hooks),
+            Arc::clone(&plugins),
+            settling,
+        )?;
+        // Text formats: checked on every entity save (`entity.validate`), compiled from
+        // configuration once the modules are installed.
+        let text = crate::text::TextService::new(crate::text::TextWiring {
+            settings: settings.text.clone(),
+            config: config.clone(),
+            bundles: bundles.clone(),
+            permissions: Arc::clone(&permissions),
+            documents: pages.kernel_bin().clone(),
+            cache: cache.clone(),
+        })?;
+        text.register_hooks(&hooks);
+        {
+            let text = text.clone();
+            governance.on_lock_declare(Arc::new(move |db| {
+                let text = text.clone();
+                Box::pin(async move { text.declare_from(db).await })
+            }));
+        }
+        // Presentations and entry forms: their documents' schemas, field access and the
+        // render trees (the image styles are the ones `[media]` defines).
+        let display = crate::display::DisplayService::new(crate::display::DisplayWiring {
+            config: config.clone(),
+            bundles: bundles.clone(),
+            hooks: Arc::clone(&hooks),
+            bin: pages.kernel_bin().clone(),
+            image_styles: media_settings
+                .styles
+                .iter()
+                .map(|style| style.name.to_string())
+                .collect(),
+        });
+        // Files and media: file and image fields are checked and their usage kept on every
+        // entity save (`entity.validate`, `entity.saved`, `entity.deleted`).
+        let media = crate::media::MediaService::build(crate::media::MediaWiring {
+            settings: media_settings,
+            db: guarded.clone(),
+            governance: governance.clone(),
+            kv: kv.clone(),
+            body_limit: self.body_limit,
+            producer: Arc::clone(&media_producer),
+            hooks: Arc::clone(&hooks),
+        })
+        .await?;
+        media.register_hooks(&hooks, &bundles);
+        // Aliases, redirects and menus: the reserved prefixes are every module's routes.
+        let paths = crate::paths::PathsService::new(crate::paths::PathsWiring {
+            db: guarded.clone(),
+            config: config.clone(),
+            bundles: bundles.clone(),
+            hooks: Arc::clone(&hooks),
+            cache: cache.clone(),
+            reserved: crate::paths::reserved_prefixes(&modules),
+            origin: BaseUrl::parse(&settings.app.base_url)?.origin().to_string(),
+            default_site_name: settings.app.name.clone(),
+            producer: Arc::clone(&paths_producer),
+        })?;
+        paths.register_hooks(&hooks)?;
+        // Term hierarchies: no term may become its own ancestor, no set too deep.
+        crate::terms::register_hooks(&hooks, entities.clone())?;
+        // The kernel's own periodic work, declared like any module's.
+        declared_jobs.insert(
+            0,
+            (
+                KERNEL_PRODUCER,
+                jobs::kernel_declarations(jobs::KernelJobWiring {
+                    sessions: (!self.memory_sessions).then(|| (db.clone(), owner.clone())),
+                    cache_database: pages::uses_database(&settings.cache).then(|| guarded.clone()),
+                    settings: settings.clone(),
+                })?,
+            ),
+        );
+        let job_system = JobSystem::build(
+            &settings.jobs,
+            guarded.clone(),
+            Arc::clone(&hooks),
+            &declared_jobs
+                .iter()
+                .map(|(module, declarations)| (*module, declarations))
+                .collect::<Vec<_>>(),
+            vec![(crate::mail::MAIL_MODULE, crate::mail::grants())],
+        )?;
+
+        let mail = MailService::build(
+            &settings,
+            MailWiring {
+                jobs: job_system.jobs().clone(),
+                producer: job_system.mail_producer()?,
+                users: users.clone(),
+                governance: governance.clone(),
+                transport: self.mail_transport,
+            },
+        )?;
+
+        // Each module is handed its own producer, and no one else's.
+        for module in &modules {
+            if let Some(producer) = job_system.hand_out(module.name()) {
+                module.job_producer(producer);
+            }
+        }
+
+        let mut install_policy = InstallPolicy::from_settings(&settings.plugins);
+        install_policy.gate = crate::plugins::install_gate(settings.plugins.install_gate);
+        install_policy.release_age = crate::plugins::release_age_policy(&settings.plugins);
+        let warnings = crate::warnings::ConfigWarnings::from_settings(&settings);
+        if matches!(
+            adoption,
+            crate::governance::plugins::StartupAdoption::Pending(_)
+        ) {
+            warnings.note(
+                crate::warnings::LEDGER_ADOPTION_PENDING,
+                crate::governance::plugins::LEDGER_ADOPTION_PENDING,
+            );
+        }
+        let ctx = AppContext::new(
+            Services {
+                settings,
+                // Modules get a handle that cannot write the authority tables.
+                db: guarded,
+                hooks,
+                permissions,
+                field_types,
+                entity_types,
+                config: config.clone(),
+                kv,
+                bundles,
+                entities,
+                users,
+                roles,
+                access,
+                entity_access,
+                menu,
+                assistant,
+                plugins,
+                install_policy,
+                governance,
+                body_limit: self.body_limit,
+                warnings,
+                text,
+                media,
+                paths,
+                display,
+                jobs: job_system,
+                mail,
+                cache,
+                pages,
+            },
+            hook_owner,
+        );
+
+        // The handlers capture the application weakly: the jobs system lives inside it.
+        ctx.jobs.register(&ctx.downgrade(), declared_jobs)?;
+        crate::plugins::invalidate_decisions_on_changes(&ctx);
+        ctx.entity_access.attach_plugins(&ctx.plugins);
+        let reference_index = ensure_reference_index(&ctx).await?;
+
+        let mut installed_modules = Vec::new();
+        for module in &modules {
+            let marker = format!("system.module.{}", module.name());
+            if config.get(&marker).await?.is_none() {
+                module.install(&ctx).await?;
+                config
+                    .set(&marker, &json!({ "version": module.version() }))
+                    .await?;
+                installed_modules.push(module.name());
+            }
+        }
+
+        // Every stored text format must compile: one that does not stops the start here.
+        ctx.text.start().await?;
+        // Every stored presentation and entry form must be valid on its own (one that is not
+        // stops the start here); one that no longer fits its content type is logged.
+        ctx.display.start().await?;
+
+        let restored = governance::plugins::restore_revocations(&ctx).await?;
+        if !restored.is_empty() {
+            tracing::error!(
+                keys = %restored.join(", "),
+                "restored key revocations missing from the publisher ledger"
+            );
+        }
+        let revoked =
+            governance::revoke_forbidden_grants(&ctx, &governance::Actor::system()).await?;
+        if !revoked.is_empty() {
+            tracing::warn!(
+                permissions = %revoked.join(", "),
+                "revoked permissions the anonymous or authenticated role may not hold"
+            );
+        }
+
+        // What installing the modules invalidated (bundle events run their invalidation on a
+        // task of their own) lands before the first request, not in the middle of it.
+        ctx.pages.settle().await;
+
+        Ok(Prepared {
+            ctx,
+            raw_db: db,
+            owner,
+            modules,
+            report: SetupReport {
+                migrations: applied,
+                installed_modules,
+                reference_index,
+            },
+            #[cfg(feature = "testing")]
+            plugin_dir,
+        })
+    }
+}
+
+/// The result of [`AppBuilder::prepare`].
+struct Prepared {
+    ctx: AppContext,
+    /// The unguarded pool (the session store needs it).
+    raw_db: Db,
+    /// The schema owner's connection of a hardened site.
+    owner: Option<Db>,
+    modules: Vec<Arc<dyn Module>>,
+    report: SetupReport,
+    #[cfg(feature = "testing")]
+    plugin_dir: Option<tempfile::TempDir>,
+}
+
+/// Fallback for unknown routes: the `Error` page with 404.
+async fn not_found() -> HttpError {
+    Error::not_found("page").into()
+}
+
+/// What [`HEALTH_PATH`] checks.
+#[derive(Clone)]
+struct HealthState {
+    db: Db,
+    cache: corlith_cache::Cache,
+    warnings: crate::warnings::ConfigWarnings,
+    rendering: Option<ServerRendering>,
+    /// Image work that outran its deadline is reported (never fails the check).
+    image_work: corlith_media::ImageWork,
+    /// Password-reset requests nobody has picked up are reported (ninth review Z2).
+    jobs: corlith_jobs::Jobs,
+}
+
+/// How long a password-reset request may wait before `/healthz` reports it: past this, most
+/// likely no worker serves `mail_resets` (ninth review Z2).
+pub const RESET_WAIT_REPORTED: Duration = Duration::from_secs(5 * 60);
+
+/// [`HEALTH_PATH`]: whether the database answers a trivial query (200 `ok`, else 503).
+/// When server-side rendering is enabled a second line reports the render service
+/// (`ssr: ok` or `ssr: unavailable`); it never fails the check, because pages then render
+/// in the browser.
+async fn health(State(state): State<HealthState>) -> (StatusCode, String) {
+    let (database, rendering) =
+        tokio::join!(state.db.ping(), ssr::status(state.rendering.as_ref()),);
+    let mut ssr_line = match rendering {
+        ssr::SsrStatus::Disabled => String::new(),
+        status => format!("\nssr: {}", status.as_str()),
+    };
+    // Failed cache invalidations make every read of the cache miss until they land: say so
+    // (the site stays correct, and the status stays what the database says).
+    let pending = state.cache.pending_invalidations();
+    if pending > 0 {
+        if pending == usize::MAX {
+            ssr_line.push_str("\ncache: pending invalidation of everything");
+        } else {
+            ssr_line.push_str(&format!("\ncache: {pending} pending invalidation(s)"));
+        }
+    }
+    // An image job past its deadline still holds its slot: the cost model under-estimated
+    // it (the media crate's `throughput_percent`); reported, never failing the check.
+    let abandoned = state.image_work.abandoned();
+    if abandoned > 0 {
+        ssr_line.push_str(&format!(
+            "\nmedia: {abandoned} image job(s) outran their deadline"
+        ));
+    }
+    // Password-reset requests waiting past their due time: no worker serves their queue, or
+    // too few do (ninth review Z2). Reported, never failing the check.
+    match state
+        .jobs
+        .overdue(corlith_mail::RESET_QUEUE, RESET_WAIT_REPORTED)
+        .await
+    {
+        Ok(0) => {}
+        Ok(waiting) => {
+            tracing::warn!(
+                waiting,
+                "password-reset requests are waiting: does a worker serve `mail_resets`?"
+            );
+            ssr_line.push_str(&format!(
+                "\nmail: {waiting} password-reset request(s) waiting over {} minutes; no \
+                 worker may serve the `{}` queue",
+                RESET_WAIT_REPORTED.as_secs() / 60,
+                corlith_mail::RESET_QUEUE
+            ));
+        }
+        Err(error) => tracing::warn!(%error, "health check: could not count waiting resets"),
+    }
+    // Configuration warnings never fail the check either (sixth review W6): one line each.
+    for warning in state.warnings.list() {
+        ssr_line.push_str(&format!("\nwarning: {warning}"));
+    }
+    match database {
+        Ok(_) => (StatusCode::OK, format!("ok{ssr_line}")),
+        Err(error) => {
+            tracing::warn!(%error, "health check: database unreachable");
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                format!("database unavailable{ssr_line}"),
+            )
+        }
+    }
+}

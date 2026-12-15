@@ -1,0 +1,872 @@
+//! The entity query builder.
+//!
+//! # Injection safety
+//!
+//! Statements are sea-query trees; the only custom SQL comes from `corlith_db::json` and
+//! `corlith_db::frag_with`, which accept static text only. Every caller-controlled input —
+//! bundles, owner, title search, field names, condition values, limit and offset — is a
+//! bind parameter. Field names are [`MachineName`]s *and* are bound (as JSON paths or
+//! keys), so not even a validated identifier is written into the SQL text.
+//!
+//! # Semantics
+//!
+//! Identical on every backend (pinned by `tests/conformance.rs`): see [`Condition`],
+//! [`Quantifier`] and [`SortKey`], and the `corlith_db::json` module for how numbers and
+//! text compare.
+
+use chrono::{DateTime, Utc};
+use corlith_core::{Error, MachineName, Result};
+use corlith_db::Db;
+use corlith_db::json::{self, Cmp, JsonDialect, Scalar, Test};
+use corlith_db::sea_query::{Asterisk, Expr, ExprTrait, Func, Order, Query, SelectStatement};
+use serde::{Deserialize, Serialize};
+use serde_json::{Number, Value, json};
+use uuid::Uuid;
+
+use crate::entity::{E, Entity, EntityRow, col, decode, fold, select_entities};
+use crate::field_type::canonical_datetime;
+
+/// Largest page a query may return.
+pub const MAX_LIMIT: u32 = 200;
+/// Page size when none is given.
+pub const DEFAULT_LIMIT: u32 = 50;
+
+/// One page of results.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Page<T> {
+    pub items: Vec<T>,
+    /// Matches across all pages.
+    pub total: u64,
+    pub limit: u32,
+    pub offset: u64,
+}
+
+/// A number or datetime to compare a field against.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Comparable {
+    /// Matches `integer` / `decimal` values (compared numerically).
+    Number(Number),
+    /// Matches `datetime` values (compared in canonical UTC form).
+    DateTime(DateTime<Utc>),
+}
+
+impl Comparable {
+    /// A float bound; `None` for NaN or infinity, which JSON cannot hold.
+    pub fn float(value: f64) -> Option<Self> {
+        Number::from_f64(value).map(Self::Number)
+    }
+}
+
+impl From<i64> for Comparable {
+    fn from(value: i64) -> Self {
+        Self::Number(value.into())
+    }
+}
+
+impl From<Number> for Comparable {
+    fn from(value: Number) -> Self {
+        Self::Number(value)
+    }
+}
+
+impl From<DateTime<Utc>> for Comparable {
+    fn from(value: DateTime<Utc>) -> Self {
+        Self::DateTime(value)
+    }
+}
+
+impl Comparable {
+    fn to_json(&self) -> Value {
+        match self {
+            Self::Number(number) => Value::Number(number.clone()),
+            Self::DateTime(at) => Value::String(canonical_datetime(at)),
+        }
+    }
+
+    /// A JSON number, or an RFC 3339 string for a datetime.
+    fn from_json(value: Value) -> std::result::Result<Self, String> {
+        match value {
+            Value::Number(number) => Ok(Self::Number(number)),
+            Value::String(text) => DateTime::parse_from_rfc3339(&text)
+                .map(|at| Self::DateTime(at.with_timezone(&Utc)))
+                .map_err(|_| format!("`{text}` is not an RFC 3339 date and time")),
+            other => Err(format!("cannot compare against {other}")),
+        }
+    }
+}
+
+/// A condition on one field.
+///
+/// By default ([`EntityQuery::field`], [`Quantifier::Any`]) a condition on a multi-valued
+/// field matches when *any* of its values does; `Ne` and `IsNull` are the negations of `Eq`
+/// and `IsNotNull` (no value equals / no value at all). Use
+/// [`EntityQuery::field_quantified`] for [`Quantifier::All`] and [`Quantifier::None`].
+///
+/// JSON form (used by [`Restriction`]): `{"op": "eq", "value": …}` with `op` one of `eq`,
+/// `ne`, `in` (value: array), `contains` (string), `gt`, `gte`, `lt`, `lte` (number, or an
+/// RFC 3339 string for datetimes), `is_null`, `is_not_null` (no value).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(try_from = "ConditionRepr", into = "ConditionRepr")]
+pub enum Condition {
+    /// Typed equality with a scalar (`null`, boolean, number or string); comparing with an
+    /// object or a list is a validation error. Text equality is exact (case-sensitive);
+    /// numbers compare numerically (`1` equals `1.0`).
+    Eq(Value),
+    Ne(Value),
+    /// Equal to any of these scalars (none: matches nothing).
+    In(Vec<Value>),
+    /// Case-insensitive substring match on text values (both sides lower-cased with Rust's
+    /// Unicode `to_lowercase`). `%` and `_` are literal.
+    Contains(String),
+    Gt(Comparable),
+    Gte(Comparable),
+    Lt(Comparable),
+    Lte(Comparable),
+    /// The field is absent, `null` or an empty list.
+    IsNull,
+    IsNotNull,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ConditionRepr {
+    op: String,
+    #[serde(default, skip_serializing_if = "Value::is_null")]
+    value: Value,
+}
+
+impl TryFrom<ConditionRepr> for Condition {
+    type Error = String;
+
+    fn try_from(repr: ConditionRepr) -> std::result::Result<Self, String> {
+        let ConditionRepr { op, value } = repr;
+        let no_value = |condition: Self, value: &Value| {
+            if value.is_null() {
+                Ok(condition)
+            } else {
+                Err(format!("`{op}` takes no value"))
+            }
+        };
+        match op.as_str() {
+            "eq" => Ok(Self::Eq(value)),
+            "ne" => Ok(Self::Ne(value)),
+            "in" => match value {
+                Value::Array(values) => Ok(Self::In(values)),
+                _ => Err("`in` needs an array value".to_owned()),
+            },
+            "contains" => match value {
+                Value::String(text) => Ok(Self::Contains(text)),
+                _ => Err("`contains` needs a string value".to_owned()),
+            },
+            "gt" => Comparable::from_json(value).map(Self::Gt),
+            "gte" => Comparable::from_json(value).map(Self::Gte),
+            "lt" => Comparable::from_json(value).map(Self::Lt),
+            "lte" => Comparable::from_json(value).map(Self::Lte),
+            "is_null" => no_value(Self::IsNull, &value),
+            "is_not_null" => no_value(Self::IsNotNull, &value),
+            other => Err(format!("unknown condition `{other}`")),
+        }
+    }
+}
+
+impl From<Condition> for ConditionRepr {
+    fn from(condition: Condition) -> Self {
+        let (op, value) = match condition {
+            Condition::Eq(value) => ("eq", value),
+            Condition::Ne(value) => ("ne", value),
+            Condition::In(values) => ("in", Value::Array(values)),
+            Condition::Contains(text) => ("contains", Value::String(text)),
+            Condition::Gt(bound) => ("gt", bound.to_json()),
+            Condition::Gte(bound) => ("gte", bound.to_json()),
+            Condition::Lt(bound) => ("lt", bound.to_json()),
+            Condition::Lte(bound) => ("lte", bound.to_json()),
+            Condition::IsNull => ("is_null", Value::Null),
+            Condition::IsNotNull => ("is_not_null", Value::Null),
+        };
+        Self {
+            op: op.to_owned(),
+            value,
+        }
+    }
+}
+
+/// How a [`Condition`] applies to the values of a (possibly multi-valued) field.
+///
+/// `All` and `None` look only at the values present: `All` holds vacuously for an empty
+/// field (combine it with `IsNotNull` to require values) and `None` holds for one. Under
+/// them `Ne` is the element test "this value differs", `IsNotNull` holds for every present
+/// value and `IsNull` for none.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Quantifier {
+    /// At least one value matches (see [`Condition`] for `Ne` and `IsNull`). The default.
+    #[default]
+    Any,
+    /// Every value matches.
+    All,
+    /// No value matches.
+    None,
+}
+
+/// A condition on one field, inside a [`Restriction`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FieldRestriction {
+    pub name: MachineName,
+    #[serde(default)]
+    pub quantifier: Quantifier,
+    pub condition: Condition,
+}
+
+/// A predicate ANDed onto an [`EntityQuery`]: it can only ever remove rows from the result.
+///
+/// This is what [`EntityHook::RestrictQuery`](crate::EntityHook::RestrictQuery) handlers
+/// return, so access control and multi-tenancy can narrow every list query. A handler never
+/// receives the query itself, only a description of it; whatever it replies, the original
+/// filters, sort, limit and offset are kept, and its restrictions are ANDed with them (and
+/// with every other handler's). Restrictions from a bundle-scoped hook apply only to rows of
+/// that bundle.
+///
+/// JSON form (externally tagged): `{"status": true}`, `{"owner": "<uuid>"}`,
+/// `{"bundles": ["article"]}`, `{"ids": ["<uuid>"]}`,
+/// `{"field": {"name": "rating", "quantifier": "all", "condition": {"op": "gt", "value": 3}}}`,
+/// `{"all_of": [...]}`, `{"any_of": [...]}`, `{"not": {...}}`. Empty `bundles`, `ids` and
+/// `any_of` match nothing; an empty `all_of` matches everything.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum Restriction {
+    Status(bool),
+    Owner(Uuid),
+    Bundles(Vec<MachineName>),
+    Ids(Vec<Uuid>),
+    Field(FieldRestriction),
+    AllOf(Vec<Restriction>),
+    AnyOf(Vec<Restriction>),
+    Not(Box<Restriction>),
+}
+
+/// Upper bound on the size of all restrictions of one query (nodes plus list items), so a
+/// handler cannot build an unbounded statement.
+pub const MAX_RESTRICTION_SIZE: usize = 10_000;
+
+impl Restriction {
+    /// Nodes plus list items: the statement size this restriction contributes.
+    pub fn size(&self) -> usize {
+        match self {
+            Self::Status(_) | Self::Owner(_) => 1,
+            Self::Bundles(items) => 1 + items.len(),
+            Self::Ids(items) => 1 + items.len(),
+            Self::Field(field) => match &field.condition {
+                Condition::In(values) => 1 + values.len(),
+                _ => 1,
+            },
+            Self::AllOf(items) | Self::AnyOf(items) => {
+                1 + items.iter().map(Self::size).sum::<usize>()
+            }
+            Self::Not(inner) => 1 + inner.size(),
+        }
+    }
+}
+
+/// What to sort by.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SortKey {
+    CreatedAt,
+    UpdatedAt,
+    Title,
+    /// A field value: ranked by JSON type (boolean, number, string, list, object), then by
+    /// number, then by text in byte order. Entities without the field (or with `null`)
+    /// sort last in both directions; a list sorts by its type only.
+    Field(MachineName),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Direction {
+    Asc,
+    Desc,
+}
+
+impl Direction {
+    fn order(self) -> Order {
+        match self {
+            Self::Asc => Order::Asc,
+            Self::Desc => Order::Desc,
+        }
+    }
+}
+
+/// A query over the entities of one type.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EntityQuery {
+    entity_type: MachineName,
+    bundles: Vec<MachineName>,
+    status: Option<bool>,
+    owner: Option<Uuid>,
+    title_contains: Option<String>,
+    conditions: Vec<(MachineName, Quantifier, Condition)>,
+    /// ANDed predicates; `Some(bundle)` confines one to rows of that bundle.
+    restrictions: Vec<(Option<MachineName>, Restriction)>,
+    context: Value,
+    sorts: Vec<(SortKey, Direction)>,
+    limit: u32,
+    offset: u64,
+}
+
+impl EntityQuery {
+    /// Every entity of `entity_type`, newest first, [`DEFAULT_LIMIT`] per page.
+    pub fn new(entity_type: MachineName) -> Self {
+        Self {
+            entity_type,
+            bundles: Vec::new(),
+            status: None,
+            owner: None,
+            title_contains: None,
+            conditions: Vec::new(),
+            restrictions: Vec::new(),
+            context: Value::Null,
+            sorts: Vec::new(),
+            limit: DEFAULT_LIMIT,
+            offset: 0,
+        }
+    }
+
+    /// Restrict to these bundles (cumulative).
+    #[must_use]
+    pub fn bundles(mut self, bundles: impl IntoIterator<Item = MachineName>) -> Self {
+        self.bundles.extend(bundles);
+        self
+    }
+
+    #[must_use]
+    pub fn bundle(self, bundle: MachineName) -> Self {
+        self.bundles([bundle])
+    }
+
+    /// Only published (`true`) or unpublished (`false`) entities.
+    #[must_use]
+    pub fn status(mut self, published: bool) -> Self {
+        self.status = Some(published);
+        self
+    }
+
+    #[must_use]
+    pub fn owner(mut self, owner_id: Uuid) -> Self {
+        self.owner = Some(owner_id);
+        self
+    }
+
+    /// Case-insensitive substring match on the title (Rust `to_lowercase` on both sides).
+    /// `%` and `_` are literal.
+    #[must_use]
+    pub fn title_contains(mut self, text: impl Into<String>) -> Self {
+        self.title_contains = Some(text.into());
+        self
+    }
+
+    /// Add a field condition (all conditions must hold), matching when any value of the
+    /// field does (see [`Condition`]).
+    #[must_use]
+    pub fn field(self, name: MachineName, condition: Condition) -> Self {
+        self.field_quantified(name, Quantifier::Any, condition)
+    }
+
+    /// Add a field condition with an explicit [`Quantifier`].
+    #[must_use]
+    pub fn field_quantified(
+        mut self,
+        name: MachineName,
+        quantifier: Quantifier,
+        condition: Condition,
+    ) -> Self {
+        self.conditions.push((name, quantifier, condition));
+        self
+    }
+
+    /// AND a [`Restriction`] onto the query.
+    #[must_use]
+    pub fn restrict(mut self, restriction: Restriction) -> Self {
+        self.restrictions.push((None, restriction));
+        self
+    }
+
+    /// AND a restriction that applies only to rows of `bundle`.
+    pub(crate) fn restrict_bundle(&mut self, bundle: MachineName, restriction: Restriction) {
+        self.restrictions.push((Some(bundle), restriction));
+    }
+
+    /// Who or what is asking, passed to `entity.restrict_query` handlers as `context` (for
+    /// example the account and roles). Not used by the query itself.
+    #[must_use]
+    pub fn with_context(mut self, context: Value) -> Self {
+        self.context = context;
+        self
+    }
+
+    pub fn context(&self) -> &Value {
+        &self.context
+    }
+
+    /// The bundles the query is limited to (empty: all).
+    pub fn bundle_filter(&self) -> &[MachineName] {
+        &self.bundles
+    }
+
+    /// Total [`Restriction::size`] of the restrictions added so far.
+    pub fn restriction_size(&self) -> usize {
+        self.restrictions.iter().map(|(_, r)| r.size()).sum()
+    }
+
+    /// A read-only description handed to `entity.restrict_query` handlers.
+    pub(crate) fn describe(&self) -> Value {
+        let conditions: Vec<Value> = self
+            .conditions
+            .iter()
+            .map(|(name, quantifier, condition)| {
+                json!({ "name": name, "quantifier": quantifier, "condition": condition })
+            })
+            .collect();
+        json!({
+            "bundles": self.bundles,
+            "status": self.status,
+            "owner": self.owner,
+            "title_contains": self.title_contains,
+            "conditions": conditions,
+            "limit": self.limit,
+            "offset": self.offset,
+        })
+    }
+
+    /// Add a sort key; earlier keys take precedence. Ties always fall back to the id.
+    /// [`SortKey::Title`] orders by the lower-cased title, then the title, in byte order.
+    #[must_use]
+    pub fn sort(mut self, key: SortKey, direction: Direction) -> Self {
+        self.sorts.push((key, direction));
+        self
+    }
+
+    /// Page size, clamped to `1..=`[`MAX_LIMIT`].
+    #[must_use]
+    pub fn limit(mut self, limit: u32) -> Self {
+        self.limit = limit.clamp(1, MAX_LIMIT);
+        self
+    }
+
+    #[must_use]
+    pub fn offset(mut self, offset: u64) -> Self {
+        self.offset = offset;
+        self
+    }
+
+    pub fn entity_type(&self) -> &MachineName {
+        &self.entity_type
+    }
+
+    /// Run the query: one statement for the page, one for the total.
+    pub(crate) async fn run(&self, db: &Db) -> Result<Page<Entity>> {
+        let json = json::for_backend(db.backend());
+        let rows: Vec<EntityRow> = db.fetch_all(&self.select_statement(json)?).await?;
+        let items = decode(rows)?;
+        let (total,): (i64,) = db.fetch_one(&self.count_statement(json)?).await?;
+        Ok(Page {
+            items,
+            total: u64::try_from(total).unwrap_or_default(),
+            limit: self.limit,
+            offset: self.offset,
+        })
+    }
+
+    fn count_statement(&self, json: &dyn JsonDialect) -> Result<SelectStatement> {
+        Ok(Query::select()
+            .expr(Func::count(Expr::col(Asterisk)))
+            .from_as("entities", E)
+            .and_where(self.filter(json)?)
+            .to_owned())
+    }
+
+    fn select_statement(&self, json: &dyn JsonDialect) -> Result<SelectStatement> {
+        let mut select = select_entities();
+        select.and_where(self.filter(json)?);
+        let default_sort = [(SortKey::CreatedAt, Direction::Desc)];
+        let sorts = if self.sorts.is_empty() {
+            &default_sort[..]
+        } else {
+            &self.sorts[..]
+        };
+        for (key, direction) in sorts {
+            let order = direction.order();
+            match key {
+                SortKey::CreatedAt => {
+                    select.order_by((E, "created_at"), order);
+                }
+                SortKey::UpdatedAt => {
+                    select.order_by((E, "updated_at"), order);
+                }
+                SortKey::Title => {
+                    select
+                        .order_by_expr(json.text_order(col("title_folded"))?, order.clone())
+                        .order_by_expr(json.text_order(col("title"))?, order);
+                }
+                SortKey::Field(name) => {
+                    let keys = json.sort_keys(col("fields"), name)?;
+                    // Missing and `null` values last, in both directions.
+                    select
+                        .order_by_expr(keys.rank.clone().is_null(), Order::Asc)
+                        .order_by_expr(keys.rank, order.clone())
+                        .order_by_expr(keys.number, order.clone())
+                        .order_by_expr(keys.text, order);
+                }
+            }
+        }
+        let offset = Ord::min(self.offset, i64::MAX as u64);
+        select
+            .order_by((E, "id"), Order::Asc)
+            .limit(u64::from(self.limit))
+            .offset(offset);
+        Ok(select)
+    }
+
+    /// Every filter of the query, ANDed; never NULL.
+    fn filter(&self, json: &dyn JsonDialect) -> Result<Expr> {
+        let mut parts = vec![col("entity_type").eq(self.entity_type.as_str())];
+        if !self.bundles.is_empty() {
+            parts.push(col("bundle").is_in(self.bundles.iter().map(MachineName::as_str)));
+        }
+        if let Some(status) = self.status {
+            parts.push(col("status").eq(status));
+        }
+        if let Some(owner) = self.owner {
+            parts.push(col("owner_id").eq(owner));
+        }
+        if let Some(text) = &self.title_contains {
+            parts.push(json.contains(col("title_folded"), &fold(text))?);
+        }
+        for (name, quantifier, condition) in &self.conditions {
+            parts.push(quantified(json, name, *quantifier, condition)?);
+        }
+        for (scope, restriction) in &self.restrictions {
+            let narrowed = restriction_expr(json, restriction)?;
+            parts.push(match scope {
+                Some(bundle) => col("bundle").ne(bundle.as_str()).or(narrowed),
+                None => narrowed,
+            });
+        }
+        Ok(all(parts))
+    }
+}
+
+fn constant(value: bool) -> Expr {
+    Expr::val(value)
+}
+
+fn all(parts: Vec<Expr>) -> Expr {
+    parts
+        .into_iter()
+        .reduce(|left, right| left.and(right))
+        .unwrap_or_else(|| constant(true))
+}
+
+/// A restriction as a boolean expression that is never NULL.
+fn restriction_expr(json: &dyn JsonDialect, restriction: &Restriction) -> Result<Expr> {
+    Ok(match restriction {
+        Restriction::Status(status) => col("status").eq(*status),
+        Restriction::Owner(owner) => col("owner_id")
+            .is_not_null()
+            .and(col("owner_id").eq(*owner)),
+        Restriction::Bundles(bundles) if bundles.is_empty() => constant(false),
+        Restriction::Bundles(bundles) => {
+            col("bundle").is_in(bundles.iter().map(MachineName::as_str))
+        }
+        Restriction::Ids(ids) if ids.is_empty() => constant(false),
+        Restriction::Ids(ids) => col("id").is_in(ids.iter().copied()),
+        Restriction::Field(field) => {
+            quantified(json, &field.name, field.quantifier, &field.condition)?
+        }
+        Restriction::AllOf(items) => all(items
+            .iter()
+            .map(|item| restriction_expr(json, item))
+            .collect::<Result<_>>()?),
+        Restriction::AnyOf(items) => items
+            .iter()
+            .map(|item| restriction_expr(json, item))
+            .collect::<Result<Vec<_>>>()?
+            .into_iter()
+            .reduce(|left, right| left.or(right))
+            .unwrap_or_else(|| constant(false)),
+        Restriction::Not(inner) => restriction_expr(json, inner)?.not(),
+    })
+}
+
+/// A field condition under its quantifier; never NULL.
+fn quantified(
+    json: &dyn JsonDialect,
+    field: &MachineName,
+    quantifier: Quantifier,
+    condition: &Condition,
+) -> Result<Expr> {
+    // Substring search runs over the folded mirror, which has the same shape as `fields`.
+    let doc = || match condition {
+        Condition::Contains(_) => col("fields_search"),
+        _ => col("fields"),
+    };
+    let test = element_test(condition)?;
+    Ok(match quantifier {
+        Quantifier::Any => match condition {
+            Condition::Ne(value) => json
+                .any_element(doc(), field, &Test::Is(scalar(value)?))?
+                .not(),
+            Condition::IsNull => json.any_element(doc(), field, &Test::Present)?.not(),
+            Condition::IsNotNull => json.any_element(doc(), field, &Test::Present)?,
+            _ => json.any_element(doc(), field, &test)?,
+        },
+        // No present value satisfies the element test.
+        Quantifier::None => json
+            .any_element(doc(), field, &Test::All(vec![Test::Present, test]))?
+            .not(),
+        // No present value fails the element test.
+        Quantifier::All => json
+            .any_element(
+                doc(),
+                field,
+                &Test::All(vec![Test::Present, Test::Not(Box::new(test))]),
+            )?
+            .not(),
+    })
+}
+
+/// The per-value test of `condition`.
+fn element_test(condition: &Condition) -> Result<Test> {
+    let bound = |op: Cmp, bound: &Comparable| match bound {
+        Comparable::Number(number) => Test::Number(op, number.clone()),
+        // Datetimes are stored in a fixed-width canonical form, so byte order is time order.
+        Comparable::DateTime(at) => Test::Text(op, canonical_datetime(at)),
+    };
+    Ok(match condition {
+        Condition::Eq(value) => Test::Is(scalar(value)?),
+        Condition::Ne(value) => Test::Not(Box::new(Test::Is(scalar(value)?))),
+        Condition::In(values) => Test::In(values.iter().map(scalar).collect::<Result<_>>()?),
+        Condition::Contains(text) => Test::Contains(fold(text)),
+        Condition::Gt(b) => bound(Cmp::Gt, b),
+        Condition::Gte(b) => bound(Cmp::Gte, b),
+        Condition::Lt(b) => bound(Cmp::Lt, b),
+        Condition::Lte(b) => bound(Cmp::Lte, b),
+        Condition::IsNotNull => Test::Const(true),
+        Condition::IsNull => Test::Const(false),
+    })
+}
+
+fn scalar(value: &Value) -> Result<Scalar> {
+    Scalar::from_json(value).ok_or_else(|| {
+        Error::invalid(
+            "condition",
+            "a field can only be compared with null, a boolean, a number or a string",
+        )
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use corlith_db::Backend;
+    use corlith_db::sea_query::{MysqlQueryBuilder, PostgresQueryBuilder, SqliteQueryBuilder};
+    use serde_json::json;
+
+    use super::*;
+
+    /// The statement's SQL text and bound values on `backend`.
+    fn render(
+        backend: Backend,
+        statement: impl Fn(&dyn JsonDialect) -> Result<SelectStatement>,
+    ) -> (String, Vec<corlith_db::sea_query::Value>) {
+        let statement = statement(json::for_backend(backend)).expect("builds");
+        let (sql, values) = match backend {
+            Backend::Postgres => statement.build(PostgresQueryBuilder),
+            Backend::MySql | Backend::MariaDb => statement.build(MysqlQueryBuilder),
+            Backend::Sqlite => statement.build(SqliteQueryBuilder),
+        };
+        (sql, values.0)
+    }
+
+    fn both(query: &EntityQuery) -> Vec<(Backend, String, Vec<corlith_db::sea_query::Value>)> {
+        Backend::ALL
+            .into_iter()
+            .flat_map(|backend| {
+                let select = render(backend, |json| query.select_statement(json));
+                let count = render(backend, |json| query.count_statement(json));
+                [(backend, select.0, select.1), (backend, count.0, count.1)]
+            })
+            .collect()
+    }
+
+    fn name(s: &str) -> MachineName {
+        MachineName::new(s).expect("valid")
+    }
+
+    #[test]
+    fn limit_is_clamped_and_defaults_apply() {
+        let query = EntityQuery::new(name("content"));
+        assert_eq!(query.limit, DEFAULT_LIMIT);
+        assert_eq!(query.clone().limit(10_000).limit, MAX_LIMIT);
+        assert_eq!(query.clone().limit(0).limit, 1);
+        assert_eq!(query.entity_type().as_str(), "content");
+        assert_eq!(Comparable::float(f64::NAN), None);
+        assert_eq!(
+            Comparable::float(1.5),
+            Some(Comparable::Number(Number::from_f64(1.5).expect("finite")))
+        );
+        assert_eq!(Comparable::from(Number::from(3)), Comparable::from(3_i64));
+    }
+
+    #[test]
+    fn caller_input_never_reaches_the_sql_text() {
+        let evil = "x'); DROP TABLE entities; --";
+        let query = EntityQuery::new(name("content"))
+            .bundle(name("article"))
+            .status(true)
+            .owner(Uuid::nil())
+            .title_contains(evil)
+            .field(name("body"), Condition::Eq(json!(evil)))
+            .field(name("body"), Condition::Ne(json!(evil)))
+            .field(name("body"), Condition::In(vec![json!(evil)]))
+            .field(name("body"), Condition::Contains(evil.into()))
+            .field(name("count"), Condition::Gt(5.into()))
+            .field(name("count"), Condition::Gte(5.into()))
+            .field(name("count"), Condition::Lt(5.into()))
+            .field(name("when"), Condition::Lte(Utc::now().into()))
+            .field(name("body"), Condition::IsNull)
+            .field(name("body"), Condition::IsNotNull)
+            .sort(SortKey::Field(name("body")), Direction::Asc)
+            .sort(SortKey::Title, Direction::Desc)
+            .sort(SortKey::UpdatedAt, Direction::Asc)
+            .sort(SortKey::CreatedAt, Direction::Desc)
+            .offset(u64::MAX);
+        for (backend, sql, values) in both(&query) {
+            assert!(!sql.contains("DROP"), "{backend:?}: {sql}");
+            assert!(!sql.contains("body"), "field names are bound: {sql}");
+            assert!(!sql.contains("article"), "{sql}");
+            let placeholders = match backend {
+                Backend::Postgres => sql.matches('$').count(),
+                _ => sql.matches('?').count(),
+            };
+            assert_eq!(placeholders, values.len(), "{backend:?}: {sql}");
+        }
+        let (sql, values) = render(Backend::Postgres, |json| query.select_statement(json));
+        assert_eq!(
+            values.last(),
+            Some(&corlith_db::sea_query::Value::BigUnsigned(Some(
+                i64::MAX as u64
+            )))
+        );
+        assert!(sql.ends_with(&format!(
+            "\"e\".\"id\" ASC LIMIT ${} OFFSET ${}",
+            values.len() - 1,
+            values.len()
+        )));
+    }
+
+    #[test]
+    fn comparing_with_containers_is_a_validation_error() {
+        for condition in [
+            Condition::Eq(json!({ "a": 1 })),
+            Condition::Ne(json!([1])),
+            Condition::In(vec![json!(1), json!({ "x": "y" })]),
+        ] {
+            let query = EntityQuery::new(name("content")).field(name("meta"), condition);
+            for backend in Backend::ALL {
+                assert!(matches!(
+                    query.select_statement(json::for_backend(backend)),
+                    Err(Error::Validation(_))
+                ));
+            }
+        }
+    }
+
+    #[test]
+    fn conditions_round_trip_through_json() {
+        let at = DateTime::parse_from_rfc3339("2024-01-01T00:00:00Z")
+            .expect("valid")
+            .with_timezone(&Utc);
+        for condition in [
+            Condition::Eq(json!(1)),
+            Condition::Ne(json!("x")),
+            Condition::In(vec![json!(1), json!(2)]),
+            Condition::Contains("a".into()),
+            Condition::Gt(3.into()),
+            Condition::Gte(at.into()),
+            Condition::Lt(Comparable::float(1.5).expect("finite")),
+            Condition::Lte(at.into()),
+            Condition::IsNull,
+            Condition::IsNotNull,
+        ] {
+            let json = serde_json::to_value(&condition).expect("ser");
+            assert_eq!(
+                serde_json::from_value::<Condition>(json).expect("de"),
+                condition
+            );
+        }
+        for bad in [
+            json!({ "op": "in", "value": 1 }),
+            json!({ "op": "contains", "value": 1 }),
+            json!({ "op": "gt", "value": "yesterday" }),
+            json!({ "op": "gt", "value": true }),
+            json!({ "op": "is_null", "value": 1 }),
+            json!({ "op": "like" }),
+            json!({ "op": "eq", "value": 1, "extra": 2 }),
+        ] {
+            assert!(
+                serde_json::from_value::<Condition>(bad.clone()).is_err(),
+                "{bad}"
+            );
+        }
+        assert_eq!(
+            serde_json::from_value::<Quantifier>(json!("none")).expect("de"),
+            Quantifier::None
+        );
+        assert_eq!(Quantifier::default(), Quantifier::Any);
+    }
+
+    #[test]
+    fn restrictions_are_bound_sized_and_scoped() {
+        let evil = "x'); DROP TABLE entities; --";
+        let restriction = Restriction::AllOf(vec![
+            Restriction::Owner(Uuid::nil()),
+            Restriction::Bundles(vec![name("article"), name("page")]),
+            Restriction::Ids(vec![]),
+            Restriction::Not(Box::new(Restriction::Status(true))),
+            Restriction::AnyOf(vec![Restriction::Field(FieldRestriction {
+                name: name("body"),
+                quantifier: Quantifier::All,
+                condition: Condition::In(vec![json!(evil), json!(1)]),
+            })]),
+        ]);
+        assert_eq!(restriction.size(), 1 + 1 + 3 + 1 + 2 + (1 + 3));
+        let json = serde_json::to_value(&restriction).expect("ser");
+        assert_eq!(
+            serde_json::from_value::<Restriction>(json).expect("de"),
+            restriction
+        );
+        let mut query = EntityQuery::new(name("content"))
+            .restrict(restriction)
+            .with_context(json!({ "who": evil }));
+        query.restrict_bundle(name("page"), Restriction::Status(true));
+        assert_eq!(query.restriction_size(), 13);
+        assert_eq!(query.context()["who"], json!(evil));
+        for (backend, sql, _) in both(&query) {
+            assert!(!sql.contains("DROP"), "{backend:?}: {sql}");
+            assert!(!sql.contains("article"), "{sql}");
+            assert!(
+                sql.contains("\"bundle\" <> ") || sql.contains("`bundle` <> "),
+                "{sql}"
+            );
+        }
+        let described = query.describe();
+        assert_eq!(described["limit"], json!(DEFAULT_LIMIT));
+        assert!(described["conditions"].as_array().expect("list").is_empty());
+    }
+
+    #[test]
+    fn default_sort_is_newest_first() {
+        let query = EntityQuery::new(name("content"));
+        let (sql, values) = render(Backend::Postgres, |json| query.select_statement(json));
+        assert!(sql.contains("ORDER BY \"e\".\"created_at\" DESC, \"e\".\"id\" ASC"));
+        assert_eq!(values.len(), 3);
+    }
+}

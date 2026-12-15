@@ -1,0 +1,24 @@
+[package]
+name = "corlith-paths"
+description = "Human-friendly URLs and navigation: path aliases with slug cleaning and patterns, redirects with open-redirect and loop guards, request path canonicalisation, menus, sitemaps, robots.txt and page metadata."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+chrono.workspace = true
+corlith-core.workspace = true
+corlith-db.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+unicode-normalization.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+tokio.workspace = true

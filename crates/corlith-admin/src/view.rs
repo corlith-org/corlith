@@ -1,0 +1,423 @@
+//! View models: the docs/PAGES.md shapes, mapped from (and, for forms, to) the leaf
+//! crates' types. Every mapping exists once, here.
+
+use std::collections::BTreeMap;
+use std::num::NonZeroU32;
+
+use chrono::{DateTime, Utc};
+use corlith_auth::User;
+use corlith_core::{Error, MachineName, Result, ValidationErrors};
+use corlith_entity::{Bundle, Cardinality, Entity, FieldDefinition, Page};
+use corlith_kernel::AppContext;
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+use uuid::Uuid;
+
+/// `Paginated<T>`.
+#[derive(Debug, Clone, Serialize)]
+pub struct Paginated<T> {
+    pub items: Vec<T>,
+    pub total: u64,
+    pub limit: u64,
+    pub offset: u64,
+}
+
+impl<T> Paginated<T> {
+    pub fn new(items: Vec<T>, total: u64, limit: u64, offset: u64) -> Self {
+        Self {
+            items,
+            total,
+            limit,
+            offset,
+        }
+    }
+
+    /// `items` replacing a query page's entities.
+    pub fn from_page<U>(page: &Page<U>, items: Vec<T>) -> Self {
+        Self::new(items, page.total, u64::from(page.limit), page.offset)
+    }
+}
+
+/// `FieldDefinition`: cardinality `null` = unlimited, settings always an object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FieldView {
+    pub name: String,
+    pub label: String,
+    #[serde(default)]
+    pub description: String,
+    pub field_type: String,
+    #[serde(default)]
+    pub required: bool,
+    #[serde(default = "single")]
+    pub cardinality: Option<u32>,
+    #[serde(default)]
+    pub settings: Value,
+}
+
+fn single() -> Option<u32> {
+    Some(1)
+}
+
+/// `Bundle`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BundleView {
+    #[serde(default)]
+    pub entity_type: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub fields: Vec<FieldView>,
+}
+
+impl From<&FieldDefinition> for FieldView {
+    fn from(field: &FieldDefinition) -> Self {
+        Self {
+            name: field.name.to_string(),
+            label: field.label.clone(),
+            description: field.description.clone(),
+            field_type: field.field_type.to_string(),
+            required: field.required,
+            cardinality: match field.cardinality {
+                Cardinality::Limited(max) => Some(max.get()),
+                Cardinality::Unlimited => None,
+            },
+            settings: match &field.settings {
+                Value::Null => Value::Object(Map::new()),
+                settings => settings.clone(),
+            },
+        }
+    }
+}
+
+impl From<&Bundle> for BundleView {
+    fn from(bundle: &Bundle) -> Self {
+        Self {
+            entity_type: bundle.entity_type.to_string(),
+            name: bundle.name.to_string(),
+            label: bundle.label.clone(),
+            description: bundle.description.clone(),
+            fields: bundle.fields.iter().map(FieldView::from).collect(),
+        }
+    }
+}
+
+pub fn bundle_views(bundles: &[Bundle]) -> Vec<BundleView> {
+    bundles.iter().map(BundleView::from).collect()
+}
+
+impl BundleView {
+    /// The bundle this form input describes, for `entity_type` and `name` (taken from the
+    /// route, not the body). Field problems are keyed `fields.<index>.<prop>`.
+    pub fn into_bundle(self, entity_type: MachineName, name: &str) -> Result<Bundle> {
+        let mut errors = ValidationErrors::new();
+        let name = MachineName::new(name.trim()).map_err(|_| {
+            errors.add(
+                "name",
+                "must start with a lowercase letter and contain only lowercase letters, digits and underscores",
+            );
+        });
+        let mut fields = Vec::with_capacity(self.fields.len());
+        for (index, field) in self.fields.into_iter().enumerate() {
+            let key = |prop: &str| format!("fields.{index}.{prop}");
+            let field_name = MachineName::new(field.name.trim());
+            if field_name.is_err() {
+                errors.add(
+                    key("name"),
+                    "must be a machine name (lowercase letters, digits, underscores)",
+                );
+            }
+            let field_type = MachineName::new(field.field_type.trim());
+            if field_type.is_err() {
+                errors.add(key("field_type"), "is not a field type");
+            }
+            let cardinality = match field.cardinality {
+                None => Some(Cardinality::Unlimited),
+                Some(count) => NonZeroU32::new(count).map(Cardinality::Limited),
+            };
+            if cardinality.is_none() {
+                errors.add(key("cardinality"), "must be at least 1, or unlimited");
+            }
+            let settings = match field.settings {
+                Value::Null => Some(Value::Null),
+                Value::Object(map) if map.is_empty() => Some(Value::Null),
+                Value::Object(map) => Some(Value::Object(map)),
+                _ => None,
+            };
+            if settings.is_none() {
+                errors.add(key("settings"), "must be an object");
+            }
+            if let (Ok(field_name), Ok(field_type), Some(cardinality), Some(settings)) =
+                (field_name, field_type, cardinality, settings)
+            {
+                fields.push(
+                    FieldDefinition::new(field_name, field.label, field_type)
+                        .required(field.required)
+                        .cardinality(cardinality)
+                        .settings(settings)
+                        .description(field.description),
+                );
+            }
+        }
+        match (name, errors.is_empty()) {
+            (Ok(name), true) => {
+                let mut bundle = Bundle::new(entity_type, name, self.label);
+                bundle.description = self.description;
+                bundle.fields = fields;
+                Ok(bundle)
+            }
+            _ => Err(errors.into()),
+        }
+    }
+}
+
+/// Rewrite the keys of a validation error; other errors pass through.
+pub fn rekey(error: Error, map: impl Fn(&str, &str) -> (String, String)) -> Error {
+    match error {
+        Error::Validation(errors) => {
+            let mut rekeyed = ValidationErrors::new();
+            for (field, messages) in errors.iter() {
+                for message in messages {
+                    let (field, message) = map(field, message);
+                    rekeyed.add(field, message);
+                }
+            }
+            Error::Validation(rekeyed)
+        }
+        other => other,
+    }
+}
+
+/// Bundle store errors are keyed by field name (`fields.body.label`); the form keys
+/// fields by position (`fields.0.label`, and a duplicate name as `fields.<i>.name`).
+pub fn bundle_errors(error: Error, bundle: &Bundle) -> Error {
+    rekey(error, |field, message| {
+        let Some(rest) = field.strip_prefix("fields.") else {
+            return (field.to_owned(), message.to_owned());
+        };
+        let (name, prop) = rest.split_once('.').unwrap_or((rest, "name"));
+        match bundle.fields.iter().rposition(|f| f.name.as_str() == name) {
+            Some(index) => (format!("fields.{index}.{prop}"), message.to_owned()),
+            None => (field.to_owned(), message.to_owned()),
+        }
+    })
+}
+
+/// Entity validation reports a multi-value item as `fields.<name>` "item N: problem";
+/// the form keys it `fields.<name>.<N-1>`.
+pub fn entity_errors(error: Error) -> Error {
+    rekey(error, |field, message| {
+        if field.starts_with("fields.")
+            && let Some(rest) = message.strip_prefix("item ")
+            && let Some((number, problem)) = rest.split_once(": ")
+            && let Ok(number) = number.parse::<usize>()
+            && number > 0
+        {
+            return (format!("{field}.{}", number - 1), problem.to_owned());
+        }
+        (field.to_owned(), message.to_owned())
+    })
+}
+
+/// `EntitySummary`.
+#[derive(Debug, Clone, Serialize)]
+pub struct EntitySummary {
+    pub id: Uuid,
+    pub entity_type: String,
+    pub bundle: String,
+    pub title: String,
+    pub published: bool,
+    /// Owner username.
+    pub owner: Option<String>,
+    pub updated_at: DateTime<Utc>,
+}
+
+/// `Entity`.
+#[derive(Debug, Clone, Serialize)]
+pub struct EntityView {
+    #[serde(flatten)]
+    pub summary: EntitySummary,
+    pub revision_id: Uuid,
+    pub created_at: DateTime<Utc>,
+    pub fields: Map<String, Value>,
+}
+
+/// Usernames of these users (absent ones are skipped).
+pub async fn usernames(
+    ctx: &AppContext,
+    ids: impl IntoIterator<Item = Option<Uuid>>,
+) -> Result<BTreeMap<Uuid, String>> {
+    let ids: Vec<Uuid> = ids.into_iter().flatten().collect();
+    if ids.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    Ok(ctx
+        .users
+        .summaries(&ids)
+        .await?
+        .into_iter()
+        .map(|(id, summary)| (id, summary.username))
+        .collect())
+}
+
+fn summary(entity: &Entity, owners: &BTreeMap<Uuid, String>) -> EntitySummary {
+    EntitySummary {
+        id: entity.id,
+        entity_type: entity.entity_type.to_string(),
+        bundle: entity.bundle.to_string(),
+        title: entity.title.clone(),
+        published: entity.status,
+        owner: entity.owner_id.and_then(|id| owners.get(&id).cloned()),
+        updated_at: entity.updated_at,
+    }
+}
+
+pub async fn entity_summaries(ctx: &AppContext, entities: &[Entity]) -> Result<Vec<EntitySummary>> {
+    let owners = usernames(ctx, entities.iter().map(|e| e.owner_id)).await?;
+    Ok(entities.iter().map(|e| summary(e, &owners)).collect())
+}
+
+pub async fn entity_views(ctx: &AppContext, entities: &[Entity]) -> Result<Vec<EntityView>> {
+    let owners = usernames(ctx, entities.iter().map(|e| e.owner_id)).await?;
+    Ok(entities
+        .iter()
+        .map(|entity| EntityView {
+            summary: summary(entity, &owners),
+            revision_id: entity.revision_id,
+            created_at: entity.created_at,
+            fields: entity.fields.clone(),
+        })
+        .collect())
+}
+
+pub async fn entity_view(ctx: &AppContext, entity: &Entity) -> Result<EntityView> {
+    entity_views(ctx, std::slice::from_ref(entity))
+        .await?
+        .pop()
+        .ok_or_else(|| Error::internal("entity view"))
+}
+
+/// A row of the people list (and, without `last_login_at`, the people form's `user`).
+#[derive(Debug, Clone, Serialize)]
+pub struct UserRow {
+    pub id: Uuid,
+    pub username: String,
+    pub email: String,
+    pub status: corlith_auth::UserStatus,
+    pub roles: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_login_at: Option<Option<DateTime<Utc>>>,
+}
+
+impl UserRow {
+    pub fn new(user: &User, roles: Vec<String>, with_last_login: bool) -> Self {
+        Self {
+            id: user.id,
+            username: user.username.clone(),
+            email: user.email.clone(),
+            status: user.status,
+            roles,
+            last_login_at: with_last_login.then_some(user.last_login_at),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    fn name(value: &str) -> MachineName {
+        MachineName::new(value).expect("valid")
+    }
+
+    #[test]
+    fn bundle_round_trips_through_the_view() {
+        let bundle = Bundle::new(name("content"), name("article"), "Article")
+            .with_field(
+                FieldDefinition::new(name("tags"), "Tags", name("text"))
+                    .cardinality(Cardinality::Unlimited)
+                    .settings(json!({ "max_length": 20 })),
+            )
+            .with_field(FieldDefinition::new(
+                name("body"),
+                "Body",
+                name("long_text"),
+            ));
+        let view = BundleView::from(&bundle);
+        let json = serde_json::to_value(&view).expect("json");
+        assert_eq!(json["fields"][0]["cardinality"], Value::Null);
+        assert_eq!(json["fields"][1]["cardinality"], json!(1));
+        assert_eq!(json["fields"][1]["settings"], json!({}));
+        assert_eq!(json["fields"][1]["description"], json!(""));
+        let back = view.into_bundle(name("content"), "article").expect("valid");
+        assert_eq!(back, bundle);
+    }
+
+    #[test]
+    fn invalid_input_is_keyed_by_index() {
+        let view: BundleView = serde_json::from_value(json!({
+            "label": "X",
+            "fields": [
+                { "name": "Bad", "label": "B", "field_type": "text" },
+                { "name": "ok", "label": "O", "field_type": "Nope", "cardinality": 0, "settings": [] }
+            ]
+        }))
+        .expect("de");
+        let Error::Validation(errors) = view
+            .into_bundle(name("content"), "Bad Name")
+            .expect_err("invalid")
+        else {
+            panic!("validation expected")
+        };
+        for key in [
+            "name",
+            "fields.0.name",
+            "fields.1.field_type",
+            "fields.1.cardinality",
+            "fields.1.settings",
+        ] {
+            assert_eq!(errors.get(key).len(), 1, "{key}");
+        }
+    }
+
+    #[test]
+    fn leaf_errors_are_rekeyed() {
+        let bundle = Bundle::new(name("content"), name("a"), "A")
+            .with_field(FieldDefinition::new(name("x"), "", name("text")))
+            .with_field(FieldDefinition::new(name("x"), "X", name("text")));
+        let mut errors = ValidationErrors::new();
+        errors
+            .add("fields.x.label", "is required")
+            .add("fields.x", "duplicate field name")
+            .add("label", "is required")
+            .add("fields.gone", "?");
+        let Error::Validation(rekeyed) = bundle_errors(errors.into(), &bundle) else {
+            panic!("validation expected")
+        };
+        assert_eq!(rekeyed.get("fields.1.label"), ["is required"]);
+        assert_eq!(rekeyed.get("fields.1.name"), ["duplicate field name"]);
+        assert_eq!(rekeyed.get("label"), ["is required"]);
+        assert_eq!(rekeyed.get("fields.gone"), ["?"]);
+
+        let mut errors = ValidationErrors::new();
+        errors
+            .add("fields.tags", "item 2: must be a string")
+            .add("fields.tags", "allows at most 2 values")
+            .add("title", "item 1: x");
+        let Error::Validation(rekeyed) = entity_errors(errors.into()) else {
+            panic!("validation expected")
+        };
+        assert_eq!(rekeyed.get("fields.tags.1"), ["must be a string"]);
+        assert_eq!(rekeyed.get("fields.tags"), ["allows at most 2 values"]);
+        assert_eq!(rekeyed.get("title"), ["item 1: x"]);
+        assert!(matches!(
+            rekey(Error::not_found("x"), |a, b| (a.into(), b.into())),
+            Error::NotFound(_)
+        ));
+    }
+}

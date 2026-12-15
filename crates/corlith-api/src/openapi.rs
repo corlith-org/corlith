@@ -1,0 +1,583 @@
+//! `GET /api/v1/openapi.json`: the OpenAPI 3.1 description, generated from
+//! [`OPERATIONS`] (paths, parameters, bodies, errors) and the schemas below, which describe
+//! the shapes of [`crate::shape`].
+
+use serde_json::{Map, Value, json};
+
+use crate::error::Code;
+use crate::operations::{OPERATIONS, Operation, errors_of};
+
+fn reference(schema: &str) -> Value {
+    json!({ "$ref": format!("#/components/schemas/{schema}") })
+}
+
+fn string() -> Value {
+    json!({ "type": "string" })
+}
+
+fn uuid() -> Value {
+    json!({ "type": "string", "format": "uuid" })
+}
+
+fn time() -> Value {
+    json!({ "type": "string", "format": "date-time" })
+}
+
+fn nullable(schema: Value) -> Value {
+    json!({ "anyOf": [schema, { "type": "null" }] })
+}
+
+fn object(properties: Value, required: &[&str]) -> Value {
+    json!({
+        "type": "object",
+        "properties": properties,
+        "required": required,
+        "additionalProperties": false,
+    })
+}
+
+fn page_of(item: &str) -> Value {
+    object(
+        json!({
+            "items": { "type": "array", "items": reference(item) },
+            "total": { "type": "integer", "minimum": 0 },
+            "next_cursor": nullable(string()),
+        }),
+        &["items", "total", "next_cursor"],
+    )
+}
+
+/// The component schemas, by name.
+pub fn schemas() -> Map<String, Value> {
+    let codes: Vec<&str> = Code::ALL.iter().map(|code| code.as_str()).collect();
+    let entries = [
+        (
+            "Error",
+            object(
+                json!({
+                    "error": object(
+                        json!({
+                            "code": { "type": "string", "enum": codes },
+                            "message": string(),
+                            "fields": {
+                                "type": "object",
+                                "additionalProperties": { "type": "array", "items": string() },
+                            },
+                        }),
+                        &["code", "message"],
+                    ),
+                }),
+                &["error"],
+            ),
+        ),
+        (
+            "Index",
+            object(
+                json!({
+                    "name": string(),
+                    "version": string(),
+                    "openapi": string(),
+                    "authenticated": { "type": "boolean" },
+                }),
+                &["name", "version", "openapi", "authenticated"],
+            ),
+        ),
+        (
+            "Me",
+            object(
+                json!({
+                    "id": uuid(),
+                    "username": string(),
+                    "email": string(),
+                    "roles": { "type": "array", "items": string() },
+                    "permissions": { "type": "array", "items": string() },
+                    "credential": object(
+                        json!({
+                            "kind": { "type": "string", "enum": ["token", "session"] },
+                            "token": nullable(reference("Token")),
+                        }),
+                        &["kind", "token"],
+                    ),
+                }),
+                &[
+                    "id",
+                    "username",
+                    "email",
+                    "roles",
+                    "permissions",
+                    "credential",
+                ],
+            ),
+        ),
+        (
+            "Token",
+            object(
+                json!({
+                    "id": uuid(),
+                    "prefix": string(),
+                    "name": string(),
+                    "owner": object(
+                        json!({ "id": uuid(), "username": nullable(string()) }),
+                        &["id", "username"],
+                    ),
+                    "scopes": nullable(json!({ "type": "array", "items": string() })),
+                    "created_at": time(),
+                    "expires_at": time(),
+                    "last_used_at": nullable(time()),
+                    "revoked_at": nullable(time()),
+                    "state": { "type": "string", "enum": ["active", "expired", "revoked"] },
+                }),
+                &[
+                    "id",
+                    "prefix",
+                    "name",
+                    "owner",
+                    "scopes",
+                    "created_at",
+                    "expires_at",
+                    "last_used_at",
+                    "revoked_at",
+                    "state",
+                ],
+            ),
+        ),
+        ("TokenPage", page_of("Token")),
+        (
+            "User",
+            object(
+                json!({
+                    "id": uuid(),
+                    "username": string(),
+                    "email": nullable(string()),
+                    "status": { "type": "string", "enum": ["active", "blocked", "pending"] },
+                    "roles": { "type": "array", "items": string() },
+                }),
+                &["id", "username", "email", "status", "roles"],
+            ),
+        ),
+        ("UserPage", page_of("User")),
+        (
+            "Field",
+            object(
+                json!({
+                    "name": string(),
+                    "label": string(),
+                    "description": string(),
+                    "type": string(),
+                    "required": { "type": "boolean" },
+                    "cardinality": nullable(json!({ "type": "integer", "minimum": 1 })),
+                    "settings": { "type": "object" },
+                }),
+                &[
+                    "name",
+                    "label",
+                    "description",
+                    "type",
+                    "required",
+                    "cardinality",
+                    "settings",
+                ],
+            ),
+        ),
+        (
+            "ContentType",
+            object(
+                json!({
+                    "name": string(),
+                    "label": string(),
+                    "description": string(),
+                    "fields": { "type": "array", "items": reference("Field") },
+                }),
+                &["name", "label", "description", "fields"],
+            ),
+        ),
+        (
+            "ContentTypeList",
+            object(
+                json!({ "items": { "type": "array", "items": reference("ContentType") } }),
+                &["items"],
+            ),
+        ),
+        (
+            "SafeHtml",
+            object(json!({ "safe_html": string() }), &["safe_html"]),
+        ),
+        (
+            "FormattedTextOut",
+            object(
+                json!({
+                    "format": string(),
+                    "rendered": nullable(reference("SafeHtml")),
+                    "value": { "type": "string", "description": "The source; only for callers who may edit the item." },
+                }),
+                &["format", "rendered"],
+            ),
+        ),
+        (
+            "Item",
+            object(
+                json!({
+                    "id": uuid(),
+                    "type": string(),
+                    "revision": uuid(),
+                    "editable": { "type": "boolean" },
+                    "title": string(),
+                    "published": { "type": "boolean" },
+                    "owner": nullable(string()),
+                    "created_at": time(),
+                    "updated_at": time(),
+                    "fields": {
+                        "type": "object",
+                        "description": "Field values by field name, as stored; formatted text as FormattedTextOut (or a list of them).",
+                        "additionalProperties": {
+                            "anyOf": [
+                                reference("FormattedTextOut"),
+                                { "type": "array", "items": reference("FormattedTextOut") },
+                                {},
+                            ],
+                        },
+                    },
+                }),
+                &["id", "type", "revision", "editable"],
+            ),
+        ),
+        (
+            "ItemResult",
+            object(
+                json!({
+                    "item": reference("Item"),
+                    "expanded": { "type": "object", "additionalProperties": reference("Item") },
+                }),
+                &["item", "expanded"],
+            ),
+        ),
+        (
+            "ItemPage",
+            object(
+                json!({
+                    "items": { "type": "array", "items": reference("Item") },
+                    "total": { "type": "integer", "minimum": 0 },
+                    "next_cursor": nullable(string()),
+                    "expanded": { "type": "object", "additionalProperties": reference("Item") },
+                }),
+                &["items", "total", "next_cursor", "expanded"],
+            ),
+        ),
+        (
+            "NewItem",
+            object(
+                json!({
+                    "title": string(),
+                    "published": { "type": "boolean", "default": false },
+                    "fields": {
+                        "type": "object",
+                        "description": "Field values by field name; formatted text as {\"value\", \"format\"}.",
+                    },
+                }),
+                &["title"],
+            ),
+        ),
+        (
+            "ItemChanges",
+            object(
+                json!({
+                    "title": string(),
+                    "published": { "type": "boolean" },
+                    "fields": {
+                        "type": "object",
+                        "description": "The fields to change; null empties a field.",
+                    },
+                }),
+                &[],
+            ),
+        ),
+        (
+            "RevisionSummary",
+            object(
+                json!({
+                    "id": uuid(),
+                    "title": string(),
+                    "published": { "type": "boolean" },
+                    "author": nullable(string()),
+                    "message": string(),
+                    "created_at": time(),
+                    "current": { "type": "boolean" },
+                }),
+                &[
+                    "id",
+                    "title",
+                    "published",
+                    "author",
+                    "message",
+                    "created_at",
+                    "current",
+                ],
+            ),
+        ),
+        (
+            "RevisionList",
+            object(
+                json!({ "items": { "type": "array", "items": reference("RevisionSummary") } }),
+                &["items"],
+            ),
+        ),
+        (
+            "Revision",
+            json!({
+                "allOf": [
+                    reference("RevisionSummary"),
+                    { "type": "object", "properties": { "fields": { "type": "object" } }, "required": ["fields"] },
+                ],
+            }),
+        ),
+        (
+            "File",
+            object(
+                json!({
+                    "id": uuid(),
+                    "filename": string(),
+                    "mime": string(),
+                    "size": { "type": "integer", "minimum": 0 },
+                    "width": nullable(json!({ "type": "integer" })),
+                    "height": nullable(json!({ "type": "integer" })),
+                    "visibility": { "type": "string", "enum": ["public", "private"] },
+                    "image": { "type": "boolean" },
+                    "url": string(),
+                    "styles": { "type": "object", "additionalProperties": string() },
+                    "created_at": time(),
+                }),
+                &[
+                    "id",
+                    "filename",
+                    "mime",
+                    "size",
+                    "width",
+                    "height",
+                    "visibility",
+                    "image",
+                    "url",
+                    "styles",
+                    "created_at",
+                ],
+            ),
+        ),
+        (
+            "MenuLink",
+            object(
+                json!({
+                    "id": string(),
+                    "title": string(),
+                    "href": string(),
+                    "item": nullable(uuid()),
+                    "external": { "type": "boolean" },
+                    "active": { "type": "boolean" },
+                    "in_trail": { "type": "boolean" },
+                    "children": { "type": "array", "items": reference("MenuLink") },
+                }),
+                &[
+                    "id", "title", "href", "item", "external", "active", "in_trail", "children",
+                ],
+            ),
+        ),
+        (
+            "Menu",
+            object(
+                json!({
+                    "name": string(),
+                    "links": { "type": "array", "items": reference("MenuLink") },
+                }),
+                &["name", "links"],
+            ),
+        ),
+        (
+            "Menus",
+            object(
+                json!({ "items": { "type": "array", "items": reference("Menu") } }),
+                &["items"],
+            ),
+        ),
+        (
+            "PathResolution",
+            json!({
+                "oneOf": [
+                    object(
+                        json!({
+                            "kind": { "const": "item" },
+                            "path": string(),
+                            "item": uuid(),
+                            "type": string(),
+                        }),
+                        &["kind", "path", "item", "type"],
+                    ),
+                    object(
+                        json!({
+                            "kind": { "const": "redirect" },
+                            "path": string(),
+                            "status": { "type": "integer", "enum": [301, 302, 307, 308] },
+                            "location": string(),
+                        }),
+                        &["kind", "path", "status", "location"],
+                    ),
+                ],
+            }),
+        ),
+    ];
+    entries
+        .into_iter()
+        .map(|(name, schema)| (name.to_owned(), schema))
+        .collect()
+}
+
+fn parameter(param: &crate::operations::Param) -> Value {
+    let mut schema = json!({ "type": param.kind });
+    if !param.format.is_empty() {
+        schema["format"] = json!(param.format);
+    }
+    json!({
+        "name": param.name,
+        "in": param.location.as_str(),
+        "required": param.required,
+        "description": param.description,
+        "schema": schema,
+    })
+}
+
+fn operation(operation: &Operation) -> Value {
+    let mut responses = Map::new();
+    let (status, body) = operation.success;
+    let mut success = json!({ "description": "Success." });
+    if let Some(schema) = body {
+        success["content"] = json!({ "application/json": { "schema": reference(schema) } });
+    } else if status == 200 {
+        success["content"] = json!({ "application/json": { "schema": { "type": "object" } } });
+    }
+    responses.insert(status.to_string(), success);
+    for code in errors_of(operation) {
+        let entry = responses
+            .entry(code.status().to_string())
+            .or_insert_with(|| {
+                json!({
+                    "description": "",
+                    "content": { "application/json": { "schema": reference("Error") } },
+                })
+            });
+        let described = entry["description"].as_str().unwrap_or_default().to_owned();
+        entry["description"] = json!(if described.is_empty() {
+            code.as_str().to_owned()
+        } else {
+            format!("{described}, {}", code.as_str())
+        });
+    }
+    let mut out = json!({
+        "operationId": operation.id.name(),
+        "summary": operation.summary,
+        "description": operation.description,
+        "parameters": operation.params.iter().map(parameter).collect::<Vec<_>>(),
+        "responses": responses,
+    });
+    if operation.needs_account {
+        out["security"] = json!([{ "token": [] }, { "session": [] }]);
+    } else {
+        out["security"] = json!([{ "token": [] }, { "session": [] }, {}]);
+    }
+    if let Some(schema) = operation.request {
+        out["requestBody"] = json!({
+            "required": true,
+            "content": { "application/json": { "schema": reference(schema) } },
+        });
+    }
+    out
+}
+
+/// The whole document.
+pub fn document() -> Value {
+    let mut paths: Map<String, Value> = Map::new();
+    for op in OPERATIONS {
+        let item = paths.entry(op.path.to_owned()).or_insert_with(|| json!({}));
+        item[op.method.lower()] = operation(op);
+    }
+    json!({
+        "openapi": "3.1.0",
+        "info": {
+            "title": "Corlith web API",
+            "version": crate::VERSION,
+            "description": "Read and write the site with the same access rules as the admin \
+                            interface. Authenticate with `Authorization: Bearer <token>` (an API \
+                            token) or, from the site's own pages, the session cookie with the \
+                            X-XSRF-TOKEN header on writes. Errors are \
+                            {\"error\": {\"code\", \"message\", \"fields\"}} with stable codes.",
+        },
+        "servers": [{ "url": "/" }],
+        "paths": paths,
+        "components": {
+            "schemas": schemas(),
+            "securitySchemes": {
+                "token": { "type": "http", "scheme": "bearer", "description": "An API token (crlt_…)." },
+                "session": { "type": "apiKey", "in": "cookie", "name": "corlith_session", "description": "The site's session cookie; writes also need the X-XSRF-TOKEN header." },
+            },
+        },
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use super::*;
+
+    /// Every `$ref` in `value`.
+    fn refs(value: &Value, out: &mut BTreeSet<String>) {
+        match value {
+            Value::Object(map) => {
+                for (key, inner) in map {
+                    if key == "$ref"
+                        && let Some(target) = inner.as_str()
+                    {
+                        out.insert(
+                            target
+                                .trim_start_matches("#/components/schemas/")
+                                .to_owned(),
+                        );
+                    }
+                    refs(inner, out);
+                }
+            }
+            Value::Array(items) => items.iter().for_each(|item| refs(item, out)),
+            _ => {}
+        }
+    }
+
+    #[test]
+    fn the_document_describes_every_operation_and_nothing_else() {
+        let doc = document();
+        let mut documented = BTreeSet::new();
+        for (path, item) in doc["paths"].as_object().expect("paths") {
+            for (method, op) in item.as_object().expect("item") {
+                documented.insert((method.to_uppercase(), path.clone()));
+                assert!(op["operationId"].is_string());
+                assert!(op["responses"].as_object().is_some_and(|r| !r.is_empty()));
+            }
+        }
+        let table: BTreeSet<(String, String)> = OPERATIONS
+            .iter()
+            .map(|op| (op.method.as_str().to_owned(), op.path.to_owned()))
+            .collect();
+        assert_eq!(documented, table);
+    }
+
+    #[test]
+    fn every_referenced_schema_exists_and_every_schema_is_used() {
+        let doc = document();
+        let mut used = BTreeSet::new();
+        refs(&doc, &mut used);
+        let defined: BTreeSet<String> = schemas().keys().cloned().collect();
+        let missing: Vec<&String> = used.difference(&defined).collect();
+        assert!(missing.is_empty(), "undefined schemas: {missing:?}");
+        let unused: Vec<&String> = defined.difference(&used).collect();
+        assert!(unused.is_empty(), "unused schemas: {unused:?}");
+        // Every error code is in the error schema.
+        let codes = &doc["components"]["schemas"]["Error"]["properties"]["error"]["properties"]["code"]
+            ["enum"];
+        assert_eq!(codes.as_array().map(Vec::len), Some(Code::ALL.len()));
+    }
+}

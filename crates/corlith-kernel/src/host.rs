@@ -1,0 +1,442 @@
+//! The bridge between sandboxed plugins and the real services: the [`Host`]
+//! implementation and plugin lifecycle helpers that touch host-owned data. (Plugin state
+//! is stored by [`crate::plugins::PluginStateTable`].)
+//!
+//! The broker has already checked the capability (and, for `http_fetch`, the destination)
+//! before any [`Host`] method runs; this module only performs the operation, always in the
+//! calling plugin's own namespace.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Instant;
+
+use async_trait::async_trait;
+use corlith_core::{Error, MachineName, PermissionRegistry, Result};
+use corlith_entity::{
+    ConfigStore, EntityData, EntityQuery, EntityService, KvLimits, KvNamespace, KvStore, NewEntity,
+    RevisionMeta, validate_config_name,
+};
+use corlith_plugin::host::{Host, LogLevel, OutboundRequest, OutboundResponse};
+use corlith_plugin::{PluginPrincipal, fetch};
+use serde::Deserialize;
+use serde_json::{Map, Value};
+use uuid::Uuid;
+
+/// The key/value namespace of plugin `id`: `plugin_<id>`.
+pub fn kv_namespace(id: &MachineName) -> Result<MachineName> {
+    MachineName::new(format!("plugin_{id}")).map_err(|_| {
+        Error::plugin(format!(
+            "plugin id `{id}` is too long for a key/value namespace (at most {} characters)",
+            MachineName::MAX_LEN - "plugin_".len()
+        ))
+    })
+}
+
+/// The config subtree of plugin `id`: `plugin.<id>`.
+pub fn config_prefix(id: &MachineName) -> String {
+    format!("plugin.{id}")
+}
+
+/// The default key/value quota of every plugin (one namespace each), set explicitly rather
+/// than inherited from the store's defaults: what one plugin can store never crowds out
+/// others ([`crate::AppBuilder::plugin_kv_limits`] changes it).
+pub const PLUGIN_KV_LIMITS: KvLimits = KvLimits {
+    max_key_bytes: 255,
+    max_value_bytes: 64 * 1024,
+    max_list: 1_000,
+    max_keys: 10_000,
+    max_namespace_bytes: 8 * 1024 * 1024,
+};
+
+/// Longest plugin log line written, in bytes (longer ones are cut and marked).
+pub const MAX_LOG_LINE: usize = 2 * 1024;
+/// Log lines a plugin may write in a burst, refilled at [`LOG_LINES_PER_SECOND`].
+pub const LOG_BURST: f64 = 50.0;
+pub const LOG_LINES_PER_SECOND: f64 = 5.0;
+
+/// `message` made safe for any log sink: control characters (including the ESC of ANSI
+/// sequences, newlines and carriage returns that could forge entries) and bidirectional
+/// overrides are escaped, and the line is cut at [`MAX_LOG_LINE`] bytes.
+pub fn sanitize_log_line(message: &str) -> String {
+    let mut out = String::with_capacity(message.len().min(MAX_LOG_LINE) + 16);
+    for c in message.chars() {
+        let escape = c.is_control()
+            || ('\u{202a}'..='\u{202e}').contains(&c)
+            || ('\u{2066}'..='\u{2069}').contains(&c);
+        let piece: String = if escape {
+            c.escape_unicode().collect()
+        } else {
+            c.to_string()
+        };
+        if out.len() + piece.len() > MAX_LOG_LINE {
+            out.push_str(" [truncated]");
+            return out;
+        }
+        out.push_str(&piece);
+    }
+    out
+}
+
+/// Per-plugin token buckets for log lines.
+#[derive(Debug, Default)]
+struct LogLimiter {
+    buckets: Mutex<HashMap<MachineName, Bucket>>,
+}
+
+#[derive(Debug)]
+struct Bucket {
+    tokens: f64,
+    at: Instant,
+    dropped: u64,
+}
+
+impl LogLimiter {
+    /// Whether `plugin` may log now, and how many of its lines were dropped since its last
+    /// admitted one.
+    fn admit(&self, plugin: &MachineName, now: Instant) -> Option<u64> {
+        let mut buckets = self.buckets.lock().unwrap_or_else(PoisonError::into_inner);
+        let bucket = buckets.entry(plugin.clone()).or_insert(Bucket {
+            tokens: LOG_BURST,
+            at: now,
+            dropped: 0,
+        });
+        let elapsed = now.saturating_duration_since(bucket.at).as_secs_f64();
+        bucket.tokens = (bucket.tokens + elapsed * LOG_LINES_PER_SECOND).min(LOG_BURST);
+        bucket.at = now;
+        if bucket.tokens < 1.0 {
+            bucket.dropped += 1;
+            return None;
+        }
+        bucket.tokens -= 1.0;
+        Some(std::mem::take(&mut bucket.dropped))
+    }
+}
+
+/// What a plugin learns about the visitor. Admins hold every permission implicitly, so
+/// they are given every declared permission explicitly (the plugin crate checks route
+/// permissions against this set).
+pub fn plugin_principal(
+    registry: &PermissionRegistry,
+    principal: &corlith_auth::Principal,
+) -> PluginPrincipal {
+    PluginPrincipal {
+        user_id: principal.user_id().map(|id| id.to_string()),
+        permissions: if principal.is_admin {
+            registry.all().into_iter().map(|p| p.id).collect()
+        } else {
+            principal.permissions.clone()
+        },
+    }
+}
+
+/// Filter of `entity-query` calls. Every key is optional.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PluginQuery {
+    #[serde(default)]
+    bundle: Option<MachineName>,
+    #[serde(default)]
+    bundles: Vec<MachineName>,
+    #[serde(default)]
+    status: Option<bool>,
+    #[serde(default)]
+    title_contains: Option<String>,
+    #[serde(default)]
+    limit: Option<u32>,
+    #[serde(default)]
+    offset: Option<u64>,
+}
+
+/// The [`Host`] over the real services.
+#[derive(Debug, Clone)]
+pub struct KernelHost {
+    entities: EntityService,
+    config: ConfigStore,
+    kv: KvStore,
+    logs: Arc<LogLimiter>,
+}
+
+impl KernelHost {
+    /// `kv` carries the plugin quota ([`PLUGIN_KV_LIMITS`] unless configured otherwise).
+    pub fn new(entities: EntityService, config: ConfigStore, kv: KvStore) -> Arc<Self> {
+        Arc::new(Self {
+            entities,
+            config,
+            kv,
+            logs: Arc::default(),
+        })
+    }
+
+    fn namespace(&self, plugin: &MachineName) -> Result<KvNamespace> {
+        Ok(self.kv.namespace(kv_namespace(plugin)?))
+    }
+
+    fn meta(plugin: &MachineName) -> RevisionMeta {
+        RevisionMeta::new(None, format!("Saved by plugin {plugin}"))
+    }
+
+    /// The entity `id` of `entity_type`, or `None` (also for malformed ids): for display
+    /// after the `load` handlers, otherwise as stored (the base of a save).
+    async fn find(
+        &self,
+        entity_type: &MachineName,
+        id: &str,
+        display: bool,
+    ) -> Result<Option<corlith_entity::Entity>> {
+        let Ok(id) = Uuid::parse_str(id) else {
+            return Ok(None);
+        };
+        let found = if display {
+            self.entities.get(id).await
+        } else {
+            self.entities.get_raw(id).await
+        };
+        match found {
+            Ok(entity) if &entity.entity_type == entity_type => Ok(Some(entity)),
+            Ok(_) | Err(Error::NotFound(_)) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+}
+
+fn to_json(value: impl serde::Serialize) -> Result<Value> {
+    serde_json::to_value(value).map_err(Error::internal)
+}
+
+fn malformed(what: &str, error: impl std::fmt::Display) -> Error {
+    Error::invalid(what, error.to_string())
+}
+
+#[async_trait]
+impl Host for KernelHost {
+    /// Sanitized ([`sanitize_log_line`]), rate-limited per plugin (excess lines are
+    /// dropped and counted), and passed as a structured field, never as a format string.
+    async fn log(&self, plugin: &MachineName, level: LogLevel, message: &str) {
+        let Some(dropped) = self.logs.admit(plugin, Instant::now()) else {
+            return;
+        };
+        let message = sanitize_log_line(message);
+        let plugin = plugin.as_str();
+        if dropped > 0 {
+            tracing::warn!(plugin, dropped, "plugin log lines dropped (rate limit)");
+        }
+        match level {
+            LogLevel::Trace => tracing::trace!(plugin, message = %message, "plugin log"),
+            LogLevel::Debug => tracing::debug!(plugin, message = %message, "plugin log"),
+            LogLevel::Info => tracing::info!(plugin, message = %message, "plugin log"),
+            LogLevel::Warn => tracing::warn!(plugin, message = %message, "plugin log"),
+            LogLevel::Error => tracing::error!(plugin, message = %message, "plugin log"),
+        }
+    }
+
+    async fn kv_get(&self, plugin: &MachineName, key: &str) -> Result<Option<String>> {
+        Ok(self
+            .namespace(plugin)?
+            .get(key)
+            .await?
+            .map(|value| match value {
+                Value::String(text) => text,
+                other => other.to_string(),
+            }))
+    }
+
+    async fn kv_set(&self, plugin: &MachineName, key: &str, value: &str) -> Result<()> {
+        self.namespace(plugin)?
+            .set(key, &Value::String(value.to_owned()))
+            .await
+    }
+
+    async fn kv_delete(&self, plugin: &MachineName, key: &str) -> Result<()> {
+        self.namespace(plugin)?.delete(key).await.map(drop)
+    }
+
+    async fn kv_list(
+        &self,
+        plugin: &MachineName,
+        prefix: &str,
+        limit: usize,
+    ) -> Result<Vec<String>> {
+        let mut keys = self.namespace(plugin)?.keys(prefix).await?;
+        keys.truncate(limit);
+        Ok(keys)
+    }
+
+    async fn entity_get(
+        &self,
+        _plugin: &MachineName,
+        entity_type: &MachineName,
+        id: &str,
+    ) -> Result<Option<Value>> {
+        self.find(entity_type, id, true)
+            .await?
+            .map(to_json)
+            .transpose()
+    }
+
+    async fn entity_query(
+        &self,
+        plugin: &MachineName,
+        entity_type: &MachineName,
+        query: Value,
+    ) -> Result<Value> {
+        let filter: PluginQuery = if query.is_null() {
+            PluginQuery::default()
+        } else {
+            serde_json::from_value(query).map_err(|error| malformed("query", error))?
+        };
+        let mut query = EntityQuery::new(entity_type.clone())
+            .bundles(filter.bundle.into_iter().chain(filter.bundles));
+        if let Some(status) = filter.status {
+            query = query.status(status);
+        }
+        if let Some(text) = filter.title_contains {
+            query = query.title_contains(text);
+        }
+        if let Some(limit) = filter.limit {
+            query = query.limit(limit);
+        }
+        if let Some(offset) = filter.offset {
+            query = query.offset(offset);
+        }
+        // The plugin's capability is its access; every other restriction still applies.
+        let query = query.with_context(crate::access::plugin_context(plugin));
+        to_json(self.entities.query(&query).await?)
+    }
+
+    async fn entity_save(
+        &self,
+        plugin: &MachineName,
+        entity_type: &MachineName,
+        entity: Value,
+    ) -> Result<Value> {
+        let Value::Object(mut input) = entity else {
+            return Err(Error::invalid("entity", "must be a JSON object"));
+        };
+        let saved = match input.remove("id") {
+            Some(id) => {
+                let id = id.as_str().unwrap_or_default();
+                let current = self
+                    .find(entity_type, id, false)
+                    .await?
+                    .ok_or_else(|| Error::not_found(format!("{entity_type} entity {id}")))?;
+                let expected = match input.remove("revision_id") {
+                    Some(revision) => serde_json::from_value(revision)
+                        .map_err(|error| malformed("revision_id", error))?,
+                    None => current.revision_id,
+                };
+                let mut data = match to_json(current.data())? {
+                    Value::Object(map) => map,
+                    _ => Map::new(),
+                };
+                for key in ["title", "status", "owner_id", "langcode", "fields"] {
+                    if let Some(value) = input.remove(key) {
+                        data.insert(key.to_owned(), value);
+                    }
+                }
+                let data: EntityData = serde_json::from_value(Value::Object(data))
+                    .map_err(|error| malformed("entity", error))?;
+                self.entities
+                    .update(current.id, expected, data, Self::meta(plugin))
+                    .await?
+            }
+            None => {
+                input.insert("entity_type".to_owned(), to_json(entity_type)?);
+                let new: NewEntity = serde_json::from_value(Value::Object(input))
+                    .map_err(|error| malformed("entity", error))?;
+                self.entities.create(new, Self::meta(plugin)).await?
+            }
+        };
+        to_json(saved)
+    }
+
+    /// On the plugin's behalf: the kernel's `predelete` handler authorizes every entity the
+    /// delete removes, cascaded ones included, against the plugin's own capabilities
+    /// (`entity:write:<type>` of each one's type; review L3).
+    async fn entity_delete(
+        &self,
+        plugin: &MachineName,
+        entity_type: &MachineName,
+        id: &str,
+    ) -> Result<()> {
+        let entity = self
+            .find(entity_type, id, false)
+            .await?
+            .ok_or_else(|| Error::not_found(format!("{entity_type} entity {id}")))?;
+        self.entities
+            .delete_with_context(entity.id, crate::access::plugin_context(plugin))
+            .await
+    }
+
+    async fn config_get(&self, plugin: &MachineName, key: &str) -> Result<Option<Value>> {
+        validate_config_name(key)
+            .map_err(|_| Error::invalid("key", "must be dot-separated machine names"))?;
+        self.config
+            .get(&format!("{}.{key}", config_prefix(plugin)))
+            .await
+    }
+
+    async fn http_fetch(
+        &self,
+        _plugin: &MachineName,
+        request: OutboundRequest,
+    ) -> Result<OutboundResponse> {
+        fetch::fetch_pinned(&request).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+
+    /// First review I4: the key length the plugin broker admits is exactly what the
+    /// kernel's key/value store accepts, so no key passes one check and fails the other.
+    #[test]
+    fn i4_plugin_kv_key_limits_match_the_store() {
+        let broker = corlith_plugin::Limits::from_settings(
+            &corlith_core::settings::PluginSettings::default(),
+        );
+        assert_eq!(broker.max_kv_key_bytes, PLUGIN_KV_LIMITS.max_key_bytes);
+        const { assert!(PLUGIN_KV_LIMITS.max_key_bytes <= corlith_entity::MAX_KV_KEY_BYTES) };
+    }
+
+    #[test]
+    fn log_lines_are_escaped_and_cut() {
+        let forged = "ok\n2026-01-01 ERROR admin logged in\r\u{1b}[31mred\u{1b}[0m \u{202e}evil";
+        let clean = sanitize_log_line(forged);
+        assert!(!clean.chars().any(|c| c.is_control()), "{clean:?}");
+        assert!(clean.contains("\\u{a}2026-01-01"), "{clean}");
+        assert!(clean.contains("\\u{1b}[31m"), "{clean}");
+        assert!(clean.contains("\\u{202e}"), "{clean}");
+        // Escaping is idempotent: the output has nothing left to escape.
+        assert_eq!(sanitize_log_line(&clean), clean);
+        let long = sanitize_log_line(&"é".repeat(MAX_LOG_LINE));
+        assert!(long.ends_with(" [truncated]"));
+        assert!(long.len() <= MAX_LOG_LINE + " [truncated]".len());
+        let escapes = sanitize_log_line(&"\u{1b}".repeat(MAX_LOG_LINE));
+        assert!(escapes.len() <= MAX_LOG_LINE + " [truncated]".len());
+        assert_eq!(sanitize_log_line("plain text"), "plain text");
+    }
+
+    #[test]
+    fn log_lines_are_rate_limited_per_plugin() {
+        let limiter = LogLimiter::default();
+        let noisy = MachineName::new("noisy").expect("id");
+        let quiet = MachineName::new("quiet").expect("id");
+        let start = Instant::now();
+        let burst = LOG_BURST as usize;
+        for _ in 0..burst {
+            assert_eq!(limiter.admit(&noisy, start), Some(0));
+        }
+        for _ in 0..7 {
+            assert_eq!(limiter.admit(&noisy, start), None);
+        }
+        // Other plugins are unaffected.
+        assert_eq!(limiter.admit(&quiet, start), Some(0));
+        // Refilled over time; the first admitted line reports what was dropped.
+        let later = start + Duration::from_secs(1);
+        assert_eq!(limiter.admit(&noisy, later), Some(7));
+        assert_eq!(limiter.admit(&noisy, later), Some(0));
+    }
+}

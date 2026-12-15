@@ -1,0 +1,401 @@
+//! The web API (`/api/v1/…`), wired from `corlith-api`: the routes of its operation table,
+//! authentication by API token or session cookie, rate limits, CORS, body limits and the
+//! error envelope. Every read and write goes through the services the admin interface uses
+//! ([`crate::EntityAccess`], the authority gate, text formats, media, paths), so the API has
+//! the admin's access rules, never a second, weaker path. Where the admin interface needs
+//! `admin.access` on top of a permission, the API needs it too (eleventh review B4): listing
+//! and reading other accounts (`admin.access` + `user.view`; e-mail addresses, and searching
+//! by them, only for `user.administer` or one's own account) and every content write
+//! (`admin.access` + the content permission). Reading published content needs only the view
+//! permissions, as the public site does.
+//!
+//! # Requests
+//!
+//! In order, for every request under `/api` (the router mounts this beside the site's
+//! routes, outside the Inertia and CSRF layers, inside the security headers, the access log
+//! and the session layer):
+//!
+//! 1. **Off?** With `[api] enabled = false` (the default) every request answers
+//!    `api_disabled` (404).
+//! 2. **CORS.** A preflight from a listed origin (`[api] cors_origins`) is answered; any
+//!    other gets no CORS headers. Responses to listed origins name exactly that origin and
+//!    never allow credentials, so a page elsewhere can use a token, never the visitor's
+//!    cookie.
+//! 3. **Client budget** ([`ApiSettings::client_requests_per_minute`]) on the client address
+//!    the kernel resolves behind trusted proxies (IPv6 by /64), before anything is read.
+//! 4. **Credentials** ([`auth`]): `Authorization: Bearer <token>` (the session is then
+//!    ignored), else the session cookie (writes need the session's `X-XSRF-TOKEN` and the
+//!    site's origin, the site's own CSRF check), else anonymous. A token that does not verify
+//!    answers 401 whatever the reason.
+//! 5. **Credential budget** ([`ApiSettings::requests_per_minute`]) per token or account.
+//! 6. **Body.** At most [`ApiSettings::max_body_bytes`] (413), `application/json` only (415),
+//!    strict (`corlith_api::body`).
+//! 7. The operation. Responses are `Cache-Control: no-store` (the description excepted),
+//!    `Vary: Authorization, Cookie, Origin`.
+
+mod auth;
+mod handlers;
+
+use std::sync::Arc;
+use std::time::Instant;
+
+use axum::Router;
+use axum::body::Body;
+use axum::extract::{Request, State};
+use axum::http::header::{
+    ACCESS_CONTROL_ALLOW_HEADERS, ACCESS_CONTROL_ALLOW_METHODS, ACCESS_CONTROL_ALLOW_ORIGIN,
+    ACCESS_CONTROL_EXPOSE_HEADERS, ACCESS_CONTROL_MAX_AGE, CACHE_CONTROL, ORIGIN, RETRY_AFTER,
+    VARY, WWW_AUTHENTICATE,
+};
+use axum::http::{HeaderValue, Method, StatusCode};
+use axum::middleware::Next;
+use axum::response::{IntoResponse, Response};
+use axum::routing::{MethodFilter, MethodRouter, any, on};
+use corlith_api::cors::{self, CorsPolicy};
+use corlith_api::limits::Buckets;
+use corlith_api::operations::{self, Operation};
+use corlith_api::token::TokenKey;
+use corlith_api::{ApiError, Code, OPERATIONS};
+use corlith_core::settings::ApiSettings;
+use corlith_core::{Error, Permission, Result, Settings};
+use corlith_http::csrf::CsrfConfig;
+use corlith_http::{BaseUrl, SecurityConfig};
+use corlith_media::ClientKey;
+use tokio::sync::OnceCell;
+use tower_sessions::{SessionManagerLayer, SessionStore};
+
+use crate::context::AppContext;
+use crate::governance::api_tokens::{API_TOKENS_ADMINISTER, API_TOKENS_OWN};
+use crate::module::Module;
+
+pub use auth::{Caller, Credential};
+
+/// The module's name (reserved) and the provider of its permissions and schema.
+pub const API_MODULE: &str = "api";
+/// Where the API is mounted (reserved: no alias or redirect may take it).
+pub const API_PREFIX: &str = corlith_api::PREFIX;
+
+/// Check `[api]` before anything starts: the CORS origins must be origins (never `*`).
+pub fn plan(settings: &Settings) -> Result<CorsPolicy> {
+    CorsPolicy::new(&settings.api.cors_origins).map_err(|error| Error::config(error.message))
+}
+
+/// Declares the token permissions and applies the schema; its routes are mounted by the
+/// application builder ([`mount`]), outside the page layers.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ApiModule;
+
+impl Module for ApiModule {
+    fn name(&self) -> &'static str {
+        API_MODULE
+    }
+
+    fn version(&self) -> &'static str {
+        env!("CARGO_PKG_VERSION")
+    }
+
+    fn dependencies(&self) -> &'static [&'static str] {
+        &[crate::system::SYSTEM]
+    }
+
+    fn migrations(&self) -> &'static [corlith_db::schema::Migration] {
+        crate::governance::api_tokens::SCHEMA
+    }
+
+    fn permissions(&self) -> Vec<Permission> {
+        permissions()
+    }
+}
+
+/// The module's permissions.
+pub fn permissions() -> Vec<Permission> {
+    vec![
+        Permission::new(API_MODULE, API_TOKENS_OWN, "Use API tokens").description(
+            "Make and revoke one's own tokens for the web API. A token acts as its owner \
+             (narrowed to its scope, if it has one) until it expires or is revoked.",
+        ),
+        Permission::new(API_MODULE, API_TOKENS_ADMINISTER, "Administer API tokens")
+            .description(
+                "See and revoke every account's API tokens. Making tokens for another account \
+                 needs full authority (administrators, the command line).",
+            )
+            .restricted(),
+    ]
+}
+
+/// What every API request shares.
+#[derive(Clone)]
+pub(crate) struct ApiState {
+    pub ctx: AppContext,
+    inner: Arc<Inner>,
+}
+
+struct Inner {
+    settings: ApiSettings,
+    cors: CorsPolicy,
+    clients: Buckets<ClientKey>,
+    credentials: Buckets<String>,
+    key: OnceCell<TokenKey>,
+    csrf: CsrfConfig,
+}
+
+impl std::fmt::Debug for ApiState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ApiState").finish_non_exhaustive()
+    }
+}
+
+impl ApiState {
+    /// The site's token digest key (read once per process).
+    pub(crate) async fn key(&self) -> Result<&TokenKey> {
+        self.inner
+            .key
+            .get_or_try_init(|| crate::governance::api_tokens::token_key(&self.ctx))
+            .await
+    }
+
+    pub(crate) fn settings(&self) -> &ApiSettings {
+        &self.inner.settings
+    }
+
+    pub(crate) fn csrf(&self) -> &CsrfConfig {
+        &self.inner.csrf
+    }
+}
+
+/// An error as a response: the envelope, its status, and `Retry-After` / `WWW-Authenticate`
+/// where they apply.
+pub(crate) fn error_response(error: &ApiError) -> Response {
+    let status = StatusCode::from_u16(error.status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    let mut response = (status, axum::Json(error.envelope())).into_response();
+    if let Some(secs) = error.retry_after
+        && let Ok(value) = HeaderValue::from_str(&secs.to_string())
+    {
+        response.headers_mut().insert(RETRY_AFTER, value);
+    }
+    if error.code == Code::Unauthenticated {
+        response.headers_mut().insert(
+            WWW_AUTHENTICATE,
+            HeaderValue::from_static("Bearer realm=\"corlith\""),
+        );
+    }
+    response
+}
+
+/// The framework error `error` as a response (5xx detail logged, never sent).
+pub(crate) fn framework_error(error: Error) -> ApiError {
+    if error.status() >= 500 {
+        tracing::error!(%error, "API request failed");
+    }
+    ApiError::from(error)
+}
+
+fn method_filter(method: operations::Method) -> MethodFilter {
+    match method {
+        operations::Method::Get => MethodFilter::GET,
+        operations::Method::Post => MethodFilter::POST,
+        operations::Method::Patch => MethodFilter::PATCH,
+        operations::Method::Delete => MethodFilter::DELETE,
+    }
+}
+
+async fn route_not_found() -> Response {
+    error_response(&ApiError::new(Code::RouteNotFound))
+}
+
+/// The routes of the operation table (and nothing else: every other path or method under
+/// `/api` is `route_not_found`).
+pub(crate) fn routes() -> Router<ApiState> {
+    let mut paths: Vec<(&'static str, MethodRouter<ApiState>)> = Vec::new();
+    for operation in OPERATIONS {
+        let op: &'static Operation = operation;
+        let handler = move |State(state): State<ApiState>, request: Request| async move {
+            handlers::dispatch(state, op, request).await
+        };
+        match paths.iter_mut().find(|(path, _)| *path == op.path) {
+            Some((_, router)) => {
+                let existing = std::mem::take(router);
+                *router = existing.on(method_filter(op.method), handler);
+            }
+            None => paths.push((op.path, on(method_filter(op.method), handler))),
+        }
+    }
+    let mut router = Router::new();
+    for (path, methods) in paths {
+        router = router.route(path, methods.fallback(route_not_found));
+    }
+    router
+        .route(API_PREFIX, any(route_not_found))
+        .route(&format!("{API_PREFIX}/{{*rest}}"), any(route_not_found))
+}
+
+/// The API's router with its own stack, ready to merge beside the site's routes: the
+/// security headers and body limit, the access log, the session layer (for cookie access),
+/// the per-request principal cache and the API's own gate ([`gate`]).
+pub(crate) fn mount<Store>(
+    ctx: &AppContext,
+    cors: CorsPolicy,
+    sessions: SessionManagerLayer<Store>,
+    security: SecurityConfig,
+    base_url: BaseUrl,
+) -> Router
+where
+    Store: SessionStore + Clone,
+{
+    let state = ApiState {
+        ctx: ctx.clone(),
+        inner: Arc::new(Inner {
+            settings: ctx.settings.api.clone(),
+            cors,
+            clients: Buckets::per_minute(ctx.settings.api.client_requests_per_minute),
+            credentials: Buckets::per_minute(ctx.settings.api.requests_per_minute),
+            key: OnceCell::new(),
+            csrf: CsrfConfig { base_url },
+        }),
+    };
+    let router = routes()
+        .layer(axum::middleware::from_fn_with_state(state.clone(), gate))
+        .layer(axum::middleware::from_fn_with_state(
+            ctx.clone(),
+            crate::client::watch_proxy,
+        ))
+        .with_state(state)
+        .layer(axum::middleware::from_fn(crate::principal::cache_layer))
+        .layer(sessions)
+        .layer(corlith_http::access_log::layer());
+    corlith_http::security::apply(router, security)
+}
+
+/// Steps 1–5 of the module documentation, then the operation, then the response headers.
+async fn gate(State(state): State<ApiState>, request: Request, next: Next) -> Response {
+    if !state.settings().enabled {
+        return error_response(&ApiError::new(Code::ApiDisabled));
+    }
+    let origin = request
+        .headers()
+        .get(ORIGIN)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned);
+    let allowed_origin = origin
+        .as_deref()
+        .and_then(|origin| state.inner.cors.allow(origin));
+    if request.method() == Method::OPTIONS {
+        return preflight(allowed_origin.as_deref());
+    }
+    let client = ClientKey::from(crate::client::request_client_ip(
+        &state.ctx,
+        request.extensions(),
+        request.headers(),
+    ));
+    let mut response = match admit(&state, client, request, next).await {
+        Ok(response) => response,
+        Err(error) => error_response(&error),
+    };
+    finish(&mut response, allowed_origin.as_deref());
+    response
+}
+
+/// Budgets and credentials, then the operation.
+async fn admit(
+    state: &ApiState,
+    client: ClientKey,
+    request: Request,
+    next: Next,
+) -> std::result::Result<Response, ApiError> {
+    let now = Instant::now();
+    state
+        .inner
+        .clients
+        .admit(&client, now)
+        .map_err(|wait| ApiError::rate_limited(wait.as_secs().saturating_add(1)))?;
+    let (request, caller) = auth::authenticate(state, request).await?;
+    if let Some(key) = caller.budget_key() {
+        state
+            .inner
+            .credentials
+            .admit(&key, now)
+            .map_err(|wait| ApiError::rate_limited(wait.as_secs().saturating_add(1)))?;
+    }
+    let mut request = request;
+    request.extensions_mut().insert(caller);
+    Ok(next.run(request).await)
+}
+
+/// The answer to a CORS preflight: allowed only for a listed origin.
+fn preflight(allowed_origin: Option<&str>) -> Response {
+    let mut response = StatusCode::NO_CONTENT.into_response();
+    if let Some(origin) = allowed_origin
+        && let Ok(value) = HeaderValue::from_str(origin)
+    {
+        let headers = response.headers_mut();
+        headers.insert(ACCESS_CONTROL_ALLOW_ORIGIN, value);
+        headers.insert(
+            ACCESS_CONTROL_ALLOW_METHODS,
+            HeaderValue::from_static(cors::ALLOW_METHODS),
+        );
+        headers.insert(
+            ACCESS_CONTROL_ALLOW_HEADERS,
+            HeaderValue::from_static(cors::ALLOW_HEADERS),
+        );
+        headers.insert(
+            ACCESS_CONTROL_MAX_AGE,
+            HeaderValue::from_static(cors::MAX_AGE),
+        );
+    }
+    finish(&mut response, None);
+    response
+}
+
+/// The headers every API response carries.
+fn finish(response: &mut Response<Body>, allowed_origin: Option<&str>) {
+    let headers = response.headers_mut();
+    if !headers.contains_key(CACHE_CONTROL) {
+        headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    }
+    headers.insert(
+        VARY,
+        HeaderValue::from_static("Authorization, Cookie, Origin"),
+    );
+    if let Some(origin) = allowed_origin
+        && let Ok(value) = HeaderValue::from_str(origin)
+    {
+        headers.insert(ACCESS_CONTROL_ALLOW_ORIGIN, value);
+        headers.insert(
+            ACCESS_CONTROL_EXPOSE_HEADERS,
+            HeaderValue::from_static(cors::EXPOSE_HEADERS),
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_cors_plan_refuses_stars_and_paths() {
+        let mut settings = Settings::default();
+        assert!(plan(&settings).is_ok());
+        settings.api.cors_origins = vec!["*".into()];
+        assert!(plan(&settings).is_err());
+        settings.api.cors_origins = vec!["https://app.example.org/x".into()];
+        assert!(plan(&settings).is_err());
+        settings.api.cors_origins = vec!["https://app.example.org".into()];
+        assert!(plan(&settings).is_ok_and(|policy| policy.is_enabled()));
+    }
+
+    #[test]
+    fn the_token_permissions_are_declared_and_administration_is_restricted() {
+        let declared = permissions();
+        assert!(declared.iter().all(|p| p.provider == API_MODULE));
+        assert!(
+            declared
+                .iter()
+                .any(|p| p.id == API_TOKENS_ADMINISTER && p.restricted)
+        );
+        assert!(
+            declared
+                .iter()
+                .any(|p| p.id == API_TOKENS_OWN && !p.restricted)
+        );
+    }
+}

@@ -1,0 +1,610 @@
+//! The operation table: every route of the API, once.
+//!
+//! The kernel mounts exactly these (one handler per [`OperationId`], matched exhaustively),
+//! and [`crate::openapi::document`] describes exactly these. Adding a route means adding a
+//! row here; the kernel's test checks that each row answers and that nothing else does.
+
+use crate::error::Code;
+
+/// Which operation a route is (the kernel's handler table matches on it).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum OperationId {
+    Index,
+    OpenApi,
+    Me,
+    ListTokens,
+    RevokeCurrentToken,
+    ListUsers,
+    GetUser,
+    ListTypes,
+    GetType,
+    ListItems,
+    CreateItem,
+    GetItem,
+    UpdateItem,
+    DeleteItem,
+    ListRevisions,
+    GetRevision,
+    GetFile,
+    ListMenus,
+    GetMenu,
+    ResolvePath,
+}
+
+impl OperationId {
+    /// The OpenAPI `operationId`.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Index => "index",
+            Self::OpenApi => "openapi",
+            Self::Me => "me",
+            Self::ListTokens => "listTokens",
+            Self::RevokeCurrentToken => "revokeCurrentToken",
+            Self::ListUsers => "listUsers",
+            Self::GetUser => "getUser",
+            Self::ListTypes => "listTypes",
+            Self::GetType => "getType",
+            Self::ListItems => "listItems",
+            Self::CreateItem => "createItem",
+            Self::GetItem => "getItem",
+            Self::UpdateItem => "updateItem",
+            Self::DeleteItem => "deleteItem",
+            Self::ListRevisions => "listRevisions",
+            Self::GetRevision => "getRevision",
+            Self::GetFile => "getFile",
+            Self::ListMenus => "listMenus",
+            Self::GetMenu => "getMenu",
+            Self::ResolvePath => "resolvePath",
+        }
+    }
+}
+
+/// An HTTP method of the API.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Method {
+    Get,
+    Post,
+    Patch,
+    Delete,
+}
+
+impl Method {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Get => "GET",
+            Self::Post => "POST",
+            Self::Patch => "PATCH",
+            Self::Delete => "DELETE",
+        }
+    }
+
+    /// The OpenAPI path-item key.
+    pub fn lower(self) -> &'static str {
+        match self {
+            Self::Get => "get",
+            Self::Post => "post",
+            Self::Patch => "patch",
+            Self::Delete => "delete",
+        }
+    }
+
+    /// Whether the method changes state (cookie-authenticated calls need the CSRF token).
+    pub fn is_write(self) -> bool {
+        !matches!(self, Self::Get)
+    }
+}
+
+/// Where a parameter goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum In {
+    Path,
+    Query,
+    Header,
+}
+
+impl In {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Path => "path",
+            Self::Query => "query",
+            Self::Header => "header",
+        }
+    }
+}
+
+/// One parameter of an operation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Param {
+    pub name: &'static str,
+    pub location: In,
+    pub required: bool,
+    /// JSON schema type: `string` or `integer`.
+    pub kind: &'static str,
+    /// `uuid` for ids, empty otherwise.
+    pub format: &'static str,
+    pub description: &'static str,
+}
+
+const fn path(name: &'static str, format: &'static str, description: &'static str) -> Param {
+    Param {
+        name,
+        location: In::Path,
+        required: true,
+        kind: "string",
+        format,
+        description,
+    }
+}
+
+const fn query(name: &'static str, kind: &'static str, description: &'static str) -> Param {
+    Param {
+        name,
+        location: In::Query,
+        required: false,
+        kind,
+        format: "",
+        description,
+    }
+}
+
+const TYPE: Param = path("type", "", "The content type's machine name.");
+const ITEM: Param = path("id", "uuid", "The item's id.");
+const LIMIT: Param = query("limit", "integer", "Items per page, 1 to 100 (default 20).");
+const CURSOR: Param = query(
+    "cursor",
+    "string",
+    "The `next_cursor` of the previous page, with the same other parameters.",
+);
+const SELECT: Param = query(
+    "select",
+    "string",
+    "Comma-separated members to return: title, published, owner, created_at, updated_at \
+     and field names. id, type, revision and editable always come.",
+);
+const EXPAND: Param = query(
+    "expand",
+    "string",
+    "Up to 3 comma-separated reference fields whose items to return beside the result, in \
+     `expanded` (only items the caller may view; one level deep).",
+);
+const IF_MATCH: Param = Param {
+    name: "If-Match",
+    location: In::Header,
+    required: true,
+    kind: "string",
+    format: "",
+    description: "The item's current ETag (its revision). A stale one answers 412.",
+};
+const IF_MATCH_OPTIONAL: Param = Param {
+    required: false,
+    description: "The item's current ETag; when given, a stale one answers 412.",
+    ..IF_MATCH
+};
+const IDEMPOTENCY_KEY: Param = Param {
+    name: "Idempotency-Key",
+    location: In::Header,
+    required: false,
+    kind: "string",
+    format: "",
+    description: "1 to 64 characters (letters, digits, `-`, `_`, `.`, `:`). The same key with \
+                  the same body within 24 hours answers with the first result instead of \
+                  creating again; with another body it answers 422.",
+};
+
+/// One operation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Operation {
+    pub id: OperationId,
+    pub method: Method,
+    /// Path template (`{name}` captures, as the router and OpenAPI both write them).
+    pub path: &'static str,
+    pub summary: &'static str,
+    pub description: &'static str,
+    /// Whether it needs a signed-in caller (a token or a session); others answer anonymous
+    /// visitors with what they may see.
+    pub needs_account: bool,
+    pub params: &'static [Param],
+    /// Schema name of the JSON body, if it takes one.
+    pub request: Option<&'static str>,
+    /// Success status and the schema name of its body (`None`: no body).
+    pub success: (u16, Option<&'static str>),
+    /// Errors particular to this operation (every operation may also answer
+    /// [`COMMON_ERRORS`]).
+    pub errors: &'static [Code],
+}
+
+/// Errors any operation may answer.
+pub const COMMON_ERRORS: [Code; 5] = [
+    Code::Unauthenticated,
+    Code::ApiDisabled,
+    Code::RateLimited,
+    Code::InvalidQuery,
+    Code::Internal,
+];
+
+/// Errors of every operation that takes a body.
+const WRITE_ERRORS: [Code; 5] = [
+    Code::InvalidBody,
+    Code::PayloadTooLarge,
+    Code::UnsupportedMediaType,
+    Code::CsrfFailed,
+    Code::ValidationFailed,
+];
+
+/// Every operation of the API.
+pub const OPERATIONS: &[Operation] = &[
+    Operation {
+        id: OperationId::Index,
+        method: Method::Get,
+        path: "/api/v1",
+        summary: "What this API is",
+        description: "The API's name and version and where its description is.",
+        needs_account: false,
+        params: &[],
+        request: None,
+        success: (200, Some("Index")),
+        errors: &[],
+    },
+    Operation {
+        id: OperationId::OpenApi,
+        method: Method::Get,
+        path: "/api/v1/openapi.json",
+        summary: "This description",
+        description: "The OpenAPI 3.1 description of every operation, generated from the same \
+                      table the routes are built from.",
+        needs_account: false,
+        params: &[],
+        request: None,
+        success: (200, None),
+        errors: &[],
+    },
+    Operation {
+        id: OperationId::Me,
+        method: Method::Get,
+        path: "/api/v1/me",
+        summary: "Who is calling",
+        description: "The caller's account, the permissions this request holds (for a token: \
+                      the owner's, narrowed to the token's scope) and the credential used.",
+        needs_account: true,
+        params: &[],
+        request: None,
+        success: (200, Some("Me")),
+        errors: &[],
+    },
+    Operation {
+        id: OperationId::ListTokens,
+        method: Method::Get,
+        path: "/api/v1/tokens",
+        summary: "The caller's API tokens",
+        description: "The caller's own tokens, newest first (never their secrets). Tokens are \
+                      made in the admin interface or with `corlith api token create`, never \
+                      through the API.",
+        needs_account: true,
+        params: &[LIMIT, CURSOR],
+        request: None,
+        success: (200, Some("TokenPage")),
+        errors: &[Code::InvalidCursor],
+    },
+    Operation {
+        id: OperationId::RevokeCurrentToken,
+        method: Method::Delete,
+        path: "/api/v1/tokens/current",
+        summary: "Revoke the token of this request",
+        description: "Revokes the token the request is made with (audited). Only for token \
+                      requests.",
+        needs_account: true,
+        params: &[],
+        request: None,
+        success: (204, None),
+        errors: &[Code::Forbidden],
+    },
+    Operation {
+        id: OperationId::ListUsers,
+        method: Method::Get,
+        path: "/api/v1/users",
+        summary: "User accounts",
+        description: "Accounts by username, for holders of `user.view`.",
+        needs_account: true,
+        params: &[
+            LIMIT,
+            CURSOR,
+            query("q", "string", "Part of the username or address."),
+        ],
+        request: None,
+        success: (200, Some("UserPage")),
+        errors: &[Code::Forbidden, Code::InvalidCursor],
+    },
+    Operation {
+        id: OperationId::GetUser,
+        method: Method::Get,
+        path: "/api/v1/users/{id}",
+        summary: "One user account",
+        description: "Any account for holders of `user.view`; otherwise only the caller's own \
+                      (any other id is not found).",
+        needs_account: true,
+        params: &[path("id", "uuid", "The account's id.")],
+        request: None,
+        success: (200, Some("User")),
+        errors: &[Code::NotFound],
+    },
+    Operation {
+        id: OperationId::ListTypes,
+        method: Method::Get,
+        path: "/api/v1/types",
+        summary: "Content types",
+        description: "The content types the caller may read or write items of, with their \
+                      fields.",
+        needs_account: false,
+        params: &[],
+        request: None,
+        success: (200, Some("ContentTypeList")),
+        errors: &[],
+    },
+    Operation {
+        id: OperationId::GetType,
+        method: Method::Get,
+        path: "/api/v1/types/{type}",
+        summary: "One content type",
+        description: "A content type and its fields (not found unless the caller may read or \
+                      write its items).",
+        needs_account: false,
+        params: &[TYPE],
+        request: None,
+        success: (200, Some("ContentType")),
+        errors: &[Code::NotFound],
+    },
+    Operation {
+        id: OperationId::ListItems,
+        method: Method::Get,
+        path: "/api/v1/types/{type}/items",
+        summary: "Items of a content type",
+        description: "One page of the items the caller may view, restricted in the database \
+                      (the total counts exactly those). Conditions are \
+                      `where.<field>.<operator>=<value>`; see the guide for the operators each \
+                      field type takes.",
+        needs_account: false,
+        params: &[
+            TYPE,
+            LIMIT,
+            CURSOR,
+            query(
+                "order",
+                "string",
+                "Up to 2 comma-separated `key:asc` / `key:desc`: title, created_at, updated_at \
+                 or a sortable field (default created_at:desc).",
+            ),
+            SELECT,
+            EXPAND,
+            query(
+                "where.<field>.<operator>",
+                "string",
+                "A condition, up to 8: title.contains, published.eq, owner.eq=me, and per \
+                 field type eq, ne, in, contains, gt, gte, lt, lte, is_null, is_not_null.",
+            ),
+        ],
+        request: None,
+        success: (200, Some("ItemPage")),
+        errors: &[Code::NotFound, Code::InvalidCursor],
+    },
+    Operation {
+        id: OperationId::CreateItem,
+        method: Method::Post,
+        path: "/api/v1/types/{type}/items",
+        summary: "Create an item",
+        description: "Creates an item owned by the caller, through the same checks and hooks \
+                      as the admin's content form. Answers 201 with the item, `Location` and \
+                      `ETag`.",
+        needs_account: true,
+        params: &[TYPE, IDEMPOTENCY_KEY],
+        request: Some("NewItem"),
+        success: (201, Some("ItemResult")),
+        errors: &[
+            Code::Forbidden,
+            Code::NotFound,
+            Code::IdempotencyInProgress,
+            Code::IdempotencyMismatch,
+            Code::InvalidBody,
+            Code::PayloadTooLarge,
+            Code::UnsupportedMediaType,
+            Code::CsrfFailed,
+            Code::ValidationFailed,
+        ],
+    },
+    Operation {
+        id: OperationId::GetItem,
+        method: Method::Get,
+        path: "/api/v1/types/{type}/items/{id}",
+        summary: "One item",
+        description: "The item, if the caller may view it (otherwise not found, the same answer \
+                      as for an id that does not exist). Sends its `ETag`.",
+        needs_account: false,
+        params: &[TYPE, ITEM, SELECT, EXPAND],
+        request: None,
+        success: (200, Some("ItemResult")),
+        errors: &[Code::NotFound],
+    },
+    Operation {
+        id: OperationId::UpdateItem,
+        method: Method::Patch,
+        path: "/api/v1/types/{type}/items/{id}",
+        summary: "Change an item",
+        description: "Changes the members given (a field set to null is emptied), as the \
+                      admin's content form does. Needs `If-Match`.",
+        needs_account: true,
+        params: &[TYPE, ITEM, IF_MATCH],
+        request: Some("ItemChanges"),
+        success: (200, Some("ItemResult")),
+        errors: &[
+            Code::Forbidden,
+            Code::NotFound,
+            Code::PreconditionFailed,
+            Code::PreconditionRequired,
+            Code::InvalidBody,
+            Code::PayloadTooLarge,
+            Code::UnsupportedMediaType,
+            Code::CsrfFailed,
+            Code::ValidationFailed,
+        ],
+    },
+    Operation {
+        id: OperationId::DeleteItem,
+        method: Method::Delete,
+        path: "/api/v1/types/{type}/items/{id}",
+        summary: "Delete an item",
+        description: "Deletes the item (and what its references' `cascade` setting removes, \
+                      each checked). Refused with 409 while something references it with \
+                      `restrict`.",
+        needs_account: true,
+        params: &[TYPE, ITEM, IF_MATCH_OPTIONAL],
+        request: None,
+        success: (204, None),
+        errors: &[
+            Code::Forbidden,
+            Code::NotFound,
+            Code::Conflict,
+            Code::PreconditionFailed,
+            Code::CsrfFailed,
+        ],
+    },
+    Operation {
+        id: OperationId::ListRevisions,
+        method: Method::Get,
+        path: "/api/v1/types/{type}/items/{id}/revisions",
+        summary: "An item's revisions",
+        description: "The item's history, newest first, for callers who may edit the item (as \
+                      in the admin).",
+        needs_account: true,
+        params: &[TYPE, ITEM],
+        request: None,
+        success: (200, Some("RevisionList")),
+        errors: &[Code::Forbidden, Code::NotFound],
+    },
+    Operation {
+        id: OperationId::GetRevision,
+        method: Method::Get,
+        path: "/api/v1/types/{type}/items/{id}/revisions/{revision}",
+        summary: "One revision with its values",
+        description: "A revision of the item, for callers who may edit the item.",
+        needs_account: true,
+        params: &[TYPE, ITEM, path("revision", "uuid", "The revision's id.")],
+        request: None,
+        success: (200, Some("Revision")),
+        errors: &[Code::Forbidden, Code::NotFound],
+    },
+    Operation {
+        id: OperationId::GetFile,
+        method: Method::Get,
+        path: "/api/v1/files/{id}",
+        summary: "A file's metadata",
+        description: "Metadata of a file the caller may see (public files; private ones as \
+                      the file route decides). The bytes are at its `url`.",
+        needs_account: false,
+        params: &[path("id", "uuid", "The file's id.")],
+        request: None,
+        success: (200, Some("File")),
+        errors: &[Code::NotFound],
+    },
+    Operation {
+        id: OperationId::ListMenus,
+        method: Method::Get,
+        path: "/api/v1/menus",
+        summary: "Menus",
+        description: "Every menu as the caller sees it (links to items the caller may not view \
+                      are left out).",
+        needs_account: false,
+        params: &[],
+        request: None,
+        success: (200, Some("Menus")),
+        errors: &[],
+    },
+    Operation {
+        id: OperationId::GetMenu,
+        method: Method::Get,
+        path: "/api/v1/menus/{name}",
+        summary: "One menu",
+        description: "One menu's links as the caller sees them.",
+        needs_account: false,
+        params: &[path("name", "", "The menu's machine name.")],
+        request: None,
+        success: (200, Some("Menu")),
+        errors: &[Code::NotFound],
+    },
+    Operation {
+        id: OperationId::ResolvePath,
+        method: Method::Get,
+        path: "/api/v1/paths/resolve",
+        summary: "What a site path shows",
+        description: "The item an alias shows, or where a redirect goes, as a visit of the \
+                      caller would find it (an item the caller may not view is not found).",
+        needs_account: false,
+        params: &[Param {
+            required: true,
+            ..query("path", "string", "A path on this site, starting with `/`.")
+        }],
+        request: None,
+        success: (200, Some("PathResolution")),
+        errors: &[Code::NotFound],
+    },
+];
+
+/// The operation `id`.
+pub fn operation(id: OperationId) -> Option<&'static Operation> {
+    OPERATIONS.iter().find(|operation| operation.id == id)
+}
+
+/// Errors `operation` may answer: its own, the common ones and those of a body.
+pub fn errors_of(operation: &Operation) -> Vec<Code> {
+    let mut codes: Vec<Code> = COMMON_ERRORS.to_vec();
+    if operation.request.is_some() {
+        codes.extend(WRITE_ERRORS);
+    }
+    if operation.method.is_write() {
+        codes.push(Code::CsrfFailed);
+    }
+    for code in operation.errors {
+        if !codes.contains(code) {
+            codes.push(*code);
+        }
+    }
+    codes.sort_by_key(|code| code.status());
+    codes.dedup();
+    codes
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use super::*;
+
+    #[test]
+    fn every_operation_once_and_every_route_distinct() {
+        let ids: BTreeSet<OperationId> = OPERATIONS.iter().map(|op| op.id).collect();
+        assert_eq!(ids.len(), OPERATIONS.len(), "an id is used twice");
+        let names: BTreeSet<&str> = OPERATIONS.iter().map(|op| op.id.name()).collect();
+        assert_eq!(names.len(), OPERATIONS.len());
+        let routes: BTreeSet<(Method, &str)> =
+            OPERATIONS.iter().map(|op| (op.method, op.path)).collect();
+        assert_eq!(routes.len(), OPERATIONS.len(), "a route is declared twice");
+        for op in OPERATIONS {
+            assert!(op.path.starts_with(crate::BASE), "{}", op.path);
+            assert_eq!(operation(op.id), Some(op));
+            // Every path capture is a documented path parameter, and the reverse.
+            let captures: BTreeSet<&str> = op
+                .path
+                .split('/')
+                .filter_map(|s| s.strip_prefix('{').and_then(|s| s.strip_suffix('}')))
+                .collect();
+            let documented: BTreeSet<&str> = op
+                .params
+                .iter()
+                .filter(|p| p.location == In::Path)
+                .map(|p| p.name)
+                .collect();
+            assert_eq!(captures, documented, "{}", op.path);
+            // Writes take a body or none, never on GET.
+            assert!(op.request.is_none() || op.method.is_write());
+            assert!(!errors_of(op).is_empty());
+        }
+    }
+}

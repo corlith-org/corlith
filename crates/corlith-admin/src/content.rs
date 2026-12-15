@@ -1,0 +1,750 @@
+//! `Admin/Content/*`: list, create, edit, delete, revisions and revert. Every entity read
+//! and write goes through the kernel's `EntityAccess`.
+
+use axum::Json;
+use axum::extract::{Path, Query, State};
+use axum::response::Response;
+use corlith_core::{Error, MachineName};
+use corlith_entity::{Bundle, Entity, EntityQuery, Restriction};
+use corlith_http::session::{self, Flash, Session};
+use corlith_http::{HttpError, Inertia, Props};
+use corlith_kernel::access::Target;
+use corlith_kernel::display::{Kind, apply_offer};
+use corlith_kernel::{AppContext, EntityEdit, Input, Operation, Principal};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
+use uuid::Uuid;
+
+use crate::permissions::ADMIN_ACCESS;
+use crate::support::{Params, bundle, done, entity_type, offset, parse_id, text};
+use crate::view::{
+    BundleView, Paginated, bundle_views, entity_errors, entity_summaries, entity_view, usernames,
+};
+
+/// Items per page of the content list.
+pub const PAGE_SIZE: u32 = 50;
+
+/// The `revision_id` message of a stale edit.
+pub const STALE: &str = "This content was changed by someone else after you opened it. Reload the page and apply your changes again.";
+
+/// `{ title, published, fields, revision_id?, entry_form? }`.
+#[derive(Debug, Deserialize)]
+pub struct EntityInput {
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    published: bool,
+    #[serde(default)]
+    fields: Map<String, Value>,
+    #[serde(default)]
+    revision_id: Option<String>,
+    /// The entry form the values were entered in (`default` when absent).
+    #[serde(default)]
+    entry_form: Option<String>,
+}
+
+impl EntityInput {
+    fn edit(self) -> (EntityEdit, Option<String>) {
+        (
+            EntityEdit {
+                title: self.title,
+                published: self.published,
+                fields: self.fields,
+            },
+            self.revision_id,
+        )
+    }
+
+    fn form_name(&self) -> String {
+        self.entry_form
+            .as_deref()
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .unwrap_or(corlith_display::DEFAULT_FORM)
+            .to_owned()
+    }
+}
+
+/// The name of the entry form a form page shows (`?form=`; `default` when absent).
+fn requested_form(params: &Params) -> String {
+    let name = text(params, "form");
+    if name.is_empty() {
+        corlith_display::DEFAULT_FORM.to_owned()
+    } else {
+        name
+    }
+}
+
+/// `entry_form`: what the form offers (components in order, with their control, settings,
+/// requiredness and texts), its sections and the other forms to switch to.
+async fn entry_form_prop(
+    ctx: &AppContext,
+    principal: &Principal,
+    bundle: &Bundle,
+    entity: Option<&Entity>,
+    name: &str,
+) -> Result<Value, HttpError> {
+    let form = ctx.display.entry_form(bundle, name).await?;
+    let offer = ctx.display.offer(principal, bundle, entity, name).await?;
+    let registry = ctx.display.registry();
+    let components: Vec<Value> = offer
+        .components
+        .iter()
+        .map(|offered| {
+            let component = &offered.component;
+            json!({
+                "field": component.field,
+                "input": component.input,
+                "control": registry.input(component.input.as_str()).map(|input| input.control()),
+                "settings": component.settings,
+                "required": component.required,
+                "label": component.label,
+                "help": component.help,
+                "placeholder": offered.placeholder,
+                "section": component.section,
+            })
+        })
+        .collect();
+    let choices: Vec<Value> = ctx
+        .display
+        .names(corlith_kernel::display::Kind::EntryForm, bundle)
+        .await?
+        .into_iter()
+        .map(|(name, _)| json!({ "name": name }))
+        .collect();
+    Ok(json!({
+        "name": form.name,
+        "label": form.label,
+        "components": components,
+        "sections": form.sections,
+        "choices": choices,
+    }))
+}
+
+/// The fields to save: the submission held to what entry form `name` offers `principal`
+/// (fields it does not offer keep `stored`; fields it requires must have values), with new
+/// terms typed into a term input that may create them created first.
+async fn offered_fields(
+    ctx: &AppContext,
+    principal: &Principal,
+    bundle: &Bundle,
+    stored: Option<&Entity>,
+    name: &str,
+    submitted: Map<String, Value>,
+) -> corlith_core::Result<Map<String, Value>> {
+    let offer = ctx.display.offer(principal, bundle, stored, name).await?;
+    // A key that is no field of the bundle at all stays, so the save reports it ("is not a
+    // field of this bundle"); fields the form does not offer are held to their stored values.
+    let unknown: Vec<(String, Value)> = submitted
+        .iter()
+        .filter(|(key, _)| bundle.field(key).is_none())
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect();
+    let mut fields = apply_offer(&offer, submitted, stored.map(|entity| &entity.fields))?;
+    fields.extend(unknown);
+    corlith_kernel::terms::create_typed_terms(ctx, principal, bundle, &offer, fields).await
+}
+
+fn index_path(entity_type: &MachineName) -> String {
+    format!("/admin/content/{entity_type}")
+}
+
+/// Load an entity of the type in the path, authorized for `operation`.
+async fn load(
+    ctx: &AppContext,
+    principal: &Principal,
+    entity_type: &MachineName,
+    id: &str,
+    operation: Operation,
+) -> Result<Entity, HttpError> {
+    principal.require(ADMIN_ACCESS)?;
+    let entity = ctx
+        .entity_access
+        .load(principal, parse_id(id)?, operation)
+        .await?;
+    if &entity.entity_type != entity_type {
+        return Err(Error::not_found("page").into());
+    }
+    Ok(entity)
+}
+
+pub async fn index(
+    State(ctx): State<AppContext>,
+    principal: Principal,
+    Path(kind): Path<String>,
+    Query(params): Query<Params>,
+    inertia: Inertia,
+) -> Result<Response, HttpError> {
+    principal.require(ADMIN_ACCESS)?;
+    let entity_type = entity_type(&ctx, &kind)?;
+    let bundles = ctx.bundles.list(&entity_type).await?;
+    let mut filters = json!({ "bundle": "", "status": "", "q": text(&params, "q") });
+    let mut query = EntityQuery::new(entity_type.clone());
+    let bundle = text(&params, "bundle");
+    if let Some(found) = bundles.iter().find(|b| b.name.as_str() == bundle) {
+        query = query.bundle(found.name.clone());
+        filters["bundle"] = json!(bundle);
+    }
+    let status = text(&params, "status");
+    let published = match status.as_str() {
+        "published" => Some(true),
+        "unpublished" => Some(false),
+        _ => None,
+    };
+    if published.is_some() {
+        filters["status"] = json!(status);
+    }
+    let q = text(&params, "q");
+    if !q.is_empty() {
+        query = query.title_contains(q);
+    }
+    // Exactly the items the principal may view (own drafts included), counted the same way.
+    let page = ctx
+        .entity_access
+        .list(&principal, query, published, offset(&params), PAGE_SIZE)
+        .await?;
+    let items = Paginated::from_page(&page, entity_summaries(&ctx, &page.items).await?);
+    inertia
+        .render(
+            "Admin/Content/Index",
+            Props::new()
+                .value("entity_type", &entity_type)
+                .value("bundles", bundle_views(&bundles))
+                .value("items", items)
+                .value("filters", filters),
+        )
+        .await
+}
+
+pub async fn create_form(
+    State(ctx): State<AppContext>,
+    principal: Principal,
+    Path((kind, name)): Path<(String, String)>,
+    Query(params): Query<Params>,
+    inertia: Inertia,
+) -> Result<Response, HttpError> {
+    principal.require(ADMIN_ACCESS)?;
+    let entity_type = entity_type(&ctx, &kind)?;
+    let bundle = bundle(&ctx, &entity_type, &name).await?;
+    ctx.entity_access
+        .authorize(
+            &principal,
+            Operation::Create,
+            &Target::new_entity(&entity_type, &bundle.name),
+        )
+        .await?;
+    let entry_form =
+        entry_form_prop(&ctx, &principal, &bundle, None, &requested_form(&params)).await?;
+    form(
+        &ctx,
+        &principal,
+        inertia,
+        &bundle,
+        None,
+        Map::new(),
+        entry_form,
+    )
+    .await
+}
+
+/// `Admin/Content/Form`: the bundle, the entity (when editing), the entry form it is edited
+/// in (`entry_form`), the text formats the principal may pick for formatted text (every
+/// format, each marked `permitted`), the files its file and image fields reference (`media`,
+/// by id), what the upload controls offer (`upload`) and, for term inputs, the term sets
+/// their fields pick from (`terms`).
+async fn form(
+    ctx: &AppContext,
+    principal: &Principal,
+    inertia: Inertia,
+    bundle: &Bundle,
+    entity: Option<crate::view::EntityView>,
+    media: Map<String, Value>,
+    entry_form: Value,
+) -> Result<Response, HttpError> {
+    let formats = ctx.text.choices(principal).await?;
+    let terms = crate::terms::form_terms(ctx, principal, bundle, &entry_form).await?;
+    let bundle = BundleView::from(bundle);
+    // The item's alias, page metadata and menu link (`content_paths`).
+    let paths = crate::content_paths::props(
+        ctx,
+        principal,
+        &bundle.entity_type,
+        &bundle.name,
+        entity.as_ref().map(|entity| entity.summary.id),
+    )
+    .await?;
+    let mut props = Props::new()
+        .value("bundle", bundle)
+        .value("entity", entity)
+        .value("entry_form", entry_form)
+        .value("terms", terms)
+        .value("text_formats", formats)
+        .value("media", media)
+        .value("upload", crate::media::upload_rules(ctx, principal));
+    for (key, value) in paths {
+        props = props.value(key, value);
+    }
+    inertia.render("Admin/Content/Form", props).await
+}
+
+pub async fn create(
+    State(ctx): State<AppContext>,
+    principal: Principal,
+    Path((kind, name)): Path<(String, String)>,
+    inertia: Inertia,
+    session: Session,
+    input: Input,
+) -> Result<Response, HttpError> {
+    principal.require(ADMIN_ACCESS)?;
+    let paths = crate::content_paths::check(&ctx, &principal, &kind, &input).await?;
+    let input: EntityInput = input.parse()?;
+    let entity_type = entity_type(&ctx, &kind)?;
+    let bundle = bundle(&ctx, &entity_type, &name).await?;
+    ctx.entity_access
+        .authorize(
+            &principal,
+            Operation::Create,
+            &Target::new_entity(&entity_type, &bundle.name),
+        )
+        .await?;
+    let form_name = input.form_name();
+    let (mut edit, _) = input.edit();
+    edit.fields = offered_fields(
+        &ctx,
+        &principal,
+        &bundle,
+        None,
+        &form_name,
+        std::mem::take(&mut edit.fields),
+    )
+    .await
+    .map_err(entity_errors)?;
+    // The form sets the alias itself, after the save (`content_paths`).
+    let entity = corlith_kernel::paths::by_form(ctx.entity_access.create(
+        &principal,
+        entity_type.clone(),
+        bundle.name,
+        edit,
+    ))
+    .await
+    .map_err(entity_errors)?;
+    let address = crate::content_paths::apply(&ctx, &principal, &entity, paths).await?;
+    done(
+        &inertia,
+        &session,
+        format!("Created \u{201c}{}\u{201d}.{address}", entity.title),
+        &index_path(&entity_type),
+    )
+    .await
+}
+
+pub async fn edit_form(
+    State(ctx): State<AppContext>,
+    principal: Principal,
+    Path((kind, id)): Path<(String, String)>,
+    Query(params): Query<Params>,
+    inertia: Inertia,
+) -> Result<Response, HttpError> {
+    let entity_type = entity_type(&ctx, &kind)?;
+    let stored = load(&ctx, &principal, &entity_type, &id, Operation::Update).await?;
+    let bundle = ctx.bundles.get(&stored.entity_type, &stored.bundle).await?;
+    // Only the fields the principal may see: a field they cannot see is neither shown nor
+    // offered (field access; eleventh review B5), its files neither described nor signed.
+    let entity = ctx
+        .display
+        .restrict(&principal, &stored, &stored, &bundle)
+        .await?;
+    let media = ctx.media.page_media(&bundle, &entity.fields).await?;
+    let entry_form = entry_form_prop(
+        &ctx,
+        &principal,
+        &bundle,
+        Some(&stored),
+        &requested_form(&params),
+    )
+    .await?;
+    form(
+        &ctx,
+        &principal,
+        inertia,
+        &bundle,
+        Some(entity_view(&ctx, &entity).await?),
+        media.files,
+        entry_form,
+    )
+    .await
+}
+
+pub async fn update(
+    State(ctx): State<AppContext>,
+    principal: Principal,
+    Path((kind, id)): Path<(String, String)>,
+    inertia: Inertia,
+    session: Session,
+    input: Input,
+) -> Result<Response, HttpError> {
+    let entity_type = entity_type(&ctx, &kind)?;
+    let entity = load(&ctx, &principal, &entity_type, &id, Operation::Update).await?;
+    let paths = crate::content_paths::check(&ctx, &principal, &kind, &input).await?;
+    let input: EntityInput = input.parse()?;
+    let form_name = input.form_name();
+    let (mut edit, revision) = input.edit();
+    // Held to the form: what it does not offer keeps the stored value (`entity` is as stored).
+    let bundle = ctx.bundles.get(&entity.entity_type, &entity.bundle).await?;
+    edit.fields = offered_fields(
+        &ctx,
+        &principal,
+        &bundle,
+        Some(&entity),
+        &form_name,
+        std::mem::take(&mut edit.fields),
+    )
+    .await
+    .map_err(entity_errors)?;
+    let revision = match revision.as_deref().map(str::trim) {
+        None | Some("") => return Err(Error::invalid("revision_id", "is required").into()),
+        Some(revision) => Uuid::parse_str(revision)
+            .map_err(|_| Error::invalid("revision_id", "is not a revision id"))?,
+    };
+    let saved = corlith_kernel::paths::by_form(
+        ctx.entity_access
+            .update(&principal, entity.id, revision, edit),
+    )
+    .await
+    .map_err(|error| match error {
+        Error::Conflict(_) => Error::invalid("revision_id", STALE),
+        other => entity_errors(other),
+    })?;
+    let address = crate::content_paths::apply(&ctx, &principal, &saved, paths).await?;
+    done(
+        &inertia,
+        &session,
+        format!("Saved \u{201c}{}\u{201d}.{address}", saved.title),
+        &index_path(&entity_type),
+    )
+    .await
+}
+
+pub async fn delete(
+    State(ctx): State<AppContext>,
+    principal: Principal,
+    Path((kind, id)): Path<(String, String)>,
+    inertia: Inertia,
+    session: Session,
+) -> Result<Response, HttpError> {
+    let entity_type = entity_type(&ctx, &kind)?;
+    let entity = load(&ctx, &principal, &entity_type, &id, Operation::Delete).await?;
+    let deleted = match ctx.entity_access.delete(&principal, entity.id).await {
+        Ok(deleted) => deleted,
+        // Refused because something references it: show what does.
+        Err(Error::Conflict(message))
+            if !ctx.entities.references_to(entity.id).await?.is_empty() =>
+        {
+            session::flash(
+                &session,
+                Flash::error(format!(
+                    "\u{201c}{}\u{201d} was not deleted: {message}",
+                    entity.title
+                )),
+            )
+            .await?;
+            return Ok(inertia.redirect(&format!(
+                "{}/{}/references",
+                index_path(&entity_type),
+                entity.id
+            )));
+        }
+        Err(error) => return Err(error.into()),
+    };
+    done(
+        &inertia,
+        &session,
+        format!("Deleted \u{201c}{}\u{201d}.", deleted.title),
+        &index_path(&entity_type),
+    )
+    .await
+}
+
+/// `Admin/Content/Show`: an item as presentation `?presentation=` (default `full`) shows it to
+/// the principal — the same render tree the public pages use, with the principal's field
+/// access — plus the presentations to switch to.
+pub async fn show(
+    State(ctx): State<AppContext>,
+    principal: Principal,
+    Path((kind, id)): Path<(String, String)>,
+    Query(params): Query<Params>,
+    inertia: Inertia,
+) -> Result<Response, HttpError> {
+    let entity_type = entity_type(&ctx, &kind)?;
+    let entity = load(&ctx, &principal, &entity_type, &id, Operation::View).await?;
+    let bundle = ctx.bundles.get(&entity.entity_type, &entity.bundle).await?;
+    let name = match text(&params, "presentation") {
+        name if name.is_empty() => corlith_display::FULL.to_owned(),
+        name => name,
+    };
+    let presented = crate::presented::present(&ctx, &principal, &entity, &bundle, &name).await?;
+    let fields = std::collections::BTreeMap::from([(entity.id, presented.entity.fields.clone())]);
+    let (markup, urls) =
+        crate::presented::finish(&ctx, std::slice::from_ref(&presented.tree), &fields).await?;
+    let presentations: Vec<Value> = ctx
+        .display
+        .names(Kind::Presentation, &bundle)
+        .await?
+        .into_iter()
+        .map(|(name, _)| json!({ "name": name }))
+        .collect();
+    let editable = ctx
+        .entity_access
+        .allows(
+            &principal,
+            Operation::Update,
+            &Target::entity(&ctx.entities.get_raw(entity.id).await?),
+        )
+        .await?;
+    let summary = entity_summaries(&ctx, std::slice::from_ref(&presented.entity)).await?;
+    inertia
+        .render(
+            "Admin/Content/Show",
+            Props::new()
+                .value("entity", summary.first())
+                .value("bundle", BundleView::from(&bundle))
+                .value("presentation", &name)
+                .value("presentations", presentations)
+                .value("display", &presented.tree)
+                .value("markup", markup)
+                .value("urls", urls)
+                .value("media", Value::Object(presented.media.files))
+                .value("editable", editable),
+        )
+        .await
+}
+
+/// One entry of `Admin/Content/Revisions`.
+#[derive(Debug, Serialize)]
+struct RevisionView {
+    id: Uuid,
+    title: String,
+    author: Option<String>,
+    message: String,
+    created_at: chrono::DateTime<chrono::Utc>,
+    current: bool,
+}
+
+pub async fn revisions(
+    State(ctx): State<AppContext>,
+    principal: Principal,
+    Path((kind, id)): Path<(String, String)>,
+    inertia: Inertia,
+) -> Result<Response, HttpError> {
+    let entity_type = entity_type(&ctx, &kind)?;
+    let entity = load(&ctx, &principal, &entity_type, &id, Operation::Update).await?;
+    let revisions = ctx.entities.revisions(entity.id).await?;
+    let authors = usernames(&ctx, revisions.iter().map(|r| r.author_id)).await?;
+    let revisions: Vec<RevisionView> = revisions
+        .into_iter()
+        .map(|revision| RevisionView {
+            current: revision.id == entity.revision_id,
+            author: revision.author_id.and_then(|id| authors.get(&id).cloned()),
+            id: revision.id,
+            title: revision.title,
+            message: revision.log,
+            created_at: revision.created_at,
+        })
+        .collect();
+    let summary = entity_summaries(&ctx, std::slice::from_ref(&entity)).await?;
+    inertia
+        .render(
+            "Admin/Content/Revisions",
+            Props::new()
+                .value("entity", summary.first())
+                .value("revisions", revisions),
+        )
+        .await
+}
+
+pub async fn revert(
+    State(ctx): State<AppContext>,
+    principal: Principal,
+    Path((kind, id, revision)): Path<(String, String, String)>,
+    inertia: Inertia,
+    session: Session,
+) -> Result<Response, HttpError> {
+    let entity_type = entity_type(&ctx, &kind)?;
+    let entity = load(&ctx, &principal, &entity_type, &id, Operation::Update).await?;
+    let reverted = ctx
+        .entity_access
+        .revert(&principal, entity.id, parse_id(&revision)?)
+        .await
+        .map_err(entity_errors)?;
+    done(
+        &inertia,
+        &session,
+        format!(
+            "Reverted \u{201c}{}\u{201d} to an earlier revision.",
+            reverted.title
+        ),
+        &format!("{}/{}/revisions", index_path(&entity_type), entity.id),
+    )
+    .await
+}
+
+/// Referrers listed on `Admin/Content/References` at most.
+pub const REFERRERS_SHOWN: usize = 100;
+
+/// One entity that references another, as far as the principal may see it.
+#[derive(Debug, Serialize)]
+struct ReferrerView {
+    id: Uuid,
+    entity_type: MachineName,
+    bundle: MachineName,
+    title: String,
+    /// The referencing field.
+    field: MachineName,
+    /// Edit page, when the principal may edit it.
+    edit_url: Option<String>,
+}
+
+/// `Admin/Content/References`: what references an entity (and so blocks deleting it when
+/// the reference's `on_delete` is `restrict`). Referrers the principal may not view are
+/// only counted.
+pub async fn references(
+    State(ctx): State<AppContext>,
+    principal: Principal,
+    Path((kind, id)): Path<(String, String)>,
+    inertia: Inertia,
+) -> Result<Response, HttpError> {
+    let entity_type = entity_type(&ctx, &kind)?;
+    let entity = load(&ctx, &principal, &entity_type, &id, Operation::View).await?;
+    let referrers = ctx.entities.references_to(entity.id).await?;
+    let ids: Vec<Uuid> = referrers.iter().map(|r| r.source_id).collect();
+    let stored = ctx.entities.get_many_raw(&ids).await?;
+    let mut shown = Vec::new();
+    let mut hidden = 0_usize;
+    for referrer in &referrers {
+        let Some(source) = stored.iter().find(|e| e.id == referrer.source_id) else {
+            continue;
+        };
+        let target = Target::entity(source);
+        if shown.len() >= REFERRERS_SHOWN
+            || !ctx
+                .entity_access
+                .allows(&principal, Operation::View, &target)
+                .await?
+            || !field_visible(&ctx, &principal, source, &referrer.field).await?
+        {
+            hidden += 1;
+            continue;
+        }
+        let editable = ctx
+            .entity_access
+            .allows(&principal, Operation::Update, &target)
+            .await?;
+        shown.push(ReferrerView {
+            id: source.id,
+            entity_type: source.entity_type.clone(),
+            bundle: source.bundle.clone(),
+            title: source.title.clone(),
+            field: referrer.field.clone(),
+            edit_url: editable
+                .then(|| format!("{}/{}/edit", index_path(&source.entity_type), source.id)),
+        });
+    }
+    let summary = entity_summaries(&ctx, std::slice::from_ref(&entity)).await?;
+    inertia
+        .render(
+            "Admin/Content/References",
+            Props::new()
+                .value("entity", summary.first())
+                .value("referrers", shown)
+                .value("hidden", hidden),
+        )
+        .await
+}
+
+/// Whether `principal` may see `field` of `source` (as stored): a referrer through a field
+/// they may not see is only counted, like one they may not view (eleventh review B3).
+async fn field_visible(
+    ctx: &AppContext,
+    principal: &Principal,
+    source: &Entity,
+    field: &MachineName,
+) -> corlith_core::Result<bool> {
+    let bundle = match ctx.bundles.get(&source.entity_type, &source.bundle).await {
+        Ok(bundle) => bundle,
+        Err(Error::NotFound(_)) => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    Ok(ctx
+        .display
+        .visible_fields(principal, source, &bundle)
+        .await?
+        .contains(field.as_str()))
+}
+
+/// Items a reference search returns at most.
+pub const REFERENCE_SEARCH_LIMIT: u32 = 20;
+
+/// One candidate of the reference picker.
+#[derive(Debug, Serialize)]
+struct Candidate {
+    id: Uuid,
+    title: String,
+    bundle: MachineName,
+    published: bool,
+}
+
+/// `GET /admin/references?type=&bundles=a,b&q=&ids=` (JSON, for the reference picker):
+/// entities of `type` (in `bundles`, if given) whose title contains `q`, or the entities
+/// `ids` (to label current values), restricted like every list to what the principal may
+/// view.
+pub async fn reference_search(
+    State(ctx): State<AppContext>,
+    principal: Principal,
+    Query(params): Query<Params>,
+) -> Result<Json<serde_json::Value>, HttpError> {
+    principal.require(ADMIN_ACCESS)?;
+    let entity_type = entity_type(&ctx, &text(&params, "type"))?;
+    let list = |key: &str| -> Vec<String> {
+        text(&params, key)
+            .split(',')
+            .map(str::trim)
+            .filter(|item| !item.is_empty())
+            .map(str::to_owned)
+            .collect()
+    };
+    let bundles = list("bundles")
+        .into_iter()
+        .map(|name| {
+            MachineName::new(name)
+                .map_err(|_| Error::invalid("bundles", "is not a list of bundles"))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let ids = list("ids")
+        .into_iter()
+        .take(REFERENCE_SEARCH_LIMIT as usize)
+        .map(|id| Uuid::parse_str(&id).map_err(|_| Error::invalid("ids", "is not a list of ids")))
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut query = EntityQuery::new(entity_type)
+        .bundles(bundles)
+        .limit(REFERENCE_SEARCH_LIMIT);
+    if params.contains_key("ids") {
+        query = query.restrict(Restriction::Ids(ids));
+    } else {
+        let q = text(&params, "q");
+        if !q.is_empty() {
+            query = query.title_contains(q);
+        }
+    }
+    let page = ctx.entity_access.query(&principal, query).await?;
+    let items: Vec<Candidate> = page
+        .items
+        .into_iter()
+        .map(|entity| Candidate {
+            id: entity.id,
+            title: entity.title,
+            bundle: entity.bundle,
+            published: entity.status,
+        })
+        .collect();
+    Ok(Json(json!({ "items": items })))
+}

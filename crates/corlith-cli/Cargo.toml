@@ -1,0 +1,49 @@
+[package]
+name = "corlith-cli"
+description = "The `corlith` command: serve, migrate, users, plugins, configuration and the AI assistant."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "corlith"
+path = "src/main.rs"
+
+[dependencies]
+corlith-core.workspace = true
+corlith-db.workspace = true
+corlith-entity.workspace = true
+corlith-auth.workspace = true
+corlith-plugin.workspace = true
+corlith-ai.workspace = true
+corlith-kernel.workspace = true
+corlith-mail.workspace = true
+corlith-admin.workspace = true
+serde_json.workspace = true
+uuid.workspace = true
+chrono.workspace = true
+clap.workspace = true
+hex.workspace = true
+rand.workspace = true
+tempfile.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[dev-dependencies]
+corlith-auth = { workspace = true, features = ["testing"] }
+corlith-ai = { workspace = true, features = ["testing"] }
+corlith-kernel = { workspace = true, features = ["testing"] }
+corlith-db.workspace = true
+corlith-mail = { workspace = true, features = ["auth", "testing"] }
+corlith-plugin = { workspace = true, features = ["testing"] }
+ed25519-dalek.workspace = true
+serde_json.workspace = true
+sqlx.workspace = true
+tempfile.workspace = true
+tokio.workspace = true

@@ -1,0 +1,114 @@
+/// The contract between the Corlith host and a sandboxed plugin component.
+///
+/// Payloads that mirror the host's hook bus are JSON strings, so a plugin subscribes to
+/// exactly the same hooks as a compiled-in module. Every host import is gated by a
+/// capability the administrator granted at install time; a call without the capability
+/// fails with `plugin-error { code: "capability_denied" }` and never reaches the host
+/// services.
+package corlith:plugin@0.1.0;
+
+interface types {
+    /// A failure crossing the boundary in either direction.
+    ///
+    /// `code` is a stable machine-readable identifier (`capability_denied`, `invalid`,
+    /// `not_found`, `too_large`, `limit`, `unavailable`, `plugin`); `message` is for logs.
+    record plugin-error {
+        code: string,
+        message: string,
+    }
+
+    /// `(name, value)`; names are lowercase.
+    type headers = list<tuple<string, string>>;
+
+    /// An inbound HTTP request routed to one of the plugin's declared routes.
+    record request {
+        /// Upper-case method, e.g. `GET`.
+        method: string,
+        /// Path relative to the plugin mount (`/plugins/<id>/`), without a leading slash.
+        path: string,
+        /// Raw query string without the `?`.
+        query: string,
+        /// Allow-listed subset of the request headers. Never cookies or credentials.
+        headers: headers,
+        body: list<u8>,
+        /// JSON: `{ "user_id": string | null, "permissions": [string] }`.
+        principal: string,
+    }
+
+    /// The plugin's answer. Response headers are filtered through an allow-list by the
+    /// host. A body with content type `application/vnd.corlith.ui+json` is a declarative
+    /// UI document rendered by the admin frontend.
+    record response {
+        status: u16,
+        headers: headers,
+        body: list<u8>,
+    }
+
+    enum log-level {
+        trace,
+        debug,
+        info,
+        warn,
+        error,
+    }
+
+    /// An outbound HTTP request (`http:fetch:<host>` capability).
+    record http-request {
+        method: string,
+        /// Absolute `https://` URL whose host is in the manifest allowlist.
+        url: string,
+        headers: headers,
+        body: list<u8>,
+    }
+
+    record http-response {
+        status: u16,
+        headers: headers,
+        body: list<u8>,
+    }
+}
+
+/// Services the host offers. Each function names the capability that gates it.
+interface host {
+    use types.{plugin-error, log-level, http-request, http-response};
+
+    /// [`log`]
+    log: func(level: log-level, message: string) -> result<_, plugin-error>;
+
+    /// [`kv`] The store is always the calling plugin's own namespace.
+    kv-get: func(key: string) -> result<option<string>, plugin-error>;
+    /// [`kv`]
+    kv-set: func(key: string, value: string) -> result<_, plugin-error>;
+    /// [`kv`]
+    kv-delete: func(key: string) -> result<_, plugin-error>;
+    /// [`kv`] Keys starting with `prefix`, sorted.
+    kv-list: func(prefix: string) -> result<list<string>, plugin-error>;
+
+    /// [`entity:read:<type>`] The entity as JSON, if it exists.
+    entity-get: func(entity-type: string, id: string) -> result<option<string>, plugin-error>;
+    /// [`entity:read:<type>`] `query` and the result are JSON.
+    entity-query: func(entity-type: string, query: string) -> result<string, plugin-error>;
+    /// [`entity:write:<type>`] Returns the saved entity as JSON.
+    entity-save: func(entity-type: string, entity: string) -> result<string, plugin-error>;
+    /// [`entity:write:<type>`]
+    entity-delete: func(entity-type: string, id: string) -> result<_, plugin-error>;
+
+    /// [`config:read`] A value from the plugin's own configuration subtree, as JSON.
+    config-get: func(key: string) -> result<option<string>, plugin-error>;
+
+    /// [`http:fetch:<host>`] Only allow-listed hosts, `https`, public addresses.
+    http-fetch: func(request: http-request) -> result<http-response, plugin-error>;
+}
+
+world plugin {
+    use types.{plugin-error, request, response};
+
+    import host;
+
+    /// Called for every hook listed in the manifest. `payload` and the result are JSON;
+    /// for filter hooks the result replaces the payload.
+    export handle-hook: func(hook: string, payload: string) -> result<string, plugin-error>;
+
+    /// Called for requests to one of the routes listed in the manifest.
+    export handle-request: func(request: request) -> result<response, plugin-error>;
+}

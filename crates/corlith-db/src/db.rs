@@ -1,0 +1,531 @@
+use std::str::FromStr;
+use std::sync::{Arc, Weak};
+use std::time::{Duration, Instant};
+
+use corlith_core::settings::DatabaseSettings;
+use corlith_core::{Error, Result};
+use sqlx::mysql::{MySql, MySqlConnectOptions, MySqlPool, MySqlPoolOptions};
+use sqlx::postgres::{PgConnectOptions, PgPool, PgPoolOptions, Postgres};
+use sqlx::sqlite::{
+    Sqlite, SqliteConnectOptions, SqliteJournalMode, SqlitePool, SqlitePoolOptions,
+};
+use sqlx::{Executor, Transaction};
+
+use crate::DbResultExt;
+use crate::backend::{self, Backend, Dialect, MySqlFlavor, Scheme};
+use crate::exec::Conn;
+use crate::scope::{Nested, Shared};
+
+/// How long a SQLite connection waits for the write lock before failing with `SQLITE_BUSY`.
+pub const SQLITE_BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long [`Db::begin_locked`] keeps retrying SQLite's write lock.
+pub const SQLITE_LOCK_WAIT: Duration = Duration::from_secs(60);
+
+/// A connection pool to any supported database. One binary serves all of them; the backend
+/// is chosen by [`Db::connect`] from the URL scheme.
+///
+/// Statements are sea-query trees executed with [`Db::execute`], [`Db::fetch_all`],
+/// [`Db::fetch_optional`] and [`Db::fetch_one`] (and the same methods on [`Tx`]). The pool
+/// itself is private: SQL reaches the database only through this crate.
+///
+/// A `Db` can also stand for one open transaction ([`Scope::db`]): every statement and
+/// every transaction begun on it then runs inside that transaction (nested transactions
+/// become savepoints), so services written against `Db` compose into one atomic change.
+#[derive(Debug, Clone)]
+pub struct Db {
+    pub(crate) kind: Kind,
+    /// One strong count per handle: [`Db::watch`] reports when every handle is gone.
+    live: Arc<()>,
+    /// Tables this handle may not write ([`Db::guarded`]); kept by every handle,
+    /// transaction and scope derived from it.
+    pub(crate) guard: Option<Arc<crate::guard::Guard>>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) enum Kind {
+    Postgres(PgPool),
+    MySql {
+        pool: MySqlPool,
+        flavor: MySqlFlavor,
+    },
+    Sqlite(SqlitePool),
+    /// Statements run in one shared transaction ([`Scope`]).
+    Scoped(Arc<Shared>),
+}
+
+/// The underlying sqlx pool, for third-party libraries built on sqlx (the session store).
+/// Application code never runs SQL through it: statements go through [`Db`].
+#[derive(Debug, Clone, Copy)]
+pub enum SqlxPool<'a> {
+    Postgres(&'a PgPool),
+    MySql(&'a MySqlPool),
+    Sqlite(&'a SqlitePool),
+}
+
+/// Reports whether any handle of a [`Db`] (any clone, transaction or scope) still exists.
+/// Used by tests that prove a dropped application frees its pool.
+#[derive(Debug, Clone)]
+pub struct DbWatch(Weak<()>);
+
+impl DbWatch {
+    /// Whether a handle to the pool still exists.
+    pub fn alive(&self) -> bool {
+        self.0.strong_count() > 0
+    }
+}
+
+/// An open transaction on any backend. Dropping it without [`Tx::commit`] rolls it back.
+#[derive(Debug)]
+pub struct Tx {
+    pub(crate) inner: TxInner,
+    pub(crate) guard: Option<Arc<crate::guard::Guard>>,
+}
+
+#[derive(Debug)]
+pub(crate) enum TxInner {
+    Base(BaseTx),
+    /// A savepoint inside a [`Scope`]'s transaction.
+    Nested(Nested),
+}
+
+/// A real database transaction.
+#[derive(Debug)]
+pub(crate) enum BaseTx {
+    Postgres(Transaction<'static, Postgres>),
+    MySql {
+        tx: Transaction<'static, MySql>,
+        flavor: MySqlFlavor,
+    },
+    Sqlite(Transaction<'static, Sqlite>),
+}
+
+/// Run once on every new MySQL/MariaDB connection. sqlx's own connect-time `SET` already
+/// covers `NAMES utf8mb4 COLLATE utf8mb4_bin` and `time_zone='+00:00'` (set explicitly in
+/// [`mysql_options`]); the isolation level matches Postgres' default.
+const MYSQL_SESSION: &str = "SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED";
+
+impl Db {
+    fn new(kind: Kind) -> Self {
+        Self {
+            kind,
+            live: Arc::new(()),
+            guard: None,
+        }
+    }
+
+    pub(crate) fn scoped(&self, shared: Arc<Shared>) -> Self {
+        Self {
+            kind: Kind::Scoped(shared),
+            live: Arc::clone(&self.live),
+            guard: self.guard.clone(),
+        }
+    }
+
+    /// Open a pool for `settings.url`: `postgres://`, `mysql://` / `mariadb://` or `sqlite:`.
+    ///
+    /// * **SQLite:** WAL journal, [`SQLITE_BUSY_TIMEOUT`], `foreign_keys=ON`; the file is
+    ///   created if missing.
+    /// * **MySQL / MariaDB:** `utf8mb4` with binary collation, session time zone `+00:00`,
+    ///   `READ COMMITTED`. The flavour is detected; releases below MySQL 8.4 or MariaDB
+    ///   10.11 are refused.
+    /// * **Postgres:** releases below 15 are refused.
+    ///
+    /// Opening a connection (also later, from the pool) gives up after
+    /// `settings.connect_timeout_secs`.
+    pub async fn connect(settings: &DatabaseSettings) -> Result<Self> {
+        let url = settings.url.as_str();
+        let pool = PoolConfig {
+            max: settings.max_connections,
+            timeout: Duration::from_secs(settings.connect_timeout_secs.max(1)),
+        };
+        match backend::scheme(url)? {
+            Scheme::Postgres => {
+                Self::connect_postgres(PgConnectOptions::from_str(url).storage()?, pool).await
+            }
+            Scheme::MySql => {
+                Self::connect_mysql(MySqlConnectOptions::from_str(url).storage()?, pool).await
+            }
+            Scheme::Sqlite => {
+                Self::connect_sqlite(SqliteConnectOptions::from_str(url).storage()?, pool).await
+            }
+        }
+    }
+
+    pub(crate) async fn connect_postgres(
+        options: PgConnectOptions,
+        pool: PoolConfig,
+    ) -> Result<Self> {
+        let pool = PgPoolOptions::new()
+            .max_connections(pool.max)
+            .acquire_timeout(pool.timeout)
+            .connect_with(options)
+            .await
+            .storage()?;
+        let (version,): (String,) = sqlx::query_as("SHOW server_version_num")
+            .fetch_one(&pool)
+            .await
+            .storage()?;
+        backend::check_postgres(&version)?;
+        Ok(Self::new(Kind::Postgres(pool)))
+    }
+
+    pub(crate) async fn connect_mysql(
+        options: MySqlConnectOptions,
+        pool: PoolConfig,
+    ) -> Result<Self> {
+        let pool = MySqlPoolOptions::new()
+            .max_connections(pool.max)
+            .acquire_timeout(pool.timeout)
+            .after_connect(|conn, _| {
+                Box::pin(async move { conn.execute(MYSQL_SESSION).await.map(drop) })
+            })
+            .connect_with(mysql_options(options))
+            .await
+            .storage()?;
+        let (version,): (String,) = sqlx::query_as("SELECT VERSION()")
+            .fetch_one(&pool)
+            .await
+            .storage()?;
+        let flavor = backend::mysql_flavor(&version)?;
+        Ok(Self::new(Kind::MySql { pool, flavor }))
+    }
+
+    pub(crate) async fn connect_sqlite(
+        options: SqliteConnectOptions,
+        pool: PoolConfig,
+    ) -> Result<Self> {
+        let path = options.get_filename();
+        if !path.as_os_str().is_empty() && path != std::path::Path::new(":memory:") {
+            owner_only(path)?;
+        }
+        let pool = SqlitePoolOptions::new()
+            .max_connections(pool.max)
+            .acquire_timeout(pool.timeout)
+            .connect_with(sqlite_options(options))
+            .await
+            .storage()?;
+        Ok(Self::new(Kind::Sqlite(pool)))
+    }
+
+    pub fn backend(&self) -> Backend {
+        match &self.kind {
+            Kind::Postgres(_) => Backend::Postgres,
+            Kind::MySql {
+                flavor: MySqlFlavor::MySql,
+                ..
+            } => Backend::MySql,
+            Kind::MySql {
+                flavor: MySqlFlavor::MariaDb,
+                ..
+            } => Backend::MariaDb,
+            Kind::Sqlite(_) => Backend::Sqlite,
+            Kind::Scoped(shared) => shared.backend(),
+        }
+    }
+
+    pub fn dialect(&self) -> Dialect {
+        self.backend().dialect()
+    }
+
+    /// The sqlx pool, for libraries built on sqlx (see [`SqlxPool`]); `None` for a
+    /// [`Scope`]'s handle, which has no pool of its own, and for a [guarded](Self::guarded)
+    /// handle (raw SQL on its pool would bypass the guard).
+    pub fn sqlx_pool(&self) -> Option<SqlxPool<'_>> {
+        if self.guard.is_some() {
+            return None;
+        }
+        self.pool()
+    }
+
+    /// The pool behind this handle, guarded or not (for this crate's own execution).
+    pub(crate) fn pool(&self) -> Option<SqlxPool<'_>> {
+        match &self.kind {
+            Kind::Postgres(pool) => Some(SqlxPool::Postgres(pool)),
+            Kind::MySql { pool, .. } => Some(SqlxPool::MySql(pool)),
+            Kind::Sqlite(pool) => Some(SqlxPool::Sqlite(pool)),
+            Kind::Scoped(_) => None,
+        }
+    }
+
+    /// A handle to the same pool (or scope) that refuses to write `tables`: an `INSERT`,
+    /// `UPDATE`, `DELETE`, `REPLACE` or `TRUNCATE` naming one of them fails with
+    /// [`Error::AccessDenied`], on the handle and on every transaction and [`Scope`] begun
+    /// from it; its raw pool is not handed out ([`Self::sqlx_pool`] is `None`) and it
+    /// applies no migrations. Guards only add up: no handle derived from a guarded one
+    /// writes what it guards. (A defence in depth for code that is handed a database
+    /// handle, not a sandbox: whoever can open their own connection is not bound by it.)
+    #[must_use]
+    pub fn guarded(&self, tables: &[&'static str]) -> Self {
+        let mut guard = self.guard.as_deref().cloned().unwrap_or_default();
+        guard.add(tables);
+        Self {
+            kind: self.kind.clone(),
+            live: Arc::clone(&self.live),
+            guard: Some(Arc::new(guard)),
+        }
+    }
+
+    /// Whether this handle refuses to write some tables ([`Self::guarded`]).
+    pub fn is_guarded(&self) -> bool {
+        self.guard.is_some()
+    }
+
+    /// Whether this handle runs in a [`Scope`]'s transaction.
+    pub fn is_scoped(&self) -> bool {
+        matches!(self.kind, Kind::Scoped(_))
+    }
+
+    /// Watch for every handle of this pool being dropped.
+    pub fn watch(&self) -> DbWatch {
+        DbWatch(Arc::downgrade(&self.live))
+    }
+
+    /// Start a transaction for reads, or for writes that do not read first. On a scoped
+    /// handle this is a savepoint in the scope's transaction.
+    pub async fn begin(&self) -> Result<Tx> {
+        let inner = match &self.kind {
+            Kind::Postgres(pool) => TxInner::Base(BaseTx::Postgres(pool.begin().await.storage()?)),
+            Kind::MySql { pool, flavor } => TxInner::Base(BaseTx::MySql {
+                tx: pool.begin().await.storage()?,
+                flavor: *flavor,
+            }),
+            Kind::Sqlite(pool) => TxInner::Base(BaseTx::Sqlite(pool.begin().await.storage()?)),
+            Kind::Scoped(shared) => TxInner::Nested(Nested::begin(shared).await?),
+        };
+        Ok(Tx {
+            inner,
+            guard: self.guard.clone(),
+        })
+    }
+
+    /// Start a transaction that will write. On SQLite this is `BEGIN IMMEDIATE`: it takes the
+    /// write lock up front (waiting up to [`SQLITE_BUSY_TIMEOUT`]), so a read followed by a
+    /// write cannot fail half way with `SQLITE_BUSY`. Elsewhere it is [`Db::begin`].
+    pub async fn begin_write(&self) -> Result<Tx> {
+        match &self.kind {
+            Kind::Sqlite(pool) => Ok(Tx {
+                inner: TxInner::Base(BaseTx::Sqlite(
+                    pool.begin_with("BEGIN IMMEDIATE").await.storage()?,
+                )),
+                guard: self.guard.clone(),
+            }),
+            _ => self.begin().await,
+        }
+    }
+
+    /// [`Db::begin_write`] for long-held exclusive work (migrations, site-wide locks): on
+    /// SQLite, `BEGIN IMMEDIATE` is retried while another writer holds the lock, up to
+    /// [`SQLITE_LOCK_WAIT`]; elsewhere it is [`Db::begin`].
+    pub async fn begin_locked(&self) -> Result<Tx> {
+        let Kind::Sqlite(pool) = &self.kind else {
+            return self.begin().await;
+        };
+        let deadline = Instant::now() + SQLITE_LOCK_WAIT;
+        loop {
+            match pool.begin_with("BEGIN IMMEDIATE").await {
+                Ok(tx) => {
+                    return Ok(Tx {
+                        inner: TxInner::Base(BaseTx::Sqlite(tx)),
+                        guard: self.guard.clone(),
+                    });
+                }
+                Err(error) if is_busy(&error) && Instant::now() < deadline => {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+                Err(error) => return Err(crate::map_error(error)),
+            }
+        }
+    }
+
+    /// Close every connection, waiting for checked-out ones to come back. Does nothing on
+    /// a scoped handle.
+    pub async fn close(&self) {
+        match &self.kind {
+            Kind::Postgres(pool) => pool.close().await,
+            Kind::MySql { pool, .. } => pool.close().await,
+            Kind::Sqlite(pool) => pool.close().await,
+            Kind::Scoped(_) => {}
+        }
+    }
+}
+
+/// Pool sizing and connect timeout.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct PoolConfig {
+    pub max: u32,
+    pub timeout: Duration,
+}
+
+impl PoolConfig {
+    pub(crate) fn sized(max: u32) -> Self {
+        Self {
+            max,
+            timeout: Duration::from_secs(30),
+        }
+    }
+}
+
+impl BaseTx {
+    pub(crate) fn backend(&self) -> Backend {
+        match self {
+            Self::Postgres(_) => Backend::Postgres,
+            Self::MySql {
+                flavor: MySqlFlavor::MySql,
+                ..
+            } => Backend::MySql,
+            Self::MySql {
+                flavor: MySqlFlavor::MariaDb,
+                ..
+            } => Backend::MariaDb,
+            Self::Sqlite(_) => Backend::Sqlite,
+        }
+    }
+
+    pub(crate) async fn commit(self) -> Result<()> {
+        match self {
+            Self::Postgres(tx) => tx.commit().await,
+            Self::MySql { tx, .. } => tx.commit().await,
+            Self::Sqlite(tx) => tx.commit().await,
+        }
+        .storage()
+    }
+
+    pub(crate) async fn rollback(self) -> Result<()> {
+        match self {
+            Self::Postgres(tx) => tx.rollback().await,
+            Self::MySql { tx, .. } => tx.rollback().await,
+            Self::Sqlite(tx) => tx.rollback().await,
+        }
+        .storage()
+    }
+
+    pub(crate) fn conn(&mut self) -> Conn<'_> {
+        match self {
+            Self::Postgres(tx) => Conn::Postgres(tx),
+            Self::MySql { tx, .. } => Conn::MySql(tx),
+            Self::Sqlite(tx) => Conn::Sqlite(tx),
+        }
+    }
+}
+
+impl Tx {
+    pub fn backend(&self) -> Backend {
+        match &self.inner {
+            TxInner::Base(base) => base.backend(),
+            TxInner::Nested(nested) => nested.backend(),
+        }
+    }
+
+    pub fn dialect(&self) -> Dialect {
+        self.backend().dialect()
+    }
+
+    pub async fn commit(self) -> Result<()> {
+        match self.inner {
+            TxInner::Base(base) => base.commit().await,
+            TxInner::Nested(nested) => nested.release().await,
+        }
+    }
+
+    pub async fn rollback(self) -> Result<()> {
+        match self.inner {
+            TxInner::Base(base) => base.rollback().await,
+            TxInner::Nested(nested) => nested.rollback().await,
+        }
+    }
+
+    /// Wrap this transaction in a [`Scope`], so services written against [`Db`] can run in
+    /// it. `db` is the pool it was begun on.
+    pub fn into_scope(self, db: &Db) -> Result<crate::Scope> {
+        match self.inner {
+            TxInner::Base(base) => Ok(crate::Scope::new(db, base)),
+            TxInner::Nested(_) => Err(Error::internal(
+                "a scope cannot be opened inside another scope's transaction",
+            )),
+        }
+    }
+}
+
+/// `SQLITE_BUSY` or `SQLITE_LOCKED`, including their extended codes.
+pub(crate) fn is_busy(error: &sqlx::Error) -> bool {
+    match error {
+        sqlx::Error::Database(db) => db
+            .code()
+            .and_then(|code| code.parse::<i32>().ok())
+            .is_some_and(|code| matches!(code & 0xff, 5 | 6)),
+        _ => false,
+    }
+}
+
+/// Make the SQLite database file readable by its owner only (third review T11): create it
+/// with mode `0600` if it does not exist (SQLite gives its `-wal` and `-shm` files the
+/// database file's mode), and narrow an existing file and its `-wal`/`-shm` files that
+/// others could read. The database holds password hashes and sessions. Elsewhere than
+/// Unix this does nothing: file access there follows the directory's ACL.
+fn owner_only(path: &std::path::Path) -> Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        if !path.exists() {
+            match std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(path)
+            {
+                Ok(_) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(error) => {
+                    return Err(Error::storage(format!("{}: {error}", path.display())));
+                }
+            }
+        }
+        let mut companions = vec![path.to_path_buf()];
+        for suffix in ["-wal", "-shm"] {
+            let mut name = path.as_os_str().to_owned();
+            name.push(suffix);
+            companions.push(std::path::PathBuf::from(name));
+        }
+        for file in companions {
+            if let Ok(metadata) = std::fs::metadata(&file)
+                && metadata.permissions().mode() & 0o077 != 0
+            {
+                std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600))
+                    .map_err(|error| Error::storage(format!("{}: {error}", file.display())))?;
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+    Ok(())
+}
+
+/// The connection settings every MySQL/MariaDB session gets, whatever the URL says.
+fn mysql_options(options: MySqlConnectOptions) -> MySqlConnectOptions {
+    options
+        .charset("utf8mb4")
+        .collation("utf8mb4_bin")
+        .timezone(Some("+00:00".to_owned()))
+}
+
+/// The connection settings every SQLite connection gets, whatever the URL says.
+pub(crate) fn sqlite_options(options: SqliteConnectOptions) -> SqliteConnectOptions {
+    options
+        .journal_mode(SqliteJournalMode::Wal)
+        .busy_timeout(SQLITE_BUSY_TIMEOUT)
+        .foreign_keys(true)
+        // Delete triggers also fire for rows `INSERT OR REPLACE` removes (the append-only
+        // guards of the audit log and the publisher ledger rely on it).
+        .pragma("recursive_triggers", "ON")
+        .create_if_missing(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_sqlite_busy_and_locked_are_busy() {
+        assert!(!is_busy(&sqlx::Error::RowNotFound));
+    }
+}

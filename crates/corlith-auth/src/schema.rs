@@ -1,0 +1,208 @@
+//! The auth schema, in the dialect-neutral DSL of `corlith_db::schema`.
+//!
+//! * Case-insensitive uniqueness and lookup use `username_folded` / `email_folded`, filled
+//!   from Rust (`str::to_lowercase`, full Unicode folding) and compared bytewise, so every
+//!   backend agrees on what "the same name" means.
+//! * Constraint names are stable on every backend because services map them to field
+//!   errors: `users_username_key`, `users_email_key` and `roles_name_key`. Roles are keyed
+//!   by a named unique constraint rather than a primary key because MariaDB cannot report a
+//!   primary key's name.
+//! * Every timestamp is bound from Rust ([`corlith_db::Timestamp`]); nothing defaults to
+//!   the server's clock.
+
+use corlith_db::schema::{
+    Check, Column, ColumnDefault, ForeignKey, Index, Migration, OnDelete, Sql, Step, Table, Type,
+    Unique,
+};
+
+use crate::PROVIDER;
+
+const fn text(max: u32) -> Type {
+    Type::Text { max: Some(max) }
+}
+
+/// `USERNAME_MAX_LEN`; usernames are ASCII, so folding keeps the length.
+const USERNAME: Type = text(60);
+/// Emails are at most 254 bytes, so at most 254 characters.
+const EMAIL: Type = text(254);
+/// Full Unicode lowercasing can turn one character into up to three, so the folded address
+/// needs 3 × 254; 768 characters of `utf8mb4` are exactly the InnoDB key limit.
+const EMAIL_FOLDED: Type = text(768);
+/// `MachineName::MAX_LEN`.
+const ROLE: Type = text(64);
+/// Permission ids are at most 128 characters.
+const PERMISSION: Type = text(128);
+
+/// The column of a throttling key; longer keys are stored as a digest (see `throttle`).
+pub(crate) const THROTTLE_KEY_MAX: usize = 255;
+
+const USERS: Table = Table::new("users")
+    .columns(&[
+        Column::new("id", Type::Uuid),
+        Column::new("username", USERNAME),
+        Column::new("username_folded", USERNAME),
+        Column::new("email", EMAIL),
+        Column::new("email_folded", EMAIL_FOLDED),
+        Column::new("password_hash", Type::Text { max: None }),
+        Column::new("status", text(16)).default(ColumnDefault::Text("active")),
+        Column::new("created_at", Type::Timestamp),
+        Column::new("updated_at", Type::Timestamp),
+        Column::new("last_login_at", Type::Timestamp).nullable(),
+        // NULL while a self-registration awaits confirmation.
+        Column::new("email_verified_at", Type::Timestamp).nullable(),
+        // Bumped whenever the password changes; a session remembers the value it was
+        // issued under and stops resolving to the user once it differs.
+        Column::new("credential_epoch", Type::BigInt).default(ColumnDefault::Int(0)),
+    ])
+    .primary_key(&["id"])
+    .uniques(&[
+        Unique::new("users_username_key", &["username_folded"]),
+        Unique::new("users_email_key", &["email_folded"]),
+    ])
+    .checks(&[Check::new(
+        "users_status_check",
+        // `pending`: a self-registration awaiting confirmation (it cannot log in).
+        "status IN ('active', 'blocked', 'pending')",
+    )]);
+
+const ROLES: Table = Table::new("roles")
+    .columns(&[
+        Column::new("name", ROLE),
+        Column::new("label", text(128)),
+        Column::new("weight", Type::Int).default(ColumnDefault::Int(0)),
+        // Admin roles hold every permission implicitly; they never have grant rows.
+        Column::new("is_admin", Type::Bool).default(ColumnDefault::Bool(false)),
+        // Built-in roles: cannot be deleted and their admin flag cannot change.
+        Column::new("locked", Type::Bool).default(ColumnDefault::Bool(false)),
+    ])
+    .uniques(&[Unique::new("roles_name_key", &["name"])]);
+
+const USER_ROLES: Table = Table::new("user_roles")
+    .columns(&[
+        Column::new("user_id", Type::Uuid),
+        Column::new("role", ROLE),
+    ])
+    .primary_key(&["user_id", "role"])
+    .foreign_keys(&[
+        ForeignKey::new("user_roles_user_id_fkey", &["user_id"], "users", &["id"])
+            .on_delete(OnDelete::Cascade),
+        ForeignKey::new("user_roles_role_fkey", &["role"], "roles", &["name"])
+            .on_delete(OnDelete::Cascade),
+    ]);
+
+const ROLE_PERMISSIONS: Table = Table::new("role_permissions")
+    .columns(&[
+        Column::new("role", ROLE),
+        Column::new("permission", PERMISSION),
+    ])
+    .primary_key(&["role", "permission"])
+    .foreign_keys(&[
+        ForeignKey::new("role_permissions_role_fkey", &["role"], "roles", &["name"])
+            .on_delete(OnDelete::Cascade),
+    ]);
+
+/// Rate-limited attempts (failed logins, sign-up and reset requests), kept for one window.
+const LOGIN_ATTEMPTS: Table = Table::new("login_attempts")
+    .columns(&[
+        Column::new("id", Type::Uuid),
+        Column::new("action", text(32)),
+        Column::new("identifier", text(THROTTLE_KEY_MAX as u32)),
+        // The longest textual IP address (an IPv4-mapped IPv6 address).
+        Column::new("ip", text(45)).nullable(),
+        Column::new("attempted_at", Type::Timestamp),
+    ])
+    .primary_key(&["id"]);
+
+/// Single-use tokens. Only a SHA-256 digest (64 hex digits) of the secret is stored.
+const USER_TOKENS: Table = Table::new("user_tokens")
+    .columns(&[
+        Column::new("id", Type::Uuid),
+        Column::new("user_id", Type::Uuid),
+        Column::new("purpose", text(32)),
+        Column::new("token_hash", text(64)),
+        Column::new("created_at", Type::Timestamp),
+        Column::new("expires_at", Type::Timestamp),
+    ])
+    .primary_key(&["id"])
+    // At most one live token per purpose per user.
+    .uniques(&[Unique::new(
+        "user_tokens_user_purpose",
+        &["user_id", "purpose"],
+    )])
+    .foreign_keys(&[
+        ForeignKey::new("user_tokens_user_id_fkey", &["user_id"], "users", &["id"])
+            .on_delete(OnDelete::Cascade),
+    ]);
+
+/// The built-in roles. Spelled per dialect only for identifier quoting.
+const SEED_ROLES: Step = Step::Raw {
+    postgres: Sql::Run(
+        r#"INSERT INTO "roles" ("name", "label", "weight", "is_admin", "locked") VALUES ('anonymous', 'Anonymous user', 0, FALSE, TRUE), ('authenticated', 'Authenticated user', 1, FALSE, TRUE), ('administrator', 'Administrator', 2, TRUE, TRUE)"#,
+    ),
+    mysql: Sql::Run(
+        "INSERT INTO `roles` (`name`, `label`, `weight`, `is_admin`, `locked`) VALUES ('anonymous', 'Anonymous user', 0, FALSE, TRUE), ('authenticated', 'Authenticated user', 1, FALSE, TRUE), ('administrator', 'Administrator', 2, TRUE, TRUE)",
+    ),
+    sqlite: Sql::Run(
+        r#"INSERT INTO "roles" ("name", "label", "weight", "is_admin", "locked") VALUES ('anonymous', 'Anonymous user', 0, FALSE, TRUE), ('authenticated', 'Authenticated user', 1, FALSE, TRUE), ('administrator', 'Administrator', 2, TRUE, TRUE)"#,
+    ),
+};
+
+/// The auth schema, for [`corlith_db::Db::migrate`].
+pub const SCHEMA: &[Migration] = &[CREATE];
+
+const CREATE: Migration = Migration::new(
+    PROVIDER,
+    "0001_create_auth",
+    &[
+        Step::CreateTable(USERS),
+        Step::CreateTable(ROLES),
+        Step::CreateTable(USER_ROLES),
+        Step::CreateIndex(Index::new("user_roles_role", "user_roles", &["role"])),
+        Step::CreateTable(ROLE_PERMISSIONS),
+        Step::CreateIndex(Index::new(
+            "role_permissions_permission",
+            "role_permissions",
+            &["permission"],
+        )),
+        Step::CreateTable(LOGIN_ATTEMPTS),
+        Step::CreateIndex(Index::new(
+            "login_attempts_identifier",
+            "login_attempts",
+            &["action", "identifier", "attempted_at"],
+        )),
+        Step::CreateIndex(Index::new(
+            "login_attempts_ip",
+            "login_attempts",
+            &["action", "ip", "attempted_at"],
+        )),
+        Step::CreateIndex(Index::new(
+            "login_attempts_attempted_at",
+            "login_attempts",
+            &["action", "attempted_at"],
+        )),
+        Step::CreateTable(USER_TOKENS),
+        Step::CreateIndex(Index::new(
+            "user_tokens_expires_at",
+            "user_tokens",
+            &["expires_at"],
+        )),
+        SEED_ROLES,
+    ],
+);
+
+#[cfg(test)]
+mod tests {
+    use corlith_db::Dialect;
+    use corlith_db::schema::render;
+
+    use super::*;
+
+    #[test]
+    fn renders_on_every_dialect() {
+        for dialect in [Dialect::Postgres, Dialect::MySql, Dialect::Sqlite] {
+            let statements = render(&[CREATE], dialect).expect("valid");
+            assert_eq!(statements.len(), CREATE.steps.len(), "{dialect:?}");
+            render(SCHEMA, dialect).expect("the whole history is valid");
+        }
+    }
+}

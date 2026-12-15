@@ -1,0 +1,173 @@
+# Development services. `docker compose up -d db` is all the Rust test suite needs.
+#
+# Optional profiles:
+#   app    the application image on http://localhost:8000 (`cargo xtask dev`)
+#   tools  the developer workspace: Rust + wasm32-wasip2 + Node, for building plugins
+#          without local toolchains (`docker compose --profile tools run --rm workspace`)
+#
+# The browser end-to-end stack is separate: compose.e2e.yaml.
+name: corlith
+
+services:
+  db:
+    image: postgres:17-alpine
+    # The test suites open one database per test in parallel; the default of 100 connections
+    # is not enough.
+    command: ["postgres", "-c", "max_connections=400"]
+    environment:
+      POSTGRES_USER: corlith
+      POSTGRES_PASSWORD: corlith
+      POSTGRES_DB: corlith
+    ports:
+      # Non-default host port so it never collides with another local Postgres.
+      - "127.0.0.1:54329:5432"
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U corlith -d corlith"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  # MySQL and MariaDB test servers (`docker compose up -d --wait mysql mariadb`). Tests connect
+  # as root so they can create and drop a database per test. Data lives in memory: these are
+  # throwaway test servers, recreated empty on every start.
+  mysql:
+    image: mysql:8.4
+    environment:
+      MYSQL_ROOT_PASSWORD: corlith
+      MYSQL_DATABASE: corlith
+    command: ["--skip-log-bin", "--innodb-flush-log-at-trx-commit=2"]
+    tmpfs:
+      - /var/lib/mysql
+    ports:
+      # Non-default host port so it never collides with another local MySQL.
+      - "127.0.0.1:33069:3306"
+    healthcheck:
+      # TCP, so it stays unhealthy while the entrypoint's socket-only init server runs.
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -pcorlith --silent"]
+      interval: 2s
+      timeout: 3s
+      retries: 60
+
+  mariadb:
+    image: mariadb:11.4
+    environment:
+      MARIADB_ROOT_PASSWORD: corlith
+      MARIADB_DATABASE: corlith
+    command: ["--skip-log-bin", "--innodb-flush-log-at-trx-commit=2"]
+    tmpfs:
+      - /var/lib/mysql
+    ports:
+      # Non-default host port so it never collides with another local MariaDB.
+      - "127.0.0.1:33079:3306"
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 2s
+      timeout: 3s
+      retries: 60
+
+  # Mail catcher for the mail crate's SMTP tests (`docker compose up -d --wait mail`): STARTTLS
+  # with the test-only certificate in crates/corlith-mail/tests/tls, password auth, and an HTTP
+  # API the tests read messages back through. Recipients outside example.com/example.test are
+  # refused with a permanent (5xx) error. Messages live in memory.
+  mail:
+    image: axllent/mailpit:v1.35.0
+    environment:
+      MP_SMTP_TLS_CERT: /tls/server.pem
+      MP_SMTP_TLS_KEY: /tls/server.key
+      MP_SMTP_AUTH: "corlith:corlith-mail-test"
+      # Lets the tests' implicit-TLS relay (TLS ends in the test, then plain to Mailpit) log in.
+      MP_SMTP_AUTH_ALLOW_INSECURE: "true"
+      MP_SMTP_ALLOWED_RECIPIENTS: '@example\.(com|test)$'
+      MP_MAX_MESSAGES: "10000"
+    volumes:
+      - ./crates/corlith-mail/tests/tls:/tls:ro
+    ports:
+      # Non-default host ports: SMTP and the HTTP API.
+      - "127.0.0.1:10259:1025"
+      - "127.0.0.1:18259:8025"
+    healthcheck:
+      test: ["CMD", "/mailpit", "readyz"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  # S3-compatible object storage for the media crate's storage tests
+  # (`docker compose up -d --wait objectstore`): Versity S3 Gateway (Apache-2.0) over a
+  # throwaway in-memory directory with one bucket, `corlith`. Path-style requests go to
+  # 127.0.0.1:39009; virtual-host style to `corlith.localhost:39009`.
+  objectstore:
+    image: versity/versitygw:v1.12.0
+    entrypoint: ["sh", "-c", "mkdir -p /data/corlith && exec versitygw --access corlith --secret corlith-secret --virtual-domain localhost posix /data"]
+    tmpfs:
+      - /data
+    ports:
+      # Non-default host port so it never collides with another local object store.
+      - "127.0.0.1:39009:7070"
+
+  # The mail catcher of the `app` profile: plain SMTP on the compose network and a web inbox on
+  # http://127.0.0.1:18260 showing what the application sends (sign-up and reset links). The `mail`
+  # service above cannot serve the application: its certificate names only 127.0.0.1 and
+  # localhost, and it refuses recipients outside example.com and example.test.
+  devmail:
+    profiles: ["app"]
+    image: axllent/mailpit:v1.35.0
+    ports:
+      - "127.0.0.1:18260:8025"
+    healthcheck:
+      test: ["CMD", "/mailpit", "readyz"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  app:
+    profiles: ["app"]
+    build:
+      context: .
+      target: runtime
+    image: corlith:latest
+    depends_on:
+      db:
+        condition: service_healthy
+      devmail:
+        condition: service_healthy
+    environment:
+      CORLITH_APP__ENVIRONMENT: development
+      CORLITH_APP__BASE_URL: http://localhost:8000
+      CORLITH_DATABASE__URL: postgres://corlith:corlith@db:5432/corlith
+      # Mail goes to `devmail`; sign-up is open here so the pages can be tried (the default is
+      # closed: `accounts.registration`).
+      CORLITH_MAIL__TRANSPORT: smtp
+      CORLITH_MAIL__HOST: devmail
+      CORLITH_MAIL__PORT: "1025"
+      CORLITH_MAIL__TLS: none
+      CORLITH_ACCOUNTS__REGISTRATION: open
+    ports:
+      - "127.0.0.1:8000:8080"
+    volumes:
+      - app-storage:/app/storage
+
+  # Also the image `corlith ai qualify` compiles AI drafts in (no network, read-only, as
+  # its `builder` user; see corlith_kernel::assistant). Build it with
+  # `docker compose --profile tools build workspace`.
+  workspace:
+    profiles: ["tools"]
+    build:
+      context: .
+      dockerfile: docker/dev.Dockerfile
+    image: corlith-workspace:latest
+    working_dir: /workspace
+    volumes:
+      - .:/workspace
+      # Linux build output stays out of the host's target directories.
+      - workspace-target:/workspace/target
+      - workspace-guest-target:/workspace/examples/plugins/target
+      - workspace-cargo:/usr/local/cargo/registry
+
+volumes:
+  db-data:
+  app-storage:
+  workspace-target:
+  workspace-guest-target:
+  workspace-cargo:

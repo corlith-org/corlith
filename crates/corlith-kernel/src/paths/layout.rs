@@ -1,0 +1,527 @@
+//! The public pages' `layout` prop: menus as the visitor may see them, the active trail and
+//! breadcrumbs, the canonical URL and the page metadata (docs/PAGES.md, "Paths, menus and
+//! page metadata").
+//!
+//! Built for every response, after the page cache (it never becomes part of a cached page).
+//! Menus link items by id: an item the visitor may not view is left out with the links below
+//! it, decided by the same restricted listing every list uses. For visitors who are not signed
+//! in (and only while the page cache would cache their pages) the resolved menus are cached,
+//! keyed by the shared change counter (moved by every entity write and authority change) and
+//! tagged with the menus, the aliases and the authority tag; everyone else's are resolved per
+//! request, so no title a role may see reaches another role from a cache.
+
+use std::collections::{BTreeMap, HashMap};
+
+use corlith_auth::Principal;
+use corlith_cache::{Computed, Tag};
+use corlith_core::{Error, Result};
+use corlith_paths::config::{MAX_DESCRIPTION_CHARS, MAX_TITLE_CHARS};
+use corlith_paths::menu::{
+    LinkTarget, MAX_TITLE_CHARS as MAX_LINK_TITLE, Menu, MenuLink, ResolvedLink, clean_text, trail,
+};
+use corlith_paths::pattern::TokenValues;
+use serde_json::{Map, Value, json};
+use uuid::Uuid;
+
+use super::{ALIASES_TAG, HOOK_MENU_LINKS, MENUS_TAG, META_TAG};
+use crate::context::AppContext;
+
+/// The items `ids` (of the `content` type), as a listing restricted like every list.
+fn ids_query(ids: Vec<Uuid>) -> Result<corlith_entity::EntityQuery> {
+    Ok(
+        corlith_entity::EntityQuery::new(corlith_core::MachineName::new(crate::CONTENT)?)
+            .restrict(corlith_entity::Restriction::Ids(ids))
+            .limit(corlith_entity::MAX_LIMIT),
+    )
+}
+
+/// The page a layout is for.
+#[derive(Debug, Clone, Copy)]
+pub enum LayoutPage<'a> {
+    /// The front page.
+    Home,
+    /// An item's page: its props (`Entity` of docs/PAGES.md) and whether it was reached
+    /// through its alias.
+    Entity { entity: &'a Value },
+    /// Another public page at `path` (canonical, internal), titled `title` (a term's page).
+    Page { path: &'a str, title: &'a str },
+}
+
+/// What a visible item shows in a menu.
+#[derive(Debug, Clone)]
+struct Shown {
+    title: String,
+    href: String,
+}
+
+/// The visible items among `ids` for `principal`, with their titles and addresses.
+async fn visible_items(
+    ctx: &AppContext,
+    principal: &Principal,
+    ids: &[Uuid],
+) -> Result<HashMap<Uuid, Shown>> {
+    let mut shown = HashMap::new();
+    for chunk in ids.chunks(corlith_entity::MAX_LIMIT as usize) {
+        let page = ctx
+            .entity_access
+            .query(principal, ids_query(chunk.to_vec())?)
+            .await?;
+        let found: Vec<Uuid> = page.items.iter().map(|item| item.id).collect();
+        let addresses = ctx.paths.addresses(&found).await?;
+        for item in page.items {
+            if let Some(href) = addresses.get(&item.id) {
+                shown.insert(
+                    item.id,
+                    Shown {
+                        title: item.title,
+                        href: href.clone(),
+                    },
+                );
+            }
+        }
+    }
+    Ok(shown)
+}
+
+fn resolve_links(links: &[MenuLink], items: &HashMap<Uuid, Shown>) -> Vec<ResolvedLink> {
+    let mut out = Vec::new();
+    for link in links.iter().filter(|link| link.enabled) {
+        let (title, href, item, external) = match &link.target {
+            LinkTarget::Item { id } => match items.get(id) {
+                Some(shown) => (
+                    if link.title.is_empty() {
+                        clean_text(&shown.title, MAX_LINK_TITLE)
+                    } else {
+                        link.title.clone()
+                    },
+                    shown.href.clone(),
+                    Some(*id),
+                    false,
+                ),
+                // Not visible (or gone): the link and the links below it are left out.
+                None => continue,
+            },
+            LinkTarget::Path { path } => (link.title.clone(), path.clone(), None, false),
+            LinkTarget::Url { url } => (link.title.clone(), url.clone(), None, true),
+        };
+        out.push(ResolvedLink {
+            id: link.id.clone(),
+            title,
+            href,
+            item,
+            external,
+            active: false,
+            in_trail: false,
+            children: resolve_links(&link.children, items),
+        });
+    }
+    out
+}
+
+fn flatten(links: &[ResolvedLink], out: &mut Vec<Value>) {
+    for link in links {
+        out.push(
+            json!({ "id": link.id, "title": link.title, "href": link.href, "item": link.item }),
+        );
+        flatten(&link.children, out);
+    }
+}
+
+fn retitle(links: &mut [ResolvedLink], titles: &mut std::vec::IntoIter<String>) {
+    for link in links {
+        if let Some(title) = titles.next() {
+            link.title = title;
+        }
+        retitle(&mut link.children, titles);
+    }
+}
+
+/// Run the [`HOOK_MENU_LINKS`] handlers on one menu: only titles may change (see the hook's
+/// documentation); a failure or a refused reply leaves the menu out.
+async fn alter_titles(ctx: &AppContext, menu: &str, links: &mut Vec<ResolvedLink>) {
+    let mut flat = Vec::new();
+    flatten(links, &mut flat);
+    let payload = json!({ "entity_type": crate::CONTENT, "menu": menu, "links": flat });
+    let reply = match ctx.hooks.try_filter(HOOK_MENU_LINKS, payload).await {
+        Ok(reply) => reply,
+        Err(error) => {
+            tracing::warn!(%error, menu, "{HOOK_MENU_LINKS} failed; the menu is left out");
+            links.clear();
+            return;
+        }
+    };
+    let titles: Option<Vec<String>> = reply
+        .get("links")
+        .and_then(Value::as_array)
+        .filter(|replied| replied.len() == flat.len())
+        .and_then(|replied| {
+            replied
+                .iter()
+                .zip(&flat)
+                .map(|(after, before)| {
+                    let same = ["id", "href", "item"]
+                        .iter()
+                        .all(|key| after.get(*key) == before.get(*key));
+                    let title = after.get("title").and_then(Value::as_str)?;
+                    same.then(|| clean_text(title, MAX_LINK_TITLE))
+                        .filter(|title| !title.is_empty())
+                })
+                .collect()
+        });
+    match titles {
+        Some(titles) => retitle(links, &mut titles.into_iter()),
+        None => {
+            tracing::warn!(
+                menu,
+                "{HOOK_MENU_LINKS} changed more than titles; the menu is left out"
+            );
+            links.clear();
+        }
+    }
+}
+
+/// Every menu as `principal` may see it, by name.
+pub async fn resolved_menus(
+    ctx: &AppContext,
+    principal: &Principal,
+) -> Result<BTreeMap<String, Vec<ResolvedLink>>> {
+    let compute = || async {
+        let menus: Vec<Menu> = ctx.paths.menus().await?;
+        let mut ids: Vec<Uuid> = menus.iter().flat_map(Menu::items).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        let items = visible_items(ctx, principal, &ids).await?;
+        let hooked = ctx.hooks.idle([HOOK_MENU_LINKS]).is_ok_and(|idle| !idle);
+        let mut resolved = BTreeMap::new();
+        for menu in menus {
+            let mut links = resolve_links(&menu.links, &items);
+            if hooked {
+                alter_titles(ctx, menu.name.as_str(), &mut links).await;
+            }
+            resolved.insert(menu.name.to_string(), links);
+        }
+        Ok::<_, Error>(resolved)
+    };
+    // Shared only between visitors who are not signed in, and only when their pages are cached
+    // the same way (no plugin can decide differently per request).
+    if ctx.pages.bypass_reason(principal).is_some() {
+        return compute().await;
+    }
+    let epoch = crate::plugins::decision_epoch(&ctx.db).await?;
+    let tags = || -> Result<Vec<Tag>> {
+        Ok(vec![
+            Tag::new(MENUS_TAG)?,
+            Tag::new(ALIASES_TAG)?,
+            crate::pages::authority_tag()?,
+        ])
+    };
+    let cached = ctx
+        .paths
+        .bin()
+        .get_or_compute_json(&format!("menus:anonymous:e{epoch}"), || async {
+            // An entry of an older counter is read by nobody: it expires (tenth review A23).
+            Ok(Computed {
+                value: Some(compute().await?),
+                ttl: Some(LAYOUT_TTL),
+                tags: tags()?,
+            })
+        })
+        .await;
+    match cached {
+        Ok(Some(menus)) => Ok(menus),
+        Ok(None) => compute().await,
+        Err(error) => {
+            tracing::warn!(%error, "the menu cache failed; resolving the menus directly");
+            compute().await
+        }
+    }
+}
+
+fn crumb(title: &str, href: Option<&str>) -> Value {
+    json!({ "title": title, "href": href })
+}
+
+/// The address of item `id` and whether it has an alias.
+async fn address(ctx: &AppContext, id: Uuid) -> Result<String> {
+    Ok(match ctx.paths.alias_of(id).await? {
+        Some(alias) => alias,
+        None => format!("/content/{}", id.hyphenated()),
+    })
+}
+
+/// Breadcrumbs from the alias hierarchy: every proper prefix of `alias` that is an alias of an
+/// item the visitor may view.
+async fn path_crumbs(ctx: &AppContext, principal: &Principal, alias: &str) -> Result<Vec<Value>> {
+    let segments: Vec<&str> = alias.trim_start_matches('/').split('/').collect();
+    let mut found = Vec::new();
+    for end in 1..segments.len() {
+        let prefix = format!("/{}", segments[..end].join("/"));
+        if let Some(hit) = ctx.paths.alias_at(&prefix).await? {
+            found.push((prefix, hit.entity_id));
+        }
+    }
+    if found.is_empty() {
+        return Ok(Vec::new());
+    }
+    let ids: Vec<Uuid> = found.iter().map(|(_, id)| *id).collect();
+    let items = visible_items(ctx, principal, &ids).await?;
+    Ok(found
+        .into_iter()
+        .filter_map(|(prefix, id)| {
+            items.get(&id).map(|shown| {
+                crumb(
+                    &clean_text(&shown.title, MAX_TITLE_CHARS),
+                    Some(&corlith_paths::encode(&prefix)),
+                )
+            })
+        })
+        .collect())
+}
+
+/// How long a cached layout is kept at most (one of an older change counter is read by
+/// nobody; this lets the backend prune it).
+const LAYOUT_TTL: std::time::Duration = std::time::Duration::from_secs(3600);
+
+/// The `layout` prop of `page` for `principal`. For visitors whose pages are cached (not
+/// signed in, nothing deciding per request), the whole prop is cached too (tenth review
+/// A11): keyed by the shared change counter (every entity write and authority change moves
+/// it) and the page, and tagged with everything else it reads — menus, aliases, item
+/// metadata, the site settings, the item's patterns and bundle, the authority tag — so a
+/// warm hit reads no table but the counter's.
+pub async fn layout(
+    ctx: &AppContext,
+    principal: &Principal,
+    page: LayoutPage<'_>,
+) -> Result<Value> {
+    if ctx.pages.bypass_reason(principal).is_some() {
+        return build_layout(ctx, principal, page).await;
+    }
+    let (name, bundle) = match page {
+        LayoutPage::Home => ("home".to_owned(), None),
+        // Titled by the caller: built per request.
+        LayoutPage::Page { .. } => return build_layout(ctx, principal, page).await,
+        LayoutPage::Entity { entity } => (
+            entity
+                .get("id")
+                .and_then(Value::as_str)
+                .ok_or_else(|| Error::internal("an entity page without an id"))?
+                .to_owned(),
+            entity.get("bundle").and_then(Value::as_str),
+        ),
+    };
+    let tags = || -> Result<Vec<Tag>> {
+        let mut tags = vec![
+            Tag::new(MENUS_TAG)?,
+            Tag::new(ALIASES_TAG)?,
+            Tag::new(META_TAG)?,
+            Tag::config(crate::context::SITE_CONFIG)?,
+            crate::pages::authority_tag()?,
+        ];
+        if let Some(bundle) = bundle {
+            let content = corlith_core::MachineName::new(crate::CONTENT)?;
+            tags.push(Tag::config(&corlith_paths::config::pattern_document(
+                crate::CONTENT,
+                bundle,
+            ))?);
+            if let Ok(bundle) = corlith_core::MachineName::new(bundle) {
+                tags.push(Tag::config(&corlith_entity::Bundle::config_name(
+                    &content, &bundle,
+                ))?);
+            }
+        }
+        Ok(tags)
+    };
+    let epoch = crate::plugins::decision_epoch(&ctx.db).await?;
+    let cached = ctx
+        .paths
+        .bin()
+        .get_or_compute_json(&format!("layout:anonymous:e{epoch}:{name}"), || async {
+            Ok(Computed {
+                value: Some(build_layout(ctx, principal, page).await?),
+                ttl: Some(LAYOUT_TTL),
+                tags: tags()?,
+            })
+        })
+        .await;
+    match cached {
+        Ok(Some(layout)) => Ok(layout),
+        Ok(None) => build_layout(ctx, principal, page).await,
+        Err(error) => {
+            tracing::warn!(%error, "the layout cache failed; building the layout directly");
+            build_layout(ctx, principal, page).await
+        }
+    }
+}
+
+async fn build_layout(
+    ctx: &AppContext,
+    principal: &Principal,
+    page: LayoutPage<'_>,
+) -> Result<Value> {
+    let site = ctx.site().await?;
+    let mut menus = resolved_menus(ctx, principal).await?;
+    let page_title = match page {
+        LayoutPage::Page { title, .. } => Some(clean_text(title, MAX_TITLE_CHARS)),
+        _ => None,
+    };
+    let (path, item, entity) = match page {
+        LayoutPage::Home => ("/".to_owned(), None, None),
+        LayoutPage::Page { path, .. } => (path.to_owned(), None, None),
+        LayoutPage::Entity { entity } => {
+            let id = entity
+                .get("id")
+                .and_then(Value::as_str)
+                .and_then(|id| Uuid::parse_str(id).ok())
+                .ok_or_else(|| Error::internal("an entity page without an id"))?;
+            (address(ctx, id).await?, Some(id), Some(entity))
+        }
+    };
+    let spelled = corlith_paths::encode(&path);
+    let mut trails = BTreeMap::new();
+    for (name, links) in &mut menus {
+        trails.insert(name.clone(), trail(links, &spelled, item));
+    }
+    let title_of = |entity: &Value| {
+        entity
+            .get("title")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned()
+    };
+    // Breadcrumbs: Home, then the main menu's trail or the alias hierarchy, then the page.
+    let mut breadcrumbs = vec![crumb("Home", (path != "/").then_some("/"))];
+    if let Some(entity) = entity {
+        let main = trails.get("main").cloned().unwrap_or_default();
+        if main.len() > 1 {
+            for link in &main[..main.len() - 1] {
+                breadcrumbs.push(crumb(&link.title, Some(&link.href)));
+            }
+        } else if main.is_empty() {
+            breadcrumbs.extend(path_crumbs(ctx, principal, &path).await?);
+        }
+        breadcrumbs.push(crumb(&clean_text(&title_of(entity), MAX_TITLE_CHARS), None));
+    }
+    if let Some(title) = &page_title {
+        breadcrumbs.push(crumb(title, None));
+    }
+    let canonical_url = ctx.paths.absolute(&path);
+    let (title, description, noindex, kind) = match (entity, item) {
+        (Some(entity), Some(id)) => {
+            let meta = ctx.paths.item_meta(id).await?;
+            let patterns = match (
+                entity.get("entity_type").and_then(Value::as_str),
+                entity.get("bundle").and_then(Value::as_str),
+            ) {
+                (Some(kind), Some(bundle)) => ctx.paths.patterns(kind, bundle).await?,
+                _ => None,
+            };
+            let bundle = entity
+                .get("bundle")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned();
+            let bundle_label = match (
+                corlith_core::MachineName::new(crate::CONTENT),
+                corlith_core::MachineName::new(bundle.as_str()),
+            ) {
+                (Ok(kind), Ok(name)) => ctx
+                    .bundles
+                    .get(&kind, &name)
+                    .await
+                    .map(|found| found.label)
+                    .unwrap_or_else(|_| bundle.clone()),
+                _ => bundle.clone(),
+            };
+            let values = TokenValues {
+                title: title_of(entity),
+                bundle,
+                bundle_label,
+                id: id.hyphenated().to_string(),
+                created: entity
+                    .get("created_at")
+                    .and_then(Value::as_str)
+                    .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
+                    .map(|at| at.with_timezone(&chrono::Utc))
+                    .unwrap_or_default(),
+                site: site.name.clone(),
+            };
+            let from_pattern =
+                |pick: fn(&corlith_paths::BundlePatterns) -> &corlith_paths::Pattern,
+                 max: usize| {
+                    patterns
+                        .as_ref()
+                        .map(|patterns| {
+                            clean_text(&pick(patterns).render(&values, str::to_owned), max)
+                        })
+                        .unwrap_or_default()
+                };
+            let title = [
+                meta.title.clone(),
+                from_pattern(|p| &p.title, MAX_TITLE_CHARS),
+                clean_text(&values.title, MAX_TITLE_CHARS),
+            ]
+            .into_iter()
+            .find(|title| !title.is_empty())
+            .unwrap_or_default();
+            let description = if meta.description.is_empty() {
+                from_pattern(|p| &p.description, MAX_DESCRIPTION_CHARS)
+            } else {
+                meta.description.clone()
+            };
+            (title, description, meta.noindex, "article")
+        }
+        _ => match page_title {
+            Some(title) => (title, String::new(), false, "website"),
+            None => (
+                clean_text(&site.name, MAX_TITLE_CHARS),
+                String::new(),
+                false,
+                "website",
+            ),
+        },
+    };
+    let menus: Map<String, Value> = menus
+        .into_iter()
+        .map(|(name, links)| Ok((name, serde_json::to_value(links).map_err(Error::internal)?)))
+        .collect::<Result<_>>()?;
+    Ok(json!({
+        "canonical_url": canonical_url,
+        "menus": menus,
+        "breadcrumbs": breadcrumbs,
+        "meta": {
+            "title": title,
+            "description": description,
+            "noindex": noindex,
+            "og": {
+                "title": title,
+                "description": description,
+                "type": kind,
+                "url": canonical_url,
+                "site_name": site.name,
+            },
+        },
+    }))
+}
+
+/// `Site/Home`'s `urls` prop: each listed item's address (alias, else `/content/<id>`).
+pub async fn home_urls(ctx: &AppContext, props: &Map<String, Value>) -> Result<Value> {
+    let ids: Vec<Uuid> = props
+        .get("items")
+        .and_then(|items| items.get("items"))
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| item.get("id").and_then(Value::as_str))
+                .filter_map(|id| Uuid::parse_str(id).ok())
+                .collect()
+        })
+        .unwrap_or_default();
+    let addresses = ctx.paths.addresses(&ids).await?;
+    Ok(Value::Object(
+        addresses
+            .into_iter()
+            .map(|(id, address)| (id.hyphenated().to_string(), Value::String(address)))
+            .collect(),
+    ))
+}

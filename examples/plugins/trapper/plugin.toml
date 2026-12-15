@@ -1,0 +1,11 @@
+# Test fixture: a component that instantiates but traps on every call (hook or request).
+# The host's tests use it as a broken upgrade that must never be swapped in. Never install
+# this on a real site.
+id = "trapper"
+name = "Trapper fixture"
+version = "0.1.0"
+description = "Traps on every call."
+author = "Corlith contributors"
+license = "MIT OR Apache-2.0"
+api_version = "0.2"
+capabilities = ["log", "kv"]

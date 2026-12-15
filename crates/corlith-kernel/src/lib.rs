@@ -1,0 +1,100 @@
+//! The application kernel.
+//!
+//! * [`Module`]: compiled-in extensions, ordered by their dependencies, registering
+//!   through a [`Registrar`] into the same registries plugins use.
+//! * [`App::builder`] / [`AppBuilder`]: migrations, registries, services, the plugin
+//!   manager and the HTTP stack, assembled into one router. With feature `testing`,
+//!   [`AppBuilder::testing`] builds the whole app on a provided pool.
+//!   [`AppBuilder::setup`] stops before the HTTP stack (command-line tools); both report
+//!   what they migrated and installed ([`SetupReport`]). `GET /healthz` checks the database.
+//! * [`AppContext`]: every service, cheaply cloneable, as router state.
+//! * [`Principal`]: the request's principal as an extractor (`principal.require(..)?`).
+//! * [`EntityAccess`]: the one place entity access is decided (single entities, and every
+//!   list through the `entity.restrict_query` hook).
+//! * [`jobs`]: the application's durable background jobs (`corlith-jobs`): the workers and
+//!   scheduler, the producers minted per module, and the kernel's own schedules.
+//! * [`pages`]: the application's cache (`corlith-cache`): tag invalidation, the cache of the
+//!   public site's pages and the HTTP policy derived from it.
+//! * [`bundle_rename`]: renaming a bundle with its permissions and role grants.
+//! * [`KernelHost`]: plugins' bridge to entities, config, key/value and HTTP.
+//! * [`Plugins`]: the plugin manager, rebuilt when another process changes plugin state.
+//! * [`governance`]: user, role and grant changes under a site-wide lock, with the
+//!   last-administrator, self-lockout and restricted-permission rules.
+//! * [`config_transfer`]: configuration export/import archives.
+//! * [`body_limit`]: oversized requests answered with a readable 413.
+//! * [`client`]: the client address of a request (trusted proxies only).
+//! * [`step_up`]: re-authentication of a signed-in user before a sensitive change.
+//! * [`ssr`]: server-side rendering of public pages ([`Routes::page`]) through the render
+//!   service, with client-rendering fallback and a health probe.
+//! * [`docs`]: the plugin author documentation the assistant uses as its reference.
+//! * [`assistant`]: the plugin assistant as the application builds it, with the host's
+//!   manifest validation and the sandboxed compile check (`corlith ai qualify`).
+//! * [`text`]: text formats (`corlith-text`): formatted-text fields, the format
+//!   permissions, the checks on save and the cached rendering.
+//! * [`paths`]: aliases, redirects, menus, page metadata, the sitemap and `robots.txt`
+//!   (`corlith-paths`), and the router's fallback that resolves them.
+//! * [`media`]: files and media (`corlith-media`): uploads for trusted roles, file and image
+//!   fields, serving, usage and garbage collection.
+//! * [`api`]: the web API (`corlith-api`): `/api/v1/…` with API tokens or the session, the
+//!   same access rules as the admin.
+//! * [`display`]: presentations and entry forms (`corlith-display`): field access, render
+//!   trees, the `present` and `prepare_form` hooks, and forms held to what they offer.
+
+pub mod access;
+pub mod api;
+mod app;
+pub mod assistant;
+pub mod body_limit;
+pub mod bundle_rename;
+pub mod client;
+pub mod config_transfer;
+mod context;
+pub mod display;
+pub mod docs;
+pub mod extract;
+pub mod governance;
+pub mod harden;
+pub mod host;
+pub mod jobs;
+pub mod mail;
+pub mod media;
+pub mod menu;
+mod module;
+pub mod pages;
+pub mod paths;
+pub mod plugins;
+mod principal;
+pub mod routes;
+pub mod shared;
+pub mod ssr;
+pub mod step_up;
+pub mod system;
+pub mod terms;
+pub mod text;
+pub mod warnings;
+
+pub use crate::access::{EntityAccess, EntityEdit, HOOK_ENTITY_ACCESS, Operation, Target};
+pub use crate::app::{
+    ASSET_PATH, App, AppBuilder, FRONTEND_ENTRY, HEALTH_PATH, Setup, SetupReport,
+    assistant_from_settings, default_assistant_config,
+};
+pub use crate::context::{
+    AppContext, ContextWatch, SITE_CONFIG, SITE_NAME_MAX_CHARS, Services, SiteConfig, SiteSchema,
+    WeakContext, site_problems,
+};
+pub use crate::extract::Input;
+pub use crate::host::KernelHost;
+pub use crate::menu::{MenuItem, MenuLink, MenuRegistry};
+pub use crate::module::{
+    KERNEL_PROVIDER, Module, RESERVED_NAMES, Registrar, TRUSTED_READ_PROVIDERS, is_reserved,
+    order_modules,
+};
+pub use crate::plugins::Plugins;
+pub use crate::principal::{
+    CREDENTIAL_EPOCH_KEY, Principal, cache_layer, resolve as resolve_principal, sign_in,
+};
+pub use crate::routes::{RouteMethod, Routes};
+pub use crate::shared::{HOOK_PAGE_PROPS, KernelSharedProps};
+
+/// The `content` entity type.
+pub const CONTENT: &str = "content";

@@ -1,0 +1,70 @@
+[package]
+name = "corlith-kernel"
+description = "The application kernel: modules, the app builder, request principals, entity access and the plugin host."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+# `AppBuilder::testing`: the whole app on a caller-provided pool with in-memory sessions,
+# cheap password hashing and a temporary plugin directory. Never enable in production.
+testing = []
+
+[dependencies]
+chrono.workspace = true
+corlith-core.workspace = true
+corlith-db.workspace = true
+corlith-entity.workspace = true
+corlith-auth.workspace = true
+corlith-http.workspace = true
+corlith-ai.workspace = true
+corlith-plugin.workspace = true
+corlith-jobs.workspace = true
+corlith-cache.workspace = true
+corlith-text.workspace = true
+corlith-media.workspace = true
+corlith-paths.workspace = true
+corlith-api.workspace = true
+corlith-display.workspace = true
+corlith-mail = { workspace = true, features = ["auth"] }
+async-trait.workspace = true
+axum.workspace = true
+flate2.workspace = true
+hex.workspace = true
+http-body-util.workspace = true
+matchit.workspace = true
+rand.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+serde_yaml_ng.workspace = true
+semver.workspace = true
+sha2.workspace = true
+tar.workspace = true
+tower.workspace = true
+tower-sessions.workspace = true
+tempfile.workspace = true
+tokio.workspace = true
+reqwest.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+proc-macro2 = { workspace = true, features = ["span-locations"] }
+quote.workspace = true
+syn = { workspace = true, features = ["full", "visit", "extra-traits"] }
+corlith-auth = { workspace = true, features = ["testing"] }
+corlith-kernel = { workspace = true, features = ["testing"] }
+corlith-http = { workspace = true, features = ["testing"] }
+corlith-mail = { workspace = true, features = ["auth", "testing"] }
+corlith-jobs = { workspace = true, features = ["testing"] }
+corlith-plugin = { workspace = true, features = ["testing"] }
+corlith-ai = { workspace = true, features = ["testing"] }
+ed25519-dalek.workspace = true
+html5ever.workspace = true
+markup5ever_rcdom.workspace = true
+sqlx.workspace = true

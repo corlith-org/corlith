@@ -1,0 +1,298 @@
+//! [`Scope`]: one open transaction that services written against [`Db`] can run in.
+//!
+//! [`Scope::db`] is a `Db` handle whose statements all run in the scope's transaction, on
+//! its one connection. A transaction begun on that handle ([`Db::begin`],
+//! [`Db::begin_write`]) is a savepoint: committing it releases the savepoint, dropping or
+//! rolling it back undoes only its own work. So a service that opens its own transaction
+//! keeps its all-or-nothing behaviour, and several services' changes commit together when
+//! the scope does — or not at all.
+//!
+//! Every statement run directly on a scoped handle (outside a savepoint of its own) is
+//! wrapped in a savepoint of its own, on every backend: a failure undoes that statement
+//! only (on Postgres a failed statement would otherwise abort the whole transaction).
+//!
+//! The savepoints also tell when the transaction itself is gone. A backend may roll the
+//! whole transaction back on its own (a MySQL deadlock, a full or failing SQLite disk), and
+//! later statements would then run in autocommit mode. When a savepoint cannot be
+//! released or rolled back to, the scope is *poisoned*: every later statement on its
+//! handles and [`Scope::commit`] fail, and the commit rolls back whatever is left.
+
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, PoisonError};
+
+use corlith_core::{Error, Result};
+
+use crate::backend::Backend;
+use crate::db::BaseTx;
+use crate::exec::Conn;
+use crate::{Db, Tx};
+
+/// An open transaction that [`Db`]-based services can share; see the module docs.
+///
+/// Dropping it without [`Scope::commit`] rolls the transaction back (once no statement is
+/// running on it).
+#[derive(Debug)]
+pub struct Scope {
+    shared: Arc<Shared>,
+    db: Db,
+}
+
+#[derive(Debug)]
+pub(crate) struct Shared {
+    backend: Backend,
+    state: tokio::sync::Mutex<State>,
+    /// Savepoints dropped without being released, undone before the next statement.
+    dropped: std::sync::Mutex<Vec<u64>>,
+    next: AtomicU64,
+}
+
+#[derive(Debug)]
+struct State {
+    /// `None` once the scope committed or rolled back.
+    tx: Option<BaseTx>,
+    /// Open savepoints, innermost last.
+    live: Vec<u64>,
+    /// Why the transaction can no longer be trusted, once a savepoint could not be
+    /// released or rolled back to (see [`Scope`]): every later statement and the commit
+    /// fail with this, so nothing runs outside the transaction and nothing is reported
+    /// committed that was rolled back.
+    poisoned: Option<String>,
+}
+
+const ENDED: &str = "the transaction this handle belongs to has ended";
+const POISONED: &str = "the transaction was rolled back and nothing more runs in it";
+
+impl Scope {
+    /// Begin a write transaction on `db` ([`Db::begin_locked`]: on SQLite it holds the
+    /// database write lock) and share it.
+    pub async fn begin(db: &Db) -> Result<Self> {
+        db.begin_locked().await?.into_scope(db)
+    }
+
+    pub(crate) fn new(db: &Db, tx: BaseTx) -> Self {
+        let shared = Arc::new(Shared {
+            backend: tx.backend(),
+            state: tokio::sync::Mutex::new(State {
+                tx: Some(tx),
+                live: Vec::new(),
+                poisoned: None,
+            }),
+            dropped: std::sync::Mutex::new(Vec::new()),
+            next: AtomicU64::new(1),
+        });
+        Self {
+            db: db.scoped(Arc::clone(&shared)),
+            shared,
+        }
+    }
+
+    /// A handle whose statements run in this transaction.
+    pub fn db(&self) -> Db {
+        self.db.clone()
+    }
+
+    pub fn backend(&self) -> Backend {
+        self.shared.backend
+    }
+
+    /// Commit everything done through the scope's handles. Handles still held afterwards
+    /// fail with an error.
+    pub async fn commit(self) -> Result<()> {
+        let entered = self.shared.enter().await;
+        let mut guard = match entered {
+            Ok(guard) => guard,
+            Err(error) => {
+                // Poisoned: roll back whatever is left and report the failure.
+                let mut state = self.shared.state.lock().await;
+                if let Some(tx) = state.tx.take() {
+                    drop(tx.rollback().await);
+                }
+                return Err(error);
+            }
+        };
+        let tx = guard.state.tx.take().ok_or_else(|| Error::storage(ENDED))?;
+        drop(guard);
+        tx.commit().await
+    }
+
+    /// Undo everything done through the scope's handles.
+    pub async fn rollback(self) -> Result<()> {
+        let mut state = self.shared.state.lock().await;
+        match state.tx.take() {
+            Some(tx) => tx.rollback().await,
+            None => Ok(()),
+        }
+    }
+}
+
+impl Drop for Scope {
+    fn drop(&mut self) {
+        // Dropping the transaction rolls it back; if a statement is running right now the
+        // transaction goes when the last handle does.
+        if let Ok(mut state) = self.shared.state.try_lock() {
+            state.tx.take();
+        }
+    }
+}
+
+/// Exclusive use of the scope's connection, after undoing dropped savepoints.
+pub(crate) struct Guard<'a> {
+    state: tokio::sync::MutexGuard<'a, State>,
+}
+
+impl Shared {
+    pub(crate) fn backend(&self) -> Backend {
+        self.backend
+    }
+
+    pub(crate) async fn enter(&self) -> Result<Guard<'_>> {
+        let mut guard = Guard {
+            state: self.state.lock().await,
+        };
+        if let Some(why) = &guard.state.poisoned {
+            return Err(Error::storage(format!("{POISONED}: {why}")));
+        }
+        let dropped =
+            std::mem::take(&mut *self.dropped.lock().unwrap_or_else(PoisonError::into_inner));
+        // Rolling back to the outermost dropped savepoint undoes every one inside it.
+        if let Some(outermost) = dropped
+            .into_iter()
+            .filter(|id| guard.state.live.contains(id))
+            .min()
+        {
+            guard.undo(outermost).await?;
+        }
+        Ok(guard)
+    }
+}
+
+impl Guard<'_> {
+    pub(crate) fn conn(&mut self) -> Result<Conn<'_>> {
+        self.state
+            .tx
+            .as_mut()
+            .map(BaseTx::conn)
+            .ok_or_else(|| Error::storage(ENDED))
+    }
+
+    /// Run savepoint bookkeeping. A failure means the savepoints are gone — the backend
+    /// rolled the whole transaction back (a MySQL deadlock, a full SQLite disk) or the
+    /// connection broke — so the scope is poisoned.
+    async fn run(&mut self, sql: String) -> Result<()> {
+        let outcome = self.conn()?.run_rendered(sql).await;
+        if let Err(error) = &outcome {
+            self.state.poisoned = Some(error.to_string());
+        }
+        outcome
+    }
+
+    /// Roll back to savepoint `id` and drop it (and every savepoint inside it).
+    async fn undo(&mut self, id: u64) -> Result<()> {
+        self.run(format!("ROLLBACK TO SAVEPOINT {}", name(id)))
+            .await?;
+        self.run(format!("RELEASE SAVEPOINT {}", name(id))).await?;
+        self.state.live.retain(|open| *open < id);
+        Ok(())
+    }
+
+    /// Open a savepoint around one statement (see the module docs).
+    pub(crate) async fn mark(&mut self, shared: &Shared) -> Result<Option<u64>> {
+        let id = shared.next.fetch_add(1, Ordering::Relaxed);
+        self.run(format!("SAVEPOINT {}", name(id))).await?;
+        self.state.live.push(id);
+        Ok(Some(id))
+    }
+
+    /// Close the savepoint [`mark`](Self::mark) opened: keep the statement's effect if it
+    /// succeeded, undo it if it failed.
+    pub(crate) async fn settle(&mut self, mark: Option<u64>, succeeded: bool) -> Result<()> {
+        let Some(id) = mark else { return Ok(()) };
+        if succeeded {
+            self.run(format!("RELEASE SAVEPOINT {}", name(id))).await?;
+            self.state.live.retain(|open| *open < id);
+            Ok(())
+        } else {
+            self.undo(id).await
+        }
+    }
+}
+
+/// Savepoint names are generated from a counter, so they need no quoting.
+fn name(id: u64) -> String {
+    format!("corlith_sp_{id}")
+}
+
+/// A transaction begun on a scoped handle: a savepoint.
+#[derive(Debug)]
+pub(crate) struct Nested {
+    shared: Arc<Shared>,
+    id: u64,
+    done: bool,
+}
+
+impl Nested {
+    pub(crate) async fn begin(shared: &Arc<Shared>) -> Result<Self> {
+        let mut guard = shared.enter().await?;
+        let id = shared.next.fetch_add(1, Ordering::Relaxed);
+        guard.run(format!("SAVEPOINT {}", name(id))).await?;
+        guard.state.live.push(id);
+        Ok(Self {
+            shared: Arc::clone(shared),
+            id,
+            done: false,
+        })
+    }
+
+    pub(crate) fn backend(&self) -> Backend {
+        self.shared.backend
+    }
+
+    pub(crate) async fn enter(&self) -> Result<Guard<'_>> {
+        let guard = self.shared.enter().await?;
+        if !guard.state.live.contains(&self.id) {
+            return Err(Error::storage(
+                "this transaction was undone by a rollback of an enclosing one",
+            ));
+        }
+        Ok(guard)
+    }
+
+    pub(crate) async fn release(mut self) -> Result<()> {
+        self.done = true;
+        let mut guard = self.enter().await?;
+        guard
+            .run(format!("RELEASE SAVEPOINT {}", name(self.id)))
+            .await?;
+        let id = self.id;
+        guard.state.live.retain(|open| *open < id);
+        Ok(())
+    }
+
+    pub(crate) async fn rollback(mut self) -> Result<()> {
+        self.done = true;
+        let mut guard = self.shared.enter().await?;
+        if guard.state.live.contains(&self.id) {
+            guard.undo(self.id).await?;
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Nested {
+    fn drop(&mut self) {
+        if !self.done {
+            self.shared
+                .dropped
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(self.id);
+        }
+    }
+}
+
+impl Tx {
+    /// Whether this transaction is a savepoint in a [`Scope`].
+    pub fn is_nested(&self) -> bool {
+        matches!(self.inner, crate::db::TxInner::Nested(_))
+    }
+}

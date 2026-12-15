@@ -1,0 +1,126 @@
+//! `Auth/Login`: sign in and out.
+
+use std::time::Duration;
+
+use axum::extract::State;
+use axum::response::Response;
+use corlith_auth::LoginOutcome;
+use corlith_core::{Error, ValidationErrors};
+use corlith_http::session::{self, Session};
+use corlith_http::{HttpError, Inertia};
+use corlith_kernel::{AppContext, Input};
+use serde::Deserialize;
+use serde_json::json;
+
+use crate::permissions::ADMIN_ACCESS;
+
+/// The one message every failed login gets (unknown account, wrong password, blocked),
+/// so the response reveals nothing.
+pub const FAILED: &str = "These credentials do not match our records.";
+
+/// The message of a throttled login. Known and unknown identifiers are throttled alike,
+/// so it reveals nothing about whether an account exists either.
+pub fn throttled(retry_after: Duration) -> String {
+    let seconds = retry_after.as_secs().max(1);
+    let wait = if seconds < 60 {
+        format!("{seconds} second{}", if seconds == 1 { "" } else { "s" })
+    } else {
+        let minutes = seconds.div_ceil(60);
+        format!("{minutes} minute{}", if minutes == 1 { "" } else { "s" })
+    };
+    format!("Too many attempts. Try again in {wait}.")
+}
+
+#[derive(Debug, Deserialize)]
+pub struct LoginInput {
+    #[serde(default)]
+    identifier: String,
+    #[serde(default)]
+    password: String,
+}
+
+pub async fn page(State(ctx): State<AppContext>, inertia: Inertia) -> Result<Response, HttpError> {
+    inertia
+        .render(
+            "Auth/Login",
+            json!({ "accounts": crate::account::login_links(&ctx) }),
+        )
+        .await
+}
+
+pub async fn login(
+    State(ctx): State<AppContext>,
+    inertia: Inertia,
+    session: Session,
+    input: Input,
+) -> Result<Response, HttpError> {
+    let input: LoginInput = input.parse()?;
+    let mut errors = ValidationErrors::new();
+    if input.identifier.trim().is_empty() {
+        errors.add("identifier", "is required");
+    }
+    if input.password.is_empty() {
+        errors.add("password", "is required");
+    }
+    errors.into_result()?;
+
+    // The socket peer, or behind a configured trusted proxy the forwarded client.
+    let parts = inertia.parts();
+    let ip = corlith_kernel::client::request_client_ip(&ctx, &parts.extensions, &parts.headers);
+    let (user, epoch) = match ctx
+        .users
+        .authenticate_detailed(&input.identifier, &input.password, ip)
+        .await?
+    {
+        LoginOutcome::Success {
+            user,
+            credential_epoch,
+        } => (user, credential_epoch),
+        LoginOutcome::Failed => return Err(Error::invalid("identifier", FAILED).into()),
+        LoginOutcome::Throttled { retry_after } => {
+            return Err(Error::invalid("identifier", throttled(retry_after)).into());
+        }
+    };
+    corlith_kernel::sign_in(&session, user.id, epoch).await?;
+    let principal = ctx.access.principal_for(Some(user.id)).await?;
+    let home = if principal.can(ADMIN_ACCESS) {
+        "/admin"
+    } else {
+        "/"
+    };
+    inertia.redirect_intended(home).await
+}
+
+pub async fn logout(inertia: Inertia, session: Session) -> Result<Response, HttpError> {
+    session::logout(&session).await?;
+    Ok(inertia.redirect("/"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn throttle_messages_round_up() {
+        assert_eq!(
+            throttled(Duration::from_secs(1)),
+            "Too many attempts. Try again in 1 second."
+        );
+        assert_eq!(
+            throttled(Duration::ZERO),
+            "Too many attempts. Try again in 1 second."
+        );
+        assert_eq!(
+            throttled(Duration::from_secs(42)),
+            "Too many attempts. Try again in 42 seconds."
+        );
+        assert_eq!(
+            throttled(Duration::from_secs(60)),
+            "Too many attempts. Try again in 1 minute."
+        );
+        assert_eq!(
+            throttled(Duration::from_secs(61)),
+            "Too many attempts. Try again in 2 minutes."
+        );
+    }
+}

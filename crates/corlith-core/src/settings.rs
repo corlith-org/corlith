@@ -1,0 +1,1928 @@
+//! Layered configuration: built-in defaults, then an optional TOML file, then environment
+//! variables (`CORLITH_SECTION__KEY`, double underscore between levels).
+
+use std::path::{Path, PathBuf};
+
+use figment::Figment;
+use figment::providers::{Env, Format, Serialized, Toml};
+use serde::{Deserialize, Serialize};
+
+use crate::{Error, Result, brand};
+
+/// Deployment environment. Production turns the safety checks in [`Settings::validate`]
+/// from warnings into hard failures.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Environment {
+    #[default]
+    Development,
+    Test,
+    Production,
+}
+
+impl Environment {
+    pub fn is_production(self) -> bool {
+        self == Self::Production
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AppSettings {
+    /// Site name shown in the UI.
+    pub name: String,
+    /// Public base URL, no trailing slash.
+    pub base_url: String,
+    pub environment: Environment,
+    /// Not used, and not a security control: nothing in Corlith is signed with a
+    /// site-wide key. Sessions, CSRF tokens and account tokens are random values the server
+    /// stores (hashed where they are credentials), so there is nothing a key would add.
+    /// Accepted only so existing configuration keeps loading; a non-empty value is
+    /// reported at startup ([`Settings::ignored`]).
+    pub secret_key: String,
+    /// **Unsafe.** Let production run with a plain-`http` `base_url`. Links in account mail
+    /// (password reset, sign-up confirmation) are built from `base_url` and carry one-time
+    /// tokens; over plain http anyone on the path can read and redeem them first, so
+    /// production refuses it unless this says the risk is accepted. Default false;
+    /// development and test are not affected.
+    pub allow_insecure_base_url: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HttpSettings {
+    /// Socket address to listen on.
+    pub bind: String,
+    /// Reverse proxies whose `X-Forwarded-For` is believed: addresses (`10.0.0.5`) or
+    /// networks (`10.0.0.0/24`, `fd00:0:0:1::/64`). Empty (the default) trusts no proxy: the client
+    /// address is always the socket peer and the header is ignored. With proxies listed,
+    /// a request from one of them is attributed to the right-most `X-Forwarded-For` hop
+    /// that is not itself a trusted proxy.
+    ///
+    /// An entry must be narrow (every environment refuses the others): a range inside one
+    /// internal block (loopback, RFC 1918, link-local, unique-local `fc00::/7`) of at most a /16
+    /// (IPv4) or /56 (IPv6) unless [`trust_wide_internal_proxy_ranges`](Self::trust_wide_internal_proxy_ranges)
+    /// says otherwise, or a public range of at most a /24 (IPv4) or /48 (IPv6). Wider public ranges (a provider's
+    /// published proxy ranges) need [`trust_public_proxy_ranges`](Self::trust_public_proxy_ranges)
+    /// and are never wider than a /8 (IPv4) or /16 (IPv6): trusting the whole address space
+    /// would let every client choose its own address with the header.
+    pub trusted_proxies: Vec<String>,
+    /// Accept public `trusted_proxies` ranges wider than a /24 (IPv4) or /48 (IPv6), up to a
+    /// /8 or /16: a provider's published proxy ranges. Anyone who can send requests from
+    /// inside such a range can choose the client address the site sees. Default false.
+    pub trust_public_proxy_ranges: bool,
+    /// Accept internal `trusted_proxies` ranges wider than a /16 (IPv4) or /56 (IPv6), such as
+    /// `10.0.0.0/8` or `fc00::/7`. Every host inside a trusted range is trusted as a proxy, so
+    /// each can choose the client address the site sees (eighth review Y3): on a shared cluster
+    /// network that is every other tenant and pod. Default false: name your proxies' own
+    /// addresses or their narrow network instead.
+    pub trust_wide_internal_proxy_ranges: bool,
+    /// Whether the application sits behind a reverse proxy. Production refuses to start
+    /// until this is decided, on every bind address (a container listening on `0.0.0.0`
+    /// behind a proxy cannot be told apart from one clients reach directly, and a proxy that
+    /// adds no forwarding header cannot be detected at all): name the proxy in
+    /// `trusted_proxies`, or set this to `false` to say clients connect directly (a private
+    /// network, a load balancer that preserves addresses). Otherwise every visitor could share
+    /// the proxy's address, so one visitor could use up every rate limit and mail budget keyed
+    /// by client. Unset by default; `true` does not replace naming the proxy.
+    pub behind_proxy: Option<bool>,
+}
+
+/// The internal blocks a trusted proxy range may lie within without
+/// [`HttpSettings::trust_public_proxy_ranges`] (see [`is_internal_address`]).
+const INTERNAL_BLOCKS: &[&str] = &[
+    "10.0.0.0/8",
+    "172.16.0.0/12",
+    "192.168.0.0/16",
+    "127.0.0.0/8",
+    "169.254.0.0/16",
+    "::1/128",
+    "fc00::/7",
+    "fe80::/10",
+];
+
+/// Loopback, private (RFC 1918), unique-local or link-local: not a public address.
+pub fn is_internal_address(ip: std::net::IpAddr) -> bool {
+    match ip.to_canonical() {
+        std::net::IpAddr::V4(ip) => ip.is_loopback() || ip.is_private() || ip.is_link_local(),
+        std::net::IpAddr::V6(ip) => {
+            let first = ip.segments()[0];
+            ip.is_loopback() || first & 0xfe00 == 0xfc00 || first & 0xffc0 == 0xfe80
+        }
+    }
+}
+
+/// An IP network (`addr/prefix`), or one address (full prefix).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IpNetwork {
+    addr: std::net::IpAddr,
+    prefix: u8,
+}
+
+impl IpNetwork {
+    /// `10.0.0.5`, `10.0.0.0/8`, `::1`, `fd00::/8`. IPv4-mapped IPv6 is read as IPv4.
+    pub fn parse(text: &str) -> Result<Self> {
+        let text = text.trim();
+        let (addr, prefix) = match text.split_once('/') {
+            Some((addr, prefix)) => (addr, Some(prefix)),
+            None => (text, None),
+        };
+        let invalid = || Error::config(format!("`{text}` is not an IP address or network"));
+        let addr = addr
+            .parse::<std::net::IpAddr>()
+            .map_err(|_| invalid())?
+            .to_canonical();
+        let max = if addr.is_ipv4() { 32 } else { 128 };
+        let prefix = match prefix {
+            Some(prefix) => prefix.parse::<u8>().map_err(|_| invalid())?,
+            None => max,
+        };
+        if prefix > max {
+            return Err(invalid());
+        }
+        Ok(Self { addr, prefix })
+    }
+
+    /// Whether `ip` is inside this network.
+    pub fn contains(&self, ip: std::net::IpAddr) -> bool {
+        fn masked(bits: u128, width: u32, prefix: u8) -> u128 {
+            if prefix == 0 {
+                0
+            } else {
+                bits >> (width - u32::from(prefix))
+            }
+        }
+        match (self.addr, ip.to_canonical()) {
+            (std::net::IpAddr::V4(net), std::net::IpAddr::V4(ip)) => {
+                masked(u32::from(net).into(), 32, self.prefix)
+                    == masked(u32::from(ip).into(), 32, self.prefix)
+            }
+            (std::net::IpAddr::V6(net), std::net::IpAddr::V6(ip)) => {
+                masked(u128::from(net), 128, self.prefix)
+                    == masked(u128::from(ip), 128, self.prefix)
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether every address of `self` lies inside `outer`.
+    pub fn within(&self, outer: &Self) -> bool {
+        self.addr.is_ipv4() == outer.addr.is_ipv4()
+            && self.prefix >= outer.prefix
+            && outer.contains(self.addr)
+    }
+
+    /// The prefix length (32 or 128 for one address).
+    pub fn prefix(&self) -> u8 {
+        self.prefix
+    }
+
+    /// Whether the whole range lies inside one internal block (loopback, RFC 1918,
+    /// link-local, unique-local).
+    pub fn is_internal(&self) -> bool {
+        INTERNAL_BLOCKS
+            .iter()
+            .filter_map(|block| Self::parse(block).ok())
+            .any(|block| self.within(&block))
+    }
+
+    /// Why this range is too broad to trust as a proxy (see
+    /// [`HttpSettings::trusted_proxies`]), if it is.
+    fn too_broad(&self, trust_public_ranges: bool, trust_wide_internal: bool) -> Option<String> {
+        if self.is_internal() {
+            // Eighth review Y3: every host inside a trusted range can choose its client
+            // address, so a wide internal range (another tenant's pods) needs saying so by
+            // name. Loopback is one host, whatever its prefix.
+            let (narrow, family) = if self.addr.is_ipv4() {
+                (16, "IPv4")
+            } else {
+                (56, "IPv6")
+            };
+            let loopback = self.addr.is_loopback()
+                && Self::parse(if self.addr.is_ipv4() {
+                    "127.0.0.0/8"
+                } else {
+                    "::1/128"
+                })
+                .is_ok_and(|block| self.within(&block));
+            if self.prefix >= narrow || loopback || trust_wide_internal {
+                return None;
+            }
+            return Some(format!(
+                "is an internal range wider than a /{narrow} ({family}): every host inside it \
+                 could choose the client address the site sees; name your proxies' own \
+                 addresses or narrow network, or set http.trust_wide_internal_proxy_ranges = \
+                 true if every host in it is yours"
+            ));
+        }
+        let v4 = self.addr.is_ipv4();
+        let (narrow, widest) = if v4 { (24, 8) } else { (48, 16) };
+        if self.prefix >= narrow {
+            None
+        } else if self.prefix < widest {
+            Some(format!(
+                "covers public addresses wholesale (wider than a /{widest}): every client could \
+                 choose its own address with X-Forwarded-For; name your proxies' own addresses \
+                 or networks"
+            ))
+        } else if trust_public_ranges {
+            None
+        } else {
+            Some(format!(
+                "is a public range wider than a /{narrow}: anyone sending from inside it could \
+                 choose the client address the site sees; name your proxies' own addresses, or \
+                 set http.trust_public_proxy_ranges = true for a provider's published ranges"
+            ))
+        }
+    }
+}
+
+impl HttpSettings {
+    /// Whether [`bind`](Self::bind) is a loopback, private or link-local address (or
+    /// `localhost`): where an application behind a reverse proxy listens.
+    pub fn binds_internally(&self) -> bool {
+        let bind = self.bind.trim();
+        let host = match bind.parse::<std::net::SocketAddr>() {
+            Ok(address) => return is_internal_address(address.ip()),
+            Err(_) => bind.rsplit_once(':').map_or(bind, |(host, _)| host),
+        };
+        let host = host.trim_matches(|c| c == '[' || c == ']');
+        host.eq_ignore_ascii_case("localhost")
+            || host
+                .parse::<std::net::IpAddr>()
+                .is_ok_and(is_internal_address)
+    }
+
+    /// Refuse a `trusted_proxies` entry that does not parse or is too broad (see
+    /// [`trusted_proxies`](Self::trusted_proxies)).
+    fn validate_proxies(&self) -> Result<()> {
+        for entry in &self.trusted_proxies {
+            let network = IpNetwork::parse(entry)
+                .map_err(|error| Error::config(format!("http.trusted_proxies: {error}")))?;
+            if let Some(why) = network.too_broad(
+                self.trust_public_proxy_ranges,
+                self.trust_wide_internal_proxy_ranges,
+            ) {
+                return Err(Error::config(format!(
+                    "http.trusted_proxies: `{}` {why}",
+                    entry.trim()
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    /// Production must say whether a proxy is in front, on every bind (see
+    /// [`behind_proxy`](Self::behind_proxy)): the proxy named in `trusted_proxies`, or
+    /// `behind_proxy = false`.
+    fn proxy_decision(&self) -> Result<()> {
+        if !self.trusted_proxies.is_empty() {
+            return Ok(());
+        }
+        match self.behind_proxy {
+            Some(false) => Ok(()),
+            Some(true) => Err(Error::config(
+                "http.behind_proxy = true needs the proxy named in http.trusted_proxies (its \
+                 address or network): otherwise every visitor shares the proxy's address, so one \
+                 visitor could use up every per-client limit for everyone",
+            )),
+            None => Err(Error::config(format!(
+                "http.behind_proxy must be decided in production (http.bind is {}): if a reverse \
+                 proxy or load balancer is in front, name it in http.trusted_proxies; if clients \
+                 connect to this address directly with their own addresses, set \
+                 http.behind_proxy = false. A proxy that is not declared makes every visitor share \
+                 its address, so one visitor could use up every per-client limit (sign-in \
+                 throttling, mail budgets) for everyone",
+                self.bind
+            ))),
+        }
+    }
+
+    /// [`HttpSettings::trusted_proxies`], parsed (entries that do not parse are left out;
+    /// [`Settings::validate`] refuses them).
+    pub fn trusted_proxy_networks(&self) -> Vec<IpNetwork> {
+        self.trusted_proxies
+            .iter()
+            .filter_map(|entry| IpNetwork::parse(entry).ok())
+            .collect()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DatabaseSettings {
+    /// `sqlite://<file>`, `postgres://…`, `mysql://…` or `mariadb://…`; the scheme selects
+    /// the backend. The default is a SQLite file under `storage/`.
+    pub url: String,
+    pub max_connections: u32,
+    /// How long opening a connection may take before it fails, in seconds (also when the
+    /// pool opens one later).
+    pub connect_timeout_secs: u64,
+    /// The schema owner's connection (Postgres, MySQL/MariaDB): when set, migrations run
+    /// on it and `url` is the low-privilege runtime role (`corlith db harden`), which then
+    /// has no DDL and cannot change or delete audit records or ledger entries. SQLite has
+    /// no roles; there it must stay unset.
+    pub owner_url: Option<String>,
+    /// The runtime role `url` signs in as. With `owner_url`, its table privileges are
+    /// granted again after every migration run (new tables included).
+    pub runtime_role: Option<String>,
+}
+
+impl DatabaseSettings {
+    /// Refuse an `owner_url` on SQLite (it has no roles) or beside a different backend,
+    /// and a `runtime_role` that is not a plain identifier (it is written into `GRANT`
+    /// statements).
+    pub fn validate_roles(&self) -> Result<()> {
+        let scheme = |url: &str| {
+            url.split_once(':')
+                .map(|(scheme, _)| scheme.to_ascii_lowercase())
+        };
+        let backend = |scheme: Option<String>| match scheme.as_deref() {
+            Some("postgres" | "postgresql") => "postgres",
+            Some("mysql" | "mariadb") => "mysql",
+            _ => "sqlite",
+        };
+        if let Some(owner) = self.owner_url.as_deref() {
+            if backend(scheme(&self.url)) == "sqlite" {
+                return Err(Error::config(
+                    "database.owner_url: SQLite has no database roles; leave it unset",
+                ));
+            }
+            if backend(scheme(owner)) != backend(scheme(&self.url)) {
+                return Err(Error::config(
+                    "database.owner_url must name the same database server type as database.url",
+                ));
+            }
+        }
+        if let Some(role) = self.runtime_role.as_deref()
+            && !valid_role_name(role)
+        {
+            return Err(Error::config(format!(
+                "database.runtime_role: `{role}` must be 1 to 32 lowercase letters, digits or \
+                 underscores, starting with a letter"
+            )));
+        }
+        Ok(())
+    }
+
+    /// Whether `url` names an in-memory SQLite database, in any spelling the driver
+    /// accepts: `sqlite::memory:`, an empty path (`sqlite:`, `sqlite://`), `mode=memory`
+    /// or `vfs=memdb` in the query string. Its data disappears with the process, so
+    /// production refuses it.
+    pub fn is_memory_sqlite(&self) -> bool {
+        let url = self.url.trim().to_ascii_lowercase();
+        let Some(rest) = url.strip_prefix("sqlite:") else {
+            return false;
+        };
+        let rest = rest.strip_prefix("//").unwrap_or(rest);
+        let (path, query) = rest.split_once('?').unwrap_or((rest, ""));
+        path.is_empty()
+            || path.starts_with(":memory:")
+            || query.split('&').any(|pair| {
+                let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+                (key == "mode" && value == "memory") || (key == "vfs" && value.starts_with("mem"))
+            })
+    }
+}
+
+/// Whether `name` is a role name Corlith writes into `GRANT` statements: 1 to 32
+/// lowercase ASCII letters, digits or underscores, starting with a letter.
+pub fn valid_role_name(name: &str) -> bool {
+    (1..=32).contains(&name.len())
+        && name.starts_with(|c: char| c.is_ascii_lowercase())
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
+}
+
+/// A secret kept in the settings file: never shown (`Debug` and `Serialize` print a
+/// placeholder), read only through [`SecretText::expose`].
+#[derive(Clone, PartialEq, Eq, Deserialize)]
+#[serde(transparent)]
+pub struct SecretText(String);
+
+impl SecretText {
+    pub fn new(text: impl Into<String>) -> Self {
+        Self(text.into())
+    }
+
+    /// The secret itself: pass it to what needs it, never log it.
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for SecretText {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SecretText(..)")
+    }
+}
+
+impl Serialize for SecretText {
+    fn serialize<S: serde::Serializer>(
+        &self,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        serializer.serialize_str("[redacted]")
+    }
+}
+
+/// Limits and trust policy for sandboxed plugins.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PluginSettings {
+    /// Directory holding installed plugin packages.
+    pub dir: PathBuf,
+    /// Accept packages without a valid signature. Never allowed in production.
+    pub allow_unsigned: bool,
+    /// Hex-encoded ed25519 public keys of trusted publishers.
+    pub trusted_keys: Vec<String>,
+    /// Revoked publisher keys (hex), outside the database: nothing they signed installs
+    /// or runs, whatever the database says. A key revoked at run time is also recorded in
+    /// the plugin directory (`.revoked-keys`) and should be added here; the plugin manager
+    /// is given the union of both and of the publisher ledger, so emptying the ledger
+    /// cannot lift a revocation.
+    pub revoked_keys: Vec<String>,
+    /// Computation budget for a single call into a plugin.
+    pub fuel_per_call: u64,
+    /// Linear-memory ceiling per plugin instance.
+    pub max_memory_bytes: u64,
+    /// Wall-clock ceiling for a single call into a plugin.
+    pub call_timeout_ms: u64,
+    /// How an upgrade that needs no review is activated: `stage_security_critical` (the
+    /// default: upgrades of security-critical plugins — those supplying access, query
+    /// restriction, validation or veto hooks with the authority to influence them, or
+    /// declaring themselves so — are staged for an administrator's approval while the
+    /// running version keeps running; every other upgrade activates at once), `auto`
+    /// (every upgrade activates at once) or `stage_all` (every upgrade is staged).
+    pub install_gate: InstallGateSetting,
+    /// Staged rollout (`[plugins.release_age]`): how old a release must be before it
+    /// replaces a running version automatically.
+    /// The secret (at least 64 hex digits: 32 bytes) that authenticates the publisher ledger,
+    /// kept here and not in the database: without it, whoever can write to the database can
+    /// append a ledger entry the manager trusts (a pin, an exemption). Generate one with
+    /// `corlith plugin ledger-key generate`. Production refuses to start while it is unset and a
+    /// plugin is installed (see `allow_unauthenticated_ledger`). Never logged.
+    pub ledger_key: Option<SecretText>,
+    /// **Unsafe.** Let production run (and install plugins) without a `ledger_key`. Without
+    /// one, production refuses to start while any plugin is installed, and refuses to install
+    /// the first one: the publisher ledger would be only as trustworthy as the database. Setting
+    /// this accepts that risk explicitly; every start that relies on it warns and writes an
+    /// audit record (`plugin.ledger_unauthenticated`). Default false; development and test
+    /// are not affected.
+    pub allow_unauthenticated_ledger: bool,
+    pub release_age: ReleaseAgeSettings,
+}
+
+/// `[plugins.release_age]`: the soak period of upgrades that would activate on their own.
+/// Reviews of security-relevant changes stay mandatory whatever this says; it only delays
+/// what needs no review, so a release from a stolen key or a compromised pipeline can be
+/// noticed and its key revoked before it reaches this site.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ReleaseAgeSettings {
+    /// The minimum age, in hours, measured from the publication time the publisher signed
+    /// (default 24). Zero turns the soak period off.
+    pub minimum_hours: u64,
+    /// What a package whose signature carries no publication time gets.
+    pub undated: UndatedReleaseSetting,
+    /// Per-plugin minimum ages in hours (plugin id → hours; zero: no wait for that plugin).
+    pub overrides: std::collections::BTreeMap<String, u64>,
+    /// Hex ed25519 public keys of registries whose signed `urgent` attestations skip the
+    /// wait (never the publisher's own key).
+    pub registry_keys: Vec<String>,
+}
+
+/// The longest soak period a setting may name: one year.
+pub const MAX_RELEASE_AGE_HOURS: u64 = 24 * 365;
+
+impl Default for ReleaseAgeSettings {
+    fn default() -> Self {
+        Self {
+            minimum_hours: 24,
+            undated: UndatedReleaseSetting::SoakFromArrival,
+            overrides: std::collections::BTreeMap::new(),
+            registry_keys: Vec::new(),
+        }
+    }
+}
+
+/// See [`ReleaseAgeSettings::undated`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UndatedReleaseSetting {
+    /// The soak period runs from when this site first saw the package (the default).
+    #[default]
+    SoakFromArrival,
+    /// The package waits for an administrator's approval.
+    Review,
+    /// No wait.
+    Allow,
+}
+
+impl ReleaseAgeSettings {
+    /// Refuse unusable values: an age beyond a year, an override for something that is not
+    /// a plugin id, a registry key that is not 64 hex digits.
+    pub fn validate(&self) -> Result<()> {
+        if self.minimum_hours > MAX_RELEASE_AGE_HOURS {
+            return Err(Error::config(format!(
+                "plugins.release_age.minimum_hours: at most {MAX_RELEASE_AGE_HOURS} (one year)"
+            )));
+        }
+        for (id, hours) in &self.overrides {
+            if crate::MachineName::new(id.as_str()).is_err() {
+                return Err(Error::config(format!(
+                    "plugins.release_age.overrides: `{id}` is not a plugin id"
+                )));
+            }
+            if *hours > MAX_RELEASE_AGE_HOURS {
+                return Err(Error::config(format!(
+                    "plugins.release_age.overrides.{id}: at most {MAX_RELEASE_AGE_HOURS} hours"
+                )));
+            }
+        }
+        for key in &self.registry_keys {
+            let key = key.trim();
+            if key.len() != 64 || !key.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+                return Err(Error::config(format!(
+                    "plugins.release_age.registry_keys: `{key}` is not a registry key (64 hex digits)"
+                )));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// See [`PluginSettings::install_gate`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InstallGateSetting {
+    Auto,
+    #[default]
+    StageSecurityCritical,
+    StageAll,
+}
+
+/// Where the compiled frontend lives.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AssetSettings {
+    /// Directory containing the Vite build output (and `.vite/manifest.json`).
+    pub build_dir: PathBuf,
+    /// When set, assets are served from the Vite dev server instead of the build.
+    pub dev_server_url: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct StorageSettings {
+    /// Directory for uploaded files.
+    pub files_dir: PathBuf,
+}
+
+/// Which model API the assistant talks to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum AiProvider {
+    /// The Anthropic Messages API (needs `ai.api_key`).
+    #[default]
+    Anthropic,
+    /// Any server speaking the OpenAI chat-completions API: OpenAI itself, or a self-hosted
+    /// model behind vLLM, llama.cpp, Ollama, text-generation-inference or LiteLLM. Needs
+    /// `ai.base_url`; `ai.api_key` is optional.
+    OpenaiCompatible,
+}
+
+/// How a model delivers structured results (the plugin draft).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum AiToolCalling {
+    /// The API's own tool/function calling.
+    #[default]
+    Native,
+    /// For models served without tool calling: the model is asked to write each call as
+    /// JSON in a delimited block, which is parsed and validated strictly.
+    Prompted,
+}
+
+/// Settings for the AI plugin-authoring assistant.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct AiSettings {
+    /// API key for the model provider. Required for `anthropic` (the assistant is disabled
+    /// when absent); optional for `openai_compatible`, where many local servers need none.
+    pub api_key: Option<String>,
+    /// Model identifier; the provider's default is used when absent (`openai_compatible`
+    /// has no default and requires it).
+    pub model: Option<String>,
+    /// Which API to use.
+    pub provider: AiProvider,
+    /// API origin, including any version path for `openai_compatible` (for example
+    /// `http://127.0.0.1:11434/v1`). Required for `openai_compatible`; overrides the
+    /// default origin for `anthropic`. Plain `http` is refused in production unless the
+    /// host is loopback or `allow_insecure_http` is set.
+    pub base_url: Option<String>,
+    /// How the model delivers structured results.
+    pub tool_calling: AiToolCalling,
+    /// Wall-clock limit for one HTTP attempt, in seconds (provider default when absent).
+    pub timeout_secs: Option<u64>,
+    /// Retries after a failed attempt (provider default when absent).
+    pub max_retries: Option<u32>,
+    /// Permit a plain-`http` `base_url` on a non-loopback host in production.
+    pub allow_insecure_http: bool,
+}
+
+impl AiSettings {
+    /// `base_url`, trimmed, when set and not blank.
+    pub fn base_url(&self) -> Option<&str> {
+        non_blank(self.base_url.as_deref())
+    }
+
+    /// `api_key`, trimmed, when set and not blank.
+    pub fn api_key(&self) -> Option<&str> {
+        non_blank(self.api_key.as_deref())
+    }
+
+    fn validate(&self, production: bool) -> Result<()> {
+        if self.timeout_secs == Some(0) {
+            return Err(Error::config("ai.timeout_secs must be greater than zero"));
+        }
+        if let Some(url) = self.base_url() {
+            check_service_url("ai.base_url", url, production, self.allow_insecure_http)?;
+        }
+        if self.provider == AiProvider::OpenaiCompatible
+            && self.base_url().is_none()
+            && (self.api_key().is_some() || non_blank(self.model.as_deref()).is_some())
+        {
+            return Err(Error::config(
+                "ai.base_url is required when ai.provider is \"openai_compatible\"",
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Server-side rendering of public pages through a local render service.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SsrSettings {
+    /// Render public pages on the server. Off by default; pages then render in the browser.
+    pub enabled: bool,
+    /// Origin of the render service; pages are posted to `{url}/render`.
+    pub url: String,
+    /// Wall-clock limit for one render, in milliseconds. A slower render falls back to
+    /// client rendering.
+    pub timeout_ms: u64,
+    /// Largest accepted render response.
+    pub max_response_bytes: u64,
+    /// Consecutive failures after which the service is skipped for `cooldown_ms`.
+    pub failure_threshold: u32,
+    /// How long rendering stays off after `failure_threshold` consecutive failures.
+    pub cooldown_ms: u64,
+    /// Permit a plain-`http` `url` on a non-loopback host in production.
+    pub allow_insecure_http: bool,
+}
+
+impl Default for SsrSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            url: "http://127.0.0.1:13714".to_owned(),
+            timeout_ms: 1_500,
+            max_response_bytes: 2 * 1024 * 1024,
+            failure_threshold: 3,
+            cooldown_ms: 30_000,
+            allow_insecure_http: false,
+        }
+    }
+}
+
+impl SsrSettings {
+    fn validate(&self, production: bool) -> Result<()> {
+        if !self.enabled {
+            return Ok(());
+        }
+        if self.timeout_ms == 0 || self.max_response_bytes == 0 || self.failure_threshold == 0 {
+            return Err(Error::config(
+                "ssr.timeout_ms, ssr.max_response_bytes and ssr.failure_threshold must be greater than zero",
+            ));
+        }
+        check_service_url(
+            "ssr.url",
+            self.url.trim(),
+            production,
+            self.allow_insecure_http,
+        )
+    }
+}
+
+fn non_blank(value: Option<&str>) -> Option<&str> {
+    value.map(str::trim).filter(|value| !value.is_empty())
+}
+
+/// The host of an `http(s)://host[:port][/path]` URL, without brackets, lower-cased.
+fn url_host(url: &str) -> Option<(bool, String)> {
+    let (https, rest) = if let Some(rest) = url.strip_prefix("https://") {
+        (true, rest)
+    } else {
+        (false, url.strip_prefix("http://")?)
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    if authority.is_empty() || authority.contains('@') {
+        return None;
+    }
+    let host = if let Some(bracketed) = authority.strip_prefix('[') {
+        bracketed.split_once(']')?.0
+    } else {
+        authority.split(':').next().unwrap_or_default()
+    };
+    (!host.is_empty()).then(|| (https, host.to_ascii_lowercase()))
+}
+
+/// Whether `host` is the local machine.
+pub fn is_loopback_host(host: &str) -> bool {
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    host.eq_ignore_ascii_case("localhost")
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
+}
+
+/// The one rule for URLs of services the server calls (model APIs, the render service):
+/// absolute `http(s)` with a host and no credentials; plain `http` in production only to
+/// loopback or when explicitly allowed.
+fn check_service_url(field: &str, url: &str, production: bool, allow_insecure: bool) -> Result<()> {
+    if url.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err(Error::config(format!(
+            "{field} must not contain whitespace"
+        )));
+    }
+    let Some((https, host)) = url_host(url) else {
+        return Err(Error::config(format!(
+            "{field} must be an http:// or https:// URL with a host and no credentials"
+        )));
+    };
+    if production && !https && !allow_insecure && !is_loopback_host(&host) {
+        return Err(Error::config(format!(
+            "{field} uses plain http to a non-loopback host, which is not permitted in production; use https or set allow_insecure_http"
+        )));
+    }
+    Ok(())
+}
+
+/// Background jobs (`[jobs]`): the workers and scheduler `corlith serve` runs, the queues
+/// they serve, how long finished jobs are kept and the limits on unfinished ones.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct JobsSettings {
+    /// Run workers and the scheduler inside `corlith serve`. Turn off to run them in
+    /// separate processes (`corlith jobs work`).
+    pub workers: bool,
+    /// The queues a worker serves, with how many of their jobs run at once in one process.
+    pub queues: std::collections::BTreeMap<String, usize>,
+    /// How often an idle queue looks for due jobs, in milliseconds.
+    pub poll_interval_ms: u64,
+    /// How long a claimed job is valid without renewal, in seconds.
+    pub lease_secs: u64,
+    /// How often running jobs renew their lease, in seconds (at most half the lease).
+    pub heartbeat_secs: u64,
+    /// How often schedules are checked, in seconds.
+    pub schedule_interval_secs: u64,
+    /// How often expired leases are recovered, in seconds.
+    pub recovery_interval_secs: u64,
+    /// On shutdown, how long running jobs may take to finish before they are handed back,
+    /// in seconds.
+    pub shutdown_grace_secs: u64,
+    /// How often the plugin maintenance schedule runs (releases that finished their soak
+    /// period are activated), in seconds.
+    pub maintenance_interval_secs: u64,
+    /// Attempts before a job is dead, unless the job says otherwise.
+    pub max_attempts: u32,
+    /// Wall-clock limit of one attempt, in seconds.
+    pub timeout_secs: u64,
+    /// Largest serialized payload anyone may enqueue.
+    pub max_payload_bytes: usize,
+    pub retention: JobRetentionSettings,
+    pub quotas: JobQuotaSettings,
+}
+
+/// How long finished jobs are kept (`[jobs.retention]`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct JobRetentionSettings {
+    pub succeeded_hours: u64,
+    pub dead_days: u64,
+    pub cancelled_hours: u64,
+    /// Most succeeded jobs kept per job type, whatever their age.
+    pub max_succeeded_per_type: u64,
+}
+
+/// Limits on unfinished jobs (`[jobs.quotas]`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct JobQuotaSettings {
+    /// Unfinished jobs one module may have at once.
+    pub module_max_pending: u64,
+    /// Unfinished jobs one sandboxed package may have at once.
+    pub package_max_pending: u64,
+    /// Largest payload a sandboxed package may enqueue, in bytes.
+    pub package_max_payload_bytes: usize,
+}
+
+impl Default for JobsSettings {
+    fn default() -> Self {
+        Self {
+            workers: true,
+            // `mail_resets`: password-reset requests have their own lane, so slow mail on
+            // `mail` never holds the workers that send them (eighth review Y1); four at once,
+            // so one slow relay transaction does not hold it either (ninth review Z2).
+            queues: [
+                ("default", 4),
+                ("mail", 2),
+                ("mail_resets", 4),
+                ("packages", 2),
+            ]
+            .into_iter()
+            .map(|(name, concurrency)| (name.to_owned(), concurrency))
+            .collect(),
+            poll_interval_ms: 1_000,
+            lease_secs: 60,
+            heartbeat_secs: 15,
+            schedule_interval_secs: 5,
+            recovery_interval_secs: 30,
+            shutdown_grace_secs: 30,
+            maintenance_interval_secs: 15,
+            max_attempts: 5,
+            timeout_secs: 300,
+            max_payload_bytes: 256 * 1024,
+            retention: JobRetentionSettings::default(),
+            quotas: JobQuotaSettings::default(),
+        }
+    }
+}
+
+impl Default for JobRetentionSettings {
+    fn default() -> Self {
+        Self {
+            succeeded_hours: 24,
+            dead_days: 30,
+            cancelled_hours: 24,
+            max_succeeded_per_type: 10_000,
+        }
+    }
+}
+
+impl Default for JobQuotaSettings {
+    fn default() -> Self {
+        Self {
+            module_max_pending: 100_000,
+            package_max_pending: 1_000,
+            package_max_payload_bytes: 64 * 1024,
+        }
+    }
+}
+
+/// The longest queue concurrency accepted.
+const MAX_QUEUE_CONCURRENCY: usize = 1_024;
+
+impl JobsSettings {
+    fn validate(&self) -> Result<()> {
+        if self.queues.is_empty() {
+            return Err(Error::config("jobs.queues must name at least one queue"));
+        }
+        for (name, concurrency) in &self.queues {
+            let valid = !name.is_empty()
+                && name.len() <= 64
+                && name.starts_with(|c: char| c.is_ascii_lowercase())
+                && name
+                    .chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
+            if !valid {
+                return Err(Error::config(format!(
+                    "jobs.queues: `{name}` must be lower-case snake_case, at most 64 characters"
+                )));
+            }
+            if *concurrency == 0 || *concurrency > MAX_QUEUE_CONCURRENCY {
+                return Err(Error::config(format!(
+                    "jobs.queues.{name} must be between 1 and {MAX_QUEUE_CONCURRENCY}"
+                )));
+            }
+        }
+        let positive = [
+            ("poll_interval_ms", self.poll_interval_ms),
+            ("lease_secs", self.lease_secs),
+            ("heartbeat_secs", self.heartbeat_secs),
+            ("schedule_interval_secs", self.schedule_interval_secs),
+            ("recovery_interval_secs", self.recovery_interval_secs),
+            ("maintenance_interval_secs", self.maintenance_interval_secs),
+            ("timeout_secs", self.timeout_secs),
+            ("max_attempts", u64::from(self.max_attempts)),
+            ("max_payload_bytes", self.max_payload_bytes as u64),
+            ("quotas.module_max_pending", self.quotas.module_max_pending),
+            (
+                "quotas.package_max_pending",
+                self.quotas.package_max_pending,
+            ),
+            (
+                "quotas.package_max_payload_bytes",
+                self.quotas.package_max_payload_bytes as u64,
+            ),
+        ];
+        if let Some((name, _)) = positive.iter().find(|(_, value)| *value == 0) {
+            return Err(Error::config(format!(
+                "jobs.{name} must be greater than zero"
+            )));
+        }
+        if self.heartbeat_secs * 2 > self.lease_secs {
+            return Err(Error::config(
+                "jobs.heartbeat_secs must be at most half of jobs.lease_secs",
+            ));
+        }
+        if self.max_attempts > 100 {
+            return Err(Error::config("jobs.max_attempts must be at most 100"));
+        }
+        let keep = [
+            ("succeeded_hours", self.retention.succeeded_hours),
+            ("dead_days", self.retention.dead_days),
+            ("cancelled_hours", self.retention.cancelled_hours),
+            (
+                "max_succeeded_per_type",
+                self.retention.max_succeeded_per_type,
+            ),
+        ];
+        if let Some((name, _)) = keep.iter().find(|(_, value)| *value == 0) {
+            return Err(Error::config(format!(
+                "jobs.retention.{name} must be greater than zero"
+            )));
+        }
+        Ok(())
+    }
+}
+
+/// Which backend `[cache]` builds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CacheBackendSetting {
+    /// Nothing is cached.
+    None,
+    /// This process only; correct for a single instance.
+    Memory,
+    /// The shared database only.
+    Database,
+    /// Memory in front of the database: correct for several instances (the default).
+    #[default]
+    Chain,
+}
+
+/// Tag-invalidated caching (`[cache]`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CacheSettings {
+    pub backend: CacheBackendSetting,
+    /// Memory tier: most entries.
+    pub memory_max_entries: u64,
+    /// Memory tier: most bytes.
+    pub memory_max_bytes: u64,
+    /// Memory tier: largest single entry, in bytes.
+    pub memory_max_entry_bytes: u64,
+    /// Chain backend: how long, in milliseconds, another instance's memory tier may serve an
+    /// entry after it was invalidated (0 checks the database on every read).
+    pub sync_interval_ms: u64,
+    /// How long a computation waits for another computing the same key, in milliseconds.
+    pub flight_timeout_ms: u64,
+    /// Pruning compacts tag versions older than this, in seconds.
+    pub tag_retention_secs: u64,
+    /// Cache the rendered props of public pages for anonymous visitors.
+    pub pages: bool,
+    /// How long a cached public page may be reused at most, in seconds.
+    pub page_ttl_secs: u32,
+    /// The longest `Cache-Control: max-age` public pages may carry, in seconds. 0 (the
+    /// default) tells every HTTP cache to revalidate: pages are never reused without
+    /// asking the server, so an unpublished page cannot linger in a browser.
+    pub page_http_max_age_secs: u32,
+    /// Every write moves the epoch that is part of every page's cache key, so the pages cached
+    /// before it can never be found again. They are deleted (at most this often, in seconds; 0:
+    /// whenever the epoch has moved) instead of waiting for the hourly prune, so a full database
+    /// tier never refuses new pages (fifth review V8).
+    pub page_evict_interval_secs: u64,
+}
+
+impl Default for CacheSettings {
+    fn default() -> Self {
+        Self {
+            backend: CacheBackendSetting::default(),
+            memory_max_entries: 10_000,
+            memory_max_bytes: 64 * 1024 * 1024,
+            memory_max_entry_bytes: 1024 * 1024,
+            sync_interval_ms: 1_000,
+            flight_timeout_ms: 10_000,
+            tag_retention_secs: 7 * 24 * 3600,
+            pages: true,
+            page_ttl_secs: 300,
+            page_http_max_age_secs: 0,
+            page_evict_interval_secs: 10,
+        }
+    }
+}
+
+impl CacheSettings {
+    fn validate(&self) -> Result<()> {
+        let positive = [
+            ("memory_max_entries", self.memory_max_entries),
+            ("memory_max_bytes", self.memory_max_bytes),
+            ("memory_max_entry_bytes", self.memory_max_entry_bytes),
+            ("flight_timeout_ms", self.flight_timeout_ms),
+            ("tag_retention_secs", self.tag_retention_secs),
+            ("page_ttl_secs", u64::from(self.page_ttl_secs)),
+        ];
+        if let Some((name, _)) = positive.iter().find(|(_, value)| *value == 0) {
+            return Err(Error::config(format!(
+                "cache.{name} must be greater than zero"
+            )));
+        }
+        if self.memory_max_entry_bytes > self.memory_max_bytes {
+            return Err(Error::config(
+                "cache.memory_max_entry_bytes must not exceed cache.memory_max_bytes",
+            ));
+        }
+        if self.page_http_max_age_secs > self.page_ttl_secs {
+            return Err(Error::config(
+                "cache.page_http_max_age_secs must not exceed cache.page_ttl_secs",
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Whether anyone may sign up for an account (`accounts.registration`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Registration {
+    /// Accounts are created by administrators only; the sign-up pages do not exist.
+    #[default]
+    Closed,
+    /// Anyone may sign up; the address is confirmed by mail before the account can be used.
+    Open,
+}
+
+/// Account self-service (`[accounts]`): public sign-up and password reset. Both send mail
+/// ([`MailSection`]); registration is off unless the site opens it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AccountSettings {
+    /// Public sign-up with email verification. Off by default; `open` needs a mail
+    /// transport (`mail.transport = "smtp"`).
+    pub registration: Registration,
+    /// Password reset by mail. On by default, and available only while a mail transport is
+    /// configured.
+    pub password_reset: bool,
+}
+
+impl Default for AccountSettings {
+    fn default() -> Self {
+        Self {
+            registration: Registration::Closed,
+            password_reset: true,
+        }
+    }
+}
+
+/// The `[mail]` section, as the settings file holds it. Its meaning (`MailSettings`) belongs
+/// to the `corlith-mail` crate, which depends on this one, so the kernel reads it from here
+/// and validates it at startup. The password is never shown (`Debug`, `Serialize`).
+#[derive(Clone, PartialEq, Default, Deserialize)]
+#[serde(transparent)]
+pub struct MailSection(serde_json::Map<String, serde_json::Value>);
+
+impl MailSection {
+    /// The section as a JSON object, for the mail crate to parse.
+    pub fn to_value(&self) -> serde_json::Value {
+        serde_json::Value::Object(self.0.clone())
+    }
+
+    /// The named setting, if present.
+    pub fn get(&self, key: &str) -> Option<&serde_json::Value> {
+        self.0.get(key)
+    }
+
+    fn redacted(&self) -> serde_json::Map<String, serde_json::Value> {
+        let mut map = self.0.clone();
+        if let Some(password) = map.get_mut("password") {
+            *password = serde_json::Value::String("[redacted]".to_owned());
+        }
+        map
+    }
+}
+
+impl std::fmt::Debug for MailSection {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("MailSection")
+            .field(&self.redacted())
+            .finish()
+    }
+}
+
+impl Serialize for MailSection {
+    fn serialize<S: serde::Serializer>(
+        &self,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        self.redacted().serialize(serializer)
+    }
+}
+
+/// The `[media]` section, as the settings file holds it. Its meaning (`MediaSettings`)
+/// belongs to the `corlith-media` crate, which depends on this one, so the kernel reads it
+/// from here and validates it at startup (unknown keys are refused there). The object
+/// store's secret key is never shown (`Debug`, `Serialize`).
+#[derive(Clone, PartialEq, Default, Deserialize)]
+#[serde(transparent)]
+pub struct MediaSection(serde_json::Map<String, serde_json::Value>);
+
+impl MediaSection {
+    /// The section as a JSON object, for the media crate to parse.
+    pub fn to_value(&self) -> serde_json::Value {
+        serde_json::Value::Object(self.0.clone())
+    }
+
+    /// The named setting, if present.
+    pub fn get(&self, key: &str) -> Option<&serde_json::Value> {
+        self.0.get(key)
+    }
+
+    fn redacted(&self) -> serde_json::Map<String, serde_json::Value> {
+        let mut map = self.0.clone();
+        if let Some(secret) = map
+            .get_mut("s3")
+            .and_then(serde_json::Value::as_object_mut)
+            .and_then(|s3| s3.get_mut("secret_access_key"))
+        {
+            *secret = serde_json::Value::String("[redacted]".to_owned());
+        }
+        map
+    }
+}
+
+impl std::fmt::Debug for MediaSection {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("MediaSection")
+            .field(&self.redacted())
+            .finish()
+    }
+}
+
+impl Serialize for MediaSection {
+    fn serialize<S: serde::Serializer>(
+        &self,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        self.redacted().serialize(serializer)
+    }
+}
+
+/// The complete, typed configuration of an installation.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct Settings {
+    pub app: AppSettings,
+    pub http: HttpSettings,
+    pub database: DatabaseSettings,
+    pub plugins: PluginSettings,
+    pub assets: AssetSettings,
+    pub storage: StorageSettings,
+    pub ai: AiSettings,
+    pub ssr: SsrSettings,
+    pub jobs: JobsSettings,
+    pub cache: CacheSettings,
+    pub accounts: AccountSettings,
+    pub mail: MailSection,
+    pub text: TextSettings,
+    /// Files and media (`corlith_kernel::media`); the local files directory is
+    /// `storage.files_dir`.
+    pub media: MediaSection,
+    /// The web API (`corlith_kernel::api`).
+    pub api: ApiSettings,
+}
+
+/// The web API (`[api]`; see `corlith_kernel::api` and `docs/guide/web-api.md`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ApiSettings {
+    /// Whether `/api/v1/…` answers at all. Off by default: the API is a second way in, so
+    /// a site opens it deliberately (tokens can be made either way).
+    pub enabled: bool,
+    /// Origins (`https://app.example.org`) whose pages may call the API from a browser with
+    /// a token. Empty (the default): no cross-origin calls. `*` is refused, and the session
+    /// cookie is never accepted from another origin. Checked at startup by the kernel.
+    pub cors_origins: Vec<String>,
+    /// Requests per minute one credential (an API token, or a signed-in session's account)
+    /// may make, per server process.
+    pub requests_per_minute: u32,
+    /// Requests per minute one client address (IPv4 address or IPv6 /64) may make, whatever
+    /// credentials it uses, per server process.
+    pub client_requests_per_minute: u32,
+    /// Largest request body the API reads, in bytes (at most the site's body limit).
+    pub max_body_bytes: usize,
+}
+
+impl Default for ApiSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            cors_origins: Vec::new(),
+            requests_per_minute: 600,
+            client_requests_per_minute: 1200,
+            max_body_bytes: 1024 * 1024,
+        }
+    }
+}
+
+impl ApiSettings {
+    fn validate(&self) -> Result<()> {
+        if self.requests_per_minute == 0 || self.client_requests_per_minute == 0 {
+            return Err(Error::config(
+                "api.requests_per_minute and api.client_requests_per_minute must be greater than zero",
+            ));
+        }
+        if !(1024..=64 * 1024 * 1024).contains(&self.max_body_bytes) {
+            return Err(Error::config(
+                "api.max_body_bytes must be from 1 KiB to 64 MiB",
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Text formats (`[text]`; see `corlith_kernel::text`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct TextSettings {
+    /// Hosts (`name` or `name:port`, lower case) whose HTTPS images formatted text may
+    /// show besides the site's own. They are added to the content security policy's
+    /// `img-src`, and a text format may allow images only from hosts listed here. Empty
+    /// (the default): images only from the site itself.
+    pub image_hosts: Vec<String>,
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        Self {
+            name: brand::NAME.to_owned(),
+            base_url: "http://localhost:8080".to_owned(),
+            environment: Environment::Development,
+            secret_key: String::new(),
+            allow_insecure_base_url: false,
+        }
+    }
+}
+
+impl Default for HttpSettings {
+    fn default() -> Self {
+        Self {
+            bind: "127.0.0.1:8080".to_owned(),
+            trusted_proxies: Vec::new(),
+            trust_public_proxy_ranges: false,
+            trust_wide_internal_proxy_ranges: false,
+            behind_proxy: None,
+        }
+    }
+}
+
+impl Default for DatabaseSettings {
+    fn default() -> Self {
+        Self {
+            url: "sqlite://storage/corlith.db".to_owned(),
+            max_connections: 10,
+            connect_timeout_secs: 10,
+            owner_url: None,
+            runtime_role: None,
+        }
+    }
+}
+
+impl Default for PluginSettings {
+    fn default() -> Self {
+        Self {
+            install_gate: InstallGateSetting::StageSecurityCritical,
+            dir: PathBuf::from("storage/plugins"),
+            allow_unsigned: false,
+            trusted_keys: Vec::new(),
+            revoked_keys: Vec::new(),
+            fuel_per_call: 500_000_000,
+            max_memory_bytes: 64 * 1024 * 1024,
+            call_timeout_ms: 2_000,
+            release_age: ReleaseAgeSettings::default(),
+            ledger_key: None,
+            allow_unauthenticated_ledger: false,
+        }
+    }
+}
+
+impl Default for AssetSettings {
+    fn default() -> Self {
+        Self {
+            build_dir: PathBuf::from("public/build"),
+            dev_server_url: None,
+        }
+    }
+}
+
+impl Default for StorageSettings {
+    fn default() -> Self {
+        Self {
+            files_dir: PathBuf::from("storage/files"),
+        }
+    }
+}
+
+impl Settings {
+    /// Settings that are set but have no effect (to be reported at startup).
+    pub fn ignored(&self) -> Vec<&'static str> {
+        let mut ignored = Vec::new();
+        if !self.app.secret_key.is_empty() {
+            ignored.push("app.secret_key");
+        }
+        ignored
+    }
+
+    /// Load from `corlith.toml` in the working directory (if present) and the environment.
+    pub fn load() -> Result<Self> {
+        Self::load_from(Path::new(brand::SETTINGS_FILE))
+    }
+
+    /// Load from a specific file (which may be absent) and the environment.
+    pub fn load_from(file: &Path) -> Result<Self> {
+        Self::figment(file)
+            .merge(Env::prefixed(brand::ENV_PREFIX).split("__"))
+            .extract_checked()
+    }
+
+    fn figment(file: &Path) -> Figment {
+        Figment::from(Serialized::defaults(Settings::default())).merge(Toml::file(file))
+    }
+
+    /// Reject configurations that are unsafe or unusable.
+    pub fn validate(&self) -> Result<()> {
+        if self.app.base_url.ends_with('/') {
+            return Err(Error::config("app.base_url must not end with a slash"));
+        }
+        if self.database.url.is_empty() {
+            return Err(Error::config("database.url is required"));
+        }
+        if self.database.max_connections == 0 || self.database.connect_timeout_secs == 0 {
+            return Err(Error::config(
+                "database.max_connections and database.connect_timeout_secs must be greater than zero",
+            ));
+        }
+        if self.plugins.fuel_per_call == 0
+            || self.plugins.max_memory_bytes == 0
+            || self.plugins.call_timeout_ms == 0
+        {
+            return Err(Error::config("plugin limits must be greater than zero"));
+        }
+        self.database.validate_roles()?;
+        self.plugins.release_age.validate()?;
+        if let Some(key) = &self.plugins.ledger_key {
+            let key = key.expose().trim();
+            if key.len() < 64
+                || key.len() % 2 != 0
+                || !key.bytes().all(|byte| byte.is_ascii_hexdigit())
+            {
+                return Err(Error::config(
+                    "plugins.ledger_key must be at least 64 hexadecimal digits (corlith plugin ledger-key generate makes one)",
+                ));
+            }
+        }
+        for key in &self.plugins.revoked_keys {
+            let key = key.trim();
+            if key.len() != 64 || !key.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+                return Err(Error::config(format!(
+                    "plugins.revoked_keys: `{key}` is not a publisher key (64 hex digits)"
+                )));
+            }
+        }
+        self.http.validate_proxies()?;
+        let production = self.app.environment.is_production();
+        self.ai.validate(production)?;
+        self.ssr.validate(production)?;
+        self.jobs.validate()?;
+        self.cache.validate()?;
+        self.api.validate()?;
+        if production {
+            // The built-in defaults describe a developer machine; production must say
+            // where it runs and which database it uses.
+            let defaults = Settings::default();
+            if self.app.base_url == defaults.app.base_url {
+                return Err(Error::config(
+                    "app.base_url must be set in production (CORLITH_APP__BASE_URL): the \
+                     public URL of the site",
+                ));
+            }
+            if self.database.is_memory_sqlite() {
+                return Err(Error::config(
+                    "database.url must not be an in-memory SQLite database in production: \
+                     its data would be lost when the server stops",
+                ));
+            }
+            if self.plugins.allow_unsigned {
+                return Err(Error::config(
+                    "plugins.allow_unsigned is not permitted in production",
+                ));
+            }
+            if self.assets.dev_server_url.is_some() {
+                return Err(Error::config(
+                    "assets.dev_server_url is not permitted in production",
+                ));
+            }
+            self.http.proxy_decision()?;
+            if !self.app.base_url.starts_with("https://") && !self.app.allow_insecure_base_url {
+                return Err(Error::config(
+                    "app.base_url must be an https:// URL in production: password-reset and \
+                     sign-up links are built from it and carry one-time tokens, which anyone on \
+                     the path could read and redeem over plain http. Serve the site over https, \
+                     or set app.allow_insecure_base_url = true to accept that risk",
+                ));
+            }
+            if let Some(key) = &self.plugins.ledger_key
+                && is_placeholder_key(key.expose().trim())
+            {
+                return Err(Error::config(
+                    "plugins.ledger_key is a throwaway key published for the end-to-end test \
+                     stacks, not a secret: generate a real one with corlith plugin ledger-key \
+                     generate",
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Ledger keys published in this repository for throwaway test stacks (the end-to-end compose
+/// files used to carry this one; `cargo xtask e2e` now generates a key per run): anyone can
+/// read them, so they never authenticate a production ledger (seventh review X12).
+pub const PUBLISHED_TEST_LEDGER_KEYS: &[&str] =
+    &["e2e0e2e0e2e0e2e0e2e0e2e0e2e0e2e0e2e0e2e0e2e0e2e0e2e0e2e0e2e0e2e0"];
+
+/// Whether `key` is one of the [`PUBLISHED_TEST_LEDGER_KEYS`] (in any letter case).
+fn is_placeholder_key(key: &str) -> bool {
+    PUBLISHED_TEST_LEDGER_KEYS
+        .iter()
+        .any(|published| published.eq_ignore_ascii_case(key))
+}
+
+trait ExtractChecked {
+    fn extract_checked(self) -> Result<Settings>;
+}
+
+impl ExtractChecked for Figment {
+    fn extract_checked(self) -> Result<Settings> {
+        let settings: Settings = self
+            .extract()
+            .map_err(|error| Error::config(error.to_string()))?;
+        settings.validate()?;
+        Ok(settings)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn from_toml(toml: &str) -> Result<Settings> {
+        Figment::from(Serialized::defaults(Settings::default()))
+            .merge(Toml::string(toml))
+            .extract_checked()
+    }
+
+    #[test]
+    fn the_media_section_is_read_and_its_secret_never_shown() {
+        let settings = from_toml(
+            "[media]\npublic_backend = \"s3\"\n[media.s3]\nendpoint = \"http://127.0.0.1:9\"\n\
+             secret_access_key = \"hunter2\"\n",
+        )
+        .expect("loads");
+        assert_eq!(
+            settings.media.get("public_backend"),
+            Some(&serde_json::json!("s3"))
+        );
+        assert_eq!(
+            settings.media.to_value()["s3"]["secret_access_key"],
+            "hunter2"
+        );
+        let shown = format!("{settings:?} {}", serde_json::json!(settings));
+        assert!(!shown.contains("hunter2"), "{shown}");
+        assert!(shown.contains("http://127.0.0.1:9"));
+    }
+
+    #[test]
+    fn the_api_is_off_by_default_and_its_bounds_are_checked() {
+        let settings = Settings::default();
+        assert!(!settings.api.enabled);
+        assert!(settings.api.cors_origins.is_empty());
+        let settings =
+            from_toml("[api]\nenabled = true\ncors_origins = [\"https://app.example.org\"]\n")
+                .expect("loads");
+        assert!(settings.api.enabled);
+        for bad in [
+            "[api]\nrequests_per_minute = 0\n",
+            "[api]\nclient_requests_per_minute = 0\n",
+            "[api]\nmax_body_bytes = 10\n",
+            "[api]\nunknown_key = 1\n",
+        ] {
+            assert!(from_toml(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn defaults_are_valid_for_development() {
+        let settings = Settings::default();
+        settings.validate().expect("defaults validate");
+        assert!(
+            !settings.plugins.allow_unsigned,
+            "unsigned plugins must be opt-in"
+        );
+        assert_eq!(settings.app.name, brand::NAME);
+        assert!(!settings.app.environment.is_production());
+    }
+
+    #[test]
+    fn file_values_override_defaults() {
+        let settings = from_toml(
+            r#"
+            [app]
+            name = "My Site"
+            [database]
+            max_connections = 3
+            [ai]
+            model = "some-model"
+            "#,
+        )
+        .expect("loads");
+        assert_eq!(settings.app.name, "My Site");
+        assert_eq!(settings.database.max_connections, 3);
+        assert_eq!(settings.ai.model.as_deref(), Some("some-model"));
+        assert_eq!(settings.http, HttpSettings::default());
+    }
+
+    #[test]
+    fn missing_file_falls_back_to_defaults() {
+        let settings = Settings::figment(Path::new("does-not-exist.toml"))
+            .extract_checked()
+            .expect("loads");
+        assert_eq!(settings.storage, StorageSettings::default());
+        assert_eq!(settings.assets, AssetSettings::default());
+    }
+
+    #[test]
+    fn rejects_malformed_values() {
+        assert!(matches!(
+            from_toml("[database]\nmax_connections = \"many\""),
+            Err(Error::Config(_))
+        ));
+        assert!(from_toml("[app]\nbase_url = \"http://x/\"").is_err());
+        assert!(from_toml("[database]\nurl = \"\"").is_err());
+        assert!(from_toml("[database]\nmax_connections = 0").is_err());
+        assert!(from_toml("[database]\nconnect_timeout_secs = 0").is_err());
+        assert_eq!(Settings::default().database.connect_timeout_secs, 10);
+        assert!(from_toml("[plugins]\nfuel_per_call = 0").is_err());
+        assert!(from_toml("[plugins]\nmax_memory_bytes = 0").is_err());
+        assert!(from_toml("[plugins]\ncall_timeout_ms = 0").is_err());
+    }
+
+    #[test]
+    fn ai_provider_settings() {
+        let settings = from_toml(
+            "[ai]\nprovider = \"openai_compatible\"\nbase_url = \" http://127.0.0.1:11434/v1 \"\nmodel = \"qwen\"\ntool_calling = \"prompted\"\ntimeout_secs = 30\nmax_retries = 1",
+        )
+        .expect("loads");
+        assert_eq!(settings.ai.provider, AiProvider::OpenaiCompatible);
+        assert_eq!(settings.ai.tool_calling, AiToolCalling::Prompted);
+        assert_eq!(settings.ai.base_url(), Some("http://127.0.0.1:11434/v1"));
+        assert_eq!(settings.ai.api_key(), None);
+        assert_eq!(settings.ai.timeout_secs, Some(30));
+        assert_eq!(settings.ai.max_retries, Some(1));
+        assert_eq!(AiSettings::default().provider, AiProvider::Anthropic);
+        assert_eq!(AiSettings::default().tool_calling, AiToolCalling::Native);
+
+        for bad in [
+            "[ai]\nprovider = \"openai_compatible\"\nmodel = \"m\"",
+            "[ai]\nprovider = \"openai_compatible\"\napi_key = \"k\"",
+            "[ai]\nprovider = \"nope\"",
+            "[ai]\ntimeout_secs = 0",
+            "[ai]\nbase_url = \"ftp://x\"",
+            "[ai]\nbase_url = \"http://user:pw@x\"",
+            "[ai]\nbase_url = \"http://\"",
+            "[ai]\nbase_url = \"http://[::1\"",
+            "[ai]\nbase_url = \"http://a b\"",
+        ] {
+            let error = from_toml(bad).expect_err(bad);
+            assert!(matches!(error, Error::Config(_)), "{bad}: {error}");
+        }
+        // Unconfigured openai_compatible is simply disabled, not an error.
+        assert!(from_toml("[ai]\nprovider = \"openai_compatible\"").is_ok());
+    }
+
+    /// The settings production requires, as TOML.
+    const PRODUCTION: &str = "[app]\nenvironment = \"production\"\nbase_url = \"https://site.example\"\n\
+         [database]\nurl = \"postgres://u:p@db.internal/site\"\n\
+         [http]\nbind = \"0.0.0.0:8080\"\nbehind_proxy = false\n";
+
+    #[test]
+    fn production_refuses_plain_http_to_remote_services() {
+        let base = PRODUCTION;
+        for ok in [
+            "[ai]\nbase_url = \"https://models.example/v1\"",
+            "[ai]\nbase_url = \"http://127.0.0.1:8000/v1\"",
+            "[ai]\nbase_url = \"http://localhost:8000/v1\"",
+            "[ai]\nbase_url = \"http://[::1]:8000/v1\"",
+            "[ai]\nbase_url = \"http://gpu.internal/v1\"\nallow_insecure_http = true",
+            "[ssr]\nenabled = true",
+            "[ssr]\nenabled = true\nurl = \"http://render.internal:13714\"\nallow_insecure_http = true",
+            "[ssr]\nurl = \"http://render.internal:13714\"",
+        ] {
+            assert!(from_toml(&format!("{base}{ok}")).is_ok(), "{ok}");
+        }
+        for bad in [
+            "[ai]\nbase_url = \"http://gpu.internal/v1\"",
+            "[ai]\nbase_url = \"http://127.0.0.1.example/v1\"",
+            "[ssr]\nenabled = true\nurl = \"http://render.internal:13714\"",
+        ] {
+            let error = from_toml(&format!("{base}{bad}")).expect_err(bad);
+            assert!(error.to_string().contains("plain http"), "{bad}: {error}");
+        }
+        // Development accepts plain http anywhere.
+        assert!(from_toml("[ai]\nbase_url = \"http://gpu.internal/v1\"").is_ok());
+    }
+
+    #[test]
+    fn ssr_settings() {
+        let settings = Settings::default();
+        assert!(!settings.ssr.enabled);
+        assert_eq!(settings.ssr.url, "http://127.0.0.1:13714");
+        for bad in [
+            "[ssr]\nenabled = true\ntimeout_ms = 0",
+            "[ssr]\nenabled = true\nmax_response_bytes = 0",
+            "[ssr]\nenabled = true\nfailure_threshold = 0",
+            "[ssr]\nenabled = true\nurl = \"127.0.0.1:13714\"",
+        ] {
+            assert!(from_toml(bad).is_err(), "{bad}");
+        }
+        assert!(is_loopback_host("[::1]"));
+        assert!(is_loopback_host("LOCALHOST"));
+        assert!(is_loopback_host("127.8.0.1"));
+        assert!(!is_loopback_host("example.com"));
+    }
+
+    /// Owner decision (third review, design decision 1): upgrades stay automatic except for
+    /// security-critical plugins, whose upgrades are staged for approval by default.
+    #[test]
+    fn upgrades_of_security_critical_plugins_are_staged_by_default() {
+        assert_eq!(
+            PluginSettings::default().install_gate,
+            InstallGateSetting::StageSecurityCritical
+        );
+        assert_eq!(
+            InstallGateSetting::default(),
+            InstallGateSetting::StageSecurityCritical
+        );
+        for (text, setting) in [
+            ("\"auto\"", InstallGateSetting::Auto),
+            (
+                "\"stage_security_critical\"",
+                InstallGateSetting::StageSecurityCritical,
+            ),
+            ("\"stage_all\"", InstallGateSetting::StageAll),
+        ] {
+            assert_eq!(
+                serde_json::from_str::<InstallGateSetting>(text).expect("parses"),
+                setting
+            );
+        }
+    }
+
+    /// `plugins.release_age`: a soak period of 24 hours by default, validated at load.
+    #[test]
+    fn release_age_defaults_and_is_validated() {
+        let defaults = Settings::default().plugins.release_age;
+        assert_eq!(defaults.minimum_hours, 24);
+        assert_eq!(defaults.undated, UndatedReleaseSetting::SoakFromArrival);
+        assert!(defaults.overrides.is_empty() && defaults.registry_keys.is_empty());
+        let key = "ab".repeat(32);
+        let good = format!(
+            "[plugins.release_age]\nminimum_hours = 48\nundated = \"review\"\n\
+             registry_keys = [\"{key}\"]\n[plugins.release_age.overrides]\nfast = 0\nslow_one = 72"
+        );
+        let settings = from_toml(&good).expect("valid");
+        let age = settings.plugins.release_age;
+        assert_eq!(age.minimum_hours, 48);
+        assert_eq!(age.undated, UndatedReleaseSetting::Review);
+        assert_eq!(age.overrides.get("slow_one"), Some(&72));
+        for bad in [
+            "[plugins.release_age]\nminimum_hours = 100000",
+            "[plugins.release_age]\nundated = \"sometimes\"",
+            "[plugins.release_age]\nregistry_keys = [\"abc\"]",
+            "[plugins.release_age.overrides]\n\"Not An Id\" = 1",
+            "[plugins.release_age.overrides]\nfast = 100000",
+        ] {
+            assert!(from_toml(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn production_enforces_safety() {
+        let base = PRODUCTION;
+        assert!(from_toml(base).is_ok());
+        // Required settings left at their development defaults are named.
+        let error =
+            from_toml("[app]\nenvironment = \"production\"\n[database]\nurl = \"postgres://x/y\"")
+                .expect_err("no base url");
+        assert!(
+            error.to_string().contains("app.base_url must be set"),
+            "{error}"
+        );
+        // The default database (a SQLite file) is fine in production; an in-memory one,
+        // whose data the next restart loses, is not.
+        let production = "[app]\nenvironment = \"production\"\nbase_url = \"https://s.example\"\n\
+             [http]\nbind = \"0.0.0.0:8080\"\nbehind_proxy = false";
+        let settings = from_toml(production).expect("the default SQLite file");
+        assert_eq!(settings.database.url, "sqlite://storage/corlith.db");
+        // Third review T15: every spelling of an in-memory database is one.
+        for memory in [
+            "sqlite::memory:",
+            "sqlite://x.db?mode=memory",
+            "sqlite:",
+            "sqlite://",
+            "sqlite:x.db?vfs=memdb",
+            "SQLITE::MEMORY:",
+            "sqlite://x.db?cache=shared&Mode=Memory",
+        ] {
+            let error = from_toml(&format!("{production}\n[database]\nurl = \"{memory}\""))
+                .expect_err("in-memory SQLite");
+            assert!(error.to_string().contains("in-memory SQLite"), "{error}");
+            // Development and tests may use one.
+            assert!(from_toml(&format!("[database]\nurl = \"{memory}\"")).is_ok());
+        }
+        for file in ["sqlite://storage/corlith.db", "sqlite:data.db?mode=rwc"] {
+            from_toml(&format!("{production}\n[database]\nurl = \"{file}\""))
+                .expect("a database file");
+        }
+        // The unused secret key is neither required nor a control; setting it is reported.
+        let with_key = from_toml(&base.replace("[app]\n", "[app]\nsecret_key = \"short\"\n"))
+            .expect("a short key is irrelevant");
+        assert_eq!(with_key.ignored(), ["app.secret_key"]);
+        assert!(Settings::default().ignored().is_empty());
+        assert!(from_toml(&format!("{base}[plugins]\nallow_unsigned = true")).is_err());
+        assert!(
+            from_toml(&format!(
+                "{base}[assets]\ndev_server_url = \"http://localhost:5173\""
+            ))
+            .is_err()
+        );
+    }
+
+    /// Sixth review W6, seventh review X7: a production start with no trusted proxy may be
+    /// behind a proxy it does not know, so every visitor would share one client identity:
+    /// refused on every bind unless `http.behind_proxy = false` says otherwise.
+    #[test]
+    fn w6_production_on_an_internal_bind_needs_a_proxy_decision() {
+        let base = "[app]\nenvironment = \"production\"\nbase_url = \"https://site.example\"\n";
+        for bind in [
+            "127.0.0.1:8080",
+            "localhost:8080",
+            "[::1]:8080",
+            "10.0.0.5:8080",
+            "172.16.3.4:80",
+            "192.168.1.2:80",
+            "169.254.1.1:80",
+            "[fd00::1]:80",
+            "[fe80::1]:80",
+        ] {
+            let error = from_toml(&format!("{base}[http]\nbind = \"{bind}\""))
+                .expect_err("an internal bind with no trusted proxy");
+            let message = error.to_string();
+            assert!(
+                message.contains("http.trusted_proxies") && message.contains("http.behind_proxy"),
+                "{bind}: {message}"
+            );
+            // Named proxies, or an explicit `false`, are the two ways out.
+            from_toml(&format!(
+                "{base}[http]\nbind = \"{bind}\"\ntrusted_proxies = [\"10.0.0.0/16\"]"
+            ))
+            .expect("trusted proxies");
+            from_toml(&format!(
+                "{base}[http]\nbind = \"{bind}\"\nbehind_proxy = false"
+            ))
+            .expect("explicitly not behind a proxy");
+            // `true` without naming the proxy does not answer the question.
+            assert!(
+                from_toml(&format!(
+                    "{base}[http]\nbind = \"{bind}\"\nbehind_proxy = true"
+                ))
+                .is_err(),
+                "{bind}"
+            );
+            // Development is not affected.
+            from_toml(&format!("[http]\nbind = \"{bind}\"")).expect("development");
+        }
+        // Seventh review X7: a wildcard or public bind cannot be told apart from one behind a
+        // proxy (a container listens on `0.0.0.0` behind one), so it needs the decision too.
+        for bind in [
+            "0.0.0.0:8080",
+            "[::]:8080",
+            "203.0.113.5:443",
+            "[2001:db8::1]:443",
+        ] {
+            let error = from_toml(&format!("{base}[http]\nbind = \"{bind}\""))
+                .expect_err("no proxy decision");
+            assert!(error.to_string().contains("http.behind_proxy"), "{error}");
+            from_toml(&format!(
+                "{base}[http]\nbind = \"{bind}\"\nbehind_proxy = false"
+            ))
+            .expect("explicitly not behind a proxy");
+        }
+    }
+
+    #[test]
+    fn jobs_and_cache_defaults_are_safe_and_validated() {
+        let settings = Settings::default();
+        assert!(settings.jobs.workers);
+        assert_eq!(settings.jobs.queues.get("default"), Some(&4));
+        assert_eq!(settings.jobs.queues.get("mail_resets"), Some(&4));
+        assert_eq!(settings.jobs.retention.max_succeeded_per_type, 10_000);
+        assert_eq!(settings.cache.backend, CacheBackendSetting::Chain);
+        assert!(settings.cache.pages);
+        assert_eq!(settings.cache.page_http_max_age_secs, 0);
+        let parsed = from_toml(
+            "[jobs]\nworkers = false\n[jobs.queues]\nmail = 3\n[jobs.retention]\ndead_days = 7\n\
+             [cache]\nbackend = \"memory\"\npage_ttl_secs = 120\npage_http_max_age_secs = 60",
+        )
+        .expect("valid");
+        assert!(!parsed.jobs.workers);
+        // Settings layer: a queue named in the file overrides that queue only.
+        assert_eq!(parsed.jobs.queues.get("mail"), Some(&3));
+        assert_eq!(parsed.jobs.queues.get("default"), Some(&4));
+        assert_eq!(parsed.jobs.retention.dead_days, 7);
+        assert_eq!(parsed.jobs.retention.succeeded_hours, 24);
+        assert_eq!(parsed.cache.backend, CacheBackendSetting::Memory);
+        for bad in [
+            "[jobs.queues]\nBad = 1",
+            "[jobs.queues]\ndefault = 0",
+            "[jobs.queues]\ndefault = 100000",
+            "[jobs]\nlease_secs = 0",
+            "[jobs]\nlease_secs = 10\nheartbeat_secs = 6",
+            "[jobs]\nmax_attempts = 1000",
+            "[jobs]\nmax_attempts = 0",
+            "[jobs.retention]\ndead_days = 0",
+            "[jobs.quotas]\nmodule_max_pending = 0",
+            "[cache]\nbackend = \"redis\"",
+            "[cache]\npage_ttl_secs = 0",
+            "[cache]\nmemory_max_entry_bytes = 100000000",
+            "[cache]\npage_ttl_secs = 10\npage_http_max_age_secs = 11",
+        ] {
+            let error = from_toml(bad).expect_err(bad);
+            assert!(matches!(error, Error::Config(_)), "{bad}: {error}");
+        }
+    }
+    #[test]
+    fn trusted_proxies_parse_and_match() {
+        let net = |text: &str| IpNetwork::parse(text).expect(text);
+        let ip = |text: &str| text.parse::<std::net::IpAddr>().expect(text);
+        assert!(net("10.0.0.0/8").contains(ip("10.200.1.2")));
+        assert!(!net("10.0.0.0/8").contains(ip("11.0.0.1")));
+        assert!(net("10.0.0.5").contains(ip("10.0.0.5")));
+        assert!(!net("10.0.0.5").contains(ip("10.0.0.6")));
+        assert!(
+            net("10.0.0.5").contains(ip("::ffff:10.0.0.5")),
+            "mapped IPv4"
+        );
+        assert!(net("::ffff:10.0.0.5").contains(ip("10.0.0.5")));
+        assert!(net("fd00::/8").contains(ip("fd12::1")));
+        assert!(!net("fd00::/8").contains(ip("fe80::1")));
+        assert!(!net("10.0.0.0/8").contains(ip("fd00::1")));
+        assert!(net("0.0.0.0/0").contains(ip("1.2.3.4")));
+        assert!(net("::/0").contains(ip("2001:db8::1")));
+        for bad in [
+            "",
+            "10.0.0.0/33",
+            "fd00::/129",
+            "10.0.0.0/x",
+            "example.com",
+            "10.0.0/8",
+        ] {
+            assert!(IpNetwork::parse(bad).is_err(), "{bad}");
+        }
+        assert!(
+            HttpSettings::default().trusted_proxies.is_empty(),
+            "no proxy is trusted by default"
+        );
+        let settings =
+            from_toml("[http]\ntrusted_proxies = [\"10.0.0.0/16\", \"::1\"]").expect("valid");
+        assert_eq!(settings.http.trusted_proxy_networks().len(), 2);
+        let error =
+            from_toml("[http]\ntrusted_proxies = [\"proxy.internal\"]").expect_err("refused");
+        assert!(
+            error.to_string().contains("http.trusted_proxies"),
+            "{error}"
+        );
+    }
+}

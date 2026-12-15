@@ -1,0 +1,10 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 02aace3601d71fe3e9afafef0235fa391ce3a725a4a00a9a4ae9eebd73308334 # shrinks to input = "<javascript:]]>"
+cc cf91c8599a3c10e635a35afcdb2b81d2486737aeeba001e64b41cc5bcffdabe9 # shrinks to input = "https://x.test/", max_input = 15, extra = 37, depth = 1, elements = 3
+cc d579f39054f6a6541af8725ce28ad2fbf34362e5c4763c45f1460ac36edc5dcc # shrinks to input = "captioncolgroupcolgroupimgfigure srcset=colgroupfigureannotation-xmlfigure;tbody/>spanem<--\0<ul href=]]>\u{1}><=<__proto__", keep = 91
+cc ab4f251f162cec5079efa824807000db70d6c94b0814e2813e8c8422bf742b8e # shrinks to input = "<\n\n<", max_input = 4, extra = 19, depth = 1, elements = 1

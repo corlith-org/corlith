@@ -1,0 +1,556 @@
+//! The upload pipeline.
+//!
+//! In order, nothing stored until every check passed:
+//!
+//! 1. the body is streamed to a private temporary directory, counting bytes (the size
+//!    limit is enforced while streaming) and hashing;
+//! 2. the type is sniffed from the bytes ([`sniff`](crate::sniff)); it must be supported
+//!    and allowed, match the declared type (if one was given) and the file-name
+//!    extension; dangerous content is refused outright; SVG must pass the SVG check;
+//! 3. the scanner and the `file.scan` hook run ([`scan`](crate::scan));
+//! 4. images: dimensions, container structure (frames) and the working set are checked
+//!    before decoding (bomb limits, then the policy's maximum), then the image is
+//!    normalised (metadata stripped, orientation applied, animation flattened unless
+//!    kept), all within the image work limits ([`work`](crate::work));
+//! 5. duplicates of the same signed-in owner with the same visibility are reused or
+//!    refused, by policy (never across owners or visibility, never for anonymous
+//!    uploads);
+//! 6. the record is inserted under the quotas, then the bytes are stored under a key
+//!    derived from the new file's id (never from the file name).
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use corlith_core::{Error, HookBus, Result};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
+use uuid::Uuid;
+
+use crate::files::{FileRecord, FileStatus, FileStore, Quotas, Visibility};
+use crate::image::{Animation, ImageLimits, RasterFormat};
+use crate::key::StorageKey;
+use crate::scan::{self, ScanSubject, Scanner};
+use crate::sniff::{self, SNIFF_BYTES, Sniffed};
+use crate::storage::{Storage, StorageRegistry};
+use crate::work::{ClientKey, ImageWork, ImageWorkLimits, Requester};
+use crate::{filename, image, svg};
+
+/// What to do when the same owner uploads the same content again, with the same
+/// visibility. Anonymous uploads are never treated as duplicates.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DuplicatePolicy {
+    /// Store it again.
+    Allow,
+    /// Return the existing file instead.
+    #[default]
+    Reuse,
+    /// Refuse the upload.
+    Reject,
+}
+
+/// Rules for one kind of upload (a field's settings narrow them further).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct UploadPolicy {
+    pub max_bytes: u64,
+    /// MIME types accepted; a subset of [`sniff::SUPPORTED`].
+    pub allowed_types: Vec<String>,
+    pub image: ImageLimits,
+    /// Largest displayed image, besides the bomb limits in `image`.
+    pub max_width: Option<u32>,
+    pub max_height: Option<u32>,
+    /// Re-encode images to drop EXIF (with GPS), XMP and comments and to apply the
+    /// orientation. On by default; off keeps the uploaded bytes exactly.
+    pub strip_metadata: bool,
+    pub duplicates: DuplicatePolicy,
+}
+
+impl Default for UploadPolicy {
+    fn default() -> Self {
+        Self {
+            max_bytes: 20 * 1024 * 1024,
+            allowed_types: [
+                "image/jpeg",
+                "image/png",
+                "image/gif",
+                "image/webp",
+                "application/pdf",
+                "text/plain",
+            ]
+            .map(str::to_owned)
+            .to_vec(),
+            image: ImageLimits::default(),
+            max_width: None,
+            max_height: None,
+            strip_metadata: true,
+            duplicates: DuplicatePolicy::default(),
+        }
+    }
+}
+
+impl UploadPolicy {
+    /// Refuse a policy that allows unsupported types or nothing at all.
+    pub fn validate(&self) -> Result<()> {
+        if self.max_bytes == 0 {
+            return Err(Error::config(
+                "an upload policy must allow at least one byte",
+            ));
+        }
+        if self.allowed_types.is_empty() {
+            return Err(Error::config(
+                "an upload policy must allow at least one type",
+            ));
+        }
+        if let Some(unsupported) = self
+            .allowed_types
+            .iter()
+            .find(|mime| sniff::supported(mime).is_none())
+        {
+            return Err(Error::config(format!(
+                "`{unsupported}` cannot be allowed for uploads"
+            )));
+        }
+        Ok(())
+    }
+
+    fn allows(&self, mime: &str) -> bool {
+        self.allowed_types
+            .iter()
+            .any(|allowed| sniff::canonical(allowed) == mime)
+    }
+}
+
+/// Who uploads what.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UploadRequest {
+    /// As sent by the client; only sanitized for display, never used as a path.
+    pub filename: String,
+    /// The client's `Content-Type`, if any.
+    pub declared_type: Option<String>,
+    pub owner_id: Option<Uuid>,
+    /// Who is uploading, for an anonymous upload: the peer address's key
+    /// ([`ClientKey::from_ip`]), so one anonymous client cannot take every image slot meant
+    /// for anonymous uploads. `ClientKey::Unknown` puts the upload with every other
+    /// client whose address is not known.
+    pub client: ClientKey,
+    pub visibility: Visibility,
+}
+
+/// The stored file, and whether it is an earlier upload reused as a duplicate.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Upload {
+    pub file: FileRecord,
+    pub duplicate: bool,
+}
+
+/// Uploads, storage and records together. Cheap to clone.
+#[derive(Debug, Clone)]
+pub struct MediaService {
+    files: FileStore,
+    storages: StorageRegistry,
+    public_backend: String,
+    private_backend: String,
+    quotas: Quotas,
+    scanner: Option<Arc<dyn Scanner>>,
+    hooks: Option<Arc<HookBus>>,
+    temp_dir: PathBuf,
+    image_work: ImageWork,
+}
+
+fn invalid(message: impl Into<String>) -> Error {
+    Error::invalid("file", message)
+}
+
+/// Longest an upload body may send nothing (tenth review A9): a client that trickles or
+/// stalls cannot hold its upload slot for longer.
+pub const UPLOAD_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+/// The slowest whole-body rate an upload may average, in bytes per second, past
+/// [`UPLOAD_IDLE_TIMEOUT`] (the overall deadline: [`upload_deadline`]).
+pub const UPLOAD_MIN_RATE: u64 = 128 * 1024;
+
+/// How long receiving a body of at most `max_bytes` may take in all: the idle timeout plus
+/// `max_bytes` at [`UPLOAD_MIN_RATE`].
+pub fn upload_deadline(max_bytes: u64) -> std::time::Duration {
+    UPLOAD_IDLE_TIMEOUT + std::time::Duration::from_secs(max_bytes / UPLOAD_MIN_RATE)
+}
+
+/// What an upload that ran out of time is told.
+pub const UPLOAD_TOO_SLOW: &str = "upload was too slow and was stopped; try again";
+
+fn io(error: std::io::Error) -> Error {
+    Error::storage(format!("upload: {error}"))
+}
+
+impl MediaService {
+    /// Uploads go to `backend` (which must be in `storages`) for public and private files
+    /// alike until [`with_private_backend`](Self::with_private_backend) says otherwise.
+    pub fn new(files: FileStore, storages: StorageRegistry, backend: &str) -> Result<Self> {
+        storages.get(backend)?;
+        Ok(Self {
+            files,
+            storages,
+            public_backend: backend.to_owned(),
+            private_backend: backend.to_owned(),
+            quotas: Quotas::default(),
+            scanner: None,
+            hooks: None,
+            temp_dir: std::env::temp_dir(),
+            image_work: ImageWork::default(),
+        })
+    }
+
+    pub fn with_private_backend(mut self, backend: &str) -> Result<Self> {
+        self.storages.get(backend)?;
+        self.private_backend = backend.to_owned();
+        Ok(self)
+    }
+
+    pub fn with_quotas(mut self, quotas: Quotas) -> Self {
+        self.quotas = quotas;
+        self
+    }
+
+    pub fn with_scanner(mut self, scanner: Arc<dyn Scanner>) -> Self {
+        self.scanner = Some(scanner);
+        self
+    }
+
+    pub fn with_hooks(mut self, hooks: Arc<HookBus>) -> Self {
+        self.hooks = Some(hooks);
+        self
+    }
+
+    /// Where uploads are staged (default: the system temporary directory). Keep it on
+    /// the server's own disk and out of any web root.
+    pub fn with_temp_dir(mut self, dir: impl Into<PathBuf>) -> Self {
+        self.temp_dir = dir.into();
+        self
+    }
+
+    /// How many image jobs (uploads and derivatives together) run at once; the other
+    /// limits keep their values.
+    pub fn with_image_concurrency(self, running: usize) -> Self {
+        let limits = ImageWorkLimits {
+            running,
+            ..self.image_work.limits()
+        };
+        self.with_image_work(limits)
+    }
+
+    /// All the image work limits (see [`work`](crate::work)).
+    pub fn with_image_work(mut self, limits: ImageWorkLimits) -> Self {
+        self.image_work = ImageWork::new(limits);
+        self
+    }
+
+    /// The shared image work limiter.
+    pub fn image_work(&self) -> &ImageWork {
+        &self.image_work
+    }
+
+    pub fn files(&self) -> &FileStore {
+        &self.files
+    }
+
+    pub fn storages(&self) -> &StorageRegistry {
+        &self.storages
+    }
+
+    pub(crate) fn temp_dir(&self) -> &Path {
+        &self.temp_dir
+    }
+
+    pub(crate) fn backend_for(&self, visibility: Visibility) -> &str {
+        match visibility {
+            Visibility::Public => &self.public_backend,
+            Visibility::Private => &self.private_backend,
+        }
+    }
+
+    /// The storage holding `record`'s bytes.
+    pub fn storage_of(&self, record: &FileRecord) -> Result<&Arc<dyn Storage>> {
+        self.storages.get(&record.backend)
+    }
+
+    /// Run an image job for `requester` on the blocking pool, within the limits, answered
+    /// by `limits`' deadline (plus the watchdog's grace) at the latest.
+    pub(crate) async fn image_job<T: Send + 'static>(
+        &self,
+        requester: Requester,
+        limits: &ImageLimits,
+        job: impl FnOnce() -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        let deadline = std::time::Duration::from_millis(limits.max_millis.max(1));
+        self.image_work.run(requester, deadline, job).await
+    }
+
+    /// Validate and store an upload. See the [module docs](self) for the order of checks.
+    pub async fn upload(
+        &self,
+        request: &UploadRequest,
+        body: impl AsyncRead + Send + Unpin,
+        policy: &UploadPolicy,
+    ) -> Result<Upload> {
+        policy.validate()?;
+        let requester = Requester::uploader(request.owner_id, request.client);
+        let display = filename::sanitize(&request.filename);
+        let extension = filename::extension(&request.filename)
+            .ok_or_else(|| invalid("must have a file name extension"))?;
+        let staging = tempfile::Builder::new()
+            .prefix("corlith-upload-")
+            .tempdir_in(&self.temp_dir)
+            .map_err(io)?;
+        let received = staging.path().join("upload");
+        let (size, sha256, head) = receive(body, &received, policy.max_bytes).await?;
+        if size == 0 {
+            return Err(invalid("is empty"));
+        }
+
+        let file_type = match sniff::sniff(&head) {
+            Sniffed::Known(file_type) => file_type,
+            Sniffed::Dangerous(what) => {
+                return Err(invalid(format!("is {what}, which is never accepted")));
+            }
+            Sniffed::Unknown => return Err(invalid("is of a type that is not accepted")),
+        };
+        if !policy.allows(file_type.mime) {
+            return Err(invalid(format!(
+                "type {} is not allowed here",
+                file_type.mime
+            )));
+        }
+        if let Some(declared) = &request.declared_type {
+            let declared = sniff::canonical(declared);
+            if declared != "application/octet-stream" && declared != file_type.mime {
+                return Err(invalid(format!(
+                    "is {}, but was sent as {declared}",
+                    file_type.mime
+                )));
+            }
+        }
+        if !file_type.extensions.contains(&extension.as_str()) {
+            return Err(invalid(format!(
+                "has the extension .{extension}, which does not match its type {}",
+                file_type.mime
+            )));
+        }
+        if file_type.mime == "image/svg+xml" {
+            if size > svg::MAX_SVG_BYTES as u64 {
+                return Err(invalid("is too large for an SVG image"));
+            }
+            let document = tokio::fs::read(&received).await.map_err(io)?;
+            if let Some(problem) = svg::problem(&document) {
+                return Err(invalid(format!("is an SVG image that {problem}")));
+            }
+        }
+
+        scan::run(
+            self.scanner.as_deref(),
+            self.hooks.as_deref(),
+            &ScanSubject {
+                path: &received,
+                mime: file_type.mime,
+                size,
+                sha256: &sha256,
+                filename: &display,
+            },
+        )
+        .await?;
+
+        let (mut stored, mut size, mut sha256) = (received.clone(), size, sha256);
+        let mut dimensions = None;
+        if let Some(format) = RasterFormat::from_mime(file_type.mime).filter(|_| file_type.raster) {
+            let limits = policy.image;
+            let input = received.clone();
+            let info = self
+                .image_job(requester, &limits, move || {
+                    image::inspect(&input, format, &limits)
+                })
+                .await?;
+            if policy.max_width.is_some_and(|max| info.width > max)
+                || policy.max_height.is_some_and(|max| info.height > max)
+            {
+                return Err(invalid(format!(
+                    "is {}×{} pixels; the largest allowed is {}×{}",
+                    info.width,
+                    info.height,
+                    policy.max_width.map_or("any".to_owned(), |w| w.to_string()),
+                    policy
+                        .max_height
+                        .map_or("any".to_owned(), |h| h.to_string()),
+                )));
+            }
+            dimensions = Some((info.width, info.height));
+            // An animation that is not to be kept is flattened even when metadata may stay:
+            // keeping its bytes would keep every frame.
+            let flatten = info.animated && limits.animation != Animation::Keep;
+            if policy.strip_metadata || flatten {
+                let output = staging.path().join("normalized");
+                let (input, target) = (received.clone(), output.clone());
+                let info = self
+                    .image_job(requester, &limits, move || {
+                        image::normalize(&input, &target, format, &limits)
+                    })
+                    .await?;
+                dimensions = Some((info.width, info.height));
+                (size, sha256) = hash_file(&output).await?;
+                stored = output;
+            }
+        }
+
+        // Only the uploader's own earlier file of the same visibility can be a duplicate:
+        // anonymous uploaders are not one principal, and another owner's or another
+        // visibility's record must never be returned, changed or revealed (the response
+        // for content someone else uploaded is that of new content).
+        let duplicate = match (policy.duplicates, request.owner_id) {
+            (DuplicatePolicy::Allow, _) | (_, None) => None,
+            (_, Some(owner)) => {
+                self.files
+                    .find_duplicate(&sha256, owner, request.visibility)
+                    .await?
+            }
+        };
+        if let Some(existing) = duplicate {
+            if policy.duplicates == DuplicatePolicy::Reject {
+                return Err(invalid("was already uploaded"));
+            }
+            return Ok(Upload {
+                file: existing,
+                duplicate: true,
+            });
+        }
+
+        let id = Uuid::now_v7();
+        let now = self.files.now();
+        let record = FileRecord {
+            id,
+            backend: self.backend_for(request.visibility).to_owned(),
+            storage_key: StorageKey::original(id),
+            size,
+            sha256,
+            mime: file_type.mime.to_owned(),
+            filename: display,
+            owner_id: request.owner_id,
+            visibility: request.visibility,
+            status: FileStatus::Temporary,
+            width: dimensions.map(|(w, _)| w),
+            height: dimensions.map(|(_, h)| h),
+            created_at: now,
+            updated_at: now,
+        };
+        self.files.insert(&record, &self.quotas).await?;
+        let storage = self.storage_of(&record)?;
+        let put = async {
+            let file = tokio::fs::File::open(&stored).await.map_err(io)?;
+            storage.put(&record.storage_key, Box::pin(file)).await
+        }
+        .await;
+        if let Err(error) = put {
+            // Release the record and its quota; nothing half-stored stays behind.
+            let _ = self.files.delete(record.id, &self.storages).await;
+            return Err(error);
+        }
+        Ok(Upload {
+            file: record,
+            duplicate: false,
+        })
+    }
+}
+
+/// Stream `body` into a new file at `path`: `(size, sha256 hex, first bytes)`. Fails as
+/// soon as more than `max_bytes` arrive.
+async fn receive(
+    mut body: impl AsyncRead + Unpin,
+    path: &Path,
+    max_bytes: u64,
+) -> Result<(u64, String, Vec<u8>)> {
+    let mut file = tokio::fs::File::create(path).await.map_err(io)?;
+    let mut hash = Sha256::new();
+    let mut head = Vec::with_capacity(SNIFF_BYTES);
+    let mut size: u64 = 0;
+    let mut buffer = vec![0_u8; 64 * 1024];
+    let deadline = tokio::time::Instant::now() + upload_deadline(max_bytes);
+    loop {
+        // Each read waits at most the idle timeout, and never past the overall deadline.
+        let wait = deadline
+            .saturating_duration_since(tokio::time::Instant::now())
+            .min(UPLOAD_IDLE_TIMEOUT);
+        let read = tokio::time::timeout(wait, body.read(&mut buffer))
+            .await
+            .map_err(|_| invalid(UPLOAD_TOO_SLOW))?
+            .map_err(|_| invalid("upload was interrupted"))?;
+        if read == 0 {
+            break;
+        }
+        size += read as u64;
+        if size > max_bytes {
+            return Err(invalid(format!(
+                "is larger than the limit of {max_bytes} bytes"
+            )));
+        }
+        let chunk = &buffer[..read];
+        hash.update(chunk);
+        if head.len() < SNIFF_BYTES {
+            let take = (SNIFF_BYTES - head.len()).min(read);
+            head.extend_from_slice(&chunk[..take]);
+        }
+        file.write_all(chunk).await.map_err(io)?;
+    }
+    file.flush().await.map_err(io)?;
+    Ok((size, hex::encode(hash.finalize()), head))
+}
+
+/// `(size, sha256 hex)` of a file, streamed.
+async fn hash_file(path: &Path) -> Result<(u64, String)> {
+    let mut file = tokio::fs::File::open(path).await.map_err(io)?;
+    let mut hash = Sha256::new();
+    let mut size: u64 = 0;
+    let mut buffer = vec![0_u8; 64 * 1024];
+    loop {
+        let read = file.read(&mut buffer).await.map_err(io)?;
+        if read == 0 {
+            break;
+        }
+        size += read as u64;
+        hash.update(&buffer[..read]);
+    }
+    Ok((size, hex::encode(hash.finalize())))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn policies_are_checked() {
+        assert!(UploadPolicy::default().validate().is_ok());
+        let html = UploadPolicy {
+            allowed_types: vec!["text/html".to_owned()],
+            ..UploadPolicy::default()
+        };
+        assert!(matches!(html.validate(), Err(Error::Config(_))));
+        let exe = UploadPolicy {
+            allowed_types: vec!["application/x-msdownload".to_owned()],
+            ..UploadPolicy::default()
+        };
+        assert!(exe.validate().is_err());
+        let none = UploadPolicy {
+            allowed_types: Vec::new(),
+            ..UploadPolicy::default()
+        };
+        assert!(none.validate().is_err());
+        let zero = UploadPolicy {
+            max_bytes: 0,
+            ..UploadPolicy::default()
+        };
+        assert!(zero.validate().is_err());
+        let alias = UploadPolicy {
+            allowed_types: vec!["image/JPG".to_owned()],
+            ..UploadPolicy::default()
+        };
+        assert!(alias.validate().is_ok());
+        assert!(alias.allows("image/jpeg"));
+    }
+}

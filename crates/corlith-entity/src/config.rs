@@ -1,0 +1,528 @@
+//! Named JSON configuration documents, exportable to and importable from YAML.
+
+use std::collections::BTreeMap;
+use std::fmt::Debug;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock, PoisonError, RwLock};
+
+use corlith_core::{Error, HookBus, MachineName, Result, ValidationErrors};
+use corlith_db::sea_query::{
+    DeleteStatement, Expr, ExprTrait, InsertStatement, Order, Query, SelectStatement,
+};
+use corlith_db::sqlx::types::Json;
+use corlith_db::{Backend, Db, Timestamp, Tx, frag_with, json, upsert};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use serde_json::Value;
+
+/// `SELECT data FROM config WHERE name = ?`.
+pub(crate) fn select_one(name: &str) -> SelectStatement {
+    Query::select()
+        .column("data")
+        .from("config")
+        .and_where(Expr::col("name").eq(name))
+        .to_owned()
+}
+
+fn upsert_statement(name: &str, data: &Value) -> Result<InsertStatement> {
+    Ok(insert_statement(name, data)?
+        .on_conflict(upsert(&["name"], &["data", "updated_at"]))
+        .to_owned())
+}
+
+/// A plain `INSERT` of a new document (a unique violation if the name is taken).
+pub(crate) fn insert_statement(name: &str, data: &Value) -> Result<InsertStatement> {
+    Query::insert()
+        .into_table("config")
+        .columns(["name", "data", "updated_at"])
+        .values([name.into(), data.clone().into(), Timestamp::now().into()])
+        .map(|insert| insert.to_owned())
+        .map_err(Error::internal)
+}
+
+fn delete_statement(name: &str) -> DeleteStatement {
+    Query::delete()
+        .from_table("config")
+        .and_where(Expr::col("name").eq(name))
+        .to_owned()
+}
+
+/// `substr(column, 1, <length of prefix>) = prefix`: a literal prefix match (no LIKE, so no
+/// wildcards), on binary-collated text.
+pub(crate) fn starts_with(backend: Backend, column: &'static str, prefix: &str) -> Result<Expr> {
+    let length = i32::try_from(prefix.chars().count()).unwrap_or(i32::MAX);
+    frag_with(
+        backend.dialect(),
+        "(substr(?, 1, ?) = ?)",
+        [Expr::col(column), Expr::val(length), Expr::val(prefix)],
+    )
+}
+
+fn list_statement(backend: Backend, prefix: &str) -> Result<SelectStatement> {
+    let mut select = Query::select();
+    select.columns(["name", "data"]).from("config");
+    if !prefix.is_empty() {
+        select.and_where(starts_with(backend, "name", prefix)?);
+    }
+    select.order_by_expr(
+        json::for_backend(backend).text_order(Expr::col("name"))?,
+        Order::Asc,
+    );
+    Ok(select)
+}
+
+/// Read one document, locking its row (`FOR UPDATE`) until the transaction ends. SQLite
+/// has no row locks; its write transactions already hold the database write lock.
+pub(crate) async fn read_for_update(tx: &mut Tx, name: &str) -> Result<Option<Value>> {
+    let statement = select_one(name).lock_exclusive().to_owned();
+    Ok(tx
+        .fetch_optional::<(Json<Value>,)>(&statement)
+        .await?
+        .map(|(data,)| data.0))
+}
+
+/// Insert or replace one document. The caller has validated `name`.
+pub(crate) async fn write(tx: &mut Tx, name: &str, data: &Value) -> Result<()> {
+    tx.execute(&upsert_statement(name, data)?).await.map(drop)
+}
+
+pub(crate) async fn remove(tx: &mut Tx, name: &str) -> Result<bool> {
+    Ok(tx.execute(&delete_statement(name)).await? > 0)
+}
+
+/// What a secret document's value is replaced with when it leaves the server, and the
+/// value that, sent back, keeps the stored secret ([`ConfigStore::mark_secret`]).
+pub const REDACTED: &str = "[secret: kept as stored]";
+
+/// File extension used by [`ConfigStore::export_to_dir`].
+const EXTENSION: &str = "yml";
+
+/// Check a config name: dot-separated [`MachineName`] segments, e.g. `bundle.content.article`.
+///
+/// Because every segment is a machine name, config names are also safe file names.
+pub fn validate_config_name(name: &str) -> Result<()> {
+    if name
+        .split('.')
+        .all(|segment| MachineName::new(segment).is_ok())
+    {
+        Ok(())
+    } else {
+        Err(Error::invalid(
+            "name",
+            format!("`{name}` is not a valid config name (dot-separated machine names)"),
+        ))
+    }
+}
+
+/// What an import changed (or, for [`ConfigStore::diff_dir`], would change). Names sorted.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct ImportSummary {
+    pub created: Vec<String>,
+    pub updated: Vec<String>,
+    pub deleted: Vec<String>,
+    /// Things worth knowing that do not stop the import (set by the kernel, for example
+    /// installed but disabled plugins bound to a bundle the import deletes).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
+}
+
+impl ImportSummary {
+    pub fn is_empty(&self) -> bool {
+        self.created.is_empty() && self.updated.is_empty() && self.deleted.is_empty()
+    }
+}
+
+/// The shape of a family of configuration documents, checked on import.
+///
+/// A schema governs every document whose name starts with its [`prefix`](Self::prefix).
+/// [`BundleStore::new`](crate::BundleStore::new) registers the schema for `bundle.*`
+/// documents, so imported bundles go through exactly the checks the bundle store applies.
+pub trait ConfigSchema: Send + Sync + Debug {
+    /// Names this schema governs start with this, e.g. `bundle.`.
+    fn prefix(&self) -> &str;
+
+    /// Problems with `data` as the document `name`, keyed by path within the document.
+    /// `current` is the stored document it would replace.
+    fn validate(&self, name: &str, data: &Value, current: Option<&Value>) -> ValidationErrors;
+}
+
+/// State shared by every clone of one store.
+#[derive(Debug, Default)]
+struct Shared {
+    schemas: RwLock<Vec<Arc<dyn ConfigSchema>>>,
+    hooks: OnceLock<Arc<HookBus>>,
+    /// Name prefixes of documents holding secrets (see [`ConfigStore::mark_secret`]).
+    secrets: RwLock<Vec<String>>,
+}
+
+/// Configuration documents keyed by dotted names (see [`validate_config_name`]).
+#[derive(Debug, Clone)]
+pub struct ConfigStore {
+    db: Db,
+    shared: Arc<Shared>,
+}
+
+impl ConfigStore {
+    /// A store on `db`.
+    pub fn new(db: impl Into<Db>) -> Self {
+        Self {
+            db: db.into(),
+            shared: Arc::default(),
+        }
+    }
+
+    /// This store (its schemas and hooks included) on another handle of the database,
+    /// e.g. a [`corlith_db::Scope`]'s, so its reads and writes join that transaction.
+    pub fn on(&self, db: Db) -> Self {
+        Self {
+            db,
+            shared: Arc::clone(&self.shared),
+        }
+    }
+
+    pub(crate) fn db(&self) -> &Db {
+        &self.db
+    }
+
+    /// Check imported documents against `schema` from now on (for every clone of this
+    /// store). Replaces a schema registered earlier for the same prefix.
+    pub fn register_schema(&self, schema: Arc<dyn ConfigSchema>) {
+        let mut schemas = self
+            .shared
+            .schemas
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        schemas.retain(|existing| existing.prefix() != schema.prefix());
+        schemas.push(schema);
+    }
+
+    /// Mark every document whose name starts with `prefix` as a secret (for every clone of
+    /// this store). A secret document is still stored and read as usual; what changes is
+    /// how it leaves the server: exports and administration pages show
+    /// [`REDACTED`] instead of its value, and receiving [`REDACTED`] back (an import, a
+    /// form) keeps the stored value.
+    pub fn mark_secret(&self, prefix: impl Into<String>) {
+        let prefix = prefix.into();
+        let mut secrets = self
+            .shared
+            .secrets
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        if !secrets.contains(&prefix) {
+            secrets.push(prefix);
+        }
+    }
+
+    /// Whether document `name` holds a secret ([`mark_secret`](Self::mark_secret)).
+    pub fn is_secret(&self, name: &str) -> bool {
+        self.shared
+            .secrets
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .any(|prefix| name.starts_with(prefix.as_str()))
+    }
+
+    /// Problems with `data` as document `name` under every matching schema.
+    pub fn validate_document(
+        &self,
+        name: &str,
+        data: &Value,
+        current: Option<&Value>,
+    ) -> ValidationErrors {
+        let schemas: Vec<Arc<dyn ConfigSchema>> = self
+            .shared
+            .schemas
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .filter(|schema| name.starts_with(schema.prefix()))
+            .cloned()
+            .collect();
+        let mut errors = ValidationErrors::new();
+        for schema in schemas {
+            for (key, messages) in schema.validate(name, data, current).iter() {
+                for message in messages {
+                    errors.add(key, message.clone());
+                }
+            }
+        }
+        errors
+    }
+
+    /// The hook bus bundle and field events go to, once one is attached.
+    pub(crate) fn hooks(&self) -> Option<&Arc<HookBus>> {
+        self.shared.hooks.get()
+    }
+
+    /// Attach the hook bus (the first attachment wins).
+    pub(crate) fn attach_hooks(&self, hooks: Arc<HookBus>) {
+        let _ = self.shared.hooks.set(hooks);
+    }
+
+    pub async fn get(&self, name: &str) -> Result<Option<Value>> {
+        validate_config_name(name)?;
+        Ok(self
+            .db
+            .fetch_optional::<(Json<Value>,)>(&select_one(name))
+            .await?
+            .map(|(data,)| data.0))
+    }
+
+    pub async fn set(&self, name: &str, data: &Value) -> Result<()> {
+        validate_config_name(name)?;
+        self.db
+            .execute(&upsert_statement(name, data)?)
+            .await
+            .map(drop)
+    }
+
+    /// Remove a document; `false` if it did not exist.
+    pub async fn delete(&self, name: &str) -> Result<bool> {
+        validate_config_name(name)?;
+        Ok(self.db.execute(&delete_statement(name)).await? > 0)
+    }
+
+    /// Every document whose name starts with `prefix` (plain prefix match, no wildcards).
+    pub async fn list(&self, prefix: &str) -> Result<BTreeMap<String, Value>> {
+        let rows: Vec<(String, Json<Value>)> = self
+            .db
+            .fetch_all(&list_statement(self.db.backend(), prefix)?)
+            .await?;
+        Ok(rows
+            .into_iter()
+            .map(|(name, data)| (name, data.0))
+            .collect())
+    }
+
+    /// Read a document as `T`. A document that does not match `T` is a config error.
+    pub async fn get_as<T: DeserializeOwned>(&self, name: &str) -> Result<Option<T>> {
+        self.get(name)
+            .await?
+            .map(|data| {
+                serde_json::from_value(data).map_err(|error| {
+                    Error::config(format!("config `{name}` is malformed: {error}"))
+                })
+            })
+            .transpose()
+    }
+
+    pub async fn set_as<T: Serialize>(&self, name: &str, data: &T) -> Result<()> {
+        let data = serde_json::to_value(data).map_err(Error::internal)?;
+        self.set(name, &data).await
+    }
+
+    /// Write every document to `dir` as `<name>.yml`, creating `dir` if needed and removing
+    /// `.yml` files for documents that no longer exist, so the directory mirrors the store.
+    /// Returns the number of files written.
+    pub async fn export_to_dir(&self, dir: &Path) -> Result<usize> {
+        let documents = self.list("").await?;
+        tokio::fs::create_dir_all(dir).await.map_err(io(dir))?;
+        for stale in read_dir_entries(dir).await?.into_keys() {
+            if !documents.contains_key(&stale) {
+                let path = file_for(dir, &stale);
+                tokio::fs::remove_file(&path).await.map_err(io(&path))?;
+            }
+        }
+        for (name, data) in &documents {
+            let yaml = serde_yaml_ng::to_string(data).map_err(Error::internal)?;
+            let path = file_for(dir, name);
+            tokio::fs::write(&path, yaml).await.map_err(io(&path))?;
+        }
+        Ok(documents.len())
+    }
+
+    /// What [`import_from_dir`](Self::import_from_dir) would change, without changing it.
+    /// Fails with the same per-file validation errors the import would.
+    pub async fn diff_dir(&self, dir: &Path) -> Result<ImportSummary> {
+        Ok(self.plan(dir).await?.summary)
+    }
+
+    /// Make the store match `dir` exactly: documents found there are created or updated,
+    /// documents missing from it are deleted.
+    ///
+    /// Every file is parsed and checked against its [`ConfigSchema`] first; any problem
+    /// fails the whole import with validation errors keyed by config name (one entry per
+    /// bad file, messages prefixed with the path inside the document), before anything
+    /// changes. The changes are then written in one transaction, with the side effects the
+    /// bundle store would apply (values of removed fields are stripped from entities;
+    /// deleting a bundle that still has entities is refused). Bundle and field events fire
+    /// after commit.
+    pub async fn import_from_dir(&self, dir: &Path) -> Result<ImportSummary> {
+        let (summary, events) = self.import_from_dir_deferred(dir).await?;
+        events.fire().await;
+        Ok(summary)
+    }
+
+    /// [`import_from_dir`](Self::import_from_dir) without firing the bundle and field
+    /// events: they are returned, to be fired once the enclosing transaction (when this
+    /// store runs in a [`corlith_db::Scope`]) has committed.
+    pub async fn import_from_dir_deferred(
+        &self,
+        dir: &Path,
+    ) -> Result<(ImportSummary, ImportEvents)> {
+        let plan = self.plan(dir).await?;
+        let mut tx = self.db.begin_write().await?;
+        crate::bundle::apply_import(&mut tx, &plan).await?;
+        for name in plan.summary.created.iter().chain(&plan.summary.updated) {
+            if let Some(data) = plan.incoming.get(name) {
+                write(&mut tx, name, data).await?;
+            }
+        }
+        for name in &plan.summary.deleted {
+            remove(&mut tx, name).await?;
+        }
+        tx.commit().await?;
+        let summary = plan.summary.clone();
+        Ok((
+            summary,
+            ImportEvents {
+                hooks: self.hooks().cloned(),
+                plan,
+            },
+        ))
+    }
+
+    async fn plan(&self, dir: &Path) -> Result<ImportPlan> {
+        let mut incoming = BTreeMap::new();
+        let mut errors = ValidationErrors::new();
+        for (name, path) in read_dir_entries(dir).await? {
+            let text = tokio::fs::read_to_string(&path).await.map_err(io(&path))?;
+            match serde_yaml_ng::from_str::<Value>(&text) {
+                Ok(data) => {
+                    incoming.insert(name, data);
+                }
+                Err(error) => {
+                    errors.add(name, format!("invalid YAML: {error}"));
+                }
+            }
+        }
+        let existing = self.list("").await?;
+        for (name, data) in &incoming {
+            for (key, messages) in self
+                .validate_document(name, data, existing.get(name))
+                .iter()
+            {
+                for message in messages {
+                    let message = if key.is_empty() {
+                        message.clone()
+                    } else {
+                        format!("{key}: {message}")
+                    };
+                    errors.add(name.clone(), message);
+                }
+            }
+        }
+        let mut summary = ImportSummary::default();
+        for (name, data) in &incoming {
+            match existing.get(name) {
+                None => summary.created.push(name.clone()),
+                Some(current) if current != data => summary.updated.push(name.clone()),
+                Some(_) => {}
+            }
+        }
+        summary.deleted = existing
+            .keys()
+            .filter(|name| !incoming.contains_key(*name))
+            .cloned()
+            .collect();
+        let plan = ImportPlan {
+            summary,
+            incoming,
+            existing,
+        };
+        crate::bundle::import_problems(&self.db, &plan, &mut errors).await?;
+        errors.into_result()?;
+        Ok(plan)
+    }
+}
+
+/// The bundle and field events of an applied import, not yet fired
+/// ([`ConfigStore::import_from_dir_deferred`]).
+#[derive(Debug)]
+#[must_use = "fire the events once the import has committed"]
+pub struct ImportEvents {
+    hooks: Option<Arc<HookBus>>,
+    plan: ImportPlan,
+}
+
+impl ImportEvents {
+    /// Fire the events.
+    pub async fn fire(self) {
+        if let Some(hooks) = &self.hooks {
+            crate::bundle::import_events(hooks, &self.plan).await;
+        }
+    }
+}
+
+/// A checked import: what changes, the incoming documents and the stored ones.
+#[derive(Debug)]
+pub(crate) struct ImportPlan {
+    pub(crate) summary: ImportSummary,
+    pub(crate) incoming: BTreeMap<String, Value>,
+    pub(crate) existing: BTreeMap<String, Value>,
+}
+
+/// Every document whose name starts with `prefix`, inside a transaction.
+pub(crate) async fn list_in(tx: &mut Tx, prefix: &str) -> Result<BTreeMap<String, Value>> {
+    let rows: Vec<(String, Json<Value>)> =
+        tx.fetch_all(&list_statement(tx.backend(), prefix)?).await?;
+    Ok(rows
+        .into_iter()
+        .map(|(name, data)| (name, data.0))
+        .collect())
+}
+
+fn file_for(dir: &Path, name: &str) -> PathBuf {
+    dir.join(format!("{name}.{EXTENSION}"))
+}
+
+fn io(path: &Path) -> impl FnOnce(std::io::Error) -> Error + '_ {
+    move |error| Error::storage(format!("{}: {error}", path.display()))
+}
+
+/// Config files in `dir`, keyed by config name. Other files are ignored; a `.yml` file whose
+/// stem is not a valid config name is an error rather than being silently skipped.
+async fn read_dir_entries(dir: &Path) -> Result<BTreeMap<String, PathBuf>> {
+    let mut entries = tokio::fs::read_dir(dir).await.map_err(io(dir))?;
+    let mut found = BTreeMap::new();
+    while let Some(entry) = entries.next_entry().await.map_err(io(dir))? {
+        let path = entry.path();
+        if path.extension().and_then(|ext| ext.to_str()) != Some(EXTENSION) {
+            continue;
+        }
+        let name = path
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .unwrap_or_default()
+            .to_owned();
+        validate_config_name(&name)?;
+        found.insert(name, path);
+    }
+    Ok(found)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn config_names_are_dotted_machine_names() {
+        for name in ["system", "bundle.content.article", "a.b_2.c"] {
+            assert!(validate_config_name(name).is_ok(), "{name}");
+        }
+        for name in [
+            "", ".", "a.", ".a", "a..b", "A.b", "a/b", "../etc", "a.b-c", "a b",
+        ] {
+            assert!(validate_config_name(name).is_err(), "{name}");
+        }
+    }
+
+    #[test]
+    fn summary_emptiness() {
+        let mut summary = ImportSummary::default();
+        assert!(summary.is_empty());
+        summary.deleted.push("x".into());
+        assert!(!summary.is_empty());
+    }
+}

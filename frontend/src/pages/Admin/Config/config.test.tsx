@@ -1,0 +1,122 @@
+import { act, fireEvent, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it } from "vitest";
+import { renderPage, spyVisits, visit } from "../../../test/harness";
+import type { ConfigProps } from "../../../types/contract";
+import ConfigIndex from "./Index";
+
+const base: ConfigProps = {
+  site_settings: { name: "Old", front_page_bundle: "article" },
+  export_available: true,
+  import_preview: null,
+  max_archive_bytes: 4 * 1024 * 1024,
+};
+
+const archive = () => new File(["gz"], "configuration.tar.gz", { type: "application/gzip" });
+
+describe("Admin/Config/Index", () => {
+  it("saves the site configuration", async () => {
+    const visits = spyVisits();
+    renderPage(ConfigIndex, base, { errors: { name: "Required." } });
+    expect(document.title).toBe("Configuration");
+    const name = screen.getByRole("textbox", { name: /Site name/ });
+    expect(name).toHaveAccessibleDescription("Required.");
+    await userEvent.clear(name);
+    await userEvent.type(name, "New");
+    fireEvent.change(screen.getByRole("textbox", { name: /Front page/ }), { target: { value: "page" } });
+    await userEvent.click(screen.getByRole("button", { name: "Save configuration" }));
+    expect(visit(visits)).toMatchObject({ url: "/admin/config", method: "put", data: { name: "New", front_page_bundle: "page" } });
+  });
+
+  it("offers the export as a plain download link", () => {
+    renderPage(ConfigIndex, base);
+    const link = screen.getByRole("link", { name: "Download configuration" });
+    expect(link).toHaveAttribute("href", "/admin/config/export");
+    expect(link).toHaveAttribute("download");
+  });
+
+  it("explains when export and import are unavailable", () => {
+    renderPage(ConfigIndex, { ...base, export_available: false });
+    expect(screen.queryByRole("link", { name: "Download configuration" })).not.toBeInTheDocument();
+    expect(screen.getByText(/not available/)).toBeInTheDocument();
+  });
+
+  it("previews an uploaded archive, keeping the page address", async () => {
+    const visits = spyVisits();
+    renderPage(ConfigIndex, base, { errors: { archive: "not a .tar.gz archive" } });
+    const input = screen.getByLabelText(/Configuration archive/);
+    expect(input).toHaveAccessibleDescription(/at most 4 MB\..*not a \.tar\.gz archive/);
+    const preview = screen.getByRole("button", { name: "Preview import" });
+    expect(preview).toBeDisabled();
+    const file = archive();
+    await userEvent.upload(input, file);
+    fireEvent.submit(preview.closest("form")!);
+    const sent = visit(visits);
+    expect(sent).toMatchObject({ url: "/admin/config/import/preview", method: "post", data: { archive: file } });
+    expect(sent.options).toMatchObject({ forceFormData: true, preserveState: true, preserveUrl: true });
+  });
+
+  it("refuses an archive over the limit before sending it", async () => {
+    const visits = spyVisits();
+    renderPage(ConfigIndex, { ...base, max_archive_bytes: 1 });
+    const input = screen.getByLabelText(/Configuration archive/);
+    await userEvent.upload(input, archive());
+    expect(input).toHaveAccessibleDescription(/This file is 2 bytes; the site accepts files up to 1 bytes\./);
+    fireEvent.submit(screen.getByRole("button", { name: "Preview import" }).closest("form")!);
+    expect(visits).not.toHaveBeenCalled();
+  });
+
+  it("applies a previewed import only with the current password", async () => {
+    const visits = spyVisits();
+    renderPage(ConfigIndex, base);
+    const file = archive();
+    await userEvent.upload(screen.getByLabelText(/Configuration archive/), file);
+    fireEvent.submit(screen.getByRole("button", { name: "Preview import" }).closest("form")!);
+    const preview = { digest: "abc123", created: ["bundle.content.news"], updated: ["system.site"], deleted: [] };
+    act(() => {
+      visit(visits).options.onSuccess?.({ props: { import_preview: preview } } as never);
+    });
+    const changes = screen.getByRole("heading", { name: "Changes" }).parentElement!;
+    expect(within(changes).getByRole("region", { name: "Created" })).toHaveTextContent("bundle.content.news");
+    expect(within(changes).getByRole("region", { name: "Updated" })).toHaveTextContent("system.site");
+    expect(within(changes).queryByRole("region", { name: "Deleted" })).not.toBeInTheDocument();
+    const apply = screen.getByRole("button", { name: "Apply import" });
+    expect(apply).toBeDisabled();
+    await userEvent.type(screen.getByLabelText(/Your current password/), "secret");
+    await userEvent.click(apply);
+    const sent = visit(visits);
+    expect(sent).toMatchObject({
+      url: "/admin/config/import",
+      method: "post",
+      data: { archive: file, digest: "abc123", password: "secret" },
+    });
+    expect(sent.options).toMatchObject({ forceFormData: true, preserveState: true });
+    act(() => {
+      sent.options.onSuccess?.({ props: {} } as never);
+    });
+    expect(screen.queryByRole("heading", { name: "Changes" })).not.toBeInTheDocument();
+  });
+
+  it("says when a previewed archive changes nothing, and drops the preview for another file", async () => {
+    const visits = spyVisits();
+    renderPage(ConfigIndex, { ...base, import_preview: { digest: "x", created: ["a"], updated: [], deleted: [] } });
+    // A preview prop alone (no file previewed in this page) shows nothing.
+    expect(screen.queryByRole("heading", { name: "Changes" })).not.toBeInTheDocument();
+    const input = screen.getByLabelText(/Configuration archive/);
+    await userEvent.upload(input, archive());
+    fireEvent.submit(screen.getByRole("button", { name: "Preview import" }).closest("form")!);
+    act(() => {
+      visit(visits).options.onSuccess?.({ props: { import_preview: { digest: "d", created: [], updated: [], deleted: [] } } } as never);
+    });
+    expect(screen.getByText(/Nothing would change/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Apply import" })).not.toBeInTheDocument();
+    await userEvent.upload(input, archive());
+    expect(screen.queryByRole("heading", { name: "Changes" })).not.toBeInTheDocument();
+    // A page without a preview (e.g. refused) shows none.
+    fireEvent.submit(screen.getByRole("button", { name: "Preview import" }).closest("form")!);
+    act(() => {
+      visit(visits).options.onSuccess?.({ props: { import_preview: null } } as never);
+    });
+    expect(screen.queryByRole("heading", { name: "Changes" })).not.toBeInTheDocument();
+  });
+});

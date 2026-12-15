@@ -1,0 +1,288 @@
+//! The public site: `Site/Home` and `Site/Entity`.
+//!
+//! Anonymous visitors' pages are cached ([`corlith_kernel::pages`]): the cached unit is the
+//! page's props (the data and the URL, nothing of the visitor). Signed-in visitors are always
+//! rendered fresh. The response's `Cache-Control` and `Vary` come from the page's cache
+//! metadata, merged with the envelope's (shared props, flash messages: per visitor).
+//!
+//! `Site/Entity` carries the files its file and image fields reference (`media`); a page
+//! showing a private file is never cached (its metadata is uncacheable), and the file itself
+//! is served only after an access check, as `private, no-store`.
+//!
+//! The `layout` prop (menus, breadcrumbs, canonical URL, page metadata) and `Site/Home`'s
+//! `urls` are built per response after the page cache too (`corlith_kernel::paths`): a
+//! changed alias or menu never waits for a cached page. `/content/<id>` of an item with an
+//! alias redirects to the alias; the alias itself is resolved by the router's fallback.
+//!
+//! Items are shown through presentations (`corlith_kernel::display`): `Site/Entity` carries the
+//! render tree of its item in `full` (`display`), `Site/Home` one per item in `summary`
+//! (`displays`). Both are built inside the cached render with the visitor's field access
+//! applied first: a field the visitor may not see is removed from the item's values, so no
+//! prop — tree, fields, rendered text, files — carries it; and the values are then cut down
+//! to the fields the tree shows (`crate::presented`). Their formatted text (`markup`) and the
+//! addresses of the items they link to (`urls`) are added after the cache.
+//!
+//! Formatted text is rendered **after** the page cache, from the source the cached props
+//! hold, through the kernel's text service (its own cache, read back only by sanitising
+//! again): the rendered markup is never part of a cached page, and reaches the page only as
+//! the typed `markup` prop (`{ "safe_html": … }` by tree node), which the frontend's one
+//! `FormattedText` component renders as element content.
+
+use axum::extract::{Path, Query, State};
+use axum::response::Response;
+use corlith_core::MachineName;
+use corlith_entity::{Bundle, Direction, EntityQuery, SortKey};
+use corlith_http::{HttpError, Inertia, Props};
+use corlith_kernel::media::PageMedia;
+use corlith_kernel::pages::{CacheMetadata, Context, PageRequest, Rendered, Tag, authority_tag};
+use corlith_kernel::paths::{self, LayoutPage, Via};
+use corlith_kernel::{AppContext, CONTENT, Operation, Principal, SITE_CONFIG};
+use serde_json::{Map, Value};
+use std::collections::BTreeMap;
+
+use crate::presented::{fields_by_id, finish, present, trees_of};
+use crate::support::{Params, offset, parse_id};
+use crate::view::{BundleView, Paginated, entity_view, entity_views};
+
+/// Items per front page.
+pub const HOME_PAGE_SIZE: u32 = 10;
+
+/// The tags every public page carries: the authority that decides what is visible, and the
+/// content type's listings.
+fn base_metadata(ctx: &AppContext) -> corlith_core::Result<CacheMetadata> {
+    Ok(CacheMetadata::new()
+        .with_max_age(ctx.pages.max_age())
+        .with_context(Context::new(Context::URL_PATH)?)
+        .with_tag(authority_tag()?))
+}
+
+/// The page's props as the Inertia response takes them, and the headers its cache metadata
+/// derives.
+async fn respond(inertia: Inertia, component: &str, page: Rendered) -> Result<Response, HttpError> {
+    let mut props = Props::new();
+    for (key, value) in page.props {
+        props = props.value(key, value);
+    }
+    let mut response = inertia.render(component, props).await?;
+    corlith_kernel::pages::apply_policy(&mut response, &page.policy);
+    Ok(response)
+}
+
+fn object(entries: impl IntoIterator<Item = (&'static str, Value)>) -> Map<String, Value> {
+    entries
+        .into_iter()
+        .map(|(key, value)| (key.to_owned(), value))
+        .collect()
+}
+
+fn json<T: serde::Serialize>(value: &T) -> corlith_core::Result<Value> {
+    serde_json::to_value(value)
+        .map_err(|error| corlith_core::Error::internal(format!("page props: {error}")))
+}
+
+/// The start of the front page `requested` falls in, at most the last page there is for this
+/// visitor (0 when nothing is listed). The first page needs no check; any other asks how many
+/// items the visitor may list, with the same restrictions the page itself runs under.
+async fn clamped_offset(
+    ctx: &AppContext,
+    principal: &Principal,
+    requested: u64,
+) -> corlith_core::Result<u64> {
+    if requested == 0 {
+        return Ok(0);
+    }
+    let site = ctx.site().await?;
+    let mut query = EntityQuery::new(MachineName::new(CONTENT)?)
+        .status(true)
+        .limit(1);
+    if !site.front_page_bundle.is_empty() {
+        query = query.bundle(MachineName::new(site.front_page_bundle)?);
+    }
+    let total = ctx.entity_access.query(principal, query).await?.total;
+    Ok(clamp_to_pages(requested, total, HOME_PAGE_SIZE))
+}
+
+/// `requested` moved to the start of its page of `size` items, and no further than the last
+/// page of `total` items.
+fn clamp_to_pages(requested: u64, total: u64, size: u32) -> u64 {
+    let size = u64::from(size.max(1));
+    let last = total.saturating_sub(1) / size * size;
+    (requested / size * size).min(last)
+}
+
+/// Published content (of the configured front page bundle, if any), newest first.
+pub async fn home(
+    State(ctx): State<AppContext>,
+    principal: Principal,
+    Query(params): Query<Params>,
+    inertia: Inertia,
+) -> Result<Response, HttpError> {
+    // Only a real page becomes part of the cache key (fifth review V8): the offset is moved
+    // to the start of the page it falls in, and beyond the last page it is the last page.
+    // Every spelling of an out-of-range offset is that one page, cached or not.
+    let offset = clamped_offset(&ctx, &principal, offset(&params)).await?;
+    // The one query parameter the page reads, in a fixed form: other parameters cannot
+    // make more entries.
+    let request = PageRequest {
+        name: "site.home",
+        path: "/".to_owned(),
+        query: format!("offset={offset}"),
+    };
+    let page = ctx
+        .pages
+        .render(&principal, &request, || async {
+            // Everything is read in here: nothing the cache could store was read before its
+            // snapshot.
+            let site = ctx.site().await?;
+            let content = MachineName::new(CONTENT)?;
+            let mut query = EntityQuery::new(content.clone())
+                .status(true)
+                .sort(SortKey::CreatedAt, Direction::Desc)
+                .limit(HOME_PAGE_SIZE)
+                .offset(offset);
+            let mut metadata = base_metadata(&ctx)?
+                .with_context(Context::url_query())
+                .with_tag(Tag::config(SITE_CONFIG)?)
+                .with_tag(Tag::entity_list(&content));
+            if !site.front_page_bundle.is_empty() {
+                let bundle = MachineName::new(site.front_page_bundle)?;
+                metadata = metadata.with_tag(Tag::bundle_list(&content, &bundle));
+                query = query.bundle(bundle);
+            }
+            // Restricted in the database to what the visitor may view: the total agrees.
+            let page = ctx.entity_access.query(&principal, query).await?;
+            // Each item in its `summary` presentation, with only the fields the visitor may
+            // see (in its values, its tree and its files).
+            let mut shown = Vec::new();
+            let mut displays = Map::new();
+            let mut media = PageMedia::default();
+            let mut bundles: BTreeMap<MachineName, Bundle> = BTreeMap::new();
+            for entity in &page.items {
+                metadata = metadata.with_tag(Tag::entity(&content, entity.id));
+                if !bundles.contains_key(&entity.bundle) {
+                    let bundle = ctx.bundles.get(&content, &entity.bundle).await?;
+                    metadata = metadata
+                        .with_tag(Tag::config(&Bundle::config_name(&content, &entity.bundle))?);
+                    bundles.insert(entity.bundle.clone(), bundle);
+                }
+                let Some(bundle) = bundles.get(&entity.bundle) else {
+                    continue;
+                };
+                let presented =
+                    present(&ctx, &principal, entity, bundle, corlith_display::SUMMARY).await?;
+                displays.insert(entity.id.to_string(), json(&presented.tree)?);
+                media.private |= presented.media.private;
+                media.files.extend(presented.media.files);
+                shown.push(presented.entity);
+            }
+            metadata = metadata.merged(&media.metadata());
+            let items = Paginated::from_page(&page, entity_views(&ctx, &shown).await?);
+            let props = object([
+                ("items", json(&items)?),
+                ("displays", Value::Object(displays)),
+                ("media", Value::Object(media.files)),
+            ]);
+            Ok((props, metadata))
+        })
+        .await?;
+    let mut page = page;
+    // Per response, after the cache: the rendered text of the trees, each item's address
+    // (alias) and those of the items the trees link to, and the layout.
+    let items: Vec<Value> = page
+        .props
+        .get("items")
+        .and_then(|items| items.get("items"))
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let (markup, linked) = finish(
+        &ctx,
+        &trees_of(page.props.get("displays")),
+        &fields_by_id(&items),
+    )
+    .await?;
+    page.props.insert("markup".to_owned(), markup);
+    let mut urls = paths::home_urls(&ctx, &page.props).await?;
+    if let (Value::Object(urls), Value::Object(linked)) = (&mut urls, linked) {
+        for (id, href) in linked {
+            urls.entry(id).or_insert(href);
+        }
+    }
+    page.props.insert("urls".to_owned(), urls);
+    let layout = paths::layout(&ctx, &principal, LayoutPage::Home).await?;
+    page.props.insert("layout".to_owned(), layout);
+    respond(inertia, "Site/Home", page).await
+}
+
+/// One entity the visitor may view (anything else is not found).
+pub async fn entity(
+    State(ctx): State<AppContext>,
+    principal: Principal,
+    Path(id): Path<String>,
+    via: Via,
+    inertia: Inertia,
+) -> Result<Response, HttpError> {
+    let id = parse_id(&id)?;
+    // The canonical path: every spelling of the id is the same page.
+    let request = PageRequest {
+        name: "site.entity",
+        path: format!("/content/{}", id.hyphenated()),
+        query: String::new(),
+    };
+    let page = ctx
+        .pages
+        .render(&principal, &request, || async {
+            let entity = ctx
+                .entity_access
+                .load(&principal, id, Operation::View)
+                .await?;
+            if entity.entity_type.as_str() != CONTENT {
+                return Err(corlith_core::Error::not_found("page"));
+            }
+            let bundle = ctx.bundles.get(&entity.entity_type, &entity.bundle).await?;
+            // The item in its `full` presentation, with only the fields the visitor may see;
+            // the files those fields show (a private one makes the page uncacheable: it is
+            // served only after an access check, per visitor).
+            let presented =
+                present(&ctx, &principal, &entity, &bundle, corlith_display::FULL).await?;
+            let metadata = base_metadata(&ctx)?
+                .merged(&presented.media.metadata())
+                .with_tag(Tag::entity(&entity.entity_type, entity.id))
+                .with_tag(Tag::bundle_list(&entity.entity_type, &entity.bundle))
+                .with_tag(Tag::config(&Bundle::config_name(
+                    &entity.entity_type,
+                    &entity.bundle,
+                ))?);
+            let props = object([
+                ("bundle", json(&BundleView::from(&bundle))?),
+                (
+                    "entity",
+                    json(&entity_view(&ctx, &presented.entity).await?)?,
+                ),
+                ("display", json(&presented.tree)?),
+                ("media", Value::Object(presented.media.files)),
+            ]);
+            Ok((props, metadata))
+        })
+        .await?;
+    // An item with an alias is at its alias: the internal path redirects there (only now,
+    // once the page showed the visitor may view it).
+    if let Some(redirect) = paths::internal_redirect(&ctx, &via, id).await? {
+        return Ok(redirect);
+    }
+    let mut page = page;
+    let (markup, urls) = finish(
+        &ctx,
+        &trees_of(page.props.get("display")),
+        &fields_by_id(page.props.get("entity")),
+    )
+    .await?;
+    page.props.insert("markup".to_owned(), markup);
+    page.props.insert("urls".to_owned(), urls);
+    let layout = match page.props.get("entity") {
+        Some(entity) => paths::layout(&ctx, &principal, LayoutPage::Entity { entity }).await?,
+        None => Value::Null,
+    };
+    page.props.insert("layout".to_owned(), layout);
+    respond(inertia, "Site/Entity", page).await
+}

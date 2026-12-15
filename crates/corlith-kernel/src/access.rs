@@ -1,0 +1,1196 @@
+//! Entity access: the single place that decides whether a principal may view, create,
+//! update or delete an entity, and that keeps the per-bundle permissions (and the role
+//! grants of them) in step with the bundles that exist.
+//!
+//! # Permissions
+//!
+//! For every entity type: `<type>.view_published`, `<type>.view_unpublished`. For every
+//! bundle: `<type>.<bundle>.create`, `.edit_own`, `.edit_any`, `.delete_own`,
+//! `.delete_any`. They are declared by provider [`PERMISSION_PROVIDER`], at boot and
+//! whenever a bundle is created, renamed or deleted (a deleted bundle's grants are
+//! revoked; a renamed bundle's grants move with it).
+//!
+//! # One rule, two forms
+//!
+//! [`Grants`] holds the rule. For one entity it answers yes or no
+//! ([`Grants::permitted`]); for a list it produces the equivalent [`Restriction`]
+//! ([`Grants::view_restriction`]), which the kernel's handler of `entity.restrict_query`
+//! ANDs onto every query that carries a principal ([`query_context`]). So the admin lists,
+//! the public site and anything else that lists entities for a principal are filtered in
+//! the database, by the same rule, and the reported totals count exactly the visible rows.
+//! A query with no (or an unrecognised) context matches nothing: forgetting the context
+//! fails closed. Plugin `entity-query` calls carry [`plugin_context`]: the plugin's
+//! `entity:read:<type>` capability is its access (documented in the plugin guide), but
+//! every other restriction handler (multi-tenancy, a plugin's own) still applies.
+//!
+//! # Decision on one entity
+//!
+//! Always on the entity *as stored* ([`EntityService::get_raw`]), never on a copy a `load`
+//! handler has altered. Role permissions first; then, for viewing, the restricted query
+//! must still return the entity (so a `restrict_query` handler hides it from detail pages
+//! as well as from lists); then the access hooks ([`access_hooks`]) run, *deny wins*:
+//! every handler is called, and a reply with `allowed: false` or a failing handler denies.
+//! No handler can turn a refusal into an allow.
+//!
+//! # Deleting
+//!
+//! Deletes pass the principal's context ([`query_context`]) to `predelete`, and the
+//! kernel's `predelete` handler authorizes the deletion of *every* entity removed,
+//! including those removed by a `cascade` reference. `set_null` referrers are saved without
+//! the reference even when the principal could not edit them: clearing a reference to an
+//! entity the principal may delete changes nothing else, and requiring edit rights would
+//! let any author block deletions by referencing.
+
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
+use crate::governance::{Actor, Governance, STRUCTURE_ADMINISTER, Target as AuditTarget};
+use crate::plugins::Plugins;
+use corlith_auth::Principal;
+use corlith_core::{
+    Error, HookBus, MachineName, Permission, PermissionRegistry, Result, handler_fn,
+};
+use corlith_entity::{
+    Bundle, BundleStore, Entity, EntityData, EntityHook, EntityQuery, EntityService, EntityTypeDef,
+    NewEntity, Page, Restriction, RevisionMeta,
+};
+use serde::Serialize;
+use serde_json::{Value, json};
+use std::sync::{OnceLock, Weak};
+use uuid::Uuid;
+
+/// Broad access hook (compiled-in modules only; plugins subscribe to the typed forms of
+/// [`access_hooks`]). Payload: `{ operation, entity_type, bundle, entity (as stored, or
+/// null on create), account (or null), roles, allowed: true }`. Reply `allowed: false`
+/// (or fail) to deny; anything else is ignored.
+pub const HOOK_ENTITY_ACCESS: &str = "entity.access";
+/// The event name of the access hooks (`entity.<type>.access`, `entity.<type>.<bundle>.access`).
+pub const ACCESS_EVENT: &str = "access";
+/// Provider of the dynamic entity permissions.
+pub const PERMISSION_PROVIDER: &str = "entity_access";
+/// Hook provider of the kernel's own entity handlers.
+pub const HOOK_PROVIDER: &str = crate::module::KERNEL_PROVIDER;
+
+/// The access hooks for an entity of `bundle`, broad to narrow.
+pub fn access_hooks(entity_type: &MachineName, bundle: &MachineName) -> [String; 3] {
+    [
+        HOOK_ENTITY_ACCESS.to_owned(),
+        format!("entity.{entity_type}.{ACCESS_EVENT}"),
+        format!("entity.{entity_type}.{bundle}.{ACCESS_EVENT}"),
+    ]
+}
+
+/// What is being done to an entity.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Operation {
+    View,
+    Create,
+    Update,
+    Delete,
+}
+
+/// Per-bundle actions, in declaration order.
+pub const BUNDLE_ACTIONS: [&str; 5] =
+    ["create", "edit_own", "edit_any", "delete_own", "delete_any"];
+
+/// `<type>.<bundle>.<action>`.
+pub fn bundle_permission(entity_type: &str, bundle: &str, action: &str) -> String {
+    format!("{entity_type}.{bundle}.{action}")
+}
+
+/// `<type>.view_published` or `<type>.view_unpublished`.
+pub fn view_permission(entity_type: &str, published: bool) -> String {
+    let which = if published {
+        "published"
+    } else {
+        "unpublished"
+    };
+    format!("{entity_type}.view_{which}")
+}
+
+/// The permissions declared for an entity type.
+pub fn type_permissions(def: &EntityTypeDef) -> Vec<Permission> {
+    vec![
+        Permission::new(
+            PERMISSION_PROVIDER,
+            view_permission(def.name.as_str(), true),
+            format!("{}: view published", def.label),
+        ),
+        Permission::new(
+            PERMISSION_PROVIDER,
+            view_permission(def.name.as_str(), false),
+            format!("{}: view unpublished", def.label),
+        )
+        .description("See unpublished items of every bundle, whoever owns them."),
+    ]
+}
+
+/// The permissions declared for a bundle.
+pub fn bundle_permissions(bundle: &Bundle) -> Vec<Permission> {
+    let titles = [
+        "create new",
+        "edit own",
+        "edit any",
+        "delete own",
+        "delete any",
+    ];
+    BUNDLE_ACTIONS
+        .iter()
+        .zip(titles)
+        .map(|(action, title)| {
+            Permission::new(
+                PERMISSION_PROVIDER,
+                bundle_permission(bundle.entity_type.as_str(), bundle.name.as_str(), action),
+                format!("{}: {title}", bundle.label),
+            )
+        })
+        .collect()
+}
+
+/// The facts an access decision needs about the target.
+#[derive(Debug, Clone, Copy)]
+pub struct Target<'a> {
+    pub entity_type: &'a MachineName,
+    pub bundle: &'a MachineName,
+    pub owner: Option<Uuid>,
+    pub published: bool,
+    /// The entity itself, as stored (absent on create).
+    pub entity: Option<&'a Entity>,
+}
+
+impl<'a> Target<'a> {
+    pub fn entity(entity: &'a Entity) -> Self {
+        Self {
+            entity_type: &entity.entity_type,
+            bundle: &entity.bundle,
+            owner: entity.owner_id,
+            published: entity.status,
+            entity: Some(entity),
+        }
+    }
+
+    pub fn new_entity(entity_type: &'a MachineName, bundle: &'a MachineName) -> Self {
+        Self {
+            entity_type,
+            bundle,
+            owner: None,
+            published: false,
+            entity: None,
+        }
+    }
+}
+
+/// `context` of a query run for `principal` on `entity_type`: what the kernel's
+/// `restrict_query` handler needs (the account, roles and the principal's permissions on
+/// this entity type only). Handlers of other modules and plugins see it too.
+pub fn query_context(principal: &Principal, entity_type: &MachineName) -> Value {
+    let prefix = format!("{entity_type}.");
+    let permissions: Vec<&String> = principal
+        .permissions
+        .iter()
+        .filter(|permission| permission.starts_with(&prefix))
+        .collect();
+    json!({
+        "kind": "principal",
+        "account": principal.user_id(),
+        "roles": principal.roles,
+        "admin": principal.is_admin,
+        "permissions": permissions,
+    })
+}
+
+/// `context` of a plugin's `entity-query` call: its capability is its access.
+pub fn plugin_context(plugin: &MachineName) -> Value {
+    json!({ "kind": "plugin", "plugin": plugin })
+}
+
+/// What a principal holds, as far as entity access is concerned: the one access rule.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Grants {
+    pub account: Option<Uuid>,
+    pub admin: bool,
+    pub permissions: BTreeSet<String>,
+}
+
+impl Grants {
+    pub fn of(principal: &Principal) -> Self {
+        Self {
+            account: principal.user_id(),
+            admin: principal.is_admin,
+            permissions: principal.permissions.clone(),
+        }
+    }
+
+    /// From a [`query_context`]; `None` unless it is one (fail closed).
+    pub fn from_context(context: &Value) -> Option<Self> {
+        if context.get("kind")?.as_str()? != "principal" {
+            return None;
+        }
+        let account = match context.get("account")? {
+            Value::Null => None,
+            Value::String(id) => Some(Uuid::parse_str(id).ok()?),
+            _ => return None,
+        };
+        let permissions = context
+            .get("permissions")?
+            .as_array()?
+            .iter()
+            .map(|permission| permission.as_str().map(str::to_owned))
+            .collect::<Option<BTreeSet<String>>>()?;
+        Some(Self {
+            account,
+            admin: context.get("admin")?.as_bool()?,
+            permissions,
+        })
+    }
+
+    pub fn can(&self, permission: &str) -> bool {
+        self.admin || self.permissions.contains(permission)
+    }
+
+    /// Whether role permissions allow `operation` on `target`.
+    pub fn permitted(&self, operation: Operation, target: &Target<'_>) -> bool {
+        let (entity_type, bundle) = (target.entity_type.as_str(), target.bundle.as_str());
+        let can = |action: &str| self.can(&bundle_permission(entity_type, bundle, action));
+        let own = self.account.is_some() && self.account == target.owner;
+        match operation {
+            Operation::Create => can("create"),
+            Operation::Update => can("edit_any") || (own && can("edit_own")),
+            Operation::Delete => can("delete_any") || (own && can("delete_own")),
+            // Whoever may edit or delete an item may also see it (so it can be listed).
+            Operation::View => {
+                self.can(&view_permission(entity_type, false))
+                    || (target.published && self.can(&view_permission(entity_type, true)))
+                    || can("edit_any")
+                    || can("delete_any")
+                    || (own && (can("edit_own") || can("delete_own")))
+            }
+        }
+    }
+
+    /// The set form of [`permitted`](Self::permitted) for viewing entities of
+    /// `entity_type` in `bundles` (every stored bundle of the type): `None` when every
+    /// entity is visible, otherwise a restriction matching exactly the visible ones.
+    pub fn view_restriction(
+        &self,
+        entity_type: &MachineName,
+        bundles: &[MachineName],
+    ) -> Option<Restriction> {
+        let entity_type = entity_type.as_str();
+        if self.can(&view_permission(entity_type, false)) {
+            return None;
+        }
+        let mut visible = Vec::new();
+        if self.can(&view_permission(entity_type, true)) {
+            visible.push(Restriction::Status(true));
+        }
+        for bundle in bundles {
+            let can =
+                |action: &str| self.can(&bundle_permission(entity_type, bundle.as_str(), action));
+            if can("edit_any") || can("delete_any") {
+                visible.push(Restriction::Bundles(vec![bundle.clone()]));
+            } else if let Some(account) = self.account
+                && (can("edit_own") || can("delete_own"))
+            {
+                visible.push(Restriction::AllOf(vec![
+                    Restriction::Bundles(vec![bundle.clone()]),
+                    Restriction::Owner(account),
+                ]));
+            }
+        }
+        // An empty `any_of` matches nothing.
+        Some(Restriction::AnyOf(visible))
+    }
+}
+
+/// The kernel's `entity.restrict_query` reply for `payload`.
+async fn restrict_reply(bundles: &BundleStore, payload: &Value) -> Result<Value> {
+    let nothing = || json!({ "restrictions": [Restriction::AnyOf(Vec::new())] });
+    let context = payload.get("context").unwrap_or(&Value::Null);
+    if context.get("kind").and_then(Value::as_str) == Some("plugin") {
+        return Ok(json!({ "restrictions": [] }));
+    }
+    let Some(grants) = Grants::from_context(context) else {
+        return Ok(nothing());
+    };
+    let Some(entity_type) = payload
+        .get("entity_type")
+        .and_then(Value::as_str)
+        .and_then(|name| MachineName::new(name).ok())
+    else {
+        return Ok(nothing());
+    };
+    let names: Vec<MachineName> = bundles
+        .list(&entity_type)
+        .await?
+        .into_iter()
+        .map(|bundle| bundle.name)
+        .collect();
+    let restrictions: Vec<Restriction> = grants
+        .view_restriction(&entity_type, &names)
+        .into_iter()
+        .collect();
+    Ok(json!({ "restrictions": restrictions }))
+}
+
+/// What a principal changes when updating an entity.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EntityEdit {
+    pub title: String,
+    pub published: bool,
+    pub fields: serde_json::Map<String, Value>,
+}
+
+/// Permission-checked entity operations and the bundle lifecycle.
+#[derive(Debug, Clone)]
+pub struct EntityAccess {
+    inner: Arc<Inner>,
+}
+
+#[derive(Debug)]
+struct Inner {
+    hooks: Arc<HookBus>,
+    registry: Arc<PermissionRegistry>,
+    governance: Governance,
+    entities: EntityService,
+    /// Serializes permission (re)declaration so concurrent bundle changes cannot interleave.
+    sync: Arc<tokio::sync::Mutex<()>>,
+    /// The plugins whose capabilities authorize plugin deletes ([`Self::attach_plugins`]).
+    plugins: OnceLock<Weak<Plugins>>,
+}
+
+impl EntityAccess {
+    pub fn new(
+        hooks: Arc<HookBus>,
+        registry: Arc<PermissionRegistry>,
+        governance: Governance,
+        entities: EntityService,
+    ) -> Self {
+        Self {
+            inner: Arc::new(Inner {
+                hooks,
+                registry,
+                governance,
+                entities,
+                sync: Arc::new(tokio::sync::Mutex::new(())),
+                plugins: OnceLock::new(),
+            }),
+        }
+    }
+
+    fn bundles(&self) -> &BundleStore {
+        self.inner.entities.bundles()
+    }
+
+    pub(crate) fn registry(&self) -> &Arc<PermissionRegistry> {
+        &self.inner.registry
+    }
+
+    /// Serializes permission (re)declaration with bundle changes.
+    pub(crate) async fn sync_guard(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.inner.sync.lock().await
+    }
+
+    /// Register the kernel's entity handlers: `entity.restrict_query` (the list form of
+    /// the access rule) and `entity.predelete` (every entity a principal's delete removes,
+    /// cascaded ones included, must be deletable by that principal).
+    ///
+    /// The handlers hold this service, which holds the bus they are registered on; the
+    /// application context closes the bus when it is dropped, which breaks that cycle (see
+    /// [`AppContext`](crate::AppContext)).
+    pub fn register_hooks(&self) {
+        let access = self.clone();
+        self.inner.hooks.register(
+            EntityHook::RestrictQuery.name(),
+            HOOK_PROVIDER,
+            HookBus::DEFAULT_PRIORITY,
+            handler_fn(move |payload: Value| {
+                let access = access.clone();
+                async move { restrict_reply(access.bundles(), &payload).await }
+            }),
+        );
+        let access = self.clone();
+        self.inner.hooks.register(
+            EntityHook::Predelete.name(),
+            HOOK_PROVIDER,
+            HookBus::DEFAULT_PRIORITY,
+            handler_fn(move |payload: Value| {
+                let access = access.clone();
+                async move {
+                    access.authorize_cascade(&payload).await?;
+                    Ok(payload)
+                }
+            }),
+        );
+    }
+
+    /// Authorize plugin deletes against the plugins' capabilities (set once, when the
+    /// application is built; held weakly: the plugins hold the hook bus these handlers are
+    /// on).
+    pub(crate) fn attach_plugins(&self, plugins: &Arc<Plugins>) {
+        let _ = self.inner.plugins.set(Arc::downgrade(plugins));
+    }
+
+    /// Whether plugin `plugin` runs with `entity:write:<entity_type>` granted.
+    async fn plugin_may_write(
+        &self,
+        plugin: &MachineName,
+        entity_type: &MachineName,
+    ) -> Result<bool> {
+        let Some(plugins) = self.inner.plugins.get().and_then(Weak::upgrade) else {
+            return Ok(false);
+        };
+        let write = corlith_plugin::Capability::EntityWrite(entity_type.clone());
+        Ok(plugins.manager().list().await?.iter().any(|installed| {
+            &installed.id == plugin
+                && installed.active
+                && installed.status == corlith_plugin::PluginStatus::Enabled
+                && installed.granted.contains(&write)
+        }))
+    }
+
+    /// The kernel's `predelete` check: a principal's delete is authorized for every entity
+    /// it removes as that principal; a plugin's (context [`plugin_context`]) against the
+    /// plugin's capabilities, per entity type (review L3: a cascade must not reach a type
+    /// the plugin may not write). A delete without a context is compiled-in code's own
+    /// (`AppContext::entities` is the unchecked service; native modules are trusted).
+    async fn authorize_cascade(&self, payload: &Value) -> Result<()> {
+        let context = payload.get("context").unwrap_or(&Value::Null);
+        if context.is_null() {
+            return Ok(());
+        }
+        if context.get("kind").and_then(Value::as_str) == Some("plugin") {
+            let plugin = context
+                .get("plugin")
+                .and_then(Value::as_str)
+                .and_then(|plugin| MachineName::new(plugin).ok())
+                .ok_or_else(|| Error::access_denied("delete by an unidentified plugin"))?;
+            let id = payload
+                .get("id")
+                .and_then(Value::as_str)
+                .and_then(|id| Uuid::parse_str(id).ok())
+                .ok_or_else(|| Error::access_denied("delete of an unidentified entity"))?;
+            let entity = self.inner.entities.get_raw(id).await?;
+            if self.plugin_may_write(&plugin, &entity.entity_type).await? {
+                return Ok(());
+            }
+            return Err(Error::access_denied(format!(
+                "plugin {plugin} may not delete \u{201c}{}\u{201d}: it holds no \
+                 entity:write:{} capability",
+                entity.title, entity.entity_type
+            )));
+        }
+        let grants = Grants::from_context(context)
+            .ok_or_else(|| Error::access_denied("delete without a recognised principal"))?;
+        let id = payload
+            .get("id")
+            .and_then(Value::as_str)
+            .and_then(|id| Uuid::parse_str(id).ok())
+            .ok_or_else(|| Error::access_denied("delete of an unidentified entity"))?;
+        let entity = self.inner.entities.get_raw(id).await?;
+        let target = Target::entity(&entity);
+        if grants.permitted(Operation::Delete, &target)
+            && self
+                .hooks_allow(Operation::Delete, &target, context_class(context))
+                .await
+        {
+            return Ok(());
+        }
+        Err(Error::access_denied(format!(
+            "deleting this would also delete \u{201c}{}\u{201d}, which you may not delete",
+            entity.title
+        )))
+    }
+
+    /// Re-declare the permissions of every entity type and stored bundle.
+    pub async fn sync_permissions(&self) -> Result<()> {
+        let _guard = self.inner.sync.lock().await;
+        self.declare_all().await
+    }
+
+    /// Re-declare every entity permission (callers hold the [`sync_guard`](Self::sync_guard)).
+    pub(crate) async fn declare_all(&self) -> Result<()> {
+        let mut permissions = Vec::new();
+        for def in self.bundles().entity_types().all() {
+            permissions.extend(type_permissions(&def));
+        }
+        for bundle in self.bundles().list_all().await? {
+            if self
+                .bundles()
+                .entity_types()
+                .get(bundle.entity_type.as_str())
+                .is_some()
+            {
+                permissions.extend(bundle_permissions(&bundle));
+            }
+        }
+        self.inner.registry.remove_provider(PERMISSION_PROVIDER);
+        for permission in permissions {
+            self.inner.registry.register(permission)?;
+        }
+        Ok(())
+    }
+
+    /// Store a new bundle and declare its permissions: a structure change, under the
+    /// authority gate (`actor` needs `structure.administer` or full authority), audited as
+    /// `bundle.create` in the bundle's own transaction.
+    pub async fn create_bundle(&self, actor: &Actor, bundle: Bundle) -> Result<Bundle> {
+        self.change_bundle(actor, "bundle.create", bundle, None)
+            .await
+    }
+
+    /// Replace a bundle's label, description and fields (permission titles follow the
+    /// label), as [`create_bundle`](Self::create_bundle): `bundle.update`.
+    pub async fn update_bundle(&self, actor: &Actor, bundle: Bundle) -> Result<Bundle> {
+        self.change_bundle(actor, "bundle.update", bundle, Some(()))
+            .await
+    }
+
+    async fn change_bundle(
+        &self,
+        actor: &Actor,
+        action: &str,
+        bundle: Bundle,
+        update: Option<()>,
+    ) -> Result<Bundle> {
+        let _guard = self.inner.sync.lock().await;
+        // An update may delete fields plugin restrictions depend on: read under the lock with
+        // the plugin state this process holds being the stored one (sixth review W7).
+        let plugins = match update {
+            Some(()) => self.inner.plugins.get().and_then(Weak::upgrade),
+            None => None,
+        };
+        // The gate, the structure store and the audit each run deep chains of database
+        // futures; boxed at these seams so this state machine (and every caller's: the system
+        // module's install creates bundles) stays within the compiler's query depth in
+        // optimised builds, where layouts are computed through every nested future.
+        let lock = match &plugins {
+            Some(plugins) => Box::pin(plugins.lock_gate(&self.inner.governance)).await?,
+            None => Box::pin(self.inner.governance.lock()).await?,
+        };
+        Box::pin(lock.require(actor, STRUCTURE_ADMINISTER)).await?;
+        let bundles = self.bundles().on(lock.db());
+        let before = match update {
+            Some(()) => Some(Box::pin(bundles.get(&bundle.entity_type, &bundle.name)).await?),
+            None => None,
+        };
+        // Deleting a field a plugin's restriction may branch on is refused while a plugin
+        // restricting the bundle (at type level or by name) runs, and recorded against those
+        // installed but not running (sixth review W7).
+        let mut warnings = Vec::new();
+        let mut noted = None;
+        if let (Some(plugins), Some(before)) = (&plugins, &before) {
+            let deleted: Vec<&MachineName> = before
+                .fields
+                .iter()
+                .map(|field| &field.name)
+                .filter(|name| !bundle.fields.iter().any(|kept| &kept.name == *name))
+                .collect();
+            let mut changes = Vec::new();
+            for field in deleted {
+                warnings.extend(
+                    plugins
+                        .refuse_while_bound(
+                            &bundle.entity_type,
+                            &bundle.name,
+                            &format!("deleting the field `{field}` of"),
+                        )
+                        .await?,
+                );
+                changes.push((
+                    bundle.entity_type.clone(),
+                    bundle.name.clone(),
+                    format!(
+                        "the field `{field}` of the bundle `{}.{}` was deleted",
+                        bundle.entity_type, bundle.name
+                    ),
+                ));
+            }
+            if !changes.is_empty() {
+                noted = Some(Box::pin(plugins.note_while_dormant(lock.db(), &changes)).await?);
+            }
+        }
+        let stored = match update {
+            Some(()) => Box::pin(bundles.update(bundle)).await?,
+            None => Box::pin(bundles.create(bundle)).await?,
+        };
+        drop(bundles);
+        let mut summary = json!({ "before": before, "after": stored });
+        if !warnings.is_empty() {
+            summary["warnings"] = json!(warnings);
+        }
+        Box::pin(lock.record(
+            actor,
+            action,
+            AuditTarget::bundle(stored.entity_type.as_str(), stored.name.as_str()),
+            summary,
+        ))
+        .await?;
+        Box::pin(lock.release()).await?;
+        drop(noted);
+        for permission in bundle_permissions(&stored) {
+            self.inner.registry.register(permission)?;
+        }
+        Ok(stored)
+    }
+
+    /// Delete a bundle (refused while it has entities), drop its permissions and revoke
+    /// every role's grants of them — the bundle and the grants in one transaction, under
+    /// the authority gate (`actor` is audited as having retired the grants).
+    pub async fn delete_bundle(
+        &self,
+        actor: &Actor,
+        entity_type: &MachineName,
+        name: &MachineName,
+    ) -> Result<()> {
+        let _guard = self.inner.sync.lock().await;
+        // Boxed at the same seams as `change_bundle`, for the same reason.
+        let outcome = async {
+            // Under the lock with the plugin state this process holds being the stored one
+            // (fifth review V2): plugins bound to the bundle by name are read as they are now.
+            let plugins = self.inner.plugins.get().and_then(Weak::upgrade);
+            let lock = match &plugins {
+                Some(plugins) => Box::pin(plugins.lock_gate(&self.inner.governance)).await?,
+                None => Box::pin(self.inner.governance.lock()).await?,
+            };
+            Box::pin(lock.require(actor, STRUCTURE_ADMINISTER)).await?;
+            let bundles = self.bundles().on(lock.db());
+            let before = Box::pin(bundles.get(entity_type, name)).await?;
+            // Plugin hooks bind to the literal bundle name: deleting the bundle silently lifts
+            // every restriction a plugin applies to it. Refused (a conflict naming them).
+            let warnings = match &plugins {
+                Some(plugins) => {
+                    Box::pin(plugins.refuse_while_bound(entity_type, name, "deleting")).await?
+                }
+                None => Vec::new(),
+            };
+            // Plugins installed but not running that would restrict it: recorded, so enabling
+            // or approving them afterwards needs the deletion acknowledged (sixth review W7).
+            let noted = match &plugins {
+                Some(plugins) => Some(
+                    Box::pin(plugins.note_while_dormant(
+                        lock.db(),
+                        &[(
+                            entity_type.clone(),
+                            name.clone(),
+                            format!("the bundle `{entity_type}.{name}` was deleted"),
+                        )],
+                    ))
+                    .await?,
+                ),
+                None => None,
+            };
+            Box::pin(bundles.delete(entity_type, name)).await?;
+            drop(bundles);
+            // Its presentations and entry forms go with it, in this transaction.
+            Box::pin(crate::display::delete_documents(
+                self.inner.entities.bundles().on(lock.db()).config(),
+                entity_type,
+                name,
+            ))
+            .await?;
+            Box::pin(lock.record(
+                actor,
+                "bundle.delete",
+                AuditTarget::bundle(entity_type.as_str(), name.as_str()),
+                json!({ "before": before, "warnings": warnings }),
+            ))
+            .await?;
+            let removed: BTreeSet<String> = BUNDLE_ACTIONS
+                .iter()
+                .map(|action| bundle_permission(entity_type.as_str(), name.as_str(), action))
+                .collect();
+            Box::pin(lock.revoke_retired(
+                actor,
+                |permission| removed.contains(permission),
+                &format!("bundle {entity_type}.{name} deleted"),
+            ))
+            .await?;
+            Box::pin(lock.release()).await?;
+            drop(noted);
+            Ok::<(), Error>(())
+        }
+        .await;
+        // Re-declared whether or not the deletion committed.
+        let declared = self.declare_all().await;
+        outcome?;
+        declared
+    }
+
+    /// Whether role permissions allow `operation` (no hooks).
+    pub fn permitted(
+        &self,
+        principal: &Principal,
+        operation: Operation,
+        target: &Target<'_>,
+    ) -> bool {
+        Grants::of(principal).permitted(operation, target)
+    }
+
+    /// The access hooks, deny wins: every handler of every scope runs; a reply with
+    /// `allowed: false` or a failure denies, and so does a closed bus (its handlers are
+    /// gone: "no handler" must not read as "nothing objects"). The payload names the
+    /// operation and the entity, never the visitor (the account and roles are not sent).
+    async fn hooks_allow(
+        &self,
+        operation: Operation,
+        target: &Target<'_>,
+        principal_class: &str,
+    ) -> bool {
+        let names = access_hooks(target.entity_type, target.bundle);
+        match self.inner.hooks.idle(names.iter().map(String::as_str)) {
+            Ok(true) => return true,
+            Ok(false) => {}
+            Err(_) => return false,
+        }
+        let payload = json!({
+            "operation": operation,
+            "entity_type": target.entity_type,
+            "bundle": target.bundle,
+            "entity": target.entity,
+            // Who asks, as a class only (never an identity): the plugin crate budgets calls
+            // per class, so anonymous traffic cannot exhaust what administrators need.
+            "principal_class": principal_class,
+            "allowed": true,
+        });
+        for name in &names {
+            for outcome in self.inner.hooks.dispatch(name, &payload).await {
+                match outcome.result {
+                    Ok(reply) if reply.get("allowed") == Some(&Value::Bool(false)) => {
+                        return false;
+                    }
+                    Ok(_) => {}
+                    Err(_) => return false,
+                }
+            }
+        }
+        true
+    }
+
+    /// Whether the principal's restricted query still returns `entity` (so every
+    /// `restrict_query` handler, not only the kernel's, decides detail pages too).
+    async fn restricted_visible(&self, principal: &Principal, entity: &Entity) -> Result<bool> {
+        let query = EntityQuery::new(entity.entity_type.clone())
+            .restrict(Restriction::Ids(vec![entity.id]))
+            .limit(1)
+            .with_context(query_context(principal, &entity.entity_type));
+        Ok(self.inner.entities.query(&query).await?.total > 0)
+    }
+
+    /// The full decision: permissions, for viewing the restricted query, then the
+    /// deny-wins access hooks. `target.entity` must be the stored entity.
+    pub async fn allows(
+        &self,
+        principal: &Principal,
+        operation: Operation,
+        target: &Target<'_>,
+    ) -> Result<bool> {
+        if !self.permitted(principal, operation, target) {
+            return Ok(false);
+        }
+        if operation == Operation::View
+            && let Some(entity) = target.entity
+            && !self.restricted_visible(principal, entity).await?
+        {
+            return Ok(false);
+        }
+        Ok(self
+            .hooks_allow(operation, target, principal_class(principal))
+            .await)
+    }
+
+    /// `Ok` when allowed. A refused view is reported as not found (existence is not
+    /// revealed); other refusals as the principal's usual error (login for anonymous
+    /// visitors, access denied for users).
+    pub async fn authorize(
+        &self,
+        principal: &Principal,
+        operation: Operation,
+        target: &Target<'_>,
+    ) -> Result<()> {
+        if self.allows(principal, operation, target).await? {
+            return Ok(());
+        }
+        Err(match operation {
+            Operation::View => Error::not_found(format!("{} entity", target.entity_type)),
+            _ if principal.is_authenticated() => Error::access_denied(format!(
+                "you may not {} this {}",
+                match operation {
+                    Operation::Create => "create",
+                    Operation::Update => "edit",
+                    _ => "delete",
+                },
+                target.bundle
+            )),
+            _ => Error::Unauthenticated,
+        })
+    }
+
+    /// Load an entity and authorize `operation` on it, deciding on the stored entity.
+    /// Returns the entity for display (after `load` handlers) when viewing, and as stored
+    /// otherwise (the base of an edit form).
+    pub async fn load(
+        &self,
+        principal: &Principal,
+        id: Uuid,
+        operation: Operation,
+    ) -> Result<Entity> {
+        let stored = self.inner.entities.get_raw(id).await?;
+        self.authorize(principal, operation, &Target::entity(&stored))
+            .await?;
+        if operation == Operation::View {
+            self.inner.entities.get(id).await
+        } else {
+            Ok(stored)
+        }
+    }
+
+    /// `query` as the principal may see it: restricted in the database (see the module
+    /// documentation), so `total` counts exactly the visible rows.
+    pub async fn query(&self, principal: &Principal, query: EntityQuery) -> Result<Page<Entity>> {
+        let context = query_context(principal, query.entity_type());
+        self.inner
+            .entities
+            .query(&query.with_context(context))
+            .await
+    }
+
+    /// One page of the entities matching `query` that the principal may view;
+    /// `status` filters by published state.
+    pub async fn list(
+        &self,
+        principal: &Principal,
+        query: EntityQuery,
+        status: Option<bool>,
+        offset: u64,
+        limit: u32,
+    ) -> Result<Page<Entity>> {
+        let query = match status {
+            Some(published) => query.status(published),
+            None => query,
+        };
+        self.query(principal, query.offset(offset).limit(limit))
+            .await
+    }
+
+    /// Create an entity owned by the principal.
+    pub async fn create(
+        &self,
+        principal: &Principal,
+        entity_type: MachineName,
+        bundle: MachineName,
+        edit: EntityEdit,
+    ) -> Result<Entity> {
+        self.authorize(
+            principal,
+            Operation::Create,
+            &Target::new_entity(&entity_type, &bundle),
+        )
+        .await?;
+        // A field the principal may not see is not theirs to set (field access; eleventh
+        // review B5): it is left out, whatever the caller passed.
+        let hidden = match self.bundles().get(&entity_type, &bundle).await {
+            Ok(definition) => {
+                let unsaved = crate::display::unsaved_item(&definition, principal);
+                self.hidden_fields(principal, &unsaved, &definition).await?
+            }
+            // The save reports the unknown bundle.
+            Err(Error::NotFound(_)) => std::collections::BTreeSet::new(),
+            Err(error) => return Err(error),
+        };
+        let mut fields = edit.fields;
+        fields.retain(|name, _| !hidden.contains(name));
+        let data = EntityData {
+            title: edit.title,
+            status: edit.published,
+            owner_id: principal.user_id(),
+            fields,
+            ..EntityData::default()
+        };
+        // The principal is the author of its formatted text (checked on `entity.validate`).
+        crate::text::as_author(
+            principal,
+            self.inner.entities.create(
+                NewEntity::new(entity_type, bundle, data),
+                RevisionMeta::new(principal.user_id(), "Created"),
+            ),
+        )
+        .await
+    }
+
+    /// Update an entity the principal may edit, starting from its stored data (owner and
+    /// language are never taken from a `load`-altered copy). `expected_revision` is the
+    /// revision the principal edited (optimistic concurrency; a stale one is a conflict).
+    pub async fn update(
+        &self,
+        principal: &Principal,
+        id: Uuid,
+        expected_revision: Uuid,
+        edit: EntityEdit,
+    ) -> Result<Entity> {
+        let stored = self.load(principal, id, Operation::Update).await?;
+        // A field the principal may not see keeps its stored value, whatever the caller
+        // passed (field access; eleventh review B5).
+        let bundle = self
+            .bundles()
+            .get(&stored.entity_type, &stored.bundle)
+            .await?;
+        let hidden = self.hidden_fields(principal, &stored, &bundle).await?;
+        crate::text::as_author(
+            principal,
+            self.inner.entities.edit(
+                id,
+                expected_revision,
+                RevisionMeta::new(principal.user_id(), "Updated"),
+                move |data| {
+                    let kept = std::mem::replace(&mut data.fields, edit.fields);
+                    for name in &hidden {
+                        match kept.get(name) {
+                            Some(value) => {
+                                data.fields.insert(name.clone(), value.clone());
+                            }
+                            None => {
+                                data.fields.remove(name);
+                            }
+                        }
+                    }
+                    data.title = edit.title;
+                    data.status = edit.published;
+                    Ok(())
+                },
+            ),
+        )
+        .await
+    }
+
+    /// The fields of `bundle` that `principal` may not see on `entity` (as stored).
+    async fn hidden_fields(
+        &self,
+        principal: &Principal,
+        entity: &Entity,
+        bundle: &corlith_entity::Bundle,
+    ) -> Result<std::collections::BTreeSet<String>> {
+        let visible =
+            crate::display::visible_fields(&self.inner.hooks, principal, entity, bundle).await?;
+        Ok(bundle
+            .fields
+            .iter()
+            .map(|field| field.name.to_string())
+            .filter(|name| !visible.contains(name))
+            .collect())
+    }
+
+    /// Delete an entity the principal may delete (and, through the kernel's `predelete`
+    /// handler, every entity a `cascade` reference removes with it); returns it as it was.
+    pub async fn delete(&self, principal: &Principal, id: Uuid) -> Result<Entity> {
+        let entity = self.load(principal, id, Operation::Delete).await?;
+        self.inner
+            .entities
+            .delete_with_context(id, query_context(principal, &entity.entity_type))
+            .await?;
+        Ok(entity)
+    }
+
+    /// Restore an earlier revision of an entity the principal may edit.
+    pub async fn revert(&self, principal: &Principal, id: Uuid, revision: Uuid) -> Result<Entity> {
+        self.load(principal, id, Operation::Update).await?;
+        // Restoring text is writing it: the reverting principal must be allowed its formats.
+        crate::text::as_author(
+            principal,
+            self.inner.entities.revert_to_revision(
+                id,
+                revision,
+                RevisionMeta::new(principal.user_id(), ""),
+            ),
+        )
+        .await
+    }
+}
+
+/// The admission class of `principal` (`corlith_plugin::admission::PrincipalClass`).
+pub fn principal_class(principal: &Principal) -> &'static str {
+    if principal.is_admin {
+        "administrator"
+    } else if principal.is_authenticated() {
+        "authenticated"
+    } else {
+        "anonymous"
+    }
+}
+
+/// The admission class of a principal `context` (as [`query_context`] builds it).
+fn context_class(context: &Value) -> &'static str {
+    if context.get("admin") == Some(&Value::Bool(true)) {
+        "administrator"
+    } else if context
+        .get("account")
+        .is_some_and(|account| !account.is_null())
+    {
+        "authenticated"
+    } else {
+        "anonymous"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn name(value: &str) -> MachineName {
+        MachineName::new(value).expect("valid")
+    }
+
+    #[test]
+    fn permission_ids_and_declarations() {
+        assert_eq!(
+            bundle_permission("content", "article", "create"),
+            "content.article.create"
+        );
+        assert_eq!(view_permission("term", true), "term.view_published");
+        assert_eq!(view_permission("term", false), "term.view_unpublished");
+        let bundle = Bundle::new(name("content"), name("article"), "Article");
+        let ids: Vec<String> = bundle_permissions(&bundle)
+            .into_iter()
+            .map(|p| p.id)
+            .collect();
+        assert_eq!(
+            ids,
+            [
+                "content.article.create",
+                "content.article.edit_own",
+                "content.article.edit_any",
+                "content.article.delete_own",
+                "content.article.delete_any"
+            ]
+        );
+        let def = EntityTypeDef::new(name("content"), "Content");
+        let titles: Vec<String> = type_permissions(&def)
+            .into_iter()
+            .map(|p| p.title)
+            .collect();
+        assert_eq!(
+            titles,
+            ["Content: view published", "Content: view unpublished"]
+        );
+        assert_eq!(
+            serde_json::to_value(Operation::Update).expect("json"),
+            json!("update")
+        );
+        assert_eq!(
+            access_hooks(&name("content"), &name("article")),
+            [
+                "entity.access",
+                "entity.content.access",
+                "entity.content.article.access"
+            ]
+        );
+    }
+
+    #[test]
+    fn contexts_round_trip_and_fail_closed() {
+        let account = Uuid::now_v7();
+        let mut principal = Principal::anonymous(["content.view_published", "user.view"]);
+        principal.user = Some(corlith_auth::UserSummary {
+            id: account,
+            username: "eve".into(),
+            email: "eve@example.com".into(),
+        });
+        let context = query_context(&principal, &name("content"));
+        // Only the permissions on this entity type are passed on.
+        assert_eq!(context["permissions"], json!(["content.view_published"]));
+        let grants = Grants::from_context(&context).expect("principal context");
+        assert_eq!(grants.account, Some(account));
+        assert!(grants.can("content.view_published"));
+        assert!(!grants.can("user.view"));
+        for bad in [
+            Value::Null,
+            json!({}),
+            json!({ "kind": "system" }),
+            plugin_context(&name("spy")),
+            json!({ "kind": "principal", "account": "nope", "admin": false, "permissions": [] }),
+            json!({ "kind": "principal", "account": null, "admin": "yes", "permissions": [] }),
+            json!({ "kind": "principal", "account": null, "admin": false, "permissions": [1] }),
+            json!({ "kind": "principal", "account": 5, "admin": false, "permissions": [] }),
+        ] {
+            assert_eq!(Grants::from_context(&bad), None, "{bad}");
+        }
+    }
+
+    /// The restriction is exactly the set form of `permitted(View)`: checked for every
+    /// combination of view and bundle permissions, ownership and status.
+    #[test]
+    fn view_restriction_matches_the_single_entity_rule() {
+        let content = name("content");
+        let bundles = [name("article"), name("page")];
+        let me = Uuid::now_v7();
+        let other = Uuid::now_v7();
+        let candidates: Vec<String> = ["content.view_published", "content.view_unpublished"]
+            .into_iter()
+            .map(str::to_owned)
+            .chain(
+                BUNDLE_ACTIONS[1..]
+                    .iter()
+                    .map(|action| bundle_permission("content", "article", action)),
+            )
+            .collect();
+        for mask in 0u32..(1 << candidates.len()) {
+            for account in [None, Some(me)] {
+                let grants = Grants {
+                    account,
+                    admin: false,
+                    permissions: candidates
+                        .iter()
+                        .enumerate()
+                        .filter(|(i, _)| mask & (1 << i) != 0)
+                        .map(|(_, p)| p.clone())
+                        .collect(),
+                };
+                let restriction = grants.view_restriction(&content, &bundles);
+                for bundle in &bundles {
+                    for owner in [None, Some(me), Some(other)] {
+                        for published in [true, false] {
+                            let target = Target {
+                                entity_type: &content,
+                                bundle,
+                                owner,
+                                published,
+                                entity: None,
+                            };
+                            let expected = grants.permitted(Operation::View, &target);
+                            let matched = restriction
+                                .as_ref()
+                                .is_none_or(|r| matches(r, bundle, owner, published));
+                            assert_eq!(
+                                matched, expected,
+                                "{grants:?} {bundle} {owner:?} {published}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        let admin = Grants {
+            admin: true,
+            ..Grants::default()
+        };
+        assert_eq!(admin.view_restriction(&content, &bundles), None);
+    }
+
+    fn matches(
+        restriction: &Restriction,
+        bundle: &MachineName,
+        owner: Option<Uuid>,
+        published: bool,
+    ) -> bool {
+        match restriction {
+            Restriction::Status(status) => *status == published,
+            Restriction::Owner(id) => owner == Some(*id),
+            Restriction::Bundles(list) => list.contains(bundle),
+            Restriction::AllOf(list) => list.iter().all(|r| matches(r, bundle, owner, published)),
+            Restriction::AnyOf(list) => list.iter().any(|r| matches(r, bundle, owner, published)),
+            Restriction::Not(inner) => !matches(inner, bundle, owner, published),
+            other => panic!("unexpected restriction {other:?}"),
+        }
+    }
+}

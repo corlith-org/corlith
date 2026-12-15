@@ -1,0 +1,264 @@
+# Command-line reference
+
+This is a reference for every `corlith` command and option. It is written from the command
+definitions in `crates/corlith-cli`. `corlith --help` and `corlith <command> --help` print the
+same information from the binary.
+
+> **Status: pre-release.** Commands may change before a first release. See
+> [docs/ROADMAP.md](../ROADMAP.md) for what is planned.
+
+Other guides: [self-hosting](self-hosting.md), [site builders](site-builders.md),
+[agents](agents.md). The index is [README.md](README.md).
+
+## How commands work
+
+- The binary is `corlith`. In a source checkout, run it as
+  `cargo run -p corlith-cli -- <command>`. In the container image it is the entry point, so
+  `docker exec <container> corlith <command>` works.
+- Commands read the same settings as the server: `corlith.toml` in the working directory and
+  `CORLITH_SECTION__KEY` environment variables. See the [settings tables](self-hosting.md#settings).
+- Most commands open the whole application first. That applies pending database migrations
+  and installs new modules, exactly as `serve` does. The exceptions are `healthcheck` (it only
+  asks a running server), `plugin keygen`, `plugin pack`, `plugin verify`,
+  `plugin ledger-key generate` and `ai draft`/`ai qualify`/`ai build`, which do not need the
+  database for their work.
+- Changes made from the command line run as the **command-line operator**, which has full
+  authority. They are audited like any other change. See [agents.md](agents.md#actors-and-authority).
+- Passwords are never taken from arguments. Use `--password-stdin` to read the first line of
+  standard input, or set `CORLITH_PASSWORD`.
+- A command that fails prints `Error: <message>` to standard error and exits with a non-zero
+  status.
+
+### Global options
+
+These go before or after the command.
+
+| Option | Environment variable | Default | Meaning |
+|---|---|---|---|
+| `--settings <FILE>` | none | `corlith.toml` | The settings file. The file may be absent. Environment variables override it. |
+| `--log-format <text\|json>` | `CORLITH_LOG_FORMAT` | `text` | Log format. Logs go to standard error. |
+| `--version` | none | none | Print the version. |
+| `--help` | none | none | Print help for the command. |
+
+The `RUST_LOG` environment variable sets the log level. `serve` and `jobs work` default to
+`info`. Everything else defaults to `warn`.
+
+## Run the site
+
+| Command | Purpose |
+|---|---|
+| `corlith serve` | Run the web server on `http.bind` until Ctrl-C or SIGTERM. Applies migrations first and, unless `jobs.workers = false`, runs the job workers. In-flight requests finish before it stops. |
+| `corlith healthcheck` | Exit successfully only if the server on `http.bind` answers `GET /healthz` with 200. A wildcard bind address is tried on this machine. Gives up after 5 seconds. |
+| `corlith migrate` | Apply pending database migrations and install new modules, then say what changed, or that nothing was to do. |
+
+```sh
+corlith serve
+corlith healthcheck
+corlith migrate
+```
+
+## People and roles
+
+### `corlith user`
+
+| Command | Purpose |
+|---|---|
+| `user create <USERNAME> <EMAIL> [--role <ROLE>]... [--password-stdin]` | Create an active account. `--role` is repeatable. |
+| `user password <USERNAME> [--password-stdin]` | Set a user's password. |
+| `user block <USERNAME>` | Block an account. It can no longer log in. |
+| `user unblock <USERNAME>` | Unblock an account. |
+
+Passwords must be at least 12 characters. Without `--password-stdin`, the password comes from
+`CORLITH_PASSWORD`.
+
+```sh
+printf '%s\n' 'a long admin password' | \
+  corlith user create admin admin@example.com --role administrator --password-stdin
+```
+
+### `corlith role`
+
+| Command | Purpose |
+|---|---|
+| `role create <NAME> <LABEL> [--grant <PERMISSION>]...` | Create a role that is not an administrator role, with the given permissions. `NAME` is a machine name such as `editor`. `--grant` is repeatable. |
+| `role list` | List roles and their permissions. |
+
+```sh
+corlith role create editor "Editor" --grant admin.access --grant user.view
+corlith role list
+```
+
+The built-in roles are `anonymous`, `authenticated` and `administrator`.
+
+## Configuration
+
+### `corlith config`
+
+| Command | Purpose |
+|---|---|
+| `config export <DIR>` | Write every configuration document to `<DIR>/<name>.yml`. Site-local documents are never exported. |
+| `config import <DIR> [--dry-run]` | Make the stored configuration match the documents in `<DIR>`. Within the namespaces it covers, it creates, updates and deletes. `--dry-run` only shows what would change. |
+
+```sh
+corlith config export ./config
+corlith config import ./config --dry-run
+corlith config import ./config
+```
+
+Imports run as the operator through the same planner and checks as the admin's import, and are
+audited.
+
+## Jobs, cache and mail
+
+### `corlith jobs`
+
+| Command | Purpose |
+|---|---|
+| `jobs work` | Run workers and the scheduler for the queues in `jobs.queues` until Ctrl-C or SIGTERM. Use it in a process apart from the web server, which then needs `jobs.workers = false`. |
+| `jobs list [--state <STATE>] [--queue <QUEUE>] [--type <TYPE>] [--limit <N>]` | List jobs, newest first. Never shows payloads. `STATE` is `pending`, `running`, `succeeded`, `dead` or `cancelled`. `--limit` defaults to 50 and is at most 500. |
+| `jobs retry <ID>` | Run a dead or cancelled job again from its first attempt. |
+| `jobs cancel <ID>` | Cancel a pending job at once, or ask the worker of a running one to stop it. |
+| `jobs prune [--state <STATE> --older-than-hours <N> [--queue <QUEUE>]]` | Delete finished jobs. With no options, deletes those past their retention (`[jobs.retention]`). With `--state` (`succeeded`, `dead` or `cancelled`), deletes jobs in that state that finished at least `--older-than-hours` ago (default 0). `--older-than-hours` and `--queue` need `--state`. |
+
+```sh
+corlith jobs list --state dead --queue mail
+corlith jobs retry 0190a1b2-0000-7000-8000-000000000000
+corlith jobs prune --state succeeded --older-than-hours 48
+```
+
+Each change is audited as the operator.
+
+### `corlith cache`
+
+| Command | Purpose |
+|---|---|
+| `cache clear` | Clear every cache, on every server. The site is slower until it warms up again. Audited. |
+
+### `corlith mail`
+
+| Command | Purpose |
+|---|---|
+| `mail test <ADDRESS>` | Send a test message straight through the configured transport and report whether it was accepted. The `log` transport only logs. |
+| `mail suppress <ADDRESS>` | Stop all mail to the address. It is skipped, not sent, until you allow it again. |
+| `mail unsuppress <ADDRESS>` | Allow mail to the address again. |
+| `mail suppressions [--limit <N>]` | List suppressed addresses, newest first. `--limit` defaults to 100 and is at most 500. |
+
+```sh
+corlith mail test you@example.org
+corlith mail suppress bouncing@example.org
+corlith mail suppressions --limit 20
+```
+
+Changes are audited as the operator.
+
+### `corlith api token`
+
+Tokens of the [web API](web-api.md). Each acts as its account, narrowed to its scope, until it
+expires or is revoked.
+
+| Command | Purpose |
+|---|---|
+| `api token create --user <NAME> --name <TEXT> [--scope <PERMISSION>]… [--expires-in-days <N>]` | Make a token for the account and print it once, on its own line. Without `--scope` it may do everything the account may; `--expires-in-days` defaults to 90 and is at most 365. |
+| `api token list [--user <NAME>]` | List tokens, newest first, by prefix, state, owner, expiry and scope (never their secrets). |
+| `api token revoke <ID or PREFIX>` | Revoke a token at once, by its id or its `crlt_…` prefix. |
+
+```sh
+corlith api token create --user alice --name "CI deploy" --scope content.view_published
+corlith api token list --user alice
+corlith api token revoke crlt_3f9a1c2b0d4e
+```
+
+Changes are audited as the operator.
+
+## Database and audit
+
+### `corlith db`
+
+| Command | Purpose |
+|---|---|
+| `db harden --role <ROLE> [--password-stdin]` | Postgres, MySQL and MariaDB only. Create the low-privilege runtime role (or set its password) and grant it what it needs. Run it as the schema owner. The role has no schema changes and cannot change or delete audit records or ledger entries. It then prints the settings that make the site run as that role. Fails on SQLite, which has no roles. `ROLE` is 1 to 32 lowercase letters, digits or underscores, starting with a letter. |
+
+```sh
+printf '%s\n' 'the role password' | corlith db harden --role corlith_app --password-stdin
+```
+
+See [Harden the database role](self-hosting.md#harden-the-database-role).
+
+### `corlith audit`
+
+| Command | Purpose |
+|---|---|
+| `audit verify` | Recompute the audit log's hash chain. Fails if a record was changed, removed from the middle or added outside the chain. Prints the number of records and the head. Note the head outside the database. |
+
+```sh
+corlith audit verify
+```
+
+## Plugins
+
+`corlith plugin` has commands for plugin authors (sign and pack) and for site operators
+(install, review, enable, upgrade, revoke). The full detail of each is in
+[docs/plugins/authoring.md](../plugins/authoring.md), which is kept in step with the command
+definitions. This table gives only the purpose of each command and its options.
+
+| Command | Options | Purpose |
+|---|---|---|
+| `plugin keygen` | `--out <DIR>`, `--keep-existing` | Generate an ed25519 signing key pair into a directory. |
+| `plugin pack <SRC>` | `--out <FILE>`, `--key <FILE>`, `--component <FILE>`, `--sbom <FILE>`, `--rotation <PREVIOUS_KEY_FILE>`, `--published-at <RFC3339>` | Pack a plugin directory into a signed `.tar.gz` package. |
+| `plugin verify <FILE>` | `--trust <PUBLIC_KEY or @file>` (repeatable) | Check a package and whether this site's trust policy accepts it. |
+| `plugin install <FILE>` | none | Install a package. A new plugin starts disabled. An upgrade that needs review is staged beside the running version. |
+| `plugin review <ID>` | `--candidate` | Show what a plugin (or, with `--candidate`, its staged update) asks for, and the consent digest to enable it with. |
+| `plugin enable <ID>` | `--grant <CAPABILITY>` (repeatable) or `--grant-all-requested`; `--reviewed <SHA256>`; `--accept-removed <HOOK>` (repeatable) | Grant capabilities and enable an installed plugin. `--reviewed` is required. |
+| `plugin approve <ID> <VERSION>` | `--grant` or `--grant-all-requested`; `--reviewed <SHA256>`; `--accept-removed <HOOK>` | Approve the update staged for review. |
+| `plugin reject <ID>` | none | Discard the staged update. The running version is unchanged. |
+| `plugin disable <ID>` | `--confirm-restriction <ITEM>` (repeatable), `--confirm-version <VERSION>`, `--confirm-digest <SHA256>` | Disable a plugin. A security-critical plugin needs each restriction it removes confirmed. |
+| `plugin uninstall <ID>` | same as `disable` | Uninstall a plugin and delete its files. |
+| `plugin recover <ID>` | `--version <VERSION>`, `--contents <SHA256>`, `--accept-removed <HOOK>`, `--reason <TEXT>` | Run an earlier installed version of a held plugin again, despite its revoked signer. Audited. |
+| `plugin keys` | none | List trusted and revoked publisher keys. |
+| `plugin revoke-key <KEY>` | `--reason <TEXT>` | Revoke a publisher key for good. Audited. |
+| `plugin list` | none | List installed plugins with versions, trust, interface and dependencies. |
+| `plugin versions <ID>` | none | List the installed versions of a plugin. |
+| `plugin activate <ID> <VERSION>` | none | Make an installed version the active one. |
+| `plugin rollback <ID>` | none | Return to the version that was active before. |
+| `plugin ledger-key generate` | none | Print a new ledger key (64 hex digits) for `plugins.ledger_key`. Shown once and stored nowhere. |
+| `plugin ledger-adopt` | `--accept <ENTRY_HASH>` (repeatable), `--reject <ENTRY_HASH>` (repeatable) | List the ledger entries beyond the exported head, or decide on each of them so the ledger key can be adopted. |
+
+For `plugin enable` and `plugin approve`, one of `--grant` or `--grant-all-requested` is
+required, and they cannot be used together.
+
+Examples:
+
+```sh
+corlith plugin list
+corlith plugin review reading_list
+corlith plugin enable reading_list --grant-all-requested --reviewed <SHA256 from review>
+corlith plugin ledger-key generate
+```
+
+## The AI assistant
+
+`corlith ai` drafts plugin source with a language model. Drafts are never installed or enabled
+by these commands. See [agents.md](agents.md) for how the model is configured and how drafts
+are checked.
+
+| Command | Options | Purpose |
+|---|---|---|
+| `ai draft` | `--instructions <TEXT or @file>`, `--out <DIR>`, `--plugin-id <ID>` | Draft a plugin from instructions and write its source files. `--out` must not exist or must be empty. A leading `@` in `--instructions` reads the instructions from a file. |
+| `ai qualify` | `--sdk <DIR>`, `--image <IMAGE>`, `--image-digest <SHA256>`, `--no-compile` | Run the qualification suite against the configured model. Exits non-zero unless the model qualifies. `--sdk` defaults to `sdk/corlith-plugin-sdk` (or `CORLITH_PLUGIN_SDK`). `--no-compile` skips the sandboxed compile check. |
+| `ai build <DIR>` | `--out <FILE>`, `--image <IMAGE>`, `--image-digest <SHA256>` | Build a draft directory inside the locked-down build container and write the validated component. Nothing is compiled on this machine. `--out` defaults to `<DIR>.wasm` and must not exist. |
+
+`--image-digest` takes `sha256:` and 64 hex digits, as
+`docker image inspect --format '{{.Id}}'` prints it. A tag that moved to another image is then
+refused.
+
+```sh
+corlith ai draft --instructions "Log every saved article" --out drafts/save_logger
+corlith ai qualify --no-compile
+corlith ai build drafts/save_logger --out save_logger.wasm
+```
+
+## Exit status
+
+Every command exits with 0 on success and a non-zero status on failure, so you can use them in
+scripts. `corlith healthcheck` is built for container health checks. `corlith ai qualify` exits
+non-zero when the model does not qualify.

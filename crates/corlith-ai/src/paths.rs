@@ -1,0 +1,291 @@
+//! The one path-safety policy, shared by the draft checks and [`crate::write_draft`].
+//!
+//! Draft file paths come from model output (and, in the customize flow, from untrusted
+//! plugin source), so they are treated as hostile. Rather than trying to enumerate bad
+//! inputs, each `/`-separated component must match a small allow-list: ASCII letters, digits,
+//! `_`, `-` and `.`, not starting or ending with a dot. That rules out `..`, absolute and
+//! drive paths, backslashes, `:` (drive letters, NTFS streams), whitespace, control
+//! characters and Unicode look-alikes in one rule.
+
+use std::collections::BTreeMap;
+
+/// Deepest directory nesting accepted in a draft.
+pub const MAX_DEPTH: usize = 8;
+/// Longest relative path accepted, in bytes.
+pub const MAX_PATH_LEN: usize = 200;
+
+/// File names reserved by Windows regardless of extension.
+const WINDOWS_RESERVED: &[&str] = &[
+    "con", "prn", "aux", "nul", "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8",
+    "com9", "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9",
+];
+
+/// Check one relative path. Returns a human-readable reason on failure.
+pub fn validate_relative_path(path: &str) -> Result<(), String> {
+    if path.is_empty() {
+        return Err("path is empty".to_owned());
+    }
+    if path.len() > MAX_PATH_LEN {
+        return Err(format!("path is longer than {MAX_PATH_LEN} bytes"));
+    }
+    if path.starts_with('/') {
+        return Err("path must be relative, not absolute".to_owned());
+    }
+    if path.contains('\\') {
+        return Err("path must use '/' separators, not backslashes".to_owned());
+    }
+    let components: Vec<&str> = path.split('/').collect();
+    if components.len() > MAX_DEPTH {
+        return Err(format!("path is nested deeper than {MAX_DEPTH} levels"));
+    }
+    for component in components {
+        validate_component(component)?;
+    }
+    Ok(())
+}
+
+fn validate_component(component: &str) -> Result<(), String> {
+    if component.is_empty() {
+        return Err("path contains an empty component ('//' or a trailing '/')".to_owned());
+    }
+    if component == "." || component == ".." {
+        return Err("path must not contain '.' or '..' components".to_owned());
+    }
+    if let Some(bad) = component
+        .chars()
+        .find(|c| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.')))
+    {
+        return Err(format!(
+            "path contains the character {bad:?}; only ASCII letters, digits, '_', '-' and '.' are allowed"
+        ));
+    }
+    if component.starts_with('.') || component.ends_with('.') {
+        return Err("path components must not start or end with '.'".to_owned());
+    }
+    let stem = component
+        .split('.')
+        .next()
+        .unwrap_or(component)
+        .to_ascii_lowercase();
+    if WINDOWS_RESERVED.contains(&stem.as_str()) {
+        return Err(format!(
+            "{component:?} is a reserved device name on Windows"
+        ));
+    }
+    Ok(())
+}
+
+/// What a draft file is, by where it lives. Only these kinds exist: anything else is refused
+/// by [`classify`], so a draft can never carry a file that configures or alters the build.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DraftFileKind {
+    /// `plugin.toml`.
+    Manifest,
+    /// `README.md`.
+    Readme,
+    /// `src/**/*.rs`.
+    Source,
+    /// `tests/**/*.rs` (checked like sources; the build command never compiles them).
+    Test,
+    /// `assets/**` with one of [`ASSET_EXTENSIONS`].
+    Asset,
+}
+
+/// Extensions of files under `assets/` (text only: draft files are UTF-8).
+pub const ASSET_EXTENSIONS: &[&str] = &["css", "csv", "html", "json", "md", "svg", "txt"];
+
+/// Files Corlith generates itself; a draft may never supply them.
+pub const GENERATED_FILES: &[&str] = &["Cargo.toml", "Cargo.lock"];
+
+/// The allow-list of draft paths, as shown to the model and in errors.
+pub const ALLOWED_PATHS: &str = "plugin.toml, README.md, src/**/*.rs, tests/**/*.rs and assets/** (.css .csv .html .json .md .svg .txt)";
+
+/// Classify a draft path (already valid per [`validate_relative_path`]) against the
+/// allow-list. Names are compared case-insensitively, so `Build.rs`, `CARGO.TOML` or
+/// `Src/lib.rs` are refused rather than slipping past an exact-match rule; only the exact
+/// spelling of an allowed name is accepted. (Paths are ASCII by construction, so Unicode
+/// look-alikes and normalisation forms cannot occur.)
+pub fn classify(path: &str) -> Result<DraftFileKind, String> {
+    let lower = path.to_ascii_lowercase();
+    let components: Vec<&str> = lower.split('/').collect();
+    if components.contains(&"build.rs") {
+        return Err(
+            "build scripts are not allowed: building a plugin must not run code".to_owned(),
+        );
+    }
+    if let Some(generated) = GENERATED_FILES
+        .iter()
+        .find(|name| name.eq_ignore_ascii_case(&lower))
+    {
+        return Err(format!(
+            "{generated} is generated by Corlith from the declared `dependencies`; do not write it"
+        ));
+    }
+    let exact = |kind: DraftFileKind, expected: &str| {
+        if path == expected {
+            Ok(kind)
+        } else {
+            Err(format!("must be spelled exactly {expected:?}"))
+        }
+    };
+    match components.as_slice() {
+        ["plugin.toml"] => exact(DraftFileKind::Manifest, "plugin.toml"),
+        ["readme.md"] => exact(DraftFileKind::Readme, "README.md"),
+        ["src", .., last] | ["tests", .., last] if last.ends_with(".rs") => {
+            let (kind, dir) = if components[0] == "src" {
+                (DraftFileKind::Source, "src/")
+            } else {
+                (DraftFileKind::Test, "tests/")
+            };
+            if path.starts_with(dir) && path.ends_with(".rs") {
+                Ok(kind)
+            } else {
+                Err(format!(
+                    "must be spelled with a lower-case {dir:?} directory and a .rs extension"
+                ))
+            }
+        }
+        ["assets", _, ..] => {
+            // The extension as written (not lower-cased) must be one of the allowed ones.
+            let written = path
+                .rsplit('/')
+                .next()
+                .and_then(|name| name.rsplit_once('.'));
+            let allowed = written.is_some_and(|(_, ext)| ASSET_EXTENSIONS.contains(&ext));
+            if path.starts_with("assets/") && allowed {
+                Ok(DraftFileKind::Asset)
+            } else {
+                Err(format!(
+                    "assets must be under a lower-case \"assets/\" directory with one of the extensions {}",
+                    ASSET_EXTENSIONS
+                        .iter()
+                        .map(|ext| format!(".{ext}"))
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                ))
+            }
+        }
+        _ => Err(format!(
+            "is not a file a draft may contain (allowed: {ALLOWED_PATHS})"
+        )),
+    }
+}
+
+/// The extension of a path's last component, lower-cased, if any.
+pub fn extension(path: &str) -> Option<String> {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    name.rsplit_once('.')
+        .map(|(_, extension)| extension.to_ascii_lowercase())
+}
+
+/// Validate a whole set of paths: each path individually, then problems that only appear in
+/// combination (names that collide on case-insensitive file systems, and a path used both
+/// as a file and as a directory). Returns `(path, reason)` pairs.
+pub fn validate_path_set<'a>(paths: impl IntoIterator<Item = &'a str>) -> Vec<(String, String)> {
+    let paths: Vec<&str> = paths.into_iter().collect();
+    let mut problems = Vec::new();
+    let mut folded: BTreeMap<String, &str> = BTreeMap::new();
+    for &path in &paths {
+        if let Err(reason) = validate_relative_path(path) {
+            problems.push((path.to_owned(), reason));
+            continue;
+        }
+        if let Some(other) = folded.insert(path.to_ascii_lowercase(), path) {
+            problems.push((
+                path.to_owned(),
+                format!("collides with {other:?} on case-insensitive file systems"),
+            ));
+        }
+    }
+    for &path in &paths {
+        let prefix = format!("{}/", path.to_ascii_lowercase());
+        if folded.keys().any(|other| other.starts_with(&prefix)) {
+            problems.push((
+                path.to_owned(),
+                "is used both as a file and as a directory".to_owned(),
+            ));
+        }
+    }
+    problems
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn accepts_ordinary_paths() {
+        for path in [
+            "plugin.toml",
+            "Cargo.toml",
+            "src/lib.rs",
+            "src/a_b-c.d.rs",
+            "wit/deps/x.wit",
+        ] {
+            assert_eq!(validate_relative_path(path), Ok(()), "{path}");
+        }
+    }
+
+    #[test]
+    fn rejects_hostile_paths() {
+        let deep = ["a"; MAX_DEPTH + 1].join("/");
+        let long = "a".repeat(MAX_PATH_LEN + 1);
+        let cases = [
+            ("", "empty"),
+            ("/etc/passwd", "absolute"),
+            ("../escape.rs", "'..'"),
+            ("src/../../escape.rs", "'..'"),
+            ("./src/lib.rs", "'.'"),
+            ("src//lib.rs", "empty component"),
+            ("src/", "empty component"),
+            ("src\\lib.rs", "backslashes"),
+            ("C:/Windows/x.rs", "':'"),
+            ("C:x.rs", "':'"),
+            ("src/lib.rs:stream", "':'"),
+            ("src/li b.rs", "' '"),
+            ("src/\u{0}.rs", "'\\0'"),
+            ("src/l\u{0131}b.rs", "'ı'"),
+            (".hidden.rs", "start or end"),
+            ("src/lib.rs.", "start or end"),
+            ("con.rs", "reserved"),
+            ("src/LPT1", "reserved"),
+            (deep.as_str(), "deeper"),
+            (long.as_str(), "longer"),
+        ];
+        for (path, needle) in cases {
+            let reason = validate_relative_path(path).expect_err(path);
+            assert!(reason.contains(needle), "{path:?}: {reason}");
+        }
+    }
+
+    #[test]
+    fn extensions() {
+        assert_eq!(extension("src/lib.RS").as_deref(), Some("rs"));
+        assert_eq!(extension("a.b/Makefile"), None);
+        assert_eq!(extension("x.tar.gz").as_deref(), Some("gz"));
+    }
+
+    #[test]
+    fn set_level_problems() {
+        let problems = validate_path_set(["src/lib.rs", "SRC/lib.rs", "x.rs", "x.rs/y.rs", "../z"]);
+        let reasons: Vec<String> = problems
+            .iter()
+            .map(|(path, reason)| format!("{path}: {reason}"))
+            .collect();
+        assert!(
+            reasons
+                .iter()
+                .any(|r| r.starts_with("SRC/lib.rs: collides")),
+            "{reasons:?}"
+        );
+        assert!(
+            reasons.iter().any(|r| r.starts_with("x.rs: is used both")),
+            "{reasons:?}"
+        );
+        assert!(
+            reasons.iter().any(|r| r.starts_with("../z:")),
+            "{reasons:?}"
+        );
+        assert!(validate_path_set(["a.rs", "b/c.rs"]).is_empty());
+    }
+}

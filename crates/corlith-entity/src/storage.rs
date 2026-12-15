@@ -1,0 +1,440 @@
+//! The entity storage port and its SQL implementation (every backend `corlith_db` supports).
+//!
+//! [`EntityService`](crate::EntityService) owns the pipeline — hooks, validation, reference
+//! policies, ordering of locks — and talks to storage only through [`EntityStorage`] and
+//! [`EntityTransaction`]. A backend for another database (or a column-per-field layout)
+//! implements these two traits; the pipeline does not change.
+//!
+//! Contract for implementations:
+//!
+//! * Reads outside a transaction see committed data.
+//! * A transaction's locks last until [`EntityTransaction::commit`] or until it is dropped,
+//!   which rolls back.
+//! * `lock_bundle` and `lock_targets` take shared locks (concurrent savers do not block each
+//!   other, deleters and bundle changes wait); `lock_for_delete` takes exclusive locks in
+//!   ascending id order so concurrent deletes cannot deadlock each other.
+//! * Deleting an entity removes its revisions and the index rows it is the source of.
+
+use std::collections::BTreeMap;
+use std::fmt::Debug;
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use corlith_core::{Error, MachineName, Result};
+use corlith_db::sea_query::{
+    Expr, ExprTrait, JoinType, Order, Query, SelectStatement, UpdateStatement,
+};
+use corlith_db::sqlx::types::Json;
+use corlith_db::{Db, Tx};
+use serde_json::Value;
+use uuid::Uuid;
+
+use crate::entity::{
+    self, E, Entity, EntityRow, Revision, RevisionMeta, RevisionRow, decode, select_entities,
+    stored_name,
+};
+use crate::query::{EntityQuery, Page};
+use crate::references::{EntityKind, IndexedReference, Referrer};
+
+/// Read access to stored entities plus the way to start a write.
+#[async_trait]
+pub trait EntityStorage: Send + Sync + Debug {
+    async fn load(&self, id: Uuid) -> Result<Option<Entity>>;
+    /// The entities with these ids that exist, in any order.
+    async fn load_many(&self, ids: &[Uuid]) -> Result<Vec<Entity>>;
+    /// Revisions of an entity, newest first.
+    async fn revisions(&self, entity_id: Uuid) -> Result<Vec<Revision>>;
+    async fn revision(&self, revision_id: Uuid) -> Result<Option<Revision>>;
+    /// Run a query exactly as given (restrictions included).
+    async fn query(&self, query: &EntityQuery) -> Result<Page<Entity>>;
+    /// Type and bundle of those of `ids` that exist.
+    async fn kinds(&self, ids: &[Uuid]) -> Result<BTreeMap<Uuid, EntityKind>>;
+    /// Index rows pointing at any of `ids`, ordered by target, source, field and delta.
+    async fn references_to(&self, ids: &[Uuid]) -> Result<Vec<Referrer>>;
+    /// Up to `limit` entities with ids above `after`, in id order (for full scans).
+    async fn scan(&self, after: Uuid, limit: u32) -> Result<Vec<Entity>>;
+    async fn begin(&self) -> Result<Box<dyn EntityTransaction>>;
+}
+
+/// One write transaction. Dropping it without committing rolls it back.
+#[async_trait]
+pub trait EntityTransaction: Send {
+    /// Share-lock the stored document of a bundle and return it (`None` if absent).
+    async fn lock_bundle(
+        &mut self,
+        entity_type: &MachineName,
+        bundle: &MachineName,
+    ) -> Result<Option<Value>>;
+    /// Share-lock those of `ids` that exist and return their kinds.
+    async fn lock_targets(&mut self, ids: &[Uuid]) -> Result<BTreeMap<Uuid, EntityKind>>;
+    /// Exclusively lock those of `ids` that exist and return them.
+    async fn lock_for_delete(&mut self, ids: &[Uuid]) -> Result<Vec<Entity>>;
+    /// Write a new entity, its first revision and its index rows.
+    async fn insert(
+        &mut self,
+        entity: &Entity,
+        meta: &RevisionMeta,
+        references: &[IndexedReference],
+    ) -> Result<()>;
+    /// Write an entity if its stored revision is still `expected_revision`, with a new
+    /// revision and replaced index rows. `false` when the revision moved on (or the entity
+    /// is gone) and nothing was written.
+    async fn update(
+        &mut self,
+        entity: &Entity,
+        expected_revision: Uuid,
+        meta: &RevisionMeta,
+        references: &[IndexedReference],
+    ) -> Result<bool>;
+    /// Delete entities with their revisions and outgoing index rows; returns how many.
+    async fn delete(&mut self, ids: &[Uuid]) -> Result<u64>;
+    /// Like [`EntityStorage::references_to`], inside the transaction.
+    async fn references_to(&mut self, ids: &[Uuid]) -> Result<Vec<Referrer>>;
+    /// Replace the index rows of one source entity.
+    async fn replace_references(
+        &mut self,
+        source_id: Uuid,
+        references: &[IndexedReference],
+    ) -> Result<()>;
+    async fn commit(self: Box<Self>) -> Result<()>;
+}
+
+/// Rows per multi-row index insert (4 parameters each).
+const INSERT_CHUNK: usize = 500;
+
+/// [`EntityStorage`] on any [`Db`]: the `entities`, `entity_revisions` and
+/// `entity_references` tables.
+///
+/// Locks: Postgres and MySQL/MariaDB take row locks (`FOR SHARE` / `LOCK IN SHARE MODE`,
+/// `FOR UPDATE`); SQLite has none, and its write transactions take the database write lock
+/// up front (`BEGIN IMMEDIATE`), which serializes them instead.
+#[derive(Debug, Clone)]
+pub struct DbEntityStorage {
+    db: Db,
+    marker: Option<Arc<UpdateStatement>>,
+}
+
+impl DbEntityStorage {
+    /// Storage on `db`.
+    pub fn new(db: impl Into<Db>) -> Self {
+        Self {
+            db: db.into(),
+            marker: None,
+        }
+    }
+
+    /// Run `statement` in every write transaction, just before it commits: whatever it
+    /// records (the kernel moves its shared change counter, so every server instance
+    /// forgets decisions made on the old data) commits together with the change, or not
+    /// at all.
+    #[must_use]
+    pub fn with_commit_marker(mut self, statement: UpdateStatement) -> Self {
+        self.marker = Some(Arc::new(statement));
+        self
+    }
+}
+
+type KindRow = (Uuid, String, String);
+
+fn kinds_from_rows(rows: Vec<KindRow>) -> Result<BTreeMap<Uuid, EntityKind>> {
+    rows.into_iter()
+        .map(|(id, entity_type, bundle)| {
+            Ok((
+                id,
+                EntityKind {
+                    entity_type: stored_name(entity_type, "entity_type")?,
+                    bundle: stored_name(bundle, "bundle")?,
+                },
+            ))
+        })
+        .collect()
+}
+
+fn kinds_statement(ids: &[Uuid]) -> SelectStatement {
+    Query::select()
+        .columns(["id", "entity_type", "bundle"])
+        .from("entities")
+        .and_where(Expr::col("id").is_in(ids.iter().copied()))
+        .order_by("id", Order::Asc)
+        .to_owned()
+}
+
+type ReferrerRow = (Uuid, String, i32, Uuid, String, String);
+
+fn references_statement(ids: &[Uuid]) -> SelectStatement {
+    Query::select()
+        .columns([
+            ("r", "source_id"),
+            ("r", "field_name"),
+            ("r", "delta"),
+            ("r", "target_id"),
+        ])
+        .columns([(E, "entity_type"), (E, "bundle")])
+        .from_as("entity_references", "r")
+        .join_as(
+            JoinType::InnerJoin,
+            "entities",
+            E,
+            Expr::col((E, "id")).equals(("r", "source_id")),
+        )
+        .and_where(Expr::col(("r", "target_id")).is_in(ids.iter().copied()))
+        .order_by(("r", "target_id"), Order::Asc)
+        .order_by(("r", "source_id"), Order::Asc)
+        .order_by(("r", "field_name"), Order::Asc)
+        .order_by(("r", "delta"), Order::Asc)
+        .to_owned()
+}
+
+fn referrers_from_rows(rows: Vec<ReferrerRow>) -> Result<Vec<Referrer>> {
+    rows.into_iter()
+        .map(
+            |(source_id, field, delta, target_id, entity_type, bundle)| {
+                Ok(Referrer {
+                    source_id,
+                    entity_type: stored_name(entity_type, "entity_type")?,
+                    bundle: stored_name(bundle, "bundle")?,
+                    field: stored_name(field, "field_name")?,
+                    delta: u32::try_from(delta)
+                        .map_err(|_| Error::storage("corrupt `delta` in entity_references"))?,
+                    target_id,
+                })
+            },
+        )
+        .collect()
+}
+
+fn by_ids(ids: &[Uuid]) -> SelectStatement {
+    select_entities()
+        .and_where(entity::col("id").is_in(ids.iter().copied()))
+        .order_by((E, "id"), Order::Asc)
+        .to_owned()
+}
+
+#[async_trait]
+impl EntityStorage for DbEntityStorage {
+    async fn load(&self, id: Uuid) -> Result<Option<Entity>> {
+        let statement = select_entities()
+            .and_where(entity::col("id").eq(id))
+            .to_owned();
+        self.db
+            .fetch_optional::<EntityRow>(&statement)
+            .await?
+            .map(Entity::try_from)
+            .transpose()
+    }
+
+    async fn load_many(&self, ids: &[Uuid]) -> Result<Vec<Entity>> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        decode(self.db.fetch_all::<EntityRow>(&by_ids(ids)).await?)
+    }
+
+    async fn revisions(&self, entity_id: Uuid) -> Result<Vec<Revision>> {
+        decode(
+            self.db
+                .fetch_all::<RevisionRow>(&entity::revisions_of(entity_id))
+                .await?,
+        )
+    }
+
+    async fn revision(&self, revision_id: Uuid) -> Result<Option<Revision>> {
+        self.db
+            .fetch_optional::<RevisionRow>(&entity::revision(revision_id))
+            .await?
+            .map(Revision::try_from)
+            .transpose()
+    }
+
+    async fn query(&self, query: &EntityQuery) -> Result<Page<Entity>> {
+        query.run(&self.db).await
+    }
+
+    async fn kinds(&self, ids: &[Uuid]) -> Result<BTreeMap<Uuid, EntityKind>> {
+        if ids.is_empty() {
+            return Ok(BTreeMap::new());
+        }
+        kinds_from_rows(self.db.fetch_all(&kinds_statement(ids)).await?)
+    }
+
+    async fn references_to(&self, ids: &[Uuid]) -> Result<Vec<Referrer>> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        referrers_from_rows(self.db.fetch_all(&references_statement(ids)).await?)
+    }
+
+    async fn scan(&self, after: Uuid, limit: u32) -> Result<Vec<Entity>> {
+        let statement = select_entities()
+            .and_where(entity::col("id").gt(after))
+            .order_by((E, "id"), Order::Asc)
+            .limit(u64::from(limit))
+            .to_owned();
+        decode(self.db.fetch_all::<EntityRow>(&statement).await?)
+    }
+
+    async fn begin(&self) -> Result<Box<dyn EntityTransaction>> {
+        Ok(Box::new(DbEntityTransaction {
+            tx: self.db.begin_write().await?,
+            marker: self.marker.clone(),
+        }))
+    }
+}
+
+struct DbEntityTransaction {
+    tx: Tx,
+    marker: Option<Arc<UpdateStatement>>,
+}
+
+impl DbEntityTransaction {
+    async fn insert_references(
+        &mut self,
+        source_id: Uuid,
+        references: &[IndexedReference],
+    ) -> Result<()> {
+        for chunk in references.chunks(INSERT_CHUNK) {
+            let mut insert = Query::insert();
+            insert.into_table("entity_references").columns([
+                "source_id",
+                "field_name",
+                "delta",
+                "target_id",
+            ]);
+            for reference in chunk {
+                let delta = i32::try_from(reference.delta)
+                    .map_err(|_| Error::invalid("fields", "too many values"))?;
+                insert
+                    .values([
+                        source_id.into(),
+                        reference.field.as_str().into(),
+                        delta.into(),
+                        reference.target_id.into(),
+                    ])
+                    .map_err(Error::internal)?;
+            }
+            self.tx.execute(&insert).await?;
+        }
+        Ok(())
+    }
+}
+
+#[async_trait]
+impl EntityTransaction for DbEntityTransaction {
+    async fn lock_bundle(
+        &mut self,
+        entity_type: &MachineName,
+        bundle: &MachineName,
+    ) -> Result<Option<Value>> {
+        let statement = crate::config::select_one(&crate::Bundle::config_name(entity_type, bundle))
+            .lock_shared()
+            .to_owned();
+        Ok(self
+            .tx
+            .fetch_optional::<(Json<Value>,)>(&statement)
+            .await?
+            .map(|(data,)| data.0))
+    }
+
+    async fn lock_targets(&mut self, ids: &[Uuid]) -> Result<BTreeMap<Uuid, EntityKind>> {
+        if ids.is_empty() {
+            return Ok(BTreeMap::new());
+        }
+        let statement = kinds_statement(ids).lock_shared().to_owned();
+        kinds_from_rows(self.tx.fetch_all(&statement).await?)
+    }
+
+    async fn lock_for_delete(&mut self, ids: &[Uuid]) -> Result<Vec<Entity>> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let statement = by_ids(ids).lock_exclusive().to_owned();
+        decode(self.tx.fetch_all::<EntityRow>(&statement).await?)
+    }
+
+    async fn insert(
+        &mut self,
+        entity: &Entity,
+        meta: &RevisionMeta,
+        references: &[IndexedReference],
+    ) -> Result<()> {
+        self.tx.execute(&entity::insert(entity)?).await?;
+        self.tx
+            .execute(&entity::insert_revision(entity, meta)?)
+            .await?;
+        self.insert_references(entity.id, references).await
+    }
+
+    async fn update(
+        &mut self,
+        entity: &Entity,
+        expected_revision: Uuid,
+        meta: &RevisionMeta,
+        references: &[IndexedReference],
+    ) -> Result<bool> {
+        // Matched rows, not changed rows: the revision id always changes, so the two agree
+        // on every backend.
+        let written = self
+            .tx
+            .execute(&entity::update(entity, expected_revision)?)
+            .await?;
+        if written == 0 {
+            return Ok(false);
+        }
+        self.tx
+            .execute(&entity::insert_revision(entity, meta)?)
+            .await?;
+        self.replace_references(entity.id, references).await?;
+        Ok(true)
+    }
+
+    async fn delete(&mut self, ids: &[Uuid]) -> Result<u64> {
+        if ids.is_empty() {
+            return Ok(0);
+        }
+        self.tx
+            .execute(
+                &Query::delete()
+                    .from_table("entities")
+                    .and_where(Expr::col("id").is_in(ids.iter().copied()))
+                    .to_owned(),
+            )
+            .await
+    }
+
+    async fn references_to(&mut self, ids: &[Uuid]) -> Result<Vec<Referrer>> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        referrers_from_rows(self.tx.fetch_all(&references_statement(ids)).await?)
+    }
+
+    async fn replace_references(
+        &mut self,
+        source_id: Uuid,
+        references: &[IndexedReference],
+    ) -> Result<()> {
+        self.tx
+            .execute(
+                &Query::delete()
+                    .from_table("entity_references")
+                    .and_where(Expr::col("source_id").eq(source_id))
+                    .to_owned(),
+            )
+            .await?;
+        self.insert_references(source_id, references).await
+    }
+
+    async fn commit(mut self: Box<Self>) -> Result<()> {
+        // A transaction nested in an enclosing one (a `Scope`: the authority gate's) leaves the
+        // marker to the enclosing transaction's owner, who runs it as the last write before
+        // its own commit. Running it here would hold the marker's row from the middle of that
+        // transaction, which is the lock-order inversion with entity transactions (fifth
+        // review V5).
+        if let Some(marker) = &self.marker
+            && !self.tx.is_nested()
+        {
+            self.tx.execute(&**marker).await?;
+        }
+        self.tx.commit().await
+    }
+}

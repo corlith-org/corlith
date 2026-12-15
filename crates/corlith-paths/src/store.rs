@@ -1,0 +1,1058 @@
+//! Storage of aliases, redirects and per-item page metadata (the tables of [`crate::schema`]).
+//!
+//! Reads run on a [`Db`]; every write takes the caller's transaction ([`Tx`]), so the caller
+//! can record what else belongs to the change in the same transaction (the cache
+//! invalidation of what was read from these tables, an audit record) and nothing is half
+//! done. The rules kept here, on every write path:
+//!
+//! * **one canonical alias per item and language slot**, unique per path: a wanted path that
+//!   another item holds, or that a manually managed redirect answers, gets the first free
+//!   `-2`, `-3`, … suffix ([`assign_alias`]);
+//! * **an alias that changes leaves a redirect behind**: the old path answers with a 301 to
+//!   the *item* (served as its current alias, so changing twice makes no chain); a path that
+//!   becomes an alias again stops redirecting;
+//! * **a redirect never takes an alias's path**, and a new or changed redirect is followed
+//!   through the existing ones before it is stored ([`check_chain`]): a loop or a chain of
+//!   more than [`MAX_HOPS`](crate::redirect::MAX_HOPS) redirects is refused.
+//!
+//! Callers check what this module cannot see: that a path is clean and not reserved by the
+//! site's routes, that a target is allowed ([`crate::target`]), and who may make the change.
+
+use std::collections::{HashMap, HashSet};
+
+use chrono::{DateTime, Utc};
+use corlith_core::{Error, Result};
+use corlith_db::sea_query::{Cond, Expr, ExprTrait, Func, Order, Query, SelectStatement};
+use corlith_db::{Db, Dialect, Timestamp, Tx, frag_with, upsert};
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+use crate::config::ItemMeta;
+use crate::redirect::{ChainError, ChainWalk, Status};
+use crate::schema::{ALIASES, METADATA, REDIRECTS};
+use crate::slug::with_suffix;
+
+/// How many suffixed candidates an alias tries (`-2` … `-<n>`).
+pub const MAX_SUFFIX: u32 = 200;
+
+/// One alias.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Alias {
+    pub id: Uuid,
+    pub langcode: String,
+    pub path: String,
+    pub entity_type: String,
+    pub entity_id: Uuid,
+    pub manual: bool,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+type AliasRow = (
+    Uuid,
+    String,
+    String,
+    String,
+    Uuid,
+    bool,
+    Timestamp,
+    Timestamp,
+);
+
+const ALIAS_COLUMNS: [&str; 8] = [
+    "id",
+    "langcode",
+    "path",
+    "entity_type",
+    "entity_id",
+    "manual",
+    "created_at",
+    "updated_at",
+];
+
+impl From<AliasRow> for Alias {
+    fn from(row: AliasRow) -> Self {
+        let (id, langcode, path, entity_type, entity_id, manual, created_at, updated_at) = row;
+        Self {
+            id,
+            langcode,
+            path,
+            entity_type,
+            entity_id,
+            manual,
+            created_at: created_at.as_datetime(),
+            updated_at: updated_at.as_datetime(),
+        }
+    }
+}
+
+/// Where a stored redirect points.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum StoredTarget {
+    /// A path on this site (checked, canonical spelling).
+    Path { path: String },
+    /// An external `http`/`https` URL (checked).
+    Url { url: String },
+    /// A content item: its current alias (or internal path) when served.
+    Item { entity_type: String, id: Uuid },
+}
+
+impl StoredTarget {
+    fn columns(&self) -> (&'static str, String, Option<String>, Option<Uuid>) {
+        match self {
+            Self::Path { path } => ("path", path.clone(), None, None),
+            Self::Url { url } => ("url", url.clone(), None, None),
+            Self::Item { entity_type, id } => (
+                "item",
+                id.hyphenated().to_string(),
+                Some(entity_type.clone()),
+                Some(*id),
+            ),
+        }
+    }
+}
+
+/// One redirect.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Redirect {
+    pub id: Uuid,
+    pub langcode: String,
+    pub source: String,
+    pub target: StoredTarget,
+    pub status: Status,
+    pub automatic: bool,
+    pub hits: i64,
+    pub last_used_at: Option<DateTime<Utc>>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+type RedirectRow = (
+    Uuid,
+    String,
+    String,
+    String,
+    String,
+    Option<String>,
+    Option<Uuid>,
+    i32,
+    bool,
+    i64,
+    Option<Timestamp>,
+    Timestamp,
+    Timestamp,
+);
+
+const REDIRECT_COLUMNS: [&str; 13] = [
+    "id",
+    "langcode",
+    "source",
+    "target_kind",
+    "target",
+    "entity_type",
+    "entity_id",
+    "status",
+    "automatic",
+    "hits",
+    "last_used_at",
+    "created_at",
+    "updated_at",
+];
+
+fn redirect(row: RedirectRow) -> Result<Redirect> {
+    let (
+        id,
+        langcode,
+        source,
+        kind,
+        target,
+        entity_type,
+        entity_id,
+        status,
+        automatic,
+        hits,
+        last_used_at,
+        created_at,
+        updated_at,
+    ) = row;
+    let target = match (kind.as_str(), entity_type, entity_id) {
+        ("path", _, _) => StoredTarget::Path { path: target },
+        ("url", _, _) => StoredTarget::Url { url: target },
+        ("item", Some(entity_type), Some(id)) => StoredTarget::Item { entity_type, id },
+        _ => {
+            return Err(Error::storage(format!(
+                "redirect {id} has a malformed target"
+            )));
+        }
+    };
+    let status = u16::try_from(status)
+        .ok()
+        .and_then(Status::from_code)
+        .ok_or_else(|| Error::storage(format!("redirect {id} has the status {status}")))?;
+    Ok(Redirect {
+        id,
+        langcode,
+        source,
+        target,
+        status,
+        automatic,
+        hits,
+        last_used_at: last_used_at.map(|at| at.as_datetime()),
+        created_at: created_at.as_datetime(),
+        updated_at: updated_at.as_datetime(),
+    })
+}
+
+/// `column` contains `needle` (a literal match: no pattern syntax).
+fn contains(dialect: Dialect, column: &'static str, needle: &str) -> Result<Expr> {
+    let sql = match dialect {
+        Dialect::Postgres => "(strpos(?, ?) > 0)",
+        Dialect::MySql | Dialect::Sqlite => "(instr(?, ?) > 0)",
+    };
+    frag_with(dialect, sql, [Expr::col(column), Expr::val(needle)])
+}
+
+fn now() -> Timestamp {
+    Timestamp::now()
+}
+
+fn alias_select() -> SelectStatement {
+    Query::select()
+        .columns(ALIAS_COLUMNS)
+        .from(ALIASES)
+        .to_owned()
+}
+
+fn redirect_select() -> SelectStatement {
+    Query::select()
+        .columns(REDIRECT_COLUMNS)
+        .from(REDIRECTS)
+        .to_owned()
+}
+
+fn alias_at_query(langcode: &str, path: &str) -> SelectStatement {
+    alias_select()
+        .and_where(Expr::col("langcode").eq(langcode))
+        .and_where(Expr::col("path").eq(path))
+        .to_owned()
+}
+
+fn alias_of_query(entity_type: &str, id: Uuid, langcode: &str) -> SelectStatement {
+    alias_select()
+        .and_where(Expr::col("entity_type").eq(entity_type))
+        .and_where(Expr::col("entity_id").eq(id))
+        .and_where(Expr::col("langcode").eq(langcode))
+        .to_owned()
+}
+
+fn redirect_at_query(langcode: &str, source: &str) -> SelectStatement {
+    redirect_select()
+        .and_where(Expr::col("langcode").eq(langcode))
+        .and_where(Expr::col("source").eq(source))
+        .to_owned()
+}
+
+/// Reads of the paths tables.
+#[derive(Debug, Clone)]
+pub struct PathStore {
+    db: Db,
+}
+
+/// A page of a listing and how many there are.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Listing<T> {
+    pub items: Vec<T>,
+    pub total: u64,
+}
+
+impl PathStore {
+    pub fn new(db: Db) -> Self {
+        Self { db }
+    }
+
+    pub fn db(&self) -> &Db {
+        &self.db
+    }
+
+    /// The alias at `path` (canonical) in `langcode`.
+    pub async fn alias_at(&self, langcode: &str, path: &str) -> Result<Option<Alias>> {
+        let row: Option<AliasRow> = self
+            .db
+            .fetch_optional(&alias_at_query(langcode, path))
+            .await?;
+        Ok(row.map(Alias::from))
+    }
+
+    /// The alias of an item in `langcode`.
+    pub async fn alias_of(
+        &self,
+        entity_type: &str,
+        id: Uuid,
+        langcode: &str,
+    ) -> Result<Option<Alias>> {
+        let row: Option<AliasRow> = self
+            .db
+            .fetch_optional(&alias_of_query(entity_type, id, langcode))
+            .await?;
+        Ok(row.map(Alias::from))
+    }
+
+    /// The alias paths of `ids` (items of `entity_type`) in `langcode`, by item.
+    pub async fn aliases_of(
+        &self,
+        entity_type: &str,
+        ids: &[Uuid],
+        langcode: &str,
+    ) -> Result<HashMap<Uuid, String>> {
+        let mut found = HashMap::new();
+        for chunk in ids.chunks(500) {
+            let rows: Vec<(Uuid, String)> = self
+                .db
+                .fetch_all(
+                    &Query::select()
+                        .columns(["entity_id", "path"])
+                        .from(ALIASES)
+                        .and_where(Expr::col("entity_type").eq(entity_type))
+                        .and_where(Expr::col("langcode").eq(langcode))
+                        .and_where(Expr::col("entity_id").is_in(chunk.iter().copied()))
+                        .to_owned(),
+                )
+                .await?;
+            found.extend(rows);
+        }
+        Ok(found)
+    }
+
+    pub async fn alias(&self, id: Uuid) -> Result<Option<Alias>> {
+        let row: Option<AliasRow> = self
+            .db
+            .fetch_optional(&alias_select().and_where(Expr::col("id").eq(id)).to_owned())
+            .await?;
+        Ok(row.map(Alias::from))
+    }
+
+    /// Aliases whose path contains `search` (all when empty), by path.
+    pub async fn list_aliases(
+        &self,
+        search: &str,
+        offset: u64,
+        limit: u64,
+    ) -> Result<Listing<Alias>> {
+        let mut select = alias_select();
+        let mut count = Query::select()
+            .expr(Func::count(Expr::col("id")))
+            .from(ALIASES)
+            .to_owned();
+        if !search.is_empty() {
+            select.and_where(contains(self.db.dialect(), "path", search)?);
+            count.and_where(contains(self.db.dialect(), "path", search)?);
+        }
+        let rows: Vec<AliasRow> = self
+            .db
+            .fetch_all(
+                &select
+                    .order_by("path", Order::Asc)
+                    .limit(limit.clamp(1, 200))
+                    .offset(offset)
+                    .to_owned(),
+            )
+            .await?;
+        let (total,): (i64,) = self.db.fetch_one(&count).await?;
+        Ok(Listing {
+            items: rows.into_iter().map(Alias::from).collect(),
+            total: u64::try_from(total).unwrap_or(0),
+        })
+    }
+
+    /// The redirect answering `source` (canonical) in `langcode`.
+    pub async fn redirect_at(&self, langcode: &str, source: &str) -> Result<Option<Redirect>> {
+        let row: Option<RedirectRow> = self
+            .db
+            .fetch_optional(&redirect_at_query(langcode, source))
+            .await?;
+        row.map(redirect).transpose()
+    }
+
+    pub async fn redirect(&self, id: Uuid) -> Result<Option<Redirect>> {
+        let row: Option<RedirectRow> = self
+            .db
+            .fetch_optional(
+                &redirect_select()
+                    .and_where(Expr::col("id").eq(id))
+                    .to_owned(),
+            )
+            .await?;
+        row.map(redirect).transpose()
+    }
+
+    /// Redirects whose source or target contains `search` (all when empty), newest first.
+    pub async fn list_redirects(
+        &self,
+        search: &str,
+        offset: u64,
+        limit: u64,
+    ) -> Result<Listing<Redirect>> {
+        let mut select = redirect_select();
+        let mut count = Query::select()
+            .expr(Func::count(Expr::col("id")))
+            .from(REDIRECTS)
+            .to_owned();
+        if !search.is_empty() {
+            let dialect = self.db.dialect();
+            let filter = || -> Result<Cond> {
+                Ok(Cond::any()
+                    .add(contains(dialect, "source", search)?)
+                    .add(contains(dialect, "target", search)?))
+            };
+            select.cond_where(filter()?);
+            count.cond_where(filter()?);
+        }
+        let rows: Vec<RedirectRow> = self
+            .db
+            .fetch_all(
+                &select
+                    .order_by("created_at", Order::Desc)
+                    .order_by("source", Order::Asc)
+                    .limit(limit.clamp(1, 200))
+                    .offset(offset)
+                    .to_owned(),
+            )
+            .await?;
+        let (total,): (i64,) = self.db.fetch_one(&count).await?;
+        Ok(Listing {
+            items: rows.into_iter().map(redirect).collect::<Result<_>>()?,
+            total: u64::try_from(total).unwrap_or(0),
+        })
+    }
+
+    /// The page metadata an item set for itself.
+    pub async fn metadata(&self, id: Uuid) -> Result<Option<ItemMeta>> {
+        let row: Option<(String, String, bool)> = self
+            .db
+            .fetch_optional(
+                &Query::select()
+                    .columns(["title", "description", "noindex"])
+                    .from(METADATA)
+                    .and_where(Expr::col("entity_id").eq(id))
+                    .to_owned(),
+            )
+            .await?;
+        Ok(row.map(|(title, description, noindex)| ItemMeta {
+            title,
+            description,
+            noindex,
+        }))
+    }
+
+    /// Which of `ids` asked not to be indexed.
+    pub async fn noindexed(&self, ids: &[Uuid]) -> Result<HashSet<Uuid>> {
+        let mut found = HashSet::new();
+        for chunk in ids.chunks(500) {
+            let rows: Vec<(Uuid,)> = self
+                .db
+                .fetch_all(
+                    &Query::select()
+                        .column("entity_id")
+                        .from(METADATA)
+                        .and_where(Expr::col("noindex").eq(true))
+                        .and_where(Expr::col("entity_id").is_in(chunk.iter().copied()))
+                        .to_owned(),
+                )
+                .await?;
+            found.extend(rows.into_iter().map(|(id,)| id));
+        }
+        Ok(found)
+    }
+
+    /// Add counted uses to redirects: `hits` more, used last at the given time (batched by
+    /// the caller, so a busy redirect costs one write per batch, not per request).
+    pub async fn record_hits(&self, hits: &[(Uuid, u64, DateTime<Utc>)]) -> Result<()> {
+        for (id, count, at) in hits {
+            let count = i64::try_from(*count).unwrap_or(i64::MAX);
+            self.db
+                .execute(
+                    &Query::update()
+                        .table(REDIRECTS)
+                        .value("hits", Expr::col("hits").add(count))
+                        .value("last_used_at", Timestamp::saturating(*at))
+                        .and_where(Expr::col("id").eq(*id))
+                        .to_owned(),
+                )
+                .await?;
+        }
+        Ok(())
+    }
+}
+
+/// An alias to give an item.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AliasRequest {
+    pub entity_type: String,
+    pub entity_id: Uuid,
+    pub langcode: String,
+    /// Clean and not reserved (the caller checked).
+    pub path: String,
+    /// The author chose it (a title change keeps it).
+    pub manual: bool,
+}
+
+/// What [`assign_alias`] did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AliasChange {
+    pub previous: Option<Alias>,
+    pub current: Alias,
+}
+
+impl AliasChange {
+    /// The path changed (a redirect was left at the old one).
+    pub fn moved(&self) -> bool {
+        self.previous
+            .as_ref()
+            .is_some_and(|previous| previous.path != self.current.path)
+    }
+}
+
+/// The candidates among `candidates` that another item's alias or a manually managed
+/// redirect already holds.
+async fn taken(
+    tx: &mut Tx,
+    langcode: &str,
+    entity_type: &str,
+    entity_id: Uuid,
+    candidates: &[String],
+) -> Result<HashSet<String>> {
+    let aliases: Vec<(String, String, Uuid)> = tx
+        .fetch_all(
+            &Query::select()
+                .columns(["path", "entity_type", "entity_id"])
+                .from(ALIASES)
+                .and_where(Expr::col("langcode").eq(langcode))
+                .and_where(Expr::col("path").is_in(candidates.iter().map(String::as_str)))
+                .to_owned(),
+        )
+        .await?;
+    let redirects: Vec<(String,)> = tx
+        .fetch_all(
+            &Query::select()
+                .column("source")
+                .from(REDIRECTS)
+                .and_where(Expr::col("langcode").eq(langcode))
+                .and_where(Expr::col("automatic").eq(false))
+                .and_where(Expr::col("source").is_in(candidates.iter().map(String::as_str)))
+                .to_owned(),
+        )
+        .await?;
+    Ok(aliases
+        .into_iter()
+        .filter(|(_, kind, id)| !(kind == entity_type && *id == entity_id))
+        .map(|(path, _, _)| path)
+        .chain(redirects.into_iter().map(|(source,)| source))
+        .collect())
+}
+
+async fn insert_automatic_redirect(
+    tx: &mut Tx,
+    langcode: &str,
+    source: &str,
+    entity_type: &str,
+    entity_id: Uuid,
+) -> Result<()> {
+    tx.execute(
+        &Query::delete()
+            .from_table(REDIRECTS)
+            .and_where(Expr::col("langcode").eq(langcode))
+            .and_where(Expr::col("source").eq(source))
+            .to_owned(),
+    )
+    .await?;
+    let target = StoredTarget::Item {
+        entity_type: entity_type.to_owned(),
+        id: entity_id,
+    };
+    insert_redirect(
+        tx,
+        Uuid::now_v7(),
+        langcode,
+        source,
+        &target,
+        Status::Moved,
+        true,
+    )
+    .await
+}
+
+async fn insert_redirect(
+    tx: &mut Tx,
+    id: Uuid,
+    langcode: &str,
+    source: &str,
+    target: &StoredTarget,
+    status: Status,
+    automatic: bool,
+) -> Result<()> {
+    let (kind, value, entity_type, entity_id) = target.columns();
+    let at = now();
+    tx.execute(
+        &Query::insert()
+            .into_table(REDIRECTS)
+            .columns([
+                "id",
+                "langcode",
+                "source",
+                "target_kind",
+                "target",
+                "entity_type",
+                "entity_id",
+                "status",
+                "automatic",
+                "hits",
+                "created_at",
+                "updated_at",
+            ])
+            .values([
+                id.into(),
+                langcode.into(),
+                source.into(),
+                kind.into(),
+                value.into(),
+                entity_type.into(),
+                entity_id.into(),
+                i32::from(status.code()).into(),
+                automatic.into(),
+                0_i64.into(),
+                at.into(),
+                at.into(),
+            ])
+            .map_err(Error::internal)?
+            .to_owned(),
+    )
+    .await
+    .map(drop)
+}
+
+/// Give an item the alias `request.path`, or the first free suffixed form of it (see the
+/// module documentation). The previous path, if it differs, redirects to the item.
+pub async fn assign_alias(tx: &mut Tx, request: &AliasRequest) -> Result<AliasChange> {
+    let previous: Option<Alias> = tx
+        .fetch_optional::<AliasRow>(&alias_of_query(
+            &request.entity_type,
+            request.entity_id,
+            &request.langcode,
+        ))
+        .await?
+        .map(Alias::from);
+    let at = now();
+    if let Some(current) = &previous
+        && current.path == request.path
+    {
+        if current.manual != request.manual {
+            tx.execute(
+                &Query::update()
+                    .table(ALIASES)
+                    .value("manual", request.manual)
+                    .value("updated_at", at)
+                    .and_where(Expr::col("id").eq(current.id))
+                    .to_owned(),
+            )
+            .await?;
+        }
+        let mut updated = current.clone();
+        updated.manual = request.manual;
+        return Ok(AliasChange {
+            previous,
+            current: updated,
+        });
+    }
+    // The first free candidate: the path itself, then `-2`, `-3`, … in batches.
+    let mut chosen = None;
+    let mut start = 1;
+    while chosen.is_none() && start <= MAX_SUFFIX {
+        let end = Ord::min(start + 49, MAX_SUFFIX);
+        let candidates: Vec<String> = (start..=end)
+            .map(|n| {
+                if n == 1 {
+                    request.path.clone()
+                } else {
+                    with_suffix(&request.path, n)
+                }
+            })
+            .collect();
+        let taken = taken(
+            tx,
+            &request.langcode,
+            &request.entity_type,
+            request.entity_id,
+            &candidates,
+        )
+        .await?;
+        chosen = candidates.into_iter().find(|path| !taken.contains(path));
+        start = end + 1;
+    }
+    let Some(path) = chosen else {
+        return Err(Error::invalid(
+            "path.alias",
+            "is used by too many other pages already; choose another",
+        ));
+    };
+    // An automatic redirect at the chosen path stops: the path is a page again.
+    tx.execute(
+        &Query::delete()
+            .from_table(REDIRECTS)
+            .and_where(Expr::col("langcode").eq(request.langcode.as_str()))
+            .and_where(Expr::col("source").eq(path.as_str()))
+            .to_owned(),
+    )
+    .await?;
+    let current = match &previous {
+        Some(old) => {
+            tx.execute(
+                &Query::update()
+                    .table(ALIASES)
+                    .value("path", path.as_str())
+                    .value("manual", request.manual)
+                    .value("updated_at", at)
+                    .and_where(Expr::col("id").eq(old.id))
+                    .to_owned(),
+            )
+            .await?;
+            insert_automatic_redirect(
+                tx,
+                &request.langcode,
+                &old.path,
+                &request.entity_type,
+                request.entity_id,
+            )
+            .await?;
+            Alias {
+                path,
+                manual: request.manual,
+                updated_at: at.as_datetime(),
+                ..old.clone()
+            }
+        }
+        None => {
+            let id = Uuid::now_v7();
+            tx.execute(
+                &Query::insert()
+                    .into_table(ALIASES)
+                    .columns(ALIAS_COLUMNS)
+                    .values([
+                        id.into(),
+                        request.langcode.as_str().into(),
+                        path.as_str().into(),
+                        request.entity_type.as_str().into(),
+                        request.entity_id.into(),
+                        request.manual.into(),
+                        at.into(),
+                        at.into(),
+                    ])
+                    .map_err(Error::internal)?
+                    .to_owned(),
+            )
+            .await?;
+            Alias {
+                id,
+                langcode: request.langcode.clone(),
+                path,
+                entity_type: request.entity_type.clone(),
+                entity_id: request.entity_id,
+                manual: request.manual,
+                created_at: at.as_datetime(),
+                updated_at: at.as_datetime(),
+            }
+        }
+    };
+    Ok(AliasChange { previous, current })
+}
+
+/// Remove an item's alias in `langcode`; its path redirects to the item (now shown at its
+/// internal path) when `redirect` is set. Returns the removed alias.
+pub async fn remove_alias(
+    tx: &mut Tx,
+    entity_type: &str,
+    entity_id: Uuid,
+    langcode: &str,
+    redirect: bool,
+) -> Result<Option<Alias>> {
+    let previous: Option<Alias> = tx
+        .fetch_optional::<AliasRow>(&alias_of_query(entity_type, entity_id, langcode))
+        .await?
+        .map(Alias::from);
+    if let Some(old) = &previous {
+        tx.execute(
+            &Query::delete()
+                .from_table(ALIASES)
+                .and_where(Expr::col("id").eq(old.id))
+                .to_owned(),
+        )
+        .await?;
+        if redirect {
+            insert_automatic_redirect(tx, langcode, &old.path, entity_type, entity_id).await?;
+        }
+    }
+    Ok(previous)
+}
+
+/// Forget an item: its aliases, the redirects to it and its metadata (it was deleted).
+pub async fn forget_item(tx: &mut Tx, entity_type: &str, entity_id: Uuid) -> Result<()> {
+    tx.execute(
+        &Query::delete()
+            .from_table(ALIASES)
+            .and_where(Expr::col("entity_type").eq(entity_type))
+            .and_where(Expr::col("entity_id").eq(entity_id))
+            .to_owned(),
+    )
+    .await?;
+    tx.execute(
+        &Query::delete()
+            .from_table(REDIRECTS)
+            .and_where(Expr::col("target_kind").eq("item"))
+            .and_where(Expr::col("entity_id").eq(entity_id))
+            .to_owned(),
+    )
+    .await?;
+    tx.execute(
+        &Query::delete()
+            .from_table(METADATA)
+            .and_where(Expr::col("entity_id").eq(entity_id))
+            .to_owned(),
+    )
+    .await
+    .map(drop)
+}
+
+/// A redirect to store.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RedirectWrite {
+    /// `None` creates one.
+    pub id: Option<Uuid>,
+    pub langcode: String,
+    /// Canonical, not reserved (the caller checked).
+    pub source: String,
+    pub target: StoredTarget,
+    pub status: Status,
+}
+
+/// Follow `target` through the stored redirects from a redirect at `source`: a loop back
+/// to `source` (or any cycle) or a chain longer than allowed is refused (errors keyed
+/// `target`).
+pub async fn check_chain(
+    tx: &mut Tx,
+    langcode: &str,
+    source: &str,
+    target: &StoredTarget,
+) -> Result<()> {
+    let StoredTarget::Path { path } = target else {
+        return Ok(());
+    };
+    // Targets are stored in their encoded spelling (`/caf%C3%A9`), sources canonical and
+    // decoded (`/café`): every hop is looked up, and compared, canonical (tenth review A12),
+    // or a loop through a source with a character that is encoded would go unseen.
+    let hop_path = |target: &str| {
+        let path = target.split(['?', '#']).next().unwrap_or(target);
+        crate::canonical::canonicalise(path).unwrap_or_else(|| path.to_owned())
+    };
+    let mut walk = ChainWalk::new(source);
+    let mut next = hop_path(path);
+    loop {
+        walk.step(&next)
+            .map_err(|error: ChainError| Error::invalid("target", error.to_string()))?;
+        let hop: Option<RedirectRow> = tx
+            .fetch_optional(&redirect_at_query(langcode, &next))
+            .await?;
+        match hop.map(redirect).transpose()? {
+            Some(Redirect {
+                target: StoredTarget::Path { path },
+                ..
+            }) => next = hop_path(&path),
+            _ => return Ok(()),
+        }
+    }
+}
+
+/// Store a manually managed redirect (created or changed). Refused, keyed `source`: a path
+/// that is an alias, or that another redirect already answers. Loops and long chains are
+/// refused, keyed `target`.
+pub async fn save_redirect(tx: &mut Tx, write: &RedirectWrite) -> Result<Redirect> {
+    let alias: Option<AliasRow> = tx
+        .fetch_optional(&alias_at_query(&write.langcode, &write.source))
+        .await?;
+    if alias.is_some() {
+        return Err(Error::invalid(
+            "source",
+            "is the address of a page; change that page's alias instead",
+        ));
+    }
+    let existing: Option<RedirectRow> = tx
+        .fetch_optional(&redirect_at_query(&write.langcode, &write.source))
+        .await?;
+    if let Some(existing) = existing.map(redirect).transpose()?
+        && Some(existing.id) != write.id
+    {
+        return Err(Error::invalid("source", "already redirects somewhere"));
+    }
+    check_chain(tx, &write.langcode, &write.source, &write.target).await?;
+    let id = match write.id {
+        Some(id) => {
+            let (kind, value, entity_type, entity_id) = write.target.columns();
+            let changed = tx
+                .execute(
+                    &Query::update()
+                        .table(REDIRECTS)
+                        .value("source", write.source.as_str())
+                        .value("target_kind", kind)
+                        .value("target", value)
+                        .value("entity_type", entity_type)
+                        .value("entity_id", entity_id)
+                        .value("status", i32::from(write.status.code()))
+                        .value("automatic", false)
+                        .value("updated_at", now())
+                        .and_where(Expr::col("id").eq(id))
+                        .to_owned(),
+                )
+                .await?;
+            if changed == 0 {
+                return Err(Error::not_found("redirect"));
+            }
+            id
+        }
+        None => {
+            let id = Uuid::now_v7();
+            insert_redirect(
+                tx,
+                id,
+                &write.langcode,
+                &write.source,
+                &write.target,
+                write.status,
+                false,
+            )
+            .await?;
+            id
+        }
+    };
+    let row: Option<RedirectRow> = tx
+        .fetch_optional(
+            &redirect_select()
+                .and_where(Expr::col("id").eq(id))
+                .to_owned(),
+        )
+        .await?;
+    row.map(redirect)
+        .transpose()?
+        .ok_or_else(|| Error::internal("a saved redirect is missing"))
+}
+
+/// Delete a redirect; returns it.
+pub async fn delete_redirect(tx: &mut Tx, id: Uuid) -> Result<Option<Redirect>> {
+    let row: Option<RedirectRow> = tx
+        .fetch_optional(
+            &redirect_select()
+                .and_where(Expr::col("id").eq(id))
+                .to_owned(),
+        )
+        .await?;
+    let found = row.map(redirect).transpose()?;
+    if found.is_some() {
+        tx.execute(
+            &Query::delete()
+                .from_table(REDIRECTS)
+                .and_where(Expr::col("id").eq(id))
+                .to_owned(),
+        )
+        .await?;
+    }
+    Ok(found)
+}
+
+/// Delete an alias by id; its path redirects to the item when `redirect` is set.
+pub async fn delete_alias(tx: &mut Tx, id: Uuid, redirect: bool) -> Result<Option<Alias>> {
+    let row: Option<AliasRow> = tx
+        .fetch_optional(&alias_select().and_where(Expr::col("id").eq(id)).to_owned())
+        .await?;
+    let Some(alias) = row.map(Alias::from) else {
+        return Ok(None);
+    };
+    remove_alias(
+        tx,
+        &alias.entity_type,
+        alias.entity_id,
+        &alias.langcode,
+        redirect,
+    )
+    .await
+}
+
+/// Delete automatic redirects not used since `cutoff` (never used: made before it).
+pub async fn prune_automatic(tx: &mut Tx, cutoff: DateTime<Utc>) -> Result<u64> {
+    let cutoff = Timestamp::saturating(cutoff);
+    tx.execute(
+        &Query::delete()
+            .from_table(REDIRECTS)
+            .and_where(Expr::col("automatic").eq(true))
+            .cond_where(
+                Cond::any().add(Expr::col("last_used_at").lt(cutoff)).add(
+                    Cond::all()
+                        .add(Expr::col("last_used_at").is_null())
+                        .add(Expr::col("created_at").lt(cutoff)),
+                ),
+            )
+            .to_owned(),
+    )
+    .await
+}
+
+/// Store the page metadata an item sets for itself (removed when it sets nothing).
+pub async fn set_metadata(
+    tx: &mut Tx,
+    entity_type: &str,
+    entity_id: Uuid,
+    meta: &ItemMeta,
+) -> Result<()> {
+    if meta.is_empty() {
+        return tx
+            .execute(
+                &Query::delete()
+                    .from_table(METADATA)
+                    .and_where(Expr::col("entity_id").eq(entity_id))
+                    .to_owned(),
+            )
+            .await
+            .map(drop);
+    }
+    tx.execute(
+        &Query::insert()
+            .into_table(METADATA)
+            .columns([
+                "entity_id",
+                "entity_type",
+                "title",
+                "description",
+                "noindex",
+                "updated_at",
+            ])
+            .values([
+                entity_id.into(),
+                entity_type.into(),
+                meta.title.as_str().into(),
+                meta.description.as_str().into(),
+                meta.noindex.into(),
+                now().into(),
+            ])
+            .map_err(Error::internal)?
+            .on_conflict(upsert(
+                &["entity_id"],
+                &[
+                    "entity_type",
+                    "title",
+                    "description",
+                    "noindex",
+                    "updated_at",
+                ],
+            ))
+            .to_owned(),
+    )
+    .await
+    .map(drop)
+}

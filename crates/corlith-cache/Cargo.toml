@@ -1,0 +1,36 @@
+[package]
+name = "corlith-cache"
+description = "Caching with tag invalidation: memory, database, chained and null backends, cache metadata for rendered output, and entity/config invalidation hooks."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+# Exposes `corlith_cache::testing` (the raw snapshot-and-write path, for this crate's own
+# tests). Never enable it in production builds.
+testing = []
+
+[dependencies]
+async-trait.workspace = true
+base64.workspace = true
+chrono.workspace = true
+corlith-core.workspace = true
+corlith-db.workspace = true
+corlith-entity.workspace = true
+hex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+corlith-cache = { workspace = true, features = ["testing"] }
+proptest.workspace = true
+tokio = { workspace = true, features = ["test-util"] }

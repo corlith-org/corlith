@@ -1,0 +1,36 @@
+# Corlith guides
+
+These guides describe what Corlith does today. Corlith is **pre-release**: some features are
+planned and not built yet. [docs/ROADMAP.md](../ROADMAP.md) is the list of what is planned, and
+its "Open items" section lists known gaps.
+
+## Pick your guide
+
+| You are... | Read | It covers |
+|---|---|---|
+| Running your own site | [Self-hosting](self-hosting.md) | Requirements, Docker Compose, choosing a database, every setting, start-up checks, reverse proxies, mail, background workers, the plugin ledger key, database hardening, backups and upgrades. |
+| Building and managing a site in the admin | [Site builders](site-builders.md) | Signing in, confirming with your password, people, roles and permissions, content types, content, configuration export and import, the audit log, sign-up and password reset, the Mail page, and installing and reviewing plugins. |
+| Connecting a program or an agent | [Web API](web-api.md) | Turning the API on, API tokens and their scope, cookie access and CSRF, errors, listing, filtering, paging, writing with `If-Match` and idempotency keys, with curl examples. |
+| Using the `corlith` command | [Command-line reference](command-line.md) | Every command and option, grouped by area, with an example for each. |
+| An AI agent, or directing one | [Agents](agents.md) | Actors and authority, what an agent may do today, why outside text is data, configuring a model (including a self-hosted one), and how generated plugin code is sandboxed. |
+| Writing a plugin | [Plugin authoring](../plugins/authoring.md) | The manifest, capabilities, hooks, the SDK, building, signing, packaging and the install, review and upgrade commands. |
+
+## Plugin author documents
+
+- [Plugin authoring guide](../plugins/authoring.md): the full guide, including every
+  `corlith plugin` command.
+- [Manifest reference](../plugins/manifest.md): every key of `plugin.toml`.
+- [Supply chain](../plugins/supply-chain.md): reproducible builds, software bills of materials,
+  publisher keys and rotation.
+- [Interface stability](../plugins/interface-stability.md): what counts as a breaking change to
+  the plugin interface, and how long old versions keep working.
+
+## Project documents
+
+- [README](../../README.md): an overview and a quick trial in Docker.
+- [Running from source and configuration notes](from-source.md): building, the Docker
+  options, the test commands and the reasoning behind the main settings.
+- [Architecture](../ARCHITECTURE.md): how the crates fit together.
+- [Page contract](../PAGES.md): what the server sends each admin page.
+- [Working agreement for agents](../AGENTS.md): the rules for anyone changing the code.
+- [Security policy](../../SECURITY.md): the plugin trust model and how to report a vulnerability.

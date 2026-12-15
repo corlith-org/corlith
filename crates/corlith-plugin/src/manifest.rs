@@ -1,0 +1,902 @@
+//! `plugin.toml`: the complete, static registration of a plugin.
+//!
+//! Everything a plugin will ever register (hooks, routes, permissions) and every
+//! capability it may use is declared here so an administrator can review it before any
+//! code runs. Parsing is strict: unknown keys are errors, and [`Manifest::parse`] validates
+//! the cross-field rules (permission prefixes, route paths, route permissions).
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+
+use corlith_core::permission::is_valid_permission_id;
+use corlith_core::{Error, MachineName, Permission, Result, ValidationErrors};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::capability::Capability;
+use crate::interface::InterfaceVersion;
+
+/// Plugin API versions this host can run, newest first (see [`InterfaceVersion`]). A
+/// manifest naming anything else is refused.
+pub const SUPPORTED_API_VERSIONS: &[&str] = &["0.2", "0.1"];
+/// Most packages one manifest may depend on.
+pub const MAX_DEPENDENCIES: usize = 32;
+/// Largest accepted `plugin.toml`.
+pub const MAX_MANIFEST_BYTES: usize = 64 * 1024;
+const MAX_ENTRIES: usize = 64;
+/// Longest plugin id: hosts namespace plugin data as `plugin_<id>`, which must itself be a
+/// machine name.
+pub const MAX_ID_LEN: usize = MachineName::MAX_LEN - "plugin_".len();
+const MAX_SHORT_TEXT: usize = 200;
+const MAX_LONG_TEXT: usize = 2_000;
+const MAX_ROUTE_SEGMENTS: usize = 8;
+const MAX_ROUTE_LEN: usize = 200;
+/// Hook priorities are clamped to this range so a plugin cannot jump ahead of core.
+pub const PRIORITY_RANGE: std::ops::RangeInclusive<i32> = -1_000..=1_000;
+
+/// A parsed and validated `plugin.toml`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Manifest {
+    /// Unique id; also the plugin's namespace (`kv`, config, permission prefix, mount).
+    pub id: MachineName,
+    /// Human-readable name.
+    pub name: String,
+    pub version: semver::Version,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub author: String,
+    #[serde(default)]
+    pub license: String,
+    /// One of [`SUPPORTED_API_VERSIONS`].
+    pub api_version: String,
+    /// Requested capabilities. All of them must be granted for the plugin to start.
+    #[serde(default)]
+    pub capabilities: Vec<Capability>,
+    #[serde(default)]
+    pub hooks: Vec<HookSubscription>,
+    #[serde(default)]
+    pub routes: Vec<Route>,
+    #[serde(default)]
+    pub permissions: Vec<PermissionSpec>,
+    /// Optional schema of the plugin's configuration subtree.
+    #[serde(default)]
+    pub config: BTreeMap<MachineName, ConfigField>,
+    /// Packages this one needs, with semver ranges: `dependencies = { other = "^1.2" }`.
+    /// A package enables only while every dependency is installed, enabled and in range.
+    /// Dependencies grant no authority: a dependent still talks to its dependency only
+    /// through hooks, like any other code.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub dependencies: BTreeMap<MachineName, semver::VersionReq>,
+    /// Declares the plugin security-critical even beyond what its hooks make it (a plugin
+    /// subscribing to restriction hooks — `access`, `restrict_query`, `validate`,
+    /// `predelete`, or altering entity hooks — with the authority to influence them is
+    /// security-critical anyway; there is no opt-out). The review says so, and an install
+    /// policy may stage its upgrades ([`crate::manager::InstallGate`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub security_critical: bool,
+}
+
+/// A hook the plugin handles.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HookSubscription {
+    pub name: String,
+    /// Lower runs first; within [`PRIORITY_RANGE`].
+    #[serde(default)]
+    pub priority: i32,
+}
+
+/// HTTP methods a plugin route may answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "UPPERCASE")]
+pub enum Method {
+    Get,
+    Post,
+    Put,
+    Patch,
+    Delete,
+}
+
+impl Method {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Get => "GET",
+            Self::Post => "POST",
+            Self::Put => "PUT",
+            Self::Patch => "PATCH",
+            Self::Delete => "DELETE",
+        }
+    }
+
+    pub fn parse(method: &str) -> Option<Self> {
+        Some(match method {
+            "GET" => Self::Get,
+            "POST" => Self::Post,
+            "PUT" => Self::Put,
+            "PATCH" => Self::Patch,
+            "DELETE" => Self::Delete,
+            _ => return None,
+        })
+    }
+}
+
+impl fmt::Display for Method {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// A route mounted by the host at `/plugins/<id>/<path>`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Route {
+    pub method: Method,
+    /// Relative path: `""` (the mount itself), `items`, `items/{id}`.
+    pub path: String,
+    /// Permission the visitor needs; declared by this plugin or an existing core one.
+    pub permission: String,
+}
+
+impl Route {
+    /// Whether this route answers `method` on the (relative) `path`.
+    pub fn matches(&self, method: Method, path: &str) -> bool {
+        if self.method != method {
+            return false;
+        }
+        if self.path.is_empty() || path.is_empty() {
+            return self.path.is_empty() && path.is_empty();
+        }
+        let pattern: Vec<&str> = self.path.split('/').collect();
+        let actual: Vec<&str> = path.split('/').collect();
+        pattern.len() == actual.len()
+            && pattern.iter().zip(&actual).all(|(pattern, actual)| {
+                if pattern.starts_with('{') {
+                    is_param_value(actual)
+                } else {
+                    pattern == actual
+                }
+            })
+    }
+
+    /// The `{name}` placeholder values of a `path` this route [`matches`](Self::matches),
+    /// in route order.
+    pub fn params(&self, path: &str) -> Vec<(String, String)> {
+        if self.path.is_empty() {
+            return Vec::new();
+        }
+        self.path
+            .split('/')
+            .zip(path.split('/'))
+            .filter_map(|(pattern, actual)| {
+                let name = pattern.strip_prefix('{')?.strip_suffix('}')?;
+                Some((name.to_owned(), actual.to_owned()))
+            })
+            .collect()
+    }
+}
+
+/// A permission the plugin declares; its id must start with `plugin.<id>.`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PermissionSpec {
+    pub id: String,
+    pub title: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub restricted: bool,
+}
+
+/// Type of one configuration value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ConfigType {
+    String,
+    Integer,
+    Number,
+    Boolean,
+}
+
+/// One entry of the plugin's configuration schema.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConfigField {
+    #[serde(rename = "type")]
+    pub kind: ConfigType,
+    pub title: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub required: bool,
+    #[serde(default)]
+    pub default: Option<Value>,
+}
+
+impl ConfigField {
+    /// Whether `value` has this field's type.
+    pub fn accepts(&self, value: &Value) -> bool {
+        match self.kind {
+            ConfigType::String => value.is_string(),
+            ConfigType::Integer => value.is_i64() || value.is_u64(),
+            ConfigType::Number => value.is_number(),
+            ConfigType::Boolean => value.is_boolean(),
+        }
+    }
+}
+
+impl Manifest {
+    /// Parse and validate `plugin.toml` bytes.
+    pub fn parse(bytes: &[u8]) -> Result<Self> {
+        if bytes.len() > MAX_MANIFEST_BYTES {
+            return Err(Error::invalid(
+                "manifest",
+                format!("plugin.toml exceeds {MAX_MANIFEST_BYTES} bytes"),
+            ));
+        }
+        let text = std::str::from_utf8(bytes)
+            .map_err(|_| Error::invalid("manifest", "plugin.toml is not UTF-8"))?;
+        let manifest: Self = toml::from_str(text)
+            .map_err(|error| Error::invalid("manifest", error.message().to_owned()))?;
+        manifest.validate()?;
+        Ok(manifest)
+    }
+
+    /// Where the host mounts the plugin's routes: `/plugins/<id>/`.
+    pub fn mount(&self) -> String {
+        mount_for(&self.id)
+    }
+
+    /// Hook-bus and permission-registry provider name: `plugin:<id>`.
+    pub fn provider(&self) -> String {
+        provider_for(&self.id)
+    }
+
+    /// Prefix every declared permission id must carry: `plugin.<id>.`.
+    pub fn permission_prefix(&self) -> String {
+        format!("plugin.{}.", self.id)
+    }
+
+    /// The requested capabilities as a set.
+    pub fn requested(&self) -> BTreeSet<Capability> {
+        self.capabilities.iter().cloned().collect()
+    }
+
+    /// Declared permissions in registry form.
+    pub fn declared_permissions(&self) -> Vec<Permission> {
+        let provider = self.provider();
+        self.permissions
+            .iter()
+            .map(|spec| {
+                let mut permission = Permission::new(&provider, &spec.id, &spec.title)
+                    .description(&spec.description);
+                permission.restricted = spec.restricted;
+                permission
+            })
+            .collect()
+    }
+
+    /// Route permissions that are not declared by this plugin (i.e. core ones), which must
+    /// exist in the permission registry before the plugin can be enabled.
+    pub fn external_route_permissions(&self) -> BTreeSet<&str> {
+        let own: BTreeSet<&str> = self.permissions.iter().map(|p| p.id.as_str()).collect();
+        self.routes
+            .iter()
+            .map(|route| route.permission.as_str())
+            .filter(|permission| !own.contains(permission))
+            .collect()
+    }
+
+    /// The route answering `method` on relative `path`, if any.
+    pub fn route(&self, method: Method, path: &str) -> Option<&Route> {
+        self.routes.iter().find(|route| route.matches(method, path))
+    }
+
+    /// The interface version the component was built against (`api_version`).
+    pub fn interface(&self) -> Result<InterfaceVersion> {
+        InterfaceVersion::parse(&self.api_version)
+            .map_err(|message| Error::invalid("api_version", message))
+    }
+
+    /// Notices for the package author and the administrator: currently only the use of a
+    /// deprecated interface version.
+    pub fn deprecations(&self) -> Vec<String> {
+        self.interface()
+            .ok()
+            .and_then(InterfaceVersion::deprecation)
+            .into_iter()
+            .collect()
+    }
+
+    fn validate(&self) -> Result<()> {
+        let mut errors = ValidationErrors::new();
+        if self.id.as_str().len() > MAX_ID_LEN {
+            errors.add("id", format!("must be at most {MAX_ID_LEN} characters"));
+        }
+        text(&mut errors, "name", &self.name, MAX_SHORT_TEXT, true);
+        text(
+            &mut errors,
+            "description",
+            &self.description,
+            MAX_LONG_TEXT,
+            false,
+        );
+        text(&mut errors, "author", &self.author, MAX_SHORT_TEXT, false);
+        text(&mut errors, "license", &self.license, MAX_SHORT_TEXT, false);
+        if let Err(message) = InterfaceVersion::parse(&self.api_version) {
+            errors.add("api_version", message);
+        }
+        self.validate_dependencies(&mut errors);
+        self.validate_capabilities(&mut errors);
+        self.validate_hooks(&mut errors);
+        self.validate_permissions(&mut errors);
+        self.validate_routes(&mut errors);
+        self.validate_config(&mut errors);
+        errors.into_result()
+    }
+
+    fn validate_dependencies(&self, errors: &mut ValidationErrors) {
+        if self.dependencies.contains_key(&self.id) {
+            errors.add("dependencies", "a package cannot depend on itself");
+        }
+        if self.dependencies.len() > MAX_DEPENDENCIES {
+            errors.add(
+                "dependencies",
+                format!("at most {MAX_DEPENDENCIES} dependencies"),
+            );
+        }
+    }
+
+    fn validate_capabilities(&self, errors: &mut ValidationErrors) {
+        let mut seen = BTreeSet::new();
+        for capability in &self.capabilities {
+            if !seen.insert(capability) {
+                errors.add("capabilities", format!("`{capability}` is listed twice"));
+            }
+        }
+        if self.capabilities.len() > MAX_ENTRIES {
+            errors.add(
+                "capabilities",
+                format!("at most {MAX_ENTRIES} capabilities"),
+            );
+        }
+    }
+
+    fn validate_hooks(&self, errors: &mut ValidationErrors) {
+        let mut seen = BTreeSet::new();
+        for hook in &self.hooks {
+            if !is_valid_permission_id(&hook.name) {
+                errors.add("hooks", format!("`{}` is not a valid hook name", hook.name));
+            }
+            if !seen.insert(hook.name.as_str()) {
+                errors.add("hooks", format!("`{}` is listed twice", hook.name));
+            }
+            if !PRIORITY_RANGE.contains(&hook.priority) {
+                errors.add(
+                    "hooks",
+                    format!(
+                        "priority of `{}` must be within {}..={}",
+                        hook.name,
+                        PRIORITY_RANGE.start(),
+                        PRIORITY_RANGE.end()
+                    ),
+                );
+            }
+        }
+        if self.hooks.len() > MAX_ENTRIES {
+            errors.add("hooks", format!("at most {MAX_ENTRIES} hooks"));
+        }
+    }
+
+    fn validate_permissions(&self, errors: &mut ValidationErrors) {
+        let prefix = self.permission_prefix();
+        let mut seen = BTreeSet::new();
+        for permission in &self.permissions {
+            if !permission.id.starts_with(&prefix) || !is_valid_permission_id(&permission.id) {
+                errors.add(
+                    "permissions",
+                    format!(
+                        "`{}` must be a valid permission id starting with `{prefix}`",
+                        permission.id
+                    ),
+                );
+            }
+            if !seen.insert(permission.id.as_str()) {
+                errors.add(
+                    "permissions",
+                    format!("`{}` is declared twice", permission.id),
+                );
+            }
+            text(
+                errors,
+                "permissions",
+                &permission.title,
+                MAX_SHORT_TEXT,
+                true,
+            );
+            text(
+                errors,
+                "permissions",
+                &permission.description,
+                MAX_LONG_TEXT,
+                false,
+            );
+        }
+        if self.permissions.len() > MAX_ENTRIES {
+            errors.add("permissions", format!("at most {MAX_ENTRIES} permissions"));
+        }
+    }
+
+    fn validate_routes(&self, errors: &mut ValidationErrors) {
+        let own: BTreeSet<&str> = self.permissions.iter().map(|p| p.id.as_str()).collect();
+        let mut seen = BTreeSet::new();
+        for route in &self.routes {
+            if let Err(why) = check_route_path(&route.path) {
+                errors.add("routes", format!("path `{}`: {why}", route.path));
+            }
+            if !seen.insert((route.method, route.path.as_str())) {
+                errors.add(
+                    "routes",
+                    format!("`{} {}` is declared twice", route.method, route.path),
+                );
+            }
+            if route.permission.is_empty() {
+                errors.add(
+                    "routes",
+                    format!("`{} {}` must name a permission", route.method, route.path),
+                );
+            } else if !is_valid_permission_id(&route.permission) {
+                errors.add(
+                    "routes",
+                    format!("`{}` is not a valid permission id", route.permission),
+                );
+            } else if route.permission.starts_with("plugin.")
+                && !own.contains(route.permission.as_str())
+            {
+                errors.add(
+                    "routes",
+                    format!(
+                        "`{}` is a plugin permission this plugin does not declare",
+                        route.permission
+                    ),
+                );
+            }
+        }
+        if self.routes.len() > MAX_ENTRIES {
+            errors.add("routes", format!("at most {MAX_ENTRIES} routes"));
+        }
+    }
+
+    fn validate_config(&self, errors: &mut ValidationErrors) {
+        for (key, field) in &self.config {
+            text(errors, "config", &field.title, MAX_SHORT_TEXT, true);
+            text(errors, "config", &field.description, MAX_LONG_TEXT, false);
+            if let Some(default) = &field.default
+                && !field.accepts(default)
+            {
+                errors.add(
+                    "config",
+                    format!("default of `{key}` does not match its type"),
+                );
+            }
+        }
+        if self.config.len() > MAX_ENTRIES {
+            errors.add("config", format!("at most {MAX_ENTRIES} config entries"));
+        }
+    }
+}
+
+/// `/plugins/<id>/`.
+pub fn mount_for(id: &MachineName) -> String {
+    format!("/plugins/{id}/")
+}
+
+/// `plugin:<id>`, the provider name on the hook bus and permission registry.
+pub fn provider_for(id: &MachineName) -> String {
+    format!("plugin:{id}")
+}
+
+/// Prefix of every key/value namespace derived from a plugin id. Hosts must not give any
+/// other key/value user a namespace starting with it.
+pub const KV_NAMESPACE_PREFIX: &str = "plugin_";
+
+/// The key/value namespace of plugin `id`: `plugin_<id>`.
+///
+/// Collision-free (a fixed prefix followed by the id, which is itself a machine name, is
+/// injective) and length-safe: every id a manifest accepts (at most [`MAX_ID_LEN`]
+/// characters) yields a valid machine name of at most [`MachineName::MAX_LEN`]. Longer ids
+/// (which no installed plugin can have) are refused rather than truncated, since
+/// truncation is what would make two plugins share a namespace.
+pub fn kv_namespace(id: &MachineName) -> Result<MachineName> {
+    if id.as_str().len() > MAX_ID_LEN {
+        return Err(Error::invalid(
+            "id",
+            format!("plugin ids are at most {MAX_ID_LEN} characters"),
+        ));
+    }
+    MachineName::new(format!("{KV_NAMESPACE_PREFIX}{id}"))
+}
+
+/// The configuration subtree of plugin `id`: `plugin.<id>` (keys are `plugin.<id>.<key>`).
+pub fn config_prefix(id: &MachineName) -> String {
+    format!("plugin.{id}")
+}
+
+fn text(errors: &mut ValidationErrors, field: &str, value: &str, max: usize, required: bool) {
+    if required && value.trim().is_empty() {
+        errors.add(field, "must not be empty");
+    }
+    if value.len() > max {
+        errors.add(field, format!("must be at most {max} bytes"));
+    }
+    // Control characters (newlines, bidi overrides) could spoof the consent screen.
+    if value.chars().any(|c| {
+        c.is_control()
+            || ('\u{202a}'..='\u{202e}').contains(&c)
+            || ('\u{2066}'..='\u{2069}').contains(&c)
+    }) {
+        errors.add(
+            field,
+            "must not contain control or bidirectional-override characters",
+        );
+    }
+}
+
+/// Route paths are relative: `""`, or `/`-separated segments of `[a-z0-9_-]` or a
+/// `{param}` placeholder. Nothing that could resolve outside the mount is representable.
+pub fn check_route_path(path: &str) -> std::result::Result<(), &'static str> {
+    if path.is_empty() {
+        return Ok(());
+    }
+    if path.len() > MAX_ROUTE_LEN {
+        return Err("route path is too long");
+    }
+    if path.starts_with('/') || path.ends_with('/') {
+        return Err("route paths are relative and have no leading or trailing slash");
+    }
+    let segments: Vec<&str> = path.split('/').collect();
+    if segments.len() > MAX_ROUTE_SEGMENTS {
+        return Err("route path has too many segments");
+    }
+    for segment in segments {
+        let ok = if let Some(name) = segment.strip_prefix('{').and_then(|s| s.strip_suffix('}')) {
+            MachineName::new(name).is_ok()
+        } else {
+            !segment.is_empty()
+                && segment
+                    .chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-')
+        };
+        if !ok {
+            return Err("route segments are [a-z0-9_-] or a {param} placeholder");
+        }
+    }
+    Ok(())
+}
+
+/// A concrete value for a `{param}` segment.
+fn is_param_value(value: &str) -> bool {
+    !value.is_empty()
+        && value != "."
+        && value != ".."
+        && value.len() <= 128
+        && value
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '~'))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const VALID: &str = r#"
+        id = "hello"
+        name = "Hello"
+        version = "1.2.3"
+        description = "Says hello."
+        author = "Someone"
+        license = "MIT"
+        api_version = "0.1"
+        capabilities = ["log", "kv", "entity:read:article", "http:fetch:api.example.com"]
+
+        [[hooks]]
+        name = "page.props"
+        priority = 10
+
+        [[hooks]]
+        name = "entity.presave"
+
+        [[routes]]
+        method = "GET"
+        path = ""
+        permission = "plugin.hello.view"
+
+        [[routes]]
+        method = "POST"
+        path = "items/{id}/edit"
+        permission = "access content"
+
+        [[permissions]]
+        id = "plugin.hello.view"
+        title = "View hello"
+        restricted = true
+
+        [config.greeting]
+        type = "string"
+        title = "Greeting"
+        default = "Hi"
+    "#;
+
+    fn parse(toml: &str) -> Result<Manifest> {
+        Manifest::parse(toml.as_bytes())
+    }
+
+    fn with(replace: &str, by: &str) -> String {
+        assert!(VALID.contains(replace), "fixture lacks {replace:?}");
+        VALID.replacen(replace, by, 1)
+    }
+
+    fn assert_invalid(toml: &str, needle: &str) {
+        match parse(toml) {
+            Err(Error::Validation(errors)) => {
+                let text = errors.to_string();
+                assert!(text.contains(needle), "{text:?} lacks {needle:?}");
+            }
+            other => panic!("expected validation error containing {needle:?}, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parses_a_complete_manifest() {
+        // "access content" contains a space so it is not a valid id; use a valid core one.
+        let manifest = parse(&with("access content", "content.view")).expect("valid");
+        assert_eq!(manifest.id.as_str(), "hello");
+        assert_eq!(manifest.version, semver::Version::new(1, 2, 3));
+        assert_eq!(manifest.capabilities.len(), 4);
+        assert_eq!(manifest.hooks[1].priority, 0);
+        assert_eq!(manifest.mount(), "/plugins/hello/");
+        assert_eq!(manifest.provider(), "plugin:hello");
+        assert_eq!(
+            manifest
+                .external_route_permissions()
+                .into_iter()
+                .collect::<Vec<_>>(),
+            ["content.view"]
+        );
+        let permissions = manifest.declared_permissions();
+        assert_eq!(permissions[0].provider, "plugin:hello");
+        assert!(permissions[0].restricted);
+        assert!(manifest.route(Method::Get, "").is_some());
+        assert!(manifest.route(Method::Post, "items/42/edit").is_some());
+        assert!(manifest.route(Method::Get, "items/42/edit").is_none());
+        assert!(manifest.route(Method::Post, "items/../edit").is_none());
+        assert!(manifest.route(Method::Post, "items/42").is_none());
+        assert!(manifest.route(Method::Get, "other").is_none());
+    }
+
+    #[test]
+    fn minimal_manifest_defaults_everything_else() {
+        let manifest =
+            parse("id = \"x\"\nname = \"X\"\nversion = \"0.1.0\"\napi_version = \"0.1\"")
+                .expect("valid");
+        assert!(manifest.capabilities.is_empty());
+        assert!(manifest.routes.is_empty());
+        assert!(manifest.config.is_empty());
+    }
+
+    #[test]
+    fn ids_leave_room_for_the_host_namespace() {
+        let with_id = |id: &str| {
+            format!("id = \"{id}\"\nname = \"X\"\nversion = \"0.1.0\"\napi_version = \"0.2\"")
+        };
+        let longest = "a".repeat(MAX_ID_LEN);
+        assert!(parse(&with_id(&longest)).is_ok());
+        assert!(MachineName::new(format!("plugin_{longest}")).is_ok());
+        assert_invalid(&with_id(&format!("{longest}a")), "at most 57");
+    }
+
+    #[test]
+    fn rejects_unknown_fields_and_malformed_values() {
+        let valid = with("access content", "content.view");
+        for (toml, needle) in [
+            (format!("{valid}\nsneaky = true"), "unknown field"),
+            (
+                valid.replace("restricted = true", "restricted = true\nowner = \"x\""),
+                "unknown field",
+            ),
+            (valid.replace("\"1.2.3\"", "\"1.2\""), "manifest"),
+            (
+                valid.replace("id = \"hello\"", "id = \"Hello\""),
+                "manifest",
+            ),
+            (valid.replace("\"kv\"", "\"filesystem\""), "capability"),
+            (
+                valid.replace("method = \"GET\"", "method = \"TRACE\""),
+                "manifest",
+            ),
+        ] {
+            assert_invalid(&toml, needle);
+        }
+        assert!(Manifest::parse(&vec![b'#'; MAX_MANIFEST_BYTES + 1]).is_err());
+        assert!(Manifest::parse(&[0xff, 0xfe]).is_err());
+    }
+
+    #[test]
+    fn rejects_unknown_api_version() {
+        let valid = with("access content", "content.view");
+        assert_invalid(&valid.replace("\"0.1\"", "\"9.0\""), "api_version");
+    }
+
+    #[test]
+    fn permission_ids_must_carry_the_plugin_prefix() {
+        let valid = with("access content", "content.view");
+        for bad in [
+            "plugin.other.view",
+            "content.view2",
+            "plugin.hello",
+            "plugin.hellox.view",
+        ] {
+            assert_invalid(
+                &valid.replace("id = \"plugin.hello.view\"", &format!("id = \"{bad}\"")),
+                "permissions",
+            );
+        }
+    }
+
+    #[test]
+    fn route_paths_cannot_escape_the_mount() {
+        for bad in [
+            "/admin",
+            "../admin",
+            "items/../../admin",
+            "a//b",
+            "a/",
+            "./a",
+            "a\\\\b",
+            "%2e%2e",
+            "a?b",
+            "A",
+            "{Bad}",
+            "{}",
+            "a/b/c/d/e/f/g/h/i",
+        ] {
+            assert!(check_route_path(bad).is_err(), "{bad:?} should be rejected");
+            let toml = with("path = \"items/{id}/edit\"", &format!("path = \"{bad}\""))
+                .replace("access content", "content.view");
+            assert_invalid(&toml, "routes");
+        }
+        for good in ["", "a", "items/{id}", "a-b/c_d/9"] {
+            assert!(check_route_path(good).is_ok(), "{good:?}");
+        }
+    }
+
+    #[test]
+    fn every_route_needs_a_valid_permission() {
+        assert_invalid(VALID, "not a valid permission id"); // "access content"
+        assert_invalid(&with("access content", ""), "must name a permission");
+        assert_invalid(
+            &with("access content", "plugin.other.admin"),
+            "does not declare",
+        );
+        let missing = with("access content", "content.view").replace(
+            "[[routes]]\n        method = \"GET\"\n        path = \"\"\n        permission = \"plugin.hello.view\"\n",
+            "[[routes]]\n        method = \"GET\"\n        path = \"\"\n",
+        );
+        assert_invalid(&missing, "manifest");
+    }
+
+    #[test]
+    fn rejects_duplicates_and_spoofing_text() {
+        let valid = with("access content", "content.view");
+        assert_invalid(&valid.replace("\"log\", \"kv\"", "\"kv\", \"kv\""), "twice");
+        assert_invalid(
+            &valid.replace("name = \"entity.presave\"", "name = \"page.props\""),
+            "twice",
+        );
+        assert_invalid(
+            &valid.replace("name = \"Hello\"", "name = \"Hello\\u202eolleH\""),
+            "control",
+        );
+        assert_invalid(&valid.replace("name = \"Hello\"", "name = \"  \""), "empty");
+        assert_invalid(
+            &valid.replace("priority = 10", "priority = -5000"),
+            "priority",
+        );
+        assert_invalid(&valid.replace("default = \"Hi\"", "default = 3"), "default");
+        assert_invalid(
+            &valid.replace("name = \"page.props\"", "name = \"Page Props\""),
+            "hook name",
+        );
+    }
+
+    #[test]
+    fn dependencies_are_parsed_and_validated() {
+        let valid = with("access content", "content.view");
+        let manifest = parse(&valid.replace(
+            "api_version = \"0.1\"",
+            "api_version = \"0.2\"\ndependencies = { base = \"^1.2\", util = \">=0.3, <0.5\" }",
+        ))
+        .expect("valid");
+        assert_eq!(manifest.dependencies.len(), 2);
+        let base = &manifest.dependencies[&MachineName::new("base").expect("id")];
+        assert!(base.matches(&semver::Version::new(1, 9, 0)));
+        assert!(!base.matches(&semver::Version::new(2, 0, 0)));
+        assert_invalid(
+            &valid.replace(
+                "api_version = \"0.1\"",
+                "api_version = \"0.1\"\ndependencies = { hello = \"*\" }",
+            ),
+            "cannot depend on itself",
+        );
+        assert_invalid(
+            &valid.replace(
+                "api_version = \"0.1\"",
+                "api_version = \"0.1\"\ndependencies = { base = \"not a range\" }",
+            ),
+            "manifest",
+        );
+        assert_invalid(
+            &valid.replace(
+                "api_version = \"0.1\"",
+                "api_version = \"0.1\"\ndependencies = { Base = \"*\" }",
+            ),
+            "manifest",
+        );
+        let many = (0..=MAX_DEPENDENCIES)
+            .map(|n| format!("d{n} = \"*\""))
+            .collect::<Vec<_>>()
+            .join(", ");
+        assert_invalid(
+            &valid.replace(
+                "api_version = \"0.1\"",
+                &format!("api_version = \"0.1\"\ndependencies = {{ {many} }}"),
+            ),
+            "at most",
+        );
+    }
+
+    #[test]
+    fn interface_versions_and_deprecations() {
+        let valid = with("access content", "content.view");
+        let old = parse(&valid).expect("0.1 is still supported");
+        assert_eq!(old.interface().expect("known"), InterfaceVersion::V0_1);
+        assert_eq!(old.deprecations().len(), 1);
+        let current = parse(&valid.replace("\"0.1\"", "\"0.2\"")).expect("valid");
+        assert_eq!(current.interface().expect("known"), InterfaceVersion::V0_2);
+        assert!(current.deprecations().is_empty());
+        assert_invalid(&valid.replace("\"0.1\"", "\"0.3\""), "newer than this host");
+        // A manifest built by hand (not parsed) with a bad version reports it.
+        let mut manual = current;
+        manual.api_version = "7".into();
+        assert!(manual.interface().is_err());
+        assert!(manual.deprecations().is_empty());
+    }
+
+    #[test]
+    fn route_params_follow_the_pattern() {
+        let route = Route {
+            method: Method::Get,
+            path: "items/{id}/notes/{note}".into(),
+            permission: "content.view".into(),
+        };
+        assert!(route.matches(Method::Get, "items/7/notes/a-b"));
+        assert_eq!(
+            route.params("items/7/notes/a-b"),
+            [
+                ("id".to_owned(), "7".to_owned()),
+                ("note".to_owned(), "a-b".to_owned())
+            ]
+        );
+        let root = Route {
+            path: String::new(),
+            ..route.clone()
+        };
+        assert!(root.params("").is_empty());
+        let fixed = Route {
+            path: "about".into(),
+            ..route
+        };
+        assert!(fixed.params("about").is_empty());
+    }
+}

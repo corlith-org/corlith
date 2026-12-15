@@ -1,0 +1,7 @@
+[env]
+# Used by `#[sqlx::test]` to create a throwaway database per test. Points at the compose
+# `db` service; override in the environment for CI.
+DATABASE_URL = { value = "postgres://corlith:corlith@127.0.0.1:54329/corlith", force = false }
+
+[alias]
+xtask = "run --package xtask --"

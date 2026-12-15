@@ -1,0 +1,591 @@
+//! Server-side adapter for the Inertia protocol (v3).
+//!
+//! * [`middleware`] (install with `from_fn_with_state(Arc<InertiaConfig>, ..)`) handles the
+//!   asset version check, `302 → 303` after `PUT`/`PATCH`/`DELETE`, external and fragment
+//!   redirects for Inertia requests, `Vary: X-Inertia`, and renders [`HttpError`]s.
+//! * The [`Inertia`] extractor renders pages: `inertia.render("Content/Index", props)`.
+//! * [`SharedProps`] is implemented by the kernel to add props to every page.
+//! * [`SsrRenderer`] renders full visits on the server for routes that opt in (with
+//!   [`Inertia::server_rendered`] or the [`enable_ssr`] middleware on a group of routes),
+//!   falling back to client rendering on any failure.
+//!
+//! [`HttpError`]: crate::HttpError
+
+mod extract;
+mod middleware;
+mod props;
+mod ssr;
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use axum::Json;
+use axum::extract::OriginalUri;
+use axum::http::header::CONTENT_TYPE;
+use axum::http::request::Parts;
+use axum::http::{HeaderMap, HeaderValue, Request, StatusCode};
+use axum::response::{Html, IntoResponse, Response};
+use corlith_core::{Error, Result, ValidationErrors};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
+
+pub use self::extract::Inertia;
+pub use self::middleware::{enable_ssr, middleware};
+pub use self::props::{Merge, OnceProp, Props, SCROLL_DATA, ScrollMeta};
+use self::props::{Partial, Selection, list};
+pub use self::ssr::{HttpSsrRenderer, SsrOutput, SsrRenderer};
+use crate::headers::{
+    X_INERTIA, X_INERTIA_ERROR_BAG, X_INERTIA_EXCEPT_ONCE_PROPS,
+    X_INERTIA_INFINITE_SCROLL_MERGE_INTENT, X_INERTIA_PARTIAL_COMPONENT, X_INERTIA_PARTIAL_DATA,
+    X_INERTIA_PARTIAL_EXCEPT, X_INERTIA_RESET,
+};
+use crate::html;
+use crate::security::CspNonce;
+use crate::session::{self, Session};
+use crate::url::BaseUrl;
+use crate::vite::Vite;
+
+/// Props added to every page (current user, site name, menus, ...). Implemented by the
+/// kernel; page props with the same key take precedence, except for the
+/// [owned](Self::owned_keys) ones.
+#[async_trait]
+pub trait SharedProps: Send + Sync {
+    async fn shared(&self, parts: &Parts) -> Result<Map<String, Value>>;
+
+    /// Top-level keys that belong to the shared props and the HTTP layer alone (tenth review
+    /// A17: a top-level prop has exactly one owner). A page that defines one has it dropped
+    /// (and logged as the bug it is), so the shared value, or the HTTP layer's own, is what
+    /// every page carries. None by default.
+    fn owned_keys(&self) -> &'static [&'static str] {
+        &[]
+    }
+}
+
+/// No shared props.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NoSharedProps;
+
+#[async_trait]
+impl SharedProps for NoSharedProps {
+    async fn shared(&self, _parts: &Parts) -> Result<Map<String, Value>> {
+        Ok(Map::new())
+    }
+}
+
+/// The HTML document around the first page.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RootTemplate {
+    pub lang: String,
+    /// Initial `<title>`; the client manages it afterwards.
+    pub title: String,
+    /// Extra trusted markup for `<head>` (not escaped).
+    pub head: String,
+}
+
+impl Default for RootTemplate {
+    fn default() -> Self {
+        Self {
+            lang: "en".to_owned(),
+            title: corlith_core::brand::NAME.to_owned(),
+            head: String::new(),
+        }
+    }
+}
+
+/// Configuration of the Inertia adapter.
+pub struct InertiaConfig {
+    pub base_url: BaseUrl,
+    pub vite: Arc<Vite>,
+    /// Vite entry point (manifest key), e.g. `src/main.tsx`.
+    pub entry: String,
+    pub template: RootTemplate,
+    pub shared: Arc<dyn SharedProps>,
+    /// Where unauthenticated visitors are sent.
+    pub login_path: String,
+    /// Page component rendering errors, with props `{ status, message }`.
+    pub error_component: String,
+    /// Set `encryptHistory` on every page.
+    pub encrypt_history: bool,
+    /// Server-side renderer for routes that opt in; `None` renders every page in the browser.
+    pub ssr: Option<Arc<dyn SsrRenderer>>,
+}
+
+impl std::fmt::Debug for InertiaConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("InertiaConfig")
+            .field("base_url", &self.base_url)
+            .field("vite", &self.vite)
+            .field("entry", &self.entry)
+            .field("template", &self.template)
+            .field("login_path", &self.login_path)
+            .field("error_component", &self.error_component)
+            .field("encrypt_history", &self.encrypt_history)
+            .field("ssr", &self.ssr.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+impl InertiaConfig {
+    pub fn new(base_url: BaseUrl, vite: Arc<Vite>, entry: impl Into<String>) -> Self {
+        Self {
+            base_url,
+            vite,
+            entry: entry.into(),
+            template: RootTemplate::default(),
+            shared: Arc::new(NoSharedProps),
+            login_path: "/login".to_owned(),
+            error_component: "Error".to_owned(),
+            encrypt_history: false,
+            ssr: None,
+        }
+    }
+
+    /// Render opted-in routes on the server with `renderer`.
+    pub fn with_ssr(mut self, renderer: Arc<dyn SsrRenderer>) -> Self {
+        self.ssr = Some(renderer);
+        self
+    }
+
+    pub fn with_shared(mut self, shared: Arc<dyn SharedProps>) -> Self {
+        self.shared = shared;
+        self
+    }
+
+    pub fn with_template(mut self, template: RootTemplate) -> Self {
+        self.template = template;
+        self
+    }
+
+    pub fn with_login_path(mut self, path: impl Into<String>) -> Self {
+        self.login_path = path.into();
+        self
+    }
+
+    /// The current asset version.
+    pub fn version(&self) -> &str {
+        self.vite.version()
+    }
+}
+
+/// The page object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Page {
+    pub component: String,
+    pub props: Map<String, Value>,
+    pub url: String,
+    pub version: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub encrypt_history: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub clear_history: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub preserve_fragment: bool,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub deferred_props: BTreeMap<String, Vec<String>>,
+    /// Props (dot paths) the client appends to / shallow-merges on partial reloads.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub merge_props: Vec<String>,
+    /// Props the client prepends to on partial reloads.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub prepend_props: Vec<String>,
+    /// Props the client merges recursively on partial reloads.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub deep_merge_props: Vec<String>,
+    /// `<prop path>.<field>` pairs: merged items replace existing ones with the same field.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub match_props_on: Vec<String>,
+    /// Props evaluated once and kept by the client, by key.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub once_props: BTreeMap<String, OnceProp>,
+    /// Pagination state of infinite-scroll props, by key.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub scroll_props: BTreeMap<String, ScrollMeta>,
+    /// Top-level keys that came from the shared props (kept by instant visits).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shared_props: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flash: Option<Value>,
+}
+
+/// Per-render page options set through the extractor.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct PageOptions {
+    pub encrypt_history: Option<bool>,
+    pub clear_history: bool,
+    pub preserve_fragment: bool,
+    /// Render on the server (full visits only, when a renderer is configured).
+    pub server_render: bool,
+}
+
+pub(crate) fn is_inertia(headers: &HeaderMap) -> bool {
+    headers
+        .get(X_INERTIA)
+        .is_some_and(|value| value.as_bytes().eq_ignore_ascii_case(b"true"))
+}
+
+fn header<'a>(headers: &'a HeaderMap, name: &axum::http::HeaderName) -> Option<&'a str> {
+    headers.get(name).and_then(|value| value.to_str().ok())
+}
+
+/// The request's path and query as the client sees it (before any `nest` stripping).
+pub(crate) fn request_path(parts: &Parts) -> String {
+    let uri = parts
+        .extensions
+        .get::<OriginalUri>()
+        .map_or(&parts.uri, |original| &original.0);
+    uri.path_and_query()
+        .map_or_else(|| uri.path().to_owned(), |pq| pq.as_str().to_owned())
+}
+
+/// A copy of the request head (method, URI, headers, extensions) that outlives the
+/// request itself.
+pub(crate) fn snapshot(parts: &Parts) -> Parts {
+    let (mut copy, ()) = Request::new(()).into_parts();
+    copy.method = parts.method.clone();
+    copy.uri = parts.uri.clone();
+    copy.version = parts.version;
+    copy.headers = parts.headers.clone();
+    copy.extensions = parts.extensions.clone();
+    copy
+}
+
+/// `{ field: first message }`, the shape the Inertia client renders.
+fn first_messages(errors: &ValidationErrors) -> Map<String, Value> {
+    errors
+        .iter()
+        .filter_map(|(field, messages)| {
+            messages
+                .first()
+                .map(|message| (field.to_owned(), Value::String(message.clone())))
+        })
+        .collect()
+}
+
+/// The `errors` prop: flashed errors, nested under the error bag when one was named by
+/// the failed request or by this one.
+async fn errors_prop(parts: &Parts, session: Option<&Session>) -> Result<Value> {
+    let flashed = match session {
+        Some(session) => session::take_errors(session).await?,
+        None => None,
+    };
+    let Some(flashed) = flashed else {
+        return Ok(json!({}));
+    };
+    let errors = Value::Object(first_messages(&flashed.errors));
+    let bag = flashed
+        .bag
+        .or_else(|| header(&parts.headers, &X_INERTIA_ERROR_BAG).map(str::to_owned))
+        .filter(|bag| !bag.is_empty());
+    Ok(match bag {
+        Some(bag) => json!({ bag: errors }),
+        None => errors,
+    })
+}
+
+fn selection(parts: &Parts, component: &str) -> Selection {
+    let headers = &parts.headers;
+    let inertia = is_inertia(headers);
+    let names = |name: &axum::http::HeaderName| -> std::collections::HashSet<String> {
+        list(header(headers, name))
+            .unwrap_or_default()
+            .into_iter()
+            .collect()
+    };
+    let partial = (inertia && header(headers, &X_INERTIA_PARTIAL_COMPONENT) == Some(component))
+        .then(|| Partial {
+            only: list(header(headers, &X_INERTIA_PARTIAL_DATA)),
+            except: list(header(headers, &X_INERTIA_PARTIAL_EXCEPT)).unwrap_or_default(),
+        });
+    Selection {
+        reset: if partial.is_some() {
+            names(&X_INERTIA_RESET)
+        } else {
+            Default::default()
+        },
+        partial,
+        except_once: if inertia {
+            names(&X_INERTIA_EXCEPT_ONCE_PROPS)
+        } else {
+            Default::default()
+        },
+        prepend_scroll: header(headers, &X_INERTIA_INFINITE_SCROLL_MERGE_INTENT)
+            .is_some_and(|intent| intent.trim().eq_ignore_ascii_case("prepend")),
+    }
+}
+
+/// Build the page object for `component` and respond with JSON (Inertia request) or the
+/// full HTML document.
+pub(crate) async fn render(
+    config: &InertiaConfig,
+    parts: &Parts,
+    component: &str,
+    props: Props,
+    status: StatusCode,
+    options: PageOptions,
+) -> Result<Response> {
+    let mut props = props;
+    for key in config.shared.owned_keys() {
+        if props.remove(key) {
+            tracing::error!(
+                component,
+                key,
+                "a page set a shared prop it does not own; dropped"
+            );
+        }
+    }
+    let mut shared_props = props.merge_shared(config.shared.shared(parts).await?);
+    let resolved = props.resolve(&selection(parts, component)).await?;
+    let mut props = resolved.props;
+
+    let session = parts.extensions.get::<Session>();
+    if !props.contains_key("errors") {
+        props.insert("errors".to_owned(), errors_prop(parts, session).await?);
+        shared_props.push("errors".to_owned());
+    }
+    let mut flash = None;
+    if let Some(session) = session {
+        let old = session::take_old_input(session).await?;
+        if !old.is_empty() && !props.contains_key("old") {
+            props.insert("old".to_owned(), Value::Object(old));
+        }
+        let messages = session::take_flash(session).await?;
+        if !messages.is_empty() {
+            flash = Some(json!({ "messages": messages }));
+        }
+    }
+    shared_props.retain(|key| props.contains_key(key));
+    shared_props.sort();
+
+    let page = Page {
+        component: component.to_owned(),
+        props,
+        url: request_path(parts),
+        version: config.version().to_owned(),
+        encrypt_history: options.encrypt_history.unwrap_or(config.encrypt_history),
+        clear_history: options.clear_history,
+        preserve_fragment: options.preserve_fragment,
+        deferred_props: resolved.deferred,
+        merge_props: resolved.append,
+        prepend_props: resolved.prepend,
+        deep_merge_props: resolved.deep,
+        match_props_on: resolved.match_on,
+        once_props: resolved.once,
+        scroll_props: resolved.scroll,
+        shared_props,
+        flash,
+    };
+
+    if is_inertia(&parts.headers) {
+        let mut response = (status, Json(&page)).into_response();
+        response
+            .headers_mut()
+            .insert(X_INERTIA, HeaderValue::from_static("true"));
+        return Ok(response);
+    }
+    let nonce = parts.extensions.get::<CspNonce>().map(CspNonce::as_str);
+    let tags = config.vite.tags(&config.entry, nonce)?;
+    let json = html::script_json(&page)
+        .map_err(|error| Error::internal(format!("page object: {error}")))?;
+    let rendered = match (&config.ssr, options.server_render) {
+        (Some(renderer), true) => match renderer.render(&page).await {
+            Ok(output) => Some(output),
+            Err(error) => {
+                tracing::warn!(%error, component, "rendering in the browser instead");
+                None
+            }
+        },
+        _ => None,
+    };
+    let document = document(&config.template, &tags, &json, rendered.as_ref());
+    let mut response = (status, Html(document)).into_response();
+    response.headers_mut().insert(
+        CONTENT_TYPE,
+        HeaderValue::from_static("text/html; charset=utf-8"),
+    );
+    Ok(response)
+}
+
+fn document(
+    template: &RootTemplate,
+    tags: &str,
+    page_json: &str,
+    rendered: Option<&SsrOutput>,
+) -> String {
+    let rendered_head: String = rendered
+        .map(|output| {
+            output
+                .head
+                .iter()
+                .map(|element| format!("{element}\n"))
+                .collect()
+        })
+        .unwrap_or_default();
+    // A server-rendered `<title>` replaces the template's.
+    let has_title = rendered.is_some_and(|output| {
+        output.head.iter().any(|element| {
+            element
+                .trim_start()
+                .get(..6)
+                .is_some_and(|tag| tag.eq_ignore_ascii_case("<title"))
+        })
+    });
+    let title = if has_title {
+        String::new()
+    } else {
+        format!("<title>{}</title>\n", html::escape(&template.title))
+    };
+    let root = match rendered {
+        Some(output) => format!(
+            "<div data-server-rendered=\"true\" id=\"app\">{}</div>",
+            output.html
+        ),
+        None => "<div id=\"app\"></div>".to_owned(),
+    };
+    format!(
+        concat!(
+            "<!DOCTYPE html>\n",
+            "<html lang=\"{lang}\">\n<head>\n",
+            "<meta charset=\"utf-8\">\n",
+            "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n",
+            "{title}{rendered_head}{head}{tags}</head>\n<body>\n",
+            "<script data-page=\"app\" type=\"application/json\">{page}</script>\n",
+            "{root}\n</body>\n</html>\n",
+        ),
+        lang = html::escape(&template.lang),
+        title = title,
+        rendered_head = rendered_head,
+        head = template.head,
+        tags = tags,
+        page = page_json,
+        root = root,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn page_serializes_optional_fields_only_when_set() {
+        let mut page = Page {
+            component: "A".into(),
+            props: Map::new(),
+            url: "/".into(),
+            version: "v".into(),
+            encrypt_history: false,
+            clear_history: false,
+            preserve_fragment: false,
+            deferred_props: BTreeMap::new(),
+            merge_props: Vec::new(),
+            prepend_props: Vec::new(),
+            deep_merge_props: Vec::new(),
+            match_props_on: Vec::new(),
+            once_props: BTreeMap::new(),
+            scroll_props: BTreeMap::new(),
+            shared_props: Vec::new(),
+            flash: None,
+        };
+        assert_eq!(
+            serde_json::to_value(&page).expect("json"),
+            json!({ "component": "A", "props": {}, "url": "/", "version": "v" })
+        );
+        page.encrypt_history = true;
+        page.clear_history = true;
+        page.deferred_props
+            .insert("default".into(), vec!["x".into()]);
+        page.flash = Some(json!({ "messages": [] }));
+        page.preserve_fragment = true;
+        page.merge_props = vec!["a".into()];
+        page.prepend_props = vec!["b".into()];
+        page.deep_merge_props = vec!["c".into()];
+        page.match_props_on = vec!["a.id".into()];
+        page.once_props.insert(
+            "o".into(),
+            OnceProp {
+                prop: "o".into(),
+                expires_at: Some(5),
+            },
+        );
+        page.scroll_props
+            .insert("s".into(), ScrollMeta::new(1, None, Some(2)));
+        page.shared_props = vec!["site".into()];
+        let value = serde_json::to_value(&page).expect("json");
+        assert_eq!(value["preserveFragment"], true);
+        assert_eq!(value["mergeProps"], json!(["a"]));
+        assert_eq!(value["prependProps"], json!(["b"]));
+        assert_eq!(value["deepMergeProps"], json!(["c"]));
+        assert_eq!(value["matchPropsOn"], json!(["a.id"]));
+        assert_eq!(
+            value["onceProps"],
+            json!({ "o": { "prop": "o", "expiresAt": 5 } })
+        );
+        assert_eq!(
+            value["scrollProps"]["s"],
+            json!({ "pageName": "page", "previousPage": null, "nextPage": 2, "currentPage": 1, "reset": false })
+        );
+        assert_eq!(value["sharedProps"], json!(["site"]));
+        assert_eq!(value["encryptHistory"], true);
+        assert_eq!(value["clearHistory"], true);
+        assert_eq!(value["deferredProps"], json!({ "default": ["x"] }));
+        let back: Page = serde_json::from_value(value).expect("round trip");
+        assert_eq!(back, page);
+    }
+
+    #[test]
+    fn document_escapes_template_fields() {
+        let template = RootTemplate {
+            lang: "en\"".into(),
+            title: "<b>T</b>".into(),
+            head: "<meta name=\"x\">\n".into(),
+        };
+        let html = document(&template, "<tags>\n", "{}", None);
+        assert!(html.contains("<html lang=\"en&quot;\">"));
+        assert!(html.contains("<title>&lt;b&gt;T&lt;/b&gt;</title>"));
+        assert!(html.contains("<meta name=\"x\">\n<tags>"));
+        assert!(html.contains("<script data-page=\"app\" type=\"application/json\">{}</script>\n<div id=\"app\"></div>"));
+
+        let rendered = SsrOutput {
+            head: vec!["<title>SSR</title>".into(), "<meta name=\"d\">".into()],
+            html: "<h1>Hi</h1>".into(),
+        };
+        let html = document(&template, "", "{}", Some(&rendered));
+        assert!(
+            !html.contains("&lt;b&gt;"),
+            "the rendered title replaces the template's"
+        );
+        assert!(html.contains("<title>SSR</title>\n<meta name=\"d\">\n<meta name=\"x\">"));
+        assert!(html.contains(
+            "{}</script>\n<div data-server-rendered=\"true\" id=\"app\"><h1>Hi</h1></div>"
+        ));
+        let untitled = SsrOutput {
+            head: vec![],
+            html: String::new(),
+        };
+        assert!(document(&template, "", "{}", Some(&untitled)).contains("<title>&lt;b&gt;"));
+    }
+
+    #[test]
+    fn config_builders_and_debug() {
+        let vite = Arc::new(Vite::dev("http://localhost:5173"));
+        let base = BaseUrl::parse("http://x.example").expect("valid");
+        let config = InertiaConfig::new(base, vite, "src/main.tsx")
+            .with_login_path("/signin")
+            .with_template(RootTemplate::default())
+            .with_shared(Arc::new(NoSharedProps));
+        assert_eq!(config.login_path, "/signin");
+        assert_eq!(config.version(), "");
+        assert!(format!("{config:?}").contains("signin"));
+    }
+
+    #[test]
+    fn inertia_header_detection() {
+        let mut headers = HeaderMap::new();
+        assert!(!is_inertia(&headers));
+        headers.insert(X_INERTIA, HeaderValue::from_static("True"));
+        assert!(is_inertia(&headers));
+        headers.insert(X_INERTIA, HeaderValue::from_static("false"));
+        assert!(!is_inertia(&headers));
+    }
+}

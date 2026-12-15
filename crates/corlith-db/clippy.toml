@@ -1,0 +1,12 @@
+# The db crate is the trust boundary for SQL text (see src/exec.rs). Wrapping text in
+# `AssertSqlSafe` or building a custom sea-query expression is allowed only at the one
+# site that carries an `#[allow]`: `exec::trusted` and `sql::frag`.
+disallowed-types = [
+    { path = "sqlx::AssertSqlSafe", reason = "only exec::trusted may mark SQL text as safe" },
+]
+disallowed-methods = [
+    { path = "sea_query::Expr::cust", reason = "use corlith_db::frag" },
+    { path = "sea_query::Expr::cust_with_values", reason = "use corlith_db::frag" },
+    { path = "sea_query::Expr::cust_with_expr", reason = "use corlith_db::frag" },
+    { path = "sea_query::Expr::cust_with_exprs", reason = "use corlith_db::frag" },
+]

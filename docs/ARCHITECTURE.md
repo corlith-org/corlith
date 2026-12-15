@@ -1,0 +1,1222 @@
+# Architecture
+
+Corlith is a modular content management framework written in Rust.
+This document is the contract between crates. Read it before adding code.
+
+## Principles
+
+1. **One mechanism per concern.** Errors, validation, hooks, permissions, migrations and
+   identifiers are each defined once (in `corlith-core` / `corlith-db`) and reused. If you
+   are about to write a second way of doing something, extend the first instead.
+2. **Untrusted by default.** Third-party plugins never run as native code. They are
+   WebAssembly components with no ambient authority; everything they can touch is an
+   explicit, admin-granted capability or a hook subscription the administrator reviewed
+   (hooks that carry data need the matching capability; see the hook policy below).
+3. **Everything is tested.** A change is not done until unit, integration and (where it has
+   UI) end-to-end tests cover it. Coverage is measured in CI.
+4. **No build-time database.** SQL uses the runtime `sqlx` API; the workspace compiles
+   without Postgres. Tests need the compose `db` service.
+
+## Crate map
+
+Dependencies point downward only.
+
+| Crate | Responsibility |
+|---|---|
+| `corlith-core` | `Error`/`Result`, `Settings`, `MachineName`, `ValidationErrors`, `HookBus`, `PermissionRegistry`, brand constants. No I/O. |
+| `corlith-db` | `Db`/`Tx` over Postgres, MySQL/MariaDB and SQLite, `sqlx` → `Error` mapping (`.storage()`), the schema DSL and migrator, per-provider `Migration`s. |
+| `corlith-entity` | Entity types, bundles, field types and definitions, validation, revisions, storage, queries, key/value config store. |
+| `corlith-auth` | Users, roles, role↔permission grants, password hashing, `Principal`, access checks. |
+| `corlith-http` | axum glue: Inertia protocol adapter, Vite asset tags, sessions, CSRF, flash messages, `Error` → response. |
+| `corlith-plugin` | Plugin manifest, package format + signature verification, wasmtime sandbox, capability broker. Talks to the rest of the system only through the `Host` trait. |
+| `corlith-kernel` | `Module` trait, `AppBuilder`, wiring of every registry, the `Host` implementation that bridges plugins to entities/config/hooks. |
+| `corlith-admin` | The admin UI module: routes that render Inertia pages for content, structure, people, plugins, configuration. |
+| `corlith-ai` | Model-provider abstraction and the plugin-authoring assistant. |
+| `corlith-text` | Text formats: filters, Markdown, the allow-list sanitiser and `SafeHtml` (wired by the kernel's `text` module). |
+| `corlith-paths` | Aliases (slugs, patterns, canonical paths, reserved prefixes), redirects (open-redirect and loop guards), menus, sitemap, robots.txt and page metadata (wired by the kernel's `paths` module). |
+| `corlith-media` | Files and media: storage backends, the upload pipeline, images and derivatives, file records and usage, serving, upload slots (wired by the kernel's `media` module). |
+| `corlith-display` | Presentations and entry forms: the presenter and input registry with typed settings, the documents and their checks, render trees, and the strict checks of `present` / `prepare_form` hook replies (wired by the kernel's `display` module; term sets by its `terms` module). |
+| `corlith-api` | The web API's logic: the operation table (routes and the OpenAPI document are both built from it), the error envelope, strict bodies, list queries and cursors, resource shapes, API token text, digests and scope narrowing, CORS and rate-limit rules (wired by the kernel's `api` module). |
+| `corlith` (bin, `crates/corlith-cli`) | `serve`, `healthcheck`, `migrate`, `user`, `role`, `plugin`, `config`, `ai`, `audit`, `db`, `jobs`, `cache`, `mail`, `api` commands (the `Command` enum in `crates/corlith-cli/src/lib.rs` is the list). |
+| `xtask` | Developer automation: build guest plugins, run every test suite, coverage. |
+
+Outside the Cargo workspace: `sdk/` (guest-side plugin SDK, targets `wasm32-wasip2`),
+`wit/` (the plugin interface definition), `examples/plugins/*`, `frontend/` (React + Vite).
+
+## Shared vocabulary (use these, do not reinvent)
+
+- **Errors:** return `corlith_core::Result<T>`. Map `sqlx` results with
+  `corlith_db::DbResultExt::storage()`. Never expose 5xx detail to clients
+  (`Error::public_message`).
+- **Identifiers:** entity ids are UUID v7. Anything that becomes part of a URL, JSON key or
+  SQL JSON path is a `MachineName`.
+- **Validation:** collect into `ValidationErrors`, finish with `.into_result()`.
+- **Hooks:** JSON in, JSON out, via `HookBus`. Naming: `<subject>.<event>` in the past
+  tense for notifications (`entity.saved`), imperative `<subject>.<verb>` for filters
+  (`entity.presave`, `entity.access`, `page.props`).
+- **Permissions:** declared with `Permission::new(provider, id, title)`; ids are
+  dot-separated (`content.article.create`). Checked through `corlith-auth`.
+- **Migrations:** each module exports `pub const MIGRATIONS: &[Migration]`; the kernel
+  concatenates and applies them. Released migrations are immutable.
+- **SQL:** static strings only. Where SQL must be assembled (the entity query builder),
+  only `MachineName`-validated fragments and bind parameters are interpolated, then wrapped
+  in `sqlx::AssertSqlSafe` at that single site.
+
+## Glossary (Corlith's own words for these concepts)
+
+| Term | Meaning |
+|---|---|
+| **entity type**, **bundle** | A kind of item (`content`, `term`, …) and its subtypes, each with its fields. |
+| **presentation** | A named way of showing the items of one bundle: which fields, in what order, through which presenter, where labels go, in which sections. `full` (an item's own page) and `summary` (listings) always exist. |
+| **presenter** | What turns one field value into render tree nodes (`plain`, `formatted`, `formatted_summary`, `number`, `yes_no`, `date_time`, `link`, `email_link`, `reference_label`, `image`, `file_link`, `code`), with typed settings. |
+| **entry form** | A named way of editing the items of one bundle: which fields are offered, in what order, through which input; it can only make validation stricter. `default` always exists. |
+| **input** | The control that edits one field (`text_line`, `text_area`, `formatted_editor`, `number`, `checkbox`, `date_time`, `select`, `radios`, `reference_search`, `term_select`, `term_autocomplete`, `upload`, `json`), with typed settings. |
+| **section** | A labelled group of fields within a presentation or entry form. |
+| **render tree** | What a presentation yields for one item and viewer: fields and sections of a fixed set of node kinds, no markup. |
+| **field access** | Which fields of an item a viewer may see (`view_fields` hooks); applied before anything is built from the item. |
+| **term set**, **term** | A bundle of the `term` entity type, and its items: classification ("topics", "regions"), a bounded tree. |
+
+## Extension model
+
+Two tiers contribute through the *same* registries (hooks, permissions, routes, entity and
+field types), so the rest of the system does not care which tier an extension belongs to.
+
+**Modules** are Rust crates compiled into the binary and fully trusted. Core functionality
+is built from modules. They implement `corlith_kernel::Module`.
+
+**Plugins** are third-party WebAssembly components, installed at runtime:
+
+- **Package:** a `.tar.gz` holding `plugin.toml` (manifest), `plugin.wasm` (component),
+  optional `assets/`, an optional CycloneDX SBOM (`sbom.cdx.json`), and `plugin.sig` — an
+  ed25519 signature over the SHA-256 digests of the manifest, the component, every asset
+  and the SBOM. Unsigned or untrusted packages are rejected unless
+  `plugins.allow_unsigned` is set, which is refused in production. Archives are read by
+  the one hardened, policy-parameterised reader (`corlith_plugin::archive`). The signing
+  key is pinned per plugin id: an upgrade, rollback or activation signed by another key
+  inherits no status or grant and needs review, unless the package carries a rotation
+  statement signed by the pinned key (`docs/plugins/supply-chain.md`).
+- **Manifest is the whole registration.** Hooks subscribed, routes, permissions and
+  requested capabilities are declared statically so they can be reviewed before any code
+  runs. A plugin cannot register anything at runtime that its manifest did not declare.
+- **Capabilities** (deny by default): `log`, `kv` (its own namespaced store),
+  `entity:read:<type>`, `entity:write:<type>`, `config:read`, `http:fetch:<host>`. The admin
+  sees and grants them at install time; the host checks them on every import call. Consent
+  is bound to the reviewed manifest (`enable_reviewed` checks its digest).
+- **Hooks are gated too** (`corlith_plugin::hook_policy`): every hook has a class. Entity,
+  bundle and field hooks of type `T` need `entity:read:T` to be received and
+  `entity:write:T` for the reply to alter or veto anything (otherwise the plugin only
+  observes); only the scopes naming the type are available to plugins, never the broad
+  `entity.<event>` forms. `page.props` is delivered without the visitor's `auth`, `flash`,
+  `errors` and `old`, and replies may only add keys (never those). A plugin's own namespace (`<id>.…`) is open
+  to it. Any hook no module classified is refused. Subscriptions are checked at install
+  (against the requested capabilities), at every start (against the grant) and again at
+  dispatch; altering replies may not change the identity of what they alter. Modules
+  register classifications for the hooks they fire and reserve their namespaces.
+- **Configuration:** the manifest's `[config]` schema is applied: `config-get` answers
+  declared keys only, with the stored value if it has the declared type, else the default;
+  required settings must have a value before the plugin can be enabled.
+- **Assets** (`corlith_plugin::assets`): a package's `assets/` are served only for the
+  active version of a running plugin, by exact lookup in an index of digests (no path is
+  built from the request), with an allow-list of passive content types (no HTML, SVG,
+  script or style), a size cap, `nosniff`, a sandboxing CSP and immutable caching under a
+  versioned URL. The kernel mounts them at `/plugin-assets/<id>/<version>/<path>`.
+- **Sandbox:** fresh store per call, fuel budget, epoch-based wall-clock deadline, memory
+  ceiling (a total over all memories and tables), a cap on live host-side WASI resources,
+  bounded concurrency per plugin and overall (fail fast when the queue is full), a circuit
+  breaker that suspends a plugin after repeated faults, locked-down WASI (no filesystem,
+  environment, arguments or sockets). Safe on a multi-threaded runtime (both runtime
+  flavours run the whole sandbox and lifecycle suites).
+- **Clocks:** guests see only coarse clocks: readings are whole milliseconds, each step
+  happens at a secret pseudo-random point inside its millisecond (so a guest cannot find an
+  exact edge and count loop iterations from it), and the monotonic clock starts at zero for
+  every call. Residual channel, accepted: averaging many measurements reduces the noise by
+  roughly the square root of the sample count; one call is bounded by its deadline, fuel and
+  host-call budget, and plugins can only time operations their capabilities already allow.
+- **Outbound HTTPS** (`http:fetch:<host>`): allow-listed DNS names only, public addresses
+  only (checked after resolution, then the connection is pinned to those addresses), the
+  platform certificate verifier with no way to disable it, SNI and `Host` are the requested
+  name, no redirects, no proxies, response size and time caps.
+- **Compile cache:** compiled code may be cached on disk (`Runtime::with_compile_cache`).
+  wasmtime's own cache is the only safe way to load compiled code, and it does not check an
+  entry's contents, so it only ever sees a private working directory into which one entry is
+  copied after its digest (vouched for by the plugin's state record), its binding to the
+  component and its decompressed code have been checked; after loading, the loaded code
+  must equal the checked code. Anything else fails closed: it is recompiled, never run.
+  Entries are keyed by wasmtime version and engine configuration, so upgrades miss.
+- **Interface:** `wit/plugin.wit` (`corlith:plugin@0.2.0`). Payloads are JSON strings so
+  the contract matches the hook bus exactly. Guests are built for `wasm32-wasip2` with
+  `wit-bindgen` (the SDK in `sdk/` ships its own copy of the file and is publishable on its
+  own); any language with component-model support can target the same world. The host runs
+  the current and the previous interface version side by side; what counts as a breaking
+  change and how long an old version keeps working is in
+  [`docs/plugins/interface-stability.md`](plugins/interface-stability.md).
+- **UI:** plugins do not ship JavaScript into the admin. A plugin route returns a declarative
+  UI document (headings, text, tables, forms) rendered by one generic frontend page.
+- **Publisher pins and revocations** live in the kernel's insert-only `plugin_ledger` table,
+  apart from the `plugin_state` row (the database refuses updates and deletes); deleting or
+  resetting the state resets no pin. Administrators revoke a publisher key through the
+  authority gate (audited); what it signed stops, and security-critical plugins are *held*
+  (denying stubs answer their restriction hooks) until an administrator disables or
+  uninstalls them, which needs every removed restriction confirmed item by item. Ledger
+  appends happen under the authority gate's lock, including what a manager appends while it
+  opens (at startup, or rebuilt after another instance's change), so the ledger stays one
+  chain across instances. A listing writes nothing: a failed probation's rollback is in
+  force at once and recorded by the next gated step (plugin maintenance or a lifecycle
+  change; eighth review Y11). The failure wakes the process's plugin watch at once
+  (`PluginManager::probation_signal`), whether or not the process runs workers, and the
+  kernel keeps it (`FailedProbation`) outside the manager until a gated step has recorded
+  it, so a reopen of the manager after another instance's change does not forget it and
+  bring the failed version back (ninth review Z3). When the ledger does not verify (a row removed, moved or
+  copied, or cut back), the pin replay arrives at may be stale, so every id not pinned again
+  after the damage treats an install or activation as a publisher change, and its review
+  says so (eighth review Y12). Structure notes on a plugin survive a rejected candidate; only
+  running it (an approval or an enable, which list them) clears them (eighth review Y10).
+- **Admission by principal class:** the kernel resolves each request's principal once and
+  attributes every hook a plugin receives during that request to its class (anonymous,
+  authenticated, administrator), so a plugin's time budget, queue and breaker are spent per
+  class: anonymous load cannot exhaust what administrators and editors need. Cached plugin
+  decisions are forgotten on every change they may depend on, on every instance (a shared
+  epoch moved inside the change's transaction and checked once per request).
+
+## Authority changes
+
+Every change of who may do what — accounts, roles, grants, authority-bearing configuration,
+plugin trust and capability consent (install, stage, approve, reject, enable, disable,
+uninstall, activate, rollback, settings, publisher key revocation) and content structure
+(bundle create, update, rename, delete) — goes through one gate
+(`corlith_kernel::governance`): under one site-wide lock, in one transaction with its audit
+record. Granting a plugin a capability confers authority: a non-administrator grants only
+capabilities whose permissions it holds (`governance::plugins::capability_permissions`),
+and enabling or approving needs the password re-entered. The audit log is append-only in
+the database (triggers) and a hash chain (`corlith audit verify`), and records the client
+address and a session digest.
+
+**Trust.** Native modules are compiled in and trusted: they run in the server process with
+its privileges. The gate's structural guards are defence in depth against mistakes, not a
+sandbox against malicious modules:
+
+- the auth crate's raw mutators need a witness (`corlith_auth::Authorized`) from a
+  `GateMint` that the application builder makes, binds the user and role services to and
+  moves into the gate (no process-wide mint; a foreign mint's witness is refused);
+- modules get a guarded database handle (`AppContext::db`, `corlith_db::Db::guarded`) that
+  refuses to write the authority tables, hands out no raw pool and runs no migrations;
+  `GovernanceLock::db` is crate-private;
+- the tripwire test `authority_writers` parses every non-test item of the workspace with
+  `syn` and fails on a write of the authority tables, a raw mutator or plugin lifecycle
+  call, or any handling of a witness outside the gate.
+
+Code that opens its own database connection (the settings hold the URL) is bound by
+none of this; what binds the database itself is the hardened runtime role
+(`corlith db harden`, `database.owner_url`, `database.runtime_role`): on Postgres and
+MySQL/MariaDB it has no DDL and cannot change, delete or truncate audit records or ledger
+entries. SQLite has no roles and no equivalent. Sandboxed plugins are not trusted at all:
+they reach the site only through their granted capabilities.
+
+## Content model
+
+- An **entity type** (`content`, `term`, `media`, `menu_link`, `block`) has **bundles**
+  (`article`, `page`). A bundle has ordered **field definitions**, each of a **field type**
+  (`text`, `long_text`, `formatted_text`, `integer`, `decimal`, `boolean`, `datetime`,
+  `email`, `url`, `list`, `entity_reference`, `json`, and `file`/`image` from the media
+  module) with settings, `required` and
+  cardinality. A `formatted_text` value is `{value, format}`: the author's source and a text
+  format's name (see "Text formats").
+- Storage is one `entities` table with a JSONB `fields` column plus `entity_revisions` and
+  the `entity_references` reverse index. Uniform storage keeps the query builder and plugin
+  API small. `EntityService` owns the pipeline and reaches storage only through the
+  `EntityStorage` / `EntityTransaction` traits (`PgEntityStorage` today), so another
+  database or a column-per-field backend plugs in without touching the pipeline
+  (`EntityService::with_storage`).
+- Bundles and field definitions are configuration: stored in the `config` table and
+  exportable to / importable from YAML for deployment between environments. Imports check
+  every document against its registered `ConfigSchema` (bundles get exactly the
+  `BundleStore` checks) and fail as a whole with per-file errors, dry run included. Bundles
+  can be renamed (`BundleStore::rename` moves the config key, the entities and other
+  bundles' `target_bundles` in one transaction).
+- Save pipeline: `entity.presave` filter → `entity.normalize_field` filters → core
+  validation → `entity.validate` (additive) — all before the write transaction, holding no
+  locks — then one transaction that share-locks the bundle document and referenced entities,
+  re-checks them and writes row, revision and reference index — then, after commit,
+  `entity.inserted`/`entity.updated`, `entity.saved`, `entity.revision_created`
+  (`entity.revision_reverted`). Delete: plan reference policies → `entity.predelete` (veto)
+  → one transaction → `entity.deleted`. Reads pass through `entity.load` (one round per
+  scope per batch; a reply is held to the field types, and a value of a type that carries
+  authority when shown — formatted text, files, references: `FieldType::load_may_rewrite` —
+  may be kept or hidden but never changed or added, whatever capability the handler holds:
+  tenth review A3/A4); list queries through `entity.restrict_query`, whose handlers can only
+  AND restrictions onto the query. Access: role permissions first, then the `entity.access`
+  filter.
+- **Values are attributed to whoever supplied them** (eleventh review B1). The authority rules
+  for values — the media rule (a new file reference needs `media.administer`, or `media.upload`
+  and the file's ownership) and the formatted-text rule (the author's formats) — judge the
+  principal who started a save, because the principal submitted the values. A value a hook
+  handler supplies on the save path (`entity.presave`, `entity.normalize_field`) is the
+  handler's, not the principal's, and a handler holds no such authority of its own. So, for
+  every field type whose `load_may_rewrite` is `false` (formatted text, files, images: the
+  same marker as the load-reply rule above), every item of the field after the alters must be
+  an item the principal submitted or the item already stores; a handler may keep, reorder or
+  drop those, and anything else is a validation error on the field. Fields that carry no
+  authority (text, numbers, references — whose targets are checked against storage) stay
+  alterable. A compiled-in module that must introduce such a value writes it itself
+  (`text::as_site`), not through an alter of someone else's save.
+- **Hook scopes.** Every entity hook fires as `entity.<event>`, `entity.<type>.<event>` and
+  `entity.<type>.<bundle>.<event>` (broad to narrow); bundle and field definition events as
+  `bundle.…` / `field.…` with the same scopes. Filters run before the transaction (a
+  handler error vetoes `presave`, `validate`, `predelete`, `restrict_query`; it is skipped
+  for `load`, `normalize_field`); notifications run after commit and are isolated. Nested
+  entity operations from handlers are limited to `MAX_HOOK_DEPTH` (8) levels. The full
+  payload table is the rustdoc of `corlith_entity::hooks`.
+- **Reference integrity.** Each reference field has an `on_delete` setting: `restrict`
+  (default; refuse while referenced), `set_null` (save referrers without the reference) or
+  `cascade` (delete referrers), applied through the normal pipeline with hooks, cycle-safe
+  and bounded to `MAX_REFERENCE_CASCADE` entities. `EntityService::references_to(id)` reads
+  the index.
+
+## HTTP and frontend
+
+The server implements the Inertia protocol (v3) and the browser uses the MIT-licensed
+`@inertiajs/react` client: controllers return a component name plus props, with no separate
+REST layer for the UI.
+
+- Full visit: HTML shell with `<script data-page="app" type="application/json">` and Vite
+  tags from `.vite/manifest.json` (or the dev server).
+- Inertia visit (`X-Inertia: true`): JSON page object, `Vary: X-Inertia`; 409 +
+  `X-Inertia-Location` on asset version mismatch (GET only); 302 → 303 after
+  PUT/PATCH/DELETE; partial reloads; `errors` prop always present.
+- Sessions in Postgres. CSRF: session token mirrored to a readable `XSRF-TOKEN` cookie and
+  required as `X-XSRF-TOKEN` on unsafe methods, plus `SameSite=Lax` and an `Origin` check.
+- Shared props (`auth`, `flash`, `errors`, `site`, `menu`) pass through the `page.props`
+  filter so modules and plugins can add to them.
+
+## Caching (`corlith-cache`)
+
+- **API.** `Cache` hands out `CacheBin`s; every operation goes through a bin, which binds
+  its name. Entries are bytes (serde helpers on top) with a TTL and `Tag`s; negative
+  entries (`Cached::Absent`); `get_or_compute` is single-flight per key in a process, with
+  a timeout after which a waiter computes itself. The only writes are closures the cache
+  runs after taking the invalidation `Snapshot` itself — `get_or_compute`,
+  `get_or_compute_json`, `get_or_render` — so no caller can take the snapshot after
+  reading its data (fourth review F10c): the raw snapshot and `set*` methods, the backend
+  handle and `Entry` construction are not public (the crate's own tests reach them
+  through the `testing` feature's `RawWrites`, never enabled in production). Plain keys and rendered-output keys live in separate namespaces
+  of a bin. A cached value that no longer deserializes (an older shape) is a miss and is
+  dropped. A **confined** bin (for a sandboxed package) lives in its own namespace (the
+  confined bin `render` is not the trusted bin `render`), has entry/byte quotas, never
+  evicts other bins' entries (the memory tier makes room only from its own), may
+  invalidate only its own `bin:~<name>:…` tags and only so many per minute (so it cannot
+  overflow the tag tracker, which would invalidate every bin).
+- **Failed invalidations.** A failed invalidation stays pending in its `Cache`, is
+  retried before every read (and by `Cache::retry_pending`), and until it lands every
+  read misses; too many pending tags collapse into `invalidate_all`. For durability across
+  a crash, `Cache::invalidate_in(tx, tags)` records the invalidation inside the change's
+  own transaction (database and chain backends).
+- **Tags.** `entity:<type>:<id>`, `entity_list:<type>[:<bundle>]`, `config:<name>`.
+  `corlith_cache::invalidation` maps `entity.saved`/`deleted` and `bundle.*` (after
+  commit) to invalidations; the kernel registers it.
+- **Invalidation across instances.** One sequence number and a version per tag live in the
+  database. Invalidating increments the sequence once and stamps each tag with it: O(tags).
+  An entry stores the sequence read *before* its value was computed; it is valid while no
+  tag has a newer version (and it is above the floor that pruning raises when it compacts
+  old tag rows). The database tier checks this on every read (tag versions before the floor, so a concurrent prune cannot hide a version); the chain backend's memory
+  tier checks against versions it syncs at most every `sync_interval`, which bounds
+  staleness: an invalidation committed at `T` is never served by any instance at or after
+  `T + sync_interval` (tested with two instances sharing one database).
+- **Backends.** Memory (LRU bounded by entries and bytes, globally and per bin), database
+  (all four databases; `prune` for a scheduled job), chain (memory in front of the
+  database), null. Time is injectable (`Clock`).
+- **Rendered output.** `CacheMetadata { tags, contexts, max_age }` merges as fragments
+  compose (union, shortest max-age; max-age 0 poisons the page). Keys include the value of
+  every context (a context without a value means "do not cache"), so output that varies by
+  user, permissions, session or cookie is never served to another principal.
+  `get_or_render` stores the output with its metadata (so a hit still yields the
+  headers) under the snapshot it took before rendering. Every context has a `Source` (URL,
+  header, cookie, session, principal, or undeclared), and both the key and the HTTP
+  policy derive from it (fourth review F10d): `public` only when every source is the URL
+  or an `Accept`, `Accept-Encoding` or `Accept-Language` header, with `Vary` naming every
+  header; anything else — user, permissions, session, cookies, `Authorization` or any
+  other header, and a language or theme whose source is not declared (bare `langcode`,
+  `theme`; declare `langcode@url`, `langcode@header:accept-language`, `theme@cookie:<n>`,
+  …) — is `private` with `Vary: cookie`, and uncacheable output `no-store`. A fragment must declare a
+  context for every branch it takes on it, including the branch that does not use it.
+
+- **In the kernel** (`corlith_kernel::pages`). The application owns one `Cache`, built from
+  `[cache]` (`backend` none / memory / database / chain, memory limits, `sync_interval_ms`,
+  `flight_timeout_ms`, `tag_retention_secs`) over a database handle that cannot write the
+  authority tables; the cache schema is applied through the normal module-migration path
+  (`CacheModule`) on all four databases. Only the closure-style writes are used, and the
+  `testing` feature is never enabled. The crate's hook handlers are registered on the bus
+  (provider `cache`); the `bundle.*` ones run on a task of their own, because bundle events
+  fire inside the authority gate's transaction, where a handler needing a connection would
+  wait for the transaction that waits for it (a pool of one deadlocks; a test pins it).
+  - *Inside the committing transaction.* Every change that passes the authority gate
+    (accounts, roles, grants, bundles, plugins, configuration import, the site settings)
+    ends in `GovernanceLock::release`, which tags `kernel:authority` with
+    `Cache::invalidate_in` last in the transaction: the change and the invalidation commit
+    together or not at all, on every instance, even if the process dies right after the
+    commit. Entity writes run in `corlith-entity`'s own transaction, which only accepts a
+    fixed marker statement; it moves the shared change counter (the `decision_epoch` row, a counter
+    of its own, never the gate's lock row: the *decision epoch*, moved by every entity write and
+    every gate change as the last write before the commit, so an entity write never waits for the
+    gate and no lock order can invert), and cached pages carry that counter in their key, so a
+    page rendered before any such change is never found after it. Pages of earlier epochs are
+    deleted as the epoch moves (`cache.page_evict_interval_secs`), the variants of one page
+    per path are bounded, and an offset is moved to a real page before it becomes part of a key. (The entity tags are also invalidated after the commit by the
+    hook handlers; recording them inside the entity transaction needs a hook in
+    `corlith-entity`: an open item.)
+  - *What is cached.* Anonymous visitors' `Site/Home` and `Site/Entity` props, through
+    `get_or_render`, with the tags of what they were built from (`entity:*`,
+    `entity_list:*`, `config:*`, `kernel:authority`) and the contexts `url.path` and
+    `url.query` (valued from the canonical URL: only `offset` counts, every spelling of an
+    entity id is one entry). The visitor's envelope — shared props, flash messages, form
+    errors, the nonce — is built per response. Signed-in visitors, pages rendered while a
+    plugin is installed, and pages while a module outside the kernel subscribes to the
+    entity read hooks are rendered without the cache. The site settings (`AppContext::site`)
+    are cached too, tagged with their document and `kernel:authority`. Principal resolution
+    and bundle definitions are not (see the open items).
+  - *Headers.* `Cache-Control` and `Vary` come from `CacheMetadata::http_policy` of the
+    page merged with the envelope's metadata (`user`, `session`): never `public`, `Vary:
+    Cookie`, and `max-age` capped by `cache.page_http_max_age_secs` (default 0: `no-store`).
+    Outermost, after the session layer (`corlith_http::security::default_cache_control`):
+    a response nobody gave a policy gets `no-store` (dynamic JSON, redirects, form answers),
+    and one that carries `Set-Cookie` with a policy that is neither `private` nor `no-store`
+    becomes `no-store`, so no shared cache keeps a session cookie (seventh review X9).
+    Pages keep their `private` policies and static assets their long one.
+  - *Operations.* `DatabaseBackend::prune` is the `kernel.cache_prune` schedule; failed
+    invalidations are retried by a loop of each process (the pending set is process-local)
+    and reported by `/healthz` (`cache: N pending invalidation(s)`); `corlith cache clear`
+    and the admin's "Clear caches" action call `Cache::invalidate_all` and are audited.
+
+## Files and media (`corlith-media`)
+
+- **Storage.** The streaming `Storage` trait (put/get with ranges/delete/exists/metadata).
+  `LocalStorage`: keys are generated (`files/<xx>/<file id>`,
+  `styles/<style>/<digest>/<file id>.<ext>`), validated segment by segment, so paths can
+  never leave the root; atomic temp-file-and-rename writes; files `0640` on Unix; keep the
+  root outside any web root. `S3Storage` (Apache Arrow `object_store`): path-style or
+  virtual-host style, multipart above 8 MiB, plain HTTP only when allowed explicitly.
+- **Uploads** (`MediaService::upload`): streamed to a private staging directory with the
+  size limit enforced while reading; the type is sniffed from the bytes and must be on
+  the allow-list and agree with the declared type and the extension; HTML, XML, scripts,
+  executables and legacy Office files are refused everywhere; SVG only after a strict
+  check (real XML parsing, then an allow-list of SVG-namespace elements and attributes
+  resolved by namespace; no DTD, entities, instructions, CDATA, scripts, styles, links,
+  animation, `foreignObject`, event attributes, non-fragment `href` or CSS `url()`), and
+  always served as a download; the display name is sanitised (never a path); scanner
+  trait plus the `file.scan` hook, whose handlers each see the original subject (not a
+  chain), so any refusal wins and none can clear another's verdict (fails closed on
+  errors, missing verdicts and a closed bus); per-user and per-site quotas under a row
+  lock; duplicates by content hash only among one signed-in owner's files of the same
+  visibility (never across owners or visibility, never for anonymous uploads, so the
+  response never reveals whether someone else uploaded the content).
+- **Images** (`image`). Every job is bounded before decoding and while decoding: header
+  dimensions; the container structure walked without decoding (GIF frames, APNG `acTL`,
+  WebP `ANMF`: frame count, canvas × frames, frames inside the canvas); the job's whole
+  working set (input, decoder buffers, decoded image, rotation, each style operation's
+  intermediates, encoder) estimated per format and checked against `max_alloc_bytes`
+  (decoders also run with that limit); JPEG scans and frame headers walked too (more than
+  one frame header, or more than `max_scans` scans, is refused); a cost model (ns per
+  pixel per step and format, times JPEG scans, scaled by `throughput_percent`) refuses a
+  job that cannot finish within `max_millis` before any pixel is decoded and admits each
+  later step only while the rest of the budget covers it, since codec compute cannot be
+  interrupted (fourth review F10b; `review4::f10b_the_cost_model_is_an_upper_bound` checks
+  it against measured time); a wall-clock deadline on every read and write.
+  Animations are flattened to the first frame by default (`Animation::Flatten`; `Keep`
+  streams GIF frames one at a time; `Refuse`). Encoders run at bounded effort (GIF speed
+  10, fast PNG). Image work runs under `ImageWork`: a site-wide running limit, a bounded
+  waiting line (then `409` busy), a per-requester limit (each signed-in uploader, each
+  anonymous client by `ClientKey` — IPv4 address or IPv6 /64 — and derivative generation)
+  and per-class caps (anonymous, derivatives, users) kept below the running limit, with
+  `anonymous + derivatives` below it too, so no requester or class holds every slot and
+  signed-in users always keep one (fourth review F10a); a slot is held until the blocking
+  job ends, and a watchdog answers the caller at the deadline plus `WATCHDOG_GRACE`. `tests/hostile_images.rs` measures a hostile-image corpus at the
+  allocator. Images are re-encoded on upload, which drops EXIF (GPS), XMP and comments and
+  applies the orientation. Derivatives are named `ImageStyle`s ("scale and crop" crops
+  first, so no intermediate exceeds the source or target), served only for URLs the site
+  signed (style, rendering digest and file id; private files' URLs expire), generated
+  within the limits above, single flight, stored and recorded with the file.
+- **Records.** `files` (backend, key, size, SHA-256, sniffed type, owner, visibility,
+  temporary/permanent), `file_references` (entity field → file), `file_derivatives`,
+  `file_quota`. Entity hooks validate references (existence, ownership of newly attached
+  files, field type/size/dimension settings) and keep usage; unreferenced temporary files
+  are collected after a grace period by `FileStore::collect_garbage`. Validation first
+  claims the referenced temporary files (`FileStore::claim_for_save` restarts their grace
+  period) and collection re-checks status, references and the grace cutoff in its
+  deleting statement, so a file a save validated survives until the save records it.
+- **Fields.** `file` and `image` (`FileField::all()`), with `allowed_types`, `max_size`,
+  `max_width`/`max_height` and `alt_required`.
+- **Serving** (`FileServer`): the stored type only, `nosniff`, `default-src 'none';
+  sandbox`, `attachment` unless the type is inline-safe, single ranges, strong ETags and
+  conditional requests; `nosniff` and the CSP on every response including `405`; public
+  files cacheable, private files `private, no-store` and served only with a signed,
+  expiring URL (`UrlSigner`: HMAC-SHA-256 with a key derived per purpose from the
+  caller-supplied key, constant-time verification, only the canonical query spelling
+  accepted, expiries at most `signed_url_max_secs` ahead when signed and when verified)
+  or through a route that checked access.
+- **Admission** (`UploadSlots`, eighth review Y5): an upload holds a slot from before its body
+  is read until it is stored or refused — at most `per_account` per account, `per_client` per
+  client address (IPv4 address or IPv6 /64) whatever accounts it uses, `total` site-wide of
+  which `reserved` only for uploaders the caller trusts; `per_client` is kept below the
+  signed-in class of `ImageWork`, so one network never holds every signed-in image slot.
+  A body that sends nothing for `UPLOAD_IDLE_TIMEOUT` (15 s), or is slower overall than
+  `max_bytes` at 128 KiB/s past that, is cut off and gives its slot back (tenth review A9).
+- **In the kernel** (`corlith_kernel::media`; wired for trusted roles, awaiting independent
+  verification).
+  - *Settings.* `[media]` is the crate's `MediaSettings` (unknown keys refused, values never
+    echoed), the local root is `storage.files_dir`; a files or staging directory inside the
+    served static root (`assets.build_dir`) stops the start in every environment; the
+    largest upload is bounded by the request body limit. The URL signing key is random, made
+    once per site under the authority gate's lock and kept in the kernel's key/value store
+    (namespace `media`; plugins' namespaces are `plugin_<id>`), never in configuration.
+  - *Who.* `media.upload` and `media.administer` are restricted and, beyond that, never
+    granted to `anonymous` or `authenticated` (`governance::grant_refusal` with
+    `media::TRUSTED_ROLES_ONLY`; startup revokes such grants), so no self-registered account
+    can upload (eighth review go/no-go). `MediaService::upload` is the one upload path: the
+    permission is checked before the body is read and again under the gate's lock, where the
+    attempt and its outcome are audited (`media.upload`, `attempted` then `completed` or
+    `failed`, through `governance::run_media_action`); a slot is taken for the account and
+    the client address `crate::client` resolved behind the trusted proxies, administrators
+    may use the reserved slots. Nothing else stores a file: the crate's pipeline (sniffing,
+    type and extension agreement, SVG check, image limits and re-encoding, display-name
+    sanitising, generated keys, the scanner and `file.scan`) decides.
+  - *Hooks.* The crate's `entity.validate`/`saved`/`deleted` handlers (provider `media`) check
+    `file`/`image` values and keep `file_references`; media subscribes to no entity read hook,
+    so it neither keeps pages out of the cache nor could leave one stale (a module that did
+    would bypass the page cache: V7). `file.scan` is classified for plugins as a veto on open
+    data (its payload carries the content's digest, type and size, never an account or a
+    name; every failure refuses the upload); the `file` namespace is reserved. No plugin
+    capability reaches files or storage.
+  - *Serving.* `GET /files/<id>` goes through the crate's `FileServer` only: public files to
+    anyone; a private file with a valid signature, or to a principal who owns it, holds
+    `media.administer` or may view an entity referencing it (`EntityAccess::load`), anyone else
+    the 404 of a missing file. `GET /files/styles/<style>/<id>` serves signed derivatives. The
+    crate's `nosniff`, sandboxing CSP and `Content-Disposition` survive the stack (the security
+    layer keeps a handler's CSP); private files are `private, no-store`, public files
+    `public, max-age` unless the answer sets a cookie (then `no-store`, `default_cache_control`).
+    `Site/Entity` lists the files its fields show; a page showing a private file merges
+    `CacheMetadata::uncacheable()` and is never stored or served to another visitor.
+  - *Jobs.* `media.derive` (one per configured style after an image upload, within the image
+    limits) and the hourly `media.collect_garbage` schedule.
+  - *Deletion* only while nothing references a file and no save claimed or released it in the
+    last two minutes, checked by the deleting statement (`FileStore::delete_unreferenced`),
+    audited `media.delete`.
+
+## Background jobs (`corlith-jobs`)
+
+Durable jobs and schedules in the application database, with no broker: one process on
+SQLite or several instances against one server behave the same.
+
+- **Jobs.** A `Job` is a serde payload with a stable type name (`mail.send`), a default
+  queue, an admin-visible `summary()` and an error-redaction hook; `Jobs::register` binds
+  its handler. `Jobs::enqueue_in(&mut tx, NewJob)` writes the job inside the caller's
+  transaction (transactional outbox: no commit, no job). Options: queue, priority,
+  `run_at`/delay, unique key (deduplicates while unfinished; the column is cleared when the
+  job finishes, so a plain unique key acts as a partial one everywhere), max attempts
+  (capped at 100), timeout, `sensitive` (payload erased when final).
+- **Producers.** `NewJob::new(&producer, &job)` takes a `Producer` (module or package),
+  which only the host can create: `JobsBuilder::build()` returns the jobs system with its
+  one `ProducerMint`, and the host mints each module's producer and each package's (from
+  the package's verified id), each with its `Grants`: the job types (and, for modules, the
+  queues) it may enqueue. A package may only enqueue types registered with
+  `register_package_type`; core types (`register`, e.g. `mail.send`) never. A producer is
+  bound to the mint (so the jobs system) that made it; another build's producers are
+  refused (fourth review F10e, F10f). Stored unique keys are a digest of the producer, the job
+  type and the key (`u:<sha256>`); schedule ticks use their own namespace (`s:<sha256>` of
+  producer, schedule and tick), so no producer can squat another's key or a schedule's
+  next tick.
+- **Claiming.** `SELECT … FOR UPDATE SKIP LOCKED` on Postgres, MySQL 8.4 and MariaDB 11.4
+  (pinned by a test holding a row lock: the claimer skips it); on SQLite the claim runs
+  under `BEGIN IMMEDIATE`, so claims are serial and wait instead of failing. Claiming sets
+  a fresh lease token and expiry; every later transition is `UPDATE … WHERE id = ? AND
+  lease_token = ? AND state = 'running'` (compare-and-swap), so a worker that lost its
+  lease cannot overwrite anything. Transitions and self-contained enqueues are retried on
+  storage errors (InnoDB deadlocks between claims and completions do happen on MariaDB).
+- **Workers** claim only as many jobs as a queue has free slots, run each handler in its
+  own task (a panic fails that attempt only), enforce the timeout, renew leases by
+  heartbeat, and abort the handler when the lease is lost or cancellation is requested.
+  A worker also tracks, on its monotonic clock, when the lease it last renewed runs out
+  (less a fifth of the lease); if renewals fail or hang until then, the handler is told
+  to stop (`JobContext::cancelled`) and aborted shortly after, before the stored lease
+  expires and another instance may recover the job. Failures retry with capped
+  exponential backoff and equal jitter (handler-chosen `RetryAfter`/`Defer` delays are
+  kept between 1 s and 24 h, so no handler can spin a worker); exhausted or permanently
+  failed jobs move to `dead` with an error that is redacted (the type's hook, which may
+  not panic the worker, then every payload string and number removed), stripped of
+  control characters and bounded to 1000 characters. Delivery is at least once: an
+  expired lease is recovered by any instance (`recover_expired`). Side effects that must
+  not repeat use `JobContext::claim_effect(name)`: a row in `job_effects`, inserted in a
+  transaction that first locks the job row and checks this attempt's lease token and that
+  the lease has not expired by the database clock (even if not yet recovered), so a
+  re-delivered job or an attempt that lost its lease never performs a claimed effect
+  again (`release_effect` hands it back when it certainly did not happen;
+  `attempt_key()` is unique per attempt). Shutdown stops claiming, waits a grace period,
+  then hands unfinished jobs back without counting the attempt.
+- **Schedules** (cron via `croner`, in a `chrono-tz` zone; or fixed intervals counted from
+  the epoch) live in `job_schedules`. Every instance runs the scheduler; firing a tick is
+  `UPDATE job_schedules SET next_at = <next> WHERE name = ? AND next_at = <due>` in the
+  same transaction as the enqueue (a tick key in the scheduler's namespace), so each tick
+  fires once with no leader. Schedule rows are keyed `<producer key>/<name>`, so producers
+  cannot take each other's schedules. Missed ticks run once or are skipped (with a grace
+  period). A changed timing restarts from now.
+- **Untrusted producers.** Packages get a `Quota` (unfinished jobs, payload bytes, at most
+  10 schedules firing at most every five minutes, priority at most 0, due within 7 days);
+  their jobs always go to `JobsConfig::package_queue` (`packages`), and their attempts and
+  timeout are capped at the configured defaults. Modules get `JobsConfig::module_quota`
+  (100,000 unfinished jobs each). The pending count is checked under a row lock on
+  `job_producers`, so it is exact under concurrency and across instances. Retention keeps
+  succeeded jobs at most `max_succeeded_per_type` per type, and types declaring
+  `Job::SUCCEEDED_RETENTION` (mail: one hour) for less.
+- **Operations.** Counts per queue and state, list/get (never the payload), retry, cancel
+  (running jobs stop at the next heartbeat), purge, retention pruning in batches, in-process
+  `Metrics`, and notifications `job.started|succeeded|failed|dead|cancelled|recovered` and
+  `schedule.fired` (payloads without job payloads; see `corlith_jobs::hooks`).
+- **Time.** Everything stored or compared across instances (run times, leases, recovery,
+  backoff, schedule ticks, retention) uses the database server's clock (`clock_timestamp()`,
+  `UTC_TIMESTAMP(6)`, SQLite's `strftime('now')`), read in its own statement, so instances
+  with skewed clocks still agree on every lease. The instance's `Clock` only samples
+  schedule gaps at registration. Feature `testing` provides `ManualClock`
+  (`JobsBuilder::manual_time`) and `InlineRunner` (the workers' execution path, run on
+  demand).
+
+- **In the kernel** (`corlith_kernel::jobs`). The application owns one `Jobs`, built from
+  `[jobs]` (queues with their concurrency, intervals, lease, grace period, attempts,
+  timeout, retention, quotas) over a database handle that cannot write the authority tables,
+  with the hook bus attached; its schema is applied through the normal module-migration
+  path (`JobsModule`) on all four databases. The `ProducerMint` is used once, while the
+  application is assembled, and dropped: modules and the admin never see it, plugins
+  cannot enqueue jobs yet.
+  - *Modules declare* job types and schedules through the `Registrar`
+    (`registrar.job::<J, _, _>(|job, context, app| …)`, `registrar.schedule(name, every,
+    job)`). The kernel mints each module's producer with exactly the types (and queues) it
+    declared (`ctx.jobs.producer(module)`), registers the handlers and adds the schedules
+    when the application is built. A handler gets the job, its `JobContext` (stop on
+    `is_cancelled()` / `cancelled()`) and the application, held weakly between runs (the
+    jobs system lives inside the services). Two handlers for one type, or a schedule
+    without a handler, fail the build and name the module.
+  - *Workers.* `corlith serve` starts workers for `[jobs.queues]` (default `default`,
+    `mail`, `mail_resets`, `packages`), the scheduler and lease recovery (`jobs.workers = false` leaves
+    that to `corlith jobs work` processes), and shuts them down after the server has
+    drained its requests: running jobs finish within `jobs.shutdown_grace_secs`, the rest are
+    handed back with the attempt uncounted. Several instances on one database are safe
+    (each tick fires once; tested with two applications).
+  - *The kernel's own periodic work* is registered the same way, under the producer
+    `kernel`: `kernel.sessions_cleanup` (hourly, database sessions only),
+    `kernel.plugins_maintain` (every `jobs.maintenance_interval_secs`: activates releases
+    that finished their soak period), `kernel.cache_prune` and `kernel.jobs_prune`
+    (hourly). Two things stay loops of every process, on purpose, because their state is
+    per process and a job runs on one instance only: the plugin watch (refreshing this
+    process's plugin manager and enforcing the probation of a version *this* process
+    activated; a failed probation wakes it at once, ninth review Z3) and the retry of
+    pending cache invalidations.
+  - *Operations.* The admin's jobs page and `corlith jobs list|retry|cancel|prune` show
+    counts, a filterable list (summaries, never payloads) and the schedules, and retry,
+    cancel and purge; each change is an audit record (`job.retry`, `job.cancel`,
+    `job.purge`) written under the authority gate's lock. The `job.*` and `schedule.fired`
+    hooks are refused to plugins by the hook policy (their namespaces are reserved).
+
+## Mail (`corlith-mail`)
+
+- **Messages.** `Email` (from, reply-to, to/cc/bcc, subject, text/HTML, attachments,
+  `X-` headers, a message id stable across retries) is validated when built and again
+  before sending: no control or line-break character in any header value or address
+  (`Mailbox` parses with `lettre` and rejects them before parsing), no bidirectional,
+  zero-width or other invisible formatting character and no literal RFC 2047 encoded word
+  in display names, subjects or header values, bounded sizes and recipient counts.
+- **Templates.** `Templates` (minijinja without includes, strict undefined variables, a
+  fuel budget): subject and text are plain, HTML auto-escapes; values are context, never
+  template source. Built-in account templates can be replaced per site (`Templates::set`).
+- **Transports.** `SmtpTransport` (`lettre`, rustls with the platform verifier plus an
+  optional extra root; STARTTLS required or implicit TLS; login; timeouts; 5xx replies are
+  permanent, everything else transient), `LogTransport` (development; never logs bodies),
+  `testing::MemoryTransport`. `MailSettings` refuses plaintext in production unless
+  `allow_plaintext`, and credentials over plaintext except to this machine.
+- **Delivery.** `Mailer::send`/`send_in` enqueue a `SendMail` job on the `mail` queue
+  (deduplicated by message id). The handler skips message ids already recorded as sent,
+  drops suppressed recipients (`mail_suppressions`), defers (without spending an attempt)
+  when a fixed-window rate limit of the message's `MailClass` (notice, reset,
+  verification) is full — per recipient per hour, per class per minute (counting
+  recipients) — so one class can never use up another's budget, claims the send through the job's lease (`claim_effect`, so a re-delivered
+  or lease-lost job never sends twice), then sends. Suppression and per-recipient limits
+  key on `Mailbox::canonical` (lower case, no `+tag`, IDNA domain), so sub-addresses and
+  case variants of one mailbox share one entry.
+- **Account mail** (feature `auth`): the self-service routes use `AccountRequests`, whose
+  `request_password_reset`/`request_registration` check the input's shape, then in one
+  transaction admit the request — the client's own fixed window (`ClientKey`: IPv4
+  address or IPv6 /64) and the class's global ceiling (at least four clients' worth),
+  keyed by client and class, never by address — and enqueue one sensitive
+  `AccountRequest` job (deduplicated per folded mailbox and purpose while waiting); over a
+  limit nothing is written and the answer is `Throttled`. The same writes whether or not
+  the address has an account (fourth review F4). Past the client, network and global
+  buckets a request is still admitted once per address asked about and window, as an
+  overflow job of its own type (`ResetOverflow`, `SignUpOverflow`), within counts of
+  admissions only: `OVERFLOW_PER_MINUTE` per class and minute, of which one client and one
+  network may take `OVERFLOW_SHARE_PER_MINUTE` (seventh review X2, eighth review Y1, Y2).
+  How long earlier jobs take never decides a request's answer, and no client or network can
+  fill the overflow for the others. Once the overflow is full for the minute, a request is
+  still admitted against its *prefix group's* place, `OVERFLOW_GROUP_PER_MINUTE` (2) per
+  IPv4 /16 or IPv6 /32 and minute, with the same recipient allowance and shares (ninth
+  review Z2). So an attacker with N networks can fill the overflow (six /48s do) and use its
+  own groups' places, which denies, for that minute, only requests from the prefix groups it
+  also sends from (every user of a tunnel broker's /32, say, when the attacker uses that
+  broker); it cannot deny a user whose /16 or /32 it has no address in, and the queue grows
+  past the overflow by at most two jobs per active group and minute. A user of an attacked
+  group gets "retry within a minute" and is admitted the minute the attacker does not spend
+  that group's places first. Password resets wait on their own queue, `mail_resets`
+  (`RESET_QUEUE`), so slow sign-up or module mail cannot hold the workers that send them;
+  it runs four at once by default, and one reset send is cut off after
+  `RESET_SEND_DEADLINE` (15 s, whatever `mail.timeout_secs` is) and retried later, so a
+  relay that holds transactions open cannot hold the lane. `/healthz` reports reset
+  requests waiting more than five minutes (no worker serves `mail_resets`).
+  `Mailer::send_for(client, email)` admits module mail sent on a client's behalf the same
+  way, drawing past the buckets from a fixed per-window reserve. The job runs the auth flow
+  through `AccountFlows`, which the application implements with its authority gate (the
+  account and token writes are audited: `user.sign_up`, `user.verification_link`,
+  `user.reset_link`; a record about an active account is written one by one up to
+  `SELF_SERVICE_AUDIT_PER_ACCOUNT` per account, action and hour, so a flood about other
+  addresses cannot hide it (ninth review Z8); records about accounts not active yet one by
+  one up to `SELF_SERVICE_AUDIT_PER_HOUR` per action, hour and process, the rest counted
+  into one `user.self_service_summary` record naming up to `SELF_SERVICE_SUMMARY_IDS`
+  accounts: eighth review Y9);
+  the handlers hold `AccountRequests` weakly, so a dropped application
+  is freed. A sign-up asks for an address only: the username is chosen with the password on
+  the link's page (seventh review X1). `Mailer::prune` deletes old rate counters and
+  delivery records (the kernel's hourly `kernel.mail_prune`, which also prunes the
+  unconfirmed sign-ups that are over, through the gate);
+  `MailNotifier` (plugged into `UserService::with_self_service`) only captures the flow's
+  notices for the job, which renders and sends each at once. Tokens therefore exist only
+  in worker memory and the sent message, never in a job payload, dead-letter record or
+  log; a job that claimed its request is never re-run, so a link is mailed at most once.
+- **In the application.** The kernel (`corlith_kernel::mail`) applies the mail schema (module `mail`, a reserved
+  name), reads `[mail]` (an opaque section of the core settings: the mail crate depends on core) and validates it
+  with the environment before anything starts, builds one `Mailer` on a producer it mints granted exactly
+  `corlith_mail::grants()` (the `mail` queue; plugins get none), and builds the `UserService` with
+  `with_self_service(…, MailNotifier)`. Sign-up and reset are served only through `AccountRequests` (the admin
+  module's `/register`, `/verify`, `/forgot-password` and `/reset-password`), with the client taken from the
+  proxy-aware address (`client::request_client_ip`), never a header. Tokens are redeemed through the authority
+  gate (`governance::verify_email`, `reset_password`), the pages that carry one are never cached and send
+  `Referrer-Policy: no-referrer` (the response of the security layer keeps a stricter policy a handler set), and
+  a reset ends every session through the credential epoch. A password changed by a reset or by an
+  administrator mails the owner (`MailService::password_changed`, only for an active account with a confirmed
+  address). The pages exist only when enabled (`accounts.registration`, `accounts.password_reset`, a configured
+  transport); the mail administration (suppression list, queue counts) is audited under `mail.*`.
+
+## Text formats (`corlith-text`)
+
+*Wired (kernel `text` module, admin, frontend); awaiting independent verification.*
+
+- **Formats.** A `TextFormat` is configuration: machine name, label, version, an ordered
+  list of filters (`escape_text`, `line_breaks`, `auto_link`, `markdown`, `heading_ids`, or
+  `custom` filters a module registers in a `FilterRegistry`) and a `Policy` of the markup
+  that survives, plus `Limits`. Built in: `plain`, `basic`, `rich`, `markdown`.
+  `TextFormat::permission_name()` (`text.format.<name>.use`) is for the caller to gate;
+  `trusted_only` is a marker the crate does not act on.
+- **The sanitiser is always last.** `CompiledFormat::render` runs the filters and then the
+  `Sanitiser`; filters return `String`, and `SafeHtml` (private field, no public
+  constructor, no `From<String>`, no `Deserialize`) is made only by the sanitiser and
+  `escape()`. Templates output only `SafeHtml` unescaped.
+- **Sanitising.** Parse with `html5ever` as an element's inner HTML; copy only allowed
+  HTML-namespace elements (SVG, MathML, scripts, styles, frames, embeds, forms, templates,
+  `base`/`meta`/`link` are removed with their content, other elements unwrapped), allowed
+  attributes with validated values, URLs (each `srcset` candidate too) whose scheme is
+  allowed after removing what a browser ignores, `rel="noopener noreferrer"` (and
+  `nofollow`) forced on links, `target` only `_blank`, `class` only from a per-element
+  list, `id` only on headings and only with a prefix ending in `-`. Output is accepted at a
+  fixed point only (it parses and cleans back to the same bytes), which refuses mutation
+  attacks and makes sanitising idempotent. A policy can only select from a reviewed
+  universe, so no configuration allows script.
+- **Limits** bound input and output bytes, nesting depth and element count; the parser is
+  fed in steps and stops early once a budget is spent. Errors are typed (`TextError`).
+- **Caching.** Rendering is deterministic; `cache_key()` is `name:version:digest` over the
+  configuration, filter revisions and `RENDERER_REVISION`. Cached output is turned back
+  into `SafeHtml` only by sanitising it again (`CompiledFormat::restore`).
+- **Element content only** (eighth review Y4). `SafeHtml` has no `Display` and no
+  `AsRef<str>`, and serializes as `{"safe_html": …}`: it cannot be formatted into markup or
+  passed where a string goes. Images (Y13) come only from the site or the HTTPS hosts a
+  policy lists, with `loading="lazy"`, `referrerpolicy="no-referrer"` and bounded sizes.
+- **Widening** (`TextFormat::widening`): the policy's and the limits' own widening, escaping
+  removed, Markdown starting to pass raw HTML or to read tables or strikethrough, and any
+  change to the filters other than leaving some out with the rest in their order (a filter
+  added, or the same filters reordered: `escape_text` moved before `markdown` lets Markdown
+  through; ninth review Z5).
+- **In the application** (`corlith_kernel::text`, module `text`, a reserved name).
+  - *Formats are configuration*: `text.format.<name>` documents (namespace owned by the
+    restricted `text.administer` in exports and imports). The module installs the built-in
+    formats once, through the authority gate (audited `text.format.install`), and grants
+    `text.format.plain.use` and `text.format.basic.use` to `authenticated`. Every stored
+    format is compiled at start; one that does not compile, or that takes images from a host
+    `text.image_hosts` does not list, stops the start. The compiled formats are kept per
+    process and recompiled when the stored documents change (read through the kernel cache
+    bin, tagged with the authority tag, which every format change moves in its transaction).
+  - *Permissions*: one per format, `text.format.<name>.use`, restricted when the format
+    keeps more than `Policy::basic` (so `rich` and `markdown`): only administrators grant
+    it, never to `anonymous`, to `authenticated` only with confirmation. They are
+    re-declared from the stored documents every time the authority gate's lock is taken,
+    in its transaction (`Governance::on_lock_declare`), and whenever a process sees
+    different documents, so every grant check reads the shared configuration, whichever
+    instance changed it (ninth review Z6).
+  - *Changes* (`text::save_format`, the admin's `Admin/TextFormats/Form`, configuration
+    import): under the gate's lock, audited `text.format.update` with the format before and
+    after and its widening (`TextFormat::widening`). A change that widens needs full
+    authority, as granting a restricted permission does; narrowing needs `text.administer`.
+    A format a limited actor's import creates (a new name, or one an earlier import
+    deleted) is judged against `plain`, so delete-then-recreate cannot launder a widening;
+    deleting a format retires its grants (ninth review Z5). Grants a change made forbidden
+    are revoked in the change's own transaction; afterwards the render cache's tags are
+    invalidated.
+  - *Saving*: the `entity.validate` handler checks every `formatted_text` value that is not
+    already stored in the field: the format exists, the author holds its permission, the text
+    renders within the format's limits (errors keyed `fields.<name>`, never quoting the text).
+    The author is the principal of the `EntityAccess` operation (`text::as_author`, set by
+    create, update and revert); compiled-in code may write as the site (`text::as_site`);
+    without an author (a plugin's host writes, a save a hook handler makes inside another
+    save) a new value is refused. Values a `presave` or `normalize_field` handler (a
+    plugin's included) altered are source text: checked like the author's own and sanitised
+    on output. No new hook names: plugins see and alter formatted text only through the
+    existing entity hooks, as JSON.
+  - *Rendering*: `TextService::render` caches the output in the `text` bin under
+    `<cache_key>:<sha256 of the text>` (tagged `config:text.format.<name>`) and reads it back
+    only through `restore()`. A format change changes the key, a content change changes the
+    digest, so this cache never needs an entity invalidation (the open item about entity
+    tags not being invalidated inside the entity transaction does not reach it). Text whose
+    format is gone or that no longer renders is shown escaped as plain text. Rendered text
+    is also kept in the process's memory (`MEMORY_BYTES`, 32 MiB, least recently used out)
+    by the same key, where it is never re-sanitised (it crosses no trust boundary), and
+    every sanitiser pass runs on the blocking pool, at most `RENDER_PERMITS` (4) at once,
+    never on the async executor (ninth review Z7). Measured with
+    `crates/corlith-kernel/tests/ninth_review.rs` `z7_…` (debug build, SQLite, 10 items of
+    about 400 KiB of basic HTML, one page's worth): before, every page served from the page
+    cache cost 10 sanitiser passes, about 120 ms; now a page served again costs no pass,
+    about 25 ms (mostly hashing the source for the key), and another process reads the
+    shared cache through `restore()` once per text, then from its own memory. The public
+    pages render formatted text after the page cache, from the source the cached props
+    hold, into the prop `markup` (one entry per formatted-text node of the page's render
+    trees, so the page never needs another source of markup; the legacy `formatted` and
+    `teasers` props are gone, eleventh review B6); the frontend's one `FormattedText`
+    component places them as element content. **Field values are never markup** (ninth review Z1): the frontend shows a field
+    value as text whatever its shape (even `{"safe_html": …}`) and takes markup only from
+    those props (own properties only), and the values a `load` hook returns are held to their
+    field types (`EntityService` drops a changed value that is not a valid value of its
+    field, and keys that are no field), as a save's are.
+  - *Preview*: `POST /admin/text/preview` renders with the same permission check,
+    rate-limited per account (a token bucket per process), CSRF-protected like every
+    unsafe request.
+  - *Content security policy*: `script-src 'self'` (no `unsafe-inline`, no
+    `unsafe-hashes`) on every page; `img-src` adds `https://<host>` for each of
+    `text.image_hosts`.
+
+## Paths, redirects and menus (`corlith-paths`)
+
+*Written, awaiting independent verification.* The crate holds the checks and the storage;
+`corlith_kernel::paths` (module `paths`, a reserved name) wires them in.
+
+- **Resolution order.** Routes first; the router's fallback then resolves, for `GET`/`HEAD`
+  only: an **alias** (the request is re-dispatched to `/content/<id>` with the visitor's
+  address kept as the page URL, so the item's own access check and page cache apply; a 404
+  from it becomes the same 404 as an unknown path), then a **redirect** (an item target is
+  checked for visibility first), then 404. Lookups use only the canonical form
+  (`canonical::canonicalise`: decoded once, NFC, lower case, no traversal); a request spelled
+  otherwise (case, encoding, trailing slash) gets a 301 to the stored spelling, only after the
+  item was found visible (case variants are 404 under the `not_found` case policy).
+  `/content/<id>` of an aliased item answers 301 to the alias, after its page proved the
+  visitor may view it. `path.resolved` is fired afterwards as a notification: no hook decides
+  where a visitor goes.
+- **Reserved prefixes** are derived from the routes of every module (plus the asset prefix and
+  the health check) when the application is built, compared after transliteration and lower
+  casing (`/ΑDMIN` is `/admin`); no alias, generated alias, pattern or redirect source may take
+  one.
+- **Caching.** Lookups live in the `paths` bin, positive answers only (unknown paths make no
+  entries), keyed by the canonical path, tagged `paths:aliases` / `paths:redirects` /
+  `paths:meta`; every write records the invalidation in its own transaction
+  (`Cache::invalidate_in`). Pages are cached under the internal path, so an alias change can
+  never leave a stale page at the old address. The `layout` prop (menus, breadcrumbs,
+  canonical URL, metadata) is built per response after the page cache; anonymous visitors'
+  resolved menus are cached keyed by the decision epoch (every entity write and authority
+  change moves it) and only while pages would be cached; signed-in visitors' menus are
+  resolved per request with the restricted listing, so a title one role may see never reaches
+  another. Canonical URLs and the sitemap use `app.base_url`, never `Host`.
+- **Writes.** Admin changes (aliases, redirects, patterns, settings, menus, regeneration) run
+  under the authority gate's lock with an audit record in the same transaction
+  (`paths.*`, `redirect.*`, `menu.*`). An item's alias and metadata are content, written after
+  the item's save (from the content form, or generated from the content type's pattern by the
+  `entity.content.saved` handler; a manual alias is kept when the title changes). A changed
+  alias leaves an automatic 301 to the item; redirect uses are counted in memory and written
+  in batches (every 30 s per process, or when the redirects list is shown).
+- **Configuration and content.** `paths.settings`, `paths.pattern.<type>.<bundle>` (owner
+  `paths.administer`) and `menu.<name>` (owner `menus.administer`) are configuration: exported,
+  imported, checked by their schemas. Aliases, redirects and per-item metadata are content.
+- **Permissions.** `paths.administer`, `redirects.administer`, `menus.administer`, and the
+  restricted `redirects.external` (a redirect to another site). Editors set the alias and
+  metadata of items they may edit; the content form's menu control needs `menus.administer`.
+- **Hooks** (classified in the plugin hook policy, `Data::Entity(content)`):
+  `path_alias.generate` (alter; the reply's alias is cleaned and checked again; any failure:
+  no alias is generated), `path.resolved` (notify; observe only), `menu_link.prepare` (alter;
+  titles only, cleaned as text; any other change or a failure leaves that menu out). The
+  namespaces `path`, `path_alias` and `menu_link` are reserved.
+
+## Display: presentations and entry forms (`corlith-display`)
+
+*Written, awaiting independent verification.* The crate holds the documents, the registry and the
+checks (pure); `corlith_kernel::display` (module `display`, a reserved name) stores, caches and
+applies them; `corlith_kernel::terms` (module `terms`) builds classification on top.
+
+- **Documents** are configuration: `presentation.<type>.<bundle>.<name>` and
+  `entry_form.<type>.<bundle>.<name>`, owned by `structure.administer` like the bundles they
+  describe (exported, imported, changed only through the authority gate, audited
+  `display.presentation.update|reset`, `display.entry_form.update|reset`). A document lists its
+  `components` (in order) and `hidden` fields; a field in neither (added later) follows with its
+  type's default, so a new field is never silently missing. Unknown keys are refused everywhere.
+  Checked alone by their configuration schema (presenters and inputs exist, settings valid,
+  labels plain text) on every import, and against their bundle (fields exist, types fit, no
+  required field hidden from a form) when saved and on import (the bundle from the same import
+  or the stored one). At start a document that does not parse stops the start; one that names
+  a presenter, input or image style that is gone (a module removed, a style dropped from
+  `[media] styles`), or is out of step with its bundle (a field removed since), is logged and
+  applied as far as it fits, the defaults standing in (eleventh review B13). A bundle
+  rename moves its documents and a bundle deletion removes them, in the gate's transaction.
+- **Registry** (`corlith_display::Registry`): presenters and inputs per field type, every field
+  type with a default (and `code` / `json` for any type, custom ones included). Settings are
+  structs that refuse unknown keys and check ranges and plain text: no template, markup, class,
+  style or URL comes from configuration. Compiled-in modules may register more; a presenter
+  yields only render tree nodes and an input names one of the frontend's fixed controls.
+  Plugins contribute none (see the open items).
+- **Field access**: `entity.view_fields`, `entity.<type>.view_fields`,
+  `entity.<type>.<bundle>.view_fields` — *collect*, hide wins: payload `{entity_type, bundle, id,
+  entity (as stored), fields, context (the viewer, as list queries carry it), principal_class}`,
+  reply `{"hidden": [field…]}`; a failing handler, a closed bus or a malformed reply hides every
+  field. **Field access is a confidentiality boundary**, decided by one function
+  (`display::visible_fields`, on the item as stored; for a new item on an unsaved one) that
+  every reader and writer goes through (eleventh review B2, B3, B5, B6): a hidden field is
+  removed from the item before any prop of a page, any web API response (items, `expand`,
+  revisions) or any file description and signed URL is built; entry forms do not offer it (so
+  the edit form neither shows it nor takes a value for it, and the API answers 422 for one);
+  `EntityAccess::create` / `update` keep it out of every save whatever the caller passes (the
+  stored value stays); and no listing of a bundle with `view_fields` subscribers selects,
+  sorts or counts on its fields (`display::field_access_hooked`: the API refuses field
+  filters, term pages leave such bundles' term fields out, the references page only counts a
+  referrer through a hidden field).
+- **Hidden in a presentation** is not access control: a presentation decides what a page shows.
+  Pages send only what their trees show — the item's values are cut down to the fields of the
+  tree, reference values to the items the tree shows, and only those fields' files are
+  described and signed — so a field hidden in the page's presentation is in none of its props;
+  but the field stays readable wherever field access lets the viewer read it (the web API,
+  other presentations). Use field access for anything confidential.
+- **Rendering** (`DisplayService::render`): the tree of the visible fields; reference titles only
+  for items the viewer may view (restricted listing, then the full access decision; others
+  removed; at most `MAX_REFERENCES` per tree); then `entity.present` /
+  `entity.<type>.present` / `entity.<type>.<bundle>.present` (*alter*): payload `{entity_type,
+  bundle, id, presentation, entity (visible fields only), items}`, of which only `items` is taken
+  back and checked by `corlith_display::replies::apply_present` — keys offered at their level,
+  each once, plain-text `label` and `note` (bounded, no invisible characters), a fixed
+  `label_position` and `emphasis`; leaving an item out hides it. Any other key, a key not
+  offered (a hidden field, a new one), a value list, markup in any form: the reply is refused
+  and the tree loses every field (fail closed, logged). Values are never taken from a reply.
+- **Entry forms** (`DisplayService::offer`): the components the form offers (a hidden field the
+  definition now requires is offered anyway), then `entity.<type>[.<bundle>].prepare_form`
+  (*alter*): components may be reordered, left out when not required, get plain-text `label`,
+  `help`, `placeholder`, and `required` turned on — never off; leaving out a required one,
+  changing the input or section, an unknown key: refused, and the form is refused (neither shown
+  nor saved). `apply_offer` holds a save to the offer: fields it does not offer keep their stored
+  values (none on create), fields it requires must have one; the field definitions' own
+  validation runs afterwards unchanged.
+- **Hook policy.** `view_fields` (collect), `present` and `prepare_form` (alter) are kernel entity
+  events (`KERNEL_ENTITY_EVENTS`): plugins subscribe to the typed scopes with `entity:read:<T>`
+  and influence them with `entity:write:<T>`, under the usual failure table. Their reply checks
+  above apply to modules and plugins alike.
+- **Caching.** Trees are cached with the page props (no rendered markup, nothing that differs
+  between visitors of one principal class); formatted text (`markup`) and item addresses
+  (`urls`) are added after the cache. `view_fields` and `present` are page-cache read hooks: a
+  subscriber outside the kernel turns caching off, as for `access`, `load` and
+  `restrict_query`. A display change passes the gate, which moves the change counter pages are
+  keyed by.
+
+## Classification: term sets and terms
+
+*Written, awaiting independent verification* (`corlith_kernel::terms`, admin `Admin/Terms/*`,
+`Site/Term`).
+
+- **Terms are ordinary entities** of the `term` type; a **term set** is a bundle of it, so terms
+  reuse the entity pipeline: fields, revisions, hooks, access (`term.view_published`, granted to
+  `anonymous` and `authenticated` when the module installs; per set `term.<set>.create`,
+  `edit_own`, `edit_any`, `delete_own`, `delete_any`), reference integrity and configuration
+  export (term sets are `bundle.term.*`; terms are content).
+- **Hierarchy** is two fields every set made by `terms::create_set` has: `parent` (a reference to
+  a term of the same set, `on_delete = set_null`: deleting a term moves its children to the top
+  level; a term content references is protected by that reference's own policy) and `weight`.
+  The `entity.term.validate` handler refuses a parent that makes a term its own ancestor or the
+  set deeper than `MAX_DEPTH` (8). `terms::save_tree` checks a whole arrangement first and saves
+  each moved term with the editor's own access, each step judged against the planned tree.
+  Readers never trust the stored hierarchy to be acyclic (`terms::forest`): a term whose
+  ancestry loops or leaves the visible terms is shown at the top level.
+- **Referencing terms**: an `entity_reference` field with `target_type = "term"` (and the set in
+  `target_bundles`), edited through `term_select` or `term_autocomplete`; with `create_new`, an
+  editor holding `term.<set>.create` adds a term by typing its name (an existing visible term of
+  that name is reused; at most `MAX_NEW_TERMS` per save).
+- **Term pages** (`/term/<id>`): the term in `full`, the child terms the visitor may view, and the
+  published content referencing it through a term reference field of any content bundle, the
+  query restricted to what the visitor may view (totals count only those), paginated, cached
+  for visitors like every public page.
+
+## Web API (`corlith-api`)
+
+*Written, awaiting independent verification.* Guide: [guide/web-api.md](guide/web-api.md).
+
+- **Mounting.** `corlith_kernel::api` mounts `/api/…` beside the site's routes (the application
+  builder merges it), outside the Inertia and CSRF page layers but inside the security
+  headers, the access log and the same session store. `/api` is a reserved prefix. Routes
+  come only from `corlith_api::OPERATIONS`, matched exhaustively to handlers; everything else
+  under `/api` is `route_not_found`. `[api] enabled` is off by default.
+- **One path, the admin's.** Every item read goes through `EntityAccess` (lists restricted in
+  the database, so totals, filters and sorts count only viewable items; single items decided
+  on the stored entity with the deny-wins hooks); every write through `EntityAccess::create`,
+  `update` and `delete` (the save pipeline and its hooks, text format checks as the author,
+  reference integrity). Something the caller may not view is `not_found` before any check
+  that could tell it apart. Formatted text is rendered by the text service (`{"safe_html"}`);
+  its source goes only to callers who may edit the item, and it cannot be filtered or sorted
+  on. Files go through the media service's access check, menus through the per-visitor
+  resolution, paths through the alias and redirect lookups with the item's view check.
+- **Tokens** (`governance::api_tokens`): an authority table written only by the gate
+  (create and revoke audited); keyed digests under a random per-site key; a token's request
+  holds the owner's permissions resolved per request (`AccessService::principal_for_session`
+  with the credential epoch the token was made under), cut to its scope, never the
+  administrator flag. The API offers no authority change: the only gate entry it calls is
+  revoking the request's own token (audit source `api`).
+- **Cookie access** needs the site's CSRF check on writes (`corlith_http::csrf::verify`).
+  Bodies: size limit, depth scan before parsing, unknown members refused. Budgets: token
+  buckets per client address and per credential (per process). CORS: exact listed origins,
+  never credentials.
+
+## Testing
+
+| Layer | Tooling |
+|---|---|
+| Rust unit | `#[cfg(test)]` beside the code |
+| Rust integration | `tests/` per crate; `#[corlith_db::test]` gives each test its own database on the backend `TEST_DATABASE_URL` selects; `cargo xtask test-db` runs every crate's database tests on all four backends |
+| HTTP end-to-end | the assembled axum app driven with `tower::ServiceExt::oneshot` |
+| Plugin sandbox | real guest components from `examples/plugins`, including hostile ones (infinite loop, memory bomb, undeclared capability) |
+| Frontend unit | Vitest + Testing Library |
+| Browser end-to-end | Playwright against the full Docker stack |
+| Coverage | `cargo llvm-cov` and Vitest coverage, thresholds enforced in CI |
+
+`cargo xtask test` runs all of it.
+
+## Packages and continuous improvement
+
+Every user-facing feature beyond the kernel — a calendar, the visual page designer, a
+comment system — is a **package**: an independently versioned plugin with its own manifest,
+tests and changelog. The kernel stays small so packages can evolve without it.
+
+**Versioning.** Packages use semantic versioning and declare the plugin API version they
+target (`api_version`) and the packages they depend on, with version ranges:
+`dependencies = { other = "^1.2" }`. Installed versions live side by side
+(`<plugins dir>/<id>/<version>/`), so an upgrade is a pointer change and a rollback is the
+same pointer moved back (`PluginManager::rollback`, `activate`, `versions`):
+
+- Installing only moves forward: a version must be higher than every installed one, so
+  whoever can feed the installer cannot downgrade a site to a vulnerable release. Going
+  back is an explicit administrator action on a version that is still installed.
+- A version that becomes active again gets back the capabilities it had only if they are a
+  subset of what is granted now, and only if it declares no hook, route or permission the
+  current version lacks; otherwise it needs review before it runs.
+- The newest three versions are kept (configurable); the active and the previous-active
+  version are never deleted.
+
+**Dependencies.** A package enables only while every dependency is installed, enabled and
+in range; disabling or uninstalling a dependency is refused while enabled packages depend
+on it (the error lists them); an upgrade or rollback that would leave an enabled dependent
+out of range, or stop a dependency it needs, is refused; cycles are refused when the
+package that would close one is installed. At startup packages start dependencies first,
+and a package whose dependency failed to start stays stopped. Dependencies grant nothing:
+a dependent talks to its dependency only through hooks, exactly as to core, so the sandbox
+boundary is unchanged. Package data written through `kv` and entities is owned by the
+package id, not the version; a package that changes its data shape ships a forward
+migration hook and must keep reading the previous shape for one major version.
+
+**Verification of the security code.** The parsers and checks that face hostile input
+(manifest, capabilities, archive unpacking, signatures, the outbound-destination check, UI
+documents, the dependency resolver) have property tests against independent oracles, and
+`crates/corlith-plugin/fuzz` holds `cargo-fuzz` targets for the manifest parser, the
+unpacker and signature verification (see its README).
+
+**Release channels.** A registry serves each package on two channels: `canary` and
+`stable`. Sites choose a channel per package (default `stable`).
+
+**Agent improvement loop.** Packages are improved continuously by AI agents on a schedule.
+An agent run targets one package and one objective (a security review, a dependency
+update, a feature from the package's backlog). Its output is a proposed new version, which
+is released only if every gate passes:
+
+1. it builds for `wasm32-wasip2` and the component validates against the plugin interface;
+2. the package's own test suite passes, and the suite may not shrink — coverage of the
+   package must not decrease;
+3. the framework's sandbox conformance tests pass against the new build;
+4. **capability diff** — a version that requests any capability, route or permission the
+   previous version did not have is never released automatically; it waits for a human;
+5. the public interface (hooks consumed/emitted, routes, data shapes) is diffed and the
+   version bump must match the size of the change.
+
+A version that passes is signed by the pipeline key and published to `canary`. Promotion to
+`stable` happens after a soak period without regressions reported by canary sites. Every
+agent-authored release records the objective, the model, and the diff in its changelog so
+changes are auditable and revertible.
+
+The agent never holds signing keys or registry credentials: it produces a proposal; the
+pipeline, which runs the gates, is what signs and publishes.
+
+**Rich interfaces.** Declarative `UiDocument` pages cover settings screens and simple tools.
+Packages that need a full interactive interface (the designer, a calendar grid) ship a
+frontend bundle that runs in a sandboxed, separate-origin frame with a strict content
+security policy and no access to the admin session; it talks to its own package routes
+through a narrow message bridge that attaches the user's permissions server-side. *(Planned;
+not yet implemented.)*
+
+## Site customization
+
+A site owner can change any package, by hand or with an AI agent of their choosing, and
+keep receiving upstream improvements. Git carries the history on both sides.
+
+**Source-first packages.** A package's source of truth is a git repository; a release is a
+signed tag. The registry maps a package id to its repository and tags. Prebuilt, signed
+components are a cache of those tags, not a separate artefact.
+
+**Site workspace.** Each installed package has a checkout with two branches:
+
+- `upstream` — exactly the released tags, never edited locally;
+- `site` — the site's customizations, branched from `upstream`.
+
+A package nobody has customized runs straight from the upstream build. The first local
+change creates `site`.
+
+**Making a change.** The framework exposes the operations an author needs — scaffold,
+build, run the package tests, validate the manifest, diff capabilities against what the
+administrator granted, install to a preview environment — through the command line and
+through a tool server that any agent can connect to. Each package carries a short agent
+guide describing its structure and conventions. The built-in assistant is one client of
+these tools; a user's own agent is another. Nothing in the flow is tied to one model
+provider.
+
+**Taking upstream changes.** When a new upstream release arrives it is merged into `site`.
+The result passes through the same gates as an upstream release (build, tests, sandbox
+conformance, capability diff) before it is activated. A merge conflict stops the update,
+leaves the running version untouched, and is presented to the owner or their agent to
+resolve.
+
+**Trust.** A customized build is compiled locally and signed with the site's own key; it is
+shown as locally modified in the admin. It runs in the same sandbox with the same granted
+capabilities. A customization that needs a capability the administrator has not granted
+does not activate until it is granted. Reverting a customization is a git revert followed
+by the same gates.
+
+**Contributing back.** Because `site` is an ordinary branch, a useful customization can be
+offered upstream as a normal change proposal. *(This section is planned; not yet
+implemented.)*
+
+## Community and contribution
+
+Anyone can create an account, publish packages and contribute to existing ones. The
+community site runs on this framework, with the registry and contribution features
+delivered as packages. *(Planned; not yet implemented.)*
+
+- **Accounts.** Public registration with email verification and password reset. A
+  contributor account can create a *publisher identity*, which owns one or more signing
+  keys and can be shared by an organisation.
+- **Namespaces.** A publisher claims package ids. Ids are first-come, with a reserved list
+  and a dispute process; a package can be transferred or have maintainers added.
+- **Publishing.** A release is a signed git tag pushed by a maintainer. The registry runs
+  the release gates (build, tests, sandbox conformance, capability and interface diff)
+  before listing it. Agent-authored and human-authored releases pass the same gates.
+- **Contributing.** A change is proposed against a package's repository. The gates run on
+  the proposal; maintainers — or, where the maintainers allow it, review agents — accept
+  or reject it. Accepted contributors are credited in the release changelog.
+- **Issues and security.** Each package has an issue tracker. Security reports are private
+  by default, handled by a security team, and published as advisories that sites receive
+  through their update channel.
+- **Trust signals.** Package pages show the publisher, signing key history, requested
+  capabilities, gate results, test coverage and install counts, so an administrator can
+  judge a package before granting it anything.
+
+## Reference site
+
+The project's own public site — marketing pages, documentation, blog, changelog, and later
+the community and registry pages — is built with the framework and kept in this
+repository as the reference installation. It is the standing test of the public-facing
+features: server-rendered pages, themes, media, page metadata and caching. *(Planned; not
+yet implemented.)*
+
+## Self-hosting
+
+The framework is distributed for anyone to download and run: prebuilt binaries and a
+container image, each published with checksums and signatures. A self-hosted site is
+complete on its own — the package registry, update checks and agent-driven improvements
+are opt-in services, and nothing contacts the project's infrastructure by default.
+
+A first-run installer in the browser collects the database connection, site name and
+administrator account. Upgrading replaces the binary and applies pending migrations after
+taking a backup. *(Installer, release artefacts and upgrade tooling are planned; today
+setup is by command line and container.)*
+
+The simplest install is one container whose database is a SQLite file in its data volume
+(the default `database.url`, `sqlite://storage/corlith.db`); Postgres, MySQL and MariaDB are
+selected by setting `database.url` (see "Databases").
+
+## Databases
+
+Postgres (15+), MySQL (8.4+), MariaDB (10.11+) and SQLite (bundled) are supported; one
+binary serves all of them and `database.url`'s scheme selects the backend. Design and the
+per-database findings: [design/multi-database.md](design/multi-database.md).
+
+- **One trust boundary.** Only `corlith-db` runs SQL. Everything else builds sea-query
+  statements and runs them through `Db` / `Tx`; the workspace `clippy.toml` bans
+  `sqlx::query*`, `sqlx::raw_sql`, `AssertSqlSafe` and custom expressions elsewhere, and a
+  test checks every crate's sources. `Db` hides its pool (`Db::sqlx_pool` exists only for
+  sqlx-based libraries such as the session store).
+- **Shared transactions.** `Scope` is one open transaction that services built on a `Db`
+  join (`UserService::on`, `RoleService::on`, `ConfigStore::on`, …): their own
+  transactions become savepoints. Administration changes and bundle renames run this way,
+  on one connection, committing as a whole.
+- **Locks.** The migrator uses `pg_advisory_xact_lock`, `GET_LOCK` (MySQL/MariaDB) and
+  `BEGIN IMMEDIATE` (SQLite); administration changes lock the `governance_lock` row inside
+  their scope (SQLite: the scope's `BEGIN IMMEDIATE`). Lock order: the gate's row first, then
+  content rows, and the `decision_epoch` row last, by gate changes and entity transactions alike
+  (a transaction nested in the gate's leaves the epoch to the gate, which moves it once, at release).
+  Slow work (argon2, compiling a trusted package, checking tokens) happens before the lock.
+
+- Schema changes are written once in a database-neutral form and rendered per database.
+- Queries are built through one layer that knows each database's dialect. Field
+  conditions on entity data go through a per-database JSON expression layer; callers never
+  write database-specific SQL.
+- Features that differ between databases — the migration lock, case-insensitive
+  uniqueness, session storage — each have one abstraction with an implementation per
+  database.
+- The integration test suite runs against every supported database in CI. A feature that
+  cannot be made to work on one of them is not merged.
+- SQLite makes a single-file, no-server install possible and is the default for the
+  download-and-run path; Postgres remains the recommendation for larger sites and hosting.
+
+## Package upgrades and core compatibility
+
+**Upgrades are automatic by default.** A new version of an installed package, signed by its
+pinned publisher and needing no review, activates without administrator action. The
+exception is a package that supplies security-relevant hooks (access, query restriction,
+validation, veto): its upgrades are staged and wait for approval, because a faulty or
+malicious update to such a package changes who can see or change content. The policy is
+one setting (`plugins.install_gate`: `auto`, `stage_security_critical`, `stage_all`).
+
+**Compatibility with the framework core.** Packages and the core release on different
+schedules, so a package can fall behind. *(Planned; the interface-version check exists
+today, the rest does not.)*
+
+- A package declares the range of core versions and the plugin interface version it
+  supports. The registry records, per package version, which core versions it was tested
+  against by the release gates.
+- **Before a core upgrade** the site produces a compatibility report: every installed
+  package is classified as compatible, compatible with warnings (uses something
+  deprecated), or incompatible, with the package version that fixes it where one exists.
+  Upgrading the core with incompatible packages requires an explicit decision per package.
+- **After a core upgrade** an incompatible package does not run. If it supplies
+  security-relevant hooks it is held with denying placeholders rather than silently
+  removed, so its restrictions do not lapse.
+- **Warnings** appear in the admin, the command line and the update channel as soon as a
+  package uses a deprecated part of the interface, with the release in which it stops
+  working, so administrators and package maintainers have the whole deprecation window.
+- **Keeping packages current is part of the improvement loop.** When the core publishes a
+  release candidate, the agent pipeline rebuilds and tests every registry package against
+  it and proposes compatibility updates before the core release ships.

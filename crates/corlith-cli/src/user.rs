@@ -1,0 +1,128 @@
+//! `user create|password|block|unblock`.
+
+use corlith_auth::{User, UserStatus};
+use corlith_core::{Error, Result};
+use corlith_kernel::AppContext;
+use corlith_kernel::governance::{self, Actor, UserChange};
+
+use crate::{Environment, Io, PASSWORD_ENV, PasswordArgs, UserCommand};
+
+pub async fn run(command: UserCommand, env: &Environment, io: &mut Io<'_>) -> Result<()> {
+    // Read the password before touching the database, so a missing one fails fast.
+    let password = match &command {
+        UserCommand::Create { password, .. } | UserCommand::Password { password, .. } => {
+            Some(read_password(password, env, io)?)
+        }
+        UserCommand::Block { .. } | UserCommand::Unblock { .. } => None,
+    };
+    let setup = env.setup().await?;
+    let ctx = setup.context();
+    match (command, password) {
+        (
+            UserCommand::Create {
+                username,
+                email,
+                roles,
+                ..
+            },
+            Some(password),
+        ) => create(ctx, &username, &email, &roles, password, io).await,
+        (UserCommand::Password { username, .. }, Some(password)) => {
+            set_password(ctx, &username, &password, io).await
+        }
+        (UserCommand::Block { username }, _) => {
+            set_status(ctx, &username, UserStatus::Blocked, io).await
+        }
+        (UserCommand::Unblock { username }, _) => {
+            set_status(ctx, &username, UserStatus::Active, io).await
+        }
+        (_, None) => Err(Error::internal("password was not read")),
+    }
+}
+
+/// The password from standard input (`--password-stdin`, first line) or
+/// [`PASSWORD_ENV`]. Never echoed.
+pub fn read_password(args: &PasswordArgs, env: &Environment, io: &mut Io<'_>) -> Result<String> {
+    let password = if args.password_stdin {
+        let mut line = String::new();
+        io.input
+            .read_line(&mut line)
+            .map_err(|error| Error::internal(format!("reading standard input: {error}")))?;
+        line.trim_end_matches(['\r', '\n']).to_owned()
+    } else {
+        env.password_env.clone().unwrap_or_default()
+    };
+    if password.is_empty() {
+        return Err(Error::invalid(
+            "password",
+            format!("no password given: pipe it to --password-stdin or set {PASSWORD_ENV}"),
+        ));
+    }
+    Ok(password)
+}
+
+async fn find(ctx: &AppContext, username: &str) -> Result<User> {
+    ctx.users
+        .find_by_username(username)
+        .await?
+        .ok_or_else(|| Error::not_found(format!("user `{username}`")))
+}
+
+/// Create an active user with `roles` (checked before the account is created).
+pub async fn create(
+    ctx: &AppContext,
+    username: &str,
+    email: &str,
+    roles: &[String],
+    password: String,
+    io: &mut Io<'_>,
+) -> Result<()> {
+    for role in roles {
+        ctx.roles.get(role).await?;
+    }
+    let user = governance::create_user(
+        ctx,
+        &Actor::operator(),
+        UserChange {
+            username: username.to_owned(),
+            email: email.to_owned(),
+            status: UserStatus::Active,
+            roles: roles.to_vec(),
+            password: Some(password),
+        },
+    )
+    .await?;
+    let roles = if roles.is_empty() {
+        String::new()
+    } else {
+        format!(" with roles {}", roles.join(", "))
+    };
+    io.line(format!(
+        "Created user {} ({}){roles}",
+        user.username, user.id
+    ))
+}
+
+pub async fn set_password(
+    ctx: &AppContext,
+    username: &str,
+    password: &str,
+    io: &mut Io<'_>,
+) -> Result<()> {
+    let user = find(ctx, username).await?;
+    governance::set_password(ctx, &Actor::operator(), user.id, password).await?;
+    io.line(format!("Password changed for {}", user.username))
+}
+
+/// Block or unblock. The last active administrator cannot be blocked.
+pub async fn set_status(
+    ctx: &AppContext,
+    username: &str,
+    status: UserStatus,
+    io: &mut Io<'_>,
+) -> Result<()> {
+    let user = find(ctx, username).await?;
+    // Under the site-wide lock: the last active administrator cannot be blocked.
+    let user = governance::set_user_status(ctx, &Actor::operator(), user.id, status).await?;
+    io.line(format!("{} is now {}", user.username, user.status.as_str()))
+}
