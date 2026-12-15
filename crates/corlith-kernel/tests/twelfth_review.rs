@@ -870,6 +870,11 @@ async fn state_of(ctx: &AppContext, id: Uuid) -> (String, Option<String>) {
         .expect("schedule")
 }
 
+/// The revision of item `id` as its scheduler sees it now (a schedule binds to it).
+async fn seen(ctx: &AppContext, id: Uuid) -> Option<Uuid> {
+    Some(ctx.entities.get_raw(id).await.expect("item").revision_id)
+}
+
 fn soon() -> chrono::DateTime<chrono::Utc> {
     chrono::Utc::now() + chrono::TimeDelta::hours(1)
 }
@@ -928,6 +933,7 @@ async fn c6_a_publish_schedule_publishes_only_what_its_scheduler_decided(db: Db)
         changed.id,
         Action::Publish,
         Some(soon()),
+        seen(ctx, changed.id).await,
     )
     .await
     .expect("set")
@@ -951,6 +957,7 @@ async fn c6_a_publish_schedule_publishes_only_what_its_scheduler_decided(db: Db)
         own.id,
         Action::Publish,
         Some(soon()),
+        seen(ctx, own.id).await,
     )
     .await
     .expect("set")
@@ -972,6 +979,7 @@ async fn c6_a_publish_schedule_publishes_only_what_its_scheduler_decided(db: Db)
         taken.id,
         Action::Publish,
         Some(soon()),
+        seen(ctx, taken.id).await,
     )
     .await
     .expect("set")
@@ -1014,6 +1022,7 @@ async fn c6_a_publish_schedule_publishes_only_what_its_scheduler_decided(db: Db)
         crashed.id,
         Action::Publish,
         Some(soon()),
+        seen(ctx, crashed.id).await,
     )
     .await
     .expect("set")

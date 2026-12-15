@@ -14,7 +14,7 @@ import { extrasPayload, initialExtras, type ContentExtras } from "../../../lib/c
 import { initialValues, submitValue } from "../../../lib/fields";
 import { humanize } from "../../../lib/format";
 import { postJson } from "../../../lib/stream";
-import { contentUrl, newContentUrl, previewUrl, workingCopyUrl, type EditSubject } from "../../../lib/routes";
+import { contentUrl, newContentUrl, previewUrl, translationsUrl, workingCopyUrl, type EditSubject } from "../../../lib/routes";
 import type { ContentFormProps, ContentPayload, OfferedComponent } from "../../../types/contract";
 import type { JsonValue } from "../../../types/json";
 
@@ -24,6 +24,7 @@ interface ContentFormData {
   fields: Record<string, JsonValue>;
   revision_id?: string;
   extras: ContentExtras;
+  keep_outdated: boolean;
 }
 
 /** The offered components in order, grouped into their sections where the first of a section is. */
@@ -59,17 +60,22 @@ export default function ContentForm({
   working_copy = null,
   composition = {},
   schedule = null,
+  translation = null,
 }: ContentFormProps) {
+  // Adding a translation: the form starts from the original's values but is a new item, so
+  // there is no working copy, preview or schedule until it is saved.
+  const adding = translation?.mode === "add";
   const form = useAppForm<ContentFormData>({
     title: entity?.title ?? "",
     published: entity?.published ?? false,
     fields: initialValues(bundle, entity),
     extras: initialExtras({ path, meta, menus, menu_link }),
-    ...(entity ? { revision_id: entity.revision_id } : {}),
+    keep_outdated: false,
+    ...(entity && !adding ? { revision_id: entity.revision_id } : {}),
   });
   const offered = entry_form.components;
   // Only the fields the entry form offers are sent: the others keep their stored values.
-  form.transform(({ extras, ...data }): ContentPayload => {
+  form.transform(({ extras, keep_outdated, ...data }): ContentPayload => {
     const fields: Record<string, JsonValue> = {};
     for (const component of offered) {
       const definition = bundle.fields.find((field) => field.name === component.field);
@@ -77,7 +83,13 @@ export default function ContentForm({
         fields[definition.name] = submitValue(definition, Object.hasOwn(data.fields, definition.name) ? (data.fields[definition.name] ?? null) : null);
       }
     }
-    return { ...data, fields, entry_form: entry_form.name, ...extrasPayload(extras, menu_link, data.title) };
+    return {
+      ...data,
+      fields,
+      entry_form: entry_form.name,
+      ...(translation?.mode === "edit" && keep_outdated ? { keep_outdated } : {}),
+      ...extrasPayload(extras, menu_link, data.title),
+    };
   });
   const conflict = form.error("revision_id");
   const subject: EditSubject = entity ? { entityType: entity.entity_type, id: entity.id } : { entityType: bundle.entity_type, bundle: bundle.name };
@@ -99,7 +111,7 @@ export default function ContentForm({
       ...(form.data.revision_id === undefined ? {} : { revision_id: form.data.revision_id }),
     };
   };
-  const autosave = useAutosave(workingCopyUrl(subject), draftPayload(), pendingCopy === null && !form.processing);
+  const autosave = useAutosave(workingCopyUrl(subject), draftPayload(), !adding && pendingCopy === null && !form.processing);
   const restore = () => {
     if (pendingCopy === null) {
       return;
@@ -125,7 +137,9 @@ export default function ContentForm({
   };
   const onSubmit = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (entity) {
+    if (translation) {
+      form.submit(adding ? "post" : "put", translation.action);
+    } else if (entity) {
       form.submit("put", contentUrl(entity.entity_type, entity.id));
     } else {
       form.submit("post", newContentUrl(bundle.entity_type, bundle.name));
@@ -155,21 +169,53 @@ export default function ContentForm({
       />
     );
   };
-  const here = entity ? contentUrl(entity.entity_type, entity.id, "edit") : newContentUrl(bundle.entity_type, bundle.name);
+  const here = adding
+    ? `${translation.overview}/${translation.language.code}/new`
+    : entity
+      ? contentUrl(entity.entity_type, entity.id, "edit")
+      : newContentUrl(bundle.entity_type, bundle.name);
+  const heading = translation
+    ? adding
+      ? `Translate \u201c${translation.original.title}\u201d into ${translation.language.name}`
+      : `Edit the ${translation.language.name} translation of \u201c${translation.original.title}\u201d`
+    : entity
+      ? `Edit ${entity.title}`
+      : `Create ${bundle.label}`;
   return (
     <>
       <PageHeader
-        title={entity ? `Edit ${entity.title}` : `Create ${bundle.label}`}
+        title={heading}
         description={bundle.description || undefined}
         actions={
-          entity && (
+          translation ? (
             <>
-              <Link href={contentUrl(entity.entity_type, entity.id)}>View</Link>
-              <Link href={contentUrl(entity.entity_type, entity.id, "revisions")}>Revisions</Link>
+              <Link href={translation.overview}>Translations</Link>
+              {!adding && entity && <Link href={contentUrl(entity.entity_type, entity.id, "revisions")}>Revisions</Link>}
             </>
+          ) : (
+            entity && (
+              <>
+                <Link href={contentUrl(entity.entity_type, entity.id)}>View</Link>
+                <Link href={contentUrl(entity.entity_type, entity.id, "revisions")}>Revisions</Link>
+                <Link href={translationsUrl(entity.entity_type, entity.id)}>Translations</Link>
+              </>
+            )
           )
         }
       />
+      {translation && (
+        <Notice level="info" title={`Translating into ${translation.language.name}`}>
+          <p>
+            Only the fields that differ per language are translated here. Shared fields are changed on the original, and every language shows
+            them.
+          </p>
+        </Notice>
+      )}
+      {translation?.outdated && (
+        <Notice level="warning" title="The original changed since this translation was saved">
+          <p>Check the translation against the original. Saving marks it as current unless you keep it marked.</p>
+        </Notice>
+      )}
       {entry_form.choices.length > 1 && (
         <Field id="entry-form" label="Entry form" description="Changing it reloads the form: save your changes first.">
           {(control) => (
@@ -223,7 +269,7 @@ export default function ContentForm({
           </Button>
         </Notice>
       )}
-      <form className="form" onSubmit={onSubmit}>
+      <form className="form" onSubmit={onSubmit} {...(translation ? { lang: translation.language.code, dir: translation.language.dir } : {})}>
         <Field id="title" label="Title" errors={form.error("title")} required>
           {(control) => (
             <TextInput
@@ -255,6 +301,16 @@ export default function ContentForm({
             form.set("extras", extras);
           }}
         />
+        {translation?.mode === "edit" && translation.outdated && (
+          <CheckboxField
+            id="keep_outdated"
+            label="Keep it marked as outdated"
+            checked={form.data.keep_outdated}
+            onCheckedChange={(keep) => {
+              form.set("keep_outdated", keep);
+            }}
+          />
+        )}
         <CheckboxField
           id="published"
           label="Published"
@@ -268,9 +324,11 @@ export default function ContentForm({
           <Button type="submit" variant="primary" disabled={form.processing}>
             Save
           </Button>
-          <Button onClick={openPreview} disabled={pendingCopy !== null}>
-            Preview
-          </Button>
+          {!adding && (
+            <Button onClick={openPreview} disabled={pendingCopy !== null}>
+              Preview
+            </Button>
+          )}
           <Link href={contentUrl(bundle.entity_type)}>Cancel</Link>
           <span className="form__status" role="status" aria-live="polite">
             {autosave.status === "saving" && "Saving draft…"}
@@ -283,7 +341,7 @@ export default function ContentForm({
           </span>
         </div>
       </form>
-      {entity && schedule !== null && <ScheduleFields entityType={entity.entity_type} id={entity.id} schedule={schedule} />}
+      {entity && !adding && schedule !== null && <ScheduleFields entityType={entity.entity_type} id={entity.id} schedule={schedule} />}
     </>
   );
 }

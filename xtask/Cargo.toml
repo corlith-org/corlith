@@ -12,3 +12,5 @@ workspace = true
 
 [dependencies]
 clap.workspace = true
+# `cargo xtask perf` reads the measurement report.
+serde_json.workspace = true

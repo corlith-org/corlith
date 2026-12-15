@@ -20,6 +20,7 @@ corlith-db.workspace = true
 corlith-entity.workspace = true
 corlith-auth.workspace = true
 corlith-plugin.workspace = true
+corlith-theme.workspace = true
 corlith-ai.workspace = true
 corlith-kernel.workspace = true
 corlith-mail.workspace = true

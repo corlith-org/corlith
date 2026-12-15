@@ -504,6 +504,11 @@ async fn state_of(ctx: &AppContext, id: Uuid) -> (String, Option<String>) {
         .expect("schedule")
 }
 
+/// The revision of item `id` as its scheduler sees it now (a schedule binds to it).
+async fn seen(ctx: &AppContext, id: Uuid) -> Option<Uuid> {
+    Some(ctx.entities.get_raw(id).await.expect("item").revision_id)
+}
+
 fn soon() -> chrono::DateTime<chrono::Utc> {
     chrono::Utc::now() + chrono::TimeDelta::hours(1)
 }
@@ -541,7 +546,8 @@ async fn a_schedule_runs_once_as_its_account_with_the_normal_hooks(db: Db) {
             &name("content"),
             item.id,
             Action::Publish,
-            Some(chrono::Utc::now() - chrono::TimeDelta::hours(1))
+            Some(chrono::Utc::now() - chrono::TimeDelta::hours(1)),
+            seen(ctx, item.id).await,
         )
         .await,
         Err(Error::Validation(_))
@@ -562,7 +568,8 @@ async fn a_schedule_runs_once_as_its_account_with_the_normal_hooks(db: Db) {
             &name("content"),
             item.id,
             Action::Publish,
-            Some(soon())
+            Some(soon()),
+            seen(ctx, item.id).await,
         )
         .await,
         Err(Error::AccessDenied(_))
@@ -575,6 +582,7 @@ async fn a_schedule_runs_once_as_its_account_with_the_normal_hooks(db: Db) {
         item.id,
         Action::Publish,
         Some(soon()),
+        seen(ctx, item.id).await,
     )
     .await
     .expect("set")
@@ -591,6 +599,7 @@ async fn a_schedule_runs_once_as_its_account_with_the_normal_hooks(db: Db) {
             probe.id,
             Action::Publish,
             Some(soon()),
+            seen(ctx, probe.id).await,
         )
         .await
         .expect("set")
@@ -620,6 +629,7 @@ async fn a_schedule_runs_once_as_its_account_with_the_normal_hooks(db: Db) {
             &name("content"),
             probe.id,
             Action::Publish,
+            None,
             None,
         )
         .await
@@ -695,6 +705,7 @@ async fn a_schedule_whose_account_lost_its_rights_does_nothing(db: Db) {
         first.id,
         Action::Publish,
         Some(soon()),
+        seen(ctx, first.id).await,
     )
     .await
     .expect("set")
@@ -707,6 +718,7 @@ async fn a_schedule_whose_account_lost_its_rights_does_nothing(db: Db) {
         second.id,
         Action::Unpublish,
         Some(soon()),
+        seen(ctx, second.id).await,
     )
     .await
     .expect("set")
@@ -782,6 +794,7 @@ async fn a_schedule_left_running_by_a_crash_is_taken_over_once(db: Db) {
         item.id,
         Action::Unpublish,
         Some(soon()),
+        seen(ctx, item.id).await,
     )
     .await
     .expect("set")
@@ -830,6 +843,7 @@ async fn a_schedule_left_running_by_a_crash_is_taken_over_once(db: Db) {
         item.id,
         Action::Publish,
         Some(soon()),
+        seen(ctx, item.id).await,
     )
     .await
     .expect("set")
@@ -842,6 +856,7 @@ async fn a_schedule_left_running_by_a_crash_is_taken_over_once(db: Db) {
         item.id,
         Action::Publish,
         Some(soon() + chrono::TimeDelta::hours(1)),
+        seen(ctx, item.id).await,
     )
     .await
     .expect("replaced");
@@ -860,6 +875,7 @@ async fn a_schedule_left_running_by_a_crash_is_taken_over_once(db: Db) {
         &name("content"),
         item.id,
         Action::Publish,
+        None,
         None,
     )
     .await

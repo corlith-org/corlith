@@ -12,7 +12,7 @@ use corlith_http::{HttpError, Inertia, Props};
 use corlith_kernel::access::bundle_permission;
 use corlith_kernel::pages::{CacheMetadata, Context, PageRequest, Tag, authority_tag};
 use corlith_kernel::terms::{self, MAX_DEPTH, PAGE_SIZE, TERM, TreeEntry};
-use corlith_kernel::{AppContext, Input, Operation, Principal};
+use corlith_kernel::{AppContext, Input, Principal};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
@@ -280,10 +280,9 @@ pub async fn page(
     let page = ctx
         .pages
         .render(&principal, &request, || async {
-            let term = ctx
-                .entity_access
-                .load(&principal, id, Operation::View)
-                .await?;
+            // The term (and the items) in the version the visitor sees in the page's language.
+            let term =
+                corlith_kernel::language::translation::load_shown(&ctx, &principal, id).await?;
             let set = ctx.bundles.get(&term.entity_type, &term.bundle).await?;
             let presented = present(&ctx, &principal, &term, &set, corlith_display::FULL).await?;
             let content = MachineName::new(corlith_kernel::CONTENT)?;
@@ -301,7 +300,13 @@ pub async fn page(
                 .limit(PAGE_SIZE)
                 .offset(offset);
             // Restricted in the database to what the visitor may view: the total agrees.
-            let listed = ctx.entity_access.query(&principal, query).await?;
+            let mut listed = ctx.entity_access.query(&principal, query).await?;
+            listed.items = corlith_kernel::language::translation::localize(
+                &ctx,
+                &principal,
+                std::mem::take(&mut listed.items),
+            )
+            .await?;
             let mut shown = Vec::new();
             let mut displays = Map::new();
             let mut media = presented.media.files.clone();

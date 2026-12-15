@@ -62,9 +62,10 @@ pub use changes::{
     prune_redirects, regenerate, regenerate_status, save_menu, save_pattern, save_redirect,
     save_settings, set_alias,
 };
+pub(crate) use layout::address as item_address;
 pub use layout::{LayoutPage, home_urls, layout, resolved_menus};
 pub(crate) use resolve::fallback;
-pub use resolve::{Resolved, Via, internal_redirect};
+pub use resolve::{Resolved, Via, internal_redirect, moved_to};
 
 /// The module's name (reserved), provider of its permissions, hooks and tables.
 pub const PATHS_MODULE: &str = corlith_paths::PROVIDER;
@@ -171,6 +172,9 @@ pub(crate) fn reserved_prefixes(modules: &[Arc<dyn Module>]) -> Reserved {
     reserved.add(crate::HEALTH_PATH);
     // The web API is mounted beside the routes, not declared by a module.
     reserved.add(crate::api::API_PREFIX);
+    // Theme files are mounted beside the routes too.
+    reserved.add(corlith_theme::ASSETS_MOUNT.trim_end_matches('/'));
+    reserved.add(crate::themes::TOKENS_MOUNT.trim_end_matches('/'));
     reserved
 }
 
@@ -434,7 +438,19 @@ impl PathsService {
             handler_fn(move |payload: Value| {
                 let service = service.clone();
                 async move {
-                    if let Some(id) = payload
+                    // A deleted translation takes its language's alias of the item with it; a
+                    // deleted item everything that names it.
+                    let translation = serde_json::from_value::<Entity>(payload.clone())
+                        .ok()
+                        .filter(Entity::is_translation);
+                    if let Some(translation) = translation {
+                        if let Err(error) = service
+                            .remove_alias_in(translation.item_id(), &translation.langcode)
+                            .await
+                        {
+                            tracing::warn!(%error, id = %translation.id, "could not remove the alias of a deleted translation");
+                        }
+                    } else if let Some(id) = payload
                         .get("id")
                         .and_then(Value::as_str)
                         .and_then(|id| Uuid::parse_str(id).ok())
@@ -635,6 +651,109 @@ impl PathsService {
         }
     }
 
+    /// The alias at the canonical path `path` for a request in language `code`: an alias the
+    /// item has in that language (a translation's), else an item's original alias.
+    pub async fn alias_at_in(&self, path: &str, code: &str) -> Result<Option<AliasHit>> {
+        if code != NO_LANGUAGE {
+            let found = self
+                .found(&format!("alias:{code}:{path}"), &[ALIASES_TAG], || async {
+                    Ok(self
+                        .inner
+                        .store
+                        .alias_at(code, path)
+                        .await?
+                        .map(|alias| AliasHit {
+                            entity_type: alias.entity_type,
+                            entity_id: alias.entity_id,
+                            path: alias.path,
+                        }))
+                })
+                .await?;
+            if found.is_some() {
+                return Ok(found);
+            }
+        }
+        self.alias_at(path).await
+    }
+
+    /// The alias item `id` has in language `code` (a translation's alias slot), if any.
+    pub async fn alias_of_in(&self, id: Uuid, code: &str) -> Result<Option<String>> {
+        if code == NO_LANGUAGE {
+            return self.alias_of(id).await;
+        }
+        let read = || async {
+            Ok(self
+                .inner
+                .store
+                .alias_of(crate::CONTENT, id, code)
+                .await?
+                .map(|alias| alias.path))
+        };
+        let cached = self
+            .inner
+            .bin
+            .get_or_compute_json(&format!("item:{id}:{code}"), || async {
+                Ok(Computed::value(read().await?, vec![tag(ALIASES_TAG)?]))
+            })
+            .await;
+        match cached {
+            Ok(Some(path)) => Ok(path),
+            Ok(None) => read().await,
+            Err(error) => {
+                tracing::warn!(%error, "the paths cache failed; reading directly");
+                read().await
+            }
+        }
+    }
+
+    /// The address path of item `id` in language `code`, without the language's URL prefix:
+    /// its alias in that language, else its original alias, else `/content/<id>` — spelled
+    /// for a link.
+    pub async fn address_in(&self, id: Uuid, code: &str) -> Result<String> {
+        let path = match self.alias_of_in(id, code).await? {
+            Some(path) => path,
+            None => match self.alias_of(id).await? {
+                Some(path) => path,
+                None => format!("/content/{}", id.hyphenated()),
+            },
+        };
+        Ok(corlith_paths::encode(&path))
+    }
+
+    /// The address of each of `ids` in language `code`, as [`address_in`](Self::address_in).
+    pub async fn addresses_in(&self, ids: &[Uuid], code: &str) -> Result<HashMap<Uuid, String>> {
+        let mut found = self.addresses(ids).await?;
+        if code != NO_LANGUAGE {
+            let translated = self
+                .inner
+                .store
+                .aliases_of(crate::CONTENT, ids, code)
+                .await?;
+            for (id, path) in translated {
+                found.insert(id, corlith_paths::encode(&path));
+            }
+        }
+        Ok(found)
+    }
+
+    /// The redirect at the canonical path `source` for a request in language `code`: one in
+    /// that language's slot (left when a translation's alias changed), else a site-wide one.
+    pub async fn redirect_at_in(&self, source: &str, code: &str) -> Result<Option<Redirect>> {
+        if code != NO_LANGUAGE {
+            let found = self
+                .found(
+                    &format!("redirect:{code}:{source}"),
+                    &[REDIRECTS_TAG],
+                    || async { self.inner.store.redirect_at(code, source).await },
+                )
+                .await?;
+            if found.is_some() {
+                return Ok(found);
+            }
+        }
+        self.redirect_at(source).await
+    }
+
     /// The address of each of `ids` (items of the `content` type): its alias, else
     /// `/content/<id>` — both spelled for a link.
     pub async fn addresses(&self, ids: &[Uuid]) -> Result<HashMap<Uuid, String>> {
@@ -831,6 +950,19 @@ impl PathsService {
         Ok(removed)
     }
 
+    /// Remove item `id`'s alias in language `code` (a translation's), leaving no redirect: the
+    /// translation is gone, and its path now answers with the item's other versions or not at
+    /// all.
+    pub(crate) async fn remove_alias_in(&self, id: Uuid, code: &str) -> Result<Option<Alias>> {
+        let mut tx = self.inner.store.db().begin_write().await?;
+        let removed = store::remove_alias(&mut tx, crate::CONTENT, id, code, false).await?;
+        self.invalidate_in(&mut tx, &[ALIASES_TAG, REDIRECTS_TAG])
+            .await?;
+        tx.commit().await?;
+        self.invalidated(&[ALIASES_TAG, REDIRECTS_TAG]).await;
+        Ok(removed)
+    }
+
     /// Store the metadata item `id` sets for itself.
     pub(crate) async fn write_meta(&self, id: Uuid, meta: &ItemMeta) -> Result<()> {
         let mut tx = self.inner.store.db().begin_write().await?;
@@ -848,10 +980,16 @@ impl PathsService {
         if entity.entity_type.as_str() != crate::CONTENT {
             return Ok(());
         }
+        // A translation's alias is its item's alias in the translation's language.
+        let (item, langcode) = if entity.is_translation() {
+            (entity.item_id(), entity.langcode.as_str())
+        } else {
+            (entity.id, NO_LANGUAGE)
+        };
         let current = self
             .inner
             .store
-            .alias_of(crate::CONTENT, entity.id, NO_LANGUAGE)
+            .alias_of(crate::CONTENT, item, langcode)
             .await?;
         if current.as_ref().is_some_and(|alias| alias.manual) {
             return Ok(());
@@ -864,8 +1002,8 @@ impl PathsService {
         }
         self.write_alias(&AliasRequest {
             entity_type: crate::CONTENT.to_owned(),
-            entity_id: entity.id,
-            langcode: NO_LANGUAGE.to_owned(),
+            entity_id: item,
+            langcode: langcode.to_owned(),
             path: wanted,
             manual: false,
         })

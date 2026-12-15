@@ -204,6 +204,16 @@ async fn render_preview(
     } else {
         ctx.entities.get_raw(item.id).await?
     };
+    // A translation is previewed as its item in its language: completed with the original's
+    // shared values the account may see on the original (and nothing of an original it may
+    // not view; thirteenth review D3).
+    let item = if decided_on.is_translation() {
+        corlith_kernel::language::translation::completed(ctx, principal, &decided_on, &item)
+            .await?
+            .ok_or_else(|| Error::not_found("page"))?
+    } else {
+        item
+    };
     let presented =
         crate::presented::present_as(ctx, principal, &item, &decided_on, &bundle, &name).await?;
     // Only files the stored item already shows them, or that they may view (twelfth review C1).
@@ -326,6 +336,24 @@ pub async fn form_props(
     Ok(props)
 }
 
+/// The editor props of a form adding a translation: what the composer offers its fields, and
+/// no working copy or schedule (the translation exists once it is saved).
+pub async fn translation_form_props(
+    ctx: &AppContext,
+    principal: &Principal,
+    bundle: &Bundle,
+    offered: &BTreeSet<String>,
+) -> corlith_core::Result<Vec<(&'static str, Value)>> {
+    let mut composition = corlith_kernel::composition::form_props(ctx, principal, bundle).await?;
+    if let Value::Object(map) = &mut composition {
+        map.retain(|field, _| offered.contains(field));
+    }
+    Ok(vec![
+        ("working_copy", Value::Null),
+        ("composition", composition),
+    ])
+}
+
 async fn schedule_props(
     ctx: &AppContext,
     principal: &Principal,
@@ -352,6 +380,8 @@ async fn schedule_props(
     Ok(json!({
         "allowed": principal.can(PUBLISHING_SCHEDULE),
         "time_zone": settings.time_zone,
+        // What the schedule form sends back: a schedule binds to the revision its author saw.
+        "revision_id": revision,
         "publish": at(Action::Publish),
         "unpublish": at(Action::Unpublish),
     }))
@@ -385,7 +415,9 @@ pub async fn after_save(
 // Scheduled publishing
 // ---------------------------------------------------------------------------------------
 
-/// `{publish_at, unpublish_at}`: wall-clock times in the site's zone, empty to clear.
+/// `{publish_at, unpublish_at, revision_id}`: wall-clock times in the site's zone, empty to
+/// clear, and the revision of the item the form was rendered with (a schedule binds to what
+/// its author saw; thirteenth review D11).
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ScheduleInput {
@@ -393,6 +425,8 @@ struct ScheduleInput {
     publish_at: Option<String>,
     #[serde(default)]
     unpublish_at: Option<String>,
+    #[serde(default)]
+    revision_id: Option<String>,
 }
 
 pub async fn save_schedule(
@@ -449,25 +483,29 @@ pub async fn save_schedule(
     }
     errors.into_result()?;
     let actor = principal.actor();
-    // Saving the schedule again confirms it for the item as it is now: a publish schedule
-    // publishes the revision it was set on (twelfth review C6).
-    let revision = ctx
-        .entities
-        .get_raw(id)
-        .await
-        .ok()
-        .map(|item| item.revision_id);
+    // Saving the schedule again confirms it for the item as its author saw it: a publish
+    // schedule publishes the revision the form was rendered with, and is refused when the
+    // item changed since (twelfth review C6, thirteenth review D11).
+    let seen = input
+        .revision_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(|text| {
+            Uuid::parse_str(text).map_err(|_| Error::invalid("revision_id", "is not a revision"))
+        })
+        .transpose()?;
     for (action, at) in wanted {
         let unchanged = match at {
             None => !current.iter().any(|s| s.action == action),
-            Some(at) => current
-                .iter()
-                .any(|s| s.action == action && s.run_at == at && s.base_revision == revision),
+            Some(at) => current.iter().any(|s| {
+                s.action == action && s.run_at == at && seen.is_some() && s.base_revision == seen
+            }),
         };
         if unchanged {
             continue;
         }
-        schedule::set(&ctx, &principal, &actor, &entity_type, id, action, at).await?;
+        schedule::set(&ctx, &principal, &actor, &entity_type, id, action, at, seen).await?;
     }
     done(
         &inertia,

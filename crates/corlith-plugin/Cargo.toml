@@ -17,6 +17,8 @@ testing = []
 
 [dependencies]
 corlith-core.workspace = true
+# Only the declarative `[theme]` section of a theme package's manifest (pure, no I/O).
+corlith-theme.workspace = true
 async-trait.workspace = true
 ed25519-dalek.workspace = true
 flate2.workspace = true

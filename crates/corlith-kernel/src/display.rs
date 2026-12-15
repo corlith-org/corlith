@@ -643,9 +643,16 @@ impl DisplayService {
             }
         };
         let visible = self.visible_fields(principal, decided_on, bundle).await?;
-        offer
-            .components
-            .retain(|offered| visible.contains(offered.component.field.as_str()));
+        // A translation's form offers its per-language fields only: the shared ones are the
+        // original's, and no translation holds them.
+        let translation = decided_on.is_translation();
+        offer.components.retain(|offered| {
+            visible.contains(offered.component.field.as_str())
+                && (!translation
+                    || bundle
+                        .field(offered.component.field.as_str())
+                        .is_some_and(|field| field.per_language))
+        });
         let names = scoped(PREPARE_FORM_EVENT, &bundle.entity_type, &bundle.name);
         if self.inner.hooks.idle(names.iter().map(String::as_str))? {
             return Ok(offer);
@@ -711,6 +718,7 @@ pub fn unsaved_item(bundle: &Bundle, principal: &Principal) -> Entity {
         revision_id: Uuid::nil(),
         created_at: now,
         updated_at: now,
+        translation_of: None,
     }
 }
 

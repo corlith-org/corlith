@@ -76,6 +76,37 @@ pub struct Manifest {
     /// policy may stage its upgrades ([`crate::manager::InstallGate`]).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub security_critical: bool,
+    /// What the package is: a plugin (the default: a WebAssembly component) or a theme
+    /// (data only: no component, no capabilities, hooks, routes, permissions, settings or
+    /// dependencies; see `corlith_theme`).
+    #[serde(default, skip_serializing_if = "PackageKind::is_plugin")]
+    pub kind: PackageKind,
+    /// A theme's declaration (`[theme]`); only, and always, in a theme package.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub theme: Option<corlith_theme::ThemeSpec>,
+}
+
+/// The kinds of package. Both are signed, installed, reviewed, staged, activated and rolled
+/// back by the same [`crate::manager::PluginManager`]; only a plugin runs code.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PackageKind {
+    #[default]
+    Plugin,
+    Theme,
+}
+
+impl PackageKind {
+    pub fn is_plugin(&self) -> bool {
+        *self == PackageKind::Plugin
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            PackageKind::Plugin => "plugin",
+            PackageKind::Theme => "theme",
+        }
+    }
 }
 
 /// A hook the plugin handles.
@@ -333,7 +364,52 @@ impl Manifest {
         self.validate_permissions(&mut errors);
         self.validate_routes(&mut errors);
         self.validate_config(&mut errors);
+        self.validate_kind(&mut errors);
         errors.into_result()
+    }
+
+    /// Whether this is a theme package.
+    pub fn is_theme(&self) -> bool {
+        self.kind == PackageKind::Theme
+    }
+
+    /// A theme is data: it declares `[theme]` and nothing that runs, reaches data or
+    /// changes authority. A plugin declares no `[theme]`.
+    fn validate_kind(&self, errors: &mut ValidationErrors) {
+        match self.kind {
+            PackageKind::Plugin => {
+                if self.theme.is_some() {
+                    errors.add(
+                        "theme",
+                        "only a package of `kind = \"theme\"` declares `[theme]`",
+                    );
+                }
+            }
+            PackageKind::Theme => {
+                let Some(theme) = &self.theme else {
+                    errors.add("theme", "a theme package declares `[theme]`");
+                    return;
+                };
+                for (field, declared) in [
+                    ("capabilities", !self.capabilities.is_empty()),
+                    ("hooks", !self.hooks.is_empty()),
+                    ("routes", !self.routes.is_empty()),
+                    ("permissions", !self.permissions.is_empty()),
+                    ("config", !self.config.is_empty()),
+                    ("dependencies", !self.dependencies.is_empty()),
+                    ("security_critical", self.security_critical),
+                ] {
+                    if declared {
+                        errors.add(
+                            field,
+                            "a theme package runs no code: it cannot declare capabilities, hooks, \
+                             routes, permissions, settings, dependencies or security_critical",
+                        );
+                    }
+                }
+                theme.validate(errors);
+            }
+        }
     }
 
     fn validate_dependencies(&self, errors: &mut ValidationErrors) {

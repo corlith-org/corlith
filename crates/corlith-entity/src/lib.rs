@@ -38,7 +38,7 @@ pub use crate::hooks::{BundleHook, EntityHook, FieldHook, MAX_HOOK_DEPTH, hook_d
 pub use crate::kv::{KvLimits, KvNamespace, KvStore, KvUsage, MAX_KV_KEY_BYTES};
 pub use crate::query::{
     Comparable, Condition, DEFAULT_LIMIT, Direction, EntityQuery, FieldRestriction, MAX_LIMIT,
-    MAX_RESTRICTION_SIZE, Page, Quantifier, Restriction, SortKey,
+    MAX_RESTRICTION_SIZE, Page, Quantifier, Restriction, Rows, SortKey,
 };
 pub use crate::references::{
     EntityKind, IndexedReference, MAX_REFERENCE_CASCADE, OnDelete, Referrer,

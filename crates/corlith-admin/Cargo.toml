@@ -18,6 +18,7 @@ corlith-http.workspace = true
 corlith-mail.workspace = true
 corlith-text.workspace = true
 corlith-media.workspace = true
+corlith-theme.workspace = true
 corlith-ai.workspace = true
 corlith-plugin.workspace = true
 corlith-kernel.workspace = true

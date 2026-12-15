@@ -54,12 +54,19 @@ struct Shown {
     href: String,
 }
 
-/// The visible items among `ids` for `principal`, with their titles and addresses.
+/// The language pages are built in now (the request's; the site language outside one).
+async fn language_now(ctx: &AppContext) -> Result<(String, crate::language::LanguageSettings)> {
+    crate::language::translation::now(ctx).await
+}
+
+/// The visible items among `ids` for `principal`, with their titles and addresses in the
+/// current language (a translation's title where the visitor sees one).
 async fn visible_items(
     ctx: &AppContext,
     principal: &Principal,
     ids: &[Uuid],
 ) -> Result<HashMap<Uuid, Shown>> {
+    let (code, languages) = language_now(ctx).await?;
     let mut shown = HashMap::new();
     for chunk in ids.chunks(corlith_entity::MAX_LIMIT as usize) {
         let page = ctx
@@ -67,8 +74,15 @@ async fn visible_items(
             .query(principal, ids_query(chunk.to_vec())?)
             .await?;
         let found: Vec<Uuid> = page.items.iter().map(|item| item.id).collect();
-        let addresses = ctx.paths.addresses(&found).await?;
-        for item in page.items {
+        let addresses: HashMap<Uuid, String> = ctx
+            .paths
+            .addresses_in(&found, &code)
+            .await?
+            .into_iter()
+            .map(|(id, path)| (id, languages.localized_path(&code, &path)))
+            .collect();
+        let items = crate::language::translation::localize(ctx, principal, page.items).await?;
+        for item in items {
             if let Some(href) = addresses.get(&item.id) {
                 shown.insert(
                     item.id,
@@ -218,14 +232,17 @@ pub async fn resolved_menus(
     let cached = ctx
         .paths
         .bin()
-        .get_or_compute_json(&format!("menus:anonymous:e{epoch}"), || async {
-            // An entry of an older counter is read by nobody: it expires (tenth review A23).
-            Ok(Computed {
-                value: Some(compute().await?),
-                ttl: Some(LAYOUT_TTL),
-                tags: tags()?,
-            })
-        })
+        .get_or_compute_json(
+            &format!("menus:anonymous:e{epoch}:{}", language_now(ctx).await?.0),
+            || async {
+                // An entry of an older counter is read by nobody: it expires (tenth review A23).
+                Ok(Computed {
+                    value: Some(compute().await?),
+                    ttl: Some(LAYOUT_TTL),
+                    tags: tags()?,
+                })
+            },
+        )
         .await;
     match cached {
         Ok(Some(menus)) => Ok(menus),
@@ -241,11 +258,15 @@ fn crumb(title: &str, href: Option<&str>) -> Value {
     json!({ "title": title, "href": href })
 }
 
-/// The address of item `id` and whether it has an alias.
-async fn address(ctx: &AppContext, id: Uuid) -> Result<String> {
-    Ok(match ctx.paths.alias_of(id).await? {
+/// The address of item `id` in language `code` (decoded: an alias as stored, else
+/// `/content/<id>`), without the language's prefix.
+pub(crate) async fn address(ctx: &AppContext, id: Uuid, code: &str) -> Result<String> {
+    Ok(match ctx.paths.alias_of_in(id, code).await? {
         Some(alias) => alias,
-        None => format!("/content/{}", id.hyphenated()),
+        None => match ctx.paths.alias_of(id).await? {
+            Some(alias) => alias,
+            None => format!("/content/{}", id.hyphenated()),
+        },
     })
 }
 
@@ -265,13 +286,14 @@ async fn path_crumbs(ctx: &AppContext, principal: &Principal, alias: &str) -> Re
     }
     let ids: Vec<Uuid> = found.iter().map(|(_, id)| *id).collect();
     let items = visible_items(ctx, principal, &ids).await?;
+    let (code, languages) = language_now(ctx).await?;
     Ok(found
         .into_iter()
         .filter_map(|(prefix, id)| {
             items.get(&id).map(|shown| {
                 crumb(
                     &clean_text(&shown.title, MAX_TITLE_CHARS),
-                    Some(&corlith_paths::encode(&prefix)),
+                    Some(&languages.localized_path(&code, &corlith_paths::encode(&prefix))),
                 )
             })
         })
@@ -289,6 +311,20 @@ const LAYOUT_TTL: std::time::Duration = std::time::Duration::from_secs(3600);
 /// metadata, the site settings, the item's patterns and bundle, the authority tag — so a
 /// warm hit reads no table but the counter's.
 pub async fn layout(
+    ctx: &AppContext,
+    principal: &Principal,
+    page: LayoutPage<'_>,
+) -> Result<Value> {
+    let mut layout = layout_without_zones(ctx, principal, page).await?;
+    // The pieces of the theme zones, resolved for this page and viewer (`crate::themes`).
+    let zones = crate::themes::placements::for_layout(ctx, principal, page).await?;
+    if let Value::Object(layout) = &mut layout {
+        layout.insert("zones".to_owned(), zones);
+    }
+    Ok(layout)
+}
+
+async fn layout_without_zones(
     ctx: &AppContext,
     principal: &Principal,
     page: LayoutPage<'_>,
@@ -332,16 +368,20 @@ pub async fn layout(
         Ok(tags)
     };
     let epoch = crate::plugins::decision_epoch(&ctx.db).await?;
+    let code = language_now(ctx).await?.0;
     let cached = ctx
         .paths
         .bin()
-        .get_or_compute_json(&format!("layout:anonymous:e{epoch}:{name}"), || async {
-            Ok(Computed {
-                value: Some(build_layout(ctx, principal, page).await?),
-                ttl: Some(LAYOUT_TTL),
-                tags: tags()?,
-            })
-        })
+        .get_or_compute_json(
+            &format!("layout:anonymous:e{epoch}:{code}:{name}"),
+            || async {
+                Ok(Computed {
+                    value: Some(build_layout(ctx, principal, page).await?),
+                    ttl: Some(LAYOUT_TTL),
+                    tags: tags()?,
+                })
+            },
+        )
         .await;
     match cached {
         Ok(Some(layout)) => Ok(layout),
@@ -359,6 +399,7 @@ async fn build_layout(
     page: LayoutPage<'_>,
 ) -> Result<Value> {
     let site = ctx.site().await?;
+    let (code, languages) = language_now(ctx).await?;
     let mut menus = resolved_menus(ctx, principal).await?;
     let page_title = match page {
         LayoutPage::Page { title, .. } => Some(clean_text(title, MAX_TITLE_CHARS)),
@@ -373,10 +414,10 @@ async fn build_layout(
                 .and_then(Value::as_str)
                 .and_then(|id| Uuid::parse_str(id).ok())
                 .ok_or_else(|| Error::internal("an entity page without an id"))?;
-            (address(ctx, id).await?, Some(id), Some(entity))
+            (address(ctx, id, &code).await?, Some(id), Some(entity))
         }
     };
-    let spelled = corlith_paths::encode(&path);
+    let spelled = languages.localized_path(&code, &corlith_paths::encode(&path));
     let mut trails = BTreeMap::new();
     for (name, links) in &mut menus {
         trails.insert(name.clone(), trail(links, &spelled, item));
@@ -389,7 +430,8 @@ async fn build_layout(
             .to_owned()
     };
     // Breadcrumbs: Home, then the main menu's trail or the alias hierarchy, then the page.
-    let mut breadcrumbs = vec![crumb("Home", (path != "/").then_some("/"))];
+    let home = languages.localized_path(&code, "/");
+    let mut breadcrumbs = vec![crumb("Home", (path != "/").then_some(home.as_str()))];
     if let Some(entity) = entity {
         let main = trails.get("main").cloned().unwrap_or_default();
         if main.len() > 1 {
@@ -404,7 +446,8 @@ async fn build_layout(
     if let Some(title) = &page_title {
         breadcrumbs.push(crumb(title, None));
     }
-    let canonical_url = ctx.paths.absolute(&path);
+    let canonical_url = ctx.paths.absolute(&spelled);
+    let (alternates, switcher) = language_links(ctx, &languages, &code, &path, item).await?;
     let (title, description, noindex, kind) = match (entity, item) {
         (Some(entity), Some(id)) => {
             let meta = ctx.paths.item_meta(id).await?;
@@ -486,6 +529,8 @@ async fn build_layout(
         .collect::<Result<_>>()?;
     Ok(json!({
         "canonical_url": canonical_url,
+        "alternates": alternates,
+        "languages": switcher,
         "menus": menus,
         "breadcrumbs": breadcrumbs,
         "meta": {
@@ -503,6 +548,90 @@ async fn build_layout(
     }))
 }
 
+/// The `hreflang` alternates of a page at `path` (decoded, unprefixed) and the language
+/// switcher's links. An item's alternates name only the languages it has a published version
+/// in that a visitor who is not signed in may view (its original's, its translations'); every
+/// other page exists in every enabled language. `x-default` is the site language's address.
+async fn language_links(
+    ctx: &AppContext,
+    languages: &crate::language::LanguageSettings,
+    code: &str,
+    path: &str,
+    item: Option<Uuid>,
+) -> Result<(Vec<Value>, Vec<Value>)> {
+    if languages.enabled().count() < 2 {
+        return Ok((Vec::new(), Vec::new()));
+    }
+    let mut versions: Option<Vec<String>> = None;
+    if let Some(id) = item {
+        let anonymous = ctx.access.principal_for_session(None, 0).await?;
+        let original = ctx.entities.get_raw(id).await?;
+        let mut found = Vec::new();
+        if ctx
+            .entity_access
+            .allows(
+                &anonymous,
+                crate::Operation::View,
+                &crate::Target::entity(&original),
+            )
+            .await?
+        {
+            found.push(crate::language::translation::original_language(
+                &original, languages,
+            ));
+        }
+        for translation in crate::language::translation::translations_of(ctx, &original).await? {
+            if ctx
+                .entity_access
+                .allows(
+                    &anonymous,
+                    crate::Operation::View,
+                    &crate::Target::entity(&translation),
+                )
+                .await?
+            {
+                found.push(translation.langcode);
+            }
+        }
+        versions = Some(found);
+    }
+    let mut alternates = Vec::new();
+    let mut switcher = Vec::new();
+    for language in languages.enabled() {
+        let target = match item {
+            Some(id) => languages.localized_path(
+                &language.code,
+                &ctx.paths.address_in(id, &language.code).await?,
+            ),
+            None => languages.localized_path(&language.code, &corlith_paths::encode(path)),
+        };
+        let available = versions
+            .as_ref()
+            .is_none_or(|found| found.contains(&language.code));
+        if available {
+            alternates.push(json!({
+                "hreflang": language.code,
+                "href": ctx.paths.absolute(&target),
+            }));
+            if language.code == languages.default {
+                alternates.push(json!({
+                    "hreflang": "x-default",
+                    "href": ctx.paths.absolute(&target),
+                }));
+            }
+        }
+        switcher.push(json!({
+            "code": language.code,
+            "name": language.name,
+            "dir": language.direction.as_str(),
+            "href": target,
+            "current": language.code == code,
+            "available": available,
+        }));
+    }
+    Ok((alternates, switcher))
+}
+
 /// `Site/Home`'s `urls` prop: each listed item's address (alias, else `/content/<id>`).
 pub async fn home_urls(ctx: &AppContext, props: &Map<String, Value>) -> Result<Value> {
     let ids: Vec<Uuid> = props
@@ -517,11 +646,17 @@ pub async fn home_urls(ctx: &AppContext, props: &Map<String, Value>) -> Result<V
                 .collect()
         })
         .unwrap_or_default();
-    let addresses = ctx.paths.addresses(&ids).await?;
+    let (code, languages) = language_now(ctx).await?;
+    let addresses = ctx.paths.addresses_in(&ids, &code).await?;
     Ok(Value::Object(
         addresses
             .into_iter()
-            .map(|(id, address)| (id.hyphenated().to_string(), Value::String(address)))
+            .map(|(id, address)| {
+                (
+                    id.hyphenated().to_string(),
+                    Value::String(languages.localized_path(&code, &address)),
+                )
+            })
             .collect(),
     ))
 }

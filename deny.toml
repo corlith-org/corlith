@@ -2,7 +2,7 @@
 #
 #   cargo deny check            # advisories, bans, licenses, sources
 #
-# Corlith is `MIT OR Apache-2.0`. Only permissive licences compatible with that are
+# Corlith is `Apache-2.0`. Only permissive licences compatible with that are
 # allowed; anything copyleft (GPL, LGPL, AGPL, MPL, EPL, …) or unknown fails the check and
 # needs a decision, recorded below as a narrowly scoped exception with its reason, never a
 # broader allow-list.
@@ -46,7 +46,7 @@ allow = [
 exceptions = [
     # MPL-2.0 is weak, file-level copyleft: obligations attach only to modified files of
     # option-ext itself, which is used unmodified (via wasmtime's compile cache ->
-    # directories -> dirs-sys). Distributing Corlith under MIT OR Apache-2.0 is unaffected.
+    # directories -> dirs-sys). Distributing Corlith under Apache-2.0 is unaffected.
     # Scoped to this one crate; any other MPL crate still fails the check.
     { allow = ["MPL-2.0"], crate = "option-ext" },
     # NCSA (permissive, BSD-like; LLVM's old licence) for libFuzzer itself, linked only into

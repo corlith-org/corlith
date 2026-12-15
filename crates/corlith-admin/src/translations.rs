@@ -1,0 +1,253 @@
+//! Translations of an item: `Admin/Content/Translations` (one row per configured language)
+//! and adding a translation through the content form (`Admin/Content/Form` with a
+//! `translation` prop). Editing and deleting a translation are the content form's and the
+//! content list's own routes on the translation's id: it is an item row like any other, held
+//! to the same access and author rules (`corlith_kernel::language::translation`).
+
+use axum::extract::{Path, Query, State};
+use axum::response::Response;
+use corlith_core::Error;
+use corlith_entity::Entity;
+use corlith_http::session::Session;
+use corlith_http::{HttpError, Inertia, Props};
+use corlith_kernel::language::translation;
+use corlith_kernel::{AppContext, Input, Principal};
+use serde_json::{Value, json};
+use uuid::Uuid;
+
+use crate::content::{EntityInput, entry_form_prop, form, offered_fields, requested_form};
+use crate::permissions::ADMIN_ACCESS;
+use crate::support::{Params, done, entity_type, parse_id};
+use crate::view::{entity_errors, entity_view};
+
+/// `/admin/content/<type>/<item>/translations`.
+pub fn overview_url(entity_type: &str, item: Uuid) -> String {
+    format!("/admin/content/{entity_type}/{item}/translations")
+}
+
+/// The `translation` prop of the content form for `entity` (a stored translation, or an
+/// unsaved one being added), `null` for an original.
+pub async fn form_prop(
+    ctx: &AppContext,
+    entity: &Entity,
+    adding: bool,
+) -> corlith_core::Result<Value> {
+    let Some(original_id) = entity.translation_of else {
+        return Ok(Value::Null);
+    };
+    let settings = ctx.languages.settings().await?;
+    let original = ctx.entities.get_raw(original_id).await?;
+    let language = settings.language(&entity.langcode);
+    let outdated = if adding {
+        false
+    } else {
+        translation::states(&ctx.db, original_id)
+            .await?
+            .iter()
+            .any(|state| state.translation_id == entity.id && state.outdated)
+    };
+    Ok(json!({
+        "mode": if adding { "add" } else { "edit" },
+        "action": if adding {
+            format!("{}/{}", overview_url(entity.entity_type.as_str(), original_id), entity.langcode)
+        } else {
+            format!("/admin/content/{}/{}", entity.entity_type, entity.id)
+        },
+        "language": {
+            "code": entity.langcode,
+            "name": language.map_or_else(|| entity.langcode.clone(), |language| language.name.clone()),
+            "dir": language.map_or("ltr", |language| language.direction.as_str()),
+        },
+        "original": {
+            "id": original.id,
+            "title": original.title,
+            "language": translation::original_language(&original, &settings),
+        },
+        "overview": overview_url(entity.entity_type.as_str(), original_id),
+        "outdated": outdated,
+    }))
+}
+
+/// `Admin/Content/Translations`.
+pub async fn overview(
+    State(ctx): State<AppContext>,
+    principal: Principal,
+    Path((kind, id)): Path<(String, String)>,
+    inertia: Inertia,
+) -> Result<Response, HttpError> {
+    principal.require(ADMIN_ACCESS)?;
+    let entity_type = entity_type(&ctx, &kind)?;
+    let (original, rows) = translation::overview(&ctx, &principal, parse_id(&id)?).await?;
+    if original.entity_type != entity_type {
+        return Err(Error::not_found("page").into());
+    }
+    let settings = ctx.languages.settings().await?;
+    inertia
+        .render(
+            "Admin/Content/Translations",
+            Props::new()
+                .value("entity_type", &entity_type)
+                .value(
+                    "item",
+                    json!({
+                        "id": original.id,
+                        "title": original.title,
+                        "bundle": original.bundle,
+                        "language": translation::original_language(&original, &settings),
+                    }),
+                )
+                .value("languages", rows),
+        )
+        .await
+}
+
+/// The unsaved translation of `original` into `code` the add form starts from: the original's
+/// title and per-language values as the principal may see them, unpublished.
+async fn unsaved(
+    ctx: &AppContext,
+    principal: &Principal,
+    original: &Entity,
+    code: &str,
+) -> corlith_core::Result<Entity> {
+    let bundle = ctx
+        .bundles
+        .get(&original.entity_type, &original.bundle)
+        .await?;
+    let visible = ctx
+        .display
+        .restrict(principal, original, original, &bundle)
+        .await?;
+    let mut draft = visible;
+    draft
+        .fields
+        .retain(|name, _| bundle.field(name).is_some_and(|field| field.per_language));
+    draft.translation_of = Some(original.id);
+    draft.langcode = code.to_owned();
+    draft.status = false;
+    Ok(draft)
+}
+
+/// The original `id` of the type in the path, and a language the item may be translated into.
+async fn target(
+    ctx: &AppContext,
+    principal: &Principal,
+    kind: &str,
+    id: &str,
+    code: &str,
+) -> Result<Entity, HttpError> {
+    principal.require(ADMIN_ACCESS)?;
+    let entity_type = entity_type(ctx, kind)?;
+    let original = ctx.entities.get_raw(parse_id(id)?).await?;
+    if original.entity_type != entity_type || original.is_translation() {
+        return Err(Error::not_found("page").into());
+    }
+    let settings = ctx.languages.settings().await?;
+    if settings.language(code).is_none()
+        || translation::original_language(&original, &settings) == code
+    {
+        return Err(Error::not_found("page").into());
+    }
+    Ok(original)
+}
+
+/// `Admin/Content/Form` adding a translation of item `id` into `lang`.
+pub async fn new_form(
+    State(ctx): State<AppContext>,
+    principal: Principal,
+    Path((kind, id, code)): Path<(String, String, String)>,
+    Query(params): Query<Params>,
+    inertia: Inertia,
+) -> Result<Response, HttpError> {
+    let original = target(&ctx, &principal, &kind, &id, &code).await?;
+    // Who may add it (the original's editors and the language's translators) is the save's
+    // decision; the form needs a view of the original at least.
+    let (_, rows) = translation::overview(&ctx, &principal, original.id).await?;
+    if !rows.iter().any(|row| row.code == code && row.can_add) {
+        return Err(
+            Error::access_denied(format!("you may not translate this item into `{code}`")).into(),
+        );
+    }
+    let draft = unsaved(&ctx, &principal, &original, &code).await?;
+    let bundle = ctx
+        .bundles
+        .get(&original.entity_type, &original.bundle)
+        .await?;
+    let media = ctx.media.page_media(&bundle, &draft.fields).await?;
+    let entry_form = entry_form_prop(
+        &ctx,
+        &principal,
+        &bundle,
+        Some(&draft),
+        &requested_form(&params),
+    )
+    .await?;
+    let prop = form_prop(&ctx, &draft, true).await?;
+    form(
+        &ctx,
+        &principal,
+        inertia,
+        &bundle,
+        Some(entity_view(&ctx, &draft).await?),
+        media.files,
+        entry_form,
+        prop,
+    )
+    .await
+}
+
+/// Add the translation (`POST` of the add form); then the overview.
+pub async fn create(
+    State(ctx): State<AppContext>,
+    principal: Principal,
+    Path((kind, id, code)): Path<(String, String, String)>,
+    inertia: Inertia,
+    session: Session,
+    input: Input,
+) -> Result<Response, HttpError> {
+    let original = target(&ctx, &principal, &kind, &id, &code).await?;
+    let paths = crate::content_paths::check(&ctx, &principal, &kind, &input).await?;
+    let input: EntityInput = input.parse()?;
+    let source = input.source();
+    let form_name = input.form_name();
+    let (mut edit, _) = input.edit();
+    let bundle = ctx
+        .bundles
+        .get(&original.entity_type, &original.bundle)
+        .await?;
+    let draft = unsaved(&ctx, &principal, &original, &code).await?;
+    // Held to the translation's form: its per-language fields only.
+    edit.fields = offered_fields(
+        &ctx,
+        &principal,
+        &bundle,
+        Some(&Entity {
+            fields: serde_json::Map::new(),
+            ..draft
+        }),
+        &form_name,
+        std::mem::take(&mut edit.fields),
+    )
+    .await
+    .map_err(entity_errors)?;
+    let created = corlith_kernel::paths::by_form(translation::add(
+        &ctx,
+        &principal,
+        original.id,
+        &code,
+        source.as_deref(),
+        edit,
+    ))
+    .await
+    .map_err(entity_errors)?;
+    let address = crate::content_paths::apply(&ctx, &principal, &created, paths).await?;
+    done(
+        &inertia,
+        &session,
+        format!(
+            "Added the translation \u{201c}{}\u{201d}.{address}",
+            created.title
+        ),
+        &overview_url(original.entity_type.as_str(), original.id),
+    )
+    .await
+}

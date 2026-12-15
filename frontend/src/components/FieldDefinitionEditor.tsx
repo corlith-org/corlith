@@ -329,6 +329,16 @@ export function FieldDefinitionEditor({ fields, onChange, fieldTypes, errors }: 
                     update(index, { required });
                   }}
                 />
+                <CheckboxField
+                  id={`${id}-per_language`}
+                  label="Translated per language"
+                  description="Each translation has its own value. Otherwise one value is shared by every language and changed on the original only."
+                  errors={at("per_language")}
+                  checked={field.per_language === true}
+                  onCheckedChange={(per_language) => {
+                    update(index, { per_language });
+                  }}
+                />
                 <SettingsEditor
                   field={field}
                   id={id}

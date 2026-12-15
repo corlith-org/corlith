@@ -489,6 +489,11 @@ impl AppBuilder {
                     crate::paths::fallback(ctx, direct.clone(), request)
                 },
             )
+            // Inside the session: the admin follows the account's own language choice.
+            .layer(axum::middleware::from_fn_with_state(
+                ctx.clone(),
+                crate::language::resolve::apply_preference,
+            ))
             .layer(axum::middleware::from_fn(body_limit::reject))
             .layer(axum::middleware::from_fn_with_state(
                 ctx.clone(),
@@ -501,7 +506,9 @@ impl AppBuilder {
                 title: ctx.settings.app.name.clone(),
                 ..RootTemplate::default()
             })
-            .with_shared(Arc::new(KernelSharedProps::new(ctx.clone())));
+            .with_shared(Arc::new(KernelSharedProps::new(ctx.clone())))
+            // The site's theme stylesheets on full page loads (`crate::themes::ThemeStyles`).
+            .with_styles(Arc::new(crate::themes::ThemeStyles));
         // Server-side rendering of the pages declared with `Routes::page` (public pages
         // only; the admin is never rendered on the server).
         let rendering = ServerRendering::from_settings(&ctx.settings.ssr)?;
@@ -540,6 +547,11 @@ impl AppBuilder {
             static_assets::service(&ctx.settings.assets.build_dir),
             security.clone(),
         );
+        // Theme files, outside the session layer like the frontend's own assets.
+        let theme_files = corlith_http::security::apply(
+            crate::themes::serve::router(ctx.clone()),
+            security.clone(),
+        );
         let health = corlith_http::security::apply(
             Router::new()
                 .route(HEALTH_PATH, get(health))
@@ -559,6 +571,7 @@ impl AppBuilder {
             .layer(axum::middleware::from_fn(principal::cache_layer))
             .merge(api)
             .nest_service(ASSET_PATH, assets)
+            .merge(theme_files)
             .merge(health)
             // Outermost: an oversized body is discarded before the limit would reset the
             // connection, and answered with a readable 413 (see `body_limit`).
@@ -566,6 +579,17 @@ impl AppBuilder {
                 BodyLimits::new(ctx.body_limit),
                 body_limit::drain,
             ));
+        // The request's language is resolved before routing (a `/fr/…` prefix is removed so the
+        // routes see `/…`): the router is wrapped as a service, since a router's own layers run
+        // after its routing.
+        let router = Router::new().fallback_service(
+            tower::ServiceBuilder::new()
+                .layer(axum::middleware::from_fn_with_state(
+                    ctx.clone(),
+                    crate::language::resolve::resolve,
+                ))
+                .service(router),
+        );
         let plugin_watch =
             plugin_watch.map(|period| governance::plugins::spawn_watch(&ctx, period));
         // Pending invalidations are this process's own state: it retries them itself.
@@ -667,6 +691,8 @@ impl AppBuilder {
             Arc::new(crate::terms::TermsModule),
             Arc::new(crate::composition::CompositionModule),
             Arc::new(crate::editorial::EditorialModule),
+            Arc::new(crate::language::LanguageModule),
+            Arc::new(crate::themes::ThemesModule),
         ];
         crate::module::reject_reserved(&self.modules)?;
         modules.extend(self.modules);
@@ -744,6 +770,7 @@ impl AppBuilder {
         let config = ConfigStore::new(db.clone());
         config.register_schema(Arc::new(crate::context::SiteSchema));
         config.register_schema(Arc::new(crate::editorial::SettingsSchema));
+        config.register_schema(Arc::new(crate::language::SettingsSchema));
         let kv = KvStore::new(db.clone());
         let bundles = BundleStore::new(
             config.clone(),
@@ -838,7 +865,7 @@ impl AppBuilder {
         crate::governance::plugins::check_ledger_key_at_startup(
             &governance,
             &settings,
-            plugins.any_installed(),
+            plugins.any_package_installed(),
         )
         .await?;
 
@@ -868,6 +895,14 @@ impl AppBuilder {
             Arc::clone(&plugins),
             settling,
         )?;
+        // Themes: compiled lazily from the running theme packages (a broken one never stops
+        // the start); their configuration documents are checked on import.
+        let themes = crate::themes::ThemeService::new(
+            config.clone(),
+            Arc::clone(&plugins),
+            pages.kernel_bin().clone(),
+        );
+        config.register_schema(Arc::new(crate::themes::DocumentSchema::new(&plugins)));
         // Text formats: checked on every entity save (`entity.validate`), compiled from
         // configuration once the modules are installed.
         let text = crate::text::TextService::new(crate::text::TextWiring {
@@ -940,6 +975,22 @@ impl AppBuilder {
         paths.register_hooks(&hooks)?;
         // Term hierarchies: no term may become its own ancestor, no set too deep.
         crate::terms::register_hooks(&hooks, entities.clone())?;
+        // The site's languages, and the state of translations (outdated, translated from).
+        let languages = crate::language::LanguageService::new(
+            config.clone(),
+            pages.kernel_bin().clone(),
+            Arc::clone(&permissions),
+        );
+        {
+            let languages = languages.clone();
+            governance.on_lock_declare(Arc::new(move |db| {
+                let languages = languages.clone();
+                Box::pin(async move { languages.declare_from(db).await })
+            }));
+        }
+        entity_access.attach_languages(languages.clone());
+        entity_access.attach_display(display.clone());
+        crate::language::translation::register_hooks(&hooks, guarded.clone(), bundles.clone());
         // A manual unpublish cancels the item's pending publish schedules (audited).
         crate::editorial::schedule::register_hooks(
             &hooks,
@@ -1030,6 +1081,8 @@ impl AppBuilder {
                 paths,
                 display,
                 editorial: crate::editorial::EditorialService::default(),
+                languages,
+                themes,
                 jobs: job_system,
                 mail,
                 cache,
@@ -1058,6 +1111,8 @@ impl AppBuilder {
 
         // Every stored text format must compile: one that does not stops the start here.
         ctx.text.start().await?;
+        // The per-language translate permissions, from the stored languages.
+        ctx.languages.settings().await?;
         // Every stored presentation and entry form must be valid on its own (one that is not
         // stops the start here); one that no longer fits its content type is logged.
         ctx.display.start().await?;

@@ -1,8 +1,11 @@
-import { Link } from "@inertiajs/react";
+import { Link, router } from "@inertiajs/react";
 import { useState, type ReactNode } from "react";
 import { Button } from "../components/Button";
 import { FlashMessages } from "../components/FlashMessages";
-import { useCurrentUrl, useShared } from "../hooks/useShared";
+import { useCan, useCurrentUrl, useShared } from "../hooks/useShared";
+import { useThemeStyles } from "../hooks/useTheme";
+import { useDocumentLanguage } from "../lib/language";
+import { ACCOUNT_LANGUAGE_URL } from "../lib/routes";
 import { logout } from "../lib/session";
 import { pathOf } from "../lib/url";
 import type { MenuItem } from "../types/contract";
@@ -44,11 +47,18 @@ function MenuList({ items, active }: { items: readonly MenuItem[]; active: strin
   );
 }
 
+const NO_STYLES: readonly string[] = [];
+
 /** Shell of every `Admin/*` page: top bar, navigation from the shared `menu`, flash region. */
 export function AdminLayout({ children }: { children: ReactNode }) {
-  const { site, auth, menu } = useShared();
+  const { site, auth, menu, language } = useShared();
   const url = useCurrentUrl();
+  const can = useCan();
   const [navOpen, setNavOpen] = useState(false);
+  useDocumentLanguage(language);
+  const choices = language?.enabled ?? [];
+  // No theme reaches the admin: a stylesheet left by a public page visited before is removed.
+  useThemeStyles(NO_STYLES);
   return (
     <div className="admin">
       <a href="#main" className="skip-link">
@@ -74,6 +84,23 @@ export function AdminLayout({ children }: { children: ReactNode }) {
             <span>
               Signed in as <strong>{auth.user.username}</strong>
             </span>
+            {choices.length > 1 && can("languages.choose") && (
+              <label className="topbar__language">
+                <span className="visually-hidden">Admin language</span>
+                <select
+                  value={language?.code ?? ""}
+                  onChange={(event) => {
+                    router.put(ACCOUNT_LANGUAGE_URL, { language: event.target.value });
+                  }}
+                >
+                  {choices.map((choice) => (
+                    <option key={choice.code} value={choice.code} lang={choice.code}>
+                      {choice.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
             <Button variant="ghost" onClick={logout}>
               Log out
             </Button>

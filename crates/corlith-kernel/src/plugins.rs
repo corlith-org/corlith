@@ -83,6 +83,8 @@ pub struct PluginStateTable {
     seen: Mutex<i64>,
     /// Plugin ids in the state last loaded or saved (what the manager may have registered).
     ids: Mutex<BTreeSet<MachineName>>,
+    /// Ids of the installed packages that run code (plugins, not themes).
+    code_ids: Mutex<BTreeSet<MachineName>>,
     /// Ledger appends made while no gate transaction was joined (sixth review: the ledger is a
     /// linear chain, so every append must happen under the authority gate's lock).
     outside_gate: Arc<std::sync::atomic::AtomicUsize>,
@@ -98,6 +100,7 @@ impl PluginStateTable {
             joined: Mutex::new(None),
             seen: Mutex::new(0),
             ids: Mutex::new(BTreeSet::new()),
+            code_ids: Mutex::new(BTreeSet::new()),
             outside_gate: Arc::default(),
             wrote: std::sync::atomic::AtomicBool::new(false),
         }
@@ -136,9 +139,27 @@ impl PluginStateTable {
             .clone()
     }
 
+    /// Ids of the installed packages that run code (themes run none).
+    pub fn code_ids(&self) -> BTreeSet<MachineName> {
+        self.code_ids
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
     fn set_ids(&self, state: &PluginState) {
         *self.ids.lock().unwrap_or_else(PoisonError::into_inner) =
             state.plugins.keys().cloned().collect();
+        *self.code_ids.lock().unwrap_or_else(PoisonError::into_inner) = state
+            .plugins
+            .iter()
+            // A record that holds anything of code counts as code, whatever kind it says
+            // (thirteenth review D6: the page cache decision fails closed).
+            .filter(|(_, record)| {
+                record.kind.is_plugin() || !record.granted.is_empty() || record.artifact.is_some()
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
     }
 
     /// The revision this store last loaded or saved.
@@ -496,8 +517,14 @@ impl Plugins {
             .retain(|failed| !recorded.contains(failed));
     }
 
-    /// Whether any plugin is installed (enabled or not).
+    /// Whether any plugin is installed (enabled or not). Themes do not count: they run no
+    /// code, so nothing of theirs can decide what a visitor sees per request.
     pub fn any_installed(&self) -> bool {
+        !self.current().store.code_ids().is_empty()
+    }
+
+    /// Whether any package is installed, themes included.
+    pub fn any_package_installed(&self) -> bool {
         !self.current().store.ids().is_empty()
     }
 
@@ -1077,6 +1104,10 @@ impl Plugins {
         let Ok(package) = Package::from_archive(package) else {
             return;
         };
+        // A theme has no component to compile.
+        if package.manifest.is_theme() {
+            return;
+        }
         let id = package.manifest.id.clone();
         let verification = package.verify(&policy.keys_for(&id));
         if verification.key().is_none() || policy.check(&id, &verification).is_err() {

@@ -188,3 +188,12 @@ describe("file and image settings", () => {
     expect(screen.getByRole("checkbox", { name: "Alternative text is required" })).toBeChecked();
   });
 });
+
+describe("FieldDefinitionEditor: translation per language", () => {
+  it("marks a field as translated per language", async () => {
+    const spy = vi.fn();
+    render(<Harness initial={[toEditable(field({ name: "body", label: "Body" }))]} spy={spy} />);
+    await userEvent.click(screen.getByRole("checkbox", { name: "Translated per language" }));
+    expect(last(spy)[0]).toMatchObject({ per_language: true });
+  });
+});

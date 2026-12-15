@@ -29,7 +29,7 @@ use uuid::Uuid;
 
 use crate::config::ItemMeta;
 use crate::redirect::{ChainError, ChainWalk, Status};
-use crate::schema::{ALIASES, METADATA, REDIRECTS};
+use crate::schema::{ALIASES, METADATA, NO_LANGUAGE, REDIRECTS};
 use crate::slug::with_suffix;
 
 /// How many suffixed candidates an alias tries (`-2` … `-<n>`).
@@ -513,8 +513,25 @@ impl AliasChange {
     }
 }
 
+/// The slots a path in slot `langcode` answers in, or is answered for by (thirteenth review
+/// D4): a language's own slot and the site-wide one (a request in a language falls back to the
+/// site-wide alias, and language aliases are resolved first); the site-wide slot answers in
+/// every language. `None`: every slot.
+fn reaching(langcode: &str) -> Option<[&str; 2]> {
+    (langcode != NO_LANGUAGE).then_some([langcode, NO_LANGUAGE])
+}
+
+/// `langcode IN (<slots reaching langcode>)`, or nothing (every slot).
+fn in_reaching(select: &mut SelectStatement, langcode: &str) {
+    if let Some(slots) = reaching(langcode) {
+        select.and_where(Expr::col("langcode").is_in(slots));
+    }
+}
+
 /// The candidates among `candidates` that another item's alias or a manually managed
-/// redirect already holds.
+/// redirect already holds — in slot `langcode` or in any slot a request reaches it from or
+/// through (one path names one item across the site-wide slot and every language's;
+/// thirteenth review D4).
 async fn taken(
     tx: &mut Tx,
     langcode: &str,
@@ -522,27 +539,21 @@ async fn taken(
     entity_id: Uuid,
     candidates: &[String],
 ) -> Result<HashSet<String>> {
-    let aliases: Vec<(String, String, Uuid)> = tx
-        .fetch_all(
-            &Query::select()
-                .columns(["path", "entity_type", "entity_id"])
-                .from(ALIASES)
-                .and_where(Expr::col("langcode").eq(langcode))
-                .and_where(Expr::col("path").is_in(candidates.iter().map(String::as_str)))
-                .to_owned(),
-        )
-        .await?;
-    let redirects: Vec<(String,)> = tx
-        .fetch_all(
-            &Query::select()
-                .column("source")
-                .from(REDIRECTS)
-                .and_where(Expr::col("langcode").eq(langcode))
-                .and_where(Expr::col("automatic").eq(false))
-                .and_where(Expr::col("source").is_in(candidates.iter().map(String::as_str)))
-                .to_owned(),
-        )
-        .await?;
+    let mut aliases = Query::select()
+        .columns(["path", "entity_type", "entity_id"])
+        .from(ALIASES)
+        .and_where(Expr::col("path").is_in(candidates.iter().map(String::as_str)))
+        .to_owned();
+    in_reaching(&mut aliases, langcode);
+    let aliases: Vec<(String, String, Uuid)> = tx.fetch_all(&aliases).await?;
+    let mut redirects = Query::select()
+        .column("source")
+        .from(REDIRECTS)
+        .and_where(Expr::col("automatic").eq(false))
+        .and_where(Expr::col("source").is_in(candidates.iter().map(String::as_str)))
+        .to_owned();
+    in_reaching(&mut redirects, langcode);
+    let redirects: Vec<(String,)> = tx.fetch_all(&redirects).await?;
     Ok(aliases
         .into_iter()
         .filter(|(_, kind, id)| !(kind == entity_type && *id == entity_id))
@@ -875,9 +886,14 @@ pub async fn check_chain(
 /// that is an alias, or that another redirect already answers. Loops and long chains are
 /// refused, keyed `target`.
 pub async fn save_redirect(tx: &mut Tx, write: &RedirectWrite) -> Result<Redirect> {
-    let alias: Option<AliasRow> = tx
-        .fetch_optional(&alias_at_query(&write.langcode, &write.source))
-        .await?;
+    // An alias in any slot a request for this source reaches answers before the redirect
+    // (thirteenth review D4).
+    let mut aliases = alias_select()
+        .and_where(Expr::col("path").eq(write.source.as_str()))
+        .limit(1)
+        .to_owned();
+    in_reaching(&mut aliases, &write.langcode);
+    let alias: Option<AliasRow> = tx.fetch_optional(&aliases).await?;
     if alias.is_some() {
         return Err(Error::invalid(
             "source",

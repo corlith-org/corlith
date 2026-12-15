@@ -24,9 +24,20 @@ interface SharedProps {
   errors: Record<string, string>;        // first message per field; {} when valid
   old?: Record<string, unknown>;         // previous form input; only after a validation failure
   menu: MenuItem[];                      // admin navigation, already filtered by access
+  language: {                            // the page's language (`RequestLanguage`)
+    code: string; name: string; dir: "ltr" | "rtl";
+    source: "url" | "domain" | "header" | "preference" | "default";
+    default: string;                     // the site language's code
+    enabled: { code: string; name: string; dir: "ltr" | "rtl" }[];
+  };
+  theme?: ThemeProp;                     // every page but the admin's: see "Themes, zones and pieces"
 }
 interface MenuItem { label: string; href: string; icon?: string; children?: MenuItem[] }
 ```
+
+The HTML root carries the page's language: `<html lang="…">`, with `dir="rtl"` for a
+right-to-left language (`corlith_http::DocumentLanguage`); the client keeps both in step on
+client-side visits (`lib/language.ts`).
 
 Flash messages are not a prop. They arrive on the page object itself (Inertia's page-level
 `flash`) as `page.flash.messages: { level: "success" | "info" | "warning" | "error";
@@ -45,6 +56,7 @@ interface FieldDefinition {
                                  // | entity_reference | json | file | image | <custom>
   required: boolean;
   cardinality: number | null;    // null = unlimited; 1 = single value
+  per_language: boolean;         // each translation has its own value (else shared)
   settings: Record<string, unknown>;   // e.g. { max_length }, { allowed_values: string[] },
                                        // { target_type, target_bundles,
                                        //   on_delete: "restrict" | "set_null" | "cascade" },
@@ -62,6 +74,7 @@ interface EntitySummary {
 interface Entity extends EntitySummary {
   revision_id: string; created_at: string;
   fields: Record<string, unknown>;   // single value, or array when cardinality != 1
+  langcode: string;                  // the language this version is in (`und`: before languages)
 }
 // A `formatted_text` value: what the author wrote and its format's machine name. Sent and
 // stored as is; never rendered markup.
@@ -86,7 +99,7 @@ interface TextFormatChoice { name: string; label: string; permitted: boolean }
 | `Admin/Dashboard` | `GET /admin` | `{ stats: { content: number; users: number; plugins: number }, recent: EntitySummary[], warnings: string[] }` (`warnings`: configuration the running site found unsafe, one sentence each and empty normally — requests that arrive from a private or loopback address carrying `X-Forwarded-For` or `Forwarded` while `http.trusted_proxies` is empty, so every visitor shares one client address; the page shows them as a warning notice; `/healthz` lists the same as `warning:` lines after `ok`) | — |
 | `Admin/Content/Index` | `GET /admin/content/{type}?bundle=&status=&q=&offset=` | `{ entity_type: string, bundles: Bundle[], items: Paginated<EntitySummary>, filters: { bundle: string; status: string; q: string } }` (only what the user may view, counted the same way: see "Entity lists" below) | `DELETE /admin/content/{type}/{id}`; refused because a `restrict` reference points at it → 303 to `Admin/Content/References` with an error flash |
 | `Admin/Content/References` | `GET /admin/content/{type}/{id}/references` (needs view access to the item) | `{ entity: EntitySummary, referrers: { id: string; entity_type: string; bundle: string; title: string; field: string; edit_url: string \| null }[], hidden: number }` — referrers the user may not view are only counted in `hidden`; `edit_url` only where the user may edit | — |
-| `Admin/Content/Form` | `GET /admin/content/{type}/new/{bundle}?form=`, `GET /admin/content/{type}/{id}/edit?form=` | `{ bundle: Bundle, entity: Entity \| null, entry_form: EntryFormOffer, terms: FormTerms, text_formats: TextFormatChoice[] }` (`entry_form`: the entry form `?form=` names, default `default` — the components it offers in order, each with its control, settings, label, help, placeholder, requiredness and section, its sections, and the forms to switch to; a field it does not offer is not shown; `terms`: per field with a term input, the term set and the terms the user may view, and whether the user may add one by name) (`text_formats`: every text format, `permitted` when the user holds its `text.format.<name>.use`; a `formatted_text` field offers the permitted ones among its `allowed_formats`, and shows a stored value's other format without offering it) | `POST /admin/content/{type}/new/{bundle}` or `PUT /admin/content/{type}/{id}` with `{ title, published, fields, revision_id?, entry_form? }` (held to the entry form: a field it does not offer keeps its stored value, a value sent for it is ignored; a field it requires must have a value, `fields.<name>` "is required"; an unknown form is 404; a term input with `create_new` takes `{ "new": "<name>" }` items, which become terms when the user holds `term.<set>.create`, else `fields.<name>`) (a `formatted_text` value is `FormattedTextValue`; a format that does not exist, that the user may not use, or text over its limits is an error on `fields.<name>` — a value exactly as already stored is kept without the permission); `POST /admin/text/preview { format, value }` (plain `fetch`, JSON, `X-XSRF-TOKEN`; needs `admin.access` and the format's permission, else 403; at most a burst of 10 and then one every 2 s per account, else 422 on `value`; an unknown format is 422 on `format`) answers `{ html: SafeHtml }`, shown through `FormattedText`. Also `working_copy: WorkingCopy \| null` (the user's own autosaved edit of this item, or of a new item of this content type, with `conflict` when the item has a newer revision than the one the edit started from), `composition: Record<string, CompositionRules>` (for each composition field the entry form offers: the part kinds with their settings, the text format, whether the user may write in it, the marks and link kinds it allows, `max_parts`, `max_depth`) and, for an existing item, `schedule: ScheduleState` (`{ allowed, time_zone, publish, unpublish }`, each time `{ at: UTC, local: "YYYY-MM-DDTHH:MM" in the site's zone, current }`, `current` when it was set on the item's current revision: a publish set on an earlier one publishes only if every change since was the scheduler's own and the item was not unpublished since; saving the schedule again binds it to the current revision). Autosave: `POST /admin/content/{type}/{id}/working-copy` or `POST /admin/content/{type}/new/{bundle}/working-copy` with `{ title, published, fields, revision_id?, entry_form? }` (plain `fetch`, JSON, `X-XSRF-TOKEN`; held to the entry form — fields it does not offer are dropped — and checked like a save's values without the `required` rule; at most a burst of 30 and then one a second per account, else 422 on `working_copy`; at most 25 copies per account, the least recently saved dropped) answers `{ id, saved_at, conflict }`; `POST …/working-copy/discard` answers `{ discarded }`; a successful save through the form deletes the copy. Schedule: `PUT /admin/content/{type}/{id}/schedule { publish_at, unpublish_at }` (wall-clock times in the site's zone, empty clears; needs `publishing.schedule` and edit access; a past time, one more than ten years ahead or one a clock change skips is an error on that key; an unpublish time not after the publish time is an error on `unpublish_at`) |
+| `Admin/Content/Form` | `GET /admin/content/{type}/new/{bundle}?form=`, `GET /admin/content/{type}/{id}/edit?form=` | `{ bundle: Bundle, entity: Entity \| null, entry_form: EntryFormOffer, terms: FormTerms, text_formats: TextFormatChoice[] }` (`entry_form`: the entry form `?form=` names, default `default` — the components it offers in order, each with its control, settings, label, help, placeholder, requiredness and section, its sections, and the forms to switch to; a field it does not offer is not shown; `terms`: per field with a term input, the term set and the terms the user may view, and whether the user may add one by name) (`text_formats`: every text format, `permitted` when the user holds its `text.format.<name>.use`; a `formatted_text` field offers the permitted ones among its `allowed_formats`, and shows a stored value's other format without offering it) | `POST /admin/content/{type}/new/{bundle}` or `PUT /admin/content/{type}/{id}` with `{ title, published, fields, revision_id?, entry_form? }` (held to the entry form: a field it does not offer keeps its stored value, a value sent for it is ignored; a field it requires must have a value, `fields.<name>` "is required"; an unknown form is 404; a term input with `create_new` takes `{ "new": "<name>" }` items, which become terms when the user holds `term.<set>.create`, else `fields.<name>`) (a `formatted_text` value is `FormattedTextValue`; a format that does not exist, that the user may not use, or text over its limits is an error on `fields.<name>` — a value exactly as already stored is kept without the permission); `POST /admin/text/preview { format, value }` (plain `fetch`, JSON, `X-XSRF-TOKEN`; needs `admin.access` and the format's permission, else 403; at most a burst of 10 and then one every 2 s per account, else 422 on `value`; an unknown format is 422 on `format`) answers `{ html: SafeHtml }`, shown through `FormattedText`. Also `working_copy: WorkingCopy \| null` (the user's own autosaved edit of this item, or of a new item of this content type, with `conflict` when the item has a newer revision than the one the edit started from), `composition: Record<string, CompositionRules>` (for each composition field the entry form offers: the part kinds with their settings, the text format, whether the user may write in it, the marks and link kinds it allows, `max_parts`, `max_depth`) and, for an existing item, `schedule: ScheduleState` (`{ allowed, time_zone, publish, unpublish, revision_id }`, each time `{ at: UTC, local: "YYYY-MM-DDTHH:MM" in the site's zone, current }`, `current` when it is bound to the item's current revision: a publish bound to an earlier one is skipped when due; the scheduler's own saves keep it bound; saving the schedule again binds it to the revision the form shows, `revision_id`). Autosave: `POST /admin/content/{type}/{id}/working-copy` or `POST /admin/content/{type}/new/{bundle}/working-copy` with `{ title, published, fields, revision_id?, entry_form? }` (plain `fetch`, JSON, `X-XSRF-TOKEN`; held to the entry form — fields it does not offer are dropped — and checked like a save's values without the `required` rule; at most a burst of 30 and then one a second per account, else 422 on `working_copy`; at most 25 copies per account, the least recently saved dropped) answers `{ id, saved_at, conflict }`; `POST …/working-copy/discard` answers `{ discarded }`; a successful save through the form deletes the copy. Schedule: `PUT /admin/content/{type}/{id}/schedule { publish_at, unpublish_at, revision_id }` (wall-clock times in the site's zone, empty clears; `revision_id`: the `schedule.revision_id` the form was rendered with — a time is set only on the version its author saw, else an error on `revision_id`; needs `publishing.schedule` and edit access; a past time, one more than ten years ahead or one a clock change skips is an error on that key; an unpublish time not after the publish time is an error on `unpublish_at`) |
 | `Site/Preview` | `GET /admin/content/{type}/{id}/preview?presentation=`, `GET /admin/content/{type}/new/{bundle}/preview?presentation=` | `Site/Entity`'s props built from the **requesting account's own** working copy (field access decided on the stored item, or for a new item on an unsaved one the user would own), plus `preview: { presentation, presentations: { name }[], edit_url }`; `layout.meta.noindex` is `true`. Not found when the account has no copy or may no longer edit the item (another account's copy is never read: there is no copy id in the address). `Cache-Control: no-store`, `X-Robots-Tag: noindex, nofollow`, outside the page cache; rate-limited per account (a burst of 10, then one a second). Opened by the editor in a new window (`noopener`), never framed: the content security policy is unchanged (`frame-ancestors 'none'`). The page reloads its props every 4 s while open (`usePoll`). | — |
 | `Admin/Content/Scheduled` | `GET /admin/scheduled` | `{ items: ScheduledChange[], time_zone: string, can_administer: boolean }` — the pending publish/unpublish changes of the items the user may view, soonest first (at most 500), each `{ id, item, entity_type, title, action, run_at, local, scheduled_by, edit_url }` | `PUT /admin/scheduled/settings { time_zone }` (an IANA zone name; `publishing.administer`; through the authority gate, audited `editorial.settings.update`) |
 | `Admin/Content/Revisions` | `GET /admin/content/{type}/{id}/revisions` | `{ entity: EntitySummary, revisions: { id: string; title: string; author: string \| null; message: string; created_at: string; current: boolean }[] }` | `POST /admin/content/{type}/{id}/revisions/{revision}/revert` |
@@ -124,6 +137,9 @@ interface TextFormatChoice { name: string; label: string; permitted: boolean }
 | `Admin/Display/EntryForm` | `GET /admin/structure/{type}/{bundle}/entry-forms/{name}` (`structure.administer`) | `{ bundle: Bundle, document: { name, label, components: EntryFormComponentDefinition[], hidden: string[], sections: DisplaySection[] }, customised: boolean, built_in: boolean, inputs: Record<string, { name: string; label: string; control: InputControl }[]> }` | `PUT …/entry-forms/{name} { label, components, hidden, sections }` (as presentations; also `hidden.<field>` "is required and cannot be hidden from a form"; audited `display.entry_form.update`); `DELETE …/entry-forms/{name}` (`display.entry_form.reset`) |
 | `Admin/Terms/Index` | `GET /admin/terms` (`admin.access`) | `{ term_sets: { name: string; label: string; description: string; hierarchical: boolean; can_create: boolean }[], can_administer: boolean }` | `POST /admin/terms { name, label, description }` (`structure.administer`: a `term` bundle with the `parent` and `weight` fields, through the gate like every bundle; errors `name`, `label`; 302 to the set's tree) |
 | `Admin/Terms/Tree` | `GET /admin/terms/{set}` (`admin.access`) | `{ term_set: Bundle, tree: TermNode[], hierarchical: boolean, max_depth: number, can_create: boolean, can_edit: boolean }` — the terms the user may view, siblings by weight then title (a term whose parent is not visible, or whose ancestry loops, is at the top level) | `PUT /admin/terms/{set} { tree: { id, parent, weight }[] }` (the whole arrangement, checked first: terms of this set, no cycle, at most `max_depth` levels; then each moved term is saved with the user's own edit access, a revision each; errors on `tree`) |
+| `Admin/Themes/Index` | `GET /admin/themes` (`admin.access` and the restricted `themes.administer`) | `{ themes: ThemeRow[], site_theme: string \| null, previewing: string \| null, can_manage_packages: boolean, allow_unsigned: boolean, max_upload_bytes: number }` — every installed theme package (`ThemeRow`: `{ package: PluginInfo, used, previewing, usable, problems: string[], zones, arrangements, stylesheets, fonts, options }`: `usable` when it runs and compiles, `problems` why not); `can_manage_packages`: the user holds `plugin.administer` (install, enable, approve, switch versions, uninstall) | the package lifecycle goes through the plugin endpoints (`POST /admin/plugins` with a theme package, `…/{id}/enable`, `approve`, `reject`, `activate`, `rollback`, `disable`, `DELETE`), which return to `/admin/themes` for a theme; `PUT /admin/themes/site { theme: string \| null }` (the site's theme, `null`: the built-in look; only a running theme that compiles, else an error on `theme`; audited `theme.activate`); `POST /admin/themes/{id}/preview` (this session only; 302 to `/`); `DELETE /admin/themes/preview` |
+| `Admin/Themes/Settings` | `GET /admin/themes/{id}/settings` (`themes.administer`; 404 unless the theme is running) | `{ package: { id, version }, tokens: { name, kind: "colour" \| "font", default, value }[], fonts: string[], options: { name, title, description, kind: "choice" \| "boolean", choices, default, value }[], pairs: { foreground, background, ratio }[], minimum_contrast: 4.5, logo: string \| null, images: { id, filename, url, width, height }[] }` (`images`: public raster images of the media library, newest 100) | `PUT /admin/themes/{id}/settings { tokens: Record<string, string>, options: Record<string, string \| boolean>, logo: string \| null }` (errors `tokens.<name>`, `tokens` — a text pair below WCAG AA —, `options.<name>`, `logo` — not a public image; unknown keys refused; audited `theme.settings.update`) |
+| `Admin/Placements/Index` | `GET /admin/placements` (`admin.access` and `placements.administer`) | `{ placements: PlacementInput[], zones: { name, label, in_theme }[], site_theme, menus, term_sets, content_types, roles: { name, label }[], languages: { name, label }[], blocks: { id, title, published }[], plugin_pieces: string[], page_kinds, limits: { max_placements, max_conditions } }` (`plugin_pieces`: plugins declaring a `<id>.piece` hook) | `PUT /admin/placements { placements }` (every placement, in order; errors `placements`, `placements.<id>[.<part>]`; audited `theme.placements.update`) |
 | `Admin/Account/Tokens` | `GET /admin/account/tokens` (`admin.access`; every response `no-store`) | `{ tokens: ApiTokenRow[], scopes: { id: string; title: string }[], can_create: boolean, api_enabled: boolean, lifetime: { default_days: number; max_days: number }, created: { token: string; record: ApiTokenRow } \| null }` — the signed-in account's own API tokens, never their secrets (`ApiTokenRow`: `{ id, prefix, name, owner: { id, username }, scopes: string[] \| null, created_at, expires_at, last_used_at, revoked_at, state: "active" \| "expired" \| "revoked" }`); `scopes`: the permissions the account holds; `created`: the token just made, in this one response | `POST /admin/account/tokens { name, expires_in_days?, scopes?, password }` (`api.tokens.own`; the password again under the step-up budget; errors `name`, `expires_in_days`, `scopes`, `password`; answers this page with `created`, never a redirect or a flash; audited `api.token.create`); `DELETE /admin/account/tokens/{id}` (one's own only, another's is 404; audited `api.token.revoke`) |
 | `Error` | any failure | `{ status: number, message: string }` | — |
 
@@ -240,7 +256,12 @@ component that shows a public page reads `layout` through `SiteLayout` (it is ab
 
 ```ts
 interface Layout {
-  canonical_url: string;                 // absolute, from `app.base_url` (never the Host header)
+  canonical_url: string;                 // absolute, from `app.base_url` (never the Host header),
+                                         // with the page language's prefix
+  alternates: { hreflang: string; href: string }[];  // the published versions (and x-default);
+                                         // empty with one language
+  languages: { code: string; name: string; dir: "ltr" | "rtl"; href: string;
+               current: boolean; available: boolean }[];  // the language switcher
   menus: Record<string, NavLink[]>;      // every menu by name (`main`, `footer`, custom ones),
                                          // only the links this visitor may see
   breadcrumbs: { title: string; href: string | null }[];  // Home first; the page last (href null)
@@ -320,6 +341,116 @@ title; an empty manual alias removes it), `meta: { title, description, noindex }
 { menu, parent, title } | null` (`null` removes the item's link; absent: unchanged). Errors:
 `path.alias`, `meta.title`, `meta.description`, `menu`. A wanted alias another page already
 has gets a `-2`, `-3`, … suffix; the flash names the alias given.
+
+### Languages and translations
+
+*Written, awaiting independent verification* (`corlith_kernel::language`).
+
+Public pages are at the language's prefix (`/fr/…`; the site language usually has none) and
+show the version the visitor may see in that language (`Site/Entity`'s `entity` is the item —
+its `id` is the original's — in the version's language, `entity.langcode`; a fallback version
+in another language is marked with `lang` on the page's article). `/content/<translation id>`
+answers with a 301 to the item's address in the translation's language.
+
+| Route | Component | Props |
+|---|---|---|
+| `GET /admin/languages` | `Admin/Languages/Index` | `settings: LanguageSettings` (needs `languages.administer`) |
+| `PUT /admin/languages` | — | a `LanguageSettings`; errors keyed `default`, `languages`, `languages.<n>.<field>`, `fallback.<code>` |
+| `PUT /admin/account/language` | — | `{ language }` (an enabled code, or `""` to follow the site; needs `languages.choose`) |
+| `GET /admin/content/{type}/{id}/translations` | `Admin/Content/Translations` | `entity_type`, `item: { id, title, bundle, language }`, `languages: TranslationLanguageRow[]` |
+| `GET /admin/content/{type}/{id}/translations/{lang}/new` | `Admin/Content/Form` | as the content form, with `translation` (mode `add`), the original's per-language values to start from, no working copy or schedule |
+| `POST /admin/content/{type}/{id}/translations/{lang}` | — | the content form's payload (`source`: the language translated from); then the overview |
+
+A translation is edited (`GET …/{translation id}/edit`, `PUT …/{translation id}`, with
+`keep_outdated`) and deleted (`DELETE …/{translation id}`) at its own id; its form carries
+`translation` (mode `edit`), offers its per-language fields only and the alias only (no page
+metadata or menu place: they belong to the item).
+
+```ts
+interface LanguageSettings {
+  default: string;
+  languages: { code: string; name: string; direction: "ltr" | "rtl"; enabled: boolean;
+               prefix?: string; domain?: string }[];
+  resolution: { url_prefix: boolean; domain: boolean; accept_language: boolean };
+  fallback?: Record<string, string[]>;
+}
+interface TranslationFormState {
+  mode: "add" | "edit"; action: string;   // POST to add, PUT to edit
+  language: { code: string; name: string; dir: "ltr" | "rtl" };
+  original: { id: string; title: string; language: string };
+  overview: string; outdated: boolean;
+}
+interface TranslationLanguageRow {
+  code: string; name: string; enabled: boolean;
+  original: boolean;                      // the original is written in it
+  translation: { id: string; title: string; published: boolean; source_langcode: string | null;
+                 outdated: boolean; can_edit: boolean; can_delete: boolean;
+                 updated_at: string } | null;
+  can_add: boolean;
+}
+```
+
+### Themes, zones and pieces
+
+*Written, awaiting independent verification* (`crates/corlith-theme`, `corlith_kernel::themes`).
+
+Every page but the admin's carries the shared prop `theme` (decided per response: the site's
+theme, or this session's preview for an account holding `themes.administer`); the admin's pages
+have none. `layout` (pages that have one) carries `zones`; sign-in and error pages carry their
+pieces in `theme.pieces`.
+
+```ts
+type ZoneName = "announcement" | "header" | "navigation" | "feature" | "before_content"
+  | "after_content" | "sidebar_start" | "sidebar_end" | "footer";
+type Arrangement = "single" | "sidebar_start" | "sidebar_end" | "two_sidebars";
+type PageKind = "home" | "item" | "term" | "error" | "account";
+interface ThemeProp {
+  id: string | null;                     // null: the built-in look (no theme, or one that cannot be used)
+  version: string | null;
+  preview: boolean;                      // this session's preview: only it sees it
+  stylesheets: string[];                 // `/theme-assets/<id>/<fingerprint>/<path>`, never loaded on account pages
+  tokens: string | null;                 // `/theme-tokens/<id>/<fingerprint>.css`
+  account_tokens?: string | null;        // the account pages' token sheet: colours only, no font; the one theme sheet they link
+  classes: string[];                     // `theme-<option>-<value>`, `theme-<option>`
+  zones: ZoneName[];                     // the zones the theme's pages have
+  arrangements: Record<PageKind, Arrangement>;
+  logo: { url: string; width: number | null; height: number | null } | null;
+  pieces?: Partial<Record<ZoneName, Piece[]>>;   // sign-in and error pages only
+}
+interface Layout { /* …as above… */ zones: Partial<Record<ZoneName, Piece[]>> }
+type Piece =                              // a fixed set of kinds; every text is text, never markup
+  | { kind: "branding"; id: string; title: string | null; show_logo: boolean }
+  | { kind: "menu"; id; title; menu: string; links: NavLink[] }        // as the viewer may see them
+  | { kind: "text"; id; title; text: string }
+  | { kind: "content"; id; title; item: { id; title; langcode }; display: RenderTree;
+      markup: Record<string, SafeHtml>; media: Record<string, FileView>; urls: Record<string, string> }
+  | { kind: "terms"; id; title; terms: { id; title; href }[] }
+  | { kind: "listing"; id; title; label: string }
+  | { kind: "plugin"; id; title; items: { text: string; href: string | null }[] };
+interface PlacementInput { id: string; zone: ZoneName; title: string; enabled: boolean;
+  piece: { kind: "branding"; show_logo: boolean } | { kind: "menu"; menu: string }
+    | { kind: "text"; text: string } | { kind: "content"; item: string }
+    | { kind: "terms"; set: string; limit: number } | { kind: "listing"; label: string }
+    | { kind: "plugin"; plugin: string; name: string };
+  conditions: { paths: string[]; exclude_paths: boolean; page_kinds: PageKind[];
+                bundles: string[]; roles: string[]; languages: string[] } }
+```
+
+- **What a page draws.** The frontend's `SiteShell` (public pages) draws the zones the theme
+  lists; a zone with no piece shows its default (header: the site's name and logo; navigation:
+  the `main` menu; footer: the `footer` menu and the site's name; other zones: nothing). Sidebars
+  appear only in arrangements that have them, as labelled `aside`s; other zones are labelled
+  regions. Pieces are resolved on the server for this page and this viewer (conditions, and each
+  piece's content with the viewer's rights); nothing is decided in the browser.
+- **Stylesheets.** A full page load links the token stylesheet on every themed page and the
+  theme's own stylesheets on every one but `Auth/*` (`<link rel="stylesheet" data-theme-style>`,
+  written by the server after the frontend's own); after client-side visits the frontend keeps
+  exactly those links and removes them in the admin. The theme's rules apply only inside
+  `.corlith-themed`, which `Auth/*` and admin pages never carry.
+- **Files.** `GET /theme-assets/<id>/<fingerprint>/<path>` and `GET /theme-tokens/<id>/<fingerprint>.css`
+  (not Inertia pages): what this site compiled from a running theme, `public, max-age=31536000,
+  immutable`, `nosniff`, `default-src 'none'; sandbox`, `Cross-Origin-Resource-Policy:
+  same-origin`, no cookie; anything else 404.
 
 ### Presentations, entry forms and render trees
 

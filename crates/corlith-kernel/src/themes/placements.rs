@@ -1,0 +1,505 @@
+//! Placements: the site's pieces in zones (`corlith_theme::placements`), stored as
+//! configuration and resolved for one page and one viewer.
+//!
+//! * **Stored** as `theme.placements` (owner `placements.administer`): changed only through the
+//!   authority gate, audited (`theme.placements.update`); what a piece names (a menu, a
+//!   `block` item, a term set, a plugin's piece hook) is checked when saved, and tolerated
+//!   when missing later (the piece is left out).
+//! * **Resolved per viewer**, server-side, after the page cache: each piece shows only what
+//!   the viewer may see — a menu through the same restricted listing as the page's menus, a
+//!   content piece only when the viewer may view the item (`EntityAccess::load`), with its
+//!   field access and presentation, a term list restricted in the query. Visibility conditions
+//!   (paths, page kinds, content types, roles, language) are evaluated here, never in the
+//!   browser. A page's path is its address without the language's URL prefix; its language is
+//!   the request's (`crate::language::RequestLanguage`). Pieces that show content show the
+//!   version the viewer sees in that language, by the same fallback rules as pages
+//!   (`crate::language::translation::shown`), and link with that language's addresses.
+//! * **Cached** only for visitors whose pages are cached (not signed in, nothing deciding per
+//!   request): keyed by the shared change counter, the page and its language, tagged with the placements
+//!   document, never when a piece shows a private file. Signed-in viewers' pieces are resolved
+//!   per request, so a piece one role may see never reaches another from a cache. The pieces
+//!   never enter the page cache itself: they reach a page in its `layout` prop (or, on
+//!   sign-in and error pages, in the `theme` shared prop), both built per response.
+//! * **Plugin pieces** come only from the plugin's own hook `<plugin id>.piece`, called
+//!   directly (the plugin declares it in its manifest), with the piece's name and the page's
+//!   kind and path (never the viewer); the reply is held to a strict, markup-free shape
+//!   (`corlith_theme::placements::check_plugin_reply`), anything else leaves the piece out.
+
+use std::time::Duration;
+
+use corlith_auth::Principal;
+use corlith_cache::{Computed, Tag};
+use corlith_core::{Error, MachineName, Result, ValidationErrors};
+use corlith_entity::{Direction, EntityQuery, SortKey};
+use corlith_theme::placements::{
+    PLACEMENTS_DOCUMENT, PieceSpec, Placement, Placements, check_plugin_reply,
+};
+use corlith_theme::{PageContext, PageKind};
+use serde_json::{Map, Value, json};
+
+use crate::context::AppContext;
+use crate::governance::{Actor, Target};
+use crate::terms::TERM;
+
+/// Place pieces into zones.
+pub const PLACEMENTS_ADMINISTER: &str = "placements.administer";
+/// Audit action.
+pub const PLACEMENTS_UPDATE: &str = "theme.placements.update";
+/// The entity type of custom content pieces.
+pub const BLOCK: &str = "block";
+/// How long anonymous visitors' resolved pieces are kept (an entry of an older change counter
+/// is read by nobody; this lets the backend prune it).
+const PIECES_TTL: Duration = Duration::from_secs(3600);
+
+/// The hook a plugin answers for its pieces: `<plugin id>.piece` (its own namespace).
+pub fn piece_hook(plugin: &MachineName) -> String {
+    format!("{plugin}.piece")
+}
+
+/// The stored placements (none when nothing was saved; a malformed document is logged and
+/// treated as none).
+pub async fn stored(ctx: &AppContext) -> Result<Placements> {
+    Ok(ctx
+        .themes
+        .document::<Placements>(PLACEMENTS_DOCUMENT)
+        .await?
+        .unwrap_or_default())
+}
+
+/// Problems with what `placements` name, on top of their shape (`Placements::check`).
+async fn check_references(ctx: &AppContext, placements: &Placements) -> Result<ValidationErrors> {
+    let mut errors = placements.check();
+    let languages = ctx.languages.settings().await?;
+    let menus: Vec<String> = ctx
+        .paths
+        .menus()
+        .await?
+        .into_iter()
+        .map(|menu| menu.name.to_string())
+        .collect();
+    let installed = ctx.plugins.list().await?;
+    for placement in &placements.placements {
+        let at = format!("placements.{}", placement.id);
+        // A language condition names one of the site's languages (codes are stored lower case).
+        for language in &placement.conditions.languages {
+            if languages.language(&language.to_ascii_lowercase()).is_none() {
+                errors.add(
+                    format!("{at}.conditions.languages"),
+                    format!("`{language}` is not one of the site's languages"),
+                );
+            }
+        }
+        match &placement.piece {
+            PieceSpec::Menu { menu } => {
+                if !menus.iter().any(|known| known == menu.as_str()) {
+                    errors.add(format!("{at}.menu"), format!("`{menu}` is not a menu"));
+                }
+            }
+            PieceSpec::Content { item } => {
+                let found = match uuid::Uuid::parse_str(item) {
+                    Ok(id) => match ctx.entities.get_raw(id).await {
+                        Ok(entity) => entity.entity_type.as_str() == BLOCK,
+                        Err(Error::NotFound(_)) => false,
+                        Err(error) => return Err(error),
+                    },
+                    Err(_) => false,
+                };
+                if !found {
+                    errors.add(
+                        format!("{at}.item"),
+                        "must name an item of the `block` type",
+                    );
+                }
+            }
+            PieceSpec::Terms { set, .. } => {
+                if ctx
+                    .bundles
+                    .get(&MachineName::new(TERM)?, set)
+                    .await
+                    .is_err()
+                {
+                    errors.add(format!("{at}.set"), format!("`{set}` is not a term set"));
+                }
+            }
+            PieceSpec::Plugin { plugin, .. } => {
+                let hook = piece_hook(plugin);
+                let declares = installed.iter().any(|installed| {
+                    &installed.id == plugin
+                        && installed
+                            .manifest
+                            .hooks
+                            .iter()
+                            .any(|declared| declared.name == hook)
+                });
+                if !declares {
+                    errors.add(
+                        format!("{at}.plugin"),
+                        format!(
+                            "`{plugin}` is not an installed plugin that declares the hook `{hook}`"
+                        ),
+                    );
+                }
+            }
+            PieceSpec::Branding { .. } | PieceSpec::Text { .. } | PieceSpec::Listing { .. } => {}
+        }
+    }
+    Ok(errors)
+}
+
+/// Replace the site's placements, as `actor` holding `placements.administer`. Errors keyed
+/// `placements…` (see `Placements::check` and the reference checks). Audited
+/// `theme.placements.update` with the placements before and after.
+pub async fn save(ctx: &AppContext, actor: &Actor, placements: Placements) -> Result<Placements> {
+    check_references(ctx, &placements).await?.into_result()?;
+    let lock = ctx.governance.lock().await?;
+    lock.require(actor, PLACEMENTS_ADMINISTER).await?;
+    let config = ctx.config.on(lock.db());
+    let before = config.get(PLACEMENTS_DOCUMENT).await?;
+    config
+        .set(
+            PLACEMENTS_DOCUMENT,
+            &serde_json::to_value(&placements).map_err(Error::internal)?,
+        )
+        .await?;
+    drop(config);
+    lock.record(
+        actor,
+        PLACEMENTS_UPDATE,
+        Target::config(PLACEMENTS_DOCUMENT),
+        json!({ "before": before, "after": placements }),
+    )
+    .await?;
+    lock.release().await?;
+    Ok(placements)
+}
+
+/// One resolved piece, and whether it may be shared between anonymous visitors.
+struct Resolved {
+    piece: Value,
+    shareable: bool,
+}
+
+fn title(placement: &Placement) -> Value {
+    if placement.title.trim().is_empty() {
+        Value::Null
+    } else {
+        Value::String(placement.title.clone())
+    }
+}
+
+async fn resolve_piece(
+    ctx: &AppContext,
+    principal: &Principal,
+    page: &PageContext<'_>,
+    placement: &Placement,
+    menus: &mut Option<std::collections::BTreeMap<String, Vec<corlith_paths::menu::ResolvedLink>>>,
+) -> Result<Option<Resolved>> {
+    let shared = |piece: Value| {
+        Ok(Some(Resolved {
+            piece,
+            shareable: true,
+        }))
+    };
+    let id = placement.id.as_str();
+    match &placement.piece {
+        PieceSpec::Branding { show_logo } => shared(
+            json!({ "kind": "branding", "id": id, "title": title(placement), "show_logo": show_logo }),
+        ),
+        PieceSpec::Text { text } => {
+            shared(json!({ "kind": "text", "id": id, "title": title(placement), "text": text }))
+        }
+        PieceSpec::Listing { label } => shared(
+            json!({ "kind": "listing", "id": id, "title": title(placement), "label": label }),
+        ),
+        PieceSpec::Menu { menu } => {
+            if menus.is_none() {
+                *menus = Some(crate::paths::resolved_menus(ctx, principal).await?);
+            }
+            let Some(mut links) = menus
+                .as_ref()
+                .and_then(|all| all.get(menu.as_str()))
+                .cloned()
+            else {
+                return Ok(None);
+            };
+            if links.is_empty() {
+                return Ok(None);
+            }
+            // The links carry the page language's addresses: so does the page's own.
+            let languages = ctx.languages.settings().await?;
+            let here = languages.localized_path(page.language, &corlith_paths::encode(page.path));
+            corlith_paths::menu::trail(&mut links, &here, None);
+            shared(json!({
+                "kind": "menu",
+                "id": id,
+                "title": title(placement),
+                "menu": menu,
+                "links": serde_json::to_value(links).map_err(Error::internal)?,
+            }))
+        }
+        PieceSpec::Content { item } => {
+            let Ok(item) = uuid::Uuid::parse_str(item) else {
+                return Ok(None);
+            };
+            // Only for a viewer who may view the item, in the version they see in the page's
+            // language — its translation, a fallback's, else the original — as an item page
+            // shows it (anything else: left out, silently).
+            let stored = match ctx.entities.get_raw(item).await {
+                Ok(stored) if stored.entity_type.as_str() == BLOCK && !stored.is_translation() => {
+                    stored
+                }
+                Ok(_) | Err(Error::NotFound(_)) => return Ok(None),
+                Err(error) => return Err(error),
+            };
+            let entity = match crate::language::translation::shown(
+                ctx,
+                principal,
+                &stored,
+                Some(page.language),
+            )
+            .await
+            {
+                Ok(Some(entity)) => entity,
+                Ok(None) | Err(Error::AccessDenied(_) | Error::Unauthenticated) => {
+                    return Ok(None);
+                }
+                Err(error) => return Err(error),
+            };
+            let bundle = ctx.bundles.get(&entity.entity_type, &entity.bundle).await?;
+            let presented =
+                crate::presented::present(ctx, principal, &entity, &bundle, corlith_display::FULL)
+                    .await?;
+            let fields =
+                std::collections::BTreeMap::from([(entity.id, presented.entity.fields.clone())]);
+            let (markup, urls) =
+                crate::presented::finish(ctx, std::slice::from_ref(&presented.tree), &fields)
+                    .await?;
+            Ok(Some(Resolved {
+                piece: json!({
+                    "kind": "content",
+                    "id": id,
+                    "title": title(placement),
+                    "item": { "id": entity.id, "title": entity.title, "langcode": entity.langcode },
+                    "display": serde_json::to_value(&presented.tree).map_err(Error::internal)?,
+                    "markup": markup,
+                    "media": Value::Object(presented.media.files.clone()),
+                    "urls": urls,
+                }),
+                // A private file is shown only after an access check, per viewer.
+                shareable: !presented.media.private,
+            }))
+        }
+        PieceSpec::Terms { set, limit } => {
+            let query = EntityQuery::new(MachineName::new(TERM)?)
+                .bundle(set.clone())
+                .status(true)
+                .sort(SortKey::Title, Direction::Asc)
+                .limit(u32::from(*limit));
+            let found = ctx.entity_access.query(principal, query).await?;
+            // Each term as the viewer sees it in the page's language, linked in that language.
+            let languages = ctx.languages.settings().await?;
+            let shown = crate::language::translation::localize_in(
+                ctx,
+                principal,
+                found.items,
+                Some(page.language),
+            )
+            .await?;
+            let terms: Vec<Value> = shown
+                .iter()
+                .map(|term| {
+                    let href = languages
+                        .localized_path(page.language, &format!("/term/{}", term.id.hyphenated()));
+                    json!({ "id": term.id, "title": term.title, "href": href })
+                })
+                .collect();
+            if terms.is_empty() {
+                return Ok(None);
+            }
+            shared(json!({ "kind": "terms", "id": id, "title": title(placement), "terms": terms }))
+        }
+        PieceSpec::Plugin { plugin, name } => {
+            let payload = json!({ "name": name, "page": { "kind": page.kind.name(), "path": page.path, "language": page.language } });
+            let reply = match ctx
+                .plugins
+                .call_hook(plugin, &piece_hook(plugin), payload)
+                .await
+            {
+                Ok(reply) => reply,
+                Err(error) => {
+                    tracing::warn!(%error, plugin = %plugin, "a plugin piece failed; it is left out");
+                    return Ok(None);
+                }
+            };
+            let Some(items) = check_plugin_reply(&reply) else {
+                tracing::warn!(plugin = %plugin, "a plugin piece's reply is not the allowed shape; it is left out");
+                return Ok(None);
+            };
+            Ok(Some(Resolved {
+                piece: json!({
+                    "kind": "plugin",
+                    "id": id,
+                    "title": title(placement),
+                    "items": serde_json::to_value(items).map_err(Error::internal)?,
+                }),
+                // Plugins decide per request (and turn page caching off anyway).
+                shareable: false,
+            }))
+        }
+    }
+}
+
+/// The pieces of every zone for `page` and `principal`, by zone name, in order, and whether
+/// the result may be shared between anonymous visitors.
+async fn compute(
+    ctx: &AppContext,
+    principal: &Principal,
+    page: &PageContext<'_>,
+) -> Result<(Map<String, Value>, bool)> {
+    let placements = stored(ctx).await?;
+    let roles: Vec<String> = principal.roles.iter().cloned().collect();
+    let mut zones: Map<String, Value> = Map::new();
+    let mut shareable = true;
+    let mut menus = None;
+    for placement in placements
+        .placements
+        .iter()
+        .filter(|placement| placement.enabled)
+    {
+        if !placement.conditions.matches(page, &roles) {
+            continue;
+        }
+        let Some(resolved) = resolve_piece(ctx, principal, page, placement, &mut menus).await?
+        else {
+            continue;
+        };
+        shareable &= resolved.shareable;
+        if let Value::Array(pieces) = zones
+            .entry(placement.zone.name().to_owned())
+            .or_insert_with(|| Value::Array(Vec::new()))
+        {
+            pieces.push(resolved.piece);
+        }
+    }
+    Ok((zones, shareable))
+}
+
+/// The pieces of every zone for `page` and `principal` (see the module documentation for what
+/// is cached). Never fails a page: a problem is logged and the zones show their defaults.
+pub async fn pieces(ctx: &AppContext, principal: &Principal, page: &PageContext<'_>) -> Value {
+    let result = async {
+        // Error pages answer any address: their pieces are never cached per path (a flood of
+        // unknown addresses must not fill the cache).
+        if page.kind == PageKind::Error || ctx.pages.bypass_reason(principal).is_some() {
+            return Ok::<Value, Error>(Value::Object(compute(ctx, principal, page).await?.0));
+        }
+        let epoch = crate::plugins::decision_epoch(&ctx.db).await?;
+        let key = format!(
+            "pieces:anonymous:e{epoch}:{}:{}:{}:{}",
+            page.kind.name(),
+            page.bundle.unwrap_or_default(),
+            page.language,
+            page.path
+        );
+        let tags = vec![
+            Tag::config(PLACEMENTS_DOCUMENT)?,
+            crate::pages::authority_tag()?,
+        ];
+        let cached = ctx
+            .paths
+            .bin()
+            .get_or_compute_json(&key, || async {
+                let (zones, shareable) = compute(ctx, principal, page).await?;
+                Ok(Computed {
+                    // Not shareable (a private file): not stored, computed again next time.
+                    value: shareable.then_some(Value::Object(zones)),
+                    ttl: Some(PIECES_TTL),
+                    tags,
+                })
+            })
+            .await;
+        match cached {
+            Ok(Some(value)) => Ok(value),
+            Ok(None) => Ok(Value::Object(compute(ctx, principal, page).await?.0)),
+            Err(error) => {
+                tracing::warn!(%error, "the pieces cache failed; resolving directly");
+                Ok(Value::Object(compute(ctx, principal, page).await?.0))
+            }
+        }
+    }
+    .await;
+    match result {
+        Ok(value) => value,
+        Err(error) => {
+            tracing::warn!(%error, "the pieces of this page could not be resolved; the zones show their defaults");
+            json!({})
+        }
+    }
+}
+
+/// A page context for `kind` at `path` (lower case, without query and without the language's
+/// URL prefix) showing an item of `bundle`, in `language`.
+pub fn page_context<'a>(
+    path: &'a str,
+    kind: PageKind,
+    bundle: Option<&'a str>,
+    language: &'a str,
+) -> PageContext<'a> {
+    PageContext {
+        path,
+        kind,
+        bundle,
+        language,
+    }
+}
+
+/// The pieces of a public page with a layout (home, item, term pages and previews).
+pub(crate) async fn for_layout(
+    ctx: &AppContext,
+    principal: &Principal,
+    page: crate::paths::LayoutPage<'_>,
+) -> Result<Value> {
+    use crate::paths::LayoutPage;
+    let (code, _) = crate::language::translation::now(ctx).await?;
+    let code = code.as_str();
+    Ok(match page {
+        LayoutPage::Home => {
+            pieces(
+                ctx,
+                principal,
+                &page_context("/", PageKind::Home, None, code),
+            )
+            .await
+        }
+        LayoutPage::Page { path, .. } => {
+            let path = path.to_lowercase();
+            // Term pages; the preview of an item not saved yet is an item page.
+            let kind = if path.starts_with("/term/") {
+                PageKind::Term
+            } else {
+                PageKind::Item
+            };
+            pieces(ctx, principal, &page_context(&path, kind, None, code)).await
+        }
+        LayoutPage::Entity { entity } => {
+            let bundle = entity.get("bundle").and_then(Value::as_str);
+            let id = entity
+                .get("id")
+                .and_then(Value::as_str)
+                .and_then(|id| uuid::Uuid::parse_str(id).ok());
+            // The item's address in the page's language (as the visitor reached it).
+            let path = match id {
+                Some(id) => crate::paths::item_address(ctx, id, code)
+                    .await?
+                    .to_lowercase(),
+                None => "/".to_owned(),
+            };
+            pieces(
+                ctx,
+                principal,
+                &page_context(&path, PageKind::Item, bundle, code),
+            )
+            .await
+        }
+    })
+}

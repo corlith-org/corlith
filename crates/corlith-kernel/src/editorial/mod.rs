@@ -431,6 +431,7 @@ mod tests {
     #[test]
     fn schema_renders_on_every_dialect() {
         for dialect in [Dialect::Postgres, Dialect::MySql, Dialect::Sqlite] {
+            // Two tables and four indexes, then the schedule's base revision.
             assert_eq!(render(MIGRATIONS, dialect).expect("valid").len(), 7);
         }
     }

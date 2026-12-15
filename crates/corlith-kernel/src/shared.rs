@@ -18,7 +18,7 @@ use crate::principal;
 pub const HOOK_PAGE_PROPS: &str = "page.props";
 
 /// Keys handlers cannot replace.
-const CORE_KEYS: [&str; 3] = ["site", "auth", "menu"];
+const CORE_KEYS: [&str; 4] = ["site", "auth", "menu", "language"];
 /// Keys the HTTP layer fills in after the shared props (validation errors, old input,
 /// flash). It only adds its own value when the key is absent, so a handler supplying one
 /// would shadow the real value: handlers can never supply them.
@@ -26,7 +26,9 @@ pub const FRAMEWORK_KEYS: [&str; 3] = ["errors", "old", "flash"];
 
 /// Every key the shared props and the HTTP layer own: no page may set one either (enforced
 /// by the HTTP layer, [`SharedProps::owned_keys`]; tenth review A17).
-pub const OWNED_KEYS: [&str; 6] = ["site", "auth", "menu", "errors", "old", "flash"];
+pub const OWNED_KEYS: [&str; 8] = [
+    "site", "auth", "menu", "language", "errors", "old", "flash", "theme",
+];
 
 /// Page-contract keys (docs/PAGES.md) that the public pages' shared components read and
 /// that some pages omit (`Error` has no `layout`): a `page.props` handler supplying one would
@@ -58,6 +60,35 @@ pub fn auth_prop(principal: &Principal) -> Value {
     })
 }
 
+/// The `language` shared prop: the language the page is in (`code`, `name`, `dir`, what
+/// chose it) and the enabled languages (for the admin's choice of language).
+pub async fn language_prop(ctx: &AppContext, parts: &Parts) -> Result<Value> {
+    let language = parts
+        .extensions
+        .get::<crate::language::RequestLanguage>()
+        .cloned()
+        .unwrap_or_default();
+    let settings = ctx.languages.settings().await?;
+    let enabled: Vec<Value> = settings
+        .enabled()
+        .map(|language| {
+            json!({
+                "code": language.code,
+                "name": language.name,
+                "dir": language.direction.as_str(),
+            })
+        })
+        .collect();
+    Ok(json!({
+        "code": language.code,
+        "name": language.name,
+        "dir": language.direction.as_str(),
+        "source": language.source,
+        "default": settings.default,
+        "enabled": enabled,
+    }))
+}
+
 /// [`SharedProps`] backed by the application context.
 #[derive(Debug, Clone)]
 pub struct KernelSharedProps {
@@ -73,11 +104,30 @@ impl KernelSharedProps {
 #[async_trait]
 impl SharedProps for KernelSharedProps {
     async fn shared(&self, parts: &Parts) -> Result<Map<String, Value>> {
+        self.build(parts, None).await
+    }
+
+    async fn shared_for(&self, parts: &Parts, component: &str) -> Result<Map<String, Value>> {
+        self.build(parts, Some(component)).await
+    }
+
+    fn owned_keys(&self) -> &'static [&'static str] {
+        &OWNED_KEYS
+    }
+}
+
+impl KernelSharedProps {
+    /// The shared props of a page of `component` (when known).
+    async fn build(&self, parts: &Parts, component: Option<&str>) -> Result<Map<String, Value>> {
         let principal = principal::resolve(&self.ctx, parts).await?;
         let site = self.ctx.site().await?;
         let mut core = Map::new();
         core.insert("site".to_owned(), json!({ "name": site.name }));
         core.insert("menu".to_owned(), json!(self.ctx.menu.tree(&principal)));
+        core.insert(
+            "language".to_owned(),
+            language_prop(&self.ctx, parts).await?,
+        );
         // Handlers only add props: they are not shown who the visitor is (`auth` is added
         // after them, like every core key).
         let filtered = self
@@ -106,10 +156,40 @@ impl SharedProps for KernelSharedProps {
                 props.insert(key.to_owned(), value);
             }
         }
+        // The theme of every page but the admin's: the site's, or this session's preview
+        // (only the kernel decides it; handlers never see or set it).
+        // The address as asked for, without a language's URL prefix (`/fr/admin` is the admin).
+        let path = crate::language::resolve::page_path(parts);
+        if crate::themes::themed_path(&path) {
+            let mut theme = crate::themes::prop(&self.ctx, parts, &principal).await;
+            // Sign-in and error pages have no `layout`: their zones' pieces come with the theme.
+            if let Some(kind) = component
+                .and_then(corlith_theme::PageKind::of_component)
+                .filter(|kind| {
+                    matches!(
+                        kind,
+                        corlith_theme::PageKind::Account | corlith_theme::PageKind::Error
+                    )
+                })
+                && let Value::Object(theme) = &mut theme
+            {
+                let path = path.to_lowercase();
+                let language = parts
+                    .extensions
+                    .get::<crate::language::RequestLanguage>()
+                    .cloned()
+                    .unwrap_or_default();
+                let page =
+                    crate::themes::placements::page_context(&path, kind, None, &language.code);
+                theme.insert(
+                    "pieces".to_owned(),
+                    crate::themes::placements::pieces(&self.ctx, &principal, &page).await,
+                );
+            }
+            props.insert("theme".to_owned(), theme);
+        } else {
+            props.remove("theme");
+        }
         Ok(props)
-    }
-
-    fn owned_keys(&self) -> &'static [&'static str] {
-        &OWNED_KEYS
     }
 }

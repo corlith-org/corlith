@@ -1,0 +1,304 @@
+import { screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, describe, expect, it } from "vitest";
+import { AdminLayout } from "../layouts/AdminLayout";
+import { BUILT_IN_THEME } from "../lib/theme";
+import { ANONYMOUS, renderWithPage, spyVisits, visit } from "../test/harness";
+import type { Layout, NavLink, Piece, ThemeProp } from "../types/contract";
+import { menuLinks, PieceView } from "./Pieces";
+import { SiteShell } from "./SiteShell";
+
+function nav(id: string, title: string): NavLink {
+  return { id, title, href: `/${id}`, external: false, active: false, in_trail: false, children: [] };
+}
+
+const LAYOUT: Layout = {
+  canonical_url: "https://example.com/",
+  menus: { main: [nav("about", "About")], footer: [nav("privacy", "Privacy")] },
+  breadcrumbs: [],
+  meta: { title: "", description: "", noindex: false, og: { title: "", description: "", type: "website", url: "", site_name: "" } },
+};
+
+function theme(overrides: Partial<ThemeProp> = {}): ThemeProp {
+  return {
+    ...BUILT_IN_THEME,
+    id: "harbour",
+    version: "1.0.0",
+    stylesheets: ["/theme-assets/harbour/0123456789abcdef/theme.css"],
+    tokens: "/theme-tokens/harbour/0123456789abcdef.css",
+    classes: ["theme-density-compact"],
+    zones: ["announcement", "header", "navigation", "feature", "before_content", "after_content", "sidebar_start", "sidebar_end", "footer"],
+    arrangements: { home: "single", item: "sidebar_end", term: "two_sidebars", error: "single", account: "single" },
+    ...overrides,
+  };
+}
+
+function styles(): (string | null)[] {
+  return Array.from(document.head.querySelectorAll("link[data-theme-style]")).map((link) => link.getAttribute("href"));
+}
+
+afterEach(() => {
+  document.head.querySelectorAll("link").forEach((link) => {
+    link.remove();
+  });
+});
+
+describe("SiteShell", () => {
+  it("draws the built-in look without a theme: branding, main menu, footer", () => {
+    renderWithPage(<SiteShell kind="home">Body</SiteShell>, { auth: ANONYMOUS, layout: LAYOUT });
+    const root = document.querySelector(".corlith-site");
+    expect(root).not.toHaveClass("corlith-themed");
+    expect(root).toHaveAttribute("data-arrangement", "single");
+    const banner = within(screen.getByRole("banner"));
+    expect(banner.getByRole("link", { name: "Test Site" })).toHaveAttribute("href", "/");
+    expect(banner.getByRole("navigation", { name: "Main" })).toHaveTextContent("About");
+    expect(banner.getByRole("link", { name: "Log in" })).toBeInTheDocument();
+    expect(within(screen.getByRole("contentinfo")).getByRole("navigation", { name: "Footer" })).toHaveTextContent("Privacy");
+    expect(screen.getByRole("main")).toHaveTextContent("Body");
+    expect(screen.getByRole("link", { name: "Skip to main content" })).toHaveAttribute("href", "#main");
+    expect(styles()).toEqual([]);
+  });
+
+  it("applies a theme: its classes, arrangement, stylesheets and logo", () => {
+    renderWithPage(<SiteShell kind="item">Body</SiteShell>, {
+      layout: LAYOUT,
+      theme: theme({ logo: { url: "/files/1", width: 40, height: 20 } }),
+    });
+    const root = document.querySelector(".corlith-site");
+    expect(root).toHaveClass("corlith-themed", "theme-density-compact");
+    expect(root).toHaveAttribute("data-kind", "item");
+    expect(root).toHaveAttribute("data-arrangement", "sidebar_end");
+    expect(styles()).toEqual(["/theme-tokens/harbour/0123456789abcdef.css", "/theme-assets/harbour/0123456789abcdef/theme.css"]);
+    const logo = document.querySelector(".site-branding__logo");
+    expect(logo).toHaveAttribute("src", "/files/1");
+    expect(logo).toHaveAttribute("alt", "");
+    // Zones without pieces show nothing (no empty landmarks).
+    expect(screen.queryByRole("complementary")).not.toBeInTheDocument();
+    expect(screen.queryByRole("region")).not.toBeInTheDocument();
+  });
+
+  it("keeps a theme's stylesheets and scope off credential pages", () => {
+    renderWithPage(<SiteShell kind="account">Form</SiteShell>, {
+      auth: ANONYMOUS,
+      theme: theme({ account_tokens: "/theme-tokens/harbour/fedcba9876543210.css" }),
+    });
+    const root = document.querySelector(".corlith-site");
+    expect(root).not.toHaveClass("corlith-themed");
+    expect(root).toHaveClass("theme-density-compact");
+    // Only the colours-only token sheet: no theme font on a credential page (thirteenth review D9).
+    expect(styles()).toEqual(["/theme-tokens/harbour/fedcba9876543210.css"]);
+    expect(screen.queryByRole("link", { name: "Log in" })).not.toBeInTheDocument();
+    expect(screen.getByRole("main")).toHaveClass("site-main--account");
+  });
+
+  it("removes theme stylesheets in the admin", () => {
+    renderWithPage(<SiteShell kind="home">Body</SiteShell>, { theme: theme() });
+    expect(styles()).toHaveLength(2);
+    renderWithPage(<AdminLayout>Admin</AdminLayout>, {});
+    expect(styles()).toEqual([]);
+  });
+
+  it("announces a preview and ends it", async () => {
+    const visits = spyVisits();
+    renderWithPage(<SiteShell kind="home">Body</SiteShell>, { theme: theme({ preview: true }) });
+    expect(screen.getByText(/You are previewing the theme harbour/)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "End preview" }));
+    expect(visit(visits)).toMatchObject({ url: "/admin/themes/preview", method: "delete" });
+  });
+
+  it("places pieces into zones, sidebars only where the arrangement has them", () => {
+    const text = (id: string, title: string | null, body: string): Piece => ({ kind: "text", id, title, text: body });
+    const pieces: ThemeProp["pieces"] = {
+      announcement: [text("a", null, "Closed on Monday")],
+      header: [{ kind: "branding", id: "b", title: null, show_logo: false }],
+      navigation: [{ kind: "menu", id: "m", title: "Sections", menu: "main", links: [nav("news", "News")] }],
+      feature: [text("f", "Welcome", "Hello")],
+      before_content: [text("bc", "Before", "Up")],
+      after_content: [text("ac", "After", "Down")],
+      sidebar_start: [text("ss", "Start", "Left")],
+      sidebar_end: [text("se", "End", "Right")],
+      footer: [text("ft", "Contact", "Write to us")],
+    };
+    const { unmount } = renderWithPage(<SiteShell kind="term">Body</SiteShell>, { layout: LAYOUT, theme: theme({ pieces, logo: { url: "/files/1", width: null, height: null } }) });
+    expect(screen.getByRole("region", { name: "Announcement" })).toHaveTextContent("Closed on Monday");
+    expect(screen.getByRole("region", { name: "Feature" })).toHaveTextContent("Hello");
+    expect(screen.getByRole("navigation", { name: "Sections" })).toHaveTextContent("News");
+    expect(screen.queryByRole("navigation", { name: "Main" })).not.toBeInTheDocument();
+    expect(document.querySelector(".site-branding__logo")).toBeNull();
+    expect(screen.getByRole("complementary", { name: "Start sidebar" })).toHaveTextContent("Left");
+    expect(screen.getByRole("complementary", { name: "End sidebar" })).toHaveTextContent("Right");
+    const main = screen.getByRole("main");
+    expect(main).toHaveTextContent(/Up.*Body.*Down/);
+    expect(within(main).getByRole("region", { name: "Before content" })).toBeInTheDocument();
+    expect(within(main).getByRole("region", { name: "After content" })).toBeInTheDocument();
+    expect(within(screen.getByRole("contentinfo")).getByRole("heading", { name: "Contact" })).toBeInTheDocument();
+    expect(screen.queryByText("Privacy")).not.toBeInTheDocument();
+    unmount();
+    // The single arrangement has no sidebars; a theme without a zone shows none of its pieces.
+    renderWithPage(<SiteShell kind="home">Body</SiteShell>, { theme: theme({ pieces, zones: ["header", "footer"] }) });
+    expect(screen.queryByRole("complementary")).not.toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Announcement" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("navigation", { name: "Sections" })).not.toBeInTheDocument();
+  });
+
+  it("takes a page's pieces from its layout before the theme's", () => {
+    renderWithPage(<SiteShell kind="home">Body</SiteShell>, {
+      layout: { ...LAYOUT, zones: { feature: [{ kind: "text", id: "from-layout", title: "From the layout", text: "x" }] } },
+      theme: theme({ pieces: { feature: [{ kind: "text", id: "from-theme", title: "From the theme", text: "y" }] } }),
+    });
+    expect(screen.getByRole("heading", { name: "From the layout" })).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "From the theme" })).not.toBeInTheDocument();
+  });
+
+  it("drops the header and footer zones a theme does not have, keeping the landmarks", () => {
+    renderWithPage(<SiteShell kind="home">Body</SiteShell>, { layout: LAYOUT, theme: theme({ zones: [] }) });
+    expect(screen.getByRole("banner")).not.toHaveAttribute("data-zone");
+    expect(screen.queryByRole("link", { name: "Test Site" })).not.toBeInTheDocument();
+    expect(screen.getByRole("contentinfo")).toHaveTextContent("Test Site");
+  });
+});
+
+describe("PieceView", () => {
+  const show = (piece: Piece) => renderWithPage(<PieceView piece={piece} site="Test Site" logo={null} />);
+
+  it("renders every kind as text, never markup", () => {
+    show({ kind: "text", id: "t", title: "<b>Title</b>", text: "<script>alert(1)</script>" });
+    expect(screen.getByRole("heading", { name: "<b>Title</b>" })).toBeInTheDocument();
+    expect(screen.getByText("<script>alert(1)</script>")).toBeInTheDocument();
+    expect(document.querySelector("section script")).toBeNull();
+  });
+
+  it("links terms on this site through Inertia, others only when http(s)", () => {
+    show({
+      kind: "terms",
+      id: "t",
+      title: null,
+      terms: [
+        { id: "1", title: "Local", href: "/term/1" },
+        { id: "2", title: "Remote", href: "https://example.org/x" },
+        { id: "3", title: "Script", href: "javascript:alert(1)" },
+        { id: "4", title: "Protocol relative", href: "//evil.example/" },
+      ],
+    });
+    expect(screen.getByRole("link", { name: "Local" })).toHaveAttribute("href", "/term/1");
+    expect(screen.getByRole("link", { name: "Remote" })).toHaveAttribute("rel", "noopener noreferrer nofollow");
+    expect(screen.queryByRole("link", { name: "Script" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Protocol relative" })).not.toBeInTheDocument();
+    expect(screen.getByText("Script")).toBeInTheDocument();
+  });
+
+  it("shows listings, plugin items and content pieces", () => {
+    const { unmount } = show({ kind: "listing", id: "l", title: "Latest", label: "" });
+    expect(screen.getByText("A listing will be shown here.")).toBeInTheDocument();
+    unmount();
+    const second = show({ kind: "listing", id: "l", title: null, label: "Recent news" });
+    expect(screen.getByText("Recent news")).toBeInTheDocument();
+    second.unmount();
+    const third = show({ kind: "plugin", id: "p", title: "Events", items: [{ text: "Fair", href: "/events/1" }, { text: "Plain", href: null }] });
+    expect(screen.getByRole("link", { name: "Fair" })).toHaveAttribute("href", "/events/1");
+    expect(screen.getByText("Plain")).toBeInTheDocument();
+    third.unmount();
+    show({
+      kind: "content",
+      id: "c",
+      title: null,
+      item: { id: "i", title: "About us" },
+      display: {
+        entity_type: "block",
+        bundle: "basic",
+        id: "i",
+        presentation: "full",
+        items: [{ kind: "field", key: "body", field: "body", label: "Body", label_position: "none", multiple: false, values: [{ kind: "text", text: "We make things." }] }],
+      },
+      markup: {},
+      media: {},
+      urls: {},
+    });
+    expect(screen.getByRole("region", { name: "About us" })).toHaveTextContent("We make things.");
+  });
+
+  it("renders branding with and without the logo, and menus", () => {
+    const { unmount } = renderWithPage(<PieceView piece={{ kind: "branding", id: "b", title: null, show_logo: true }} site="Test Site" logo={{ url: "/files/9", width: null, height: null }} />);
+    expect(document.querySelector("img")).toHaveAttribute("src", "/files/9");
+    unmount();
+    show({ kind: "menu", id: "m", title: null, menu: "footer", links: [nav("x", "X")] });
+    expect(screen.getByRole("navigation", { name: "footer" })).toHaveTextContent("X");
+  });
+
+  it("ignores unknown kinds and menus that do not exist", () => {
+    const { container } = show({ kind: "unknown", id: "u", title: null } as unknown as Piece);
+    expect(container).toBeEmptyDOMElement();
+    expect(menuLinks(undefined, "main")).toEqual([]);
+    expect(menuLinks({ main: [] }, "constructor")).toEqual([]);
+  });
+});
+
+describe("SiteShell and languages", () => {
+  const french = {
+    code: "fr",
+    name: "Français",
+    dir: "ltr" as const,
+    source: "url" as const,
+    default: "en",
+    enabled: [
+      { code: "en", name: "English", dir: "ltr" as const },
+      { code: "ar", name: "العربية", dir: "rtl" as const },
+      { code: "fr", name: "Français", dir: "ltr" as const },
+    ],
+  };
+
+  afterEach(() => {
+    document.documentElement.removeAttribute("dir");
+    document.documentElement.lang = "en";
+  });
+
+  it("gives credential pages the page's lang and dir, and only the colours-only token stylesheet", () => {
+    renderWithPage(<SiteShell kind="account">Form</SiteShell>, {
+      auth: ANONYMOUS,
+      theme: theme({ account_tokens: "/theme-tokens/harbour/fedcba9876543210.css" }),
+      language: { ...french, code: "ar", name: "العربية", dir: "rtl" },
+    });
+    expect(document.documentElement.lang).toBe("ar");
+    expect(document.documentElement.dir).toBe("rtl");
+    // Never the full token sheet with the theme's fonts (thirteenth review D9).
+    expect(styles()).toEqual(["/theme-tokens/harbour/fedcba9876543210.css"]);
+  });
+
+  it("shows the language switcher in the themed header", () => {
+    renderWithPage(<SiteShell kind="home">Body</SiteShell>, {
+      auth: ANONYMOUS,
+      theme: theme(),
+      language: french,
+      layout: {
+        ...LAYOUT,
+        languages: [
+          { code: "en", name: "English", dir: "ltr", href: "/", current: false, available: true },
+          { code: "fr", name: "Français", dir: "ltr", href: "/fr", current: true, available: true },
+        ],
+      },
+    });
+    const switcher = within(within(screen.getByRole("banner")).getByRole("navigation", { name: "Languages" }));
+    expect(switcher.getByRole("link", { name: "English" })).toHaveAttribute("hreflang", "en");
+    expect(document.documentElement.lang).toBe("fr");
+  });
+
+  it("marks a content piece shown in a fallback language with that language", () => {
+    const piece = (langcode: string): Piece => ({
+      kind: "content",
+      id: "c",
+      title: null,
+      item: { id: "i", title: "Opening hours", langcode },
+      display: { entity_type: "block", bundle: "basic", id: "i", presentation: "full", items: [] },
+      markup: {},
+      media: {},
+      urls: {},
+    });
+    const fallback = renderWithPage(<PieceView piece={piece("ar")} site="S" logo={null} />, { language: french });
+    const marked = document.querySelector(".piece-content");
+    expect(marked).toHaveAttribute("lang", "ar");
+    expect(marked).toHaveAttribute("dir", "rtl");
+    fallback.unmount();
+    renderWithPage(<PieceView piece={piece("fr")} site="S" logo={null} />, { language: french });
+    expect(document.querySelector(".piece-content")).not.toHaveAttribute("lang");
+  });
+});

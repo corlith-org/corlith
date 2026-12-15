@@ -6,7 +6,8 @@
 //!
 //! For every entity type: `<type>.view_published`, `<type>.view_unpublished`. For every
 //! bundle: `<type>.<bundle>.create`, `.edit_own`, `.edit_any`, `.delete_own`,
-//! `.delete_any`. They are declared by provider [`PERMISSION_PROVIDER`], at boot and
+//! `.delete_any`, `.translate_own`, `.translate_any`. They are declared by provider
+//! [`PERMISSION_PROVIDER`], at boot and
 //! whenever a bundle is created, renamed or deleted (a deleted bundle's grants are
 //! revoked; a renamed bundle's grants move with it).
 //!
@@ -31,6 +32,32 @@
 //! as well as from lists); then the access hooks ([`access_hooks`]) run, *deny wins*:
 //! every handler is called, and a reply with `allowed: false` or a failing handler denies.
 //! No handler can turn a refusal into an allow.
+//!
+//! # Translations: decided on the original as well
+//!
+//! A translation is a version of an item, not an item of its own (thirteenth review D1, D2,
+//! D3, D5, D23). Every decision on a translation is made on its original as well as on the
+//! translation, for the same principal, and a refusal on either wins:
+//!
+//! * the principal must be able to **view the original** — role permissions, the restricted
+//!   query and the access hooks, exactly as for the original itself — whatever is done to the
+//!   translation. So a translation is never visible, editable or completed where its original
+//!   is not: unpublishing (or deleting) an original takes its translations out of public view
+//!   at once, and a translator sees nothing of an unpublished original, its translations
+//!   included, unless they may view unpublished items (`<type>.view_unpublished`, or edit or
+//!   delete rights on the original). Sites whose translators work before publication grant
+//!   them `<type>.view_unpublished`.
+//! * changing, adding or deleting a translation is **a change of the item**: the original's
+//!   own `update` access hooks are asked (deny wins), as well as the hooks for the translation.
+//! * the access hooks of a translation receive `original` (the original as stored) besides
+//!   `entity` (the translation as stored, with its `langcode`), so a module keyed on an item's
+//!   id or its shared values can decide.
+//! * "own" (`edit_own`, `delete_own`, `translate_own`) is decided by the **original's current
+//!   owner**, never by the owner copied into the translation when it was made.
+//! * only someone who may **edit the original** may publish a translation of an unpublished
+//!   original (a translation published that way shows once the original is published).
+//! * in lists, a translation row is returned only when its original passes the same
+//!   restrictions ([`corlith_entity::Restriction`]).
 //!
 //! # Deleting
 //!
@@ -92,8 +119,36 @@ pub enum Operation {
 }
 
 /// Per-bundle actions, in declaration order.
-pub const BUNDLE_ACTIONS: [&str; 5] =
-    ["create", "edit_own", "edit_any", "delete_own", "delete_any"];
+pub const BUNDLE_ACTIONS: [&str; 7] = [
+    "create",
+    "edit_own",
+    "edit_any",
+    "delete_own",
+    "delete_any",
+    "translate_own",
+    "translate_any",
+];
+
+/// `language.<key>.translate`: translating into the language `langcode` (with a bundle's
+/// `translate_own` / `translate_any`). The key is the code with `-` as `_` (codes are lower
+/// case and never contain `_`, so the key names one code).
+pub fn translate_permission(langcode: &str) -> String {
+    format!(
+        "{}.{}.translate",
+        crate::language::PERMISSION_PREFIX,
+        crate::language::code::key(langcode)
+    )
+}
+
+/// The language a [`translate_permission`] names, if `permission` is one.
+pub fn translated_language(permission: &str) -> Option<String> {
+    permission
+        .strip_prefix(crate::language::PERMISSION_PREFIX)?
+        .strip_prefix('.')?
+        .strip_suffix(".translate")
+        .filter(|key| !key.is_empty() && !key.contains('.'))
+        .map(|key| key.replace('_', "-"))
+}
 
 /// `<type>.<bundle>.<action>`.
 pub fn bundle_permission(entity_type: &str, bundle: &str, action: &str) -> String {
@@ -135,6 +190,8 @@ pub fn bundle_permissions(bundle: &Bundle) -> Vec<Permission> {
         "edit any",
         "delete own",
         "delete any",
+        "translate own",
+        "translate any",
     ];
     BUNDLE_ACTIONS
         .iter()
@@ -187,10 +244,13 @@ impl<'a> Target<'a> {
 /// this entity type only). Handlers of other modules and plugins see it too.
 pub fn query_context(principal: &Principal, entity_type: &MachineName) -> Value {
     let prefix = format!("{entity_type}.");
+    // The languages one may translate into decide which translations one may see too.
     let permissions: Vec<&String> = principal
         .permissions
         .iter()
-        .filter(|permission| permission.starts_with(&prefix))
+        .filter(|permission| {
+            permission.starts_with(&prefix) || translated_language(permission).is_some()
+        })
         .collect();
     json!({
         "kind": "principal",
@@ -251,14 +311,28 @@ impl Grants {
     }
 
     /// Whether role permissions allow `operation` on `target`.
+    ///
+    /// A translation (a row whose `translation_of` names an original) is the item in one
+    /// language: whoever may edit or delete the item may edit or delete it, and so may a
+    /// translator of that language ([`can_translate`](Self::can_translate)), who may also see
+    /// it. A translator never gains anything on the original.
     pub fn permitted(&self, operation: Operation, target: &Target<'_>) -> bool {
         let (entity_type, bundle) = (target.entity_type.as_str(), target.bundle.as_str());
         let can = |action: &str| self.can(&bundle_permission(entity_type, bundle, action));
         let own = self.account.is_some() && self.account == target.owner;
+        let translator = target.entity.is_some_and(|entity| {
+            entity.is_translation()
+                && self.can_translate(
+                    target.entity_type,
+                    target.bundle,
+                    target.owner,
+                    &entity.langcode,
+                )
+        });
         match operation {
             Operation::Create => can("create"),
-            Operation::Update => can("edit_any") || (own && can("edit_own")),
-            Operation::Delete => can("delete_any") || (own && can("delete_own")),
+            Operation::Update => can("edit_any") || (own && can("edit_own")) || translator,
+            Operation::Delete => can("delete_any") || (own && can("delete_own")) || translator,
             // Whoever may edit or delete an item may also see it (so it can be listed).
             Operation::View => {
                 self.can(&view_permission(entity_type, false))
@@ -266,8 +340,39 @@ impl Grants {
                     || can("edit_any")
                     || can("delete_any")
                     || (own && (can("edit_own") || can("delete_own")))
+                    || translator
             }
         }
+    }
+
+    /// Whether these grants translate items of `bundle` owned by `owner` into `langcode`: the
+    /// bundle's `translate_any` (or `translate_own` for one's own items) and the language's
+    /// [`translate_permission`].
+    pub fn can_translate(
+        &self,
+        entity_type: &MachineName,
+        bundle: &MachineName,
+        owner: Option<Uuid>,
+        langcode: &str,
+    ) -> bool {
+        let can = |action: &str| {
+            self.can(&bundle_permission(
+                entity_type.as_str(),
+                bundle.as_str(),
+                action,
+            ))
+        };
+        let own = self.account.is_some() && self.account == owner;
+        (can("translate_any") || (own && can("translate_own")))
+            && self.can(&translate_permission(langcode))
+    }
+
+    /// The languages these grants translate into (from the held [`translate_permission`]s).
+    fn translated_languages(&self) -> Vec<String> {
+        self.permissions
+            .iter()
+            .filter_map(|permission| translated_language(permission))
+            .collect()
     }
 
     /// The set form of [`permitted`](Self::permitted) for viewing entities of
@@ -291,6 +396,7 @@ impl Grants {
                 |action: &str| self.can(&bundle_permission(entity_type, bundle.as_str(), action));
             if can("edit_any") || can("delete_any") {
                 visible.push(Restriction::Bundles(vec![bundle.clone()]));
+                continue;
             } else if let Some(account) = self.account
                 && (can("edit_own") || can("delete_own"))
             {
@@ -298,6 +404,27 @@ impl Grants {
                     Restriction::Bundles(vec![bundle.clone()]),
                     Restriction::Owner(account),
                 ]));
+            }
+            // A translator sees the translations into their languages (`permitted`'s set form;
+            // the original must be visible as well, which the entity query adds).
+            let languages = self.translated_languages();
+            if self.admin || languages.is_empty() {
+                continue;
+            }
+            let translations = vec![
+                Restriction::Bundles(vec![bundle.clone()]),
+                Restriction::Translation(true),
+                Restriction::Langcodes(languages),
+            ];
+            if can("translate_any") {
+                visible.push(Restriction::AllOf(translations));
+            } else if let Some(account) = self.account
+                && can("translate_own")
+            {
+                // "Own" is the original's current owner (thirteenth review D23).
+                let mut own = translations;
+                own.push(Restriction::Original(Box::new(Restriction::Owner(account))));
+                visible.push(Restriction::AllOf(own));
             }
         }
         // An empty `any_of` matches nothing.
@@ -359,6 +486,11 @@ struct Inner {
     sync: Arc<tokio::sync::Mutex<()>>,
     /// The plugins whose capabilities authorize plugin deletes ([`Self::attach_plugins`]).
     plugins: OnceLock<Weak<Plugins>>,
+    /// The site's languages: new items are written in the site language
+    /// ([`Self::attach_languages`]).
+    languages: OnceLock<crate::language::LanguageService>,
+    /// The entry forms: a revert writes only what the form offers ([`Self::attach_display`]).
+    display: OnceLock<crate::display::DisplayService>,
 }
 
 impl EntityAccess {
@@ -376,6 +508,8 @@ impl EntityAccess {
                 entities,
                 sync: Arc::new(tokio::sync::Mutex::new(())),
                 plugins: OnceLock::new(),
+                languages: OnceLock::new(),
+                display: OnceLock::new(),
             }),
         }
     }
@@ -431,6 +565,17 @@ impl EntityAccess {
     /// on).
     pub(crate) fn attach_plugins(&self, plugins: &Arc<Plugins>) {
         let _ = self.inner.plugins.set(Arc::downgrade(plugins));
+    }
+
+    /// Write new items in the site language of `languages` (set once, when the application is
+    /// built; without it new items are `und`).
+    pub(crate) fn attach_languages(&self, languages: crate::language::LanguageService) {
+        let _ = self.inner.languages.set(languages);
+    }
+
+    /// Hold reverts to the entry form's offer (set once, when the application is built).
+    pub(crate) fn attach_display(&self, display: crate::display::DisplayService) {
+        let _ = self.inner.display.set(display);
     }
 
     /// Whether plugin `plugin` runs with `entity:write:<entity_type>` granted.
@@ -490,10 +635,27 @@ impl EntityAccess {
             .and_then(|id| Uuid::parse_str(id).ok())
             .ok_or_else(|| Error::access_denied("delete of an unidentified entity"))?;
         let entity = self.inner.entities.get_raw(id).await?;
-        let target = Target::entity(&entity);
+        let mut target = Target::entity(&entity);
+        // A translation's "own" is its original's owner (thirteenth review D23).
+        let original = match entity.translation_of {
+            Some(original) => match self.inner.entities.get_raw(original).await {
+                Ok(original) => Some(original),
+                Err(Error::NotFound(_)) => None,
+                Err(error) => return Err(error),
+            },
+            None => None,
+        };
+        if let Some(original) = &original {
+            target.owner = original.owner_id;
+        }
         if grants.permitted(Operation::Delete, &target)
             && self
-                .hooks_allow(Operation::Delete, &target, context_class(context))
+                .hooks_allow(
+                    Operation::Delete,
+                    &target,
+                    original.as_ref(),
+                    context_class(context),
+                )
                 .await
         {
             return Ok(());
@@ -732,11 +894,13 @@ impl EntityAccess {
     /// The access hooks, deny wins: every handler of every scope runs; a reply with
     /// `allowed: false` or a failure denies, and so does a closed bus (its handlers are
     /// gone: "no handler" must not read as "nothing objects"). The payload names the
-    /// operation and the entity, never the visitor (the account and roles are not sent).
+    /// operation and the entity, never the visitor (the account and roles are not sent);
+    /// for a translation (or a new one) also its `original`, as stored.
     async fn hooks_allow(
         &self,
         operation: Operation,
         target: &Target<'_>,
+        original: Option<&Entity>,
         principal_class: &str,
     ) -> bool {
         let names = access_hooks(target.entity_type, target.bundle);
@@ -750,6 +914,7 @@ impl EntityAccess {
             "entity_type": target.entity_type,
             "bundle": target.bundle,
             "entity": target.entity,
+            "original": original,
             // Who asks, as a class only (never an identity): the plugin crate budgets calls
             // per class, so anonymous traffic cannot exhaust what administrators need.
             "principal_class": principal_class,
@@ -773,6 +938,7 @@ impl EntityAccess {
     /// `restrict_query` handler, not only the kernel's, decides detail pages too).
     async fn restricted_visible(&self, principal: &Principal, entity: &Entity) -> Result<bool> {
         let query = EntityQuery::new(entity.entity_type.clone())
+            .every_row()
             .restrict(Restriction::Ids(vec![entity.id]))
             .limit(1)
             .with_context(query_context(principal, &entity.entity_type));
@@ -780,8 +946,67 @@ impl EntityAccess {
     }
 
     /// The full decision: permissions, for viewing the restricted query, then the
-    /// deny-wins access hooks. `target.entity` must be the stored entity.
+    /// deny-wins access hooks. `target.entity` must be the stored entity. A translation is
+    /// decided on its original as well (see the module documentation).
     pub async fn allows(
+        &self,
+        principal: &Principal,
+        operation: Operation,
+        target: &Target<'_>,
+    ) -> Result<bool> {
+        if let Some(entity) = target.entity
+            && let Some(original) = entity.translation_of
+        {
+            return self
+                .allows_version(principal, operation, entity, original)
+                .await;
+        }
+        self.allows_item(principal, operation, target).await
+    }
+
+    /// [`allows`](Self::allows) on a translation `translation` of item `original_id`: the
+    /// original must be viewable by the principal; any change of the version is a change of
+    /// the item (the original's `update` hooks are asked); "own" is the original's owner; then
+    /// the decision on the translation itself.
+    async fn allows_version(
+        &self,
+        principal: &Principal,
+        operation: Operation,
+        translation: &Entity,
+        original_id: Uuid,
+    ) -> Result<bool> {
+        let original = match self.inner.entities.get_raw(original_id).await {
+            Ok(original) => original,
+            Err(Error::NotFound(_)) => return Ok(false),
+            Err(error) => return Err(error),
+        };
+        let item = Target::entity(&original);
+        if !self.allows_item(principal, Operation::View, &item).await? {
+            return Ok(false);
+        }
+        let class = principal_class(principal);
+        if operation != Operation::View
+            && !self
+                .hooks_allow(Operation::Update, &item, None, class)
+                .await
+        {
+            return Ok(false);
+        }
+        let mut target = Target::entity(translation);
+        target.owner = original.owner_id;
+        if !self.permitted(principal, operation, &target) {
+            return Ok(false);
+        }
+        if operation == Operation::View && !self.restricted_visible(principal, translation).await? {
+            return Ok(false);
+        }
+        Ok(self
+            .hooks_allow(operation, &target, Some(&original), class)
+            .await)
+    }
+
+    /// The decision on an item that is not a translation (or a new one).
+    async fn allows_item(
         &self,
         principal: &Principal,
         operation: Operation,
@@ -797,8 +1022,38 @@ impl EntityAccess {
             return Ok(false);
         }
         Ok(self
-            .hooks_allow(operation, target, principal_class(principal))
+            .hooks_allow(operation, target, None, principal_class(principal))
             .await)
+    }
+
+    /// Refuse to publish translation `stored` (now unpublished) while its original is
+    /// unpublished, unless `principal` may edit the original: whoever may not publish the
+    /// item may not publish its shared values in another language either (thirteenth review
+    /// D1). Nothing to check for an original, or when nothing is published.
+    async fn check_version_publish(
+        &self,
+        principal: &Principal,
+        stored: &Entity,
+        publishes: bool,
+    ) -> Result<()> {
+        let Some(original) = stored.translation_of else {
+            return Ok(());
+        };
+        if !publishes || stored.status {
+            return Ok(());
+        }
+        let original = self.inner.entities.get_raw(original).await?;
+        if original.status
+            || self
+                .allows_item(principal, Operation::Update, &Target::entity(&original))
+                .await?
+        {
+            return Ok(());
+        }
+        Err(Error::access_denied(
+            "only someone who may edit the original may publish a translation of an \
+             unpublished item",
+        ))
     }
 
     /// `Ok` when allowed. A refused view is reported as not found (existence is not
@@ -902,12 +1157,16 @@ impl EntityAccess {
         };
         let mut fields = edit.fields;
         fields.retain(|name, _| !hidden.contains(name));
+        let langcode = match self.inner.languages.get() {
+            Some(languages) => languages.settings().await?.default,
+            None => corlith_entity::DEFAULT_LANGCODE.to_owned(),
+        };
         let data = EntityData {
             title: edit.title,
             status: edit.published,
             owner_id: principal.user_id(),
+            langcode,
             fields,
-            ..EntityData::default()
         };
         // The principal is the author of its formatted text (checked on `entity.validate`).
         crate::text::as_author(
@@ -915,6 +1174,98 @@ impl EntityAccess {
             self.inner.entities.create(
                 NewEntity::new(entity_type, bundle, data),
                 RevisionMeta::new(principal.user_id(), "Created"),
+            ),
+        )
+        .await
+    }
+
+    /// Add a translation of item `original_id` into `langcode` as `principal`: who may see the
+    /// original and either edit it or translate it into that language
+    /// ([`Grants::can_translate`]), with the access hooks' consent for a new item of the
+    /// bundle (deny wins). The translation holds the title, published state and the
+    /// per-language fields of `edit` (a shared field in it is refused by the save: a
+    /// translation cannot carry one); fields the principal may not see are left out. Its
+    /// owner is the original's, and the principal is the author of its values, held to every
+    /// author rule (formats, files, compositions) exactly as any save.
+    pub async fn create_translation(
+        &self,
+        principal: &Principal,
+        original_id: Uuid,
+        langcode: &str,
+        edit: EntityEdit,
+    ) -> Result<Entity> {
+        let original = self.inner.entities.get_raw(original_id).await?;
+        if original.is_translation() {
+            return Err(Error::not_found(format!("{} entity", original.entity_type)));
+        }
+        let target = Target::entity(&original);
+        self.authorize(principal, Operation::View, &target).await?;
+        let grants = Grants::of(principal);
+        let may = grants.permitted(Operation::Update, &target)
+            || grants.can_translate(
+                &original.entity_type,
+                &original.bundle,
+                original.owner_id,
+                langcode,
+            );
+        let class = principal_class(principal);
+        // Adding a version of an item is a change of that item: the original's own `update`
+        // hooks are asked, and the hooks for a new item of the bundle are told which item it
+        // is a version of (thirteenth review D5).
+        let mut new = Target::new_entity(&original.entity_type, &original.bundle);
+        new.owner = original.owner_id;
+        if !may
+            || !self
+                .hooks_allow(Operation::Update, &target, None, class)
+                .await
+            || !self
+                .hooks_allow(Operation::Create, &new, Some(&original), class)
+                .await
+        {
+            return Err(if principal.is_authenticated() {
+                Error::access_denied(format!(
+                    "you may not translate this {} into `{langcode}`",
+                    original.bundle
+                ))
+            } else {
+                Error::Unauthenticated
+            });
+        }
+        if edit.published
+            && !original.status
+            && !self
+                .allows_item(principal, Operation::Update, &target)
+                .await?
+        {
+            return Err(Error::access_denied(
+                "only someone who may edit the original may publish a translation of an \
+                 unpublished item",
+            ));
+        }
+        let bundle = self
+            .bundles()
+            .get(&original.entity_type, &original.bundle)
+            .await?;
+        let mut unsaved = crate::display::unsaved_item(&bundle, principal);
+        unsaved.translation_of = Some(original.id);
+        unsaved.langcode = langcode.to_owned();
+        unsaved.owner_id = original.owner_id;
+        let hidden = self.hidden_fields(principal, &unsaved, &bundle).await?;
+        let mut fields = edit.fields;
+        fields.retain(|name, _| !hidden.contains(name));
+        let data = EntityData {
+            title: edit.title,
+            status: edit.published,
+            owner_id: original.owner_id,
+            langcode: langcode.to_owned(),
+            fields,
+        };
+        crate::text::as_author(
+            principal,
+            self.inner.entities.create(
+                NewEntity::new(original.entity_type.clone(), original.bundle.clone(), data)
+                    .translating(original.id),
+                RevisionMeta::new(principal.user_id(), format!("Translated into {langcode}")),
             ),
         )
         .await
@@ -930,7 +1281,23 @@ impl EntityAccess {
         expected_revision: Uuid,
         edit: EntityEdit,
     ) -> Result<Entity> {
+        self.update_logged(principal, id, expected_revision, edit, "Updated")
+            .await
+    }
+
+    /// [`update`](Self::update) with `log` as the new revision's log message (a scheduled
+    /// change records which schedule made it, in the same write).
+    pub async fn update_logged(
+        &self,
+        principal: &Principal,
+        id: Uuid,
+        expected_revision: Uuid,
+        edit: EntityEdit,
+        log: &str,
+    ) -> Result<Entity> {
         let stored = self.load(principal, id, Operation::Update).await?;
+        self.check_version_publish(principal, &stored, edit.published)
+            .await?;
         // A field the principal may not see keeps its stored value, whatever the caller
         // passed (field access; eleventh review B5).
         let bundle = self
@@ -943,7 +1310,7 @@ impl EntityAccess {
             self.inner.entities.edit(
                 id,
                 expected_revision,
-                RevisionMeta::new(principal.user_id(), "Updated"),
+                RevisionMeta::new(principal.user_id(), log),
                 move |data| {
                     merge_edit(data, edit, &hidden);
                     Ok(())
@@ -982,15 +1349,44 @@ impl EntityAccess {
     }
 
     /// Restore an earlier revision of an entity the principal may edit. A field the principal
-    /// may not see keeps its current value (field access; twelfth review C3): a revert is a
-    /// write like any other, and no write by a principal changes a field hidden from them.
+    /// may not see keeps its current value (field access; twelfth review C3), and so does a
+    /// field the entry form does not offer them (thirteenth review D14): a revert is a write
+    /// like any other, and no write by a principal changes a field the form and the API would
+    /// refuse them.
     pub async fn revert(&self, principal: &Principal, id: Uuid, revision: Uuid) -> Result<Entity> {
         let stored = self.load(principal, id, Operation::Update).await?;
+        if stored.is_translation() {
+            let restored = self.inner.entities.get_revision(revision).await?;
+            self.check_version_publish(principal, &stored, restored.status)
+                .await?;
+        }
         let bundle = self
             .bundles()
             .get(&stored.entity_type, &stored.bundle)
             .await?;
         let hidden = self.hidden_fields(principal, &stored, &bundle).await?;
+        let display = self
+            .inner
+            .display
+            .get()
+            .ok_or_else(|| Error::internal("reverts need the entry forms"))?;
+        let offered = display
+            .offer(
+                principal,
+                &bundle,
+                Some(&stored),
+                corlith_display::DEFAULT_FORM,
+            )
+            .await?
+            .fields();
+        let mut kept = hidden.clone();
+        kept.extend(
+            bundle
+                .fields
+                .iter()
+                .map(|field| field.name.to_string())
+                .filter(|name| !offered.contains(name)),
+        );
         // Restoring text is writing it: the reverting principal must be allowed its formats.
         crate::text::as_author(
             principal,
@@ -998,7 +1394,7 @@ impl EntityAccess {
                 id,
                 revision,
                 RevisionMeta::new(principal.user_id(), ""),
-                &hidden,
+                &kept,
             ),
         )
         .await
@@ -1017,6 +1413,8 @@ impl EntityAccess {
         let mut planned = Vec::with_capacity(changes.len());
         for (id, expected_revision, edit) in changes {
             let stored = self.load(principal, id, Operation::Update).await?;
+            self.check_version_publish(principal, &stored, edit.published)
+                .await?;
             let bundle = self
                 .bundles()
                 .get(&stored.entity_type, &stored.bundle)
@@ -1142,7 +1540,9 @@ mod tests {
                 "content.article.edit_own",
                 "content.article.edit_any",
                 "content.article.delete_own",
-                "content.article.delete_any"
+                "content.article.delete_any",
+                "content.article.translate_own",
+                "content.article.translate_any"
             ]
         );
         let def = EntityTypeDef::new(name("content"), "Content");
@@ -1256,6 +1656,86 @@ mod tests {
             ..Grants::default()
         };
         assert_eq!(admin.view_restriction(&content, &bundles), None);
+    }
+
+    /// A translator's rights reach the translations into their languages, of the bundles they
+    /// translate, and nothing of the originals; the set form agrees with the single rule.
+    #[test]
+    fn translators_reach_translations_into_their_languages_only() {
+        let content = name("content");
+        let article = name("article");
+        let me = Uuid::now_v7();
+        let entity = |langcode: &str, translation: bool, owner: Option<Uuid>| Entity {
+            id: Uuid::now_v7(),
+            entity_type: content.clone(),
+            bundle: article.clone(),
+            title: "t".into(),
+            status: false,
+            owner_id: owner,
+            langcode: langcode.into(),
+            fields: serde_json::Map::new(),
+            revision_id: Uuid::now_v7(),
+            created_at: chrono::Utc::now(),
+            updated_at: chrono::Utc::now(),
+            translation_of: translation.then(Uuid::now_v7),
+        };
+        for (action, owned_only) in [("translate_any", false), ("translate_own", true)] {
+            let grants = Grants {
+                account: Some(me),
+                admin: false,
+                permissions: [
+                    bundle_permission("content", "article", action),
+                    translate_permission("fr"),
+                ]
+                .into_iter()
+                .collect(),
+            };
+            for (langcode, translation, owner, expected) in [
+                ("fr", true, Some(me), true),
+                ("fr", true, None, !owned_only),
+                ("de", true, Some(me), false),
+                ("fr", false, Some(me), false),
+            ] {
+                let row = entity(langcode, translation, owner);
+                let target = Target::entity(&row);
+                for operation in [Operation::View, Operation::Update, Operation::Delete] {
+                    assert_eq!(
+                        grants.permitted(operation, &target),
+                        expected,
+                        "{action} {operation:?} {langcode} {translation} {owner:?}"
+                    );
+                }
+                assert!(!grants.permitted(Operation::Create, &target));
+            }
+            let Some(Restriction::AnyOf(visible)) =
+                grants.view_restriction(&content, std::slice::from_ref(&article))
+            else {
+                panic!("a restriction");
+            };
+            let mut expected = vec![
+                Restriction::Bundles(vec![article.clone()]),
+                Restriction::Translation(true),
+                Restriction::Langcodes(vec!["fr".into()]),
+            ];
+            if owned_only {
+                // The original's owner decides (thirteenth review D23).
+                expected.push(Restriction::Original(Box::new(Restriction::Owner(me))));
+            }
+            assert_eq!(visible, [Restriction::AllOf(expected)]);
+        }
+        // The language permission alone, or the bundle's alone, gives nothing.
+        for permissions in [
+            vec![translate_permission("fr")],
+            vec![bundle_permission("content", "article", "translate_any")],
+        ] {
+            let grants = Grants {
+                account: Some(me),
+                admin: false,
+                permissions: permissions.into_iter().collect(),
+            };
+            let row = entity("fr", true, Some(me));
+            assert!(!grants.permitted(Operation::Update, &Target::entity(&row)));
+        }
     }
 
     fn matches(

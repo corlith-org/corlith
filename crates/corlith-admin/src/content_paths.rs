@@ -25,10 +25,30 @@ pub async fn props(
             .map(|key| (key, Value::Null))
             .collect());
     }
-    let alias = match id {
-        Some(id) => ctx.paths.store().alias_of(CONTENT, id, NO_LANGUAGE).await?,
+    // A translation's alias is its item's in the translation's language.
+    let stored = match id {
+        Some(id) => Some(ctx.entities.get_raw(id).await?),
         None => None,
     };
+    let alias = match &stored {
+        Some(entity) if entity.is_translation() => {
+            ctx.paths
+                .store()
+                .alias_of(CONTENT, entity.item_id(), &entity.langcode)
+                .await?
+        }
+        Some(entity) => {
+            ctx.paths
+                .store()
+                .alias_of(CONTENT, entity.id, NO_LANGUAGE)
+                .await?
+        }
+        None => None,
+    };
+    // Page metadata and menu places belong to the item: a translation's form has only its alias.
+    if stored.as_ref().is_some_and(Entity::is_translation) {
+        return Ok(translation_props(alias.as_ref()));
+    }
     let pattern = ctx
         .paths
         .patterns(CONTENT, bundle)
@@ -82,6 +102,23 @@ pub async fn props(
         ("menus", menus),
         ("menu_link", menu_link),
     ])
+}
+
+/// The props of a translation's form: its alias (`alias`: the one it has) only.
+pub fn translation_props(alias: Option<&corlith_paths::Alias>) -> Vec<(&'static str, Value)> {
+    vec![
+        (
+            "path",
+            json!({
+                "alias": alias.map(|alias| alias.path.clone()).unwrap_or_default(),
+                "manual": alias.is_some_and(|alias| alias.manual),
+                "pattern": "",
+            }),
+        ),
+        ("meta", Value::Null),
+        ("menus", Value::Null),
+        ("menu_link", Value::Null),
+    ]
 }
 
 /// Check the form's `path`, `meta` and `menu` before the item is saved (`kind` is the entity

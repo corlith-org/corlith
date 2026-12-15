@@ -72,9 +72,9 @@ pub use manager::{
     InstalledPlugin, InstalledVersion, LEDGER_ADOPTION_PENDING, ManagerOptions, PluginManager,
     PluginPrincipal, PluginRequest, PluginResponse, PluginReview, PluginServices, ProbationEvent,
     REFUSED_WHILE_ADOPTION_PENDING, RecoverableVersion, RecoveryDecision, RecoveryRecord,
-    ReleaseAgePolicy, TrustAnchors, UndatedRelease,
+    ReleaseAgePolicy, ThemeFiles, TrustAnchors, UndatedRelease,
 };
-pub use manifest::{Manifest, Method};
+pub use manifest::{Manifest, Method, PackageKind};
 pub use package::{
     Package, ReleaseAttestation, RotationStatement, SignatureFile, Verification, generate_keypair,
     pack, sign_package, unpack_to, verify,

@@ -25,6 +25,7 @@ use uuid::Uuid;
 
 use super::{HOOK_PATH_RESOLVED, content};
 use crate::context::AppContext;
+use crate::language::RequestLanguage;
 
 /// What resolved a request to the page it shows: inserted into a request re-dispatched from
 /// an alias to the item's internal path.
@@ -35,17 +36,36 @@ pub struct Resolved {
     pub entity_id: Uuid,
 }
 
-/// The [`Resolved`] of this request, if it came through an alias (an extractor that never
-/// fails).
+/// The [`Resolved`] of this request, if it came through an alias, and the request's language
+/// (an extractor that never fails).
 #[derive(Debug, Clone, Default)]
-pub struct Via(pub Option<Resolved>);
+pub struct Via(pub Option<Resolved>, pub RequestLanguage);
 
 impl<S: Send + Sync> FromRequestParts<S> for Via {
     type Rejection = Infallible;
 
     async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Infallible> {
-        Ok(Self(parts.extensions.get::<Resolved>().cloned()))
+        Ok(Self(
+            parts.extensions.get::<Resolved>().cloned(),
+            parts
+                .extensions
+                .get::<RequestLanguage>()
+                .cloned()
+                .unwrap_or_default(),
+        ))
     }
+}
+
+/// `path` (an encoded site path) in the URL space of `language` (its prefix added).
+async fn localized(ctx: &AppContext, language: &RequestLanguage, path: &str) -> Result<String> {
+    if language.prefix.is_empty() {
+        return Ok(path.to_owned());
+    }
+    Ok(ctx
+        .languages
+        .settings()
+        .await?
+        .localized_path(&language.code, path))
 }
 
 /// The answer to every path nothing else answers: the same for an unknown path, a path an
@@ -103,12 +123,21 @@ async fn resolve(ctx: &AppContext, direct: Router, request: Request) -> Result<R
     let (mut parts, body) = request.into_parts();
     let principal = crate::principal::resolve(ctx, &parts).await?;
     let settings = ctx.paths.settings().await?;
+    let language = parts
+        .extensions
+        .get::<RequestLanguage>()
+        .cloned()
+        .unwrap_or_default();
     // A spelling in another letter case answers like an unknown path under `not_found`.
     if found.variant && found.case_differs && settings.case == CasePolicy::NotFound {
         return Ok(not_found());
     }
 
-    if let Some(alias) = ctx.paths.alias_at(&found.canonical).await? {
+    if let Some(alias) = ctx
+        .paths
+        .alias_at_in(&found.canonical, &language.code)
+        .await?
+    {
         if alias.entity_type != crate::CONTENT {
             return Ok(not_found());
         }
@@ -119,7 +148,7 @@ async fn resolve(ctx: &AppContext, direct: Router, request: Request) -> Result<R
             }
             return Ok(redirect(
                 StatusCode::MOVED_PERMANENTLY,
-                &encode(&alias.path),
+                &localized(ctx, &language, &encode(&alias.path)).await?,
             ));
         }
         // The item's page, rendered by its own route (and its access check) as if the
@@ -166,7 +195,11 @@ async fn resolve(ctx: &AppContext, direct: Router, request: Request) -> Result<R
         return Ok(response);
     }
 
-    if let Some(stored) = ctx.paths.redirect_at(&found.canonical).await? {
+    if let Some(stored) = ctx
+        .paths
+        .redirect_at_in(&found.canonical, &language.code)
+        .await?
+    {
         let location = match &stored.target {
             StoredTarget::Path { path } => path.clone(),
             StoredTarget::Url { url } => url.clone(),
@@ -174,10 +207,8 @@ async fn resolve(ctx: &AppContext, direct: Router, request: Request) -> Result<R
                 if !visible(ctx, &principal, *id).await {
                     return Ok(not_found());
                 }
-                match ctx.paths.alias_of(*id).await? {
-                    Some(path) => encode(&path),
-                    None => format!("/content/{}", id.hyphenated()),
-                }
+                // The item's address in the request's language (its prefix and alias).
+                crate::language::translation::address(ctx, *id, &language.code).await?
             }
         };
         ctx.paths.count_hit(stored.id);
@@ -199,17 +230,29 @@ async fn resolve(ctx: &AppContext, direct: Router, request: Request) -> Result<R
     Ok(not_found())
 }
 
+/// A 301 to `location` (a path the site built: an item's address in a language).
+pub fn moved_to(location: &str) -> Response {
+    redirect(StatusCode::MOVED_PERMANENTLY, location)
+}
+
 /// `/content/<id>` of an item that has an alias: 301 to the alias, unless the request came
 /// through the alias (call after the item's page was rendered, so access was checked).
 pub async fn internal_redirect(ctx: &AppContext, via: &Via, id: Uuid) -> Result<Option<Response>> {
     if via.0.is_some() {
         return Ok(None);
     }
-    Ok(ctx
-        .paths
-        .alias_of(id)
-        .await?
-        .map(|alias| redirect(StatusCode::MOVED_PERMANENTLY, &encode(&alias))))
+    let language = &via.1;
+    let alias = match ctx.paths.alias_of_in(id, &language.code).await? {
+        Some(alias) => Some(alias),
+        None => ctx.paths.alias_of(id).await?,
+    };
+    match alias {
+        Some(alias) => Ok(Some(redirect(
+            StatusCode::MOVED_PERMANENTLY,
+            &localized(ctx, language, &encode(&alias)).await?,
+        ))),
+        None => Ok(None),
+    }
 }
 
 fn text_response(content_type: &'static str, body: String) -> Response {
@@ -294,32 +337,52 @@ where
     }
 }
 
-/// `GET /sitemap.xml`: the index of the sitemap pages.
+/// `GET /sitemap.xml`: the index of the sitemap pages — one series per enabled language
+/// (`/sitemap/<n>.xml` for the site language, `/<prefix>/sitemap/<n>.xml` for the others).
 pub(crate) async fn sitemap_index(State(ctx): State<AppContext>) -> Result<Response, HttpError> {
     if !ctx.paths.settings().await?.sitemap {
         return Err(Error::not_found("page").into());
     }
     let principal = anonymous(&ctx).await?;
-    let total = listed(&ctx, &principal).await?;
-    // The front page is one more URL, on the first page.
-    let pages: Vec<String> = (1..=sitemap::pages_for(total + 1))
-        .map(|page| ctx.paths.absolute(&format!("/sitemap/{page}.xml")))
-        .collect();
+    let languages = ctx.languages.settings().await?;
+    let mut pages = Vec::new();
+    for language in languages.enabled() {
+        let total = listed(&ctx, &principal, &language.code).await?;
+        // The front page is one more URL, on the first page.
+        for page in 1..=sitemap::pages_for(total + 1) {
+            pages.push(ctx.paths.absolute(
+                &languages.localized_path(&language.code, &format!("/sitemap/{page}.xml")),
+            ));
+        }
+    }
     Ok(text_response(
         "application/xml; charset=utf-8",
         sitemap::index(&pages),
     ))
 }
 
-/// How many items the sitemap lists at most (published items `principal` may view), cached.
-async fn listed(ctx: &AppContext, principal: &Principal) -> Result<u64> {
-    cached_sitemap(ctx, principal, "total", || async {
+/// The rows a sitemap in language `code` lists: published originals written in it (and, for
+/// the site language, those written before languages existed) and published translations into
+/// it — each a version a visitor of that language is shown at its own address.
+fn sitemap_query(code: &str, default: &str) -> Result<EntityQuery> {
+    let mut codes = vec![code.to_owned()];
+    if code == default {
+        codes.push(corlith_entity::DEFAULT_LANGCODE.to_owned());
+    }
+    Ok(EntityQuery::new(content()?)
+        .every_row()
+        .langcodes(codes)
+        .status(true))
+}
+
+/// How many versions the sitemap in language `code` lists at most (published ones `principal`
+/// may view), cached.
+async fn listed(ctx: &AppContext, principal: &Principal, code: &str) -> Result<u64> {
+    let default = ctx.languages.settings().await?.default;
+    cached_sitemap(ctx, principal, &format!("total:{code}"), || async {
         Ok(ctx
             .entity_access
-            .query(
-                principal,
-                EntityQuery::new(content()?).status(true).limit(1),
-            )
+            .query(principal, sitemap_query(code, &default)?.limit(1))
             .await?
             .total)
     })
@@ -331,6 +394,7 @@ async fn listed(ctx: &AppContext, principal: &Principal) -> Result<u64> {
 /// be indexed, at their canonical address, oldest first.
 pub(crate) async fn sitemap_page(
     State(ctx): State<AppContext>,
+    language: RequestLanguage,
     Path(page): Path<String>,
 ) -> Result<Response, HttpError> {
     let number: u64 = page
@@ -347,31 +411,35 @@ pub(crate) async fn sitemap_page(
         return Err(Error::not_found("page").into());
     }
     let principal = anonymous(&ctx).await?;
+    let code = language.code.clone();
     // A page past the last is refused before anything is built or cached for it.
-    if number > sitemap::pages_for(listed(&ctx, &principal).await? + 1) {
+    if number > sitemap::pages_for(listed(&ctx, &principal, &code).await? + 1) {
         return Err(Error::not_found("page").into());
     }
-    let document: Option<String> = cached_sitemap(&ctx, &principal, &number.to_string(), || {
-        sitemap_document(&ctx, &principal, number)
-    })
-    .await?;
+    let document: Option<String> =
+        cached_sitemap(&ctx, &principal, &format!("{code}:{number}"), || {
+            sitemap_document(&ctx, &principal, &code, number)
+        })
+        .await?;
     let document = document.ok_or_else(|| Error::not_found("page"))?;
     Ok(text_response("application/xml; charset=utf-8", document))
 }
 
-/// Sitemap page `number` (from 1) as `principal` may see it; `None` past the last page.
+/// Sitemap page `number` (from 1) of language `code` as `principal` may see it; `None` past
+/// the last page.
 async fn sitemap_document(
     ctx: &AppContext,
     principal: &Principal,
+    code: &str,
     number: u64,
 ) -> Result<Option<String>> {
-    let content = content()?;
+    let languages = ctx.languages.settings().await?;
     // Positions in the whole list: the front page is 0, the n-th item (oldest first) n.
     let first = (number - 1) * MAX_URLS as u64;
     let mut entries = Vec::new();
     let (mut offset, mut remaining) = if first == 0 {
         entries.push(Entry {
-            loc: ctx.paths.absolute("/"),
+            loc: ctx.paths.absolute(&languages.localized_path(code, "/")),
             last_modified: None,
         });
         (0, MAX_URLS as u64 - 1)
@@ -385,8 +453,7 @@ async fn sitemap_document(
             .entity_access
             .query(
                 principal,
-                EntityQuery::new(content.clone())
-                    .status(true)
+                sitemap_query(code, &languages.default)?
                     .sort(SortKey::CreatedAt, Direction::Asc)
                     .limit(limit)
                     .offset(offset),
@@ -398,13 +465,26 @@ async fn sitemap_document(
         if batch.items.is_empty() {
             break;
         }
-        let ids: Vec<Uuid> = batch.items.iter().map(|item| item.id).collect();
+        // Every version at its item's address in this language.
+        let ids: Vec<Uuid> = batch
+            .items
+            .iter()
+            .map(corlith_entity::Entity::item_id)
+            .collect();
         let hidden = ctx.paths.store().noindexed(&ids).await?;
-        let addresses = ctx.paths.addresses(&ids).await?;
-        for item in batch.items.iter().filter(|item| !hidden.contains(&item.id)) {
-            if let Some(address) = addresses.get(&item.id) {
+        let addresses = ctx.paths.addresses_in(&ids, code).await?;
+        for item in batch
+            .items
+            .iter()
+            .filter(|item| !hidden.contains(&item.item_id()))
+        {
+            if let Some(address) = addresses.get(&item.item_id()) {
                 entries.push(Entry {
-                    loc: format!("{}{address}", ctx.paths.origin()),
+                    loc: format!(
+                        "{}{}",
+                        ctx.paths.origin(),
+                        languages.localized_path(code, address)
+                    ),
                     last_modified: Some(item.updated_at),
                 });
             }

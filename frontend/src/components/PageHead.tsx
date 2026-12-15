@@ -25,6 +25,9 @@ export function PageHead({ layout, fallback }: PageHeadProps) {
   return (
     <Head title={meta.title}>
       <link rel="canonical" href={layout.canonical_url} />
+      {(layout.alternates ?? []).map((alternate) => (
+        <link key={alternate.hreflang} rel="alternate" hrefLang={alternate.hreflang} href={alternate.href} />
+      ))}
       {meta.description !== "" && <meta name="description" content={meta.description} />}
       {meta.noindex && <meta name="robots" content="noindex" />}
       <meta property="og:title" content={meta.og.title} />

@@ -235,6 +235,18 @@ corlith plugin enable reading_list --grant-all-requested --reviewed <SHA256 from
 corlith plugin ledger-key generate
 ```
 
+## Themes
+
+A theme is a package of kind `theme`: `corlith plugin pack|verify|install|review|enable|approve|
+reject|versions|activate|rollback|disable|uninstall` manage it like a plugin. `corlith theme` adds:
+
+| Command | What it does |
+|---|---|
+| `corlith theme check <dir or .tar.gz>` | Every check an install makes (manifest, files, stylesheets), without a site; prints each problem with its file and line. |
+| `corlith theme list` | Installed themes, whether each can be used (and why not), and which one the site uses. |
+| `corlith theme use <id>` / `corlith theme use --built-in` | The site's theme: an installed, enabled theme that compiles, or the built-in look. Audited as the operator. |
+| `corlith theme settings <id> [--file settings.json]` | Show a theme's settings, or replace them with the file's (`{ "tokens": {…}, "options": {…}, "logo": "<file id>" }`, checked like the admin's form, contrast included). Audited. |
+
 ## The AI assistant
 
 `corlith ai` drafts plugin source with a language model. Drafts are never installed or enabled

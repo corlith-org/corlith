@@ -59,7 +59,10 @@ Full reference: [manifest.md](manifest.md). The keys are:
   `description`, `author`, `license`, `api_version` (a supported interface version,
   currently `"0.2"` or `"0.1"`), `capabilities`, `dependencies` (other package ids with
   semver ranges; they grant no authority), `security_critical` (see "Hooks and
-  capabilities") and the tables `hooks`, `routes`, `permissions` and `config` below.
+  capabilities"), `kind` (`"plugin"`, the default; `"theme"` is a theme package with a
+  `theme` table and no code, see [the theme guide](../themes/authoring.md)) and the tables
+  `hooks`, `routes`, `permissions` and `config` below. A plugin may offer pieces for the
+  theme zones through the hook `<id>.piece` (manifest.md describes its reply).
 - `hooks` (`[[hooks]]`): `name`, optional `priority` (`-1000..=1000`, default `0`, lower
   first).
 - `routes` (`[[routes]]`): `method` (`GET`, `POST`, `PUT`, `PATCH` or `DELETE`), `path`
@@ -611,7 +614,7 @@ name = "Content digest"
 version = "0.1.0"
 description = "Lists recently published content, tidies titles on save and counts saves."
 author = "Example Publisher"
-license = "MIT OR Apache-2.0"
+license = "Apache-2.0"
 api_version = "0.1"
 capabilities = ["log", "kv", "config:read", "entity:read:content", "entity:write:content"]
 

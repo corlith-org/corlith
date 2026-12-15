@@ -1,22 +1,15 @@
-import { Link } from "@inertiajs/react";
 import type { ReactNode } from "react";
-import { FlashMessages } from "../components/FlashMessages";
-import { useShared } from "../hooks/useShared";
+import { SiteShell } from "../components/SiteShell";
 
-/** A centred card for sign-in pages. */
+/**
+ * Sign-in, sign-up and password pages: the theme's layout, zones, colours, fonts and logo, but never
+ * its stylesheets (the account kind of page), so no theme can restyle, move or overlay a password
+ * field. The form sits in a card.
+ */
 export function AuthLayout({ children }: { children: ReactNode }) {
-  const { site } = useShared();
   return (
-    <div className="auth">
-      <header className="auth__header">
-        <Link href="/" className="auth__brand">
-          {site.name}
-        </Link>
-      </header>
-      <main id="main" className="auth__card">
-        <FlashMessages />
-        {children}
-      </main>
-    </div>
+    <SiteShell kind="account">
+      <div className="auth__card">{children}</div>
+    </SiteShell>
   );
 }

@@ -219,6 +219,7 @@ async fn shared_props_menu_and_principal(db: Db) {
         json!([
             "content.view_published",
             "demo.use",
+            "languages.choose",
             "term.view_published",
             "text.format.basic.use",
             "text.format.plain.use"
@@ -777,6 +778,8 @@ async fn setup_migrates_and_installs_without_http_and_reports_it(db: Db) {
             "terms",
             "composition",
             "editorial",
+            "language",
+            "themes",
             "demo"
         ]
     );

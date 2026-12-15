@@ -314,6 +314,7 @@ mod tests {
             revision_id: Uuid::now_v7(),
             created_at: Utc::now(),
             updated_at: Utc::now(),
+            translation_of: None,
         }
     }
 

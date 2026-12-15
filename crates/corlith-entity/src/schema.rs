@@ -100,57 +100,81 @@ const REFERENCES: Table = Table::new("entity_references")
     )
     .on_delete(OnDelete::Cascade)]);
 
-/// Schema for config, key/value, entities, revisions and the reference index.
-pub const SCHEMA: &[Migration] = &[Migration::new(
-    PROVIDER,
-    "0001_create",
-    &[
-        Step::CreateTable(CONFIG),
-        Step::CreateTable(KV),
-        Step::CreateTable(KV_NAMESPACES),
-        Step::CreateTable(ENTITIES),
-        Step::CreateIndex(Index::new(
-            "entities_type_bundle",
-            "entities",
-            &["entity_type", "bundle"],
-        )),
-        Step::CreateIndex(Index::new(
-            "entities_type_status",
-            "entities",
-            &["entity_type", "status"],
-        )),
-        Step::CreateIndex(Index::new("entities_owner", "entities", &["owner_id"])),
-        Step::CreateIndex(Index::new(
-            "entities_created",
-            "entities",
-            &["entity_type", "created_at"],
-        )),
-        Step::CreateIndex(Index::new(
-            "entities_updated",
-            "entities",
-            &["entity_type", "updated_at"],
-        )),
-        // Field conditions are indexed on Postgres only (see the multi-database design,
-        // "Gaps we could not close").
-        Step::Raw {
-            postgres: Sql::Run("CREATE INDEX entities_fields ON entities USING GIN (fields)"),
-            mysql: Sql::Skip,
-            sqlite: Sql::Skip,
-        },
-        Step::CreateTable(REVISIONS),
-        Step::CreateIndex(Index::new(
-            "entity_revisions_entity",
-            "entity_revisions",
-            &["entity_id", "created_at"],
-        )),
-        Step::CreateTable(REFERENCES),
-        Step::CreateIndex(Index::new(
-            "entity_references_target",
-            "entity_references",
-            &["target_id"],
-        )),
-    ],
-)];
+/// Schema for config, key/value, entities, revisions and the reference index; then the
+/// translation link (`0002_translations`): a translation of an item is a row of its own whose
+/// `translation_of` names the original (`NULL` for originals), at most one per language.
+pub const SCHEMA: &[Migration] = &[
+    Migration::new(
+        PROVIDER,
+        "0001_create",
+        &[
+            Step::CreateTable(CONFIG),
+            Step::CreateTable(KV),
+            Step::CreateTable(KV_NAMESPACES),
+            Step::CreateTable(ENTITIES),
+            Step::CreateIndex(Index::new(
+                "entities_type_bundle",
+                "entities",
+                &["entity_type", "bundle"],
+            )),
+            Step::CreateIndex(Index::new(
+                "entities_type_status",
+                "entities",
+                &["entity_type", "status"],
+            )),
+            Step::CreateIndex(Index::new("entities_owner", "entities", &["owner_id"])),
+            Step::CreateIndex(Index::new(
+                "entities_created",
+                "entities",
+                &["entity_type", "created_at"],
+            )),
+            Step::CreateIndex(Index::new(
+                "entities_updated",
+                "entities",
+                &["entity_type", "updated_at"],
+            )),
+            // Field conditions are indexed on Postgres only (see the multi-database design,
+            // "Gaps we could not close").
+            Step::Raw {
+                postgres: Sql::Run("CREATE INDEX entities_fields ON entities USING GIN (fields)"),
+                mysql: Sql::Skip,
+                sqlite: Sql::Skip,
+            },
+            Step::CreateTable(REVISIONS),
+            Step::CreateIndex(Index::new(
+                "entity_revisions_entity",
+                "entity_revisions",
+                &["entity_id", "created_at"],
+            )),
+            Step::CreateTable(REFERENCES),
+            Step::CreateIndex(Index::new(
+                "entity_references_target",
+                "entity_references",
+                &["target_id"],
+            )),
+        ],
+    ),
+    Migration::new(
+        PROVIDER,
+        "0002_translations",
+        &[
+            Step::AddColumn {
+                table: "entities",
+                column: Column::new("translation_of", Type::Uuid).nullable(),
+            },
+            // One translation per original and language (originals hold `NULL`, which no
+            // backend counts as equal to another `NULL` in a unique index).
+            Step::CreateIndex(
+                Index::new(
+                    "entities_translation",
+                    "entities",
+                    &["translation_of", "langcode"],
+                )
+                .unique(),
+            ),
+        ],
+    ),
+];
 
 #[cfg(test)]
 mod tests {
@@ -164,7 +188,7 @@ mod tests {
         for dialect in [Dialect::Postgres, Dialect::MySql, Dialect::Sqlite] {
             let statements = render(SCHEMA, dialect).expect("the schema is valid");
             // The GIN index exists on Postgres only.
-            let expected = if dialect == Dialect::Postgres { 14 } else { 13 };
+            let expected = if dialect == Dialect::Postgres { 16 } else { 15 };
             assert_eq!(statements.len(), expected, "{dialect:?}");
         }
     }

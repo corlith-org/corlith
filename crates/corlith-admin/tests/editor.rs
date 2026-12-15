@@ -319,7 +319,7 @@ async fn schedules_are_set_in_the_site_zone_and_listed(db: Db) {
         &mut alice,
         Method::PUT,
         &format!("{base}/schedule"),
-        json!({ "publish_at": "2027-06-01T12:00", "unpublish_at": "" }),
+        json!({ "publish_at": "2027-06-01T12:00", "unpublish_at": "", "revision_id": item.revision_id }),
         &format!("{base}/edit"),
     )
     .await;
@@ -341,7 +341,7 @@ async fn schedules_are_set_in_the_site_zone_and_listed(db: Db) {
         &mut alice,
         Method::PUT,
         &format!("{base}/schedule"),
-        json!({ "publish_at": "2001-01-01T00:00" }),
+        json!({ "publish_at": "2001-01-01T00:00", "revision_id": item.revision_id }),
         &format!("{base}/edit"),
     )
     .await;
@@ -353,7 +353,7 @@ async fn schedules_are_set_in_the_site_zone_and_listed(db: Db) {
         &mut carol,
         Method::PUT,
         &format!("{base}/schedule"),
-        json!({ "publish_at": "2027-06-01T12:00" }),
+        json!({ "publish_at": "2027-06-01T12:00", "revision_id": item.revision_id }),
         &format!("{base}/edit"),
     )
     .await;

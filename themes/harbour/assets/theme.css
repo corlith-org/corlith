@@ -1,0 +1,117 @@
+/* Harbour: Corlith's default theme.
+ *
+ * Every rule here is checked and rewritten by Corlith before it is served: it applies only
+ * inside the public pages' themed root (`body` and `:root` mean that root), it may use only
+ * the theme's own files in url(), and the colours and fonts come from the settings
+ * (`--corlith-*` custom properties, contrast-checked when they are saved).
+ */
+
+body {
+  background: var(--corlith-background);
+  color: var(--corlith-text);
+  font-family: var(--corlith-font-body);
+  line-height: 1.6;
+}
+
+h1,
+h2,
+h3 {
+  font-family: var(--corlith-font-heading);
+  line-height: 1.25;
+}
+
+a {
+  color: var(--corlith-link);
+  text-underline-offset: 0.2em;
+}
+
+a:hover {
+  text-decoration-thickness: 2px;
+}
+
+a:focus-visible,
+button:focus-visible {
+  outline: 3px solid var(--corlith-accent);
+  outline-offset: 2px;
+}
+
+.site-header {
+  border-bottom: 1px solid var(--corlith-surface);
+}
+
+.theme-banded_header .site-header {
+  background: var(--corlith-accent);
+  color: var(--corlith-accent-text);
+}
+
+.theme-banded_header .site-header a {
+  color: var(--corlith-accent-text);
+}
+
+.theme-banded_header .site-header button {
+  color: var(--corlith-accent-text);
+}
+
+.site-branding a {
+  font-family: var(--corlith-font-heading);
+  font-size: 1.35rem;
+  font-weight: 700;
+  text-decoration: none;
+}
+
+.site-navigation {
+  background: var(--corlith-surface);
+}
+
+/* On the coloured band the navigation is part of the band (its links are `accent_text`). */
+.theme-banded_header .site-navigation {
+  background: transparent;
+}
+
+.site-navigation a[aria-current="page"] {
+  font-weight: 700;
+}
+
+.site-body {
+  max-width: 72rem;
+  margin: 0 auto;
+}
+
+.site-sidebar .piece,
+.zone .piece {
+  background: var(--corlith-surface);
+  border-radius: 6px;
+  padding: 1rem 1.25rem;
+}
+
+.piece-title {
+  font-size: 1.05rem;
+  margin-top: 0;
+}
+
+.site-footer {
+  background: var(--corlith-surface);
+  color: var(--corlith-muted);
+}
+
+.theme-density-compact .site-body {
+  gap: 1rem;
+}
+
+.theme-density-compact .site-main {
+  padding-top: 1rem;
+}
+
+@media (min-width: 60em) {
+  .site-sidebar {
+    position: sticky;
+    top: 1rem;
+    align-self: start;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  a {
+    transition: color 0.15s ease-in-out;
+  }
+}

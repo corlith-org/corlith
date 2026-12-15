@@ -3,13 +3,15 @@ import { Time } from "../../components/display";
 import { PageHead } from "../../components/PageHead";
 import { RenderTreeView } from "../../components/RenderTree";
 import { useShared } from "../../hooks/useShared";
+import { contentLanguageAttributes } from "../../lib/language";
 import type { SiteEntityProps } from "../../types/contract";
 
 export default function SiteEntity({ bundle, entity, display, markup, urls, media, layout }: SiteEntityProps) {
-  const { site } = useShared();
+  const { site, language } = useShared();
   const byline = entity.owner === null ? "" : ` by ${entity.owner}`;
+  // A version in another language than the page's (a fallback) says which it is.
   return (
-    <article className="entity">
+    <article className="entity" {...contentLanguageAttributes(entity.langcode, language)}>
       <PageHead
         layout={layout}
         fallback={{

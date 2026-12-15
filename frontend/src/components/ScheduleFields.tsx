@@ -8,6 +8,8 @@ import { Field } from "./Field";
 interface ScheduleData {
   publish_at: string;
   unpublish_at: string;
+  /** The revision this form shows: the server refuses a schedule set on another one. */
+  revision_id: string;
 }
 
 /**
@@ -18,6 +20,7 @@ export function ScheduleFields({ entityType, id, schedule }: { entityType: strin
   const form = useAppForm<ScheduleData>({
     publish_at: schedule.publish?.local ?? "",
     unpublish_at: schedule.unpublish?.local ?? "",
+    revision_id: schedule.revision_id,
   });
   if (!schedule.allowed) {
     return null;

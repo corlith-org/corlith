@@ -224,7 +224,7 @@ async fn c6_the_schedule_form_rebinds_a_stale_publish_and_orders_the_times(db: D
         &mut alice,
         Method::PUT,
         &format!("{base}/schedule"),
-        json!({ "publish_at": "2030-06-01T12:00", "unpublish_at": "2030-05-01T12:00" }),
+        json!({ "publish_at": "2030-06-01T12:00", "unpublish_at": "2030-05-01T12:00", "revision_id": item.revision_id }),
         &edit,
     )
     .await;
@@ -233,7 +233,7 @@ async fn c6_the_schedule_form_rebinds_a_stale_publish_and_orders_the_times(db: D
         errors.get("unpublish_at").is_some(),
         "C12: an unpublish time before the publish time was accepted: {errors}"
     );
-    let schedule = json!({ "publish_at": "2030-06-01T12:00", "unpublish_at": "" });
+    let schedule = json!({ "publish_at": "2030-06-01T12:00", "unpublish_at": "", "revision_id": item.revision_id });
     let set = send(
         &mut alice,
         Method::PUT,
@@ -271,6 +271,9 @@ async fn c6_the_schedule_form_rebinds_a_stale_publish_and_orders_the_times(db: D
         json!(false),
         "C6: the form did not say the publish was set on an earlier version"
     );
+    // Saved again from the form as it is now (with the revision it shows).
+    let mut schedule = schedule;
+    schedule["revision_id"] = page.props["schedule"]["revision_id"].clone();
     let again = send(
         &mut alice,
         Method::PUT,

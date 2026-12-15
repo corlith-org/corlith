@@ -124,7 +124,7 @@ pub async fn page(client: &mut TestClient, path: &str, component: &str) -> Page 
 /// `site`, `auth`, `menu` or `errors` (tenth review A17; the HTTP layer drops a page's own).
 pub fn assert_shared_props_own(page: &Page, component: &str) {
     type Shape = fn(&serde_json::Value) -> bool;
-    let shapes: [(&str, Shape); 4] = [
+    let shapes: [(&str, Shape); 5] = [
         ("site", |site| {
             keys(site) == BTreeSet::from(["name".to_owned()])
         }),
@@ -137,6 +137,13 @@ pub fn assert_shared_props_own(page: &Page, component: &str) {
         }),
         ("menu", serde_json::Value::is_array),
         ("errors", serde_json::Value::is_object),
+        ("language", |language| {
+            keys(language)
+                == ["code", "name", "dir", "source", "default", "enabled"]
+                    .map(str::to_owned)
+                    .into_iter()
+                    .collect()
+        }),
     ];
     for (key, shaped) in shapes {
         let value = page.props.get(key);
@@ -207,11 +214,15 @@ pub fn assert_keys(value: &Value, expected: &[&str]) {
     assert_eq!(keys(value), expected, "{value}");
 }
 
-pub const SHARED: [&str; 4] = ["site", "auth", "menu", "errors"];
+pub const SHARED: [&str; 5] = ["site", "auth", "menu", "language", "errors"];
 
-/// Assert the page props are exactly the shared props plus `own`.
+/// Assert the page props are exactly the shared props plus `own` (every page but the admin's
+/// also carries the shared `theme` prop).
 pub fn assert_props(page: &Page, own: &[&str]) {
     let mut expected: Vec<&str> = SHARED.to_vec();
+    if !page.component.starts_with("Admin/") || page.component == "Site/Preview" {
+        expected.push("theme");
+    }
     expected.extend_from_slice(own);
     assert_keys(&Value::Object(page.props.clone()), &expected);
 }
@@ -225,7 +236,7 @@ pub const SUMMARY_KEYS: [&str; 7] = [
     "owner",
     "updated_at",
 ];
-pub const ENTITY_KEYS: [&str; 10] = [
+pub const ENTITY_KEYS: [&str; 11] = [
     "id",
     "entity_type",
     "bundle",
@@ -236,9 +247,10 @@ pub const ENTITY_KEYS: [&str; 10] = [
     "revision_id",
     "created_at",
     "fields",
+    "langcode",
 ];
 pub const BUNDLE_KEYS: [&str; 5] = ["entity_type", "name", "label", "description", "fields"];
-pub const FIELD_KEYS: [&str; 7] = [
+pub const FIELD_KEYS: [&str; 8] = [
     "name",
     "label",
     "description",
@@ -246,6 +258,7 @@ pub const FIELD_KEYS: [&str; 7] = [
     "required",
     "cardinality",
     "settings",
+    "per_language",
 ];
 pub const PAGINATED_KEYS: [&str; 4] = ["items", "total", "limit", "offset"];
 

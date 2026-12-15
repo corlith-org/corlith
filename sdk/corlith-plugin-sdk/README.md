@@ -24,4 +24,4 @@ call returns an error with code `capability_denied`. The interface stability pro
 (what counts as a breaking change, how long the previous interface version keeps working)
 is in the Corlith repository at `docs/plugins/interface-stability.md`.
 
-Licensed under MIT or Apache-2.0, at your option.
+Licensed under the Apache License, Version 2.0.

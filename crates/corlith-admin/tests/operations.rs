@@ -153,6 +153,7 @@ async fn the_jobs_page_lists_counts_schedules_and_summaries_never_payloads(db: D
             "site",
             "auth",
             "menu",
+            "language",
             "errors",
             "counts",
             "queues",
@@ -433,7 +434,9 @@ async fn the_caches_page_reports_and_clears_every_cache(db: Db) {
     let page = page(&mut client, "/admin/caches", "Admin/Caches/Index").await;
     assert_keys(
         &Value::Object(page.props.clone()),
-        &["site", "auth", "menu", "errors", "cache", "pages"],
+        &[
+            "site", "auth", "menu", "language", "errors", "cache", "pages",
+        ],
     );
     assert_keys(
         &page.props["cache"],

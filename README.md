@@ -127,9 +127,12 @@ the plugin trust model.
 
 ## License
 
-Licensed under either of the [Apache License, Version 2.0](LICENSE-APACHE) or the
-[MIT license](LICENSE-MIT), at your option. Licence and contributor terms will be confirmed
-before the first public release.
+Corlith is licensed under the [Apache License, Version 2.0](LICENSE). Contributions are
+accepted under the same licence, with a sign-off on each commit;
+[CONTRIBUTING.md](CONTRIBUTING.md) explains how.
+
+The name "Corlith" and its logo are not covered by that licence; see
+[TRADEMARKS.md](TRADEMARKS.md).
 
 Corlith is an independent project. It is not affiliated with, endorsed by, or derived from
 any other content management system.

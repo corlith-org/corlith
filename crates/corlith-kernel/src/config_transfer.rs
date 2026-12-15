@@ -15,7 +15,10 @@
 //! | `text.format.*` | `text.administer` | a text format that compiles; widening one needs full authority (`crate::text::check_import`) |
 //! | `paths.settings`, `paths.pattern.*` | `paths.administer` | path settings (`robots.txt` checked); patterns with known tokens only, an alias pattern not starting with a reserved prefix |
 //! | `menu.*` | `menus.administer` | a menu passing every check of the menu editor (bounded, link targets checked) |
+//! | `language.settings` | `languages.administer` | the languages (BCP 47 codes, prefixes that take no route, a site language that is enabled); a language content is written in cannot be removed (`crate::language::check_import`) |
 //! | `presentation.*`, `entry_form.*` | `structure.administer` | known presenters and inputs with valid settings, named like their document; against the bundle (imported or stored): its fields, types that fit, no required field hidden from a form (`crate::display::check_import`) |
+//! | `theme.placements` | `placements.administer` | placements of a fixed shape (kinds, zones, conditions, bounds); what a piece names is checked when saved through the admin and tolerated when missing (the piece is left out) |
+//! | `theme.site`, `theme.settings.*` | `themes.administer` | the site's theme by id; settings with the settings' shape, against the theme's declaration when it is running (`crate::themes::DocumentSchema`) |
 //! | `system.module.*` | site-local: never exported, imported or deleted by an import | — |
 //!
 //! Documents of no registered namespace are neither exported nor imported, and an import
@@ -146,11 +149,29 @@ pub const NAMESPACES: &[Namespace] = &[
         exact: false,
         owner: Owner::Permission("structure.administer"),
     },
+    // The pieces in the zones (before `theme.`: the first match decides).
+    Namespace {
+        prefix: corlith_theme::placements::PLACEMENTS_DOCUMENT,
+        exact: true,
+        owner: Owner::Permission(crate::themes::placements::PLACEMENTS_ADMINISTER),
+    },
+    // The site's theme and theme settings.
+    Namespace {
+        prefix: crate::themes::DOCUMENT_PREFIX,
+        exact: false,
+        owner: Owner::Permission(crate::themes::THEMES_ADMINISTER),
+    },
     // Publishing settings (the site's time zone for schedules).
     Namespace {
         prefix: crate::editorial::SETTINGS_DOCUMENT,
         exact: true,
         owner: Owner::Permission(crate::editorial::PUBLISHING_ADMINISTER),
+    },
+    // The site's languages.
+    Namespace {
+        prefix: crate::language::SETTINGS_DOCUMENT,
+        exact: true,
+        owner: Owner::Permission(crate::language::LANGUAGES_ADMINISTER),
     },
 ];
 

@@ -33,6 +33,7 @@ corlith-paths.workspace = true
 corlith-api.workspace = true
 corlith-display.workspace = true
 corlith-composition.workspace = true
+corlith-theme.workspace = true
 corlith-mail = { workspace = true, features = ["auth"] }
 async-trait.workspace = true
 axum.workspace = true

@@ -8,7 +8,7 @@ exclude = ["examples", "plugins"]
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.90"
-license = "MIT OR Apache-2.0"
+license = "Apache-2.0"
 repository = "https://corlith.org"
 publish = false
 
@@ -43,6 +43,7 @@ corlith-paths = { path = "crates/corlith-paths" }
 corlith-api = { path = "crates/corlith-api" }
 corlith-display = { path = "crates/corlith-display" }
 corlith-composition = { path = "crates/corlith-composition" }
+corlith-theme = { path = "crates/corlith-theme" }
 
 # Shared third-party crates: every crate takes versions from here (`dep.workspace = true`).
 argon2 = "0.6"

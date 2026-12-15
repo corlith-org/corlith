@@ -635,6 +635,7 @@ dependencies = [
  "corlith-paths",
  "corlith-plugin",
  "corlith-text",
+ "corlith-theme",
  "ed25519-dalek",
  "flate2",
  "futures",
@@ -753,6 +754,7 @@ dependencies = [
  "corlith-kernel",
  "corlith-mail",
  "corlith-plugin",
+ "corlith-theme",
  "ed25519-dalek",
  "hex",
  "rand 0.10.5",
@@ -924,6 +926,7 @@ dependencies = [
  "corlith-paths",
  "corlith-plugin",
  "corlith-text",
+ "corlith-theme",
  "ed25519-dalek",
  "flate2",
  "hex",
@@ -1036,6 +1039,7 @@ dependencies = [
  "corlith-core",
  "corlith-entity",
  "corlith-plugin",
+ "corlith-theme",
  "ed25519-dalek",
  "flate2",
  "hex",
@@ -1075,6 +1079,19 @@ dependencies = [
  "serde_yaml_ng",
  "sha2 0.11.3",
  "thiserror",
+]
+
+[[package]]
+name = "corlith-theme"
+version = "0.1.0"
+dependencies = [
+ "corlith-core",
+ "hex",
+ "proptest",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "toml 1.2.3+spec-1.1.0",
 ]
 
 [[package]]
@@ -5654,6 +5671,7 @@ name = "xtask"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "serde_json",
 ]
 
 [[package]]

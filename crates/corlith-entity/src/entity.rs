@@ -16,7 +16,7 @@ pub(crate) const E: &str = "e";
 
 /// The columns an [`Entity`] is read from (`title_folded` and `fields_search` are only
 /// searched, never read back).
-pub(crate) const ENTITY_COLUMNS: [&str; 11] = [
+pub(crate) const ENTITY_COLUMNS: [&str; 12] = [
     "id",
     "entity_type",
     "bundle",
@@ -28,6 +28,7 @@ pub(crate) const ENTITY_COLUMNS: [&str; 11] = [
     "revision_id",
     "created_at",
     "updated_at",
+    "translation_of",
 ];
 
 /// `e.<column>`.
@@ -57,6 +58,7 @@ pub(crate) struct EntityRow {
     revision_id: Uuid,
     created_at: Timestamp,
     updated_at: Timestamp,
+    translation_of: Option<Uuid>,
 }
 
 /// One stored revision row.
@@ -119,9 +121,20 @@ fn select_revisions() -> SelectStatement {
 ///   "fields": { "body": "…", "tags": ["…"] },
 ///   "revision_id": "0190…",
 ///   "created_at": "2025-01-01T00:00:00.123456Z",
-///   "updated_at": "2025-01-01T00:00:00.123456Z"
+///   "updated_at": "2025-01-01T00:00:00.123456Z",
+///   "translation_of": "0190…"   // only on a translation: the original's id
 /// }
 /// ```
+///
+/// # Translations
+///
+/// A translation of an item is an entity of its own (same type and bundle) whose
+/// [`translation_of`](Self::translation_of) names the original — the item as first written —
+/// and whose `langcode` is the translation's language (at most one per original and language).
+/// It holds the title, published state and the values of the bundle's **per-language** fields
+/// only ([`FieldDefinition::per_language`](crate::FieldDefinition::per_language)); the shared
+/// fields live on the original alone, so no translation can carry or change them. Everything
+/// else — revisions, hooks, access, reference integrity — treats it as the entity it is.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Entity {
     pub id: Uuid,
@@ -139,9 +152,24 @@ pub struct Entity {
     pub revision_id: Uuid,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+    /// The original this entity translates (`None` for an original). Set when the
+    /// translation is created ([`NewEntity::translation_of`]) and never changed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub translation_of: Option<Uuid>,
 }
 
 impl Entity {
+    /// The item this entity is a language version of: the original's id for a translation,
+    /// its own otherwise.
+    pub fn item_id(&self) -> Uuid {
+        self.translation_of.unwrap_or(self.id)
+    }
+
+    /// Whether this is a translation of another entity.
+    pub fn is_translation(&self) -> bool {
+        self.translation_of.is_some()
+    }
+
     /// The editable part of the entity.
     pub fn data(&self) -> EntityData {
         EntityData {
@@ -236,6 +264,10 @@ pub struct NewEntity {
     pub bundle: MachineName,
     #[serde(flatten)]
     pub data: EntityData,
+    /// Make the new entity a translation of this original (same type and bundle; its
+    /// `data.langcode` is the translation's language). See [`Entity`]'s "Translations".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub translation_of: Option<Uuid>,
 }
 
 impl NewEntity {
@@ -244,7 +276,15 @@ impl NewEntity {
             entity_type,
             bundle,
             data,
+            translation_of: None,
         }
+    }
+
+    /// The new entity as a translation of `original` (its `data.langcode` is the language).
+    #[must_use]
+    pub fn translating(mut self, original: Uuid) -> Self {
+        self.translation_of = Some(original);
+        self
     }
 }
 
@@ -328,6 +368,7 @@ impl TryFrom<EntityRow> for Entity {
             revision_id: row.revision_id,
             created_at: row.created_at.as_datetime(),
             updated_at: row.updated_at.as_datetime(),
+            translation_of: row.translation_of,
         })
     }
 }
@@ -382,6 +423,8 @@ pub(crate) fn insert(entity: &Entity) -> Result<InsertStatement> {
         ("entity_type", Expr::val(entity.entity_type.as_str())),
         ("bundle", Expr::val(entity.bundle.as_str())),
         ("created_at", Expr::val(at(entity.created_at)?)),
+        // Written once: a translation's original never changes.
+        ("translation_of", Expr::val(entity.translation_of)),
     ];
     columns.extend(written(entity)?);
     let (names, values): (Vec<_>, Vec<_>) = columns.into_iter().unzip();

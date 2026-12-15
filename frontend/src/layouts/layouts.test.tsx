@@ -104,3 +104,67 @@ describe("layoutFor", () => {
     expect(layoutFor("Error")).toBe(SiteLayout);
   });
 });
+
+describe("languages in the layouts", () => {
+  const language = {
+    code: "en",
+    name: "English",
+    dir: "ltr" as const,
+    source: "default" as const,
+    default: "en",
+    enabled: [
+      { code: "en", name: "English", dir: "ltr" as const },
+      { code: "ar", name: "العربية", dir: "rtl" as const },
+    ],
+  };
+
+  it("lets an account choose the admin's language", async () => {
+    const visits = spyVisits();
+    renderWithPage(
+      <AdminLayout>
+        <p>Page body</p>
+      </AdminLayout>,
+      { menu: MENU, auth: userAuth(["languages.choose"]), language },
+    );
+    const choice = screen.getByRole("combobox", { name: "Admin language" });
+    expect(within(choice).getByRole("option", { name: "العربية" })).toHaveAttribute("lang", "ar");
+    await userEvent.selectOptions(choice, "ar");
+    expect(visit(visits)).toMatchObject({ url: "/admin/account/language", method: "put", data: { language: "ar" } });
+  });
+
+  it("offers no choice without the permission or with one language", () => {
+    renderWithPage(
+      <AdminLayout>
+        <p>Page body</p>
+      </AdminLayout>,
+      { menu: MENU, auth: userAuth([]), language },
+    );
+    expect(screen.queryByRole("combobox", { name: "Admin language" })).not.toBeInTheDocument();
+  });
+
+  it("shows the public language switcher and sets the root language", () => {
+    renderWithPage(
+      <SiteLayout>
+        <p>Page body</p>
+      </SiteLayout>,
+      {
+        auth: ANONYMOUS,
+        language: { ...language, code: "ar", name: "العربية", dir: "rtl" },
+        layout: {
+          canonical_url: "https://example.org/ar",
+          menus: {},
+          breadcrumbs: [],
+          meta: { title: "t", description: "", noindex: false, og: { title: "t", description: "", type: "website", url: "u", site_name: "s" } },
+          languages: [
+            { code: "en", name: "English", dir: "ltr", href: "/", current: false, available: true },
+            { code: "ar", name: "العربية", dir: "rtl", href: "/ar", current: true, available: true },
+          ],
+        },
+      },
+    );
+    expect(screen.getByRole("navigation", { name: "Languages" })).toBeInTheDocument();
+    expect(document.documentElement.dir).toBe("rtl");
+    document.documentElement.removeAttribute("dir");
+    document.documentElement.lang = "en";
+  });
+});

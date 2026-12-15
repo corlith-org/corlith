@@ -36,7 +36,7 @@ use corlith_http::{HttpError, Inertia, Props};
 use corlith_kernel::media::PageMedia;
 use corlith_kernel::pages::{CacheMetadata, Context, PageRequest, Rendered, Tag, authority_tag};
 use corlith_kernel::paths::{self, LayoutPage, Via};
-use corlith_kernel::{AppContext, CONTENT, Operation, Principal, SITE_CONFIG};
+use corlith_kernel::{AppContext, CONTENT, Principal, SITE_CONFIG};
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
 
@@ -149,8 +149,15 @@ pub async fn home(
                 metadata = metadata.with_tag(Tag::bundle_list(&content, &bundle));
                 query = query.bundle(bundle);
             }
-            // Restricted in the database to what the visitor may view: the total agrees.
-            let page = ctx.entity_access.query(&principal, query).await?;
+            // Restricted in the database to what the visitor may view: the total agrees. Each
+            // item in the version the visitor sees in the request's language.
+            let mut page = ctx.entity_access.query(&principal, query).await?;
+            page.items = corlith_kernel::language::translation::localize(
+                &ctx,
+                &principal,
+                std::mem::take(&mut page.items),
+            )
+            .await?;
             // Each item in its `summary` presentation, with only the fields the visitor may
             // see (in its values, its tree and its files).
             let mut shown = Vec::new();
@@ -223,6 +230,12 @@ pub async fn entity(
     inertia: Inertia,
 ) -> Result<Response, HttpError> {
     let id = parse_id(&id)?;
+    // A translation's own id is its item's page in its language (once the visitor may see it).
+    if let Some(location) =
+        corlith_kernel::language::translation::translation_page(&ctx, &principal, id).await?
+    {
+        return Ok(paths::moved_to(&location));
+    }
     // The canonical path: every spelling of the id is the same page.
     let request = PageRequest {
         name: "site.entity",
@@ -232,10 +245,10 @@ pub async fn entity(
     let page = ctx
         .pages
         .render(&principal, &request, || async {
-            let entity = ctx
-                .entity_access
-                .load(&principal, id, Operation::View)
-                .await?;
+            // The version the visitor sees in the request's language (a translation completed
+            // with the shared values, or the original), under the item's identity.
+            let entity =
+                corlith_kernel::language::translation::load_shown(&ctx, &principal, id).await?;
             if entity.entity_type.as_str() != CONTENT {
                 return Err(corlith_core::Error::not_found("page"));
             }

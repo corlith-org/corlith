@@ -124,3 +124,23 @@ export async function ensureEditorRole(page: Page): Promise<void> {
     await submit(page, () => page.getByRole("button", { name: "Save permissions" }).click());
   }
 }
+
+/** Add each of `languages` (code, name, writing direction) the site lacks, on the languages page (idempotent). */
+export async function ensureLanguages(page: Page, languages: readonly (readonly [string, string, "ltr" | "rtl"])[]): Promise<void> {
+  await page.goto("/admin/languages");
+  let added = false;
+  for (const [code, name, direction] of languages) {
+    if ((await page.getByRole("group", { name }).count()) > 0) {
+      continue;
+    }
+    await page.getByRole("button", { name: "Add a language" }).click();
+    const group = page.getByRole("group", { name: /^Language \d+$/ }).last();
+    await group.getByRole("textbox", { name: /Code/ }).fill(code);
+    await group.getByRole("textbox", { name: /Name/ }).fill(name);
+    await page.getByRole("group", { name }).getByRole("combobox", { name: "Writing direction" }).selectOption(direction);
+    added = true;
+  }
+  if (added) {
+    await submit(page, () => page.getByRole("button", { name: "Save" }).click());
+  }
+}

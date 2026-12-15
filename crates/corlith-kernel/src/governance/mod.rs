@@ -215,6 +215,7 @@ pub const WRITERS: &[&str] = &[
     "paths::save_redirect, paths::delete_redirect, paths::prune_redirects (audit records)",
     "governance::api_tokens::create, governance::api_tokens::revoke (API tokens: credentials)",
     "editorial::save_settings (configuration: audit records)",
+    "language::save_settings (configuration: audit records)",
     "editorial::schedule::set, editorial::schedule::run_due (scheduled publishing: audit records)",
 ];
 
@@ -2493,6 +2494,8 @@ pub async fn import_config(
     crate::text::check_import(&authority, &documents.0, &stored)?;
     // Presentations and entry forms against the bundles they describe (imported or stored).
     crate::display::check_import(&ctx.display, &documents.0, &stored)?;
+    // Languages: no prefix taking a route, no language removed that content is written in.
+    crate::language::check_import(ctx, &g.db(), &documents.0, &stored).await?;
     restore_secrets(ctx, &mut documents, &stored)?;
     let dir = stage(&authority, &documents, &stored)?;
     if dry_run {
@@ -2560,6 +2563,16 @@ pub async fn import_config(
             actor,
             |permission| deleted_formats.contains(permission),
             "text format deleted by a configuration import",
+        )
+        .await?;
+    }
+    // Grants of removed languages' translate permissions too (thirteenth review D19).
+    let retired_languages = crate::language::retired_by_import(&documents.0, &stored);
+    if !retired_languages.is_empty() {
+        lock.revoke_retired(
+            actor,
+            |permission| retired_languages.contains(permission),
+            "language removed by a configuration import",
         )
         .await?;
     }

@@ -31,6 +31,28 @@ use crate::support::{admin, done, parse_name};
 use crate::view::rekey;
 
 const INDEX: &str = "/admin/plugins";
+/// The themes page: where a theme package's lifecycle actions return.
+const THEMES_INDEX: &str = "/admin/themes";
+
+/// Where the actions on a package return: the themes page for a theme, else the plugins page.
+fn index_for(manifest: &corlith_plugin::Manifest) -> &'static str {
+    if manifest.is_theme() {
+        THEMES_INDEX
+    } else {
+        INDEX
+    }
+}
+
+/// [`index_for`] the installed package `id` (the plugins page when it is not installed).
+async fn index_of(ctx: &AppContext, id: &MachineName) -> &'static str {
+    match ctx.plugins.list().await {
+        Ok(list) => list
+            .iter()
+            .find(|plugin| &plugin.id == id)
+            .map_or(INDEX, |plugin| index_for(&plugin.manifest)),
+        Err(_) => INDEX,
+    }
+}
 /// Multipart field carrying the package.
 pub const PACKAGE_FIELD: &str = "package";
 /// Room left in the request body limit for the multipart framing around the package.
@@ -99,7 +121,7 @@ struct PublisherChangeView {
 }
 
 #[derive(Debug, Serialize)]
-struct StorageView {
+pub(crate) struct StorageView {
     keys: u64,
     bytes: u64,
     max_keys: u64,
@@ -384,7 +406,7 @@ fn status(plugin: &InstalledPlugin) -> &'static str {
 impl PluginInfo {
     /// `config` tells which settings hold secrets: their values are shown as
     /// [`corlith_entity::REDACTED`] (sending it back keeps the stored value).
-    fn new(
+    pub(crate) fn new(
         overview: &PluginOverview,
         storage: Option<StorageView>,
         config: &corlith_entity::ConfigStore,
@@ -520,7 +542,10 @@ impl PluginInfo {
 }
 
 /// Keys and bytes the plugin's key/value namespace uses, against its quota.
-async fn storage(ctx: &AppContext, id: &MachineName) -> Result<Option<StorageView>, Error> {
+pub(crate) async fn storage(
+    ctx: &AppContext,
+    id: &MachineName,
+) -> Result<Option<StorageView>, Error> {
     let Ok(namespace) = kv_namespace(id) else {
         return Ok(None);
     };
@@ -540,7 +565,11 @@ pub async fn index(
 ) -> Result<Response, HttpError> {
     admin(&principal, PLUGIN_ADMINISTER)?;
     let mut plugins = Vec::new();
+    // Theme packages are listed on the themes page (`crate::themes`).
     for overview in ctx.plugins.overview().await? {
+        if overview.plugin.manifest.is_theme() {
+            continue;
+        }
         let storage = storage(&ctx, &overview.plugin.id).await?;
         let removal = ctx.plugins.removal(&overview.plugin.id).await?;
         let recoverable = ctx.plugins.recoverable(&overview.plugin.id).await?;
@@ -630,7 +659,7 @@ pub async fn install(
             )),
         )
         .await?;
-        return Ok(inertia.redirect(INDEX));
+        return Ok(inertia.redirect(index_for(&installed.manifest)));
     }
     done(
         &inertia,
@@ -639,7 +668,7 @@ pub async fn install(
             "Installed {} {}.",
             installed.manifest.name, installed.version
         ),
-        INDEX,
+        index_for(&installed.manifest),
     )
     .await
 }
@@ -712,7 +741,7 @@ pub async fn approve(
         &inertia,
         &session,
         format!("{} {} is now active.", plugin.manifest.name, plugin.version),
-        INDEX,
+        index_for(&plugin.manifest),
     )
     .await
 }
@@ -727,6 +756,7 @@ pub async fn reject(
 ) -> Result<Response, HttpError> {
     admin(&principal, PLUGIN_ADMINISTER)?;
     let id = parse_name(&id)?;
+    let back = index_of(&ctx, &id).await;
     governance::plugins::reject(&ctx, &principal.actor(), &id)
         .await
         .map_err(|error| match error {
@@ -737,7 +767,7 @@ pub async fn reject(
         &inertia,
         &session,
         format!("Discarded the update to {id}."),
-        INDEX,
+        back,
     )
     .await
 }
@@ -771,6 +801,7 @@ pub async fn enable(
     admin(&principal, PLUGIN_ADMINISTER)?;
     let input: EnableInput = input.parse()?;
     let id = parse_name(&id)?;
+    let back = index_of(&ctx, &id).await;
     let granted = granted(&input.capabilities)?;
     governance::plugins::enable(
         &ctx,
@@ -783,7 +814,7 @@ pub async fn enable(
     )
     .await
     .map_err(|error| refused(rekey(error, keep_password)))?;
-    done(&inertia, &session, format!("Enabled {id}."), INDEX).await
+    done(&inertia, &session, format!("Enabled {id}."), back).await
 }
 
 /// `{ confirm_version, confirm_consent_sha256, confirm_restrictions, password }`: for a
@@ -840,6 +871,7 @@ pub async fn disable(
     admin(&principal, PLUGIN_ADMINISTER)?;
     let input: RemovalInput = input.parse_or_default()?;
     let id = parse_name(&id)?;
+    let back = index_of(&ctx, &id).await;
     let confirmation = input.confirmation()?;
     governance::plugins::disable(
         &ctx,
@@ -850,7 +882,7 @@ pub async fn disable(
     )
     .await
     .map_err(refused)?;
-    done(&inertia, &session, format!("Disabled {id}."), INDEX).await
+    done(&inertia, &session, format!("Disabled {id}."), back).await
 }
 
 pub async fn uninstall(
@@ -864,6 +896,7 @@ pub async fn uninstall(
     admin(&principal, PLUGIN_ADMINISTER)?;
     let input: RemovalInput = input.parse_or_default()?;
     let id = parse_name(&id)?;
+    let back = index_of(&ctx, &id).await;
     let confirmation = input.confirmation()?;
     governance::plugins::uninstall(
         &ctx,
@@ -874,7 +907,7 @@ pub async fn uninstall(
     )
     .await
     .map_err(refused)?;
-    done(&inertia, &session, format!("Uninstalled {id}."), INDEX).await
+    done(&inertia, &session, format!("Uninstalled {id}."), back).await
 }
 
 /// `{ key, reason, password }`: revoke a publisher key (administrators only, with their
@@ -1127,7 +1160,7 @@ async fn switched(
         Flash::success(format!("{name} {} is now active.", plugin.version))
     };
     flash::flash(session, message).await?;
-    Ok(inertia.redirect(INDEX))
+    Ok(inertia.redirect(index_for(&plugin.manifest)))
 }
 
 /// `/plugins/{id}` â `/plugins/{id}/` (the mount itself ends with a slash).

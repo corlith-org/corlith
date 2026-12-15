@@ -36,7 +36,13 @@ function props(overrides: Partial<ContentFormProps> = {}): ContentFormProps {
       },
     },
     working_copy: null,
-    schedule: { allowed: true, time_zone: "Europe/Berlin", publish: { at: "2027-01-01T09:00:00Z", local: "2027-01-01T10:00", current: true }, unpublish: null },
+    schedule: {
+      allowed: true,
+      time_zone: "Europe/Berlin",
+      publish: { at: "2027-01-01T09:00:00Z", local: "2027-01-01T10:00", current: true },
+      unpublish: null,
+      revision_id: "rev-1",
+    },
     ...overrides,
   };
 }
@@ -132,11 +138,12 @@ describe("the content form's editor", () => {
     await userEvent.click(screen.getByRole("button", { name: "Save schedule" }));
     const sent = visit(visits);
     expect(sent).toMatchObject({ url: `/admin/content/content/${ENTITY_ID}/schedule`, method: "put" });
-    expect(sent.data).toEqual({ publish_at: "", unpublish_at: "2027-02-01T08:30" });
+    // The revision the form shows goes back with it (thirteenth review D11).
+    expect(sent.data).toEqual({ publish_at: "", unpublish_at: "2027-02-01T08:30", revision_id: "rev-1" });
   });
 
   it("has no schedule for users who may not schedule", () => {
-    renderPage(ContentForm, props({ schedule: { allowed: false, time_zone: "UTC", publish: null, unpublish: null } }));
+    renderPage(ContentForm, props({ schedule: { allowed: false, time_zone: "UTC", publish: null, unpublish: null, revision_id: "rev-1" } }));
     expect(screen.queryByRole("button", { name: "Save schedule" })).toBeNull();
   });
 });

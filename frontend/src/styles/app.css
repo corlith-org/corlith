@@ -245,6 +245,199 @@ main:focus {
   margin: var(--space-4) 0 0;
 }
 
+/* Public site shell (`components/SiteShell`): the built-in look, and what themes style. Colours
+ * and fonts come from the theme's token stylesheet (`--corlith-*`, set on `.corlith-site`),
+ * falling back to the built-in tokens. A theme's own rules apply only inside `.corlith-themed`. */
+.corlith-site {
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+  color: var(--corlith-text, var(--color-text));
+  background: var(--corlith-background, var(--color-bg));
+  font-family: var(--corlith-font-body, var(--font-sans));
+}
+
+.corlith-site h1,
+.corlith-site h2,
+.corlith-site h3 {
+  font-family: var(--corlith-font-heading, var(--font-sans));
+}
+
+.corlith-site a {
+  color: var(--corlith-link, var(--color-link));
+}
+
+/* Keyboard focus stays visible whatever a theme does. The protective rules are `!important`
+ * in a cascade layer: an important declaration in a layer beats every unlayered important
+ * one, and theme stylesheets are unlayered (they may not declare `@layer`, nor use `!important`
+ * on outlines, motion or `all`), so no specificity or order of a theme rule wins over them
+ * (thirteenth review D8). */
+@layer corlith-protect {
+  .corlith-site :focus-visible {
+    outline: 3px solid var(--corlith-accent, var(--color-focus)) !important;
+    outline-offset: 2px !important;
+  }
+
+  .corlith-site main:focus {
+    outline: none !important;
+  }
+}
+
+.site-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-6);
+  padding: var(--space-3) var(--space-4);
+  background: var(--corlith-surface, var(--color-surface));
+  border-bottom: 1px solid var(--color-border);
+}
+
+.site-branding__link {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-weight: 700;
+  color: inherit;
+  text-decoration: none;
+}
+
+.corlith-site .site-branding__link {
+  color: var(--corlith-text, var(--color-text));
+}
+
+.site-branding__logo {
+  max-height: 3rem;
+  width: auto;
+}
+
+.site-navigation {
+  flex: 1 1 auto;
+}
+
+.account-nav {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  margin-left: auto;
+}
+
+.preview-notice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-2) var(--space-4);
+  background: var(--color-warning-bg);
+  color: var(--color-warning-fg);
+}
+
+.preview-notice p {
+  margin: 0;
+}
+
+.zone {
+  padding: var(--space-3) var(--space-4);
+}
+
+.site-body {
+  flex: 1 0 auto;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-6);
+  width: 100%;
+  max-width: var(--content-width);
+  margin: 0 auto;
+  padding: 0 var(--space-4);
+}
+
+.site-main {
+  padding: var(--space-6) 0;
+  min-width: 0;
+}
+
+.site-main--account {
+  display: grid;
+  justify-items: center;
+  align-content: start;
+}
+
+.site-sidebar {
+  padding: var(--space-6) 0;
+}
+
+@media (min-width: 60rem) {
+  .corlith-site[data-arrangement="sidebar_start"] .site-body:has(> .site-sidebar) {
+    grid-template-columns: var(--sidebar-width) minmax(0, 1fr);
+  }
+
+  .corlith-site[data-arrangement="sidebar_end"] .site-body:has(> .site-sidebar) {
+    grid-template-columns: minmax(0, 1fr) var(--sidebar-width);
+  }
+
+  .corlith-site[data-arrangement="two_sidebars"] .site-body:has(> .site-sidebar + .site-main + .site-sidebar) {
+    grid-template-columns: var(--sidebar-width) minmax(0, 1fr) var(--sidebar-width);
+  }
+
+  .corlith-site[data-arrangement="two_sidebars"] .site-body:has(> .site-sidebar + .site-main):not(:has(> .site-main + .site-sidebar)) {
+    grid-template-columns: var(--sidebar-width) minmax(0, 1fr);
+  }
+
+  .corlith-site[data-arrangement="two_sidebars"] .site-body:has(> .site-main + .site-sidebar):not(:has(> .site-sidebar + .site-main)) {
+    grid-template-columns: minmax(0, 1fr) var(--sidebar-width);
+  }
+}
+
+.piece + .piece {
+  margin-top: var(--space-4);
+}
+
+.piece-title {
+  font-size: var(--text-md);
+  margin: 0 0 var(--space-2);
+}
+
+.piece-list {
+  margin: 0;
+  padding-left: var(--space-4);
+}
+
+.piece-placeholder {
+  color: var(--corlith-muted, var(--color-muted));
+  font-style: italic;
+}
+
+.site-footer {
+  padding: var(--space-6) var(--space-4);
+  color: var(--corlith-muted, var(--color-muted));
+  text-align: center;
+  border-top: 1px solid var(--color-border);
+}
+
+.site-footer .nav-tree {
+  justify-content: center;
+  margin-bottom: var(--space-3);
+}
+
+/* Reduced motion: wins over every theme — the page root (which a theme's `html`, `body` and
+ * `:root` rules style) as well as everything in it; layered as the focus rule above. */
+@layer corlith-protect {
+  @media (prefers-reduced-motion: reduce) {
+    .corlith-site,
+    .corlith-site::before,
+    .corlith-site::after,
+    .corlith-site *,
+    .corlith-site *::before,
+    .corlith-site *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+      scroll-behavior: auto !important;
+    }
+  }
+}
+
 /* Page header */
 .page-header {
   display: flex;

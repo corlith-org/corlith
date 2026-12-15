@@ -52,6 +52,9 @@ pub struct FieldView {
     pub cardinality: Option<u32>,
     #[serde(default)]
     pub settings: Value,
+    /// Each language has its own value (else one value shared by every language).
+    #[serde(default)]
+    pub per_language: bool,
 }
 
 fn single() -> Option<u32> {
@@ -89,6 +92,7 @@ impl From<&FieldDefinition> for FieldView {
                 Value::Null => Value::Object(Map::new()),
                 settings => settings.clone(),
             },
+            per_language: field.per_language,
         }
     }
 }
@@ -158,7 +162,8 @@ impl BundleView {
                         .required(field.required)
                         .cardinality(cardinality)
                         .settings(settings)
-                        .description(field.description),
+                        .description(field.description)
+                        .per_language(field.per_language),
                 );
             }
         }
@@ -243,6 +248,8 @@ pub struct EntityView {
     pub revision_id: Uuid,
     pub created_at: DateTime<Utc>,
     pub fields: Map<String, Value>,
+    /// The language this version is written in (`und`: before languages existed).
+    pub langcode: String,
 }
 
 /// Usernames of these users (absent ones are skipped).
@@ -289,6 +296,7 @@ pub async fn entity_views(ctx: &AppContext, entities: &[Entity]) -> Result<Vec<E
             revision_id: entity.revision_id,
             created_at: entity.created_at,
             fields: entity.fields.clone(),
+            langcode: entity.langcode.clone(),
         })
         .collect())
 }

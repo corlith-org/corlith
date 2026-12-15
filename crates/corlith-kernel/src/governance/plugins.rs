@@ -314,13 +314,26 @@ async fn install_policy(ctx: &AppContext) -> Result<InstallPolicy> {
 /// `plugin.stage`.
 pub async fn install(ctx: &AppContext, actor: &Actor, package: &[u8]) -> Result<InstalledPlugin> {
     let policy = install_policy(ctx).await?;
+    // A theme package is checked whole (every file by its contents, every stylesheet through
+    // the filter) before the manager sees it: one that does not compile is never installed.
+    let theme = corlith_plugin::Package::from_archive(package)
+        .ok()
+        .filter(|parsed| parsed.manifest.is_theme());
+    let mut theme_checked = false;
     // The expensive part first (fifth review V5): the lock is not held for the compile. Only for
     // an actor who could install at all (re-checked under the lock).
     if is_plugin_administrator(ctx, actor).await {
         ctx.plugins.precompile_trusted(package, &policy).await;
+        if let Some(theme) = &theme {
+            crate::themes::check_package(theme)?;
+            theme_checked = true;
+        }
     }
     let lock = lock_with_current_plugins(ctx).await?;
     plugin_authority(&lock, actor).await?;
+    if !theme_checked && let Some(theme) = &theme {
+        crate::themes::check_package(theme)?;
+    }
     let unauthenticated = check_ledger_key_for_install(&ctx.settings)?;
     let outcome = async {
         let (outcome, held) = ctx
@@ -662,6 +675,21 @@ pub async fn uninstall(
         for name in &settings {
             config.delete(name).await?;
         }
+        // A theme chosen as the site's stops being chosen (thirteenth review D17): a package
+        // installed later under the same id, by any publisher, goes live only through
+        // `theme.activate`.
+        let site_theme_cleared = config
+            .get_as::<crate::themes::SiteTheme>(crate::themes::SITE_DOCUMENT)
+            .await?
+            .is_some_and(|site| site.active.as_ref() == Some(id));
+        if site_theme_cleared {
+            config
+                .set_as(
+                    crate::themes::SITE_DOCUMENT,
+                    &crate::themes::SiteTheme::default(),
+                )
+                .await?;
+        }
         drop(config);
         let permission_prefix = format!("plugin.{id}.");
         Box::pin(lock.revoke_retired(
@@ -678,6 +706,7 @@ pub async fn uninstall(
                 "confirmed": confirmation,
                 "settings_deleted": settings.len(),
                 "kv_keys_deleted": kv_keys,
+                "site_theme_cleared": site_theme_cleared,
             }),
         )
         .await?;

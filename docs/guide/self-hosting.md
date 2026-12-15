@@ -374,6 +374,22 @@ Who may upload is a permission, not a setting: see the site builders guide. The 
 key is made once per site and kept in the database (nothing to configure, and it is not part
 of configuration exports).
 
+### Themes
+
+Themes have no server setting: the site's theme, its settings and the pieces in its zones are
+configuration (`theme.*`, exported and imported with `corlith config`). What matters to an
+operator:
+
+- Theme files are served at `/theme-assets/…` and `/theme-tokens/…` by the application itself,
+  `public, max-age=31536000, immutable`, without cookies. A caching reverse proxy may keep them:
+  every change has a new address. They are part of the plugin directory (`plugins.dir`): a theme
+  is a package, signed and pinned like a plugin, so `plugins.trusted_keys` must trust its
+  publisher.
+- The content security policy is the same with any theme: theme files come from the site itself.
+- A theme that cannot be used (its files changed on disk, a stylesheet that no longer passes the
+  checks) is logged at warning level and replaced by the built-in look; the site starts and every
+  page renders. `corlith theme list` shows which theme is used and why one cannot be.
+
 ### Other settings
 
 | Name | Meaning |
@@ -392,6 +408,25 @@ configuration). Absolute links — the canonical URL of every public page, the s
 `/sitemap/<n>.xml` are served by the application (with `Cache-Control: public, max-age=300`);
 a reverse proxy should pass them through. Redirect use counts are written in batches every
 30 seconds per instance, so a crash can lose up to that much counting.
+
+### Languages
+
+Languages are site configuration, not settings: they are set on the admin's Languages page and
+travel with configuration export and import. Three things concern the operator:
+
+- **Host names per language.** When the languages page lets host names choose the language, every
+  host must reach the application with its `Host` header intact, and each must be configured on
+  the page exactly (lower case, no port). Any other host name chooses nothing (the site
+  language), and canonical addresses, `hreflang` alternates and sitemaps are always built from
+  `app.base_url`, never from `Host`. Serve one host per base URL if links must stay on the
+  language's host.
+- **Shared caches.** Public pages vary by the language prefix (part of the URL) or, when the
+  browser's preferred languages choose, by `Accept-Language`, which the response names in `Vary`.
+  A proxy cache in front of the site must honour `Vary` (pages are `private` today in any case).
+- **Prefixes and routes.** A language prefix may not start one of the site's own addresses; the
+  check uses the routes of the modules compiled in and the files mounted beside them (the
+  frontend assets, `/theme-assets`, `/theme-tokens`, the health check), so it is repeated on
+  every save and import.
 
 ## Start-up checks in production
 

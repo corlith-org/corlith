@@ -43,6 +43,8 @@
 //!   and editor input, and the save-time checks (author, text format, embedded items).
 //! * [`editorial`]: working copies (server-side autosave), live preview and scheduled
 //!   publishing.
+//! * [`language`]: the site's languages, the language of each request (URL prefix, host,
+//!   `Accept-Language`, the account's choice) and the translations of items.
 
 pub mod access;
 pub mod api;
@@ -62,6 +64,7 @@ pub mod governance;
 pub mod harden;
 pub mod host;
 pub mod jobs;
+pub mod language;
 pub mod mail;
 pub mod media;
 pub mod menu;
@@ -69,6 +72,7 @@ mod module;
 pub mod pages;
 pub mod paths;
 pub mod plugins;
+pub mod presented;
 mod principal;
 pub mod routes;
 pub mod shared;
@@ -77,6 +81,7 @@ pub mod step_up;
 pub mod system;
 pub mod terms;
 pub mod text;
+pub mod themes;
 pub mod warnings;
 
 pub use crate::access::{EntityAccess, EntityEdit, HOOK_ENTITY_ACCESS, Operation, Target};

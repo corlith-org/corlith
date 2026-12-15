@@ -304,10 +304,17 @@ pub struct Package {
 }
 
 impl Package {
-    /// Build a package from its parts (validates the manifest).
+    /// Build a package from its parts (validates the manifest). A theme package carries no
+    /// component: `component` must be empty for one.
     pub fn new(manifest_bytes: Vec<u8>, component: Vec<u8>) -> Result<Self> {
+        let manifest = Manifest::parse(&manifest_bytes)?;
+        if manifest.is_theme() && !component.is_empty() {
+            return Err(invalid(format!(
+                "a theme package carries no code: remove {COMPONENT_FILE}"
+            )));
+        }
         Ok(Self {
-            manifest: Manifest::parse(&manifest_bytes)?,
+            manifest,
             manifest_bytes,
             component,
             assets: BTreeMap::new(),
@@ -322,7 +329,7 @@ impl Package {
         &self.manifest_bytes
     }
 
-    /// The WebAssembly component.
+    /// The WebAssembly component (empty for a theme package).
     pub fn component(&self) -> &[u8] {
         &self.component
     }
@@ -517,7 +524,9 @@ impl Package {
                 .map_err(|error| Error::internal(format!("could not write package: {error}")))
         };
         append(MANIFEST_FILE, &self.manifest_bytes)?;
-        append(COMPONENT_FILE, &self.component)?;
+        if !self.manifest.is_theme() {
+            append(COMPONENT_FILE, &self.component)?;
+        }
         for (path, data) in &self.assets {
             append(&format!("{ASSETS_DIR}/{path}"), data)?;
         }
@@ -561,7 +570,9 @@ impl Package {
             file.sync_all().map_err(io_error)
         };
         write(MANIFEST_FILE, &self.manifest_bytes)?;
-        write(COMPONENT_FILE, &self.component)?;
+        if !self.manifest.is_theme() {
+            write(COMPONENT_FILE, &self.component)?;
+        }
         for (path, data) in &self.assets {
             write(&format!("{ASSETS_DIR}/{path}"), data)?;
         }
@@ -856,9 +867,12 @@ impl Files {
         let manifest_bytes = self
             .manifest
             .ok_or_else(|| invalid(format!("missing {MANIFEST_FILE}")))?;
-        let component = self
-            .component
-            .ok_or_else(|| invalid(format!("missing {COMPONENT_FILE}")))?;
+        // A theme package has no component (and `Package::new` refuses one that does).
+        let component = match self.component {
+            Some(component) => component,
+            None if Manifest::parse(&manifest_bytes)?.is_theme() => Vec::new(),
+            None => return Err(invalid(format!("missing {COMPONENT_FILE}"))),
+        };
         let signature = self
             .signature
             .map(|bytes| {

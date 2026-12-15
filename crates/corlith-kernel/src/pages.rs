@@ -270,6 +270,26 @@ impl ContextValues for PageRequest {
     }
 }
 
+/// A [`PageRequest`] in a language: the page cache's own key, which answers the language
+/// contexts (`langcode@url`, `langcode@header:accept-language`) with the request's language
+/// as resolved, and nothing else beyond the URL.
+struct InLanguage<'a> {
+    request: &'a PageRequest,
+    language: Option<crate::language::RequestLanguage>,
+}
+
+impl ContextValues for InLanguage<'_> {
+    fn value(&self, context: &Context) -> Option<String> {
+        match (&self.language, context.as_str()) {
+            (Some(language), name) if name == language.source.cache_context() => {
+                Some(language.code.clone())
+            }
+            (None, "langcode@url") => Some(String::new()),
+            _ => self.request.value(context),
+        }
+    }
+}
+
 /// A page's props with the HTTP policy of its response.
 #[derive(Debug, Clone)]
 pub struct Rendered {
@@ -406,6 +426,11 @@ impl PageCache {
     /// The props of a page: from the cache when `principal` is anonymous and the page is
     /// cacheable, otherwise rendered by `render` (which reads *all* its data inside, and
     /// returns the metadata of what it read: tags and the contexts the output varies by).
+    ///
+    /// Every page varies by the request's language (the task's current language, set by the
+    /// language resolution): it is part of the key and declared as a context with its source,
+    /// so no page is ever served in another language, and the response's `Vary` names the
+    /// `Accept-Language` header when that header chose the language.
     pub async fn render<F, Fut>(
         &self,
         principal: &corlith_auth::Principal,
@@ -416,6 +441,21 @@ impl PageCache {
         F: Fn() -> Fut,
         Fut: Future<Output = Result<(Map<String, Value>, CacheMetadata)>>,
     {
+        let language = crate::language::translation::current();
+        let language_context = Context::new(
+            language
+                .as_ref()
+                .map_or("langcode@url", |language| language.source.cache_context()),
+        )?;
+        let render = || async {
+            let (props, metadata) = render().await?;
+            Ok::<_, Error>((props, metadata.with_context(language_context.clone())))
+        };
+        let keyed = InLanguage {
+            request,
+            language: language.clone(),
+        };
+        let request = &keyed;
         if self.bypass_reason(principal).is_some() {
             self.counters.bypassed.fetch_add(1, Ordering::Relaxed);
             let (props, metadata) = render().await?;
@@ -430,14 +470,17 @@ impl PageCache {
         // overlaps a change is at worst stored under the older key (read by nobody after).
         let epoch = crate::plugins::decision_epoch(&self.db).await?;
         self.evict_superseded(epoch).await;
-        if !self.admit_variant(epoch, request) {
+        if !self.admit_variant(epoch, request.request) {
             // Too many variants of this page this epoch: rendered for this visitor, not stored.
             self.counters.bypassed.fetch_add(1, Ordering::Relaxed);
             let (props, metadata) = render().await?;
             let metadata = metadata.with_context(Context::user());
             return Ok(self.rendered(props, &metadata, false));
         }
-        let base = format!("{}:e{epoch}", request.name);
+        let code = language
+            .as_ref()
+            .map_or("", |language| language.code.as_str());
+        let base = format!("{}:{code}:e{epoch}", request.request.name);
         let started = std::sync::atomic::AtomicBool::new(false);
         let cached = self
             .pages

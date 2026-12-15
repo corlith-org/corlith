@@ -1,0 +1,136 @@
+import { Link } from "@inertiajs/react";
+import type { ReactNode } from "react";
+import { useShared } from "../hooks/useShared";
+import { contentLanguageAttributes } from "../lib/language";
+import { safeExternalUrl } from "../lib/url";
+import type { ContentPiece, NavLink, Piece, ThemeLogo } from "../types/contract";
+import { NavTree } from "./NavTree";
+import { RenderTreeView } from "./RenderTree";
+
+/** User-visible text of the pieces, in one place. */
+export const PIECE_TEXT = {
+  listingSoon: "A listing will be shown here.",
+};
+
+/** The site's name and logo, linking home. */
+export function Branding({ site, logo, showLogo = true }: { site: string; logo: ThemeLogo | null; showLogo?: boolean }) {
+  return (
+    <div className="site-branding">
+      <Link href="/" className="site-branding__link">
+        {showLogo && logo !== null && (
+          <img
+            className="site-branding__logo"
+            src={logo.url}
+            alt=""
+            width={logo.width ?? undefined}
+            height={logo.height ?? undefined}
+          />
+        )}
+        <span className="site-branding__name">{site}</span>
+      </Link>
+    </div>
+  );
+}
+
+/** A link a piece offers: this site's paths through Inertia, other sites only when http(s). */
+function PieceLink({ href, children }: { href: string; children: ReactNode }) {
+  if (href.startsWith("/") && !href.startsWith("//")) {
+    return <Link href={href}>{children}</Link>;
+  }
+  const external = safeExternalUrl(href);
+  return external === null ? <>{children}</> : <a href={external} rel="noopener noreferrer nofollow">{children}</a>;
+}
+
+function Titled({ piece, children, label }: { piece: Piece; children: ReactNode; label?: string }) {
+  const headingId = `piece-${piece.id}`;
+  return (
+    <section className="piece" data-piece={piece.kind} aria-labelledby={piece.title === null ? undefined : headingId} aria-label={piece.title === null ? label : undefined}>
+      {piece.title !== null && (
+        <h2 className="piece-title" id={headingId}>
+          {piece.title}
+        </h2>
+      )}
+      {children}
+    </section>
+  );
+}
+
+/** A custom content piece: its item's render tree, marked with the item's language when it is
+ * not the page's (a fallback version). */
+function ContentView({ piece }: { piece: ContentPiece }) {
+  const { language } = useShared();
+  return (
+    <Titled piece={piece} label={piece.item.title}>
+      <div className="piece-content" {...contentLanguageAttributes(piece.item.langcode, language)}>
+        <RenderTreeView tree={piece.display} context={{ markup: piece.markup, media: piece.media, urls: piece.urls }} />
+      </div>
+    </Titled>
+  );
+}
+
+/**
+ * One placed piece, by kind: a fixed set of components. Every text is text (React escapes it);
+ * links go through {@link PieceLink}; an item's content only through its render tree.
+ */
+export function PieceView({ piece, site, logo }: { piece: Piece; site: string; logo: ThemeLogo | null }): ReactNode {
+  switch (piece.kind) {
+    case "branding":
+      return <Branding site={site} logo={logo} showLogo={piece.show_logo} />;
+    case "menu":
+      return <NavTree label={piece.title ?? piece.menu} links={piece.links} className="piece piece--menu" />;
+    case "text":
+      return (
+        <Titled piece={piece}>
+          <p className="prewrap">{piece.text}</p>
+        </Titled>
+      );
+    case "content":
+      return <ContentView piece={piece} />;
+    case "terms":
+      return (
+        <Titled piece={piece} label={piece.title ?? undefined}>
+          <ul className="piece-list">
+            {piece.terms.map((term) => (
+              <li key={term.id}>
+                <PieceLink href={term.href}>{term.title}</PieceLink>
+              </li>
+            ))}
+          </ul>
+        </Titled>
+      );
+    case "listing":
+      return (
+        <Titled piece={piece}>
+          <p className="piece-placeholder">{piece.label || PIECE_TEXT.listingSoon}</p>
+        </Titled>
+      );
+    case "plugin":
+      return (
+        <Titled piece={piece}>
+          <ul className="piece-list">
+            {piece.items.map((item, index) => (
+              <li key={`${item.text}-${String(index)}`}>{item.href === null ? item.text : <PieceLink href={item.href}>{item.text}</PieceLink>}</li>
+            ))}
+          </ul>
+        </Titled>
+      );
+    default:
+      return null;
+  }
+}
+
+/** The pieces of a zone, in order. */
+export function PieceList({ pieces, site, logo }: { pieces: readonly Piece[]; site: string; logo: ThemeLogo | null }) {
+  return (
+    <>
+      {pieces.map((piece) => (
+        <PieceView key={piece.id} piece={piece} site={site} logo={logo} />
+      ))}
+    </>
+  );
+}
+
+/** The links of menu `name` of the layout, or none. */
+export function menuLinks(menus: Record<string, NavLink[]> | undefined, name: string): NavLink[] {
+  return (menus !== undefined && Object.hasOwn(menus, name) ? menus[name] : undefined) ?? [];
+}

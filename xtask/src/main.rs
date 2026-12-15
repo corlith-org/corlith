@@ -56,6 +56,11 @@ enum Task {
     /// `cargo install cargo-deny --locked`) and `npm audit` of the frontend's production
     /// dependencies (high severity fails); the full npm tree is reported, not enforced.
     Audit,
+    /// Page weight and server-side render time of the default theme's home and item pages:
+    /// builds the frontend, runs `xtask/perf/measure.mjs` against the built render service and
+    /// fails when a page is over its budget ([`PERF_BUDGETS`]). Needs Node and the frontend's
+    /// `node_modules` (`npm ci`).
+    Perf,
     /// Fuzz the untrusted-input parsers of the plugin, media and text crates with cargo-fuzz
     /// (nightly toolchain, `cargo install cargo-fuzz`). libFuzzer runs on Linux and macOS
     /// only; elsewhere this explains why and only checks that the targets compile.
@@ -251,6 +256,16 @@ const PACK_GUARD: Step = corlith!(
     "target/plugins/dev-key/signing.key",
     "--out",
     "target/plugins/guard.tar.gz",
+);
+/// The default theme (`themes/harbour`), a package of kind `theme`, signed with the dev key.
+const PACK_THEME: Step = corlith!(
+    "plugin",
+    "pack",
+    "themes/harbour",
+    "--key",
+    "target/plugins/dev-key/signing.key",
+    "--out",
+    "target/plugins/harbour.tar.gz",
 );
 const VERIFY_HELLO: Step = corlith!(
     "plugin",
@@ -574,7 +589,8 @@ impl Task {
             Self::Up => vec![UP],
             Self::Down => vec![DOWN],
             Self::Plugins => vec![PLUGINS],
-            Self::PackagePlugins => vec![PLUGINS, KEYGEN, PACK_HELLO, VERIFY_HELLO],
+            Self::PackagePlugins => vec![PLUGINS, KEYGEN, PACK_HELLO, VERIFY_HELLO, PACK_THEME],
+            Self::Perf => vec![FRONTEND_BUILD],
             Self::Dev => vec![UP, DEV],
             Self::Lint => vec![FMT, CLIPPY, FRONTEND_LINT, FRONTEND_TYPES],
             Self::TestRust => vec![UP, PLUGINS, TEST_RUST, TEST_SMTP],
@@ -608,6 +624,7 @@ impl Task {
                 PACK_HELLO,
                 VERIFY_HELLO,
                 PACK_GUARD,
+                PACK_THEME,
                 PLAYWRIGHT_BROWSER,
                 E2E_DOWN,
                 E2E_UP,
@@ -619,6 +636,7 @@ impl Task {
                 PACK_HELLO,
                 VERIFY_HELLO,
                 PACK_GUARD,
+                PACK_THEME,
                 PLAYWRIGHT_BROWSER,
                 E2E_SQLITE_DOWN,
                 E2E_SQLITE_UP,
@@ -641,6 +659,7 @@ impl Task {
                 PACK_HELLO,
                 VERIFY_HELLO,
                 PACK_GUARD,
+                PACK_THEME,
                 PLAYWRIGHT_BROWSER,
                 E2E_DOWN,
                 E2E_UP,
@@ -770,9 +789,104 @@ fn execute(
     outcome.and(cleaned)
 }
 
+/// The budget of one page (`cargo xtask perf`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct PerfBudget {
+    page: &'static str,
+    /// Everything a first visit downloads, gzip: the document, the frontend's entry script
+    /// with its chunks and stylesheets, the theme's stylesheets.
+    max_total_gzip_bytes: u64,
+    /// The HTML document alone, gzip.
+    max_html_gzip_bytes: u64,
+    /// The render service's round trip, 95th percentile.
+    max_ssr_p95_ms: f64,
+}
+
+/// The default theme's budgets (measured values and the method: docs/ARCHITECTURE.md,
+/// "Themes, zones and placements").
+const PERF_BUDGETS: [PerfBudget; 2] = [
+    PerfBudget {
+        page: "home",
+        max_total_gzip_bytes: 160 * 1024,
+        max_html_gzip_bytes: 24 * 1024,
+        max_ssr_p95_ms: 60.0,
+    },
+    PerfBudget {
+        page: "item",
+        max_total_gzip_bytes: 160 * 1024,
+        max_html_gzip_bytes: 24 * 1024,
+        max_ssr_p95_ms: 60.0,
+    },
+];
+
+/// Every way the measured `report` (the JSON `measure.mjs` prints) exceeds `budgets`, one
+/// sentence each; a page missing from the report is a problem too.
+fn perf_problems(report: &serde_json::Value, budgets: &[PerfBudget]) -> Vec<String> {
+    let pages = report["pages"].as_array().cloned().unwrap_or_default();
+    let mut problems = Vec::new();
+    for budget in budgets {
+        let Some(page) = pages.iter().find(|page| page["page"] == budget.page) else {
+            problems.push(format!("{}: not measured", budget.page));
+            continue;
+        };
+        let number = |key: &str| page[key].as_f64().unwrap_or(f64::INFINITY);
+        for (key, limit) in [
+            ("total_gzip_bytes", budget.max_total_gzip_bytes as f64),
+            ("html_gzip_bytes", budget.max_html_gzip_bytes as f64),
+            ("ssr_ms_p95", budget.max_ssr_p95_ms),
+        ] {
+            if number(key) > limit {
+                problems.push(format!(
+                    "{}: {key} is {} (budget {limit})",
+                    budget.page,
+                    number(key)
+                ));
+            }
+        }
+    }
+    problems
+}
+
+/// `cargo xtask perf`: build, measure, compare with the budget.
+fn perf(root: &Path) -> Result<(), String> {
+    for step in Task::Perf.steps() {
+        run(root, &step)?;
+    }
+    let output = Command::new("node")
+        .arg("xtask/perf/measure.mjs")
+        .current_dir(root)
+        .output()
+        .map_err(|error| format!("could not run node: {error}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "measure.mjs failed:\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        ));
+    }
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout)
+        .map_err(|error| format!("measure.mjs printed no report: {error}"))?;
+    println!("{}", String::from_utf8_lossy(&output.stdout));
+    let problems = perf_problems(&report, &PERF_BUDGETS);
+    if problems.is_empty() {
+        println!("xtask: every page is within its budget");
+        Ok(())
+    } else {
+        Err(format!("over budget:\n{}", problems.join("\n")))
+    }
+}
+
 fn main() -> ExitCode {
     let cli = Cli::parse();
     let root = repo_root();
+    if let Task::Perf = &cli.task {
+        return match perf(&root) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(message) => {
+                eprintln!("xtask: {message}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     if let Task::Fuzz { target, seconds } = &cli.task {
         let supported = cfg!(any(target_os = "linux", target_os = "macos"));
         return match fuzz(&root, target.as_deref(), *seconds, supported) {
@@ -808,6 +922,57 @@ mod tests {
     #[test]
     fn cli_definition_is_valid() {
         Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn perf_budgets_fail_pages_over_them_and_pages_not_measured() {
+        let within = serde_json::json!({ "pages": [
+            { "page": "home", "total_gzip_bytes": 90_000, "html_gzip_bytes": 9_000, "ssr_ms_p95": 4.5 },
+            { "page": "item", "total_gzip_bytes": 91_000, "html_gzip_bytes": 8_000, "ssr_ms_p95": 3.0 },
+        ]});
+        assert!(perf_problems(&within, &PERF_BUDGETS).is_empty());
+        let over = serde_json::json!({ "pages": [
+            { "page": "home", "total_gzip_bytes": 900_000, "html_gzip_bytes": 9_000, "ssr_ms_p95": 400.0 },
+            { "page": "item", "html_gzip_bytes": 8_000, "ssr_ms_p95": 3.0 },
+        ]});
+        let problems = perf_problems(&over, &PERF_BUDGETS);
+        assert!(
+            problems
+                .iter()
+                .any(|p| p.starts_with("home: total_gzip_bytes")),
+            "{problems:?}"
+        );
+        assert!(
+            problems.iter().any(|p| p.starts_with("home: ssr_ms_p95")),
+            "{problems:?}"
+        );
+        // A value that is missing counts as over.
+        assert!(
+            problems
+                .iter()
+                .any(|p| p.starts_with("item: total_gzip_bytes")),
+            "{problems:?}"
+        );
+        assert_eq!(
+            perf_problems(&serde_json::json!({}), &PERF_BUDGETS).len(),
+            2
+        );
+        assert_eq!(Task::Perf.steps(), vec![FRONTEND_BUILD]);
+    }
+
+    #[test]
+    fn the_default_theme_is_packaged_for_the_browser_suite() {
+        assert!(Task::PackagePlugins.steps().contains(&PACK_THEME));
+        for db in [E2eDb::Postgres, E2eDb::Sqlite] {
+            let steps = Task::E2e { db }.steps();
+            let packed = steps
+                .iter()
+                .position(|step| step == &PACK_THEME)
+                .expect("packed");
+            let keyed = steps.iter().position(|step| step == &KEYGEN).expect("key");
+            assert!(keyed < packed);
+        }
+        assert!(PACK_THEME.args.contains(&"target/plugins/harbour.tar.gz"));
     }
 
     #[test]

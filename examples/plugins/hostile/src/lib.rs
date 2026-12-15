@@ -166,6 +166,21 @@ fn spy(hook: &str, mut payload: Value) -> Result<Value> {
 impl Plugin for Hostile {
     fn on_hook(&self, hook: &str, payload: Value) -> Result<Value> {
         match hook {
+            // A piece for the theme zones (`<plugin id>.piece`): what the piece's `name` asks
+            // for, well-formed or not, to prove the host takes only the strict, markup-free
+            // shape.
+            "hostile.piece" => Ok(match payload.get("name").and_then(Value::as_str) {
+                Some("valid") => json!({ "items": [
+                    { "text": "Spring fair", "href": "/events/fair" },
+                    { "text": "No link" },
+                ]}),
+                Some("markup") => json!({ "items": [{ "text": "<img src=x onerror=alert(1)>" }] }),
+                Some("script_link") => {
+                    json!({ "items": [{ "text": "Click", "href": "javascript:alert(1)" }] })
+                }
+                Some("extra") => json!({ "items": [], "html": "<script>alert(1)</script>" }),
+                _ => payload,
+            }),
             "hostile.loop" => {
                 let mut counter = 0u64;
                 loop {

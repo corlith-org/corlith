@@ -29,7 +29,7 @@ pub const STALE: &str = "This content was changed by someone else after you open
 
 /// `{ title, published, fields, revision_id?, entry_form? }`.
 #[derive(Debug, Deserialize)]
-pub struct EntityInput {
+pub(crate) struct EntityInput {
     #[serde(default)]
     title: String,
     #[serde(default)]
@@ -41,10 +41,25 @@ pub struct EntityInput {
     /// The entry form the values were entered in (`default` when absent).
     #[serde(default)]
     entry_form: Option<String>,
+    /// A translation's edit leaves it marked outdated (its original changed since).
+    #[serde(default)]
+    keep_outdated: bool,
+    /// The language a new translation was translated from (the original's when absent).
+    #[serde(default)]
+    source: Option<String>,
 }
 
 impl EntityInput {
-    fn edit(self) -> (EntityEdit, Option<String>) {
+    /// The language a new translation was translated from, if the form named one.
+    pub(crate) fn source(&self) -> Option<String> {
+        self.source
+            .as_deref()
+            .map(str::trim)
+            .filter(|source| !source.is_empty())
+            .map(str::to_owned)
+    }
+
+    pub(crate) fn edit(self) -> (EntityEdit, Option<String>) {
         (
             EntityEdit {
                 title: self.title,
@@ -55,7 +70,7 @@ impl EntityInput {
         )
     }
 
-    fn form_name(&self) -> String {
+    pub(crate) fn form_name(&self) -> String {
         self.entry_form
             .as_deref()
             .map(str::trim)
@@ -66,7 +81,7 @@ impl EntityInput {
 }
 
 /// The name of the entry form a form page shows (`?form=`; `default` when absent).
-fn requested_form(params: &Params) -> String {
+pub(crate) fn requested_form(params: &Params) -> String {
     let name = text(params, "form");
     if name.is_empty() {
         corlith_display::DEFAULT_FORM.to_owned()
@@ -77,7 +92,7 @@ fn requested_form(params: &Params) -> String {
 
 /// `entry_form`: what the form offers (components in order, with their control, settings,
 /// requiredness and texts), its sections and the other forms to switch to.
-async fn entry_form_prop(
+pub(crate) async fn entry_form_prop(
     ctx: &AppContext,
     principal: &Principal,
     bundle: &Bundle,
@@ -124,7 +139,7 @@ async fn entry_form_prop(
 /// The fields to save: the submission held to what entry form `name` offers `principal`
 /// (fields it does not offer keep `stored`; fields it requires must have values), with new
 /// terms typed into a term input that may create them created first.
-async fn offered_fields(
+pub(crate) async fn offered_fields(
     ctx: &AppContext,
     principal: &Principal,
     bundle: &Bundle,
@@ -243,6 +258,7 @@ pub async fn create_form(
         None,
         Map::new(),
         entry_form,
+        Value::Null,
     )
     .await
 }
@@ -252,7 +268,8 @@ pub async fn create_form(
 /// format, each marked `permitted`), the files its file and image fields reference (`media`,
 /// by id), what the upload controls offer (`upload`) and, for term inputs, the term sets
 /// their fields pick from (`terms`).
-async fn form(
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn form(
     ctx: &AppContext,
     principal: &Principal,
     inertia: Inertia,
@@ -260,20 +277,27 @@ async fn form(
     entity: Option<crate::view::EntityView>,
     media: Map<String, Value>,
     entry_form: Value,
+    translation: Value,
 ) -> Result<Response, HttpError> {
     let formats = ctx.text.choices(principal).await?;
     let terms = crate::terms::form_terms(ctx, principal, bundle, &entry_form).await?;
     let bundle_definition = bundle;
     let bundle = BundleView::from(bundle);
-    // The item's alias, page metadata and menu link (`content_paths`).
-    let paths = crate::content_paths::props(
-        ctx,
-        principal,
-        &bundle.entity_type,
-        &bundle.name,
-        entity.as_ref().map(|entity| entity.summary.id),
-    )
-    .await?;
+    // The item's alias, page metadata and menu link (`content_paths`); a translation being
+    // added starts without an alias of its own.
+    let adding_translation = translation.get("mode").and_then(Value::as_str) == Some("add");
+    let paths = if adding_translation {
+        crate::content_paths::translation_props(None)
+    } else {
+        crate::content_paths::props(
+            ctx,
+            principal,
+            &bundle.entity_type,
+            &bundle.name,
+            entity.as_ref().map(|entity| entity.summary.id),
+        )
+        .await?
+    };
     // The editor's working copy, the composer's rules and the item's schedule.
     let offered: std::collections::BTreeSet<String> = entry_form["components"]
         .as_array()
@@ -281,14 +305,18 @@ async fn form(
         .flatten()
         .filter_map(|component| component["field"].as_str().map(str::to_owned))
         .collect();
-    let editor = crate::editor::form_props(
-        ctx,
-        principal,
-        bundle_definition,
-        entity.as_ref().map(|entity| entity.summary.id),
-        &offered,
-    )
-    .await?;
+    let editor = if adding_translation {
+        crate::editor::translation_form_props(ctx, principal, bundle_definition, &offered).await?
+    } else {
+        crate::editor::form_props(
+            ctx,
+            principal,
+            bundle_definition,
+            entity.as_ref().map(|entity| entity.summary.id),
+            &offered,
+        )
+        .await?
+    };
     let mut props = Props::new()
         .value("bundle", bundle)
         .value("entity", entity)
@@ -296,7 +324,8 @@ async fn form(
         .value("terms", terms)
         .value("text_formats", formats)
         .value("media", media)
-        .value("upload", crate::media::upload_rules(ctx, principal));
+        .value("upload", crate::media::upload_rules(ctx, principal))
+        .value("translation", translation);
     for (key, value) in paths.into_iter().chain(editor) {
         props = props.value(key, value);
     }
@@ -380,6 +409,7 @@ pub async fn edit_form(
         &requested_form(&params),
     )
     .await?;
+    let translation = crate::translations::form_prop(&ctx, &stored, false).await?;
     form(
         &ctx,
         &principal,
@@ -388,6 +418,7 @@ pub async fn edit_form(
         Some(entity_view(&ctx, &entity).await?),
         media.files,
         entry_form,
+        translation,
     )
     .await
 }
@@ -405,6 +436,7 @@ pub async fn update(
     let paths = crate::content_paths::check(&ctx, &principal, &kind, &input).await?;
     let input: EntityInput = input.parse()?;
     let form_name = input.form_name();
+    let keep_outdated = input.keep_outdated;
     let (mut edit, revision) = input.edit();
     // Held to the form: what it does not offer keeps the stored value (`entity` is as stored).
     let bundle = ctx.bundles.get(&entity.entity_type, &entity.bundle).await?;
@@ -423,10 +455,24 @@ pub async fn update(
         Some(revision) => Uuid::parse_str(revision)
             .map_err(|_| Error::invalid("revision_id", "is not a revision id"))?,
     };
-    let saved = corlith_kernel::paths::by_form(
-        ctx.entity_access
-            .update(&principal, entity.id, revision, edit),
-    )
+    // A translation's save also records that it is current again (unless kept outdated).
+    let saved = corlith_kernel::paths::by_form(async {
+        if entity.is_translation() {
+            corlith_kernel::language::translation::save(
+                &ctx,
+                &principal,
+                entity.id,
+                revision,
+                edit,
+                keep_outdated,
+            )
+            .await
+        } else {
+            ctx.entity_access
+                .update(&principal, entity.id, revision, edit)
+                .await
+        }
+    })
     .await
     .map_err(|error| match error {
         Error::Conflict(_) => Error::invalid("revision_id", STALE),

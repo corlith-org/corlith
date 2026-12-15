@@ -1,0 +1,245 @@
+// Page weight and server-side render time of the default theme's home and item pages
+// (`cargo xtask perf`, which builds the frontend first). Node built-ins only.
+//
+// * Page weight: the HTML document (the server's shell around the render service's markup and
+//   the page data), the frontend's entry script with its imported chunks and stylesheets (from
+//   the Vite manifest), and the theme's stylesheet and token stylesheet; raw and gzip bytes.
+// * Render time: the render service (`public/ssr/ssr.js`) started as the server starts it,
+//   answering `POST /render` for the page object, timed round trip as the Rust server sees
+//   it; the median and 95th percentile of RUNS renders after WARMUP.
+//
+// Prints one JSON object on stdout; `cargo xtask perf` compares it with the budget.
+
+import { spawn } from "node:child_process";
+import { readFileSync, existsSync } from "node:fs";
+import { gzipSync } from "node:zlib";
+import { join, resolve } from "node:path";
+
+const ROOT = resolve(import.meta.dirname, "../..");
+const BUILD = join(ROOT, "public/build");
+const SSR = join(ROOT, "public/ssr/ssr.js");
+const THEME_CSS = join(ROOT, "themes/harbour/assets/theme.css");
+const RUNS = Number(process.env.PERF_RUNS ?? 200);
+const WARMUP = 20;
+const PORT = 13800 + Math.floor(Math.random() * 100);
+
+function sizes(bytes) {
+  return { raw: bytes.length, gzip: gzipSync(bytes, { level: 6 }).length };
+}
+
+/**
+ * The entry's script and the page component's chunk (loaded at once on a first visit), their
+ * static imports and every stylesheet they pull in.
+ */
+function assets(pageModule) {
+  const manifest = JSON.parse(readFileSync(join(BUILD, ".vite/manifest.json"), "utf8"));
+  const seen = new Set();
+  const files = [];
+  const visit = (key) => {
+    if (seen.has(key) || manifest[key] === undefined) return;
+    seen.add(key);
+    const chunk = manifest[key];
+    files.push(chunk.file);
+    for (const css of chunk.css ?? []) files.push(css);
+    for (const imported of chunk.imports ?? []) visit(imported);
+  };
+  visit("src/main.tsx");
+  if (manifest[pageModule] === undefined) throw new Error(`${pageModule} is not in the build`);
+  visit(pageModule);
+  return [...new Set(files)].map((file) => ({ file, ...sizes(readFileSync(join(BUILD, file))) }));
+}
+
+const SITE = { name: "Corlith" };
+const ANONYMOUS = { user: null, roles: ["anonymous"], permissions: [], is_admin: false };
+const THEME = {
+  id: "harbour",
+  version: "1.0.0",
+  preview: false,
+  stylesheets: ["/theme-assets/harbour/0123456789abcdef/theme.css"],
+  tokens: "/theme-tokens/harbour/0123456789abcdef.css",
+  classes: ["theme-banded_header", "theme-density-comfortable"],
+  zones: ["announcement", "header", "navigation", "feature", "before_content", "after_content", "sidebar_end", "footer"],
+  arrangements: { home: "single", item: "sidebar_end", term: "sidebar_end", error: "single", account: "single" },
+  logo: null,
+};
+const link = (id, title) => ({ id, title, href: `/${id}`, external: false, active: false, in_trail: false, children: [] });
+const LAYOUT = {
+  canonical_url: "https://example.org/",
+  menus: { main: [link("about", "About"), link("news", "News"), link("contact", "Contact")], footer: [link("privacy", "Privacy")] },
+  breadcrumbs: [{ title: "Home", href: null }],
+  meta: { title: "Corlith", description: "", noindex: false, og: { title: "Corlith", description: "", type: "website", url: "https://example.org/", site_name: "Corlith" } },
+  zones: {
+    sidebar_end: [{ kind: "text", id: "hours", title: "Opening hours", text: "Monday to Friday, 9 to 5." }],
+    footer: [{ kind: "text", id: "contact", title: "Contact", text: "hello@example.org" }],
+  },
+};
+const PARAGRAPH = "A harbour is a sheltered body of water where ships can be docked. ".repeat(6).trim();
+
+function entity(index) {
+  const id = `0190a000-0000-7000-8000-${String(index).padStart(12, "0")}`;
+  return {
+    id,
+    entity_type: "content",
+    bundle: "article",
+    title: `Article ${index}`,
+    published: true,
+    owner: "editor",
+    updated_at: "2026-12-01T09:00:00Z",
+    revision_id: id,
+    created_at: "2026-12-01T09:00:00Z",
+    fields: { body: PARAGRAPH },
+  };
+}
+
+function tree(id, presentation, paragraphs) {
+  return {
+    entity_type: "content",
+    bundle: "article",
+    id,
+    presentation,
+    items: [
+      {
+        kind: "field",
+        key: "body",
+        field: "body",
+        label: "Body",
+        label_position: "none",
+        multiple: false,
+        values: [{ kind: "composition", parts: Array.from({ length: paragraphs }, () => ({ part: "paragraph", runs: [{ text: PARAGRAPH }] })) }],
+      },
+    ],
+  };
+}
+
+function page(component, props, url) {
+  return {
+    component,
+    props: { site: SITE, auth: ANONYMOUS, menu: [], errors: {}, theme: THEME, ...props },
+    url,
+    version: "perf",
+    encryptHistory: false,
+    clearHistory: false,
+  };
+}
+
+const items = Array.from({ length: 10 }, (_, index) => entity(index + 1));
+const HOME = page(
+  "Site/Home",
+  {
+    items: { items, total: 40, limit: 10, offset: 0 },
+    displays: Object.fromEntries(items.map((item) => [item.id, tree(item.id, "summary", 1)])),
+    markup: {},
+    media: {},
+    urls: Object.fromEntries(items.map((item) => [item.id, `/content/${item.id}`])),
+    layout: LAYOUT,
+  },
+  "/",
+);
+const article = entity(1);
+const ITEM = page(
+  "Site/Entity",
+  {
+    bundle: { entity_type: "content", name: "article", label: "Article", description: "", fields: [] },
+    entity: article,
+    display: tree(article.id, "full", 12),
+    markup: {},
+    media: {},
+    urls: {},
+    layout: { ...LAYOUT, breadcrumbs: [{ title: "Home", href: "/" }, { title: article.title, href: null }] },
+  },
+  `/content/${article.id}`,
+);
+
+async function waitForService() {
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    try {
+      const response = await fetch(`http://127.0.0.1:${PORT}/health`);
+      if (response.ok) return;
+    } catch {
+      // not up yet
+    }
+    await new Promise((done) => setTimeout(done, 100));
+  }
+  throw new Error("the render service did not start");
+}
+
+async function render(pageObject) {
+  const started = process.hrtime.bigint();
+  const response = await fetch(`http://127.0.0.1:${PORT}/render`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(pageObject),
+  });
+  const output = await response.json();
+  const millis = Number(process.hrtime.bigint() - started) / 1e6;
+  if (!response.ok) throw new Error(`render failed: ${response.status}`);
+  return { output, millis };
+}
+
+function percentile(values, fraction) {
+  const sorted = [...values].sort((a, b) => a - b);
+  return sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * fraction))];
+}
+
+async function measure(name, pageObject, pageModule, theme) {
+  const files = assets(pageModule);
+  const shared = {
+    raw: files.reduce((sum, file) => sum + file.raw, 0) + theme.raw,
+    gzip: files.reduce((sum, file) => sum + file.gzip, 0) + theme.gzip,
+    tags: files.map((file) => `<link href="/build/${file.file}">\n`).join(""),
+  };
+  const times = [];
+  let output = null;
+  for (let run = 0; run < WARMUP + RUNS; run += 1) {
+    const result = await render(pageObject);
+    output = result.output;
+    if (run >= WARMUP) times.push(result.millis);
+  }
+  // The document as the server writes it: shell, kept head elements, page data, root markup.
+  const html = Buffer.from(
+    `<!DOCTYPE html>\n<html lang="en">\n<head>\n<meta charset="utf-8">\n<meta name="viewport" content="width=device-width, initial-scale=1">\n${(output.head ?? []).join("\n")}\n${shared.tags}</head>\n<body>\n<script data-page="app" type="application/json">${JSON.stringify(pageObject)}</script>\n<div data-server-rendered="true" id="app">${output.body}</div>\n</body>\n</html>\n`,
+  );
+  const htmlSize = sizes(html);
+  const raw = htmlSize.raw + shared.raw;
+  const gzip = htmlSize.gzip + shared.gzip;
+  return {
+    page: name,
+    html_bytes: htmlSize.raw,
+    html_gzip_bytes: htmlSize.gzip,
+    total_bytes: raw,
+    total_gzip_bytes: gzip,
+    ssr_ms_p50: Number(percentile(times, 0.5).toFixed(2)),
+    ssr_ms_p95: Number(percentile(times, 0.95).toFixed(2)),
+    runs: RUNS,
+    assets: files,
+  };
+}
+
+async function main() {
+  for (const required of [join(BUILD, ".vite/manifest.json"), SSR, THEME_CSS]) {
+    if (!existsSync(required)) throw new Error(`missing ${required}: build the frontend first (cargo xtask perf does)`);
+  }
+  const css = sizes(readFileSync(THEME_CSS));
+  // The token stylesheet of the default settings is about half a kilobyte; counted as written.
+  const tokens = sizes(Buffer.from(".corlith-site{" + "--corlith-text:#1c2430;".repeat(9) + "}"));
+  const theme = { raw: css.raw + tokens.raw, gzip: css.gzip + tokens.gzip };
+  const service = spawn(process.execPath, [SSR], {
+    env: { ...process.env, SSR_PORT: String(PORT), SSR_HOST: "127.0.0.1", NODE_ENV: "production" },
+    stdio: "ignore",
+  });
+  try {
+    await waitForService();
+    const pages = [
+      await measure("home", HOME, "src/pages/Site/Home.tsx", theme),
+      await measure("item", ITEM, "src/pages/Site/Entity.tsx", theme),
+    ];
+    process.stdout.write(`${JSON.stringify({ node: process.version, theme_css: css, pages }, null, 2)}\n`);
+  } finally {
+    service.kill();
+  }
+}
+
+main().catch((error) => {
+  process.stderr.write(`${error.stack ?? error}\n`);
+  process.exit(1);
+});

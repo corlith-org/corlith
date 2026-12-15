@@ -1,0 +1,50 @@
+# Corlith's default theme. A theme is a package of kind "theme": data only (no code, no
+# capabilities). Pack and sign it like a plugin:
+#   corlith plugin pack themes/harbour --out harbour.tar.gz --key <secret key file>
+# and check it without a site with `corlith theme check themes/harbour`.
+kind = "theme"
+id = "harbour"
+name = "Harbour"
+version = "1.0.0"
+api_version = "0.2"
+description = "Corlith's default theme: a calm, readable layout with a sidebar on item and term pages."
+author = "The Corlith project"
+license = "Apache-2.0"
+
+[theme]
+stylesheets = ["theme.css"]
+zones = [
+    "announcement",
+    "header",
+    "navigation",
+    "feature",
+    "before_content",
+    "after_content",
+    "sidebar_end",
+    "footer",
+]
+arrangements = { item = "sidebar_end", term = "sidebar_end" }
+
+[theme.tokens]
+text = "#1c2430"
+muted = "#4a5566"
+background = "#fbfbf8"
+surface = "#eef2f1"
+accent = "#0e5a63"
+accent_text = "#ffffff"
+link = "#0b5d8f"
+body_font = "system"
+heading_font = "serif"
+
+[theme.options.density]
+type = "choice"
+title = "Spacing"
+description = "How much room there is around the page's parts."
+choices = ["comfortable", "compact"]
+default = "comfortable"
+
+[theme.options.banded_header]
+type = "boolean"
+title = "Coloured header band"
+description = "Show the header on the accent colour."
+default = true

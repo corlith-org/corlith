@@ -53,6 +53,14 @@ use crate::vite::Vite;
 pub trait SharedProps: Send + Sync {
     async fn shared(&self, parts: &Parts) -> Result<Map<String, Value>>;
 
+    /// The shared props of a page of `component` (what the adapter calls). Defaults to
+    /// [`shared`](Self::shared): only an implementation whose props depend on the kind of page
+    /// (the kernel's theme zones of sign-in and error pages) overrides it.
+    async fn shared_for(&self, parts: &Parts, component: &str) -> Result<Map<String, Value>> {
+        let _ = component;
+        self.shared(parts).await
+    }
+
     /// Top-level keys that belong to the shared props and the HTTP layer alone (tenth review
     /// A17: a top-level prop has exactly one owner). A page that defines one has it dropped
     /// (and logged as the bug it is), so the shared value, or the HTTP layer's own, is what
@@ -93,6 +101,53 @@ impl Default for RootTemplate {
     }
 }
 
+/// The language of a response's HTML document, from the request's extensions (set by the
+/// application's language resolution): `lang` and `dir` on the root element. Without one the
+/// template's `lang` applies and `dir` is left out (left to right).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DocumentLanguage {
+    lang: String,
+    rtl: bool,
+}
+
+impl DocumentLanguage {
+    /// `lang` is escaped where it is written; only well-formed language tags should reach it.
+    pub fn new(lang: impl Into<String>, rtl: bool) -> Self {
+        Self {
+            lang: lang.into(),
+            rtl,
+        }
+    }
+
+    pub fn lang(&self) -> &str {
+        &self.lang
+    }
+
+    /// Written right to left.
+    pub fn rtl(&self) -> bool {
+        self.rtl
+    }
+}
+
+/// Stylesheets a full page load links in `<head>` after the frontend's own, chosen from the
+/// page object (a site's theme: `corlith_kernel::themes`). Every address must be a path of
+/// this site made only of `[A-Za-z0-9/._-]` (no `//`, no `..`): anything else is dropped,
+/// so no stylesheet from elsewhere and no markup can reach the document through it.
+pub trait PageStyles: Send + Sync {
+    fn stylesheets(&self, page: &Page) -> Vec<String>;
+}
+
+/// Whether `href` may be linked as a page stylesheet (see [`PageStyles`]).
+pub fn is_page_style(href: &str) -> bool {
+    href.starts_with('/')
+        && !href.starts_with("//")
+        && !href.contains("..")
+        && href.len() <= 512
+        && href
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'.' | b'_' | b'-'))
+}
+
 /// Configuration of the Inertia adapter.
 pub struct InertiaConfig {
     pub base_url: BaseUrl,
@@ -109,6 +164,8 @@ pub struct InertiaConfig {
     pub encrypt_history: bool,
     /// Server-side renderer for routes that opt in; `None` renders every page in the browser.
     pub ssr: Option<Arc<dyn SsrRenderer>>,
+    /// Extra stylesheets of full page loads (see [`PageStyles`]).
+    pub styles: Option<Arc<dyn PageStyles>>,
 }
 
 impl std::fmt::Debug for InertiaConfig {
@@ -138,7 +195,14 @@ impl InertiaConfig {
             error_component: "Error".to_owned(),
             encrypt_history: false,
             ssr: None,
+            styles: None,
         }
+    }
+
+    /// Link the stylesheets `styles` chooses on every full page load.
+    pub fn with_styles(mut self, styles: Arc<dyn PageStyles>) -> Self {
+        self.styles = Some(styles);
+        self
     }
 
     /// Render opted-in routes on the server with `renderer`.
@@ -335,7 +399,7 @@ pub(crate) async fn render(
             );
         }
     }
-    let mut shared_props = props.merge_shared(config.shared.shared(parts).await?);
+    let mut shared_props = props.merge_shared(config.shared.shared_for(parts, component).await?);
     let resolved = props.resolve(&selection(parts, component)).await?;
     let mut props = resolved.props;
 
@@ -398,7 +462,33 @@ pub(crate) async fn render(
         },
         _ => None,
     };
-    let document = document(&config.template, &tags, &json, rendered.as_ref());
+    let template = match parts.extensions.get::<DocumentLanguage>() {
+        Some(language) => RootTemplate {
+            lang: language.lang.clone(),
+            ..config.template.clone()
+        },
+        None => config.template.clone(),
+    };
+    let rtl = parts
+        .extensions
+        .get::<DocumentLanguage>()
+        .is_some_and(DocumentLanguage::rtl);
+    let styles: String = config
+        .styles
+        .as_ref()
+        .map(|styles| styles.stylesheets(&page))
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|href| is_page_style(href))
+        .map(|href| {
+            format!(
+                "<link rel=\"stylesheet\" href=\"{}\" data-theme-style=\"\">\n",
+                html::escape(&href)
+            )
+        })
+        .collect();
+    let tags = format!("{tags}{styles}");
+    let document = document(&template, &tags, &json, rendered.as_ref(), rtl);
     let mut response = (status, Html(document)).into_response();
     response.headers_mut().insert(
         CONTENT_TYPE,
@@ -412,6 +502,7 @@ fn document(
     tags: &str,
     page_json: &str,
     rendered: Option<&SsrOutput>,
+    rtl: bool,
 ) -> String {
     let rendered_head: String = rendered
         .map(|output| {
@@ -446,7 +537,7 @@ fn document(
     format!(
         concat!(
             "<!DOCTYPE html>\n",
-            "<html lang=\"{lang}\">\n<head>\n",
+            "<html lang=\"{lang}\"{dir}>\n<head>\n",
             "<meta charset=\"utf-8\">\n",
             "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n",
             "{title}{rendered_head}{head}{tags}</head>\n<body>\n",
@@ -454,6 +545,7 @@ fn document(
             "{root}\n</body>\n</html>\n",
         ),
         lang = html::escape(&template.lang),
+        dir = if rtl { " dir=\"rtl\"" } else { "" },
         title = title,
         rendered_head = rendered_head,
         head = template.head,
@@ -534,13 +626,32 @@ mod tests {
     }
 
     #[test]
+    fn only_plain_same_site_paths_are_page_stylesheets() {
+        assert!(is_page_style(
+            "/theme-assets/harbour/0123abcd/css/theme.css"
+        ));
+        for bad in [
+            "https://evil.example/x.css",
+            "//evil.example/x.css",
+            "/a/../b.css",
+            "/x.css\"><script>",
+            "/x.css?a=b",
+            "javascript:alert(1)",
+            "x.css",
+            "",
+        ] {
+            assert!(!is_page_style(bad), "{bad}");
+        }
+    }
+
+    #[test]
     fn document_escapes_template_fields() {
         let template = RootTemplate {
             lang: "en\"".into(),
             title: "<b>T</b>".into(),
             head: "<meta name=\"x\">\n".into(),
         };
-        let html = document(&template, "<tags>\n", "{}", None);
+        let html = document(&template, "<tags>\n", "{}", None, false);
         assert!(html.contains("<html lang=\"en&quot;\">"));
         assert!(html.contains("<title>&lt;b&gt;T&lt;/b&gt;</title>"));
         assert!(html.contains("<meta name=\"x\">\n<tags>"));
@@ -550,7 +661,7 @@ mod tests {
             head: vec!["<title>SSR</title>".into(), "<meta name=\"d\">".into()],
             html: "<h1>Hi</h1>".into(),
         };
-        let html = document(&template, "", "{}", Some(&rendered));
+        let html = document(&template, "", "{}", Some(&rendered), false);
         assert!(
             !html.contains("&lt;b&gt;"),
             "the rendered title replaces the template's"
@@ -563,7 +674,16 @@ mod tests {
             head: vec![],
             html: String::new(),
         };
-        assert!(document(&template, "", "{}", Some(&untitled)).contains("<title>&lt;b&gt;"));
+        assert!(document(&template, "", "{}", Some(&untitled), false).contains("<title>&lt;b&gt;"));
+        // A right-to-left document says so on its root; the language is escaped like any field.
+        let rtl = document(&template, "", "{}", None, true);
+        assert!(
+            rtl.contains("<html lang=\"en&quot;\" dir=\"rtl\">"),
+            "{rtl}"
+        );
+        assert!(!html.contains("dir="));
+        let language = DocumentLanguage::new("ar", true);
+        assert_eq!((language.lang(), language.rtl()), ("ar", true));
     }
 
     #[test]

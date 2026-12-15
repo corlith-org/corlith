@@ -24,9 +24,10 @@ use crate::files::{FileRecord, FileStatus, FileStore};
 pub const PROVIDER: &str = crate::PROVIDER;
 
 /// Who writes the entity being validated, as far as files are concerned (tenth review A2).
-/// A reference this entity did not already hold is new, and a new reference is a use of the
-/// file: attaching a private file to a published item serves it to every visitor. So a new
-/// reference must be authorised for the *writer*, not judged by who owns the entity.
+/// A reference this entity did not already hold *in the same field* is new, and a new
+/// reference is a use of the file: attaching a private file to a published item serves it to
+/// every visitor. So a new reference must be authorised for the *writer*, not judged by who
+/// owns the entity.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Writer {
     /// Compiled-in code writing as the site: may reference any file.
@@ -193,9 +194,13 @@ async fn validate(
     if wanted.is_empty() {
         return Ok(json!({}));
     }
-    let before: BTreeSet<Uuid> = references(&bundle, types, &payload["original"])
+    // What the entity already references, by field: an existing reference keeps its file
+    // usable in that same field only (thirteenth review D7: a file moved from a field the
+    // writer cannot see — which no write of theirs changes — into one they can is a new use
+    // of it, judged for them).
+    let before: BTreeSet<(MachineName, Uuid)> = references(&bundle, types, &payload["original"])
         .into_iter()
-        .map(|reference| reference.id)
+        .map(|reference| (reference.field, reference.id))
         .collect();
     let ids: Vec<Uuid> = wanted.iter().map(|reference| reference.id).collect();
     // Claim first, then look: garbage collection cannot delete a claimed file before the
@@ -221,7 +226,7 @@ async fn validate(
         };
         let file = found.get(&reference.id);
         // A permanent file this entity already used stays usable whoever owns it.
-        let already = before.contains(&reference.id)
+        let already = before.contains(&(reference.field.clone(), reference.id))
             && file.is_some_and(|f| f.status == FileStatus::Permanent);
         for problem in check(file, &settings, reference.image, writer, owner, already) {
             let messages = errors

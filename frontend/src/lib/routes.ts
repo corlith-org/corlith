@@ -154,3 +154,26 @@ export function scheduleUrl(entityType: string, id: string): string {
 
 export const SCHEDULED_URL = "/admin/scheduled";
 export const SCHEDULED_SETTINGS_URL = "/admin/scheduled/settings";
+
+export const LANGUAGES_URL = "/admin/languages";
+export const ACCOUNT_LANGUAGE_URL = "/admin/account/language";
+
+/** An item's translation overview: `/admin/content/{type}/{id}/translations`. */
+export function translationsUrl(entityType: string, id: string): string {
+  return contentUrl(entityType, id, "translations");
+}
+
+/** The form adding a translation of an item into `language`. */
+export function newTranslationUrl(entityType: string, id: string, language: string): string {
+  return contentUrl(entityType, id, "translations", language, "new");
+}
+
+/** `/admin/themes`, `/admin/themes/site`, `/admin/themes/preview` or a path below one theme. */
+export function themeAdminUrl(id?: string, ...rest: string[]): string {
+  return ["/admin/themes", ...(id === undefined ? [] : [seg(id)]), ...rest.map(seg)].join("/");
+}
+
+/** `/admin/placements` or a path below it. */
+export function placementsUrl(...rest: string[]): string {
+  return ["/admin/placements", ...rest.map(seg)].join("/");
+}

@@ -121,6 +121,7 @@ async fn create_form_create_and_validation(db: Db) {
             "menus",
             "menu_link",
             "working_copy",
+            "translation",
             "composition",
         ],
     );
@@ -247,6 +248,7 @@ async fn edit_update_and_stale_revision(db: Db) {
             "menus",
             "menu_link",
             "working_copy",
+            "translation",
             "composition",
             "schedule",
         ],

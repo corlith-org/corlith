@@ -45,7 +45,16 @@ bytes in total (for example `plugin.reading_list.view` or `page.props`).
 | `permissions` | array of tables | no | `[]` | `[[permissions]]` entries, at most 64. |
 | `config` | table of tables | no | `{}` | `[config.<key>]` entries, at most 64. |
 | `dependencies` | table of strings | no | `{}` | Other packages this one needs, by id, each with a semver range: `dependencies = { other = "^1.2" }`. At most 32; a package cannot depend on itself. It enables only while every dependency is installed, enabled and in range. A dependency grants no authority: packages still talk to each other only through hooks. |
+| `kind` | string | no | `"plugin"` | `"plugin"` or `"theme"`. A theme package has no `plugin.wasm`, a `[theme]` section, and none of `capabilities`, `hooks`, `routes`, `permissions`, `config`, `dependencies` or `security_critical` (all refused). Its `[theme]` section and files are described in [`docs/themes/authoring.md`](../themes/authoring.md). One id is one kind for ever. |
+| `theme` | table | for a theme | – | The `[theme]` section of a theme package (stylesheets, zones, arrangements, fonts, tokens, options). Refused in a plugin. |
 | `security_critical` | boolean | no | `false` | Declares the plugin security-critical. A plugin subscribing to `collect`, `veto` or `alter` entity hooks (`access`, `restrict_query`, `validate`, `predelete`, `presave`, `load`, `normalize_field`) with `entity:write:<type>` is security-critical anyway (no opt-out). While a security-critical plugin is meant to be enabled but not running, its restriction hooks deny in its place; the review warns that disabling it removes its restrictions, and an install policy may stage its upgrades. |
+
+A plugin may offer **pieces** for the theme zones by declaring the hook `<id>.piece` (its own
+namespace) and answering it with exactly `{ "items": [{ "text": "…", "href": "/path" }] }`: at
+most 20 items, plain text (no `<`, control or bidirectional-override characters), addresses that
+are paths of the site or `https://` URLs. The payload is `{ "name": <the piece's name>, "page":
+{ "kind", "path", "language" } }` (the page's path without a language's URL prefix, and the
+page's language code; never the visitor). Any other reply leaves the piece out.
 
 ### `id`
 
@@ -242,7 +251,7 @@ name = "Reading list"
 version = "1.4.0"
 description = "Keeps a shared list of articles to read and adds an unread count to every page."
 author = "Example Publisher <plugins@example.com>"
-license = "MIT OR Apache-2.0"
+license = "Apache-2.0"
 api_version = "0.1"
 capabilities = [
     "log",

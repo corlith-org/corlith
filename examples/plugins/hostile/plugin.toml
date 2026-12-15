@@ -6,7 +6,7 @@ name = "Hostile fixture"
 version = "0.1.0"
 description = "Sandbox escape attempts used by the test suite."
 author = "Corlith contributors"
-license = "MIT OR Apache-2.0"
+license = "Apache-2.0"
 api_version = "0.2"
 capabilities = ["log", "kv", "http:fetch:api.example.com"]
 

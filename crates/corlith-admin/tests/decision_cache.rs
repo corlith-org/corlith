@@ -324,6 +324,13 @@ fn every_configuration_writer_moves_the_decision_epoch() {
         // Editorial settings (the schedule time zone): written only under
         // `governance.lock()` (`editorial::save_settings`).
         "corlith-kernel/src/editorial/mod.rs",
+        // The languages: written only under `governance.lock()` (`language::save_settings`).
+        "corlith-kernel/src/language/mod.rs",
+        // The site's theme, theme settings and placements: written only under
+        // `governance.lock()` (`themes::changes::use_theme`, `save_settings`,
+        // `themes::placements::save`).
+        "corlith-kernel/src/themes/changes.rs",
+        "corlith-kernel/src/themes/placements.rs",
     ];
     let root =
         std::fs::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR")).join("..")).expect("root");

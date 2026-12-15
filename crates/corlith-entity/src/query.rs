@@ -230,8 +230,17 @@ pub struct FieldRestriction {
 /// JSON form (externally tagged): `{"status": true}`, `{"owner": "<uuid>"}`,
 /// `{"bundles": ["article"]}`, `{"ids": ["<uuid>"]}`,
 /// `{"field": {"name": "rating", "quantifier": "all", "condition": {"op": "gt", "value": 3}}}`,
-/// `{"all_of": [...]}`, `{"any_of": [...]}`, `{"not": {...}}`. Empty `bundles`, `ids` and
-/// `any_of` match nothing; an empty `all_of` matches everything.
+/// `{"langcodes": ["fr"]}` (the row's language), `{"translation": true}` (the row is a
+/// translation of another item; `false`: an original), `{"original": {...}}` (the row is a
+/// translation whose original matches the inner restriction),
+/// `{"all_of": [...]}`, `{"any_of": [...]}`, `{"not": {...}}`. Empty `bundles`, `ids`,
+/// `langcodes` and `any_of` match nothing; an empty `all_of` matches everything.
+///
+/// **Translations answer to their original's restrictions too** (thirteenth review D2): a
+/// translation row is returned only if its original passes every handler's restrictions as
+/// well — a translation holds no shared values and has its own id, so a restriction on a shared
+/// field or on an item's id is decided on the original. A restriction meant to pick languages
+/// belongs in the query's own filters, not in `restrict_query`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Restriction {
@@ -240,6 +249,9 @@ pub enum Restriction {
     Bundles(Vec<MachineName>),
     Ids(Vec<Uuid>),
     Field(FieldRestriction),
+    Langcodes(Vec<String>),
+    Translation(bool),
+    Original(Box<Restriction>),
     AllOf(Vec<Restriction>),
     AnyOf(Vec<Restriction>),
     Not(Box<Restriction>),
@@ -253,7 +265,8 @@ impl Restriction {
     /// Nodes plus list items: the statement size this restriction contributes.
     pub fn size(&self) -> usize {
         match self {
-            Self::Status(_) | Self::Owner(_) => 1,
+            Self::Status(_) | Self::Owner(_) | Self::Translation(_) => 1,
+            Self::Langcodes(items) => 1 + items.len(),
             Self::Bundles(items) => 1 + items.len(),
             Self::Ids(items) => 1 + items.len(),
             Self::Field(field) => match &field.condition {
@@ -263,7 +276,7 @@ impl Restriction {
             Self::AllOf(items) | Self::AnyOf(items) => {
                 1 + items.iter().map(Self::size).sum::<usize>()
             }
-            Self::Not(inner) => 1 + inner.size(),
+            Self::Not(inner) | Self::Original(inner) => 1 + inner.size(),
         }
     }
 }
@@ -295,17 +308,37 @@ impl Direction {
     }
 }
 
+/// Which rows of a type a query reads: originals only (the default: every listing shows each
+/// item once), every row, or the translations of some originals.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum Rows {
+    #[default]
+    Originals,
+    All,
+    TranslationsOf(Vec<Uuid>),
+}
+
 /// A query over the entities of one type.
+///
+/// By default only originals are read ([`Rows::Originals`]): a translation is a language
+/// version of an item, never an item of its own in a listing. [`every_row`](Self::every_row)
+/// and [`translations_of`](Self::translations_of) read translations too.
 #[derive(Debug, Clone, PartialEq)]
 pub struct EntityQuery {
     entity_type: MachineName,
+    rows: Rows,
+    langcodes: Vec<String>,
     bundles: Vec<MachineName>,
     status: Option<bool>,
     owner: Option<Uuid>,
     title_contains: Option<String>,
     conditions: Vec<(MachineName, Quantifier, Condition)>,
-    /// ANDed predicates; `Some(bundle)` confines one to rows of that bundle.
+    /// ANDed predicates the caller asked for.
     restrictions: Vec<(Option<MachineName>, Restriction)>,
+    /// ANDed predicates of the `restrict_query` handlers (access); `Some(bundle)` confines
+    /// one to rows of that bundle. A translation row must also have an original that passes
+    /// them (see [`Restriction`]).
+    access: Vec<(Option<MachineName>, Restriction)>,
     context: Value,
     sorts: Vec<(SortKey, Direction)>,
     limit: u32,
@@ -317,17 +350,46 @@ impl EntityQuery {
     pub fn new(entity_type: MachineName) -> Self {
         Self {
             entity_type,
+            rows: Rows::Originals,
+            langcodes: Vec::new(),
             bundles: Vec::new(),
             status: None,
             owner: None,
             title_contains: None,
             conditions: Vec::new(),
             restrictions: Vec::new(),
+            access: Vec::new(),
             context: Value::Null,
             sorts: Vec::new(),
             limit: DEFAULT_LIMIT,
             offset: 0,
         }
+    }
+
+    /// Read translations as well as originals (lookups by id, access checks on one row).
+    #[must_use]
+    pub fn every_row(mut self) -> Self {
+        self.rows = Rows::All;
+        self
+    }
+
+    /// Read only the translations of these originals (an empty list matches nothing).
+    #[must_use]
+    pub fn translations_of(mut self, originals: impl IntoIterator<Item = Uuid>) -> Self {
+        self.rows = Rows::TranslationsOf(originals.into_iter().collect());
+        self
+    }
+
+    /// Only rows in these languages (cumulative; empty: every language).
+    #[must_use]
+    pub fn langcodes(mut self, langcodes: impl IntoIterator<Item = String>) -> Self {
+        self.langcodes.extend(langcodes);
+        self
+    }
+
+    /// Which rows the query reads.
+    pub fn rows(&self) -> &Rows {
+        &self.rows
     }
 
     /// Restrict to these bundles (cumulative).
@@ -389,9 +451,14 @@ impl EntityQuery {
         self
     }
 
-    /// AND a restriction that applies only to rows of `bundle`.
-    pub(crate) fn restrict_bundle(&mut self, bundle: MachineName, restriction: Restriction) {
-        self.restrictions.push((Some(bundle), restriction));
+    /// AND an access restriction (a `restrict_query` handler's), for every row or only for
+    /// rows of `bundle`.
+    pub(crate) fn restrict_access(
+        &mut self,
+        bundle: Option<MachineName>,
+        restriction: Restriction,
+    ) {
+        self.access.push((bundle, restriction));
     }
 
     /// Who or what is asking, passed to `entity.restrict_query` handlers as `context` (for
@@ -413,7 +480,11 @@ impl EntityQuery {
 
     /// Total [`Restriction::size`] of the restrictions added so far.
     pub fn restriction_size(&self) -> usize {
-        self.restrictions.iter().map(|(_, r)| r.size()).sum()
+        self.restrictions
+            .iter()
+            .chain(&self.access)
+            .map(|(_, r)| r.size())
+            .sum()
     }
 
     /// A read-only description handed to `entity.restrict_query` handlers.
@@ -426,6 +497,12 @@ impl EntityQuery {
             })
             .collect();
         json!({
+            "rows": match &self.rows {
+                Rows::Originals => json!("originals"),
+                Rows::All => json!("all"),
+                Rows::TranslationsOf(ids) => json!({ "translations_of": ids }),
+            },
+            "langcodes": self.langcodes,
             "bundles": self.bundles,
             "status": self.status,
             "owner": self.owner,
@@ -528,6 +605,19 @@ impl EntityQuery {
     /// Every filter of the query, ANDed; never NULL.
     fn filter(&self, json: &dyn JsonDialect) -> Result<Expr> {
         let mut parts = vec![col("entity_type").eq(self.entity_type.as_str())];
+        match &self.rows {
+            Rows::Originals => parts.push(col("translation_of").is_null()),
+            Rows::All => {}
+            Rows::TranslationsOf(ids) if ids.is_empty() => parts.push(constant(false)),
+            Rows::TranslationsOf(ids) => parts.push(
+                col("translation_of")
+                    .is_not_null()
+                    .and(col("translation_of").is_in(ids.iter().copied())),
+            ),
+        }
+        if !self.langcodes.is_empty() {
+            parts.push(col("langcode").is_in(self.langcodes.iter().map(String::as_str)));
+        }
         if !self.bundles.is_empty() {
             parts.push(col("bundle").is_in(self.bundles.iter().map(MachineName::as_str)));
         }
@@ -543,12 +633,35 @@ impl EntityQuery {
         for (name, quantifier, condition) in &self.conditions {
             parts.push(quantified(json, name, *quantifier, condition)?);
         }
-        for (scope, restriction) in &self.restrictions {
+        for (scope, restriction) in self.restrictions.iter().chain(&self.access) {
             let narrowed = restriction_expr(json, restriction)?;
             parts.push(match scope {
                 Some(bundle) => col("bundle").ne(bundle.as_str()).or(narrowed),
                 None => narrowed,
             });
+        }
+        // A translation is visible only where its original is: its original must pass the
+        // same access restrictions (thirteenth review D2).
+        if self.rows != Rows::Originals && !self.access.is_empty() {
+            let on_original = Restriction::AllOf(
+                self.access
+                    .iter()
+                    .map(|(scope, restriction)| match scope {
+                        Some(bundle) => Restriction::AnyOf(vec![
+                            Restriction::Not(Box::new(Restriction::Bundles(vec![bundle.clone()]))),
+                            restriction.clone(),
+                        ]),
+                        None => restriction.clone(),
+                    })
+                    .collect(),
+            );
+            parts.push(restriction_expr(
+                json,
+                &Restriction::AnyOf(vec![
+                    Restriction::Translation(false),
+                    Restriction::Original(Box::new(on_original)),
+                ]),
+            )?);
         }
         Ok(all(parts))
     }
@@ -578,6 +691,10 @@ fn restriction_expr(json: &dyn JsonDialect, restriction: &Restriction) -> Result
         }
         Restriction::Ids(ids) if ids.is_empty() => constant(false),
         Restriction::Ids(ids) => col("id").is_in(ids.iter().copied()),
+        Restriction::Langcodes(codes) if codes.is_empty() => constant(false),
+        Restriction::Langcodes(codes) => col("langcode").is_in(codes.iter().map(String::as_str)),
+        Restriction::Translation(true) => col("translation_of").is_not_null(),
+        Restriction::Translation(false) => col("translation_of").is_null(),
         Restriction::Field(field) => {
             quantified(json, &field.name, field.quantifier, &field.condition)?
         }
@@ -593,6 +710,18 @@ fn restriction_expr(json: &dyn JsonDialect, restriction: &Restriction) -> Result
             .reduce(|left, right| left.or(right))
             .unwrap_or_else(|| constant(false)),
         Restriction::Not(inner) => restriction_expr(json, inner)?.not(),
+        // The inner select reads `entities` under the same alias, which shadows the outer one:
+        // `inner` is evaluated on the original's row.
+        Restriction::Original(inner) => col("translation_of").is_not_null().and(
+            col("translation_of").in_subquery(
+                Query::select()
+                    .column((E, "id"))
+                    .from_as("entities", E)
+                    .and_where(col("translation_of").is_null())
+                    .and_where(restriction_expr(json, inner)?)
+                    .to_owned(),
+            ),
+        ),
     })
 }
 
@@ -846,7 +975,7 @@ mod tests {
         let mut query = EntityQuery::new(name("content"))
             .restrict(restriction)
             .with_context(json!({ "who": evil }));
-        query.restrict_bundle(name("page"), Restriction::Status(true));
+        query.restrict_access(Some(name("page")), Restriction::Status(true));
         assert_eq!(query.restriction_size(), 13);
         assert_eq!(query.context()["who"], json!(evil));
         for (backend, sql, _) in both(&query) {

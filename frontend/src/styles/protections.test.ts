@@ -1,0 +1,56 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { describe, expect, it } from "vitest";
+
+// Read as text: the test environment does not load stylesheets.
+const css = readFileSync(resolve(process.cwd(), "src/styles/app.css"), "utf8");
+
+/** The text of every `@layer corlith-protect { … }` block, braces balanced. */
+function protectLayers(text: string): string[] {
+  const blocks: string[] = [];
+  let at = text.indexOf("@layer corlith-protect");
+  while (at !== -1) {
+    const open = text.indexOf("{", at);
+    let depth = 0;
+    let end = open;
+    for (; end < text.length; end += 1) {
+      if (text[end] === "{") {
+        depth += 1;
+      } else if (text[end] === "}") {
+        depth -= 1;
+        if (depth === 0) {
+          break;
+        }
+      }
+    }
+    blocks.push(text.slice(open, end + 1));
+    at = text.indexOf("@layer corlith-protect", end);
+  }
+  return blocks;
+}
+
+describe("Corlith's accessibility protections (thirteenth review D8)", () => {
+  const layered = protectLayers(css).join("\n");
+
+  it("keep the focus ring in a cascade layer no theme rule can beat, offset included", () => {
+    expect(layered).toMatch(/\.corlith-site :focus-visible\s*\{[^}]*outline: 3px solid [^;]*!important;/);
+    expect(layered).toMatch(/\.corlith-site :focus-visible\s*\{[^}]*outline-offset: 2px !important;/);
+    // No protective rule is left outside the layer, where order and specificity would decide.
+    const outside = protectLayers(css).reduce((text, block) => text.replace(block, ""), css);
+    expect(outside).not.toMatch(/\.corlith-site :focus-visible/);
+    expect(outside).not.toMatch(/\.corlith-site \*/);
+  });
+
+  it("stop motion on the page root as well as everything in it", () => {
+    expect(layered).toMatch(/@media \(prefers-reduced-motion: reduce\)/);
+    expect(layered).toMatch(/\.corlith-site,\s*\n\s*\.corlith-site::before,/);
+    for (const declaration of [
+      "animation-duration: 0.01ms !important",
+      "animation-iteration-count: 1 !important",
+      "transition-duration: 0.01ms !important",
+      "scroll-behavior: auto !important",
+    ]) {
+      expect(layered).toContain(declaration);
+    }
+  });
+});

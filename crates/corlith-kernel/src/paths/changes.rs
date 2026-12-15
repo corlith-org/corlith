@@ -811,6 +811,20 @@ pub async fn apply_form(
         return Ok(None);
     }
     let paths = &ctx.paths;
+    // A translation's alias is its item's alias in the translation's language; page metadata
+    // and menu places belong to the item (its original).
+    let (item, slot) = if entity.is_translation() {
+        (entity.item_id(), entity.langcode.as_str())
+    } else {
+        (entity.id, NO_LANGUAGE)
+    };
+    let remove = || async {
+        if entity.is_translation() {
+            paths.remove_alias_in(item, slot).await.map(drop)
+        } else {
+            paths.remove_alias(item).await.map(drop)
+        }
+    };
     match form.alias {
         None => {
             paths.refresh_generated(entity).await?;
@@ -819,21 +833,18 @@ pub async fn apply_form(
             paths
                 .write_alias(&AliasRequest {
                     entity_type: crate::CONTENT.to_owned(),
-                    entity_id: entity.id,
-                    langcode: NO_LANGUAGE.to_owned(),
+                    entity_id: item,
+                    langcode: slot.to_owned(),
                     path,
                     manual: true,
                 })
                 .await?;
         }
         Some((true, None)) => {
-            paths.remove_alias(entity.id).await?;
+            remove().await?;
         }
         Some((false, _)) => {
-            let current = paths
-                .store()
-                .alias_of(crate::CONTENT, entity.id, NO_LANGUAGE)
-                .await?;
+            let current = paths.store().alias_of(crate::CONTENT, item, slot).await?;
             match paths.generate(entity).await? {
                 Some(wanted) => {
                     let same = current
@@ -843,8 +854,8 @@ pub async fn apply_form(
                         paths
                             .write_alias(&AliasRequest {
                                 entity_type: crate::CONTENT.to_owned(),
-                                entity_id: entity.id,
-                                langcode: NO_LANGUAGE.to_owned(),
+                                entity_id: item,
+                                langcode: slot.to_owned(),
                                 path: wanted,
                                 manual: false,
                             })
@@ -852,11 +863,14 @@ pub async fn apply_form(
                     }
                 }
                 None if current.as_ref().is_some_and(|alias| alias.manual) => {
-                    paths.remove_alias(entity.id).await?;
+                    remove().await?;
                 }
                 None => {}
             }
         }
+    }
+    if entity.is_translation() {
+        return paths.alias_of_in(item, slot).await;
     }
     if let Some(meta) = &form.meta
         && *meta != paths.item_meta(entity.id).await?

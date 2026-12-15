@@ -43,15 +43,38 @@ export interface MenuItem {
  */
 export type ValidationErrors = Record<string, string>;
 
+/** A writing direction. */
+export type TextDirection = "ltr" | "rtl";
+
+/** One enabled language, as the `language` shared prop lists them. */
+export interface LanguageChoice {
+  code: string;
+  name: string;
+  dir: TextDirection;
+}
+
+/** The language the page is in (shared prop `language`). */
+export interface PageLanguage extends LanguageChoice {
+  /** What chose it: the URL prefix, the host, the browser's header, the account's choice, or nothing. */
+  source: "url" | "domain" | "header" | "preference" | "default";
+  /** The site language's code. */
+  default: string;
+  enabled: LanguageChoice[];
+}
+
 // A type alias (not an interface) so it is assignable to Inertia's `PageProps` index type.
 export type SharedProps = {
   site: { name: string };
   auth: Auth;
+  /** The page's language (absent only on pages rendered before languages existed). */
+  language?: PageLanguage;
   errors: ValidationErrors;
   /** Previous form input; only present after a validation failure. */
   old?: Record<string, unknown>;
   /** Admin navigation, already filtered by access. */
   menu: MenuItem[];
+  /** The theme of every page but the admin's (absent there): the site's, or this session's preview. */
+  theme?: ThemeProp;
 };
 
 /**
@@ -101,6 +124,8 @@ export interface FieldDefinition {
   cardinality: number | null;
   /** e.g. `{ max_length }`, `{ allowed_values }`, `{ target_type, target_bundles }`. */
   settings: Record<string, unknown>;
+  /** Each language has its own value; otherwise one value shared by every language. */
+  per_language?: boolean;
 }
 
 export interface Bundle {
@@ -127,6 +152,8 @@ export interface Entity extends EntitySummary {
   created_at: string;
   /** Single value, or array when cardinality != 1. */
   fields: Record<string, unknown>;
+  /** The language this version is written in (`und`: written before languages existed). */
+  langcode?: string;
 }
 
 /** `pending`: a self-registration whose address is not confirmed yet. */
@@ -453,6 +480,86 @@ export interface ContentFormProps {
   composition?: Record<string, CompositionRules>;
   /** The item's scheduled changes (existing items only). */
   schedule?: ScheduleState | null;
+  /** When the form adds or edits a translation: of which item, into which language. */
+  translation?: TranslationFormState | null;
+}
+
+// ---------------------------------------------------------------------------------------
+// Languages and translations
+// ---------------------------------------------------------------------------------------
+
+export interface TranslationFormState {
+  mode: "add" | "edit";
+  /** Where the form is sent (`POST` to add, `PUT` to edit). */
+  action: string;
+  language: LanguageChoice;
+  original: { id: string; title: string; language: string };
+  /** The item's translation overview. */
+  overview: string;
+  /** The original changed since this translation was last saved. */
+  outdated: boolean;
+}
+
+export interface TranslationRow {
+  id: string;
+  title: string;
+  published: boolean;
+  source_langcode: string | null;
+  outdated: boolean;
+  can_edit: boolean;
+  can_delete: boolean;
+  updated_at: string;
+}
+
+export interface TranslationLanguageRow {
+  code: string;
+  name: string;
+  enabled: boolean;
+  /** The original is written in this language. */
+  original: boolean;
+  translation: TranslationRow | null;
+  can_add: boolean;
+}
+
+export interface ContentTranslationsProps {
+  entity_type: string;
+  item: { id: string; title: string; bundle: string; language: string };
+  languages: TranslationLanguageRow[];
+}
+
+export interface ConfiguredLanguage {
+  code: string;
+  name: string;
+  direction: TextDirection;
+  enabled: boolean;
+  /** Absent: the code (none for the site language); `""`: no prefix. */
+  prefix?: string;
+  domain?: string;
+}
+
+export interface LanguageSettings {
+  default: string;
+  languages: ConfiguredLanguage[];
+  resolution: { url_prefix: boolean; domain: boolean; accept_language: boolean };
+  fallback?: Record<string, string[]>;
+}
+
+export interface LanguagesProps {
+  settings: LanguageSettings;
+}
+
+/** An `hreflang` alternate of a public page. */
+export interface LanguageAlternate {
+  hreflang: string;
+  href: string;
+}
+
+/** One entry of the public language switcher. */
+export interface LanguageLink extends LanguageChoice {
+  href: string;
+  current: boolean;
+  /** The page has its own version in this language (else it falls back). */
+  available: boolean;
 }
 
 // ---------------------------------------------------------------------------------------
@@ -542,6 +649,8 @@ export interface ScheduleState {
   time_zone: string;
   publish: ScheduledTime | null;
   unpublish: ScheduledTime | null;
+  /** The item's revision the form shows: sent back, a schedule binds to what its author saw. */
+  revision_id: string;
 }
 
 /** One row of `Admin/Content/Scheduled`. */
@@ -831,6 +940,10 @@ export interface ContentPayload {
   menu?: { menu: string; parent: string | null; title: string } | null;
   /** The entry form the values were entered in (`default` when absent). */
   entry_form?: string;
+  /** A translation's edit keeps it marked as outdated. */
+  keep_outdated?: boolean;
+  /** The language a new translation was translated from (the original's when absent). */
+  source?: string;
 }
 
 export interface UserPayload {
@@ -1163,9 +1276,15 @@ export interface PageMetadata {
 export interface Layout {
   /** Absolute, built from the configured base URL. */
   canonical_url: string;
+  /** `hreflang` alternates (empty with one language). */
+  alternates?: LanguageAlternate[];
+  /** The language switcher (empty with one language). */
+  languages?: LanguageLink[];
   menus: Record<string, NavLink[]>;
   breadcrumbs: Breadcrumb[];
   meta: PageMetadata;
+  /** The pieces placed in each zone for this page and visitor; a zone not named shows its default. */
+  zones?: Partial<Record<ZoneName, Piece[]>>;
 }
 
 export interface ContentPathState {
@@ -1700,4 +1819,194 @@ export interface ApiTokenPayload {
   /** `null`: everything the account may do. */
   scopes: string[] | null;
   password: string;
+}
+
+// ---------------------------------------------------------------------------------------
+// Themes, zones and pieces (docs/PAGES.md, "Themes, zones and pieces")
+// ---------------------------------------------------------------------------------------
+
+/** An area of a public page pieces can be placed into (the page's content is always there). */
+export type ZoneName =
+  | "announcement"
+  | "header"
+  | "navigation"
+  | "feature"
+  | "before_content"
+  | "after_content"
+  | "sidebar_start"
+  | "sidebar_end"
+  | "footer";
+
+/** How a page's main area is laid out. */
+export type Arrangement = "single" | "sidebar_start" | "sidebar_end" | "two_sidebars";
+
+/** The kinds of public page a theme arranges. */
+export type PageKind = "home" | "item" | "term" | "error" | "account";
+
+export interface ThemeLogo {
+  url: string;
+  width: number | null;
+  height: number | null;
+}
+
+/** One placed piece as a page shows it: a fixed set of kinds, never markup. */
+/** A custom content piece: a `block` item in the version the viewer sees in the page's language. */
+export interface ContentPiece {
+  kind: "content";
+  id: string;
+  title: string | null;
+  item: { id: string; title: string; langcode?: string };
+  display: RenderTree;
+  markup: Record<string, SafeHtml>;
+  media: Record<string, FileView>;
+  urls: Record<string, string>;
+}
+
+export type Piece =
+  | { kind: "branding"; id: string; title: string | null; show_logo: boolean }
+  | { kind: "menu"; id: string; title: string | null; menu: string; links: NavLink[] }
+  | { kind: "text"; id: string; title: string | null; text: string }
+  | ContentPiece
+  | { kind: "terms"; id: string; title: string | null; terms: { id: string; title: string; href: string }[] }
+  | { kind: "listing"; id: string; title: string | null; label: string }
+  | { kind: "plugin"; id: string; title: string | null; items: { text: string; href: string | null }[] };
+
+/** The `theme` shared prop. */
+export interface ThemeProp {
+  /** `null`: the built-in look (no theme, or one that cannot be used). */
+  id: string | null;
+  version: string | null;
+  /** A per-session preview: only this session sees it. */
+  preview: boolean;
+  /** The theme's own stylesheets (never loaded on account pages). */
+  stylesheets: string[];
+  /** The token stylesheet (colours and fonts of the settings). */
+  tokens: string | null;
+  /**
+   * The token stylesheet of account (credential) pages: the colours only, no font. The only
+   * theme stylesheet those pages link.
+   */
+  account_tokens?: string | null;
+  /** Classes of the theme's options, on the page root. */
+  classes: string[];
+  zones: ZoneName[];
+  arrangements: Record<PageKind, Arrangement>;
+  logo: ThemeLogo | null;
+  /** Pieces placed in each zone for this page and visitor; a zone not named shows its default. */
+  pieces?: Partial<Record<ZoneName, Piece[]>>;
+}
+
+/** One installed theme on `Admin/Themes/Index`. */
+export interface ThemeRow {
+  package: PluginInfo;
+  used: boolean;
+  previewing: boolean;
+  usable: boolean;
+  problems: string[];
+  zones: ZoneName[];
+  arrangements: Record<PageKind, Arrangement>;
+  stylesheets: string[];
+  fonts: string[];
+  options: string[];
+}
+
+export interface ThemesIndexProps {
+  themes: ThemeRow[];
+  site_theme: string | null;
+  previewing: string | null;
+  can_manage_packages: boolean;
+  allow_unsigned: boolean;
+  max_upload_bytes: number;
+}
+
+export interface ThemeTokenSetting {
+  name: string;
+  kind: "colour" | "font";
+  default: string;
+  value: string;
+}
+
+export interface ThemeOptionSetting {
+  name: string;
+  title: string;
+  description: string;
+  kind: "choice" | "boolean";
+  choices: string[];
+  default: string | boolean;
+  value: string | boolean;
+}
+
+export interface ThemeSettingsProps {
+  package: { id: string; version: string };
+  tokens: ThemeTokenSetting[];
+  fonts: string[];
+  options: ThemeOptionSetting[];
+  pairs: { foreground: string; background: string; ratio: number }[];
+  minimum_contrast: number;
+  logo: string | null;
+  images: { id: string; filename: string; url: string; width: number | null; height: number | null }[];
+}
+
+export interface ThemeSettingsPayload {
+  tokens: Record<string, string>;
+  options: Record<string, string | boolean>;
+  logo: string | null;
+}
+
+/** What a placement shows (`Admin/Placements/Index`; the stored `theme.placements` document). */
+export type PieceSpec =
+  | { kind: "branding"; show_logo: boolean }
+  | { kind: "menu"; menu: string }
+  | { kind: "text"; text: string }
+  | { kind: "content"; item: string }
+  | { kind: "terms"; set: string; limit: number }
+  | { kind: "listing"; label: string }
+  | { kind: "plugin"; plugin: string; name: string };
+
+export type PieceKind = PieceSpec["kind"];
+
+/** When a placement is shown: every list that is not empty must match. */
+export interface PlacementConditions {
+  /** `/about` or `/blog/*`. */
+  paths: string[];
+  /** Every page but those `paths` match. */
+  exclude_paths: boolean;
+  page_kinds: PageKind[];
+  bundles: string[];
+  roles: string[];
+  languages: string[];
+}
+
+export interface PlacementInput {
+  id: string;
+  zone: ZoneName;
+  title: string;
+  piece: PieceSpec;
+  enabled: boolean;
+  conditions: PlacementConditions;
+}
+
+export interface NamedChoice {
+  name: string;
+  label: string;
+}
+
+export interface PlacementsIndexProps {
+  placements: PlacementInput[];
+  zones: { name: ZoneName; label: string; in_theme: boolean }[];
+  site_theme: string | null;
+  menus: NamedChoice[];
+  term_sets: NamedChoice[];
+  content_types: NamedChoice[];
+  blocks: { id: string; title: string; published: boolean }[];
+  roles: NamedChoice[];
+  /** The site's languages (`name`: the code), for the language condition. */
+  languages: NamedChoice[];
+  plugin_pieces: string[];
+  page_kinds: PageKind[];
+  limits: { max_placements: number; max_conditions: number };
+}
+
+export interface PlacementsPayload {
+  placements: PlacementInput[];
 }

@@ -37,6 +37,7 @@ Dependencies point downward only.
 | `corlith-media` | Files and media: storage backends, the upload pipeline, images and derivatives, file records and usage, serving, upload slots (wired by the kernel's `media` module). |
 | `corlith-display` | Presentations and entry forms: the presenter and input registry with typed settings, the documents and their checks, render trees, and the strict checks of `present` / `prepare_form` hook replies (wired by the kernel's `display` module; term sets by its `terms` module). |
 | `corlith-composition` | Compositions: the `composition` field type (a bounded, typed tree of parts stored as data, never markup), the part kind registry with typed settings, the strict checks, and the `composition` presenter and `composer` input (wired by the kernel's `composition` module; working copies, preview and scheduling by its `editorial` module). |
+| `corlith-theme` | Themes: the declarative `[theme]` section of a theme package's manifest, the allow-list CSS filter (parse, check, scope, re-serialise), the checks of a theme's files, typed theme settings with WCAG contrast checks, placements (pieces in zones, visibility conditions, plugin piece replies) and the fixed zone, arrangement and page-kind vocabulary. Pure (wired by the kernel's `themes` module). |
 | `corlith-api` | The web API's logic: the operation table (routes and the OpenAPI document are both built from it), the error envelope, strict bodies, list queries and cursors, resource shapes, API token text, digests and scope narrowing, CORS and rate-limit rules (wired by the kernel's `api` module). |
 | `corlith` (bin, `crates/corlith-cli`) | `serve`, `healthcheck`, `migrate`, `user`, `role`, `plugin`, `config`, `ai`, `audit`, `db`, `jobs`, `cache`, `mail`, `api` commands (the `Command` enum in `crates/corlith-cli/src/lib.rs` is the list). |
 | `xtask` | Developer automation: build guest plugins, run every test suite, coverage. |
@@ -83,6 +84,20 @@ Outside the Cargo workspace: `sdk/` (guest-side plugin SDK, targets `wasm32-wasi
 | **working copy** | An account's own autosaved, unsaved edit of an item (or of a new item of a content type): never published, never shown to anyone else. |
 | **live preview** | A working copy rendered through the public page pipeline in a presentation, for its author only. |
 | **schedule** | A publish-at or unpublish-at time of an item, performed by the jobs system as the scheduling account. |
+| **language** | A configured language of the site: a BCP 47 code (stored in lower case), a name, a writing direction, enabled or not, a URL prefix and an optional host name. |
+| **site language** | The default language: unprefixed addresses, new items, the last fallback. |
+| **language resolution** | How a request's language is decided: URL prefix, then (when enabled) host name and `Accept-Language`, then the site language; in the admin the account's own choice. Its result is the request's `RequestLanguage`. |
+| **original**, **translation** | An item as first written, in its original language; and the same item in another language — an entity row of its own whose `translation_of` names the original. |
+| **per-language field**, **shared field** | A field with one value per language (each translation holds its own), or one value for every language (kept on the original only). The field definition's `per_language`. |
+| **outdated** | A translation whose original's title or per-language values changed since a translator last saved it. |
+| **fallback order** | Per language, the languages tried before the original when an item has no visible translation in it. |
+| **package kind** | What a package is: a **plugin** (a WebAssembly component) or a **theme** (data only). Both are signed, installed, reviewed, staged, enabled, switched and rolled back by the one plugin manager. |
+| **theme** | A package of kind `theme`: stylesheets, images, fonts, design-token defaults, options and the choice of zones and arrangements, from a fixed vocabulary that Corlith's own components render. It runs no code. The site uses one theme (or the **built-in look**); an administrator may **preview** another in their own session. |
+| **design token** | One of a theme's typed settings that Corlith's components and the theme's stylesheets read: colours (`text`, `muted`, `background`, `surface`, `accent`, `accent_text`, `link`, held to WCAG AA contrast) and fonts (`body_font`, `heading_font`). |
+| **zone** | A named area of a public page that pieces can be placed into (`announcement`, `header`, `navigation`, `feature`, `before_content`, `after_content`, `sidebar_start`, `sidebar_end`, `footer`); a theme says which it has. The page's own content is not a zone. |
+| **arrangement** | How a page's main area is laid out (`single`, `sidebar_start`, `sidebar_end`, `two_sidebars`), chosen by the theme per **page kind** (`home`, `item`, `term`, `error`, `account`). |
+| **piece** | One placeable unit of a zone, of a fixed set of kinds: the site's branding, a menu, plain text, a custom content piece (an item of the `block` type), a term list, a listing placeholder, a plugin piece. Never markup. |
+| **placement** | A piece put into a zone, in order, with visibility conditions (paths, page kinds, content types, roles, languages) evaluated on the server for each viewer. |
 
 ## Extension model
 
@@ -102,7 +117,9 @@ is built from modules. They implement `corlith_kernel::Module`.
   the one hardened, policy-parameterised reader (`corlith_plugin::archive`). The signing
   key is pinned per plugin id: an upgrade, rollback or activation signed by another key
   inherits no status or grant and needs review, unless the package carries a rotation
-  statement signed by the pinned key (`docs/plugins/supply-chain.md`).
+  statement signed by the pinned key (`docs/plugins/supply-chain.md`). A package of kind
+  `theme` has the same layout without `plugin.wasm` and runs no code ("Themes, zones and
+  placements").
 - **Manifest is the whole registration.** Hooks subscribed, routes, permissions and
   requested capabilities are declared statically so they can be reviewed before any code
   runs. A plugin cannot register anything at runtime that its manifest did not declare.
@@ -1034,7 +1051,16 @@ frontend's `Composer` are the editor.
   without `publishing.schedule`, or no longer allowed to edit the item (`EntityAccess::update`
   refuses) — nothing changes and the row is `skipped`. An item already in the wanted state is
   not saved again, so a schedule never runs twice. The change is an ordinary save (hooks, page
-  cache tags, aliases, sitemap). Setting, cancelling, performing and skipping are audited
+  cache tags, aliases, sitemap) whose revision log names the schedule, in the same write: a run
+  that takes over a schedule after a crash finds it and only records the outcome (never repeating
+  the change over a manual one since), and recording the outcome is a compare-and-swap on the
+  run's own claim (thirteenth review D13). A **publish** schedule is bound to the revision its
+  author saw: the schedule form sends the revision it was rendered with, and setting one is
+  refused when the item changed since (thirteenth review D11); the scheduling account's own
+  later saves move it along (a compare-and-swap on `entity.updated` from the revision each save
+  replaced), and when due it publishes only if the item's revision is still the bound one —
+  revision ids are compared, never clocks (thirteenth review D12). A manual unpublish of an item
+  cancels its pending publishes and its translations'. Setting, cancelling, performing and skipping are audited
   (`content.schedule.set|cancel|run|skip`). Times are stored in UTC and shown and entered in the
   site's time zone, the configuration document `editorial.settings` (`time_zone`, an IANA name;
   owned by `publishing.administer`, changed through the authority gate, audited
@@ -1048,6 +1074,344 @@ frontend's `Composer` are the editor.
   markup is never read); undo and redo (Ctrl+Z, Ctrl+Shift+Z / Ctrl+Y); every change announced in
   a live region; focus kept on the control used. Autosave runs a few seconds after the last
   change, once the user has decided about a kept copy.
+
+## Languages and translations
+
+*Written, awaiting independent verification* (`corlith_kernel::language`, module `language`, a
+reserved name; `corlith-entity`'s `translation_of`; admin `Admin/Languages/Index`,
+`Admin/Content/Translations`; guide: [guide/translators.md](guide/translators.md)).
+
+- **Languages are configuration**: one document, `language.settings` (`LanguageSettings`: the
+  languages, the site language, `resolution` and `fallback`), owned by the restricted
+  `languages.administer`, changed only through the authority gate (audited
+  `language.settings.update`), exported and imported with the same checks (`SettingsSchema` alone;
+  `language::check_import` under the gate's lock: no URL prefix taking a route, and no language
+  removed while any entity is written in it). A removed language's translate permission is
+  retired with its grants. Without a document the site has English only. Codes are well-formed
+  BCP 47 tags (language, script, region, variants; `und`, `mul`, `mis`, `zxx`, extensions and
+  private use refused), at most 12 characters, stored in lower case.
+- **Resolution** (`language::resolve`) runs outermost, before routing (the router is wrapped as a
+  service, since a router's own layers run after it routes): a first path segment equal to an
+  enabled language's prefix is removed (the page keeps the visitor's address through
+  `OriginalUri`); a remainder that could be read as another host (`//…`, `/\…`) is not found.
+  Then, when enabled, the `Host` name matched exactly against the configured `domain`s (an
+  unknown host chooses nothing; canonical addresses never come from `Host`), then
+  `Accept-Language` (at most 512 bytes and 16 ranges, strict quality values, enabled languages
+  only), then the site language. Nothing here redirects. Inside the session layer
+  (`apply_preference`) the admin follows the account's own choice (key/value store, namespace
+  `language`; needs `languages.choose`). The result is the request extension `RequestLanguage`
+  (also the task's current language, `translation::current`), and `corlith_http::DocumentLanguage`
+  puts `lang` and `dir` on the HTML root.
+- **Storage: a translation is a row.** `corlith-entity` migration `0002_translations` adds
+  `entities.translation_of` (unique with `langcode`). A translation has the original's type,
+  bundle and owner, its own title, published state and **per-language** field values
+  (`FieldDefinition::per_language`); the entity service refuses a shared value in a translation
+  (submitted or introduced by a hook), skips `required` for shared fields there, refuses a
+  translation of a translation, into the original's language, a second one per language, and any
+  change of a translation's original or language, and refuses giving an original the language of
+  one of its translations. Every translation save is an ordinary save — revisions, hooks,
+  validation, field access, the author rules (format permission, media writer rule,
+  `hook_introduced`), reference integrity, file usage and compositions apply per language
+  without a second path. Deleting an original deletes its translations in the same plan (each
+  through `predelete` with `deleted_with`, so one veto refuses the whole delete).
+- **Queries** read originals only by default (`Rows::Originals`), so every listing shows each
+  item once; `every_row`, `translations_of` and `langcodes` read translations, and the
+  restrictions `Translation(bool)`, `Langcodes` and `Original(restriction)` (a translation whose
+  original matches) exist for the access rule. A query reading translations returns a
+  translation only when its **original passes every `restrict_query` handler's restrictions
+  too** (thirteenth review D2): a restriction on a shared field or an item's id decides on the
+  original, where those are.
+- **Access: a translation is visible, editable, listable and completed only where its original
+  is, for the same principal** (thirteenth review D1, D2, D3, D5, D23; decided once, in
+  `EntityAccess::allows`, so no reader can forget it). Bundles have two more actions,
+  `translate_own` and `translate_any`; each language a permission `language.<key>.translate`
+  (declared from the settings, re-declared under the gate's lock on every instance). A
+  translation row is updated, deleted and viewed by whoever may do so to the item, and by a
+  translator holding the bundle's translate permission and the language's
+  (`Grants::can_translate`; the list form adds `AllOf[bundle, Translation(true), Langcodes]`).
+  On top of that, every decision on a translation is made on its original as well, deny wins:
+  the principal must be able to **view the original** (role permissions, `restrict_query` and
+  the access hooks, as for the original itself); changing, adding or deleting a translation is a
+  **change of the item**, so the original's `update` access hooks are asked; the hooks of a
+  translation receive `original` (as stored) beside `entity` (with its `langcode`); "own" is the
+  **original's current owner** (in lists `Original(Owner(account))`); and only someone who may
+  **edit the original** may publish a translation of an unpublished original. A translator never
+  gains anything on the original. **What a translator sees of an unpublished original:
+  nothing** — neither its values nor its translations nor their previews — unless they may view
+  it (`<type>.view_unpublished`, or edit or delete rights on it); sites whose translators work
+  before publication grant them `view_unpublished`, and such a translator may write and save
+  the translation unpublished, but not publish it. Adding a translation
+  (`EntityAccess::create_translation`) needs the original viewable, then edit rights on it or the
+  translate permissions, then the original's `update` hooks and the `create` hooks (told the
+  original) to consent; fields hidden from the translator are left out, and the translator is the
+  author of every value. The language a translation is made from must be the original's or one
+  it has a translation in.
+- **Showing an item in a language** (`translation::shown`): the translation in the request's
+  language when the visitor may view it (and so its original: unpublishing or deleting an
+  original takes every language out of public view at once, and its translations' pending
+  publish schedules are cancelled), else the enabled languages of its fallback order, else the
+  original — never a version the visitor may not view. A translation is shown *completed*
+  (`translation::completed`, the only way to fill in shared values: the admin's live preview of
+  a translation uses it too) with the original's shared values, under the item's id and creation
+  time, in its own language; each shared value only if the viewer may see that field **on the
+  original**, each per-language value only if they may see it on the translation. Public item
+  pages, term pages, the
+  front page and term listings (`localize`), menus and breadcrumbs use it; a translation's own
+  `/content/<id>` answers with a 301 to its item's address in its language, once the visitor may
+  see it.
+- **Addresses.** Aliases use the paths crate's language slot: an original's alias in `und`, a
+  translation's under the item's id in its language (`alias_at_in`, `address_in`); a translation
+  without one uses the original's under its language's prefix. Generated and form aliases of a
+  translation go to its slot; deleting a translation removes it. Redirect lookups try the
+  language's slot first. **One path names one item** across the site-wide slot and every
+  language's (thirteenth review D4): an alias in a language's slot is unique against that slot
+  and the site-wide one (another item's site-wide path is suffixed, never taken), a site-wide
+  alias against every slot, and a manually managed redirect is refused at a path that is a page
+  in a slot that answers first.
+- **Page cache.** `PageCache::render` keys every page by the task's language and declares its
+  context with its source (`langcode@url`, or `langcode@header:accept-language`, which puts
+  `Accept-Language` in `Vary` — whenever `Accept-Language` may choose, also when it chose
+  nothing and the site language answers: thirteenth review D20), so no page is served in another
+  language; the layout and menus
+  caches are keyed by language too.
+- **Layout.** `canonical_url` carries the language's prefix; `alternates` lists the `hreflang`
+  of the versions a visitor who is not signed in may view (and `x-default`), `languages` the
+  switcher. Each enabled language has its own sitemap series (`/<prefix>/sitemap/<n>.xml`,
+  listed by `/sitemap.xml`) of the versions published in it.
+- **State** (`entity_translations`): per translation, the language it was translated from and
+  whether it is outdated (an original's title or per-language values changed: `entity.updated`);
+  a translator's save marks it current unless they keep it marked. The state is a hint for
+  translators, never an access decision.
+- **Not done** (open items): interface translation (message catalogues), translated
+  configuration (label overlays), language parameters in the web API, working copies of a
+  translation not yet saved, translating menu link titles.
+
+## Themes, zones and placements (`corlith-theme`)
+
+*Written, awaiting independent verification.* The crate holds the shapes and checks (pure);
+`corlith_kernel::themes` (module `themes`, a reserved name) installs, compiles, stores, serves and
+applies them; the admin's `Admin/Themes/*` and `Admin/Placements/Index` pages and `corlith theme`
+are their interfaces; the frontend's `SiteShell` draws every public page from them.
+
+### The trust model, and why
+
+A theme may come from an author nobody trusts. Whatever it contains, it must not run script in
+visitors' browsers or on the server, read data it is not given, weaken the content security
+policy, or change how the administration or a sign-in form looks. Three models were weighed:
+
+1. *Themes as code* (templates, JSX or JavaScript the page runs, as in many CMSs): a theme could
+   read the page (and the session's CSRF token), send it anywhere its script can reach, and
+   change what any form posts. Running it safely would need a second origin, isolated frames and
+   a message bridge for every page, which the public pages cannot afford. Refused.
+2. *Theme behaviour in the WebAssembly sandbox on the server* (a theme computes markup):
+   markup from a sandbox is still markup the page shows; it would need the sanitiser on every
+   page and still could not be kept off the sign-in form's layout. Not needed for anything a
+   theme must do. Refused for now (a theme that needs behaviour is a plugin, which may provide
+   pieces through the hook model below).
+3. *Themes as declarative packages* (chosen): a theme is **data**. Corlith's own React components
+   render every page; a theme chooses from a fixed vocabulary (which zones its pages have, the
+   arrangement of each kind of page) and supplies stylesheets, images, fonts and the defaults of
+   typed design tokens. Everything is checked when the package is installed and again whenever it
+   is compiled, and what is served is what Corlith wrote out, not what the author wrote.
+
+A "trusted, locally developed theme with its own components" would need new trust (code compiled
+into the site's frontend build). No package can select such a mode: a site that wants custom
+components changes the frontend in its own repository and build (`frontend/src/components`),
+which is the operator's decision and outside the package system entirely; nothing in this
+design reads a component from a package.
+
+### Packages
+
+A theme package is a plugin package (`docs/plugins/manifest.md`) with `kind = "theme"` and a
+`[theme]` section (`corlith_theme::spec::ThemeSpec`), no `plugin.wasm`, and nothing that runs or
+reaches anything: the manifest refuses capabilities, hooks, routes, permissions, settings,
+dependencies and `security_critical` for a theme, and the package refuses a component. So it
+goes through exactly the same machinery as a plugin — signature and trust anchors, the
+publisher ledger and its key pins, revocation, review and consent (`consent_sha256`, the
+password again), staged upgrades, the minimum release age, activation of an installed version,
+rollback, retention — with nothing granted. One id is one kind for ever (a theme never replaces
+a plugin, which would drop its restrictions without review). A theme upgrade that *adds*
+something the installed version did not have — a stylesheet, a font, a zone, an option
+(`ThemeSpec::added_since`) — waits for review like a plugin upgrade that declares a new hook;
+changed contents of files it already had pass the same checks at every compile. Installed themes
+do not count as installed plugins for the page cache's plugin rule (they run nothing), but do
+for the publisher-ledger rule at start.
+
+### What a theme's files may be
+
+`CompiledTheme::compile` checks every file and refuses the whole package with every reason:
+
+- **Types by extension, confirmed by contents**: stylesheets (only those `[theme].stylesheets`
+  lists), PNG, JPEG, GIF, WebP (sniffed by the media pipeline), SVG (sniffed, then the media
+  crate's strict SVG check: no script, event attribute, `foreignObject`, external reference),
+  WOFF2/WOFF/TTF/OTF (magic numbers), `.txt` (plain text). Anything else — JavaScript, HTML,
+  `.htc`, archives — is refused. Plain file names only (`[A-Za-z0-9._-]` segments), at most
+  2 MiB a file, 16 MiB and 256 files a theme.
+- **Stylesheets** go through `corlith_theme::css::filter`: a CSS Syntax Level 3 tokeniser and a
+  parser written for this purpose (no third-party CSS engine), then allow-lists of at-rules
+  (`@media`, `@supports`, `@keyframes` named `theme-…`), properties, functions, units,
+  pseudo-classes and pseudo-elements, and attribute selectors limited to presentational state
+  (`aria-*` states, `dir`, `lang`, `role`, `hidden`, `open`, `disabled`, Corlith's `data-zone`,
+  `data-piece`, `data-kind`, `data-arrangement`) — never `value`, `name`, `type`, `href`,
+  `src`. `@import` and `@font-face` are refused (fonts are declared in the manifest and Corlith
+  writes their `@font-face`); every `url()` must name an image or font of the package by a
+  relative path that stays inside it (no scheme, `//`, `data:`, query, fragment, escape or `..`
+  past the root) and is rewritten to that file's fingerprinted address; `expression()`,
+  `behavior`, `-moz-binding`, `attr()`, `image-set()`, `element()`, `paint()` and every
+  function outside the list are refused. With no remote address anywhere, an attribute
+  selector has nowhere to send what it matched. Escapes are decoded and identifiers limited to
+  a plain character set (refused otherwise), strings re-escaped, comments dropped (they become
+  whitespace, so tokens they separated stay separate), and the output checked once more for
+  `</`, `<!--`, `-->` and `/*`. Bounded: 256 KiB a stylesheet, 200 000 tokens, 5 000 rules, 16
+  levels of nesting, 3 of `@media`/`@supports`.
+- **Scope.** Every selector is written out inside `.corlith-themed` (`html`, `body` and `:root`
+  may only start a selector and then mean that root, followed by descendants only — `~` and `+`
+  after it would reach the root's siblings and are refused; `:host`, `:scope`, nesting and classes
+  starting `corlith-` are refused). The class is on the public pages' root only — never in the
+  admin and never on a page that takes credentials — so no rule of a theme can reach the admin
+  or a sign-in form even if its stylesheet were loaded there.
+- **Protected properties.** `!important` on `all`, `animation*`, `transition*`,
+  `scroll-behavior` and `outline*` is refused, and Corlith's reduced-motion rule (on the page
+  root and everything in it) and its keyboard focus outline (offset included) are `!important`
+  inside the cascade layer `corlith-protect` (`app.css`). An important declaration in a layer
+  beats every unlayered one, and theme stylesheets are unlayered (`@layer` is refused), so no
+  selector, specificity or order of a theme rule can beat them (thirteenth review D8). Custom
+  properties named `--corlith-…` are the settings' and cannot be declared.
+
+### Serving, and the content security policy
+
+Compiled files are served at `/theme-assets/<id>/<fingerprint>/<path>` and the token stylesheet
+at `/theme-tokens/<id>/<fingerprint>.css` (fingerprint: 16 hex digits of the SHA-256 of the
+served bytes), by exact lookup among what this process compiled from the version of a theme that
+**runs now** (a theme disabled, uninstalled, held or replaced since serves nothing, though its
+files may still be in memory; thirteenth review D16; the request path is a key, never a file
+path), outside the session layer (no cookie read or set),
+with `Cache-Control: public, max-age=31536000, immutable`, `X-Content-Type-Options: nosniff`,
+`Cross-Origin-Resource-Policy: same-origin` and `Content-Security-Policy: default-src 'none';
+sandbox`. A file changed on disk after install fails its install digest and is not served. A
+miss compiles only the **site's** theme, one compile at a time per process, and a theme that
+cannot be read or compiled is remembered as such, so requests naming the other installed themes
+cannot make a process compile them in turn (thirteenth review D15); a previewed theme is
+compiled when its preview page is rendered (on another instance its files answer not found
+until then).
+
+**The pages' content security policy is unchanged** (`script-src 'self'`, `style-src 'self'`,
+`font-src 'self' data:`, `img-src 'self' data: blob:` plus `text.image_hosts`): theme files come
+from this site, stylesheets may name no other origin, and nothing a theme supplies is inline or a
+script. The stylesheet links of a full page load are written by the server
+(`corlith_http::PageStyles`, `ThemeStyles`): only plain same-site paths, never on `Admin/*` pages,
+and on `Auth/*` pages only the **account token stylesheet** (`account_tokens` in the `theme`
+prop). On credential pages a theme affects exactly the colour custom properties of its tokens,
+each a checked `#rrggbb` held to the contrast checks: no font, no `@font-face`, no stylesheet of
+its own, so nothing of the theme's bytes is parsed there and no glyph of a theme font can change
+what a sign-in or reset page says (thirteenth review D9). A theme font may not take the name of a
+family Corlith's own stacks fall back to (`spec::RESERVED_FAMILIES`). After client-side visits
+the frontend keeps the same links (`syncStyles`), removing them in the admin.
+
+### Settings, the site's theme and previews
+
+- `theme.site` (`{ active }`) names the site's theme; `theme.settings.<id>` holds a theme's
+  settings (`ThemeSettings`: tokens, options, a logo). Configuration owned by
+  `themes.administer` (restricted), changed only through the authority gate in one transaction
+  with the audit record (`theme.activate` with the version, `theme.settings.update` with before
+  and after), exported and imported (`theme.*`). Only a running theme that compiles can be chosen,
+  and an import may name only a running theme as the site's; uninstalling the site's theme
+  clears the choice in the same transaction (audited with the uninstall), so a package installed
+  later under the same id, from any publisher, goes live only through `theme.activate`
+  (thirteenth review D17).
+- Settings are typed: colours `#rrggbb`, fonts from the theme's families or four generic stacks,
+  options from the declared values, a logo that is a public raster image of the media library.
+  Every text pair (`text`/`background`, `text`/`surface`, `muted` on both, `link`/`background`,
+  `accent_text`/`accent`) must reach WCAG 2.2 AA (4.5:1), and the accent, which colours the
+  keyboard focus ring, 3:1 on `background` and on `surface` (thirteenth review D24), when saved
+  (refused below, not merely warned), and when applied (a stored document that fails, after an import or a theme upgrade,
+  is not applied: the theme's own checked defaults stand). The theme's defaults are held to the
+  same rule at install.
+- A **preview** is a session key (`theme_preview`) set by `POST /admin/themes/{id}/preview` for
+  an account holding `themes.administer`, honoured only while it still holds it; visitors and
+  other sessions never see it. Signed-in pages are never stored in or served from the page
+  cache, and the theme reaches a page only through the per-response `theme` shared prop, so a
+  preview cannot leak into a cached page.
+- **Failure never stops the site.** Nothing is compiled at start; a theme is compiled on first
+  use and kept in memory per running version (by its contents digest). A theme that is not
+  running (disabled, uninstalled, held, files changed) or does not compile is logged and the
+  built-in look stands in on every page, error pages included; the themes page says why.
+
+### Zones, pieces and placements
+
+The site's placements are one configuration document (`theme.placements`, owner
+`placements.administer`, a restricted permission: placements reach the text and links around
+the credential pages too; thirteenth review D10), independent of the theme: zones are a fixed vocabulary, so a piece in
+a zone the theme lacks is simply not shown. A placement has an id, a zone, an optional heading,
+a piece (`branding`, `menu`, `text`, `content` — an item of the `block` entity type in its
+`full` presentation —, `terms`, `listing` — a placeholder for the listing builder —, `plugin`),
+an enabled flag and conditions (path patterns `/about` or `/blog/*`, optionally inverted; page
+kinds; content types of item pages; the viewer's roles; languages — the request's language,
+`RequestLanguage`, each named language one of the site's). Checked on save (shapes, bounds,
+plain text, what each piece names) and on import (shapes and bounds; a missing menu, item, set
+or plugin later leaves the piece out). Changed through the gate, audited
+(`theme.placements.update`).
+
+Pieces are **resolved on the server, per page and per viewer** (`themes::placements::pieces`):
+conditions first, then each piece with the viewer's own rights — a menu through the same
+restricted listing as the page's menus, a content piece only when the viewer may view a version
+of the item — the one `language::translation::shown` picks for the page's language, by the same
+fallback rules as item pages — (then with their field access and the presentation, as items are
+shown everywhere else), a term list restricted in its query and each term in the page's
+language (`translation::localize`), linked with that language's prefix, like the menus. A page's
+path, for the conditions and the cache, is its address without the language's URL prefix
+(`language::resolve::page_path`; an item page's: its address in the page's language), so `/fr/admin`
+is the admin and gets no theme. They reach a page in its `layout`
+prop (`layout.zones`), and on sign-in and error pages in the `theme` shared prop
+(`theme.pieces`, for which the HTTP layer tells the shared props the page's component:
+`SharedProps::shared_for`); both are built per response, so pieces never enter the page cache.
+For visitors whose pages are cached (not signed in, no plugin installed) the resolved pieces
+are cached in the `paths` bin keyed by the shared change counter, the page and its language,
+tagged with the placements document, for at most an hour, and never when a content piece shows
+a private file nor for error pages (which answer any address); everyone else's are resolved per
+request.
+
+**Plugin pieces** come only from a plugin's own hook `<plugin id>.piece` (its own namespace,
+declared in its manifest, so reviewed), called directly with `{ name, page: { kind, path,
+language } }` — never the viewer. The reply must be exactly `{ "items": [{ "text", "href"? }]
+}`: at most 20 items, plain text without `<`, control or bidirectional-override characters,
+addresses that are paths of this site or `https://` URLs (`check_plugin_reply`); anything else
+leaves the piece out (logged). The frontend renders the items as text and links (a path through
+Inertia, an `https` URL with `rel="noopener noreferrer nofollow"`).
+
+### Rendering and accessibility
+
+`SiteShell` draws every public page — home, items, terms, previews, error pages and the sign-in,
+sign-up and password pages — from the `theme` prop: the root `.corlith-site` (plus
+`.corlith-themed` where the theme's stylesheets apply, and the option classes), a skip link to
+`#main`, the preview notice, then `header` (banner: the header zone — the site's name and logo by
+default —, the navigation zone — the `main` menu by default —, the account links), the
+`announcement` and `feature` zones (`role="region"`, labelled), the body in the page kind's
+arrangement (labelled `aside` sidebars only when they have pieces), `main` with the zones before
+and after the content, and `footer` (contentinfo: the footer zone, else the `footer` menu and
+the site's name). Server-rendered by the render service and hydrated; the admin is drawn by its
+own layout and carries no theme. Corlith's base styles keep focus visible and honour
+`prefers-reduced-motion` over any theme. Measured: `src/themes.a11y.test.tsx` runs axe-core
+(WCAG 2.0–2.2 A/AA and best practices, layout-dependent rules excepted) over the default theme's
+home, item, sign-in and error pages: no violations (2026-12-14), and proves the check finds an
+image without `alt`, a button without a name and skipped heading levels; the default theme's
+text pairs measure 15.06, 13.83, 7.28, 6.68, 6.80 and 7.89 to 1. `frontend/e2e/themes.spec.ts`
+runs axe with colour contrast in a browser, light and dark (written, not yet run).
+
+### Performance
+
+`cargo xtask perf` builds the frontend, starts the render service as the server does, renders
+the default theme's home page (10 teasers) and an item page (a 12-paragraph composition) 200
+times each after 20 warm-up renders, and adds up the first visit's bytes (the HTML document,
+the entry script with its chunks and stylesheets, the theme's stylesheet and token
+stylesheet). It fails when a page exceeds `PERF_BUDGETS` in `xtask/src/main.rs`: 160 KiB gzip for
+everything a first visit downloads, 24 KiB gzip for the HTML document, 60 ms for the render
+service's 95th percentile. Measured 2026-12-14 (Windows 11 development machine, Node 24.18,
+other builds running): home page 135 151 bytes gzip in all (478 827 raw; the HTML document
+2 988 gzip, 46 379 raw), render 15.2 ms median and 15.9 ms at the 95th percentile; item page
+133 037 bytes gzip (453 160 raw; the HTML document 2 285 gzip), render 15.2 ms and 15.9 ms.
+The theme's own stylesheet is 823 bytes gzip of that; the rest is the frontend's entry script,
+React and the page's chunk.
 
 ## Web API (`corlith-api`)
 

@@ -34,7 +34,20 @@ import type {
   RemovePluginPayload,
 } from "../../../types/contract";
 
-function UploadForm({ maxBytes }: { maxBytes: number }) {
+/** What the upload form says (the themes page installs theme packages through it too). */
+export interface UploadText {
+  heading: string;
+  label: string;
+  description: (limit: string) => string;
+}
+
+const PLUGIN_UPLOAD: UploadText = {
+  heading: "Install a plugin",
+  label: "Plugin package",
+  description: (limit) => `A .tar.gz package containing plugin.toml, plugin.wasm and its signature, at most ${limit}.`,
+};
+
+export function UploadForm({ maxBytes, text = PLUGIN_UPLOAD }: { maxBytes: number; text?: UploadText }) {
   const form = useAppForm<{ package: File | null }>({ package: null });
   const [inputKey, setInputKey] = useState(0);
   const tooLarge = tooLargeMessage(form.data.package, maxBytes);
@@ -53,11 +66,11 @@ function UploadForm({ maxBytes }: { maxBytes: number }) {
   };
   return (
     <form className="form card" onSubmit={onSubmit} aria-labelledby="upload-heading">
-      <h2 id="upload-heading">Install a plugin</h2>
+      <h2 id="upload-heading">{text.heading}</h2>
       <Field
         id="package"
-        label="Plugin package"
-        description={`A .tar.gz package containing plugin.toml, plugin.wasm and its signature, at most ${formatBytes(maxBytes)}.`}
+        label={text.label}
+        description={text.description(formatBytes(maxBytes))}
         errors={tooLarge === null ? form.error("package") : [tooLarge]}
         required
       >
@@ -95,7 +108,7 @@ function requirementState(requirement: PluginRequirement): string {
 
 /** What the page returned after a request shows `id` waiting for: the review of its own
  * version, of an update staged beside it, or nothing. */
-function waitingReview(props: Record<string, unknown>, id: string): "plugin" | "update" | null {
+export function waitingReview(props: Record<string, unknown>, id: string): "plugin" | "update" | null {
   const plugins: PluginInfo[] = Array.isArray(props.plugins) ? (props.plugins as PluginInfo[]) : [];
   const found = plugins.find((p) => p.id === id);
   if (found === undefined) {
@@ -107,7 +120,7 @@ function waitingReview(props: Record<string, unknown>, id: string): "plugin" | "
   return found.status === "needs_review" ? "plugin" : null;
 }
 
-function Versions({ plugin, onSwitch }: { plugin: PluginInfo; onSwitch: (action: "activate" | "rollback", version: string) => void }) {
+export function Versions({ plugin, onSwitch }: { plugin: PluginInfo; onSwitch: (action: "activate" | "rollback", version: string) => void }) {
   if (plugin.versions.length < 2) {
     return null;
   }
@@ -155,7 +168,7 @@ function Versions({ plugin, onSwitch }: { plugin: PluginInfo; onSwitch: (action:
 }
 
 /** A version staged for review beside the running one, with its review and discard actions. */
-function StagedUpdate({
+export function StagedUpdate({
   plugin,
   candidate,
   onReview,

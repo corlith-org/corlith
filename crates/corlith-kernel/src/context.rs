@@ -86,6 +86,10 @@ pub struct Services {
     pub display: crate::display::DisplayService,
     /// Working copies, live preview and scheduled publishing ([`crate::editorial`]).
     pub editorial: crate::editorial::EditorialService,
+    /// The site's languages ([`crate::language`]).
+    pub languages: crate::language::LanguageService,
+    /// Themes: the site's theme, settings, previews and their files.
+    pub themes: crate::themes::ThemeService,
 }
 
 /// Shared application state handed to every handler (`State<AppContext>`).

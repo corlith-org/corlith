@@ -158,7 +158,9 @@ pub(crate) struct CallKind {
 /// Every call into one loaded plugin version goes through here.
 pub(crate) struct Invoker {
     pub(crate) runtime: Arc<Runtime>,
-    pub(crate) compiled: CompiledPlugin,
+    /// The component; `None` for a theme package, which runs no code (it subscribes to no
+    /// hook and declares no route, so nothing calls it).
+    pub(crate) compiled: Option<CompiledPlugin>,
     pub(crate) context: CallContext,
     pub(crate) policy: Arc<HookPolicy>,
     pub(crate) site: Arc<SiteAdmission>,
@@ -630,9 +632,9 @@ impl Invoker {
         deadline: Option<Duration>,
         kind: CallKind,
     ) -> Result<Value> {
+        let compiled = self.code()?;
         self.admitted(kind, deadline, |context| {
-            self.runtime
-                .call_hook(&self.compiled, context, hook, payload)
+            self.runtime.call_hook(compiled, context, hook, payload)
         })
         .await
     }
@@ -648,10 +650,18 @@ impl Invoker {
             partition: class.partition(),
             decision: false,
         };
+        let compiled = self.code()?;
         self.admitted(kind, None, |context| {
-            self.runtime.call_request(&self.compiled, context, request)
+            self.runtime.call_request(compiled, context, request)
         })
         .await
+    }
+
+    /// The component to call; a theme package has none.
+    fn code(&self) -> Result<&CompiledPlugin> {
+        self.compiled
+            .as_ref()
+            .ok_or_else(|| Error::plugin("a theme package runs no code"))
     }
 }
 

@@ -17,12 +17,14 @@ mod dashboard;
 mod display;
 mod editor;
 mod jobs;
+mod languages;
 mod mail;
 mod media;
 mod menus;
 mod paths;
 mod people;
 pub mod permissions;
+mod placements;
 mod plugins;
 mod presented;
 mod redirects;
@@ -32,6 +34,8 @@ mod structure;
 pub mod support;
 mod terms;
 mod text_formats;
+mod themes;
+mod translations;
 pub mod view;
 
 use axum::extract::DefaultBodyLimit;
@@ -146,6 +150,18 @@ impl Module for AdminModule {
             MenuItem::new("terms", "Terms", "/admin/terms")
                 .icon("tags")
                 .weight(12),
+            MenuItem::new("themes", "Themes", themes::INDEX)
+                .icon("palette")
+                .requires(corlith_kernel::themes::THEMES_ADMINISTER)
+                .weight(28),
+            MenuItem::new("placements", "Pieces", placements::INDEX)
+                .icon("layout-grid")
+                .requires(corlith_kernel::themes::placements::PLACEMENTS_ADMINISTER)
+                .weight(29),
+            MenuItem::new("languages", "Languages", languages::INDEX)
+                .icon("languages")
+                .requires(corlith_kernel::language::LANGUAGES_ADMINISTER)
+                .weight(96),
             MenuItem::new("api_tokens", "API tokens", api_tokens::INDEX)
                 .icon("key")
                 .requires(corlith_kernel::governance::api_tokens::API_TOKENS_OWN)
@@ -197,6 +213,20 @@ impl Module for AdminModule {
             .get("/admin/content/{type}/{id}/references", content::references)
             .get("/admin/references", content::reference_search)
             .get("/admin/content/{type}/{id}/edit", content::edit_form)
+            // An item's translations (adding one; a translation is edited and deleted at its
+            // own id like any item).
+            .get(
+                "/admin/content/{type}/{id}/translations",
+                translations::overview,
+            )
+            .get(
+                "/admin/content/{type}/{id}/translations/{lang}/new",
+                translations::new_form,
+            )
+            .post(
+                "/admin/content/{type}/{id}/translations/{lang}",
+                translations::create,
+            )
             // The editor: working copies (autosave), live preview, scheduled publishing.
             .post("/admin/content/{type}/{id}/working-copy", editor::save_item)
             .post(
@@ -313,6 +343,9 @@ impl Module for AdminModule {
             .post("/admin/redirects/prune", redirects::prune)
             .put("/admin/redirects/{id}", redirects::update)
             .delete("/admin/redirects/{id}", redirects::delete)
+            .get(languages::INDEX, languages::index)
+            .put(languages::INDEX, languages::save)
+            .put(languages::PREFERENCE, languages::choose)
             .get("/admin/menus", menus::index)
             .post("/admin/menus", menus::create)
             .get("/admin/menus/{name}", menus::form)
@@ -348,6 +381,14 @@ impl Module for AdminModule {
             .post("/admin/plugins/{id}/approve", plugins::approve)
             .post("/admin/plugins/{id}/reject", plugins::reject)
             .put("/admin/plugins/{id}/settings", plugins::save_settings)
+            .get("/admin/themes", themes::index)
+            .put("/admin/themes/site", themes::use_theme)
+            .delete("/admin/themes/preview", themes::end_preview)
+            .post("/admin/themes/{id}/preview", themes::preview)
+            .get("/admin/themes/{id}/settings", themes::settings)
+            .put("/admin/themes/{id}/settings", themes::save_settings)
+            .get("/admin/placements", placements::index)
+            .put("/admin/placements", placements::save)
             .get("/plugin-assets/{id}/{version}/{*path}", plugins::asset)
             .get("/plugins/{id}", plugins::mount_redirect)
             .any("/plugins/{id}/", plugins::route)

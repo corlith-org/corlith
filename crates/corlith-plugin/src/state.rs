@@ -107,6 +107,13 @@ pub struct PluginRecord {
     /// administrator to acknowledge. Cleared when it runs again (sixth review W7).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub structure_notes: Vec<String>,
+    /// What kind of package this is: a theme runs no code (see
+    /// [`crate::manifest::PackageKind`]). Constant for an id.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::manifest::PackageKind::is_plugin"
+    )]
+    pub kind: crate::manifest::PackageKind,
 }
 
 /// A version staged for review beside the running one ([`PluginRecord::staged`]).
@@ -1956,6 +1963,7 @@ mod tests {
                 hold: None,
                 last_enforced: Vec::new(),
                 structure_notes: Vec::new(),
+                kind: Default::default(),
             },
         );
         store.save(&state).await.expect("saves");
@@ -2086,6 +2094,7 @@ mod tests {
             hold: Some("held".into()),
             last_enforced: Vec::new(),
             structure_notes: Vec::new(),
+            kind: Default::default(),
         };
         let mut state = PluginState::default();
         for record in [

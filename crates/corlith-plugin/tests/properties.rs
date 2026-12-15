@@ -117,6 +117,8 @@ fn manifest() -> impl Strategy<Value = Manifest> {
                         .map(|(dependency, req)| (MachineName::new(dependency).expect("name"), req))
                         .collect(),
                     security_critical: patch % 2 == 0,
+                    kind: corlith_plugin::manifest::PackageKind::Plugin,
+                    theme: None,
                     id,
                 }
             },

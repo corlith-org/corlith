@@ -1,0 +1,125 @@
+/**
+ * Automated accessibility checks of the default theme's pages, as far as a DOM without layout
+ * allows (axe-core on jsdom): landmarks, the skip link, heading order, names and roles of every
+ * control and link, lists, ARIA. Colour contrast needs layout and is checked twice elsewhere:
+ * every text pair of the theme's tokens is held to WCAG AA by the server (and the default theme's
+ * pairs are asserted below), and `e2e/themes.spec.ts` runs axe with contrast in a browser.
+ */
+import axe from "axe-core";
+import type { ReactElement } from "react";
+import { describe, expect, it } from "vitest";
+import { SiteLayout } from "./layouts/SiteLayout";
+import { AuthLayout } from "./layouts/AuthLayout";
+import { contrast } from "./lib/theme";
+import ErrorPage from "./pages/Error";
+import Login from "./pages/Auth/Login";
+import SiteEntity from "./pages/Site/Entity";
+import Home from "./pages/Site/Home";
+import { bundle, entity, renderTree } from "./test/fixtures";
+import { ANONYMOUS, renderWithPage } from "./test/harness";
+import type { Layout, ThemeProp } from "./types/contract";
+
+/** The default theme (`themes/harbour`) as the server sends it, with pieces in several zones. */
+const HARBOUR: ThemeProp = {
+  id: "harbour",
+  version: "1.0.0",
+  preview: false,
+  stylesheets: ["/theme-assets/harbour/0123456789abcdef/theme.css"],
+  tokens: "/theme-tokens/harbour/0123456789abcdef.css",
+  classes: ["theme-banded_header", "theme-density-comfortable"],
+  zones: ["announcement", "header", "navigation", "feature", "before_content", "after_content", "sidebar_end", "footer"],
+  arrangements: { home: "single", item: "sidebar_end", term: "sidebar_end", error: "single", account: "single" },
+  logo: { url: "/files/logo", width: 40, height: 40 },
+};
+
+const link = (id: string, title: string) => ({ id, title, href: `/${id}`, external: false, active: id === "about", in_trail: id === "about", children: [] });
+
+const LAYOUT: Layout = {
+  canonical_url: "https://example.org/",
+  menus: { main: [link("about", "About"), link("news", "News")], footer: [link("privacy", "Privacy")] },
+  breadcrumbs: [
+    { title: "Home", href: "/" },
+    { title: "Hello world", href: null },
+  ],
+  meta: { title: "", description: "", noindex: false, og: { title: "", description: "", type: "website", url: "", site_name: "Test Site" } },
+  zones: {
+    announcement: [{ kind: "text", id: "notice", title: null, text: "Closed on Monday." }],
+    feature: [{ kind: "text", id: "welcome", title: "Welcome", text: "Hello." }],
+    sidebar_end: [
+      { kind: "text", id: "hours", title: "Opening hours", text: "9 to 5." },
+      { kind: "terms", id: "topics", title: "Topics", terms: [{ id: "t1", title: "Boats", href: "/term/t1" }] },
+    ],
+    footer: [{ kind: "menu", id: "legal", title: "Legal", menu: "footer", links: [link("privacy", "Privacy")] }],
+  },
+};
+
+async function violations(ui: ReactElement, props: Record<string, unknown>): Promise<string[]> {
+  const { container } = renderWithPage(ui, { auth: ANONYMOUS, theme: HARBOUR, ...props });
+  document.documentElement.lang = "en";
+  const results = await axe.run(container, {
+    runOnly: { type: "tag", values: ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa", "best-practice"] },
+    // Needs layout (computed colours, sizes): measured on the tokens below and in the browser suite.
+    rules: { "color-contrast": { enabled: false }, "target-size": { enabled: false } },
+  });
+  return results.violations.map((violation) => `${violation.id}: ${violation.help} (${String(violation.nodes.length)})`);
+}
+
+describe("the default theme's pages have no automated accessibility violations", () => {
+  it("home", async () => {
+    const items = { items: [entity()], total: 1, limit: 10, offset: 0 };
+    const props = { items, displays: {}, markup: {}, media: {}, urls: {}, layout: LAYOUT };
+    expect(await violations(<SiteLayout><Home {...props} /></SiteLayout>, props)).toEqual([]);
+  });
+
+  it("an item, with its sidebar", async () => {
+    const props = { bundle: bundle(), entity: entity(), display: renderTree(), markup: {}, media: {}, urls: {}, layout: { ...LAYOUT } };
+    const arranged = { ...HARBOUR, arrangements: { ...HARBOUR.arrangements, error: "sidebar_end" as const } };
+    expect(
+      await violations(
+        <SiteLayout>
+          <SiteEntity {...props} />
+        </SiteLayout>,
+        { ...props, theme: arranged }),
+    ).toEqual([]);
+  });
+
+  it("the sign-in page", async () => {
+    const props = { accounts: { registration: true, password_reset: true } };
+    expect(await violations(<AuthLayout><Login {...props} /></AuthLayout>, props)).toEqual([]);
+  });
+
+  it("an error page", async () => {
+    const props = { status: 404, message: "The page does not exist." };
+    expect(await violations(<SiteLayout><ErrorPage {...props} /></SiteLayout>, props)).toEqual([]);
+  });
+
+  it("finds what it looks for (the checks run)", async () => {
+    const found = await violations(
+      <SiteLayout>
+        <h4>Skipped levels</h4>
+        {/* eslint-disable-next-line jsx-a11y/alt-text -- the violation this test expects axe to find */}
+        <img src="/x.png" />
+        <button type="button" />
+      </SiteLayout>,
+      { layout: LAYOUT });
+    expect(found.join("\n")).toMatch(/image-alt/);
+    expect(found.join("\n")).toMatch(/button-name/);
+    expect(found.join("\n")).toMatch(/heading-order|page-has-heading-one/);
+  });
+
+  it("the default theme's text colours meet WCAG AA (measured)", () => {
+    const tokens = { text: "#1c2430", muted: "#4a5566", background: "#fbfbf8", surface: "#eef2f1", accent: "#0e5a63", accent_text: "#ffffff", link: "#0b5d8f" };
+    const pairs: [keyof typeof tokens, keyof typeof tokens, number][] = [
+      ["text", "background", 15.06],
+      ["text", "surface", 13.83],
+      ["muted", "background", 7.28],
+      ["muted", "surface", 6.68],
+      ["link", "background", 6.8],
+      ["accent_text", "accent", 7.89],
+    ];
+    for (const [front, back, measured] of pairs) {
+      expect(contrast(tokens[front], tokens[back])).toBe(measured);
+      expect(measured).toBeGreaterThanOrEqual(4.5);
+    }
+  });
+});

@@ -127,6 +127,11 @@ pub struct FieldDefinition {
     pub settings: Value,
     #[serde(default)]
     pub description: String,
+    /// Whether the field holds a value per language (each translation of an item has its own)
+    /// or one value shared by every language (kept on the original only; the default). See
+    /// [`Entity`](crate::Entity)'s "Translations".
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub per_language: bool,
 }
 
 impl FieldDefinition {
@@ -139,7 +144,15 @@ impl FieldDefinition {
             cardinality: Cardinality::SINGLE,
             settings: Value::Null,
             description: String::new(),
+            per_language: false,
         }
+    }
+
+    /// Whether each language has its own value (see [`per_language`](Self::per_language)).
+    #[must_use]
+    pub fn per_language(mut self, per_language: bool) -> Self {
+        self.per_language = per_language;
+        self
     }
 
     #[must_use]

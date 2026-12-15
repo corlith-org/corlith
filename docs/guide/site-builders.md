@@ -381,6 +381,104 @@ every published page visitors can see; `/robots.txt` is edited under **URL alias
 Settings**. Patterns, settings and menus travel with configuration export and import;
 aliases, redirects and per-page metadata are content and do not.
 
+## Languages and translations
+
+**Languages** (needs **"Configure languages"**, which only administrators grant) lists the
+site's languages. Each has a code (a BCP 47 tag such as `fr`, `pt-br` or `ar`, kept in lower
+case), its name in its own language, a writing direction, whether it is enabled, and an address
+prefix (by default its code; the site language has none). The **site language** is used for
+unprefixed addresses and new items. Visitors' languages are chosen by the address prefix first;
+you may also let the host name (with a host name per language) or the browser's preferred
+languages choose. A disabled language keeps its translations but shows none of them, and no
+address leads to it. A language that content is written in cannot be removed (disable it
+instead), and a prefix may not be the start of one of the site's own addresses (`admin`,
+`content`, `theme-assets`, `theme-tokens`, …). Changes are audited and travel with
+configuration export and import.
+
+**Translatable fields.** In a content type's fields, tick **"Translated per language"** for each
+field whose value differs per language (a body, a caption). Every other field is shared by
+every language and changed on the original only. Titles and the published state are always per
+language.
+
+**Translating** is described in the [translators guide](translators.md): an item's
+**Translations** page lists its languages; adding or editing a translation uses the content
+form, showing the per-language fields only. Give translators **"Content type: translate any"**
+(or **"translate own"**) and **"Translate into Language"** for their languages; editors who may
+edit an item may translate it into any language. Deleting an item deletes its translations.
+
+**What visitors see.** In each language, the item's published translation; otherwise the
+languages in that language's fallback order (set in the language settings' `fallback`, for
+example German readers shown French before the original), otherwise the original. Every public
+page names its language and direction, lists its published versions as `hreflang` alternates,
+offers a language switcher, and has a canonical address with its prefix; each language has its
+own sitemap (`/sitemap.xml` lists them all).
+
+**The admin's language.** Accounts holding **"Choose the admin's language"** (every signed-in
+account by default) pick their own admin language in the top bar; it sets the admin pages'
+language and direction. The interface's own texts are English only for now, and labels of
+content types, fields and menus are shown as configured in every language (both are open items
+in the roadmap).
+
+## Themes: how the public pages look
+
+**Administration → Themes** (`themes.administer`; installing and removing packages also needs
+`plugin.administer`). A theme is a signed package of stylesheets, images and fonts; it runs no
+code and cannot change the administration or the sign-in pages' forms. Without a theme the site
+uses Corlith's built-in look.
+
+1. **Install** the package with the upload form (or `corlith plugin install`). It is checked
+   whole — every file by its contents, every stylesheet against Corlith's rules — and refused
+   with the reasons if anything is outside them.
+2. **Review and enable** it: the same consent dialog as a plugin (a theme asks for nothing), with
+   your password.
+3. **Preview** it: the public pages show it to you, in this session only, with a notice and an
+   *End preview* button. Visitors and other administrators keep seeing the site's theme.
+4. **Use on the site**. *Use the built-in look* goes back. Both are on the audit log
+   (`theme.activate`).
+
+**Settings** (the *Settings* link of a theme): colours, fonts, the theme's own options and a logo
+(a public image from the media library). The page shows the contrast of every text colour pair
+as you type; a pair below WCAG AA (4.5:1) is refused when you save.
+
+**Updates** of a theme arrive like plugin updates. One that only changes its files replaces the
+running version at once; one that adds a stylesheet, a font, a zone or an option waits for your
+review on the themes page (*Review update*); you can roll back to the previous version.
+
+If a theme stops working (its files changed on the server, it was disabled or removed), the site
+uses the built-in look and the themes page says why. The site never stops because of a theme.
+
+## Pieces: what the zones show
+
+**Administration → Pieces** (`placements.administer`). A theme's pages have **zones** — header,
+navigation, feature, before and after the content, sidebars, footer, an announcement band — and
+you place **pieces** into them:
+
+| Piece | Shows |
+|---|---|
+| Site name and logo | the site's name, with the theme's logo or without |
+| Menu | a menu, with the links the visitor may see |
+| Text | plain text (no markup) |
+| Custom content | an item of the `block` type in its full presentation |
+| Term list | the terms of a term set, linking to their pages |
+| Listing | a placeholder until the listing builder exists |
+| Plugin piece | a list of links a plugin offers through its `<plugin>.piece` hook |
+
+Add a piece (kind and zone), give it an optional heading, and say where it shows: pages
+(`/about`, `/blog/*`, or *every page but those*), kinds of page (home, item, term, error,
+account), content types of item pages, visitors with certain roles, languages. Move pieces up and
+down with the buttons (keyboard only is enough); a zone with no pieces shows its default (the
+site's name and logo, the main menu, the footer menu). *Save the pieces* stores them all at once,
+on the audit log (`theme.placements.update`).
+
+A piece never shows something its visitor may not see: a custom content piece needs the
+visitor's permission to view the item (grant `block.view_published` to the roles that should see
+published pieces, for example `anonymous`), a menu shows only the links the visitor may follow,
+and pieces for one role are never shown to another. Pieces placed in a zone the theme does not
+have are kept and shown again under a theme that has it.
+
+To make a custom content piece: add a content type of the `block` entity type under
+**Structure**, then create the item under **Content**.
+
 ## Text formats
 
 A formatted-text field stores what the author wrote and the **text format** it is written in.

@@ -80,7 +80,7 @@ use crate::deps;
 use crate::hook_policy::{Classification, HookPolicy, HookReview, RestrictionHook};
 use crate::host::Host;
 use crate::invoker::{ActivePlugin, HoldStub, Invoker, Probation, Slot, SlotHook, hold_provider};
-use crate::limits::Limits;
+use crate::limits::{ArchiveLimits, Limits};
 use crate::manifest::{Manifest, Method, PermissionSpec, Route, provider_for};
 use crate::package::{ASSETS_DIR, COMPONENT_FILE, MANIFEST_FILE, Package, Verification};
 pub use crate::response::PluginResponse;
@@ -746,6 +746,17 @@ pub struct CapabilityReview {
     pub capability: Capability,
     pub description: String,
     pub sensitive: bool,
+}
+
+/// The files of a running theme package (see [`PluginManager::theme_files`]).
+#[derive(Debug, Clone)]
+pub struct ThemeFiles {
+    /// The running version's manifest (its `theme` section is the declaration).
+    pub manifest: Manifest,
+    /// `id@version#contents digest`: changes whenever another version or other contents run.
+    pub identity: String,
+    /// Every asset, by path under `assets/`, as installed and verified.
+    pub files: BTreeMap<String, Vec<u8>>,
 }
 
 /// One installed version of a plugin (see [`PluginManager::versions`]).
@@ -1855,16 +1866,38 @@ impl PluginManager {
     /// cannot be instantiated or traps is never swapped in.
     async fn ready(&self, record: &PluginRecord, package: Package) -> Result<Prepared> {
         let prepared = self.prepare(record, package)?;
-        self.services
-            .runtime
-            .probe(
-                &prepared.active.invoker.compiled,
-                &record.id,
-                self.services.host.clone(),
-                self.limits,
-            )
-            .await?;
+        // A theme has no code to probe.
+        if let Some(compiled) = &prepared.active.invoker.compiled {
+            self.services
+                .runtime
+                .probe(
+                    compiled,
+                    &record.id,
+                    self.services.host.clone(),
+                    self.limits,
+                )
+                .await?;
+        }
         Ok(prepared)
+    }
+
+    /// Compile `package`'s component and check it against its manifest's `api_version`:
+    /// the compiled component (`None` for a theme package, which has none) and the cache
+    /// entry to vouch for.
+    fn compile_checked(
+        &self,
+        package: &Package,
+        trusted: Option<&CachedArtifact>,
+    ) -> Result<(Option<CompiledPlugin>, Option<CachedArtifact>)> {
+        if package.manifest.is_theme() {
+            return Ok((None, None));
+        }
+        let (compiled, artifact) = self
+            .services
+            .runtime
+            .compile_cached(package.component(), trusted)?;
+        check_interface(&compiled, &package.manifest)?;
+        Ok((Some(compiled), artifact))
     }
 
     /// Verify, unpack and record a package.
@@ -1939,6 +1972,9 @@ impl PluginManager {
                     "plugin `{id}` is signed by a revoked key: {reason}"
                 )));
             }
+            // One id is one kind of package for ever: a theme never replaces a plugin (which
+            // would drop its restrictions without review) and a plugin never replaces a theme.
+            self.check_same_kind(&state, &package)?;
             // Compiling is the expensive part of staging: a key not pinned for this id
             // (a candidate from another publisher) may cause only so many per hour.
             if self.pin_doubtful(&id) || foreign_signer(&state, &package, &verification) {
@@ -1947,16 +1983,15 @@ impl PluginManager {
         }
         // Compiling up front rejects non-components, unsupported imports and a component
         // that does not match its declared api_version before anything is written.
-        let (compiled, artifact) = self
-            .services
-            .runtime
-            .compile_cached(package.component(), None)?;
-        check_interface(&compiled, &package.manifest)?;
+        let (_, artifact) = self.compile_checked(&package, None)?;
         for notice in package.manifest.deprecations() {
             tracing::warn!(plugin = %id, "{notice}");
         }
 
         let mut state = self.state.lock().await;
+        // Checked again under this lock: the first was released to compile, and another install
+        // of the same id may have landed meanwhile (thirteenth review D6).
+        self.check_same_kind(&state, &package)?;
         let previous = state.plugins.get(&id).cloned();
         let version = package.manifest.version.clone();
         if let Some(previous) = &previous
@@ -2065,6 +2100,7 @@ impl PluginManager {
                 hold: None,
                 last_enforced: Vec::new(),
                 structure_notes: Vec::new(),
+                kind: package.manifest.kind,
             };
             let mut next = state.clone();
             next.plugins.insert(id.clone(), record.clone());
@@ -2140,6 +2176,7 @@ impl PluginManager {
             // A disabled plugin's upgrade keeps what it last enforced (seventh review X15).
             last_enforced: previous.last_enforced.clone(),
             structure_notes: previous.structure_notes.clone(),
+            kind: package.manifest.kind,
         };
         record.retained.push(previous.to_retained());
         let mut suspensions = Suspensions::new();
@@ -2823,6 +2860,7 @@ impl PluginManager {
             // It runs now, with what the approval acknowledged.
             last_enforced: Vec::new(),
             structure_notes: Vec::new(),
+            kind: Self::kind_of(&record, &package)?,
         };
         let suspensions = self.replacement(
             &state,
@@ -3779,11 +3817,7 @@ impl PluginManager {
                 target.contents_sha256.as_deref(),
             )?;
         }
-        let (compiled, artifact) = self
-            .services
-            .runtime
-            .compile_cached(package.component(), target.artifact.as_ref())?;
-        check_interface(&compiled, &package.manifest)?;
+        let (_, artifact) = self.compile_checked(&package, target.artifact.as_ref())?;
 
         let pinned: Option<String> = state
             .publishers
@@ -3915,6 +3949,7 @@ impl PluginManager {
             } else {
                 record.structure_notes.clone()
             },
+            kind: Self::kind_of(&record, &package)?,
         };
         let manifest = package.manifest.clone();
         let committed = if status == PluginStatus::Enabled {
@@ -4059,6 +4094,60 @@ impl PluginManager {
         }
         let etag = format!("\"{version}-{}\"", hex::encode(&digest[..8]));
         Ok(PluginAsset::new(content_type, body, etag))
+    }
+
+    /// The identity of the running version of package `id` — `id@version#contents digest` —
+    /// or `None` while it is not running. Cheap (no I/O): callers that keep something built
+    /// from a package's files compare it to know when to rebuild.
+    pub fn running_identity(&self, id: &MachineName) -> Option<String> {
+        self.active_plugin(id)
+            .ok()
+            .map(|plugin| plugin.invoker.scope.clone())
+    }
+
+    /// The manifest of the running version of package `id`, or `None` while it is not
+    /// running. Cheap (no I/O).
+    pub fn running_manifest(&self, id: &MachineName) -> Option<Manifest> {
+        self.active_plugin(id)
+            .ok()
+            .map(|plugin| plugin.manifest.clone())
+    }
+
+    /// The manifest and every asset of the running version of **theme** package `id`, read
+    /// from its installed files and checked against the digests recorded at install (a file
+    /// changed since is an error, never served). Not found unless `id` is a running theme
+    /// whose record pins its package digest.
+    pub async fn theme_files(&self, id: &MachineName) -> Result<ThemeFiles> {
+        let not_found = || Error::not_found(format!("running theme `{id}`"));
+        let plugin = self.active_plugin(id).map_err(|_| not_found())?;
+        if !plugin.manifest.is_theme() {
+            return Err(not_found());
+        }
+        let version = plugin.manifest.version.clone();
+        let dir = self.version_dir(id, &version).join(ASSETS_DIR);
+        let limit = ArchiveLimits::default().max_file_bytes;
+        let mut files = BTreeMap::new();
+        for (path, digest) in &plugin.assets {
+            let mut body = Vec::new();
+            tokio::fs::File::open(dir.join(path))
+                .await
+                .map_err(Error::storage)?
+                .take(limit + 1)
+                .read_to_end(&mut body)
+                .await
+                .map_err(Error::storage)?;
+            if Sha256::digest(&body).as_slice() != digest.as_slice() {
+                return Err(Error::plugin(format!(
+                    "file `{path}` of theme `{id}` {version} was modified after installation"
+                )));
+            }
+            files.insert(path.clone(), body);
+        }
+        Ok(ThemeFiles {
+            manifest: plugin.manifest.clone(),
+            identity: plugin.invoker.scope.clone(),
+            files,
+        })
     }
 
     /// The effective value of every declared setting of plugin `id` (see
@@ -4450,17 +4539,13 @@ impl PluginManager {
     /// swapped in: compile, check the interface, the grant, the hook subscriptions and
     /// the permissions, and build its invoker. Changes nothing that is running.
     fn prepare(&self, record: &PluginRecord, package: Package) -> Result<Prepared> {
-        let (compiled, artifact) = self
-            .services
-            .runtime
-            .compile_cached(package.component(), record.artifact.as_ref())?;
+        let (compiled, artifact) = self.compile_checked(&package, record.artifact.as_ref())?;
         let assets = if record.contents_sha256.is_some() {
             package.asset_digests()
         } else {
             BTreeMap::new()
         };
         let manifest = package.manifest;
-        check_interface(&compiled, &manifest)?;
         for permission in manifest.external_route_permissions() {
             if !self.services.permissions.contains(permission) {
                 return Err(Error::invalid(
@@ -4963,6 +5048,47 @@ impl PluginManager {
         Ok(package)
     }
 
+    /// Refuse `package` when its id is installed as another kind of package (thirteenth review
+    /// D6): compared with the recorded kind and, when it can be read, the running manifest's.
+    /// An unreadable manifest never makes the check pass — the record still answers.
+    fn check_same_kind(&self, state: &PluginState, package: &Package) -> Result<()> {
+        let Some(previous) = state.plugins.get(&package.manifest.id) else {
+            return Ok(());
+        };
+        let wanted = package.manifest.kind;
+        let running = self
+            .read_manifest(previous)
+            .ok()
+            .map(|manifest| manifest.kind);
+        for kind in std::iter::once(previous.kind).chain(running) {
+            if kind != wanted {
+                return Err(Error::conflict(format!(
+                    "`{}` is installed as a {}; a {} package cannot replace it",
+                    package.manifest.id,
+                    kind.as_str(),
+                    wanted.as_str()
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    /// The kind a record of `package` holds, taken from the verified package itself and never
+    /// copied from an older record (thirteenth review D6); a package of another kind than
+    /// `record` is refused.
+    fn kind_of(record: &PluginRecord, package: &Package) -> Result<crate::manifest::PackageKind> {
+        let kind = package.manifest.kind;
+        if kind != record.kind {
+            return Err(Error::conflict(format!(
+                "`{}` is installed as a {}; a {} package cannot replace it",
+                record.id,
+                record.kind.as_str(),
+                kind.as_str()
+            )));
+        }
+        Ok(kind)
+    }
+
     fn read_manifest(&self, record: &PluginRecord) -> Result<Manifest> {
         self.read_manifest_at(&self.version_dir(&record.id, &record.version))
     }
@@ -5113,6 +5239,8 @@ impl PluginManager {
             config: BTreeMap::new(),
             dependencies: BTreeMap::new(),
             security_critical: false,
+            kind: crate::manifest::PackageKind::Plugin,
+            theme: None,
         };
         let mut described = self.describe(record, manifest);
         described.error = Some(format!("installed files cannot be read: {error}"));
@@ -5333,6 +5461,12 @@ fn publisher_change(
 /// settings without a default (capabilities are compared against the grant separately).
 fn widened_surface(old: &Manifest, new: &Manifest) -> Vec<String> {
     let mut changes = Vec::new();
+    // A theme's stylesheets, fonts, zones and options are its surface: one it did not have
+    // waits for review (changed contents of files it had pass the same checks at every
+    // compile).
+    if let Some(theme) = &new.theme {
+        changes.extend(theme.added_since(old.theme.as_ref()));
+    }
     for (key, field) in &new.config {
         let was_required = old
             .config

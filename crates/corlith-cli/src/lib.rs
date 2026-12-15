@@ -18,6 +18,7 @@ pub mod mail;
 pub mod plugin;
 pub mod role;
 pub mod serve;
+pub mod theme;
 pub mod user;
 
 use std::io::{BufRead, Write};
@@ -91,6 +92,41 @@ pub enum Command {
     /// The web API: make, list and revoke API tokens.
     #[command(subcommand)]
     Api(ApiCommand),
+    /// Themes: check a theme, list installed ones, choose the site's, change its settings.
+    /// Theme packages are installed, reviewed, enabled and rolled back with `plugin …`.
+    #[command(subcommand)]
+    Theme(ThemeCommand),
+}
+
+/// `theme …`.
+#[derive(Debug, Subcommand)]
+pub enum ThemeCommand {
+    /// Check a theme directory or package as an install would (manifest, every file,
+    /// every stylesheet), without a site.
+    Check {
+        /// The theme directory (`plugin.toml`, `assets/`) or a packed `.tar.gz`.
+        path: PathBuf,
+    },
+    /// List installed themes and which one the site uses.
+    List,
+    /// Choose the site's theme (an installed, enabled theme that compiles), or the built-in
+    /// look. Audited.
+    Use {
+        /// The theme's id.
+        id: Option<String>,
+        /// Use the built-in look instead of a theme.
+        #[arg(long, conflicts_with = "id")]
+        built_in: bool,
+    },
+    /// Show a theme's settings, or replace them with a JSON file's (colours `#rrggbb`, held to
+    /// WCAG AA contrast; fonts; options; a logo from the media library). Audited.
+    Settings {
+        /// The theme's id.
+        id: String,
+        /// JSON settings: `{ "tokens": {...}, "options": {...}, "logo": "<file id>" }`.
+        #[arg(long, value_name = "FILE")]
+        file: Option<PathBuf>,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -666,6 +702,7 @@ pub async fn run(command: Command, env: &Environment, io: &mut Io<'_>) -> Result
         Command::Cache(command) => Box::pin(jobs::cache(command, env, io)).await,
         Command::Mail(command) => Box::pin(mail::run(command, env, io)).await,
         Command::Api(command) => Box::pin(api::run(command, env, io)).await,
+        Command::Theme(command) => Box::pin(theme::run(command, env, io)).await,
         Command::Ai(AiCommands::Assistant(command)) => Box::pin(ai::run(command, env, io)).await,
         Command::Ai(AiCommands::Build {
             dir,
@@ -833,7 +870,8 @@ mod tests {
         walk(&mut command, &mut Vec::new(), &mut seen);
         // corlith, serve, healthcheck, migrate, user(4), role(2), plugin(19, with `ledger-key` and its `generate`), config(2),
         // ai(3: draft, qualify, build), audit(1: verify), db(1: harden), jobs(5: work, list,
-        // retry, cancel, prune), cache(1: clear), mail(4: test, suppress, unsuppress, suppressions), api(token: create, list, revoke) and their groups.
+        // retry, cancel, prune), cache(1: clear), mail(4: test, suppress, unsuppress, suppressions), api(token: create, list, revoke),
+        // theme(4: check, list, use, settings) and their groups.
         assert_eq!(
             seen,
             1 + 3
@@ -848,6 +886,7 @@ mod tests {
                 + (1 + 1)
                 + (1 + 4)
                 + (1 + (1 + 3))
+                + (1 + 4)
         );
     }
 

@@ -34,7 +34,9 @@ use axum::middleware::from_fn_with_state;
 use tower_sessions::{SessionManagerLayer, SessionStore};
 
 pub use crate::error::HttpError;
-pub use crate::inertia::{Inertia, InertiaConfig, Props, SharedProps};
+pub use crate::inertia::{
+    DocumentLanguage, Inertia, InertiaConfig, PageStyles, Props, SharedProps,
+};
 pub use crate::security::SecurityConfig;
 pub use crate::session::{Flash, FlashLevel, Session};
 pub use crate::url::BaseUrl;

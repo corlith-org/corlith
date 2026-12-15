@@ -131,6 +131,7 @@ impl EntityService {
             revision_id: Uuid::now_v7(),
             created_at: at,
             updated_at: at,
+            translation_of: new.translation_of,
         };
         entity.apply(new.data);
         let prepared = self.prepare(entity, None, &bundle).await?;
@@ -441,8 +442,16 @@ impl EntityService {
         };
         let mut bundles = BTreeMap::new();
         let mut deleting = BTreeSet::from([root_id]);
-        let mut deletes = vec![root];
         let mut frontier = vec![root_id];
+        // An original goes with its translations: they are its language versions.
+        let mut deletes = vec![root];
+        let translations = self.translations_of_entities(&deletes).await?;
+        for translation in translations {
+            if deleting.insert(translation.id) {
+                frontier.push(translation.id);
+                deletes.push(translation);
+            }
+        }
         let mut edges = Vec::new();
         while !frontier.is_empty() {
             let found = self.storage.references_to(&frontier).await?;
@@ -467,12 +476,23 @@ impl EntityService {
                 .map(|entity| (entity.id, entity))
                 .collect();
             frontier = Vec::new();
+            let mut added = Vec::new();
             for id in cascade {
                 if let Some(entity) = loaded.remove(&id) {
                     deleting.insert(id);
+                    added.push(entity.clone());
                     deletes.push(entity);
                     frontier.push(id);
                 }
+            }
+            for translation in self.translations_of_entities(&added).await? {
+                if deleting.insert(translation.id) {
+                    frontier.push(translation.id);
+                    deletes.push(translation);
+                }
+            }
+            if deleting.len() > MAX_REFERENCE_CASCADE {
+                return Err(too_many());
             }
         }
 
@@ -515,6 +535,118 @@ impl EntityService {
             .filter_map(|(id, fields)| originals.remove(&id).map(|entity| (entity, fields)))
             .collect();
         Ok(DeletePlan { deletes, detach })
+    }
+
+    /// The stored translations of those of `entities` that are originals.
+    async fn translations_of_entities(&self, entities: &[Entity]) -> Result<Vec<Entity>> {
+        let mut by_type: BTreeMap<MachineName, Vec<Uuid>> = BTreeMap::new();
+        for entity in entities.iter().filter(|entity| !entity.is_translation()) {
+            by_type
+                .entry(entity.entity_type.clone())
+                .or_default()
+                .push(entity.id);
+        }
+        let mut found = Vec::new();
+        for (entity_type, ids) in by_type {
+            for chunk in ids.chunks(crate::query::MAX_LIMIT as usize) {
+                let mut offset = 0_u64;
+                loop {
+                    let page = self
+                        .storage
+                        .query(
+                            &EntityQuery::new(entity_type.clone())
+                                .translations_of(chunk.iter().copied())
+                                .limit(crate::query::MAX_LIMIT)
+                                .offset(offset),
+                        )
+                        .await?;
+                    let read = page.items.len() as u64;
+                    found.extend(page.items);
+                    offset += read;
+                    if read == 0 || offset >= page.total {
+                        break;
+                    }
+                }
+            }
+        }
+        Ok(found)
+    }
+
+    /// The language rules of a translation (a row whose `translation_of` names an original)
+    /// and of an original whose language changes: a translation translates an existing
+    /// original of the same type and bundle (never another translation), into a language that
+    /// is not the original's and that the item has no other translation in, and keeps its
+    /// language; an original cannot take the language of one of its translations. Errors are
+    /// keyed `translation_of` and `langcode`.
+    async fn language_errors(
+        &self,
+        entity: &Entity,
+        stored: Option<&Entity>,
+        errors: &mut ValidationErrors,
+    ) -> Result<()> {
+        let siblings = |original: Uuid| {
+            EntityQuery::new(entity.entity_type.clone())
+                .translations_of([original])
+                .limit(crate::query::MAX_LIMIT)
+        };
+        match entity.translation_of {
+            Some(original_id) => {
+                if stored.is_some_and(|stored| stored.translation_of != entity.translation_of) {
+                    errors.add("translation_of", "a translation's original cannot change");
+                    return Ok(());
+                }
+                let original = self.storage.load(original_id).await?;
+                let Some(original) = original.filter(|original| {
+                    original.entity_type == entity.entity_type
+                        && original.bundle == entity.bundle
+                        && !original.is_translation()
+                        && original.id != entity.id
+                }) else {
+                    errors.add(
+                        "translation_of",
+                        "must name an existing original item of the same content type",
+                    );
+                    return Ok(());
+                };
+                if let Some(stored) = stored
+                    && stored.langcode != entity.langcode
+                {
+                    errors.add("langcode", "a translation's language cannot change");
+                    return Ok(());
+                }
+                if original.langcode == entity.langcode {
+                    errors.add("langcode", "is the language of the original");
+                    return Ok(());
+                }
+                let taken = self
+                    .storage
+                    .query(&siblings(original_id).langcodes([entity.langcode.clone()]))
+                    .await?;
+                if taken.items.iter().any(|other| other.id != entity.id) {
+                    errors.add(
+                        "langcode",
+                        "the item already has a translation in this language",
+                    );
+                }
+            }
+            None => {
+                if let Some(stored) = stored
+                    && stored.langcode != entity.langcode
+                {
+                    let taken = self
+                        .storage
+                        .query(&siblings(entity.id).langcodes([entity.langcode.clone()]))
+                        .await?;
+                    if taken.total > 0 {
+                        errors.add(
+                            "langcode",
+                            "the item has a translation in this language; delete it first",
+                        );
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     /// The delete policy of the field a referrer points through (`Restrict` when the bundle
@@ -727,7 +859,7 @@ impl EntityService {
                 .restrictions(&name, &entity_type, None, &description, query.context())
                 .await?
             {
-                restricted = restricted.restrict(restriction);
+                restricted.restrict_access(None, restriction);
             }
         }
         let bundles = if query.bundle_filter().is_empty() {
@@ -747,7 +879,7 @@ impl EntityService {
                 )
                 .await?
             {
-                restricted.restrict_bundle(bundle.clone(), restriction);
+                restricted.restrict_access(Some(bundle.clone()), restriction);
             }
         }
         if restricted.restriction_size() > MAX_RESTRICTION_SIZE {
@@ -953,6 +1085,7 @@ impl EntityService {
     ) -> Result<(ValidationErrors, Vec<Reference>)> {
         let field_types = self.bundles.field_types();
         let (mut errors, mut references) = check_entity(entity, bundle, field_types, check);
+        self.language_errors(entity, original, &mut errors).await?;
         for field in introduced {
             errors.add(
                 format!("fields.{field}"),
@@ -1587,12 +1720,25 @@ fn check_entity(
         );
     }
 
+    // A translation holds the per-language fields only: the shared ones are the original's,
+    // so a translation can never carry or change them (nor is it asked for them).
+    let translation = entity.is_translation();
     let mut incoming = std::mem::take(&mut entity.fields);
     for definition in &bundle.fields {
         let key = format!("fields.{}", definition.name);
         let value = incoming
             .remove(definition.name.as_str())
             .filter(|value| !is_empty_value(value));
+        if translation && !definition.per_language {
+            if value.is_some() {
+                errors.add(
+                    key,
+                    "is shared by every language: it is changed on the original, never on a \
+                     translation",
+                );
+            }
+            continue;
+        }
         let Some(value) = value else {
             if definition.required && required {
                 errors.add(key, "is required");
@@ -1669,6 +1815,7 @@ mod tests {
             revision_id: Uuid::now_v7(),
             created_at: now(),
             updated_at: now(),
+            translation_of: None,
         }
     }
 
