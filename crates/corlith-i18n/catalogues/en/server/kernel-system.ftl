@@ -10,6 +10,7 @@ kernel-access-bundle-translate-own = { $bundle }: translate own
 kernel-access-delete-also = deleting this would also delete “{ $title }”, which you may not delete
 kernel-access-no-stages = this content type has no stages
 kernel-access-publish-translation = only someone who may edit the original may publish a translation of an unpublished item
+kernel-revert-unreviewed-version = This version was saved for review and never published, so it cannot be restored.
 kernel-access-refused-create = you may not create this { $bundle }
 kernel-access-refused-delete = you may not delete this { $bundle }
 kernel-access-refused-edit = you may not edit this { $bundle }

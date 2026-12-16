@@ -274,6 +274,11 @@ impl BundleStore {
         &self.field_types
     }
 
+    /// Whether `entity_type.name` is the only bundle its type may have (it is never deleted).
+    pub fn is_fixed(&self, entity_type: &MachineName, name: &MachineName) -> bool {
+        is_fixed(&self.entity_types, entity_type, name)
+    }
+
     /// The configuration store the bundles are kept in (on the same database handle), so
     /// documents that describe a bundle can change in the same transaction as it.
     pub fn config(&self) -> &ConfigStore {
@@ -369,6 +374,9 @@ impl BundleStore {
     /// and every entity save share-locks it until its own commit, so a save either
     /// finishes first (and is seen by the check) or finds the bundle gone.
     pub async fn delete(&self, entity_type: &MachineName, name: &MachineName) -> Result<()> {
+        if self.is_fixed(entity_type, name) {
+            return Err(fixed_bundle(entity_type));
+        }
         let key = Bundle::config_name(entity_type, name);
         let mut tx = self.config.db().begin_write().await?;
         let Some(data) = config::read_for_update(&mut tx, &key).await? else {
@@ -420,7 +428,8 @@ impl BundleStore {
         self.validate(&renamed, Some(&current))?;
 
         insert_new(&mut tx, &new_key, &renamed).await?;
-        config::remove(&mut tx, &key).await?;
+        // Moved, not deleted: the bundle rename carries its overlays.
+        config::remove_moved(&mut tx, &key).await?;
         tx.execute(
             &Query::update()
                 .table("entities")
@@ -666,14 +675,29 @@ pub(crate) fn check_bundle(
     previous: Option<&Bundle>,
 ) -> ValidationErrors {
     let mut errors = ValidationErrors::new();
-    if entity_types.get(bundle.entity_type.as_str()).is_none() {
-        errors.add(
-            "entity_type",
-            msg!(
-                "entity-unknown-entity-type",
-                name = bundle.entity_type.as_str()
-            ),
-        );
+    let definition = entity_types.get(bundle.entity_type.as_str());
+    match &definition {
+        None => {
+            errors.add(
+                "entity_type",
+                msg!(
+                    "entity-unknown-entity-type",
+                    name = bundle.entity_type.as_str()
+                ),
+            );
+        }
+        // A type that owns its only bundle has no other (rename included: the renamed bundle
+        // is checked under its new name).
+        Some(definition) if !definition.allows_bundle(bundle.name.as_str()) => {
+            errors.add(
+                "name",
+                msg!(
+                    "entity-bundle-single",
+                    entity_type = bundle.entity_type.as_str()
+                ),
+            );
+        }
+        Some(_) => {}
     }
     if bundle.label.trim().is_empty() {
         errors.add("label", msg!("entity-required"));
@@ -683,6 +707,15 @@ pub(crate) fn check_bundle(
         let key = format!("fields.{}", field.name);
         if !seen.insert(&field.name) {
             errors.add(key.clone(), msg!("entity-bundle-field-duplicate"));
+        }
+        if definition
+            .as_ref()
+            .is_some_and(|definition| !definition.allows_field(field.name.as_str()))
+        {
+            errors.add(
+                format!("{key}.name"),
+                msg!("entity-bundle-field-reserved", name = field.name.as_str()),
+            );
         }
         if field.label.trim().is_empty() {
             errors.add(format!("{key}.label"), msg!("entity-required"));
@@ -787,6 +820,13 @@ impl ConfigSchema for BundleSchema {
     fn translatable(&self, _name: &str, data: &Value) -> Vec<crate::TranslatableText> {
         bundle_translatable(data)
     }
+
+    /// A type's one fixed bundle is never deleted, by an import either.
+    fn kept(&self, name: &str) -> bool {
+        bundle_key(name).is_some_and(|(entity_type, bundle)| {
+            is_fixed(&self.entity_types, &entity_type, &bundle)
+        })
+    }
 }
 
 /// Longest translation of a bundle's or field's label.
@@ -828,6 +868,19 @@ fn parse_bundle(key: &str, data: Value) -> Result<Bundle> {
 }
 
 /// `(entity_type, name)` of a `bundle.<entity_type>.<name>` config key.
+/// Whether `entity_type.name` is its type's one fixed bundle: the one rule every path that
+/// deletes a bundle asks (the bundle store's delete, a document delete, an import).
+fn is_fixed(
+    entity_types: &EntityTypeRegistry,
+    entity_type: &MachineName,
+    name: &MachineName,
+) -> bool {
+    entity_types
+        .get(entity_type.as_str())
+        .and_then(|definition| definition.single_bundle.clone())
+        .is_some_and(|only| &only == name)
+}
+
 fn bundle_key(key: &str) -> Option<(MachineName, MachineName)> {
     let rest = key.strip_prefix("bundle.")?;
     let (entity_type, name) = rest.split_once('.')?;
@@ -983,6 +1036,16 @@ pub(crate) async fn import_events(hooks: &HookBus, plan: &ImportPlan) {
 
 fn still_has_entities(entity_type: &MachineName, name: &MachineName) -> Error {
     Error::conflict(format!("bundle `{entity_type}.{name}` still has entities"))
+}
+
+fn fixed_bundle(entity_type: &MachineName) -> Error {
+    Error::conflict(
+        corlith_core::Text::from(msg!(
+            "entity-bundle-fixed",
+            entity_type = entity_type.as_str()
+        ))
+        .current(),
+    )
 }
 
 fn not_found(entity_type: &MachineName, name: &MachineName) -> Error {

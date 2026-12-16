@@ -107,6 +107,16 @@ pub async fn index(
         .await
 }
 
+/// Whether `value` holds the id `file` anywhere (a file or image field's value names it).
+fn mentions(value: &Value, file: uuid::Uuid) -> bool {
+    match value {
+        Value::String(text) => uuid::Uuid::parse_str(text).is_ok_and(|id| id == file),
+        Value::Array(items) => items.iter().any(|item| mentions(item, file)),
+        Value::Object(map) => map.values().any(|item| mentions(item, file)),
+        _ => false,
+    }
+}
+
 /// One place a file is used, as `Admin/Media/Show` lists it.
 #[derive(Debug, Serialize)]
 struct Usage {
@@ -132,6 +142,18 @@ pub async fn show(
             .load(&principal, reference.entity_id, Operation::View)
             .await
         {
+            // A file only the item's pending version uses is that version's content: named
+            // only to those who may see it (seventeenth review H9).
+            Ok(entity)
+                if entity.pending.is_some()
+                    && !mentions(&Value::Object(entity.fields.clone()), file.id)
+                    && !ctx
+                        .entity_access
+                        .may_view_unpublished(&principal, &entity)
+                        .await? =>
+            {
+                None
+            }
             Ok(entity) => Some(json!({
                 "id": entity.id,
                 "title": entity.title,

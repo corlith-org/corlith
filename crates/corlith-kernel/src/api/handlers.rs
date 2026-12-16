@@ -207,6 +207,7 @@ async fn run(call: Call) -> Outcome {
         OperationId::RevokeCurrentToken => revoke_current_token(&call).await,
         OperationId::ListUsers => list_users(&call).await,
         OperationId::GetUser => get_user(&call).await,
+        OperationId::GetCard => get_card(&call).await,
         OperationId::ListTypes => list_types(&call).await,
         OperationId::GetType => get_type(&call).await,
         OperationId::ListItems => list_items(&call).await,
@@ -437,6 +438,36 @@ async fn get_user(call: &Call) -> Outcome {
     ))
 }
 
+/// An account card as the caller may see it (`crate::cards::seen`); formatted text as the
+/// items' (rendered; the source only to whoever may change the card).
+async fn get_card(call: &Call) -> Outcome {
+    call.no_query()?;
+    let id = call.id("id")?;
+    let ctx = call.ctx();
+    let principal = call.principal();
+    let seen = crate::cards::seen(ctx, principal, id)
+        .await
+        .map_err(framework_error)?
+        .ok_or_else(ApiError::not_found)?;
+    let bundle = crate::cards::bundle(ctx).await.map_err(framework_error)?;
+    let rendered = ctx
+        .text
+        .rendered_fields(&bundle, &seen.card.fields)
+        .await
+        .map_err(framework_error)?;
+    let editable = seen.reach == crate::cards::Audience::Own;
+    Ok(json(
+        StatusCode::OK,
+        &json!({
+            "id": seen.card.id,
+            "name": seen.card.title,
+            "public": seen.public,
+            "url": seen.public.then(|| crate::cards::page_path(seen.card.id)),
+            "fields": shape::fields(&bundle, &seen.card.fields, &rendered, editable, None),
+        }),
+    ))
+}
+
 // ---------------------------------------------------------------------------------------
 // Content types
 // ---------------------------------------------------------------------------------------
@@ -573,14 +604,27 @@ async fn present(
         .get_many_raw(&ids)
         .await
         .map_err(framework_error)?;
+    // An item's owner is named by username only to callers who may see the people list;
+    // anyone else gets the author's byline (a public card's display name, while the site
+    // shows bylines) or nothing: an account is never disclosed by default.
     let owners: Vec<Uuid> = items.iter().filter_map(|item| item.owner_id).collect();
-    let names = if owners.is_empty() {
+    let names: BTreeMap<Uuid, String> = if owners.is_empty() {
         BTreeMap::new()
-    } else {
+    } else if may_list_users(principal) {
         ctx.users
             .summaries(&owners)
             .await
             .map_err(framework_error)?
+            .into_iter()
+            .map(|(id, summary)| (id, summary.username))
+            .collect()
+    } else {
+        crate::cards::bylines(ctx, &owners)
+            .await
+            .map_err(framework_error)?
+            .into_iter()
+            .map(|(id, byline)| (id, byline.name))
+            .collect()
     };
     let mut out = Vec::with_capacity(items.len());
     let mut shown = Vec::with_capacity(items.len());
@@ -619,7 +663,7 @@ async fn present(
         let owner = item
             .owner_id
             .and_then(|id| names.get(&id))
-            .map(|summary| summary.username.as_str());
+            .map(String::as_str);
         out.push(shape::item(
             item,
             &ItemView {

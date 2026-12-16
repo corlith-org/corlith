@@ -30,7 +30,7 @@ export default function SiteEntity({ bundle, entity, display, markup, urls, medi
         <h1>{entity.title}</h1>
         <p className="teaser__meta">
           {bundle.label}
-          {entity.owner !== null && <> · {t("site-by", { owner: entity.owner })}</>} · <Time value={entity.created_at} />
+          {entity.owner !== null && <> · {entity.owner_url === undefined ? t("site-by", { owner: entity.owner }) : <a href={entity.owner_url}>{t("site-by", { owner: entity.owner })}</a>}</>} · <Time value={entity.created_at} />
         </p>
       </header>
       <RenderTreeView tree={display} context={{ markup, urls, media }} />

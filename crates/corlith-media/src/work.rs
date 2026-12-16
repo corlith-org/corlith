@@ -114,6 +114,26 @@ impl ClientKey {
     }
 }
 
+impl ClientKey {
+    /// The wider network the client belongs to: the /24 of an IPv4 address, the /48 of an IPv6
+    /// one (`None` for clients whose address is not known: they already share one key).
+    pub fn network(&self) -> Option<Self> {
+        match self {
+            Self::Ip(IpAddr::V4(v4)) => {
+                let [a, b, c, _] = v4.octets();
+                Some(Self::Ip(IpAddr::V4(std::net::Ipv4Addr::new(a, b, c, 0))))
+            }
+            Self::Ip(IpAddr::V6(v6)) => {
+                let [a, b, c, ..] = v6.segments();
+                Some(Self::Ip(IpAddr::V6(std::net::Ipv6Addr::new(
+                    a, b, c, 0, 0, 0, 0, 0,
+                ))))
+            }
+            Self::Unknown => None,
+        }
+    }
+}
+
 impl From<IpAddr> for ClientKey {
     fn from(ip: IpAddr) -> Self {
         Self::from_ip(ip)
@@ -512,6 +532,28 @@ mod tests {
         );
         assert_eq!(ClientKey::from(None), ClientKey::Unknown);
         assert_eq!(ClientKey::default(), ClientKey::Unknown);
+    }
+
+    #[test]
+    fn client_networks_are_a_v4_24_and_a_v6_48() {
+        let network = |ip: IpAddr| ClientKey::from(ip).network();
+        assert_eq!(
+            network(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1))),
+            network(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 200)))
+        );
+        assert_ne!(
+            network(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1))),
+            network(IpAddr::V4(Ipv4Addr::new(192, 0, 3, 1)))
+        );
+        assert_eq!(
+            network(IpAddr::V6(Ipv6Addr::new(0x2001, 0xdb8, 1, 2, 0, 0, 0, 1))),
+            network(IpAddr::V6(Ipv6Addr::new(0x2001, 0xdb8, 1, 7, 0, 0, 0, 1)))
+        );
+        assert_ne!(
+            network(IpAddr::V6(Ipv6Addr::new(0x2001, 0xdb8, 1, 2, 0, 0, 0, 1))),
+            network(IpAddr::V6(Ipv6Addr::new(0x2001, 0xdb8, 2, 2, 0, 0, 0, 1)))
+        );
+        assert_eq!(ClientKey::Unknown.network(), None);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

@@ -1082,7 +1082,8 @@ async fn an_import_is_checked_against_the_listings_it_keeps(db: Db) {
     .expect("written");
     let documents =
         corlith_kernel::config_transfer::Documents::from_dir(dir.path()).expect("documents");
-    let imported = governance::import_config(ctx, &Actor::user(builder.id), documents, false).await;
+    let imported =
+        governance::import_config(ctx, &Actor::unattended(builder.id), documents, false).await;
     let message = format!("{imported:?}");
     assert!(
         imported.is_err() && message.contains("listing.news"),

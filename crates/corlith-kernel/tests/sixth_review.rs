@@ -427,7 +427,7 @@ async fn w3_surplus_ledger_entries_are_not_adopted_automatically(db: Db) {
         "no decision, no adoption: {silent:?}"
     );
     // A non-administrator cannot.
-    let user = Actor::user(uuid::Uuid::new_v4());
+    let user = Actor::unattended(uuid::Uuid::new_v4());
     let refused = governance::plugins::adopt_ledger(
         &ctx,
         &user,

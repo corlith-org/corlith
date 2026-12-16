@@ -117,7 +117,9 @@ async fn site_pages_and_front_page_bundle(db: Db) {
     assert_eq!(home.props["items"]["limit"], json!(10));
     let item = &home.props["items"]["items"][0];
     assert_keys(item, &ENTITY_KEYS);
-    assert_eq!(item["owner"], json!("root"));
+    // Public pages never name an author by username (account cards: only a public card's
+    // byline, and the site shows none by default).
+    assert_eq!(item["owner"], Value::Null);
     assert_eq!(item["fields"], json!({ "body": "Body text" }));
 
     let entity = page(

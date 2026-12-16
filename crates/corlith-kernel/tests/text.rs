@@ -729,11 +729,11 @@ async fn format_changes_go_through_the_gate_and_widening_needs_full_authority(db
     let mut relabelled = basic.clone();
     relabelled.label = "Simple".into();
     assert!(matches!(
-        text::save_format(ctx, &Actor::user(nobody.id), relabelled.clone()).await,
+        text::save_format(ctx, &Actor::unattended(nobody.id), relabelled.clone()).await,
         Err(Error::AccessDenied(_))
     ));
     // A narrowing or relabelling: the limited administrator may.
-    let saved = text::save_format(ctx, &Actor::user(typesetter.id), relabelled)
+    let saved = text::save_format(ctx, &Actor::unattended(typesetter.id), relabelled)
         .await
         .expect("relabelled");
     assert_eq!(saved.format.version, 2);
@@ -745,7 +745,7 @@ async fn format_changes_go_through_the_gate_and_widening_needs_full_authority(db
         "img".into(),
         ["src".to_owned(), "alt".to_owned()].into_iter().collect(),
     );
-    let refused = text::save_format(ctx, &Actor::user(typesetter.id), wider.clone())
+    let refused = text::save_format(ctx, &Actor::unattended(typesetter.id), wider.clone())
         .await
         .expect_err("widening");
     assert!(
@@ -824,7 +824,7 @@ async fn configuration_import_of_formats_is_checked_and_widening_needs_full_auth
     let app = app(db).await;
     let ctx = app.context();
     role(ctx, "typesetter", &["admin.access", TEXT_ADMINISTER]).await;
-    let typesetter = Actor::user(user(ctx, "tess", &["typesetter"]).await.id);
+    let typesetter = Actor::unattended(user(ctx, "tess", &["typesetter"]).await.id);
     let stored = ctx.config.list("text.format.").await.expect("stored");
     // The export holds the formats (for whoever administers them).
     let exported = corlith_kernel::config_transfer::export_documents(ctx, &typesetter)

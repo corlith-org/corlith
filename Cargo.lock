@@ -1012,6 +1012,7 @@ dependencies = [
  "corlith-auth",
  "corlith-core",
  "corlith-db",
+ "corlith-i18n",
  "corlith-jobs",
  "corlith-mail",
  "hex",

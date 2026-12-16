@@ -159,4 +159,22 @@ describe("catalogue loading", () => {
     expect(emptyMessages().lang).toBe("en");
     expect(messageId("plain")).toBe("plain");
   });
+
+  it("bad Intl options never throw: the plain value is shown", () => {
+    const bad = new Messages({
+      lang: "en",
+      rtl: false,
+      m: {
+        digits: [{ f: "NUMBER", p: [{ v: "n" }], o: { minimumFractionDigits: { n: 999 } } }],
+        crossed: [{ f: "NUMBER", p: [{ v: "n" }], o: { minimumFractionDigits: { n: 5 }, maximumFractionDigits: { n: 1 } } }],
+        currency: [{ f: "NUMBER", p: [{ v: "n" }], o: { style: { s: "currency" } } }],
+        style: [{ f: "DATETIME", p: [{ v: "at" }], o: { dateStyle: { s: "x" } } }],
+      },
+    });
+    const at = new Date(Date.UTC(2026, 0, 2));
+    expect(bad.format("digits", { n: 1.5 })).toBe("1.5");
+    expect(bad.format("crossed", { n: 2 })).toBe("2");
+    expect(bad.format("currency", { n: 3 })).toBe("3");
+    expect(bad.format("style", { at })).toBe(String(at));
+  });
 });

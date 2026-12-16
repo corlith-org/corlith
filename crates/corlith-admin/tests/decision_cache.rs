@@ -175,7 +175,7 @@ async fn a_cached_allow_never_outlives_a_revocation(db: Db) {
     assert_eq!(view_twice(&app, &path).await, 200);
     governance::save_grants(
         ctx,
-        &Actor::user(root.id),
+        &Actor::unattended(root.id),
         BTreeMap::from([("anonymous".to_owned(), Vec::new())]),
         false,
         &[],
@@ -189,7 +189,7 @@ async fn a_cached_allow_never_outlives_a_revocation(db: Db) {
     );
     governance::grant(
         ctx,
-        &Actor::user(root.id),
+        &Actor::unattended(root.id),
         "anonymous",
         "content.view_published",
         false,
@@ -324,6 +324,9 @@ fn every_configuration_writer_moves_the_decision_epoch() {
         // Editorial settings (the schedule time zone): written only under
         // `governance.lock()` (`editorial::save_settings`).
         "corlith-kernel/src/editorial/mod.rs",
+        // The account card settings: written only under `governance.lock()`
+        // (`cards::save_settings`).
+        "corlith-kernel/src/cards.rs",
         // The languages: written only under `governance.lock()` (`language::save_settings`).
         "corlith-kernel/src/language/mod.rs",
         // Overrides of the interface's wording: `interface.overrides.*` through the authority

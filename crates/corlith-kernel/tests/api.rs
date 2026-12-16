@@ -602,15 +602,15 @@ async fn making_and_revoking_tokens_follows_the_gate_and_is_audited(db: Db) {
         expires_in_days: Some(30),
     };
     // For oneself with `api.tokens.own`; not without it; never for someone else.
-    let own = api_tokens::create(ctx, &Actor::user(alice.id), new(alice.id))
+    let own = api_tokens::create(ctx, &Actor::unattended(alice.id), new(alice.id))
         .await
         .expect("own token");
     assert!(
-        api_tokens::create(ctx, &Actor::user(nemo.id), new(nemo.id))
+        api_tokens::create(ctx, &Actor::unattended(nemo.id), new(nemo.id))
             .await
             .is_err()
     );
-    let theirs = api_tokens::create(ctx, &Actor::user(alice.id), new(bob.id)).await;
+    let theirs = api_tokens::create(ctx, &Actor::unattended(alice.id), new(bob.id)).await;
     assert!(
         theirs
             .as_ref()
@@ -629,12 +629,12 @@ async fn making_and_revoking_tokens_follows_the_gate_and_is_audited(db: Db) {
     .await;
     assert!(forever.is_err());
     // Someone else cannot revoke it (it does not exist for them); the owner can.
-    let foreign = api_tokens::revoke(ctx, &Actor::user(bob.id), own.record.id).await;
+    let foreign = api_tokens::revoke(ctx, &Actor::unattended(bob.id), own.record.id).await;
     assert!(
         matches!(foreign, Err(corlith_core::Error::NotFound(_))),
         "{foreign:?}"
     );
-    api_tokens::revoke(ctx, &Actor::user(alice.id), own.record.id)
+    api_tokens::revoke(ctx, &Actor::unattended(alice.id), own.record.id)
         .await
         .expect("revoked");
     let records = audit_log(
@@ -903,7 +903,9 @@ async fn protected_members_cannot_be_assigned(db: Db) {
     .await;
     assert_eq!(created.status, StatusCode::CREATED, "{}", created.text());
     let item = &created.json()["item"];
-    assert_eq!(item["owner"], "writer1");
+    // The owner is named by username only to callers who may see the people list; anyone
+    // else gets the author's byline, and the site shows none by default (account cards).
+    assert_eq!(item["owner"], Value::Null);
     let id = item["id"].as_str().expect("id").to_owned();
     let stored = ctx
         .entities

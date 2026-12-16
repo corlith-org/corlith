@@ -707,6 +707,7 @@ impl AppBuilder {
                 &search_producer,
             ))),
             Arc::new(crate::events::EventsModule),
+            Arc::new(crate::cards::CardsModule),
         ];
         crate::module::reject_reserved(&self.modules)?;
         modules.extend(self.modules);
@@ -788,6 +789,7 @@ impl AppBuilder {
         config.register_schema(Arc::new(crate::listings::ListingSchema));
         config.register_schema(Arc::new(crate::stages::StageSetSchema));
         config.register_schema(Arc::new(crate::search::SettingsSchema));
+        config.register_schema(Arc::new(crate::cards::SettingsSchema));
         let kv = KvStore::new(db.clone());
         let bundles = BundleStore::new(
             config.clone(),
@@ -804,6 +806,12 @@ impl AppBuilder {
             Arc::clone(&hooks),
             bundles.clone(),
         );
+        // Card writes no public page shows move no change counter (`crate::cards`).
+        let cards = crate::cards::CardService::new(EntityService::with_storage(
+            Arc::new(DbEntityStorage::new(db.clone())),
+            Arc::clone(&hooks),
+            bundles.clone(),
+        ));
         // The witness mint of the raw authority layer: made here, bound into the user and
         // role services, and owned by the authority gate (no process-wide claim).
         let mint = GateMint::new();
@@ -1132,6 +1140,7 @@ impl AppBuilder {
                 media,
                 paths,
                 display,
+                cards,
                 editorial: crate::editorial::EditorialService::default(),
                 languages,
                 interface,

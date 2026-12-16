@@ -151,20 +151,102 @@ const FUNCTIONS: [(&str, &[&str]); 2] = [
     ("DATETIME", &["dateStyle", "timeStyle"]),
 ];
 
-/// Characters no message may hold: controls (other than line breaks), bidirectional
-/// embeddings, overrides and isolates, and invisible formatting characters. Joiners and the
-/// directional marks a right-to-left language needs are allowed.
+/// Most fraction digits a number may be given (what every formatter accepts).
+const MAX_FRACTION_DIGITS: u32 = 20;
+
+/// Whether `value` is one option `name` takes (the server and the browser format with the same
+/// options, and the browser's `Intl` throws on any other: seventeenth review H5).
+fn option_value_allowed(name: &str, value: &ast::InlineExpression<&str>) -> bool {
+    let text = match value {
+        ast::InlineExpression::StringLiteral { value } => Some(*value),
+        _ => None,
+    };
+    match name {
+        "minimumFractionDigits" | "maximumFractionDigits" => fraction_digits(value).is_some(),
+        "useGrouping" => matches!(text, Some("true" | "false")),
+        "style" => matches!(text, Some("decimal" | "percent")),
+        "dateStyle" | "timeStyle" => {
+            matches!(text, Some("full" | "long" | "medium" | "short" | "none"))
+        }
+        _ => false,
+    }
+}
+
+/// A fraction-digit option's value: a whole number from 0 to [`MAX_FRACTION_DIGITS`].
+fn fraction_digits(value: &ast::InlineExpression<&str>) -> Option<u32> {
+    match value {
+        ast::InlineExpression::NumberLiteral { value } => value
+            .parse::<u32>()
+            .ok()
+            .filter(|digits| *digits <= MAX_FRACTION_DIGITS),
+        _ => None,
+    }
+}
+
+/// Whether a call's minimum fraction digits, when given with a maximum, are not above it.
+fn fraction_digits_ordered(named: &[ast::NamedArgument<&str>]) -> bool {
+    let given = |name: &str| {
+        named
+            .iter()
+            .find(|argument| argument.name.name == name)
+            .and_then(|argument| fraction_digits(&argument.value))
+    };
+    match (
+        given("minimumFractionDigits"),
+        given("maximumFractionDigits"),
+    ) {
+        (Some(minimum), Some(maximum)) => minimum <= maximum,
+        _ => true,
+    }
+}
+
+/// Characters no message may hold: controls (other than line breaks); every format character
+/// (bidirectional embeddings, overrides and isolates, zero-width spaces, the soft hyphen, tags,
+/// prepended marks) but the joiners and the directional marks a language needs (U+200C–U+200F,
+/// U+061C); the other invisible ones (fillers, the line and paragraph separators, variation
+/// selectors, the combining grapheme joiner); private-use characters and noncharacters, which
+/// are no one's text and which software uses as its own markers (seventeenth review H1, H14).
 pub fn forbidden_char(c: char) -> bool {
+    let code = u32::from(c);
     (c.is_control() && c != '\n')
         || matches!(
-            c,
-            '\u{202a}'..='\u{202e}'
-                | '\u{2066}'..='\u{2069}'
-                | '\u{200b}'
-                | '\u{2060}'..='\u{2064}'
-                | '\u{feff}'
-                | '\u{fff9}'..='\u{fffb}'
+            code,
+            // Format characters (general category Cf) other than the allowed marks.
+            0x00AD
+                | 0x0600..=0x0605
+                | 0x06DD
+                | 0x070F
+                | 0x0890..=0x0891
+                | 0x08E2
+                | 0x180E
+                | 0x200B
+                | 0x202A..=0x202E
+                | 0x2060..=0x2064
+                | 0x2066..=0x206F
+                | 0xFEFF
+                | 0xFFF9..=0xFFFB
+                | 0x110BD
+                | 0x110CD
+                | 0x13430..=0x1343F
+                | 0x1BCA0..=0x1BCA3
+                | 0x1D173..=0x1D17A
+                | 0xE0001
+                | 0xE0020..=0xE007F
+                // Invisible characters of other categories.
+                | 0x034F
+                | 0x115F..=0x1160
+                | 0x3164
+                | 0xFFA0
+                | 0x2028..=0x2029
+                | 0xFE00..=0xFE0F
+                | 0xE0100..=0xE01EF
+                // Private use.
+                | 0xE000..=0xF8FF
+                | 0xF0000..=0x10FFFF
+                // Noncharacters.
+                | 0xFDD0..=0xFDEF
         )
+        || code & 0xFFFE == 0xFFFE
 }
 
 /// Whether `text` looks like markup: a tag-like `<` (followed by a letter, `/`, `!` or `?`)
@@ -188,34 +270,129 @@ pub fn looks_like_markup(text: &str) -> bool {
     })
 }
 
-/// How deeply braces nest in `source` (counted on the raw text, before parsing; braces inside
-/// a placeable's string literals do not count).
-fn brace_depth(source: &str) -> usize {
-    let mut depth = 0usize;
+/// What the parser is reading at a point of the source, as far as nesting goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Frame {
+    /// Inside a placeable's braces: an expression.
+    Expression,
+    /// Inside a call's parentheses (a function's or a term's arguments): expressions.
+    Arguments,
+    /// A select expression's variant: text again, until the next variant or the closing brace.
+    Variant,
+}
+
+/// How deeply `source` nests placeables and calls, read before parsing (the parser recurses
+/// into both with no limit of its own), or the line of a construct this reading refuses.
+///
+/// The reading follows the parser's grammar wherever it decides what may nest (seventeenth
+/// review H2): a string literal exists only where an expression is expected (a quote in text,
+/// a variant's included, is text, and the braces after it count); calls nest without any
+/// brace, so parentheses inside expressions count too; a continuation line of a variant ends
+/// it only as the parser ends it (at `[`, `*`, `.`, `}` or the margin, a placeable at the
+/// margin continuing it). A line at the margin that could start an entry is refused while a
+/// placeable is open, so the parser's recovery after an error (which resumes at such a line)
+/// never finds this reading inside an expression where it reads text. Braces and parentheses
+/// in text, and closing ones the parser would refuse, are not counted down: the reading may
+/// only ever over-count.
+fn nesting(source: &str) -> Result<usize, usize> {
+    let bytes = source.as_bytes();
+    let mut stack: Vec<Frame> = Vec::new();
     let mut deepest = 0usize;
-    let mut in_string = false;
-    let mut escaped = false;
-    for byte in source.bytes() {
-        if in_string {
-            match byte {
-                _ if escaped => escaped = false,
-                b'\\' => escaped = true,
-                b'"' | b'\n' => in_string = false,
+    let mut line = 1usize;
+    let mut index = 0usize;
+    let mut line_start = true;
+    while index < bytes.len() {
+        if line_start {
+            line_start = false;
+            let indent = bytes[index..].iter().take_while(|b| **b == b' ').count();
+            let first = bytes.get(index + indent).copied();
+            let blank = matches!(first, None | Some(b'\n' | b'\r'));
+            match stack.last() {
+                None if indent == 0 && first == Some(b'#') => {
+                    // A comment: nothing in it is read.
+                    while index < bytes.len() && bytes[index] != b'\n' {
+                        index += 1;
+                    }
+                    continue;
+                }
+                Some(_)
+                    if indent == 0
+                        && first.is_some_and(|b| {
+                            b.is_ascii_alphabetic() || matches!(b, b'-' | b'#')
+                        }) =>
+                {
+                    return Err(line);
+                }
+                Some(Frame::Variant)
+                    if !blank
+                        && first != Some(b'{')
+                        && (indent == 0 || matches!(first, Some(b'[' | b'*' | b'.' | b'}'))) =>
+                {
+                    stack.pop();
+                }
                 _ => {}
             }
+            index += indent;
             continue;
         }
-        match byte {
-            b'{' => {
-                depth += 1;
-                deepest = deepest.max(depth);
-            }
-            b'}' => depth = depth.saturating_sub(1),
-            b'"' if depth > 0 => in_string = true,
-            _ => {}
+        let byte = bytes[index];
+        index += 1;
+        if byte == b'\n' {
+            line += 1;
+            line_start = true;
+            continue;
         }
+        match stack.last() {
+            None | Some(Frame::Variant) => {
+                if byte == b'{' {
+                    stack.push(Frame::Expression);
+                }
+            }
+            Some(top) => match byte {
+                b'"' => {
+                    // A string literal: to its closing quote, never past the line's end.
+                    while index < bytes.len() && !matches!(bytes[index], b'"' | b'\n') {
+                        index += if bytes[index] == b'\\' && bytes.get(index + 1) != Some(&b'\n') {
+                            2
+                        } else {
+                            1
+                        };
+                    }
+                    if bytes.get(index) == Some(&b'"') {
+                        index += 1;
+                    }
+                }
+                b'{' => stack.push(Frame::Expression),
+                b'(' => stack.push(Frame::Arguments),
+                b'}' if *top == Frame::Expression => {
+                    stack.pop();
+                }
+                b')' if *top == Frame::Arguments => {
+                    stack.pop();
+                }
+                b'[' => {
+                    // A variant's key: a name or a number, then the variant's text.
+                    while index < bytes.len() && bytes[index] != b']' {
+                        if !(bytes[index].is_ascii_alphanumeric()
+                            || matches!(bytes[index], b'_' | b'-' | b'.' | b' '))
+                        {
+                            return Err(line);
+                        }
+                        index += 1;
+                    }
+                    index += 1;
+                    stack.push(Frame::Variant);
+                }
+                _ => {}
+            },
+        }
+        let depth = stack
+            .iter()
+            .filter(|frame| **frame != Frame::Variant)
+            .count();
+        deepest = deepest.max(depth);
     }
-    deepest
+    Ok(deepest)
 }
 
 /// Which ids a catalogue may define.
@@ -394,7 +571,22 @@ impl Walker<'_> {
                                     id = entry,
                                     option = named.name.name
                                 ));
+                            } else if !option_value_allowed(named.name.name, &named.value) {
+                                let entry = self.id.clone();
+                                self.problem(msg!(
+                                    "catalogue-option-value",
+                                    id = entry,
+                                    option = named.name.name
+                                ));
                             }
+                        }
+                        if !fraction_digits_ordered(&arguments.named) {
+                            let entry = self.id.clone();
+                            self.problem(msg!(
+                                "catalogue-option-value",
+                                id = entry,
+                                option = "minimumFractionDigits"
+                            ));
                         }
                     }
                 }
@@ -443,8 +635,12 @@ pub fn check_one(
     if source.len() > limits.max_bytes {
         return Err(vec![msg!("catalogue-too-large", limit = limits.max_bytes)]);
     }
-    if brace_depth(source) > limits.max_depth {
-        return Err(vec![msg!("catalogue-too-deep", limit = limits.max_depth)]);
+    match nesting(source) {
+        Err(line) => return Err(vec![msg!("catalogue-syntax", line = line)]),
+        Ok(depth) if depth > limits.max_depth => {
+            return Err(vec![msg!("catalogue-too-deep", limit = limits.max_depth)]);
+        }
+        Ok(_) => {}
     }
     let resource = match FluentResource::try_new(source.to_owned()) {
         Ok(resource) => resource,
@@ -681,7 +877,7 @@ pub fn expanded_sizes(set: &[&Checked]) -> HashMap<String, usize> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn ids(problems: &Problems) -> Vec<&str> {
@@ -720,6 +916,81 @@ mod tests {
         for good in ['\n', '\u{200c}', '\u{200d}', '\u{200e}', '\u{200f}', 'é'] {
             assert!(!forbidden_char(good), "{good:?}");
         }
+    }
+
+    #[test]
+    fn option_values_are_checked() {
+        for bad in [
+            "a = { NUMBER($n, minimumFractionDigits: 999) }\n",
+            "a = { NUMBER($n, maximumFractionDigits: 21) }\n",
+            "a = { NUMBER($n, minimumFractionDigits: 1.5) }\n",
+            "a = { NUMBER($n, maximumFractionDigits: \"2\") }\n",
+            "a = { NUMBER($n, minimumFractionDigits: 5, maximumFractionDigits: 1) }\n",
+            "a = { NUMBER($n, style: \"currency\") }\n",
+            "a = { NUMBER($n, useGrouping: \"min2\") }\n",
+            "a = { DATETIME($t, dateStyle: \"x\") }\n",
+            "a = { DATETIME($t, timeStyle: 1) }\n",
+        ] {
+            assert!(
+                ids(&one(bad).expect_err("refused")).contains(&"catalogue-option-value"),
+                "{bad}"
+            );
+        }
+        for good in [
+            "a = { NUMBER($n, minimumFractionDigits: 0, maximumFractionDigits: 20) }\n",
+            "a = { NUMBER($n, style: \"percent\", useGrouping: \"false\") }\n",
+            "a = { DATETIME($t, dateStyle: \"long\", timeStyle: \"none\") }\n",
+        ] {
+            assert!(one(good).is_ok(), "{good}");
+        }
+    }
+
+    #[test]
+    fn private_use_and_other_invisible_characters_are_forbidden() {
+        // Private use (the mail builder's markers among them), noncharacters, the remaining
+        // format characters, fillers, separators, tags and variation selectors (seventeenth
+        // review H1, H14).
+        for bad in [
+            '\u{e000}',
+            '\u{e001}',
+            '\u{f8ff}',
+            '\u{f0000}',
+            '\u{10fffd}',
+            '\u{fdd0}',
+            '\u{fffe}',
+            '\u{1ffff}',
+            '\u{ad}',
+            '\u{34f}',
+            '\u{115f}',
+            '\u{1160}',
+            '\u{3164}',
+            '\u{ffa0}',
+            '\u{180e}',
+            '\u{2028}',
+            '\u{2029}',
+            '\u{206a}',
+            '\u{e0041}',
+            '\u{fe0f}',
+            '\u{e0100}',
+            '\u{600}',
+        ] {
+            assert!(forbidden_char(bad), "{bad:?}");
+        }
+        // The marks a language needs stay allowed.
+        for good in ['\u{61c}', '\u{200c}', '\u{200f}', 'ß', '中', '\u{1f600}'] {
+            assert!(!forbidden_char(good), "{good:?}");
+        }
+        assert!(
+            ids(
+                &one("a = https://e.example/?t=\u{e000}link|urlencode\u{e001}\n")
+                    .expect_err("refused")
+            )
+            .contains(&"catalogue-forbidden-character")
+        );
+        assert!(
+            ids(&one("a = { \"\\uE000\" }\n").expect_err("refused"))
+                .contains(&"catalogue-forbidden-character")
+        );
     }
 
     #[test]
@@ -818,6 +1089,67 @@ mod tests {
         );
         // Braces inside string literals do not count towards the depth.
         assert!(one(&format!("a = {}\n", "{ \"{\" }".repeat(10))).is_ok());
+    }
+
+    /// Run `work` on a thread with a small stack, so a parser that recursed into hostile
+    /// nesting would overflow there (and fail the run) rather than pass by luck on a big one.
+    pub(crate) fn on_small_stack<T: Send + 'static>(
+        work: impl FnOnce() -> T + Send + 'static,
+    ) -> T {
+        std::thread::Builder::new()
+            .stack_size(128 * 1024)
+            .spawn(work)
+            .expect("spawns")
+            .join()
+            .expect("does not panic")
+    }
+
+    /// Sources nesting `levels` deep in ways a lexer that does not know where an expression
+    /// is expected misses (seventeenth review H2).
+    pub(crate) fn hidden_nesting(levels: usize) -> Vec<String> {
+        let open = "{".repeat(levels);
+        let close = "}".repeat(levels);
+        vec![
+            // A quote in a variant's text is text, not the start of a string literal.
+            format!("a = {{ $n ->\n   *[o] \"{open}1{close}\n}}\n"),
+            // The same after a placeable at the start of a continuation line.
+            format!("a = {{ $n ->\n   *[o] x\n{{ $n }}\"{open}1{close}\n}}\n"),
+            // Calls nest without any brace.
+            format!(
+                "a = {{ {}$n{} }}\n",
+                "NUMBER(".repeat(levels),
+                ")".repeat(levels)
+            ),
+            format!(
+                "a = {{ {}1{} }}\n",
+                "-t(".repeat(levels),
+                ")".repeat(levels)
+            ),
+        ]
+    }
+
+    #[test]
+    fn a_quote_in_variant_text_does_not_hide_nesting() {
+        for source in hidden_nesting(10_000) {
+            let shown = source.chars().take(40).collect::<String>();
+            let problems = on_small_stack(move || one(&source).expect_err("refused"));
+            assert!(
+                ids(&problems)
+                    .iter()
+                    .any(|id| matches!(*id, "catalogue-too-deep" | "catalogue-syntax")),
+                "{shown}: {problems:?}"
+            );
+        }
+        // What real catalogues write still passes: literal braces, selectors with formatted
+        // variants, quotes in text, placeables at the start of a line.
+        for good in [
+            "a = Use {\"{\"} and {\"}\"}, \"quoted\" (and parenthesised).\n",
+            "a = { $n ->\n    [one] \"One\" { NUMBER($n) } (one)\n   *[other] { NUMBER($n, minimumFractionDigits: 1) } items\n}\n",
+            "a =\n    Line one\n{ $n } at the margin \"quoted\"\n    .title = { -t(x: 1) }\n-t = T\n",
+            "# A comment with { an unbalanced brace\na = x\n",
+        ] {
+            assert!(one(good).is_ok(), "{good}: {:?}", one(good));
+        }
     }
 
     #[test]

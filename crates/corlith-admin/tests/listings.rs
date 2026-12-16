@@ -830,9 +830,14 @@ async fn defining_listings_needs_the_restricted_permission(db: Db) {
         assert_eq!(response.status, StatusCode::FORBIDDEN, "{path}");
     }
     // The gate itself refuses, whatever route reaches it.
-    let error = listings::save(&ctx.clone(), &Actor::user(eddie.id), news(json!({})), true)
-        .await
-        .expect_err("refused");
+    let error = listings::save(
+        &ctx.clone(),
+        &Actor::unattended(eddie.id),
+        news(json!({})),
+        true,
+    )
+    .await
+    .expect_err("refused");
     assert!(
         matches!(error, corlith_core::Error::AccessDenied(_)),
         "{error}"

@@ -12,6 +12,7 @@ kernel-access-bundle-translate-own = { $bundle } : traduire les siens
 kernel-access-delete-also = supprimer ceci supprimerait aussi « { $title } », que vous n’avez pas le droit de supprimer
 kernel-access-no-stages = ce type de contenu n’a pas d’étapes
 kernel-access-publish-translation = seule une personne autorisée à modifier l’original peut publier la traduction d’un élément non publié
+kernel-revert-unreviewed-version = Cette version a été enregistrée pour relecture et jamais publiée : elle ne peut pas être restaurée.
 kernel-access-refused-create = vous n’avez pas le droit de créer ce contenu ({ $bundle })
 kernel-access-refused-delete = vous n’avez pas le droit de supprimer ce contenu ({ $bundle })
 kernel-access-refused-edit = vous n’avez pas le droit de modifier ce contenu ({ $bundle })

@@ -1,0 +1,1499 @@
+//! Account cards at the kernel level, on every backend. Exploit tests first (docs/AGENTS.md
+//! rule 11): the authority data of an account is unreachable from the entity layer (no card
+//! field may be named after it, no card save carries it in a hook payload, a row, a revision
+//! or an export, and no generic entity path reaches a card); a card is seen only by its
+//! audiences; someone else's card changes only under the takeover rule and the step-up; a
+//! blocked or deleted account's card is gone.
+
+use std::sync::{Arc, Mutex};
+
+use corlith_auth::{NewRole, NewUser, Principal, User, UserStatus};
+use corlith_core::{Error, MachineName, handler_fn};
+use corlith_db::Db;
+use corlith_entity::{Bundle, EntityData, EntityQuery, FieldDefinition, NewEntity, RevisionMeta};
+use corlith_kernel::access::Operation;
+use corlith_kernel::cards::{self, Audience, CardSettings, Pages};
+use corlith_kernel::governance::{self, Actor, AuditQuery, Origin};
+use corlith_kernel::{App, AppBuilder, AppContext, EntityEdit};
+use serde_json::{Value, json};
+use uuid::Uuid;
+
+const PASSWORD: &str = "correct horse battery staple";
+
+fn name(value: &str) -> MachineName {
+    MachineName::new(value).expect("machine name")
+}
+
+/// The application, with every account allowed to turn its own card on (granted to nobody
+/// on install: `a_self_registered_account_cannot_publish_a_card_without_permission`).
+async fn app(db: Db) -> App {
+    let app = AppBuilder::testing(db).build().await.expect("builds");
+    governance::grant(
+        app.context(),
+        &Actor::operator(),
+        corlith_auth::AUTHENTICATED_ROLE,
+        cards::CARDS_PUBLISH_OWN,
+        false,
+    )
+    .await
+    .expect("grants");
+    app
+}
+
+/// The terms one's own card form shows now.
+async fn terms(ctx: &AppContext) -> cards::Consent {
+    cards::Consent::offered(
+        &cards::settings(ctx).await.expect("settings"),
+        &cards::bundle(ctx).await.expect("bundle"),
+    )
+}
+
+/// A session of `account` that confirmed it is the account a moment ago.
+fn stepped_up(account: &User) -> Actor {
+    Actor::unattended(account.id).from_origin(Origin {
+        ip: None,
+        session: Some("0123456789abcdef".to_owned()),
+        stepped_up: true,
+        bearer: corlith_kernel::governance::Bearer::Session,
+    })
+}
+
+/// How many `card` rows exist, linked or not.
+async fn card_rows(ctx: &AppContext) -> usize {
+    let rows: Vec<(Uuid,)> = ctx
+        .db
+        .fetch_all(
+            &corlith_db::sea_query::Query::select()
+                .column("id")
+                .from("entities")
+                .and_where(corlith_db::sea_query::ExprTrait::eq(
+                    corlith_db::sea_query::Expr::col("entity_type"),
+                    cards::CARD,
+                ))
+                .to_owned(),
+        )
+        .await
+        .expect("count");
+    rows.len()
+}
+
+/// The shared change counter every cached public page is keyed by.
+async fn epoch(ctx: &AppContext) -> i64 {
+    let (epoch,): (i64,) = ctx
+        .db
+        .fetch_one(
+            &corlith_db::sea_query::Query::select()
+                .column("epoch")
+                .from("decision_epoch")
+                .to_owned(),
+        )
+        .await
+        .expect("epoch");
+    epoch
+}
+
+async fn role(ctx: &AppContext, role: &str, permissions: &[&str], is_admin: bool) {
+    governance::create_role(
+        ctx,
+        &Actor::operator(),
+        NewRole {
+            name: role.to_owned(),
+            label: role.to_owned(),
+            weight: 0,
+            is_admin,
+        },
+    )
+    .await
+    .expect("role");
+    if !is_admin {
+        ctx.roles
+            .set_permissions(
+                &corlith_auth::testing::authorized(),
+                role,
+                permissions.iter().copied(),
+            )
+            .await
+            .expect("grants");
+    }
+}
+
+async fn user(ctx: &AppContext, username: &str, roles: &[&str]) -> User {
+    let user = ctx
+        .users
+        .create(
+            &corlith_auth::testing::authorized(),
+            NewUser::new(username, format!("{username}@example.com"), PASSWORD),
+        )
+        .await
+        .expect("user");
+    ctx.users
+        .assign_roles(
+            &corlith_auth::testing::authorized(),
+            user.id,
+            roles.iter().copied(),
+        )
+        .await
+        .expect("roles");
+    user
+}
+
+async fn principal(ctx: &AppContext, user: Option<&User>) -> Principal {
+    ctx.access
+        .principal_for(user.map(|user| user.id))
+        .await
+        .expect("principal")
+}
+
+fn edit(title: &str, published: bool, fields: Value) -> EntityEdit {
+    let Value::Object(fields) = fields else {
+        panic!("fields are an object")
+    };
+    EntityEdit {
+        title: title.to_owned(),
+        published,
+        fields,
+    }
+}
+
+/// `account` saves its own card.
+async fn own_card(ctx: &AppContext, account: &User, published: bool, fields: Value) -> Uuid {
+    let principal = principal(ctx, Some(account)).await;
+    let revision = cards::card_of(ctx, account.id)
+        .await
+        .expect("reads")
+        .map(|card| card.revision_id);
+    let agreed = terms(ctx).await;
+    cards::save(
+        ctx,
+        &principal,
+        &Actor::unattended(account.id),
+        account.id,
+        revision,
+        edit("Ada L.", published, fields),
+        Some(agreed),
+    )
+    .await
+    .expect("saves own card")
+    .id
+}
+
+async fn set_settings(ctx: &AppContext, pages: Pages, bylines: bool, fields: &[(&str, Audience)]) {
+    cards::save_settings(
+        ctx,
+        &Actor::operator(),
+        CardSettings {
+            pages,
+            bylines,
+            fields: fields
+                .iter()
+                .map(|(name, audience)| ((*name).to_owned(), *audience))
+                .collect(),
+        },
+    )
+    .await
+    .expect("settings");
+}
+
+fn field_names(seen: &Option<cards::Seen>) -> Vec<String> {
+    let mut names: Vec<String> = seen
+        .as_ref()
+        .map(|seen| seen.card.fields.keys().cloned().collect())
+        .unwrap_or_default();
+    names.sort();
+    names
+}
+
+// ---------------------------------------------------------------------------------------
+// The boundary
+// ---------------------------------------------------------------------------------------
+
+/// Exploit: a site builder (or an import) adds a card field named after authority data — the
+/// address, the roles, the password hash — so that a form, a hook or a mirror could carry it
+/// into the entity layer. Every name of every table and column of the auth schema is refused,
+/// on the structure path and on import alike; another card bundle cannot be made, nor the
+/// card bundle renamed or deleted.
+#[corlith_db::test]
+async fn no_card_field_may_carry_an_authority_name(db: Db) {
+    let app = app(db).await;
+    let ctx = app.context();
+    let names = cards::authority_names();
+    for expected in [
+        "email",
+        "username",
+        "password_hash",
+        "credential_epoch",
+        "status",
+        "roles",
+        "user_roles",
+        "role_permissions",
+    ] {
+        assert!(names.contains(expected), "{expected} is an authority name");
+    }
+    let card = cards::bundle(ctx).await.expect("the card bundle exists");
+    for field in &names {
+        let Ok(field_name) = MachineName::new(field) else {
+            continue;
+        };
+        let mut changed = card.clone();
+        changed
+            .fields
+            .push(FieldDefinition::new(field_name, "Mirror", name("text")));
+        let refused = ctx
+            .entity_access
+            .update_bundle(&Actor::operator(), changed.clone())
+            .await;
+        assert!(
+            matches!(refused, Err(Error::Validation(_))),
+            "a card field named `{field}` is refused, got {refused:?}"
+        );
+        // The same document through a configuration import is refused by the same check.
+        let document = Bundle::config_name(&changed.entity_type, &changed.name);
+        let data = serde_json::to_value(&changed).expect("json");
+        assert!(
+            !ctx.config
+                .validate_document(&document, &data, None)
+                .is_empty(),
+            "an imported card field named `{field}` is refused"
+        );
+    }
+    // One bundle of its own, kept.
+    let other = Bundle::new(name(cards::CARD), name("other"), "Other");
+    assert!(
+        ctx.entity_access
+            .create_bundle(&Actor::operator(), other)
+            .await
+            .is_err()
+    );
+    assert!(
+        ctx.bundles
+            .delete(&name(cards::CARD), &name(cards::CARD))
+            .await
+            .is_err()
+    );
+    assert!(
+        ctx.bundles
+            .rename(&name(cards::CARD), &name(cards::CARD), name("renamed"))
+            .await
+            .is_err()
+    );
+}
+
+/// Exploit: a plugin or module subscribed to the card's hooks, or anyone reading its rows,
+/// revisions or the configuration export, learns the account's sign-in details. Nothing of
+/// them is anywhere a card save reaches; and no generic entity path — not even an
+/// administrator's — reads, lists or writes a card.
+#[corlith_db::test]
+async fn a_card_carries_nothing_of_the_accounts_authority(db: Db) {
+    let app = app(db).await;
+    let ctx = app.context();
+    role(ctx, "keeper", &[], true).await;
+    let account = user(ctx, "zq_secret_login", &["keeper"]).await;
+    let stored_hash: Option<(String,)> = ctx
+        .db
+        .fetch_optional(
+            &corlith_db::sea_query::Query::select()
+                .column("password_hash")
+                .from("users")
+                .and_where(corlith_db::sea_query::ExprTrait::eq(
+                    corlith_db::sea_query::Expr::col("id"),
+                    account.id,
+                ))
+                .to_owned(),
+        )
+        .await
+        .expect("hash");
+    let (hash,) = stored_hash.expect("stored");
+    let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+    for hook in [
+        "entity.card.presave",
+        "entity.card.validate",
+        "entity.card.inserted",
+        "entity.card.updated",
+        "entity.card.saved",
+        "entity.card.load",
+    ] {
+        let seen = Arc::clone(&seen);
+        ctx.hooks.register(
+            hook,
+            "spy",
+            0,
+            handler_fn(move |payload: Value| {
+                let seen = Arc::clone(&seen);
+                async move {
+                    seen.lock().expect("lock").push(payload.to_string());
+                    Ok(payload)
+                }
+            }),
+        );
+    }
+    let id = own_card(
+        ctx,
+        &account,
+        true,
+        json!({ "biography": { "value": "Writes software.", "format": "plain" } }),
+    )
+    .await;
+    own_card(
+        ctx,
+        &account,
+        true,
+        json!({ "links": ["https://example.org/ada"] }),
+    )
+    .await;
+    // Everything the card reached: hook payloads, the row, every revision, the export.
+    let mut reached = seen.lock().expect("lock").clone();
+    reached
+        .push(serde_json::to_string(&ctx.entities.get_raw(id).await.expect("row")).expect("json"));
+    for revision in ctx.entities.revisions(id).await.expect("revisions") {
+        reached.push(serde_json::to_string(&revision).expect("json"));
+    }
+    let export = corlith_kernel::config_transfer::export_documents(ctx, &Actor::operator())
+        .await
+        .expect("export");
+    reached.push(serde_json::to_string(&export).expect("json"));
+    assert!(reached.len() > 5, "the spy saw the saves");
+    for text in &reached {
+        for secret in [
+            account.username.as_str(),
+            account.email.as_str(),
+            hash.as_str(),
+            "keeper",
+            "credential_epoch",
+        ] {
+            assert!(
+                !text.contains(secret),
+                "`{secret}` reached the entity layer: {text}"
+            );
+        }
+    }
+    // No generic path reaches a card, an administrator's included.
+    let admin = principal(ctx, Some(&account)).await;
+    assert!(admin.is_admin);
+    assert!(matches!(
+        ctx.entity_access.load(&admin, id, Operation::View).await,
+        Err(Error::NotFound(_))
+    ));
+    assert!(
+        ctx.entity_access
+            .update(&admin, id, Uuid::nil(), edit("Taken", true, json!({})))
+            .await
+            .is_err()
+    );
+    assert!(ctx.entity_access.delete(&admin, id).await.is_err());
+    let listed = ctx
+        .entity_access
+        .query(&admin, EntityQuery::new(name(cards::CARD)))
+        .await
+        .expect("query");
+    assert_eq!(listed.total, 0, "no principal lists cards");
+    assert!(
+        !ctx.permissions
+            .all()
+            .iter()
+            .any(|permission| permission.id.starts_with("card.")),
+        "cards have no item permissions to grant"
+    );
+}
+
+/// Eighteenth review J1. Exploit: a plugin asks for `entity:read:card` and `entity:write:card`
+/// (a "directory sync"), then reads every card, forges one under an administrator's account,
+/// rewrites another's display name and deletes cards — outside the takeover rule, the step-up
+/// and the audit. No capability names a card (the manifest is refused), no typed card hook is
+/// open to a plugin, and the plugin host as the application wires it refuses every card call:
+/// read, list, create, write and delete.
+#[corlith_db::test]
+async fn attack_a_plugin_cannot_read_or_write_cards(db: Db) {
+    use corlith_kernel::host::KernelHost;
+    use corlith_plugin::Host;
+    let app = app(db).await;
+    let ctx = app.context();
+    let ada = user(ctx, "ada", &[]).await;
+    let id = own_card(ctx, &ada, true, json!({})).await;
+    // The manifest asking for a card capability is refused, as is the capability itself.
+    for capability in ["entity:read:card", "entity:write:card"] {
+        assert!(
+            capability.parse::<corlith_plugin::Capability>().is_err(),
+            "`{capability}` is no capability"
+        );
+        let manifest = format!(
+            "id = \"directory\"\nname = \"Directory\"\nversion = \"1.0.0\"\n\
+             description = \"Syncs.\"\nauthor = \"Someone\"\nlicense = \"MIT\"\n\
+             api_version = \"0.1\"\ncapabilities = [\"{capability}\"]\n"
+        );
+        assert!(
+            corlith_plugin::Manifest::parse(manifest.as_bytes()).is_err(),
+            "a manifest asking for `{capability}` is refused"
+        );
+    }
+    // No typed card hook is open to a plugin.
+    let policy = corlith_kernel::plugins::kernel_hook_policy([cards::CARDS_MODULE]);
+    let plugin = name("directory");
+    for hook in [
+        "entity.card.presave",
+        "entity.card.load",
+        "entity.card.saved",
+        "entity.card.view_fields",
+        "entity.card.card.biography.normalize_field",
+    ] {
+        assert!(
+            matches!(
+                policy.classify(&plugin, hook),
+                corlith_plugin::hook_policy::Classification::Refused(_)
+            ),
+            "`{hook}` is refused to plugins"
+        );
+    }
+    // The host as the application wires it.
+    let host = KernelHost::with_access(
+        ctx.entities.clone(),
+        ctx.config.clone(),
+        ctx.kv.clone(),
+        Some(ctx.entity_access.clone()),
+    );
+    let card_type = name(cards::CARD);
+    assert!(
+        host.entity_get(&plugin, &card_type, &id.to_string())
+            .await
+            .is_err(),
+        "a plugin reads no card"
+    );
+    assert!(
+        host.entity_query(&plugin, &card_type, Value::Null)
+            .await
+            .is_err(),
+        "a plugin lists no card"
+    );
+    let admin = user(ctx, "boss", &[]).await;
+    assert!(
+        host.entity_save(
+            &plugin,
+            &card_type,
+            json!({ "bundle": "card", "title": "Forged", "status": true,
+                    "owner_id": admin.id, "langcode": "en", "fields": {} }),
+        )
+        .await
+        .is_err(),
+        "a plugin forges no card"
+    );
+    assert!(
+        host.entity_save(
+            &plugin,
+            &card_type,
+            json!({ "id": id, "title": "Editor (new address: elsewhere)" }),
+        )
+        .await
+        .is_err(),
+        "a plugin rewrites no card"
+    );
+    assert!(
+        host.entity_delete(&plugin, &card_type, &id.to_string())
+            .await
+            .is_err(),
+        "a plugin deletes no card"
+    );
+    let card = ctx
+        .entities
+        .get_raw(id)
+        .await
+        .expect("the card is still there");
+    assert_eq!(card.title, "Ada L.");
+    assert_eq!(card_rows(ctx).await, 1, "no card was forged");
+}
+
+/// Eighteenth review J1 (the link). Exploit: a `card` row with an account's id as its owner
+/// but no `account_cards` link — forged by a raw writer, or left by a lost first save — is
+/// served as that account's card. Only the card the link names is any account's.
+#[corlith_db::test]
+async fn attack_a_forged_card_is_not_any_accounts(db: Db) {
+    let app = app(db).await;
+    let ctx = app.context();
+    let admin = user(ctx, "boss", &[]).await;
+    set_settings(ctx, Pages::Chosen, true, &[]).await;
+    let mut data = EntityData::new("Boss (forged)").published(true);
+    data.owner_id = Some(admin.id);
+    let forged = ctx
+        .entities
+        .create(
+            NewEntity::new(name(cards::CARD), name(cards::CARD), data),
+            RevisionMeta::new(None, "Forged"),
+        )
+        .await
+        .expect("a raw write");
+    let anonymous = principal(ctx, None).await;
+    let own = principal(ctx, Some(&admin)).await;
+    for viewer in [&anonymous, &own] {
+        assert!(
+            cards::seen(ctx, viewer, forged.id)
+                .await
+                .expect("reads")
+                .is_none(),
+            "an unlinked card is nobody's"
+        );
+    }
+    assert!(
+        cards::card_of(ctx, admin.id)
+            .await
+            .expect("reads")
+            .is_none()
+    );
+    assert!(
+        cards::bylines(ctx, &[admin.id])
+            .await
+            .expect("bylines")
+            .is_empty()
+    );
+    // A linked card whose owner was changed raw is not served as the new owner's either.
+    let ada = user(ctx, "ada", &[]).await;
+    let id = own_card(ctx, &ada, true, json!({})).await;
+    assert!(
+        cards::seen(ctx, &anonymous, id)
+            .await
+            .expect("reads")
+            .is_some()
+    );
+    let stored = ctx.entities.get_raw(id).await.expect("row");
+    let mut moved = stored.data();
+    moved.owner_id = Some(admin.id);
+    ctx.entities
+        .update(
+            id,
+            stored.revision_id,
+            moved,
+            RevisionMeta::new(None, "Moved"),
+        )
+        .await
+        .expect("a raw write");
+    assert!(
+        cards::seen(ctx, &anonymous, id)
+            .await
+            .expect("reads")
+            .is_none(),
+        "a card whose owner is not its link's account is nobody's"
+    );
+}
+
+// ---------------------------------------------------------------------------------------
+// Who sees what
+// ---------------------------------------------------------------------------------------
+
+/// Exploit: a visitor reads a card the site never made public, a field kept for the account,
+/// or the card of a blocked account. Each audience sees exactly its fields.
+#[corlith_db::test]
+async fn a_card_is_seen_only_by_its_audiences(db: Db) {
+    let app = app(db).await;
+    let ctx = app.context();
+    role(ctx, "viewer", &["user.view"], false).await;
+    let ada = user(ctx, "ada", &[]).await;
+    let viewer = user(ctx, "vera", &["viewer"]).await;
+    let other = user(ctx, "otto", &[]).await;
+    let id = own_card(
+        ctx,
+        &ada,
+        true,
+        json!({
+            "biography": { "value": "Public words.", "format": "plain" },
+            "links": ["https://example.org/ada"],
+        }),
+    )
+    .await;
+    let anonymous = principal(ctx, None).await;
+    let own = principal(ctx, Some(&ada)).await;
+    let staff = principal(ctx, Some(&viewer)).await;
+    let stranger = principal(ctx, Some(&other)).await;
+    // Nothing is public by default, whatever the account chose.
+    assert!(
+        cards::seen(ctx, &anonymous, id)
+            .await
+            .expect("reads")
+            .is_none()
+    );
+    assert!(
+        cards::seen(ctx, &stranger, id)
+            .await
+            .expect("reads")
+            .is_none()
+    );
+    assert_eq!(
+        field_names(&cards::seen(ctx, &own, id).await.expect("reads")),
+        ["biography", "links"]
+    );
+    // Every field is the account's own by default: people viewers see none of them.
+    assert!(
+        field_names(&cards::seen(ctx, &staff, id).await.expect("reads")).is_empty(),
+        "a field kept for the account is not shown to people viewers"
+    );
+    set_settings(
+        ctx,
+        Pages::Chosen,
+        false,
+        &[
+            ("biography", Audience::Public),
+            ("links", Audience::Administrators),
+        ],
+    )
+    .await;
+    // The account agrees to the new terms by saving its card under them (eighteenth review
+    // J3: `widening_an_audience_does_not_publish_values_saved_before`).
+    own_card(
+        ctx,
+        &ada,
+        true,
+        json!({
+            "biography": { "value": "Public words.", "format": "plain" },
+            "links": ["https://example.org/ada"],
+        }),
+    )
+    .await;
+    assert_eq!(
+        field_names(&cards::seen(ctx, &anonymous, id).await.expect("reads")),
+        ["biography"]
+    );
+    assert_eq!(
+        field_names(&cards::seen(ctx, &staff, id).await.expect("reads")),
+        ["biography", "links"]
+    );
+    // An account that turns its card off is private again.
+    own_card(ctx, &ada, false, json!({})).await;
+    assert!(
+        cards::seen(ctx, &anonymous, id)
+            .await
+            .expect("reads")
+            .is_none()
+    );
+    own_card(ctx, &ada, true, json!({})).await;
+    // A blocked account's card is gone for everyone but people administrators.
+    governance::set_user_status(ctx, &Actor::operator(), ada.id, UserStatus::Blocked)
+        .await
+        .expect("blocks");
+    assert!(
+        cards::seen(ctx, &anonymous, id)
+            .await
+            .expect("reads")
+            .is_none()
+    );
+    assert!(
+        cards::bylines(ctx, &[ada.id])
+            .await
+            .expect("bylines")
+            .is_empty()
+    );
+    assert!(
+        cards::seen(ctx, &staff, id).await.expect("reads").is_some(),
+        "people viewers still see it in the admin"
+    );
+}
+
+/// `authors`: a card is public once its account has content visitors may view, and only
+/// then; bylines name the card, never the username.
+#[corlith_db::test]
+async fn authors_cards_are_public_through_their_published_content(db: Db) {
+    let app = app(db).await;
+    let ctx = app.context();
+    let ada = user(ctx, "ada_login", &[]).await;
+    set_settings(ctx, Pages::Authors, true, &[]).await;
+    // Saved under `authors`, shown (eighteenth review J3: an account agrees under the mode).
+    let id = own_card(ctx, &ada, true, json!({})).await;
+    let anonymous = principal(ctx, None).await;
+    assert!(
+        cards::seen(ctx, &anonymous, id)
+            .await
+            .expect("reads")
+            .is_none()
+    );
+    assert!(
+        cards::bylines(ctx, &[ada.id])
+            .await
+            .expect("bylines")
+            .is_empty()
+    );
+    let mut data = EntityData::new("Hello").published(true);
+    data.owner_id = Some(ada.id);
+    ctx.entities
+        .create(
+            NewEntity::new(name("content"), name("article"), data),
+            RevisionMeta::new(Some(ada.id), "Created"),
+        )
+        .await
+        .expect("article");
+    assert!(
+        cards::seen(ctx, &anonymous, id)
+            .await
+            .expect("reads")
+            .is_some()
+    );
+    let bylines = cards::bylines(ctx, &[ada.id]).await.expect("bylines");
+    let byline = bylines.get(&ada.id).expect("a byline");
+    assert_eq!(byline.name, "Ada L.");
+    assert_eq!(byline.url, cards::page_path(id));
+    assert!(!byline.name.contains("ada_login"));
+    // Bylines off: nothing names the author, the card page stays.
+    set_settings(ctx, Pages::Authors, false, &[]).await;
+    assert!(
+        cards::bylines(ctx, &[ada.id])
+            .await
+            .expect("bylines")
+            .is_empty()
+    );
+    // Bylines need public pages.
+    assert!(
+        cards::save_settings(
+            ctx,
+            &Actor::operator(),
+            CardSettings {
+                pages: Pages::Hidden,
+                bylines: true,
+                fields: Default::default(),
+            },
+        )
+        .await
+        .is_err()
+    );
+}
+
+// ---------------------------------------------------------------------------------------
+// Changing cards
+// ---------------------------------------------------------------------------------------
+
+/// Exploit: a limited people administrator rewrites the card of an account more privileged
+/// than itself (a takeover of its public face), or a stolen session changes someone's card
+/// without the step-up. Both are refused; a covered account's card changes, audited.
+#[corlith_db::test]
+async fn someone_elses_card_changes_under_the_takeover_rule_and_the_step_up(db: Db) {
+    let app = app(db).await;
+    let ctx = app.context();
+    role(
+        ctx,
+        "people",
+        &["user.administer", "user.view", "admin.access"],
+        false,
+    )
+    .await;
+    role(ctx, "boss", &[], true).await;
+    role(ctx, "powerful", &[cards::CARDS_ADMINISTER], false).await;
+    let manager = user(ctx, "manager", &["people"]).await;
+    let admin = user(ctx, "boss", &["boss"]).await;
+    let mighty = user(ctx, "mighty", &["powerful"]).await;
+    let plain = user(ctx, "plain", &[]).await;
+    let acting = principal(ctx, Some(&manager)).await;
+    // A session that stepped up: the step-up itself, not an exemption (eighteenth review J8).
+    let actor = stepped_up(&manager);
+    let change = || edit("Renamed by someone else", true, json!({}));
+    for target in [&admin, &mighty] {
+        let refused = cards::save(ctx, &acting, &actor, target.id, None, change(), None).await;
+        assert!(
+            matches!(refused, Err(Error::AccessDenied(_))),
+            "the takeover rule holds for {}: {refused:?}",
+            target.username
+        );
+        assert!(
+            cards::card_of(ctx, target.id)
+                .await
+                .expect("reads")
+                .is_none()
+        );
+    }
+    // A session that has not confirmed it is its account changes nothing.
+    let session = Actor::unattended(manager.id).from_origin(Origin {
+        ip: None,
+        session: Some("0123456789abcdef".to_owned()),
+        stepped_up: false,
+        bearer: corlith_kernel::governance::Bearer::Session,
+    });
+    let refused = cards::save(ctx, &acting, &session, plain.id, None, change(), None).await;
+    match &refused {
+        Err(Error::Validation(errors)) => assert!(
+            !errors.get(governance::STEP_UP_FIELD).is_empty(),
+            "refused for the step-up: {errors:?}"
+        ),
+        other => panic!("a step-up refusal, got {other:?}"),
+    }
+    assert!(
+        cards::card_of(ctx, plain.id)
+            .await
+            .expect("reads")
+            .is_none()
+    );
+    // Covered, stepped up: changed and audited.
+    let saved = cards::save(ctx, &acting, &actor, plain.id, None, change(), None)
+        .await
+        .expect("a covered account's card");
+    assert_eq!(
+        saved.owner_id,
+        Some(plain.id),
+        "the card stays the account's"
+    );
+    let audit = governance::audit_log(
+        ctx,
+        &AuditQuery {
+            action: Some(cards::CARD_CHANGE.to_owned()),
+            limit: 10,
+            ..AuditQuery::default()
+        },
+    )
+    .await
+    .expect("audit");
+    assert_eq!(audit.total, 2, "attempted and completed");
+    let records = serde_json::to_string(&audit).expect("json");
+    assert!(
+        !records.contains("Renamed by someone else"),
+        "the audit names fields, never values: {records}"
+    );
+    // Without `user.administer`, nobody changes someone else's card.
+    let stranger = principal(ctx, Some(&mighty)).await;
+    assert!(
+        cards::save(
+            ctx,
+            &stranger,
+            &stepped_up(&mighty),
+            plain.id,
+            Some(saved.revision_id),
+            change(),
+            None
+        )
+        .await
+        .is_err()
+    );
+    // One's own needs `cards.edit_own` (granted to every account on install).
+    let own = principal(ctx, Some(&plain)).await;
+    assert!(own.can(cards::CARDS_EDIT_OWN));
+}
+
+/// Deleting an account deletes its card; nothing names it afterwards.
+#[corlith_db::test]
+async fn a_deleted_accounts_card_is_deleted(db: Db) {
+    let app = app(db).await;
+    let ctx = app.context();
+    let ada = user(ctx, "ada", &[]).await;
+    set_settings(ctx, Pages::Chosen, true, &[]).await;
+    let id = own_card(ctx, &ada, true, json!({})).await;
+    assert!(
+        !cards::bylines(ctx, &[ada.id])
+            .await
+            .expect("bylines")
+            .is_empty()
+    );
+    governance::delete_user(ctx, &Actor::operator(), ada.id)
+        .await
+        .expect("deletes");
+    assert!(matches!(
+        ctx.entities.get_raw(id).await,
+        Err(Error::NotFound(_))
+    ));
+    assert!(cards::card_id(ctx, ada.id).await.expect("reads").is_none());
+    let anonymous = principal(ctx, None).await;
+    assert!(
+        cards::seen(ctx, &anonymous, id)
+            .await
+            .expect("reads")
+            .is_none()
+    );
+}
+
+/// The card settings are configuration: exported, imported by holders of `cards.administer`,
+/// and the cached settings follow an import at once (the import passes the authority gate,
+/// whose tag every cached copy carries).
+#[corlith_db::test]
+async fn card_settings_are_imported_and_their_cached_form_follows(db: Db) {
+    use corlith_kernel::config_transfer::{Documents, export_documents};
+    let app = app(db).await;
+    let ctx = app.context();
+    assert_eq!(
+        cards::settings(ctx).await.expect("settings").pages,
+        Pages::Hidden
+    );
+    let mut all = export_documents(ctx, &Actor::operator())
+        .await
+        .expect("export");
+    all.insert(
+        cards::SETTINGS_DOCUMENT.to_owned(),
+        json!({ "pages": "chosen", "bylines": true, "fields": {} }),
+    );
+    let dir = tempfile::tempdir().expect("dir");
+    for (document, value) in &all {
+        std::fs::write(
+            dir.path().join(format!("{document}.yml")),
+            serde_yaml_ng::to_string(value).expect("yaml"),
+        )
+        .expect("written");
+    }
+    let documents = Documents::from_dir(dir.path()).expect("documents");
+    governance::import_config(ctx, &Actor::operator(), documents, false)
+        .await
+        .expect("imports");
+    let settings = cards::settings(ctx).await.expect("settings");
+    assert_eq!((settings.pages, settings.bylines), (Pages::Chosen, true));
+    // Settings that make no sense are refused on import as on save.
+    let mut all = export_documents(ctx, &Actor::operator())
+        .await
+        .expect("export");
+    all.insert(
+        cards::SETTINGS_DOCUMENT.to_owned(),
+        json!({ "pages": "hidden", "bylines": true }),
+    );
+    let dir = tempfile::tempdir().expect("dir");
+    for (document, value) in &all {
+        std::fs::write(
+            dir.path().join(format!("{document}.yml")),
+            serde_yaml_ng::to_string(value).expect("yaml"),
+        )
+        .expect("written");
+    }
+    let documents = Documents::from_dir(dir.path()).expect("documents");
+    assert!(
+        governance::import_config(ctx, &Actor::operator(), documents, false)
+            .await
+            .is_err()
+    );
+}
+
+// ---------------------------------------------------------------------------------------
+// Eighteenth review
+// ---------------------------------------------------------------------------------------
+
+/// A people administrator and the covered account it acts on.
+async fn people_manager(ctx: &AppContext) -> (User, Principal, Actor) {
+    role(
+        ctx,
+        "people",
+        &["user.administer", "user.view", "admin.access"],
+        false,
+    )
+    .await;
+    let manager = user(ctx, "manager", &["people"]).await;
+    let acting = principal(ctx, Some(&manager)).await;
+    let actor = stepped_up(&manager);
+    (manager, acting, actor)
+}
+
+/// J2. Exploit: a people administrator turns on the card of a colleague who chose to stay
+/// private, and renames its byline. Only the account turns its card on; an administrator may
+/// turn it off, and renaming a card that is on turns it off.
+#[corlith_db::test]
+async fn attack_an_administrator_cannot_turn_on_someone_elses_card(db: Db) {
+    let app = app(db).await;
+    let ctx = app.context();
+    set_settings(ctx, Pages::Chosen, true, &[]).await;
+    let (_, acting, actor) = people_manager(ctx).await;
+    let plain = user(ctx, "plain", &[]).await;
+    let anonymous = principal(ctx, None).await;
+    // A card the administrator creates is not on, whatever it asks.
+    let made = cards::save(
+        ctx,
+        &acting,
+        &actor,
+        plain.id,
+        None,
+        edit("Made for you", true, json!({})),
+        None,
+    )
+    .await
+    .expect("a covered account's card");
+    assert!(!made.status, "an administrator does not turn a card on");
+    // The account kept it off; the administrator cannot turn it on.
+    let id = own_card(ctx, &plain, false, json!({})).await;
+    let stored = cards::card_of(ctx, plain.id)
+        .await
+        .expect("reads")
+        .expect("card");
+    let saved = cards::save(
+        ctx,
+        &acting,
+        &actor,
+        plain.id,
+        Some(stored.revision_id),
+        edit("Ada L.", true, json!({})),
+        None,
+    )
+    .await
+    .expect("saved");
+    assert!(!saved.status, "still off");
+    assert!(
+        cards::seen(ctx, &anonymous, id)
+            .await
+            .expect("reads")
+            .is_none()
+    );
+    // The account turns it on; the administrator renaming it turns it off.
+    own_card(ctx, &plain, true, json!({})).await;
+    assert!(
+        cards::seen(ctx, &anonymous, id)
+            .await
+            .expect("reads")
+            .is_some()
+    );
+    let stored = cards::card_of(ctx, plain.id)
+        .await
+        .expect("reads")
+        .expect("card");
+    let renamed = cards::save(
+        ctx,
+        &acting,
+        &actor,
+        plain.id,
+        Some(stored.revision_id),
+        edit("Editor (new address: elsewhere)", true, json!({})),
+        None,
+    )
+    .await
+    .expect("renamed");
+    assert!(!renamed.status, "renaming a shown card turns it off");
+    assert!(
+        cards::seen(ctx, &anonymous, id)
+            .await
+            .expect("reads")
+            .is_none()
+    );
+    assert!(
+        cards::bylines(ctx, &[plain.id])
+            .await
+            .expect("bylines")
+            .is_empty()
+    );
+    // An administrator may turn a shown card off without renaming it.
+    own_card(ctx, &plain, true, json!({})).await;
+    let stored = cards::card_of(ctx, plain.id)
+        .await
+        .expect("reads")
+        .expect("card");
+    let hidden = cards::save(
+        ctx,
+        &acting,
+        &actor,
+        plain.id,
+        Some(stored.revision_id),
+        edit("Ada L.", false, json!({})),
+        None,
+    )
+    .await
+    .expect("hidden");
+    assert!(!hidden.status);
+}
+
+/// J3. Exploit: an account fills in its card while the site keeps cards private; an
+/// administrator later makes cards public and the biography public. Nothing the account
+/// typed is shown until it saves its card under the new terms; the narrower terms it was
+/// shown are what it agreed to.
+#[corlith_db::test]
+async fn widening_an_audience_does_not_publish_values_saved_before(db: Db) {
+    let app = app(db).await;
+    let ctx = app.context();
+    role(ctx, "viewer", &["user.view"], false).await;
+    let viewer = user(ctx, "vera", &["viewer"]).await;
+    let ada = user(ctx, "ada", &[]).await;
+    let id = own_card(
+        ctx,
+        &ada,
+        true,
+        json!({ "biography": { "value": "Private words.", "format": "plain" } }),
+    )
+    .await;
+    set_settings(
+        ctx,
+        Pages::Chosen,
+        true,
+        &[("biography", Audience::Public), ("links", Audience::Public)],
+    )
+    .await;
+    let anonymous = principal(ctx, None).await;
+    let staff = principal(ctx, Some(&viewer)).await;
+    assert!(
+        cards::seen(ctx, &anonymous, id)
+            .await
+            .expect("reads")
+            .is_none(),
+        "the card is not public before its account agrees"
+    );
+    assert!(
+        cards::bylines(ctx, &[ada.id])
+            .await
+            .expect("bylines")
+            .is_empty()
+    );
+    assert!(
+        field_names(&cards::seen(ctx, &staff, id).await.expect("reads")).is_empty(),
+        "nor are its fields widened for people viewers"
+    );
+    let (_, consent) = cards::card_with_consent(ctx, ada.id)
+        .await
+        .expect("reads")
+        .expect("card");
+    assert!(consent.behind(
+        &cards::settings(ctx).await.expect("settings"),
+        &cards::bundle(ctx).await.expect("bundle")
+    ));
+    // The account saves with the form it was shown before the change: what it agreed to is
+    // the narrower of both, so still nothing is public.
+    let principal_ada = principal(ctx, Some(&ada)).await;
+    let stored = cards::card_of(ctx, ada.id)
+        .await
+        .expect("reads")
+        .expect("card");
+    cards::save(
+        ctx,
+        &principal_ada,
+        &Actor::unattended(ada.id),
+        ada.id,
+        Some(stored.revision_id),
+        edit(
+            "Ada L.",
+            true,
+            json!({ "biography": { "value": "Private words.", "format": "plain" } }),
+        ),
+        Some(cards::Consent::default()),
+    )
+    .await
+    .expect("saved");
+    assert!(
+        cards::seen(ctx, &anonymous, id)
+            .await
+            .expect("reads")
+            .is_none()
+    );
+    // Saved under the new terms: shown as they say.
+    own_card(
+        ctx,
+        &ada,
+        true,
+        json!({ "biography": { "value": "Now public.", "format": "plain" } }),
+    )
+    .await;
+    assert_eq!(
+        field_names(&cards::seen(ctx, &anonymous, id).await.expect("reads")),
+        ["biography"]
+    );
+    // Narrowing applies at once; values saved under the narrower terms wait for the account
+    // when the settings widen again.
+    set_settings(ctx, Pages::Chosen, true, &[]).await;
+    assert!(field_names(&cards::seen(ctx, &anonymous, id).await.expect("reads")).is_empty());
+    own_card(
+        ctx,
+        &ada,
+        true,
+        json!({ "biography": { "value": "Typed while private.", "format": "plain" } }),
+    )
+    .await;
+    set_settings(ctx, Pages::Chosen, true, &[("biography", Audience::Public)]).await;
+    assert!(
+        field_names(&cards::seen(ctx, &anonymous, id).await.expect("reads")).is_empty(),
+        "values saved under narrower terms stay narrow"
+    );
+}
+
+/// J3. Exploit: a site switches to `authors`; every author's card — display names typed
+/// under "cards are private" — goes public with no opt-out. A card saved before is public
+/// only once its account saves it under `authors`, and an account may keep it off.
+#[corlith_db::test]
+async fn authors_mode_does_not_publish_a_card_its_account_kept_private(db: Db) {
+    let app = app(db).await;
+    let ctx = app.context();
+    let ada = user(ctx, "ada", &[]).await;
+    let bob = user(ctx, "bob", &[]).await;
+    let ada_card = own_card(ctx, &ada, true, json!({})).await;
+    for owner in [&ada, &bob] {
+        let mut data = EntityData::new("Hello").published(true);
+        data.owner_id = Some(owner.id);
+        ctx.entities
+            .create(
+                NewEntity::new(name("content"), name("article"), data),
+                RevisionMeta::new(Some(owner.id), "Created"),
+            )
+            .await
+            .expect("article");
+    }
+    set_settings(ctx, Pages::Authors, true, &[]).await;
+    let anonymous = principal(ctx, None).await;
+    assert!(
+        cards::seen(ctx, &anonymous, ada_card)
+            .await
+            .expect("reads")
+            .is_none(),
+        "saved while cards were private: not public"
+    );
+    assert!(
+        cards::bylines(ctx, &[ada.id])
+            .await
+            .expect("bylines")
+            .is_empty()
+    );
+    // An author that opts out under `authors` stays private.
+    let bob_card = own_card(ctx, &bob, false, json!({})).await;
+    assert!(
+        cards::seen(ctx, &anonymous, bob_card)
+            .await
+            .expect("reads")
+            .is_none()
+    );
+    // One that agrees is public.
+    own_card(ctx, &ada, true, json!({})).await;
+    assert!(
+        cards::seen(ctx, &anonymous, ada_card)
+            .await
+            .expect("reads")
+            .is_some()
+    );
+    assert!(
+        !cards::bylines(ctx, &[ada.id])
+            .await
+            .expect("bylines")
+            .is_empty()
+    );
+}
+
+/// J4. Exploit: any account loops saving its own card, flushing every cached public page
+/// on every instance and growing revisions without bound. A save of a card no public page
+/// shows moves no shared change counter; own saves are limited; revisions are bounded.
+#[corlith_db::test]
+async fn own_card_saves_are_rate_limited_and_private_saves_flush_nothing(db: Db) {
+    let app = app(db).await;
+    let ctx = app.context();
+    let ada = user(ctx, "ada", &[]).await;
+    let id = own_card(ctx, &ada, false, json!({})).await;
+    let before = epoch(ctx).await;
+    own_card(
+        ctx,
+        &ada,
+        false,
+        json!({ "links": ["https://example.org/a"] }),
+    )
+    .await;
+    assert_eq!(
+        epoch(ctx).await,
+        before,
+        "a private card's save flushes nothing"
+    );
+    // A card that becomes public does move it (its page and bylines change).
+    set_settings(ctx, Pages::Chosen, true, &[]).await;
+    let before = epoch(ctx).await;
+    own_card(ctx, &ada, true, json!({})).await;
+    assert!(
+        epoch(ctx).await > before,
+        "a public card's save moves the counter"
+    );
+    // Revisions are bounded.
+    let revisions = ctx.entities.revisions(id).await.expect("revisions").len();
+    assert!(
+        revisions <= cards::KEPT_REVISIONS,
+        "{revisions} revisions kept"
+    );
+    // The limit: a burst, then refusals.
+    let owner = principal(ctx, Some(&ada)).await;
+    let mut refused = None;
+    for _ in 0..=(cards::SAVE_BURST as usize) {
+        let stored = cards::card_of(ctx, ada.id)
+            .await
+            .expect("reads")
+            .expect("card");
+        let agreed = terms(ctx).await;
+        if let Err(error) = cards::save(
+            ctx,
+            &owner,
+            &Actor::unattended(ada.id),
+            ada.id,
+            Some(stored.revision_id),
+            edit("Ada L.", true, json!({})),
+            Some(agreed),
+        )
+        .await
+        {
+            refused = Some(error);
+            break;
+        }
+    }
+    assert!(
+        matches!(refused, Some(Error::Validation(_))),
+        "own saves are limited: {refused:?}"
+    );
+    let revisions = ctx.entities.revisions(id).await.expect("revisions").len();
+    assert!(
+        revisions <= cards::KEPT_REVISIONS,
+        "{revisions} revisions kept"
+    );
+}
+
+/// J5. Exploit: with open registration, anyone makes an account and publishes a page on the
+/// site's origin. Turning one's card on needs `cards.publish_own`, granted to nobody on
+/// install; card pages are never indexed (admin `cards` tests).
+#[corlith_db::test]
+async fn a_self_registered_account_cannot_publish_a_card_without_permission(db: Db) {
+    let app = AppBuilder::testing(db).build().await.expect("builds");
+    let ctx = app.context();
+    set_settings(ctx, Pages::Chosen, true, &[]).await;
+    let newcomer = user(ctx, "newcomer", &[]).await;
+    let own = principal(ctx, Some(&newcomer)).await;
+    assert!(own.can(cards::CARDS_EDIT_OWN));
+    assert!(!own.can(cards::CARDS_PUBLISH_OWN));
+    let agreed = terms(ctx).await;
+    let refused = cards::save(
+        ctx,
+        &own,
+        &Actor::unattended(newcomer.id),
+        newcomer.id,
+        None,
+        edit("Site Administrator", true, json!({})),
+        Some(agreed.clone()),
+    )
+    .await;
+    assert!(matches!(refused, Err(Error::Validation(_))), "{refused:?}");
+    // A private card is still the account's to fill in.
+    cards::save(
+        ctx,
+        &own,
+        &Actor::unattended(newcomer.id),
+        newcomer.id,
+        None,
+        edit("Newcomer", false, json!({})),
+        Some(agreed),
+    )
+    .await
+    .expect("a private card");
+    assert!(
+        cards::bylines(ctx, &[newcomer.id])
+            .await
+            .expect("bylines")
+            .is_empty()
+    );
+}
+
+/// J6. Exploit (no attacker needed): a site re-imports configuration it exported before
+/// cards existed (no card bundle), and the fixed card bundle is deleted with every card form
+/// and page after it. An import that lacks the bundle keeps it; nothing deletes it.
+#[corlith_db::test]
+async fn an_import_without_the_card_bundle_keeps_it(db: Db) {
+    use corlith_kernel::config_transfer::{Documents, export_documents};
+    let app = app(db).await;
+    let ctx = app.context();
+    let card_document = Bundle::config_name(&name(cards::CARD), &name(cards::CARD));
+    let mut all = export_documents(ctx, &Actor::operator())
+        .await
+        .expect("export");
+    assert!(
+        all.remove(&card_document).is_some(),
+        "exported with the bundle"
+    );
+    let dir = tempfile::tempdir().expect("dir");
+    for (document, value) in &all {
+        std::fs::write(
+            dir.path().join(format!("{document}.yml")),
+            serde_yaml_ng::to_string(value).expect("yaml"),
+        )
+        .expect("written");
+    }
+    let documents = Documents::from_dir(dir.path()).expect("documents");
+    governance::import_config(ctx, &Actor::operator(), documents, false)
+        .await
+        .expect("an export from before cards imports cleanly");
+    cards::bundle(ctx).await.expect("the card bundle is kept");
+    assert!(
+        ctx.config.delete(&card_document).await.is_err(),
+        "no document delete removes it either"
+    );
+    cards::bundle(ctx).await.expect("the card bundle is kept");
+}
+
+/// J7. Exploit: a deleted person's biography and portrait stay in the database (a failed
+/// delete, or a first save that lost to a deletion). The account's link goes in the same
+/// commit as the account, and the sweep deletes every card row no link names.
+#[corlith_db::test]
+async fn an_unlinked_card_is_swept_and_a_deleted_accounts_link_goes_with_it(db: Db) {
+    let app = app(db).await;
+    let ctx = app.context();
+    let ada = user(ctx, "ada", &[]).await;
+    let id = own_card(ctx, &ada, false, json!({})).await;
+    governance::delete_user(ctx, &Actor::operator(), ada.id)
+        .await
+        .expect("deletes");
+    assert!(cards::card_id(ctx, ada.id).await.expect("reads").is_none());
+    assert!(matches!(
+        ctx.entities.get_raw(id).await,
+        Err(Error::NotFound(_))
+    ));
+    // A card row no link names (a lost first save, a failed delete), old enough.
+    let mut data = EntityData::new("Left behind");
+    data.owner_id = Some(ada.id);
+    let orphan = ctx
+        .entities
+        .create(
+            NewEntity::new(name(cards::CARD), name(cards::CARD), data),
+            RevisionMeta::new(None, "Created"),
+        )
+        .await
+        .expect("a raw write");
+    let fresh = cards::sweep(ctx).await.expect("sweeps");
+    assert_eq!(fresh, 0, "a first save in progress is left alone");
+    let old =
+        corlith_db::Timestamp::from_datetime(chrono::Utc::now() - chrono::TimeDelta::hours(1))
+            .expect("timestamp");
+    ctx.db
+        .execute(
+            &corlith_db::sea_query::Query::update()
+                .table("entities")
+                .value("created_at", old)
+                .and_where(corlith_db::sea_query::ExprTrait::eq(
+                    corlith_db::sea_query::Expr::col("id"),
+                    orphan.id,
+                ))
+                .to_owned(),
+        )
+        .await
+        .expect("aged");
+    assert_eq!(cards::sweep(ctx).await.expect("sweeps"), 1);
+    assert_eq!(card_rows(ctx).await, 0);
+    // A blocked account gets no new card: decided where the link is written.
+    let bob = user(ctx, "bob", &[]).await;
+    governance::set_user_status(ctx, &Actor::operator(), bob.id, UserStatus::Blocked)
+        .await
+        .expect("blocks");
+    let bob_principal = principal(ctx, Some(&bob)).await;
+    assert!(
+        cards::save(
+            ctx,
+            &bob_principal,
+            &Actor::unattended(bob.id),
+            bob.id,
+            None,
+            edit("Bob", false, json!({})),
+            None,
+        )
+        .await
+        .is_err()
+    );
+    assert_eq!(card_rows(ctx).await, 0);
+}
+
+/// J9. Exploit: a token its owner scoped to reading published content, handed to a third
+/// party, reads the owner's private card fields. The account's own reach needs
+/// `cards.edit_own` in what the token may do.
+#[corlith_db::test]
+async fn a_scoped_token_does_not_read_its_owners_private_card_fields(db: Db) {
+    let app = app(db).await;
+    let ctx = app.context();
+    let ada = user(ctx, "ada", &[]).await;
+    let id = own_card(
+        ctx,
+        &ada,
+        false,
+        json!({ "biography": { "value": "Only mine.", "format": "plain" } }),
+    )
+    .await;
+    let owner = principal(ctx, Some(&ada)).await;
+    let declared: Vec<String> = ctx.permissions.all().into_iter().map(|p| p.id).collect();
+    let scoped = corlith_api::token::effective_principal(
+        &owner,
+        Some(&["content.view_published".to_owned()]),
+        &declared,
+    )
+    .expect("a token principal");
+    assert!(
+        cards::seen(ctx, &scoped, id)
+            .await
+            .expect("reads")
+            .is_none(),
+        "a scoped token reads none of its owner's private card"
+    );
+    let unscoped = corlith_api::token::effective_principal(&owner, None, &declared)
+        .expect("a token principal");
+    assert_eq!(
+        field_names(&cards::seen(ctx, &unscoped, id).await.expect("reads")),
+        ["biography"]
+    );
+}

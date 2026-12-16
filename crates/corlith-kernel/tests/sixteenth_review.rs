@@ -743,7 +743,7 @@ async fn g9_attack_a_limited_actor_cannot_delete_a_marked_role_administrators_ho
     let limited = user(ctx, "rolf", &["role_admins"]).await;
     let refused = governance::delete_role(
         ctx,
-        &Actor::user(limited.id),
+        &Actor::unattended(limited.id),
         "reviewers",
         &["admin.access"],
     )
@@ -788,7 +788,7 @@ async fn g10_attack_a_user_administrator_cannot_mail_itself_an_enrolment_code(db
     };
     let refused = governance::update_user(
         ctx,
-        &Actor::user(limited.id),
+        &Actor::unattended(limited.id),
         target.id,
         change("attacker@example.com"),
         &[],
@@ -828,7 +828,7 @@ async fn g11_attack_a_copied_session_cannot_guess_the_new_authenticators_code(db
     let app = app(db).await;
     let ctx = app.context();
     let owner = user(ctx, "una", &[]).await;
-    let actor = Actor::user(owner.id);
+    let actor = Actor::unattended(owner.id);
     let setup = governance::two_step::start(ctx, &actor, PASSWORD, None)
         .await
         .expect("started");

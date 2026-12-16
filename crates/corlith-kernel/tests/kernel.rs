@@ -213,10 +213,12 @@ async fn shared_props_menu_and_principal(db: Db) {
         .expect("principal");
     assert_eq!(ctx.menu.tree(&principal).len(), 1);
     let auth = corlith_kernel::shared::auth_prop(&principal);
-    // Every signed-in user may write plain and basic text (the text module's grants).
+    // Every signed-in user may write plain and basic text (the text module's grants) and
+    // change their own account card (the cards module's).
     assert_eq!(
         auth["permissions"],
         json!([
+            "cards.edit_own",
             "content.view_published",
             "demo.use",
             "languages.choose",
@@ -784,6 +786,7 @@ async fn setup_migrates_and_installs_without_http_and_reports_it(db: Db) {
             "stages",
             "search",
             "events",
+            "cards",
             "demo"
         ]
     );

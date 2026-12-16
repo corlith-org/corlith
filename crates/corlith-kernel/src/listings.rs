@@ -1600,7 +1600,11 @@ pub async fn describe(
         for bundle in &listing.bundles {
             let Ok(found) = ctx
                 .bundles
-                .get_in(&listing.entity_type, bundle, Some(language))
+                .get_in(
+                    &listing.entity_type,
+                    bundle,
+                    languages.translated(language).then_some(language),
+                )
                 .await
             else {
                 continue;

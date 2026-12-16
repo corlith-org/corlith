@@ -864,6 +864,13 @@ pub async fn references(
                 .allows(&principal, Operation::View, &target)
                 .await?
             || !field_visible(&ctx, &principal, source, &referrer.field).await?
+            // A pending version's reference is that version's content: shown only to those
+            // who may see it (seventeenth review H9).
+            || (referrer.pending
+                && !ctx
+                    .entity_access
+                    .may_view_unpublished(&principal, source)
+                    .await?)
         {
             hidden += 1;
             continue;

@@ -119,7 +119,7 @@ async fn f6_the_operator_replaces_an_unreadable_key_explicitly(db: Db) {
         .await
         .expect("damaged");
     assert!(matches!(
-        governance::reset_site_key(ctx, &Actor::user(alice), SiteKeyName::TwoStep).await,
+        governance::reset_site_key(ctx, &Actor::unattended(alice), SiteKeyName::TwoStep).await,
         Err(Error::AccessDenied(_))
     ));
     let affected = governance::reset_site_key(ctx, &Actor::operator(), SiteKeyName::TwoStep)

@@ -288,6 +288,7 @@ async fn permission_matrix(db: Db) {
         &[
             "id",
             "title",
+            "declared_title",
             "description",
             "restricted",
             "provider",

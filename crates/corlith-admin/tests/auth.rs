@@ -100,6 +100,7 @@ async fn login_redirects_admins_to_the_dashboard_and_others_home(db: Db) {
             "Mail",
             "Caches",
             "Text formats",
+            "Your card",
             "Languages",
             "Configuration translation",
             "Interface text",
@@ -115,7 +116,8 @@ async fn login_redirects_admins_to_the_dashboard_and_others_home(db: Db) {
             .unwrap_or_default(),
         json!([
             { "label": "Roles", "href": "/admin/people/roles" },
-            { "label": "Permissions", "href": "/admin/people/permissions" }
+            { "label": "Permissions", "href": "/admin/people/permissions" },
+            { "label": "Account cards", "href": "/admin/people/cards" }
         ])
     );
 

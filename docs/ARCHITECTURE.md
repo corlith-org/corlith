@@ -122,6 +122,10 @@ Outside the Cargo workspace: `sdk/` (guest-side plugin SDK, targets `wasm32-wasi
 | **catalogue**, **message** | A Project Fluent file of the interface's wording for one language and scope (`server`, `public`, `admin`), and one entry of it: an id (`admin-content-saved`) and its text with placeholders (`{ $title }`). Packages ship catalogues of their own (`pkg-<id>-…`). |
 | **override** | A site's own wording of one message in one language (configuration `interface.overrides.<language>`). |
 | **overlay** | The translation of one configuration document's text members into one language (configuration `config_translation.<language>.<document>`), applied when the document is read for display. |
+| **account card** | The site-defined fields of one account — a display name (its title), a biography, a portrait, links, whatever the site adds — as an entity of type `card` with one bundle of its own, one per account. Never holds anything of the account's authority. |
+| **audience** | Who may see one field of an account card: `own` (the account and people administrators), `administrators` (also people viewers) or `public` (also everyone the card is public to). |
+| **card page** | The public page of an account card (`/cards/<card id>`), only for cards the site made public. |
+| **byline** | How a public page names an item's author: a public account card's display name, linked to its card page, while the site turns bylines on. Never the username. |
 | **pending sign-in** | What a correct password leaves in the browser's session of an account that still owes a second step: the account, its credential epoch, what is needed, when it started. Not a session of the account; it grants nothing and expires after ten minutes. |
 
 ## Extension model
@@ -340,7 +344,8 @@ tables (`two_step_methods`, `two_step_recovery_codes`, `two_step_enrolment_codes
 
 ## Content model
 
-- An **entity type** (`content`, `term`, `media`, `menu_link`, `block`) has **bundles**
+- An **entity type** (`content`, `term`, `media`, `menu_link`, `block`, and `card` from the
+  kernel's `cards` module: see "Account cards") has **bundles**
   (`article`, `page`). A bundle has ordered **field definitions**, each of a **field type**
   (`text`, `long_text`, `formatted_text`, `integer`, `decimal`, `boolean`, `datetime`,
   `email`, `url`, `list`, `entity_reference`, `json`, `file`/`image` from the media
@@ -408,6 +413,91 @@ tables (`two_step_methods`, `two_step_recovery_codes`, `two_step_enrolment_codes
   `cascade` (delete referrers), applied through the normal pipeline with hooks, cycle-safe
   and bounded to `MAX_REFERENCE_CASCADE` entities. `EntityService::references_to(id)` reads
   the index.
+
+## Account cards (`corlith_kernel::cards`)
+
+Accounts have site-defined fields without the entity layer ever reaching their authority.
+
+- **The boundary.** An account's authority — username, email address, password hash,
+  status, roles and grants, credential epoch, two-step state, tokens — lives in the auth
+  tables behind the authority gate, and nowhere else. Its site-defined fields live in its
+  **account card**: an entity of type `card` (registered by the kernel's `cards` module) with
+  one bundle, `card.card`, linked one-to-one to the account by the `account_cards` table. **A
+  card is an account's only through that link**: a `card` row no link names, or whose
+  `owner_id` is not the linked account, is nobody's (never shown, never a byline). The type is
+  fixed through `EntityTypeDef`: a second bundle and renaming the bundle are refused, the
+  bundle is never deleted (`ConfigSchema::kept`: the bundle store, a document delete and an
+  import all ask it; an import whose documents lack the bundle keeps it), and so is any card
+  field named like a table or column of the auth schema (`cards::authority_names`, derived
+  from `corlith_auth::SCHEMA`, so a new column is covered by itself) — in the shared bundle
+  check, so the structure pages, the gate and configuration imports all refuse it. That is a
+  naming guard, not a semantic one: a field may still hold what an account types about
+  itself. No code copies account data into a card: card hook payloads (`entity.card.*`, in
+  process only), rows, revisions and exports hold the card's own fields and the account's id
+  only. Cards are never indexed for search, listed (listings, sitemap, feeds, admin content
+  lists) or exported as content. Tested by `crates/corlith-kernel/tests/cards.rs`.
+- **Access.** `card` is the one entity type closed to every generic path
+  (`corlith_core::is_closed_entity_type`, asked by every one of them): the generic entity
+  access refuses every operation on a card to every principal, administrators included
+  (`Grants::permitted`, `view_restriction`; no `card.*` permissions are declared); no plugin
+  capability names it (`entity:read:card` and `entity:write:card` do not parse, so a manifest
+  asking for one is refused), no typed `entity.card.*` hook is open to a plugin, and the plugin
+  host refuses every card call (`attack_a_plugin_cannot_read_or_write_cards`). Only the
+  `cards` module reads and writes cards:
+  - *seeing* (`cards::seen`): each field has an **audience** in `card.settings` (default
+    `own`); a viewer reaches `own` (the account itself with `cards.edit_own` — a token scoped
+    to something else does not — and holders of `user.administer`), `administrators`
+    (`user.view`) or `public` (anyone, when the card is public). A field is shown to the
+    narrower of its audience and the one its account agreed to (below). Field access
+    (`view_fields`) applies on top, hide wins. The display name is shown wherever the card is.
+  - *consent* (`cards::Consent`): an account's own save records, with its link, the terms its
+    form showed — the pages mode and each field's audience (the narrower of what the form sent
+    back and the settings now). A card shows no more than that: when the settings widen (a
+    mode switched on, an audience widened), nothing the account typed before is shown more
+    widely until it saves its card again; its form says so. Narrowing applies at once.
+    Cards saved before consent was recorded agreed to nothing.
+  - *public* (`cards::is_public`): never by default (`pages = "hidden"`). A card is public
+    when its account is active, the card is turned on (its published state), the account
+    agreed to the site's pages mode, and — in `authors` — it has content an anonymous visitor
+    may view. `chosen` and `authors` differ in that requirement and in the form proposing a
+    new card turned on under `authors` (the account may keep it off). **Only the account
+    turns its card on**, with `cards.publish_own` (granted to nobody on install, so an open
+    registration publishes no page by itself); anyone else may turn it off, and renaming a card
+    that is on turns it off. A blocked, pending or deleted account's card is public to nobody.
+  - *changing* (`cards::save`): one's own with `cards.edit_own` (granted to `authenticated` on
+    install), in the default entry form only (an entry form decides no access), limited to
+    `cards::SAVE_BURST` saves at once per account and process; someone else's through
+    `governance::run_account_action` — the acting session's step-up, `user.administer` and the
+    takeover rule checked under the gate's lock, audited `user.card` (attempted, then
+    completed or failed, with the published state). The write itself runs after the lock is
+    released (an entity write cannot join the gate's transaction); the checks run again under
+    the lock after it, and a change of authority meanwhile is recorded and refused to the
+    caller, though written. The values are held to every author rule of a save for the
+    principal who saves (text formats, the media writer rule: a portrait upload needs
+    `media.upload`). A card is created at its first save (nothing is migrated): its row,
+    then its link in a transaction that holds the account's row, so an account deleted or
+    blocked meanwhile gets none. Only the newest `cards::KEPT_REVISIONS` revisions of a card
+    are kept (cards have no history page). A save of a card that is public neither before nor
+    after it moves no shared change counter; it drops only the card's own cache entries.
+- **Removal.** Deleting an account removes its link in the gate's transaction (the card is
+  nobody's from that commit), then deletes the card (its files' usage is released as for any
+  item, then collected under the media rules). An hourly job (`cards.sweep`) deletes every
+  card row no link names, older than ten minutes. Blocking or unblocking moves the shared
+  change counter (every gate change does) and invalidates the card's tag.
+- **Surfaces.** `Site/Card` at `/cards/<card id>` (the same 404 for unknown ids, ids of other
+  things and cards the visitor may not see; cached for anonymous visitors like every public
+  page; never indexed: `noindex` and `X-Robots-Tag`), `Admin/People/Card`
+  (`/admin/account/card` for one's own — no `admin.access` needed, though only the admin's
+  account menu links it — and `/admin/people/<id>/card`), `Admin/People/CardSettings`
+  (`cards.administer`, restricted, audited `card.settings.update`, imported and exported as
+  `card.settings`), the web API's `GET /api/v1/cards/{id}`. **Bylines**: public pages (front
+  page, item, term and listing pages) and the web API name an item's owner only by its byline
+  — a public card's display name and page while `card.settings.bylines` is on — and never by
+  username (an API caller with `admin.access` and `user.view` still gets the username; the
+  admin's previews and content, media and dashboard lists show usernames to editors).
+- **Not done** (open items): translations of card fields (cards are written in the site
+  language; the translation pages are not offered for them), a card column in the people list,
+  and the eighteenth review's open items (`docs/ROADMAP.md`).
 
 ## HTTP and frontend
 

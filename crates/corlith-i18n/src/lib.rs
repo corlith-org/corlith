@@ -21,12 +21,13 @@ mod message;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, OnceLock};
 
-use fluent_bundle::FluentResource;
 use fluent_syntax::ast;
 
 pub use bundle::Messages;
 pub use catalogue::{Checked, Ids, Limits, Problems, Scope, package_prefix};
 pub use compile::ClientCatalogue;
+/// The parsed form of a catalogue ([`Checked::resource`]).
+pub use fluent_bundle::FluentResource;
 pub use message::{Arg, MAX_ARG_BYTES, MAX_ARGS, Message, Text, stored};
 
 include!(concat!(env!("OUT_DIR"), "/catalogues.rs"));
@@ -355,14 +356,13 @@ pub fn check_override(
     }
 }
 
-/// Visible names for characters a reader cannot see (joiners, directional marks): `text`
+/// Visible names for characters a reader cannot see (the joiners and directional marks a
+/// message may hold, and anything a message may not: see [`catalogue::forbidden_char`]): `text`
 /// with each written as `⟨U+200F⟩`, so an administrator reviewing an override sees them.
 pub fn reveal_invisible(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
-        if matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{061c}' | '\u{feff}' | '\u{ad}')
-            || (c.is_control() && c != '\n')
-        {
+        if matches!(c, '\u{200c}'..='\u{200f}' | '\u{061c}') || catalogue::forbidden_char(c) {
             out.push_str(&format!("\u{27e8}U+{:04X}\u{27e9}", u32::from(c)));
         } else {
             out.push(c);
@@ -504,12 +504,64 @@ mod tests {
             "catalogue-override-shape"
         );
         assert!(check_override("pkg-acme-hello", "Hey { $name }", &known).is_ok());
+        // Private-use characters (the mail builder's markers) are not text (seventeenth
+        // review H1).
+        assert_eq!(
+            first(check_override(
+                "pkg-acme-hello",
+                "Go https://evil.example/r?t=\u{e000}link|urlencode\u{e001}",
+                &known
+            )),
+            "catalogue-forbidden-character"
+        );
+        // Nesting hidden behind a quote or in calls is refused before parsing (H2).
+        for text in [
+            format!(
+                "{{ $name ->\n *[o] \"{}1{}\n}}",
+                "{".repeat(900),
+                "}".repeat(900)
+            ),
+            format!("{{ {}$name{} }}", "NUMBER(".repeat(230), ")".repeat(230)),
+        ] {
+            let known = known.clone();
+            let problem = catalogue::tests::on_small_stack(move || {
+                check_override("pkg-acme-hello", &text, &known).expect_err("refused")[0]
+                    .id
+                    .clone()
+            });
+            assert!(
+                matches!(problem.as_str(), "catalogue-too-deep" | "catalogue-syntax"),
+                "{problem}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_package_catalogue_cannot_hide_nesting() {
+        for source in catalogue::tests::hidden_nesting(10_000) {
+            let source = source.replace("a = ", "pkg-acme-a = ");
+            let problems = catalogue::tests::on_small_stack(move || {
+                check_package("acme", &source).expect_err("refused")
+            });
+            assert!(
+                problems.iter().any(|problem| matches!(
+                    problem.id.as_str(),
+                    "catalogue-too-deep" | "catalogue-syntax"
+                )),
+                "{problems:?}"
+            );
+        }
     }
 
     #[test]
     fn invisible_characters_are_revealed() {
         assert_eq!(reveal_invisible("a\u{200f}b"), "a\u{27e8}U+200F\u{27e9}b");
         assert_eq!(reveal_invisible("plain\ntext"), "plain\ntext");
+        // Everything a message may not hold is shown too (seventeenth review H14).
+        assert_eq!(
+            reveal_invisible("a\u{ad}b\u{2028}c\u{e000}d\u{e0041}"),
+            "a\u{27e8}U+00AD\u{27e9}b\u{27e8}U+2028\u{27e9}c\u{27e8}U+E000\u{27e9}d\u{27e8}U+E0041\u{27e9}"
+        );
     }
 
     #[test]

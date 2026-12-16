@@ -1,0 +1,1257 @@
+//! **Account cards**: the site-defined fields of an account (a display name, a biography, a
+//! portrait, links — whatever the site adds), kept apart from the account's authority.
+//!
+//! # The boundary
+//!
+//! A card is an entity of type [`CARD`] with one bundle of its own (also [`CARD`]), one per
+//! account: the `account_cards` table links them, and **a card is an account's only through
+//! its link** (a `card` row no link names, or whose `owner_id` is not the linked account, is
+//! nobody's). Its fields are defined, presented and edited with the ordinary bundle,
+//! presentation and entry-form machinery. **Nothing of the account's authority is ever in
+//! it**: the username, the email address, the password and its hash, the status, the roles and
+//! grants, the credential epoch, the two-step state and the tokens stay in the authority tables
+//! behind the gate (`crate::governance`). The type's bundle refuses every field named like a
+//! column or table of those ([`authority_names`], derived from the auth crate's schema, so a
+//! new column is covered by itself: a naming guard), and no code copies an account's data into
+//! a card. The card is never indexed for search, never listed (listings, the sitemap, feeds,
+//! the admin's content lists), and `card` is closed to every generic path
+//! ([`corlith_core::is_closed_entity_type`]): the generic entity access refuses every
+//! operation on a card to every principal, no plugin capability or typed plugin hook names it
+//! and the plugin host refuses it — so only this module reads and writes cards, by its own
+//! rules below.
+//!
+//! # Who sees what
+//!
+//! Every card field has an **audience** in the site's card settings ([`SETTINGS_DOCUMENT`]):
+//! `own` (the default: the account itself and holders of `user.administer`), `administrators`
+//! (also holders of `user.view`) or `public` (also everyone who may see the card publicly).
+//! The display name (the card's title) is shown wherever the card is. **A field is shown no
+//! wider than its account agreed to** ([`Consent`]): the terms its own form showed when it last
+//! saved its card, so widening the settings publishes nothing typed before.
+//!
+//! **Nothing about an account is public by default.** A card is public only when the site
+//! opts in ([`Pages`]), the account turned its card on (only the account does, with
+//! [`CARDS_PUBLISH_OWN`]) and agreed to the site's mode: `chosen` makes such cards public,
+//! `authors` only those of accounts with published content. A card of an account that is not
+//! active (blocked, awaiting confirmation, deleted) is shown to nobody but people
+//! administrators. A card page (`/cards/<card id>`) answers "not found" alike for an unknown
+//! card and one the visitor may not see, and card ids are not the accounts' ids. **Bylines**
+//! (the author of an item named on public pages) show a public card's display name, linked to
+//! its page, only when the site turns them on; the username is never shown publicly.
+//!
+//! # Changing a card
+//!
+//! An account changes its own card with `cards.edit_own` (rate-limited). Changing someone
+//! else's is a people change: `user.administer`, the takeover rule and the acting session's
+//! step-up, audited `user.card` ([`crate::governance::run_account_action`]); it may turn the
+//! card off, never on, and renaming a card that is on turns it off. The values are held to the
+//! author rules of every save (text formats, the media writer rule) for whoever saves. A card
+//! is created when it is first saved (accounts made before cards existed get theirs then:
+//! nothing is migrated). A save of a card public neither before nor after it moves no shared
+//! change counter. Deleting an account removes its link in the same commit, then its card (its
+//! files are released under the media rules; the hourly sweep deletes what a failure left);
+//! blocking one hides it at once on every instance (the gate moves the shared change counter
+//! every cached page is keyed by).
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use async_trait::async_trait;
+use corlith_auth::{Principal, User, UserStatus};
+use corlith_cache::{Computed, Tag};
+use corlith_core::{Error, MachineName, Permission, Result, ValidationErrors, msg};
+use corlith_db::Timestamp;
+use corlith_db::schema::{Column, Migration, Step, Table, Type, Unique};
+use corlith_db::sea_query::{Expr, ExprTrait, Query};
+use corlith_entity::{
+    Bundle, ConfigSchema, Entity, EntityData, EntityQuery, EntityTypeDef, FieldDefinition,
+    NewEntity, Restriction, RevisionMeta,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use uuid::Uuid;
+
+use crate::access::EntityEdit;
+use crate::context::AppContext;
+use crate::governance::{Actor, Target as AuditTarget};
+use crate::module::{Module, Registrar};
+
+/// The module's name (reserved).
+pub const CARDS_MODULE: &str = "cards";
+/// The entity type of cards, and its one bundle (closed to every generic path:
+/// [`corlith_core::is_closed_entity_type`]).
+pub const CARD: &str = corlith_core::ACCOUNT_CARD;
+/// The site's card settings.
+pub const SETTINGS_DOCUMENT: &str = "card.settings";
+/// Choose what of the cards is public (restricted: it decides what the site discloses).
+pub const CARDS_ADMINISTER: &str = "cards.administer";
+/// Change one's own card (granted to `authenticated` when the module is installed).
+pub const CARDS_EDIT_OWN: &str = "cards.edit_own";
+/// Turn one's own card on, so it is public while the site shows cards (granted to nobody on
+/// install: an open registration publishes no page by itself; eighteenth review J5).
+pub const CARDS_PUBLISH_OWN: &str = "cards.publish_own";
+/// See the people list and accounts (declared by the admin module).
+pub const USER_VIEW: &str = "user.view";
+/// The audit action of a settings change.
+pub const SETTINGS_UPDATE: &str = "card.settings.update";
+/// The audit action of a change to someone else's card.
+pub const CARD_CHANGE: &str = "user.card";
+/// Where card pages are.
+pub const PAGE_PREFIX: &str = "/cards";
+/// The table linking accounts to their cards.
+pub const LINKS_TABLE: &str = "account_cards";
+
+const LINKS: Table = Table::new(LINKS_TABLE)
+    .columns(&[
+        Column::new("account_id", Type::Uuid),
+        Column::new("card_id", Type::Uuid),
+        Column::new("created_at", Type::Timestamp),
+    ])
+    .primary_key(&["account_id"])
+    .uniques(&[Unique::new("account_cards_card_key", &["card_id"])]);
+
+/// The module's schema.
+pub const MIGRATIONS: &[Migration] = &[
+    Migration::new(
+        CARDS_MODULE,
+        "0001_account_cards",
+        &[Step::CreateTable(LINKS)],
+    ),
+    // What each account agreed to make public of its card ([`Consent`], JSON): absent for
+    // cards saved before, which agreed to nothing (eighteenth review J3).
+    Migration::new(
+        CARDS_MODULE,
+        "0002_card_consent",
+        &[Step::AddColumn {
+            table: LINKS_TABLE,
+            column: Column::new("consent", Type::Text { max: None }).nullable(),
+        }],
+    ),
+];
+
+fn card() -> Result<MachineName> {
+    MachineName::new(CARD)
+}
+
+/// Every name of the authority data: the tables of the auth crate's schema and each of their
+/// columns, and the words a site might mirror them under. A card field may have none of them.
+pub fn authority_names() -> BTreeSet<String> {
+    let mut names: BTreeSet<String> = [
+        "password",
+        "roles",
+        "role",
+        "permissions",
+        "grants",
+        "token",
+        "tokens",
+        "two_step",
+        "account",
+        "account_id",
+        "user",
+        "user_id",
+        "login",
+        "secret",
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect();
+    for migration in corlith_auth::SCHEMA {
+        for step in migration.steps {
+            match step {
+                Step::CreateTable(table) => {
+                    names.insert(table.name.to_owned());
+                    names.extend(table.columns.iter().map(|column| column.name.to_owned()));
+                }
+                Step::AddColumn { table, column } => {
+                    names.insert((*table).to_owned());
+                    names.insert(column.name.to_owned());
+                }
+                _ => {}
+            }
+        }
+    }
+    // A card's own entity properties keep their meaning; only field names are refused.
+    names
+}
+
+/// The entity type of cards: one bundle, no field named after authority data.
+pub fn entity_type() -> Result<EntityTypeDef> {
+    Ok(EntityTypeDef::new(card()?, "Account card")
+        .single_bundle(card()?)
+        .reserved_fields(authority_names()))
+}
+
+/// The module: the card type, its link table, its permissions and its settings.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct CardsModule;
+
+#[async_trait]
+impl Module for CardsModule {
+    fn name(&self) -> &'static str {
+        CARDS_MODULE
+    }
+
+    fn version(&self) -> &'static str {
+        env!("CARGO_PKG_VERSION")
+    }
+
+    fn dependencies(&self) -> &'static [&'static str] {
+        &[
+            crate::system::SYSTEM,
+            crate::text::TEXT_MODULE,
+            crate::media::MEDIA_MODULE,
+            crate::display::DISPLAY_MODULE,
+        ]
+    }
+
+    fn migrations(&self) -> &'static [Migration] {
+        MIGRATIONS
+    }
+
+    fn permissions(&self) -> Vec<Permission> {
+        permissions()
+    }
+
+    fn register(&self, registrar: &mut Registrar) {
+        match entity_type() {
+            Ok(definition) => {
+                registrar.entity_type_def(definition);
+            }
+            Err(error) => tracing::error!(%error, "the card entity type is invalid"),
+        }
+        registrar.job::<SweepCards, _, _>(|_job, _context, app: AppContext| async move {
+            sweep(&app)
+                .await
+                .map(drop)
+                .map_err(corlith_jobs::JobError::retry)
+        });
+        if let Ok(hourly) = corlith_jobs::Every::interval(std::time::Duration::from_secs(3600)) {
+            registrar.schedule(
+                <SweepCards as corlith_jobs::Job>::TYPE,
+                hourly,
+                SweepCards::default(),
+            );
+        }
+    }
+
+    /// The card bundle with a biography, a portrait and links; every account may change its
+    /// own card. Nothing is public until the site says so.
+    async fn install(&self, ctx: &AppContext) -> Result<()> {
+        if ctx.bundles.get(&card()?, &card()?).await.is_err() {
+            ctx.entity_access
+                .create_bundle(&Actor::system(), default_bundle(ctx)?)
+                .await?;
+        }
+        crate::governance::grant(
+            ctx,
+            &Actor::system(),
+            corlith_auth::AUTHENTICATED_ROLE,
+            CARDS_EDIT_OWN,
+            false,
+        )
+        .await
+    }
+}
+
+/// The card bundle a new site starts with.
+fn default_bundle(ctx: &AppContext) -> Result<Bundle> {
+    let name = |text: &str| MachineName::new(text);
+    let mut bundle = Bundle::new(card()?, card()?, "Account card");
+    bundle.description = "What an account says about itself.".to_owned();
+    bundle.fields.push(
+        FieldDefinition::new(name("biography")?, "Biography", name("formatted_text")?)
+            .description("A few words about the person."),
+    );
+    if ctx.field_types.get("image").is_some() {
+        bundle.fields.push(
+            FieldDefinition::new(name("portrait")?, "Portrait", name("image")?)
+                .description("A picture of the person."),
+        );
+    }
+    bundle.fields.push(
+        FieldDefinition::new(name("links")?, "Links", name("url")?)
+            .cardinality(corlith_entity::Cardinality::Unlimited)
+            .description("Addresses of the person's own pages elsewhere."),
+    );
+    Ok(bundle)
+}
+
+/// The module's permissions.
+pub fn permissions() -> Vec<Permission> {
+    vec![
+        Permission::new(
+            CARDS_MODULE,
+            CARDS_ADMINISTER,
+            msg!("kernel-cards-administer"),
+        )
+        .description(msg!("kernel-cards-administer-description"))
+        .restricted(),
+        Permission::new(CARDS_MODULE, CARDS_EDIT_OWN, msg!("kernel-cards-edit-own"))
+            .description(msg!("kernel-cards-edit-own-description")),
+        Permission::new(
+            CARDS_MODULE,
+            CARDS_PUBLISH_OWN,
+            msg!("kernel-cards-publish-own"),
+        )
+        .description(msg!("kernel-cards-publish-own-description")),
+    ]
+}
+
+// ---------------------------------------------------------------------------------------
+// Settings
+// ---------------------------------------------------------------------------------------
+
+/// Whose cards are public.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Pages {
+    /// Nobody's (the default).
+    #[default]
+    Hidden,
+    /// Those of active accounts with content visitors who are not signed in may view.
+    Authors,
+    /// Those of active accounts that turned theirs on (the card's published state).
+    Chosen,
+}
+
+/// Who may see a card field, widest last.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Audience {
+    /// The account and holders of `user.administer` (the default).
+    #[default]
+    Own,
+    /// Also holders of `user.view`.
+    Administrators,
+    /// Also everyone who may see the card publicly.
+    Public,
+}
+
+/// `card.settings`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CardSettings {
+    #[serde(default)]
+    pub pages: Pages,
+    /// Name the authors of items on public pages by their public card.
+    #[serde(default)]
+    pub bylines: bool,
+    /// Each field's audience (a field not named: `own`).
+    #[serde(default)]
+    pub fields: BTreeMap<String, Audience>,
+}
+
+impl CardSettings {
+    /// The audience of `field`.
+    pub fn audience(&self, field: &str) -> Audience {
+        self.fields.get(field).copied().unwrap_or_default()
+    }
+
+    /// Problems of the settings alone.
+    pub fn problems(&self) -> ValidationErrors {
+        let mut errors = ValidationErrors::new();
+        if self.bylines && self.pages == Pages::Hidden {
+            errors.add("bylines", msg!("kernel-cards-bylines-need-pages"));
+        }
+        for name in self.fields.keys() {
+            if MachineName::new(name).is_err() {
+                errors.add(format!("fields.{name}"), msg!("kernel-cards-unknown-field"));
+            }
+        }
+        errors
+    }
+
+    /// Problems against the card bundle (every field named must be one of its fields).
+    pub fn problems_against(&self, bundle: &Bundle) -> ValidationErrors {
+        let mut errors = self.problems();
+        for name in self.fields.keys() {
+            if bundle.field(name).is_none() {
+                errors.add(format!("fields.{name}"), msg!("kernel-cards-unknown-field"));
+            }
+        }
+        errors
+    }
+}
+
+/// The configuration schema of [`SETTINGS_DOCUMENT`].
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SettingsSchema;
+
+impl ConfigSchema for SettingsSchema {
+    fn prefix(&self) -> &str {
+        SETTINGS_DOCUMENT
+    }
+
+    fn validate(&self, _name: &str, data: &Value, _current: Option<&Value>) -> ValidationErrors {
+        match serde_json::from_value::<CardSettings>(data.clone()) {
+            Ok(settings) => settings.problems(),
+            Err(error) => {
+                let mut errors = ValidationErrors::new();
+                errors.add(
+                    "",
+                    msg!("kernel-cards-not-settings", error = error.to_string()),
+                );
+                errors
+            }
+        }
+    }
+
+    /// Cards have one bundle, which cannot be renamed.
+    fn rename_bundle(
+        &self,
+        _name: &str,
+        _data: &Value,
+        _rename: &corlith_entity::BundleRename,
+    ) -> Option<(String, Value)> {
+        None
+    }
+
+    /// Names and choices only.
+    fn translatable(&self, _name: &str, _data: &Value) -> Vec<corlith_entity::TranslatableText> {
+        Vec::new()
+    }
+}
+
+/// The card settings (the defaults without a document, or when it does not parse: logged),
+/// cached until a change passes the authority gate.
+pub async fn settings(ctx: &AppContext) -> Result<CardSettings> {
+    let load = || async {
+        Ok::<_, Error>(match ctx.config.get(SETTINGS_DOCUMENT).await? {
+            None => CardSettings::default(),
+            Some(data) => serde_json::from_value(data).unwrap_or_else(|error| {
+                tracing::error!(%error, "the card settings are malformed; no card is public");
+                CardSettings::default()
+            }),
+        })
+    };
+    let cached = ctx
+        .pages
+        .kernel_bin()
+        .get_or_compute_json(SETTINGS_DOCUMENT, || async {
+            Ok(Computed::value(load().await?, tags()?))
+        })
+        .await;
+    match cached {
+        Ok(Some(settings)) => Ok(settings),
+        Ok(None) => load().await,
+        Err(error) => {
+            tracing::warn!(%error, "the cache failed; reading the card settings directly");
+            load().await
+        }
+    }
+}
+
+/// The cache tags of what the card settings decide.
+pub fn tags() -> Result<Vec<Tag>> {
+    Ok(vec![
+        Tag::config(SETTINGS_DOCUMENT)?,
+        crate::pages::authority_tag()?,
+    ])
+}
+
+/// Store `settings` as `actor` (`cards.administer`), checked against the card bundle,
+/// audited [`SETTINGS_UPDATE`] with before and after.
+pub async fn save_settings(
+    ctx: &AppContext,
+    actor: &Actor,
+    settings: CardSettings,
+) -> Result<CardSettings> {
+    let bundle = ctx.bundles.get(&card()?, &card()?).await?;
+    settings.problems_against(&bundle).into_result()?;
+    let lock = ctx.governance.lock().await?;
+    lock.require(actor, CARDS_ADMINISTER).await?;
+    let config = ctx.config.on(lock.db());
+    let before = config.get(SETTINGS_DOCUMENT).await?;
+    config
+        .set(
+            SETTINGS_DOCUMENT,
+            &serde_json::to_value(&settings).map_err(Error::internal)?,
+        )
+        .await?;
+    drop(config);
+    lock.record(
+        actor,
+        SETTINGS_UPDATE,
+        AuditTarget::config(SETTINGS_DOCUMENT),
+        json!({ "before": before, "after": settings }),
+    )
+    .await?;
+    lock.release().await?;
+    if let Ok(tag) = Tag::config(SETTINGS_DOCUMENT)
+        && let Err(error) = ctx.cache.invalidate_tags(&[tag]).await
+    {
+        tracing::warn!(%error, "the cache invalidation after a card settings change failed; it stays pending");
+    }
+    Ok(settings)
+}
+
+// ---------------------------------------------------------------------------------------
+// Finding cards
+// ---------------------------------------------------------------------------------------
+
+/// The card bundle.
+pub async fn bundle(ctx: &AppContext) -> Result<Bundle> {
+    ctx.bundles.get(&card()?, &card()?).await
+}
+
+/// The id of `account`'s card, if it has one.
+pub async fn card_id(ctx: &AppContext, account: Uuid) -> Result<Option<Uuid>> {
+    Ok(card_id_on(&ctx.db, account).await?.map(|(id, _)| id))
+}
+
+/// `account`'s link on `db`: its card's id and the consent recorded with it.
+async fn card_id_on(db: &corlith_db::Db, account: Uuid) -> Result<Option<(Uuid, Consent)>> {
+    let row: Option<(Uuid, Option<String>)> = db
+        .fetch_optional(
+            &Query::select()
+                .columns(["card_id", "consent"])
+                .from(LINKS_TABLE)
+                .and_where(Expr::col("account_id").eq(account))
+                .to_owned(),
+        )
+        .await?;
+    Ok(row.map(|(id, consent)| (id, Consent::stored(consent))))
+}
+
+/// The cards of `accounts` (those that have one), by account.
+pub async fn card_ids(ctx: &AppContext, accounts: &[Uuid]) -> Result<BTreeMap<Uuid, Uuid>> {
+    if accounts.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let rows: Vec<(Uuid, Uuid)> = ctx
+        .db
+        .fetch_all(
+            &Query::select()
+                .columns(["account_id", "card_id"])
+                .from(LINKS_TABLE)
+                .and_where(Expr::col("account_id").is_in(accounts.iter().copied()))
+                .to_owned(),
+        )
+        .await?;
+    Ok(rows.into_iter().collect())
+}
+
+/// `account`'s card as stored, if it has one.
+pub async fn card_of(ctx: &AppContext, account: Uuid) -> Result<Option<Entity>> {
+    Ok(card_with_consent(ctx, account).await?.map(|(card, _)| card))
+}
+
+/// `account`'s card as stored and what the account agreed to make public of it.
+pub async fn card_with_consent(
+    ctx: &AppContext,
+    account: Uuid,
+) -> Result<Option<(Entity, Consent)>> {
+    match card_id(ctx, account).await? {
+        None => Ok(None),
+        Some(id) => stored(ctx, id).await,
+    }
+}
+
+/// The card `id` as stored, with its account's consent (`None` for anything that is not a
+/// card). **A card is an account's only through its link** (eighteenth review J1): a `card`
+/// row no link names, or whose owner is not the linked account (a raw write moved it), is
+/// nobody's.
+async fn stored(ctx: &AppContext, id: Uuid) -> Result<Option<(Entity, Consent)>> {
+    let link: Option<(Uuid, Option<String>)> = ctx
+        .db
+        .fetch_optional(
+            &Query::select()
+                .columns(["account_id", "consent"])
+                .from(LINKS_TABLE)
+                .and_where(Expr::col("card_id").eq(id))
+                .to_owned(),
+        )
+        .await?;
+    let Some((account, consent)) = link else {
+        return Ok(None);
+    };
+    match ctx.entities.get_raw(id).await {
+        Ok(entity) if entity.entity_type.as_str() == CARD && entity.owner_id == Some(account) => {
+            Ok(Some((entity, Consent::stored(consent))))
+        }
+        Ok(_) | Err(Error::NotFound(_)) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// Consent
+// ---------------------------------------------------------------------------------------
+
+/// **What an account agreed to make public of its card** (eighteenth review J3): the pages
+/// mode and each field's audience its own form showed when it last saved its card. Recorded
+/// with the card's link by the account's own saves only; a card shows no more than it, so
+/// nothing an account typed while the site kept it private is published when the settings
+/// widen — the widened parts wait until the account saves its card again (its form says
+/// so). A card saved before consent was recorded agreed to nothing.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Consent {
+    #[serde(default)]
+    pub pages: Pages,
+    /// Each field's audience (a field not named: `own`).
+    #[serde(default)]
+    pub fields: BTreeMap<String, Audience>,
+}
+
+impl Consent {
+    /// What `settings` offer for `bundle`'s fields: what the account's form shows.
+    pub fn offered(settings: &CardSettings, bundle: &Bundle) -> Self {
+        Self {
+            pages: settings.pages,
+            fields: bundle
+                .fields
+                .iter()
+                .map(|field| {
+                    (
+                        field.name.to_string(),
+                        settings.audience(field.name.as_str()),
+                    )
+                })
+                .filter(|(_, audience)| *audience != Audience::Own)
+                .collect(),
+        }
+    }
+
+    /// The consent stored with a link (none when absent or unreadable: logged).
+    fn stored(text: Option<String>) -> Self {
+        text.and_then(|text| {
+            serde_json::from_str(&text)
+                .map_err(|error| tracing::error!(%error, "a card's consent is malformed; it agreed to nothing"))
+                .ok()
+        })
+        .unwrap_or_default()
+    }
+
+    /// The audience the account agreed to for `field`.
+    pub fn audience(&self, field: &str) -> Audience {
+        self.fields.get(field).copied().unwrap_or_default()
+    }
+
+    /// What both allow: the narrower pages (`authors` is narrower than `chosen`: it needs
+    /// published content too) and each field's narrower audience.
+    pub fn narrowed(&self, other: &Self) -> Self {
+        let pages = match (self.pages, other.pages) {
+            (mine, theirs) if mine == theirs => mine,
+            (Pages::Chosen, Pages::Authors) | (Pages::Authors, Pages::Chosen) => Pages::Authors,
+            _ => Pages::Hidden,
+        };
+        let fields = self
+            .fields
+            .iter()
+            .map(|(name, audience)| (name.clone(), (*audience).min(other.audience(name))))
+            .filter(|(_, audience)| *audience != Audience::Own)
+            .collect();
+        Self { pages, fields }
+    }
+
+    /// Whether the account agreed to a public card under `pages`.
+    pub fn covers(&self, pages: Pages) -> bool {
+        pages != Pages::Hidden
+            && self
+                .narrowed(&Self {
+                    pages,
+                    fields: BTreeMap::new(),
+                })
+                .pages
+                == pages
+    }
+
+    /// Whether `settings` show more of a card than this consent allows (the widened parts
+    /// wait for the account).
+    pub fn behind(&self, settings: &CardSettings, bundle: &Bundle) -> bool {
+        let offered = Self::offered(settings, bundle);
+        self.narrowed(&offered) != offered
+    }
+
+    /// The audience of `field` on a card with this consent under `settings`.
+    pub fn shown_to(&self, settings: &CardSettings, field: &str) -> Audience {
+        settings.audience(field).min(self.audience(field))
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// Who sees what
+// ---------------------------------------------------------------------------------------
+
+/// How far into a card a viewer reaches: the widest audience they belong to. The account
+/// itself reaches its `own` fields only with `cards.edit_own` (a token scoped to something
+/// else reaches what its other permissions give: eighteenth review J9).
+pub fn reach_of(principal: &Principal, account: Uuid) -> Option<Audience> {
+    let own = principal.user_id() == Some(account) && principal.can(CARDS_EDIT_OWN);
+    if own || principal.can(crate::governance::USER_ADMINISTER) {
+        Some(Audience::Own)
+    } else if principal.can(USER_VIEW) {
+        Some(Audience::Administrators)
+    } else {
+        None
+    }
+}
+
+/// Whether `card` (of `account`, whose consent is `consent`) is public under `settings`.
+pub async fn is_public(
+    ctx: &AppContext,
+    settings: &CardSettings,
+    account: &User,
+    card: &Entity,
+    consent: &Consent,
+) -> Result<bool> {
+    would_be_public(ctx, settings, account, card.status, consent).await
+}
+
+/// Whether a card of `account` shown publicly by its account (`shown`) with `consent` is
+/// public under `settings`: only an active account's, only while the site shows cards, only
+/// when the account turned its card on and agreed to the site's pages mode, and in
+/// `authors` only once it has published content.
+async fn would_be_public(
+    ctx: &AppContext,
+    settings: &CardSettings,
+    account: &User,
+    shown: bool,
+    consent: &Consent,
+) -> Result<bool> {
+    if account.status != UserStatus::Active || !shown || !consent.covers(settings.pages) {
+        return Ok(false);
+    }
+    match settings.pages {
+        Pages::Hidden => Ok(false),
+        Pages::Chosen => Ok(true),
+        Pages::Authors => has_public_content(ctx, account.id).await,
+    }
+}
+
+/// Whether `account` owns an item a visitor who is not signed in may view (the published
+/// content the public site shows; restricted in the database like every list).
+async fn has_public_content(ctx: &AppContext, account: Uuid) -> Result<bool> {
+    let anonymous = ctx.access.principal_for(None).await?;
+    let query = EntityQuery::new(MachineName::new(crate::CONTENT)?)
+        .restrict(Restriction::Owner(account))
+        .status(true)
+        .limit(1);
+    Ok(ctx.entity_access.query(&anonymous, query).await?.total > 0)
+}
+
+/// A card as one viewer may see it.
+#[derive(Debug, Clone)]
+pub struct Seen {
+    /// The card as stored, its fields cut down to what the viewer may see.
+    pub card: Entity,
+    pub account: Uuid,
+    /// The viewer's audience.
+    pub reach: Audience,
+    /// Whether the card is public (its page answers visitors).
+    pub public: bool,
+}
+
+/// Card `id` as `principal` may see it, or `None` (unknown, not a card, or not for them):
+/// the fields of audiences the viewer reaches (as far as the account agreed), then field
+/// access (`view_fields`), hide wins.
+pub async fn seen(ctx: &AppContext, principal: &Principal, id: Uuid) -> Result<Option<Seen>> {
+    let Some((card, consent)) = stored(ctx, id).await? else {
+        return Ok(None);
+    };
+    seen_card(ctx, principal, card, &consent).await
+}
+
+async fn seen_card(
+    ctx: &AppContext,
+    principal: &Principal,
+    card: Entity,
+    consent: &Consent,
+) -> Result<Option<Seen>> {
+    let Some(account) = card.owner_id else {
+        return Ok(None);
+    };
+    let user = match ctx.users.get(account).await {
+        Ok(user) => user,
+        Err(Error::NotFound(_)) => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let settings = settings(ctx).await?;
+    let public = is_public(ctx, &settings, &user, &card, consent).await?;
+    let reach = match reach_of(principal, account) {
+        // The account itself only while it is active (a blocked one has no session anyway).
+        Some(Audience::Own) if principal.user_id() == Some(account) => {
+            (user.status == UserStatus::Active).then_some(Audience::Own)
+        }
+        Some(reach) => Some(reach),
+        None if public => Some(Audience::Public),
+        None => None,
+    };
+    let Some(reach) = reach else {
+        return Ok(None);
+    };
+    let bundle = bundle(ctx).await?;
+    let visible = ctx
+        .display
+        .visible_fields(principal, &card, &bundle)
+        .await?;
+    let mut shown = card;
+    shown
+        .fields
+        .retain(|name, _| visible.contains(name) && consent.shown_to(&settings, name) >= reach);
+    Ok(Some(Seen {
+        card: shown,
+        account,
+        reach,
+        public,
+    }))
+}
+
+/// The address of card `id`'s page.
+pub fn page_path(id: Uuid) -> String {
+    format!("{PAGE_PREFIX}/{}", id.hyphenated())
+}
+
+/// How public pages name the author of an item: a public card's display name and page.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Byline {
+    pub card: Uuid,
+    pub name: String,
+    pub url: String,
+}
+
+/// The bylines of `accounts` for public pages: only while the site shows bylines, only for
+/// active accounts with a public card. Anything else is named by nothing.
+pub async fn bylines(ctx: &AppContext, accounts: &[Uuid]) -> Result<BTreeMap<Uuid, Byline>> {
+    let settings = settings(ctx).await?;
+    if !settings.bylines || settings.pages == Pages::Hidden {
+        return Ok(BTreeMap::new());
+    }
+    let links = card_ids(ctx, accounts).await?;
+    let mut out = BTreeMap::new();
+    for (account, card_id) in links {
+        let Some((card, consent)) = stored(ctx, card_id).await? else {
+            continue;
+        };
+        let public = match ctx.users.get(account).await {
+            Ok(user) => is_public(ctx, &settings, &user, &card, &consent).await?,
+            Err(Error::NotFound(_)) => false,
+            Err(error) => return Err(error),
+        };
+        if public {
+            out.insert(
+                account,
+                Byline {
+                    card: card.id,
+                    name: card.title.clone(),
+                    url: page_path(card.id),
+                },
+            );
+        }
+    }
+    Ok(out)
+}
+
+// ---------------------------------------------------------------------------------------
+// Changing cards
+// ---------------------------------------------------------------------------------------
+
+/// Own-card saves an account may make at once, then one every [`SAVE_INTERVAL_MS`] (per
+/// process; eighteenth review J4).
+pub const SAVE_BURST: f64 = 10.0;
+pub const SAVE_INTERVAL_MS: f64 = 6.0 * 60.0 * 1000.0;
+/// Revisions kept of each card (the current one included): cards have no history page, and
+/// the few kept say who changed a card lately (eighteenth review J4).
+pub const KEPT_REVISIONS: usize = 5;
+/// How old a card row no link names must be before the sweep deletes it (a first save
+/// writes its row, then its link).
+pub const ORPHAN_GRACE_MINUTES: i64 = 10;
+
+/// The module's per-process state.
+#[derive(Debug)]
+pub struct CardService {
+    /// Entity writes that do not move the shared change counter, for a card no public page
+    /// shows before or after the save (eighteenth review J4); every other card write goes
+    /// through `AppContext::entities`.
+    quiet: corlith_entity::EntityService,
+    /// Own-card saves per account.
+    saves: crate::text::PreviewLimiter,
+}
+
+impl CardService {
+    /// The service over `quiet`, an entity service whose storage moves no change counter.
+    pub fn new(quiet: corlith_entity::EntityService) -> Self {
+        Self {
+            quiet,
+            saves: crate::text::PreviewLimiter::new(SAVE_BURST, SAVE_INTERVAL_MS),
+        }
+    }
+}
+
+/// Who saves a card.
+enum Writer {
+    /// The account itself, with the terms its form showed (`None`: the consent recorded
+    /// stays as it is).
+    Own(Option<Consent>),
+    /// Someone else, as a people change.
+    Other,
+}
+
+/// Save `account`'s card as `principal` (`actor` is the same caller for the gate): its own
+/// with `cards.edit_own` (rate-limited), someone else's as a people change (see the module
+/// documentation). `revision` is the card's revision the form was made from (`None` for a
+/// first save); `agreed` the terms the account's own form showed it ([`Consent::offered`]
+/// when it was made), ignored for someone else's card.
+pub async fn save(
+    ctx: &AppContext,
+    principal: &Principal,
+    actor: &Actor,
+    account: Uuid,
+    revision: Option<Uuid>,
+    edit: EntityEdit,
+    agreed: Option<Consent>,
+) -> Result<Entity> {
+    let user = ctx.users.get(account).await?;
+    if user.status != UserStatus::Active {
+        return Err(Error::invalid("title", msg!("kernel-cards-not-active")));
+    }
+    if principal.user_id() == Some(account) {
+        principal.require(CARDS_EDIT_OWN)?;
+        if !ctx.cards.saves.admit(account, std::time::Instant::now()) {
+            return Err(Error::invalid("title", msg!("kernel-cards-throttled")));
+        }
+        return write(ctx, principal, &user, revision, edit, Writer::Own(agreed)).await;
+    }
+    let intent = json!({
+        "fields": edit.fields.keys().collect::<Vec<_>>(),
+        "published": edit.published,
+    });
+    crate::governance::run_account_action(
+        ctx,
+        actor,
+        CARD_CHANGE,
+        account,
+        intent,
+        || write(ctx, principal, &user, revision, edit, Writer::Other),
+        |card: &Entity| {
+            json!({ "card": card.id, "revision": card.revision_id, "published": card.status })
+        },
+    )
+    .await
+}
+
+/// The write itself, after the decision: create the card on its first save, else edit it.
+/// Fields the principal may not see (field access) keep their stored values; the principal
+/// is the author of the values (formats, files).
+///
+/// **Only the account turns its card on** (eighteenth review J2): someone else may turn it
+/// off, and renaming a card that is on turns it off (its account turns it on again under
+/// the new name). The change counter every cached public page is keyed by moves only when
+/// the card is public before or after the save; otherwise only the card's own cache entries
+/// are dropped (J4).
+async fn write(
+    ctx: &AppContext,
+    principal: &Principal,
+    account: &User,
+    revision: Option<Uuid>,
+    mut edit: EntityEdit,
+    writer: Writer,
+) -> Result<Entity> {
+    let bundle = bundle(ctx).await?;
+    let settings = settings(ctx).await?;
+    edit.fields
+        .retain(|name, _| bundle.field(name.as_str()).is_some());
+    let current = card_with_consent(ctx, account.id).await?;
+    let before = current
+        .as_ref()
+        .map(|(_, consent)| consent.clone())
+        .unwrap_or_default();
+    let on = current.as_ref().is_some_and(|(card, _)| card.status);
+    let consent = match writer {
+        Writer::Own(agreed) => {
+            if edit.published && !on && !principal.can(CARDS_PUBLISH_OWN) {
+                return Err(Error::invalid(
+                    "published",
+                    msg!("kernel-cards-publish-needed"),
+                ));
+            }
+            match agreed {
+                Some(agreed) => Consent::offered(&settings, &bundle).narrowed(&agreed),
+                None => before.clone(),
+            }
+        }
+        Writer::Other => {
+            let renamed = current
+                .as_ref()
+                .is_some_and(|(card, _)| card.title != edit.title);
+            if !on || renamed {
+                edit.published = false;
+            }
+            before.clone()
+        }
+    };
+    let was_public = match &current {
+        Some((card, consent)) => is_public(ctx, &settings, account, card, consent).await?,
+        None => false,
+    };
+    let will_be_public = would_be_public(ctx, &settings, account, edit.published, &consent).await?;
+    let entities = if was_public || will_be_public {
+        &ctx.entities
+    } else {
+        &ctx.cards.quiet
+    };
+    let saved = match current {
+        Some((stored, _)) => {
+            let revision = revision.ok_or_else(|| {
+                Error::invalid("revision_id", msg!("kernel-cards-revision-needed"))
+            })?;
+            let hidden = ctx
+                .entity_access
+                .hidden_fields(principal, &stored, &bundle)
+                .await?;
+            let saved = crate::text::as_author(
+                principal,
+                entities.edit(
+                    stored.id,
+                    revision,
+                    RevisionMeta::new(principal.user_id(), "Updated"),
+                    move |data| {
+                        crate::access::merge_edit(data, edit, &hidden);
+                        Ok(())
+                    },
+                ),
+            )
+            .await?;
+            if consent != before {
+                record_consent(ctx, account.id, &consent).await?;
+            }
+            prune_revisions(ctx, saved.id).await;
+            saved
+        }
+        None => {
+            let mut unsaved = crate::display::unsaved_item(&bundle, principal);
+            unsaved.owner_id = Some(account.id);
+            let hidden = ctx
+                .entity_access
+                .hidden_fields(principal, &unsaved, &bundle)
+                .await?;
+            let mut fields = edit.fields;
+            fields.retain(|name, _| !hidden.contains(name));
+            let data = EntityData {
+                title: edit.title,
+                status: edit.published,
+                owner_id: Some(account.id),
+                langcode: ctx.languages.settings().await?.default,
+                fields,
+            };
+            let created = crate::text::as_author(
+                principal,
+                entities.create(
+                    NewEntity::new(card()?, card()?, data),
+                    RevisionMeta::new(principal.user_id(), "Created"),
+                ),
+            )
+            .await?;
+            if let Err(error) = link(ctx, account.id, created.id, &consent).await {
+                // Not linked, so nobody's card: removed now, or by the sweep.
+                if let Err(cleanup) = entities.delete(created.id).await {
+                    tracing::warn!(%cleanup, card = %created.id, "an unlinked card could not be removed; the sweep will");
+                }
+                return Err(error);
+            }
+            created
+        }
+    };
+    forget(ctx, saved.id).await;
+    Ok(saved)
+}
+
+/// Link `card` to `account` with `consent`, in one transaction that holds the account's row
+/// (eighteenth review J7): an account deleted or blocked meanwhile gets no card (its deletion
+/// waits for this commit and then removes the link with it), and a second first save finds
+/// the link and loses.
+async fn link(ctx: &AppContext, account: Uuid, card: Uuid, consent: &Consent) -> Result<()> {
+    let consent = serde_json::to_string(consent).map_err(Error::internal)?;
+    let mut tx = ctx.db.begin_write().await?;
+    let active: Option<(String,)> = tx
+        .fetch_optional(
+            &Query::select()
+                .column("status")
+                .from("users")
+                .and_where(Expr::col("id").eq(account))
+                .lock_shared()
+                .to_owned(),
+        )
+        .await?;
+    if active.map(|(status,)| status).as_deref() != Some(UserStatus::Active.as_str()) {
+        return Err(Error::invalid("title", msg!("kernel-cards-not-active")));
+    }
+    let inserted = tx
+        .execute(
+            &Query::insert()
+                .into_table(LINKS_TABLE)
+                .columns(["account_id", "card_id", "created_at", "consent"])
+                .values([
+                    account.into(),
+                    card.into(),
+                    Timestamp::now().into(),
+                    consent.into(),
+                ])
+                .map_err(Error::internal)?
+                .to_owned(),
+        )
+        .await;
+    match inserted {
+        Ok(_) => tx.commit().await,
+        Err(error) => {
+            drop(tx);
+            // Another save made the account's card first (decided by the link itself, not
+            // by the name a backend gives the violated key).
+            if card_id(ctx, account).await?.is_some() {
+                Err(Error::conflict(
+                    corlith_core::Text::from(msg!("kernel-cards-made-meanwhile")).current(),
+                ))
+            } else {
+                Err(error)
+            }
+        }
+    }
+}
+
+/// Record `consent` with `account`'s link.
+async fn record_consent(ctx: &AppContext, account: Uuid, consent: &Consent) -> Result<()> {
+    let consent = serde_json::to_string(consent).map_err(Error::internal)?;
+    ctx.db
+        .execute(
+            &Query::update()
+                .table(LINKS_TABLE)
+                .value("consent", consent)
+                .and_where(Expr::col("account_id").eq(account))
+                .to_owned(),
+        )
+        .await?;
+    Ok(())
+}
+
+/// Keep only the newest [`KEPT_REVISIONS`] revisions of card `id` (failures are logged: the
+/// next save prunes again).
+async fn prune_revisions(ctx: &AppContext, id: Uuid) {
+    let pruned = async {
+        let rows: Vec<(Uuid,)> = ctx
+            .db
+            .fetch_all(
+                &Query::select()
+                    .column("id")
+                    .from("entity_revisions")
+                    .and_where(Expr::col("entity_id").eq(id))
+                    .order_by("created_at", corlith_db::sea_query::Order::Desc)
+                    .order_by("id", corlith_db::sea_query::Order::Desc)
+                    .to_owned(),
+            )
+            .await?;
+        let old: Vec<Uuid> = rows
+            .into_iter()
+            .skip(KEPT_REVISIONS)
+            .map(|(revision,)| revision)
+            .collect();
+        if !old.is_empty() {
+            ctx.db
+                .execute(
+                    &Query::delete()
+                        .from_table("entity_revisions")
+                        .and_where(Expr::col("entity_id").eq(id))
+                        .and_where(Expr::col("id").is_in(old))
+                        .to_owned(),
+                )
+                .await?;
+        }
+        Ok::<_, Error>(())
+    };
+    if let Err(error) = pruned.await {
+        tracing::warn!(%error, card = %id, "old card revisions could not be pruned");
+    }
+}
+
+/// Inside the gate's transaction that deletes `account` (`db` is its handle): remove the
+/// account's link, so its card is nobody's from the same commit (eighteenth review J7).
+/// Returns the card's id, for [`account_deleted`] to delete after the commit.
+pub(crate) async fn unlink(db: &corlith_db::Db, account: Uuid) -> Result<Option<Uuid>> {
+    let card = card_id_on(db, account).await?.map(|(id, _)| id);
+    db.execute(
+        &Query::delete()
+            .from_table(LINKS_TABLE)
+            .and_where(Expr::col("account_id").eq(account))
+            .to_owned(),
+    )
+    .await?;
+    Ok(card)
+}
+
+/// An account was deleted (its link went with it, [`unlink`]): delete its card, whose files
+/// are released as any item's are. A failure is logged; the card is nobody's already and the
+/// sweep ([`sweep`]) deletes it.
+pub async fn account_deleted(ctx: &AppContext, card: Option<Uuid>) {
+    let Some(card) = card else { return };
+    match ctx.entities.delete(card).await {
+        Ok(()) | Err(Error::NotFound(_)) => {}
+        Err(error) => {
+            tracing::warn!(%error, %card, "the card of a deleted account could not be deleted; the sweep will");
+        }
+    }
+    forget(ctx, card).await;
+}
+
+/// Delete every card row no link names (older than [`ORPHAN_GRACE_MINUTES`]): the cards of
+/// deleted accounts whose deletion failed, and lost first saves. Hourly, and returns how
+/// many it deleted.
+pub async fn sweep(ctx: &AppContext) -> Result<u64> {
+    let cutoff = Timestamp::from_datetime(
+        chrono::Utc::now() - chrono::TimeDelta::minutes(ORPHAN_GRACE_MINUTES),
+    )?;
+    let orphans: Vec<(Uuid,)> = ctx
+        .db
+        .fetch_all(
+            &Query::select()
+                .column("id")
+                .from("entities")
+                .and_where(Expr::col("entity_type").eq(CARD))
+                .and_where(Expr::col("created_at").lt(cutoff))
+                .and_where(
+                    Expr::col("id").not_in_subquery(
+                        Query::select()
+                            .column("card_id")
+                            .from(LINKS_TABLE)
+                            .to_owned(),
+                    ),
+                )
+                .to_owned(),
+        )
+        .await?;
+    let mut deleted = 0;
+    for (id,) in orphans {
+        match ctx.entities.delete(id).await {
+            Ok(()) => deleted += 1,
+            Err(Error::NotFound(_)) => {}
+            Err(error) => tracing::warn!(%error, card = %id, "an orphan card could not be deleted"),
+        }
+    }
+    Ok(deleted)
+}
+
+/// Sweep orphan cards (hourly; [`sweep`]).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SweepCards {}
+
+impl corlith_jobs::Job for SweepCards {
+    const TYPE: &'static str = "cards.sweep";
+}
+
+/// An account was blocked (or left active): its card's cached forms are dropped. The gate
+/// already moved the change counter every cached page is keyed by; this covers any cache
+/// keyed by the card alone.
+pub async fn account_status_changed(ctx: &AppContext, account: Uuid) {
+    if let Ok(Some(card)) = card_id(ctx, account).await {
+        forget(ctx, card).await;
+    }
+}
+
+async fn forget(ctx: &AppContext, id: Uuid) {
+    let Ok(card_type) = card() else { return };
+    if let Err(error) = ctx
+        .cache
+        .invalidate_tags(&[Tag::entity(&card_type, id)])
+        .await
+    {
+        tracing::warn!(%error, card = %id, "the cache invalidation of a card failed; it stays pending");
+    }
+}

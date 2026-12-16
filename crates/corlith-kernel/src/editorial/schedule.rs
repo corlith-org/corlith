@@ -968,7 +968,7 @@ async fn finish(
     }
     record(
         ctx,
-        &Actor::user(schedule.scheduled_by).via(Source::System),
+        &Actor::unattended(schedule.scheduled_by).via(Source::System),
         action,
         schedule.entity_id,
         json!({

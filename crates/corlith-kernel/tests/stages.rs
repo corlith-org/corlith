@@ -1030,7 +1030,7 @@ async fn the_own_work_rule_holds_whatever_route_the_author_takes(db: Db) {
     // Pete cannot give himself another role to get around it: role changes are the gate's.
     let refused = governance::update_user(
         ctx,
-        &Actor::user(site.publisher.id),
+        &Actor::unattended(site.publisher.id),
         site.publisher.id,
         governance::UserChange {
             username: site.publisher.username.clone(),
@@ -1204,7 +1204,7 @@ async fn a_schedule_makes_the_move_its_account_may_make_when_it_runs(db: Db) {
     let refused = schedule::set(
         ctx,
         &writer,
-        &Actor::user(site.writer.id),
+        &Actor::unattended(site.writer.id),
         &name("content"),
         draft.id,
         Action::Publish,
@@ -1218,7 +1218,7 @@ async fn a_schedule_makes_the_move_its_account_may_make_when_it_runs(db: Db) {
     let scheduled = schedule::set(
         ctx,
         &pete,
-        &Actor::user(site.publisher.id),
+        &Actor::unattended(site.publisher.id),
         &name("content"),
         draft.id,
         Action::Publish,
@@ -1269,7 +1269,7 @@ async fn a_schedule_makes_the_move_its_account_may_make_when_it_runs(db: Db) {
     let again = schedule::set(
         ctx,
         &pete,
-        &Actor::user(site.publisher.id),
+        &Actor::unattended(site.publisher.id),
         &name("content"),
         draft.id,
         Action::Publish,
@@ -1289,7 +1289,7 @@ async fn a_schedule_makes_the_move_its_account_may_make_when_it_runs(db: Db) {
     let retire = schedule::set(
         ctx,
         &pete,
-        &Actor::user(site.publisher.id),
+        &Actor::unattended(site.publisher.id),
         &name("content"),
         draft.id,
         Action::Unpublish,
@@ -1330,7 +1330,7 @@ async fn a_scheduled_publish_respects_the_own_work_rule_when_it_runs(db: Db) {
     let scheduled = schedule::set(
         ctx,
         &pete,
-        &Actor::user(site.publisher.id),
+        &Actor::unattended(site.publisher.id),
         &name("content"),
         draft.id,
         Action::Publish,
@@ -1372,9 +1372,14 @@ async fn stage_sets_are_checked_and_need_their_permission(db: Db) {
     let mut other = editorial();
     other.name = name("other");
     other.bundles.clear();
-    let denied = stages::config::save(ctx, &Actor::user(site.publisher.id), other.clone(), true)
-        .await
-        .expect_err("not theirs");
+    let denied = stages::config::save(
+        ctx,
+        &Actor::unattended(site.publisher.id),
+        other.clone(),
+        true,
+    )
+    .await
+    .expect_err("not theirs");
     assert!(matches!(denied, Error::AccessDenied(_)), "{denied:?}");
     // A content type in two sets, or one that does not exist.
     for bundles in [vec![name("report")], vec![name("ghost")]] {

@@ -71,6 +71,14 @@ test.describe("people, roles and permissions", () => {
     await expect(page.getByRole("checkbox", { name: `Authenticated user: ${CONFIG_PERMISSION}` })).not.toBeChecked();
   });
 
+  test("each permission shows its key beside its title (seventeenth review H6)", async ({ page }) => {
+    await login(page);
+    await page.goto("/admin/people/permissions");
+    const row = page.getByRole("row", { name: new RegExp(CONFIG_PERMISSION) });
+    await expect(row.locator("code")).toHaveText(/\./);
+    await expect(row.getByText(/^Declared as/)).toHaveCount(0);
+  });
+
   test("a permission change takes effect for a user with that role", async ({ page }) => {
     await login(page);
     await ensureEditorRole(page);

@@ -166,15 +166,9 @@ pub async fn save(
     if change.id.len() > 200 {
         return Err(Error::invalid("id", msg!("catalogue-override-unknown", id = "")).into());
     }
-    let mut overrides = ctx.interface.overrides(&change.language).await?;
-    if change.text.trim().is_empty() {
-        overrides.messages.remove(&change.id);
-    } else {
-        overrides
-            .messages
-            .insert(change.id.clone(), change.text.trim().to_owned());
-    }
-    interface::save_overrides(&ctx, &principal.actor(), &change.language, overrides).await?;
+    let text = Some(change.text.trim().to_owned()).filter(|text| !text.is_empty());
+    interface::change_override(&ctx, &principal.actor(), &change.language, &change.id, text)
+        .await?;
     let back = format!(
         "{INDEX}?language={}&q={}",
         urlencode(&change.language),

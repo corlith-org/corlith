@@ -1,7 +1,7 @@
 ### Problems found in a catalogue: a package's, or an override typed in the admin.
 
 catalogue-too-large = The catalogue is larger than { $limit } bytes.
-catalogue-too-deep = The catalogue nests braces more than { $limit } deep.
+catalogue-too-deep = The catalogue nests placeables or calls more than { $limit } deep.
 catalogue-syntax = The catalogue is not valid Fluent (line { $line }).
 catalogue-unknown-scope = “{ $scope }” is not a catalogue scope.
 catalogue-id-prefix = The message “{ $id }” must start with “{ $prefix }”.
@@ -11,6 +11,7 @@ catalogue-forbidden-character = The message “{ $id }” holds a character that
 catalogue-markup = The message “{ $id }” holds markup; messages are plain text.
 catalogue-unknown-function = The message “{ $id }” calls an unknown function, { $function }.
 catalogue-unknown-option = The message “{ $id }” passes an option that is not allowed, { $option }.
+catalogue-option-value = The message “{ $id }” gives the option { $option } a value it does not take.
 catalogue-pattern-too-long = The message “{ $id }” is longer than { $limit } characters.
 catalogue-too-many-placeables = The message “{ $id }” has more than { $limit } placeables.
 catalogue-too-many-entries = The catalogue has more than { $limit } messages.

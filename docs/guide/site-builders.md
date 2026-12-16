@@ -166,6 +166,36 @@ limited like this:
 Administrators are not limited this way. The command-line operator also has full authority.
 The rules are enforced in one place, and every change is recorded in the [audit log](#the-audit-log).
 
+### Account cards
+
+An **account card** is what an account says about itself: a display name and the fields your
+site gives cards (a new site has a biography, a portrait and links). Add, change or remove card
+fields under **Structure → Account card** like any content type's fields; arrange how cards are
+shown (presentations `full`, for the card page, and `summary`) and edited (entry forms) there
+too. A card never holds sign-in details: fields cannot be named after them (`email`,
+`username`, `roles`, `status`, …), and nothing copies an account's username, address, password
+or roles into a card.
+
+- **Your card**: everyone who may change their own card (`cards.edit_own`, given to every
+  signed-in account) edits it at `/admin/account/card` — this page needs no admin access.
+- **Someone's card**: from a person's edit page, **Account card**. Changing someone else's card
+  needs `user.administer`, follows the same rule as other changes to people (you cannot change
+  the card of an account whose roles you could not assign, nor an administrator's), asks you to
+  confirm with your password first, and is recorded in the audit log (`user.card`).
+- **Nothing is public by default.** Under **People → Account cards** (`cards.administer`,
+  restricted) choose:
+  - *Public card pages*: none (the default); accounts with published content; or accounts that
+    turn theirs on (a "Show this card publicly" box appears on the card form). A blocked or
+    unconfirmed account's card is never public, and deleting an account deletes its card.
+  - *Who sees each field*: the account and people administrators (the default), also everyone
+    who may see the people list, or everyone the card is public to.
+  - *Bylines*: name the authors of items on public pages by their public card's display name,
+    linked to its page. Without bylines public pages name no author. Usernames are never shown
+    on public pages or to API callers who cannot see the people list.
+- Card pages are at `/cards/<card id>`; they are not listed anywhere (no sitemap, feed,
+  search or listing), and an address that is not a public card answers "not found" like any
+  unknown address.
+
 ## Content types and fields
 
 Corlith models content as typed items.

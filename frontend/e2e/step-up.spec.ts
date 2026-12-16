@@ -1,4 +1,4 @@
-﻿import { ADMIN_PASSWORD, confirm, expect, login, submit, test, unique } from "./support";
+﻿import { ADMIN_PASSWORD, confirm, expect, login, logout, submit, test, unique } from "./support";
 
 const PASSWORD = "a long enough passphrase for e2e";
 
@@ -61,6 +61,30 @@ test.describe("confirming it is you before a privileged change", () => {
     await expect(save).toBeFocused();
     await expect(page.getByLabel("Username")).toHaveValue(username);
     await page.goto(`/admin/people?q=${username}`);
+    await expect(page.getByRole("link", { name: username })).toHaveCount(0);
+  });
+
+  test("deleting an account asks for it too (seventeenth review H3)", async ({ page }) => {
+    await login(page);
+    const username = unique("doomed");
+    await page.goto("/admin/people/new");
+    await page.getByLabel("Username").fill(username);
+    await page.getByLabel("Email").fill(`${username}@example.com`);
+    await page.getByLabel("Password", { exact: false }).fill(PASSWORD);
+    await submit(page, () => page.getByRole("button", { name: "Save" }).click());
+    await logout(page);
+
+    await login(page, undefined, undefined, { stepUp: false });
+    await page.goto(`/admin/people?q=${username}`);
+    await confirm(page, `Delete ${username}`, "Delete");
+    const dialog = page.getByRole("dialog", { name: "Confirm it is you" });
+    await expect(dialog).toBeVisible();
+    await dialog.getByLabel("Your current password").fill(ADMIN_PASSWORD);
+    await submit(page, () => dialog.getByRole("button", { name: "Confirm" }).click());
+    await expect(dialog).toBeHidden();
+    await page.goto(`/admin/people?q=${username}`);
+    await expect(page.getByRole("link", { name: username })).toBeVisible();
+    await confirm(page, `Delete ${username}`, "Delete");
     await expect(page.getByRole("link", { name: username })).toHaveCount(0);
   });
 });

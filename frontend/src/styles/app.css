@@ -797,6 +797,13 @@ input[type="checkbox"] {
   margin-right: var(--space-2);
 }
 
+.matrix__key,
+.matrix__declared {
+  display: block;
+  font-weight: 400;
+  font-size: var(--text-sm);
+}
+
 .matrix__description {
   display: block;
   font-weight: 400;

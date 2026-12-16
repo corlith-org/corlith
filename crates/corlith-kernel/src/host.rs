@@ -199,6 +199,7 @@ impl KernelHost {
         id: &str,
         display: bool,
     ) -> Result<Option<corlith_entity::Entity>> {
+        open_type(entity_type)?;
         let Ok(id) = Uuid::parse_str(id) else {
             return Ok(None);
         };
@@ -212,6 +213,19 @@ impl KernelHost {
             Ok(_) | Err(Error::NotFound(_)) => Ok(None),
             Err(error) => Err(error),
         }
+    }
+}
+
+/// Refuse every call on an entity type closed to generic paths (account cards: eighteenth
+/// review J1), whatever the plugin was granted — the same rule entity access applies
+/// ([`corlith_core::is_closed_entity_type`]).
+fn open_type(entity_type: &MachineName) -> Result<()> {
+    if corlith_core::is_closed_entity_type(entity_type.as_str()) {
+        Err(Error::access_denied(format!(
+            "`{entity_type}` entities are not available to plugins"
+        )))
+    } else {
+        Ok(())
     }
 }
 
@@ -295,6 +309,7 @@ impl Host for KernelHost {
         entity_type: &MachineName,
         query: Value,
     ) -> Result<Value> {
+        open_type(entity_type)?;
         let filter: PluginQuery = if query.is_null() {
             PluginQuery::default()
         } else {
@@ -325,6 +340,7 @@ impl Host for KernelHost {
         entity_type: &MachineName,
         entity: Value,
     ) -> Result<Value> {
+        open_type(entity_type)?;
         let Value::Object(mut input) = entity else {
             return Err(Error::invalid("entity", "must be a JSON object"));
         };

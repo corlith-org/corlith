@@ -143,7 +143,7 @@ async fn attack_a_limited_actor_cannot_revoke_a_move_declared_elsewhere(db: Db) 
     );
     let revoked = governance::save_grants(
         b.context(),
-        &Actor::user(rolf.id),
+        &Actor::unattended(rolf.id),
         BTreeMap::from([("reviewer".to_owned(), Vec::new())]),
         false,
         &[],
@@ -230,7 +230,7 @@ async fn attack_a_limited_actor_cannot_revoke_a_translate_permission_declared_el
     assert!(b.context().permissions.get(&permission).is_none());
     let revoked = governance::save_grants(
         b.context(),
-        &Actor::user(rolf.id),
+        &Actor::unattended(rolf.id),
         BTreeMap::from([("translators".to_owned(), Vec::new())]),
         false,
         &[],

@@ -82,6 +82,11 @@ pub const MAX_SCANNED: usize = 300;
 /// than this share of it — past it the search answers "too many requests", not the site
 /// (sixteenth review G7).
 pub const HOOKED_ANONYMOUS_SEARCHES_PER_MINUTE: u32 = 20;
+/// Of [`HOOKED_ANONYMOUS_SEARCHES_PER_MINUTE`], what one client address (an IPv4 address or an
+/// IPv6 /64) may take a minute, and what its wider network (an IPv4 /24 or an IPv6 /48) may: no
+/// one client spends every visitor's share (seventeenth review H4).
+pub const HOOKED_SEARCHES_PER_CLIENT: u32 = 4;
+pub const HOOKED_SEARCHES_PER_NETWORK: u32 = 8;
 /// Searches a client address may start a minute (a signed-in account has its own budget).
 pub const SEARCHES_PER_MINUTE: u32 = 30;
 /// Searches a signed-in account may start a minute.
@@ -225,6 +230,9 @@ struct Inner {
     accounts: Buckets<Uuid>,
     /// Anonymous searches whose decisions run access hooks ([`HOOKED_ANONYMOUS_SEARCHES_PER_MINUTE`]).
     hooked: Buckets<()>,
+    /// The part of that share one client, and one network, may take.
+    hooked_clients: Buckets<ClientKey>,
+    hooked_networks: Buckets<ClientKey>,
 }
 
 impl SearchService {
@@ -246,6 +254,8 @@ impl SearchService {
                 clients: Buckets::per_minute(SEARCHES_PER_MINUTE),
                 accounts: Buckets::per_minute(ACCOUNT_SEARCHES_PER_MINUTE),
                 hooked: Buckets::per_minute(HOOKED_ANONYMOUS_SEARCHES_PER_MINUTE),
+                hooked_clients: Buckets::per_minute(HOOKED_SEARCHES_PER_CLIENT),
+                hooked_networks: Buckets::per_minute(HOOKED_SEARCHES_PER_NETWORK),
             }),
         }
     }
@@ -266,7 +276,8 @@ impl SearchService {
     ///
     /// A visitor who is not signed in also takes from the site's share of anonymous searches
     /// while access hooks decide what the searched types show
-    /// ([`HOOKED_ANONYMOUS_SEARCHES_PER_MINUTE`]).
+    /// ([`HOOKED_ANONYMOUS_SEARCHES_PER_MINUTE`]), of which one client and its network take
+    /// only a part ([`HOOKED_SEARCHES_PER_CLIENT`], [`HOOKED_SEARCHES_PER_NETWORK`]).
     pub fn admit(
         &self,
         ctx: &AppContext,
@@ -277,12 +288,17 @@ impl SearchService {
         match principal.user_id() {
             Some(account) => self.inner.accounts.admit(&account, now),
             None => {
-                self.inner.clients.admit(&ClientKey::from(client), now)?;
+                let key = ClientKey::from(client);
+                self.inner.clients.admit(&key, now)?;
                 let hooked = SEARCHED_TYPES.iter().any(|entity_type| {
                     MachineName::new(*entity_type)
                         .is_ok_and(|entity_type| ctx.entity_access.access_hooked(&entity_type))
                 });
                 if hooked {
+                    self.inner.hooked_clients.admit(&key, now)?;
+                    if let Some(network) = key.network() {
+                        self.inner.hooked_networks.admit(&network, now)?;
+                    }
                     self.inner.hooked.admit(&(), now)?;
                 }
                 Ok(())

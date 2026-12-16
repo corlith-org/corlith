@@ -360,6 +360,9 @@ async fn install_policy(ctx: &AppContext) -> Result<InstallPolicy> {
 /// Install a package (or stage it beside the running version): `plugin.install` or
 /// `plugin.stage`.
 pub async fn install(ctx: &AppContext, actor: &Actor, package: &[u8]) -> Result<InstalledPlugin> {
+    // New code can run at once (a same-key upgrade asking for nothing new): not on a session
+    // alone (seventeenth review H3).
+    super::require_step_up(actor)?;
     let policy = install_policy(ctx).await?;
     // A theme package is checked whole (every file by its contents, every stylesheet through
     // the filter) before the manager sees it: one that does not compile is never installed.
@@ -557,6 +560,7 @@ pub async fn approve(
 
 /// Discard the candidate staged beside `id`'s running version: `plugin.reject`.
 pub async fn reject(ctx: &AppContext, actor: &Actor, id: &MachineName) -> Result<()> {
+    super::require_step_up(actor)?;
     let lock = lock_with_current_plugins(ctx).await?;
     plugin_authority(&lock, actor).await?;
     let candidate = ctx
@@ -861,6 +865,7 @@ pub async fn activate(
     id: &MachineName,
     version: &semver::Version,
 ) -> Result<InstalledPlugin> {
+    super::require_step_up(actor)?;
     let lock = lock_with_current_plugins(ctx).await?;
     let removed = removed_by_switch(ctx, id, |installed| &installed.version == version).await?;
     let authority = authority_to_run(&lock, actor, &removed).await?;
@@ -894,6 +899,7 @@ pub async fn rollback(
     actor: &Actor,
     id: &MachineName,
 ) -> Result<InstalledPlugin> {
+    super::require_step_up(actor)?;
     let lock = lock_with_current_plugins(ctx).await?;
     let removed = removed_by_switch(ctx, id, |installed| installed.previous).await?;
     let authority = authority_to_run(&lock, actor, &removed).await?;
@@ -1569,6 +1575,7 @@ pub async fn adopt_ledger(
     actor: &Actor,
     decision: &corlith_plugin::AdoptionDecision,
 ) -> Result<corlith_plugin::LedgerAdoption> {
+    super::require_step_up(actor)?;
     let Some(key) = crate::plugins::ledger_key(&ctx.settings.plugins)? else {
         return Err(Error::conflict(
             "plugins.ledger_key is not set: there is no key to adopt the publisher ledger with",

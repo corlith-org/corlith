@@ -142,8 +142,11 @@ export interface EntitySummary {
   bundle: string;
   title: string;
   published: boolean;
-  /** Owner username. */
+  /** Owner username on admin pages; on public pages the author's byline name (a public
+   *  account card's display name, when the site shows bylines) or null — never the username. */
   owner: string | null;
+  /** The author's public card page (public pages with bylines only). */
+  owner_url?: string;
   updated_at: string;
 }
 
@@ -179,7 +182,10 @@ export interface RoleInfo extends RoleOption {
 
 export interface PermissionInfo {
   id: string;
+  /** In the viewer's language: a catalogue's or an override's wording when there is one. */
   title: string;
+  /** As declared (the package manifest's or the framework's English): what was reviewed. */
+  declared_title: string;
   description: string;
   restricted: boolean;
   provider: string;
@@ -2607,4 +2613,64 @@ export interface EventsIndexProps {
 export interface EventShowProps {
   event: StoredEvent;
   audit_url: string;
+}
+
+// ---------------------------------------------------------------------------------------
+// Account cards (docs/PAGES.md, "Account cards")
+// ---------------------------------------------------------------------------------------
+
+/** Whose account cards are public. */
+export type CardPages = "hidden" | "authors" | "chosen";
+/** Who sees a card field: the account and people administrators, also people viewers, or everyone the card is public to. */
+export type CardAudience = "own" | "administrators" | "public";
+
+/** `Admin/People/Card`: one account's card form. */
+export interface CardFormProps {
+  /** The account the card belongs to (its sign-in details are the person form's). */
+  account: { id: string; username: string };
+  /** Whether it is the signed-in account's own card. */
+  own: boolean;
+  /** Where the form is saved (`PUT`). */
+  action: string;
+  bundle: Bundle;
+  /** The card as stored, or null before its first save. */
+  entity: Entity | null;
+  entry_form: EntryFormOffer;
+  terms: FormTerms;
+  text_formats: TextFormatChoice[];
+  media: Record<string, FileView>;
+  upload: UploadRules;
+  card_settings: {
+    pages: CardPages;
+    bylines: boolean;
+    audiences: Record<string, CardAudience>;
+    /** What a save of one's own card agrees to make public (sent back as `agreed`). */
+    terms: CardTerms;
+    /** Whether the settings show more than the account agreed to when it last saved its card. */
+    consent_behind: boolean;
+  };
+  /** Whether the signed-in account may turn its own card on (`cards.publish_own`). */
+  can_publish: boolean;
+  /** The card's public page, when it is public. */
+  public_url: string | null;
+}
+
+/** What an account agrees to make public of its card: the pages mode and each field's audience (a field not named: `own`). */
+export interface CardTerms {
+  pages: CardPages;
+  fields: Record<string, CardAudience>;
+}
+
+/** `Admin/People/CardSettings`. */
+export interface CardSettingsProps {
+  pages: CardPages;
+  bylines: boolean;
+  fields: { name: string; label: string; audience: CardAudience }[];
+}
+
+/** `Site/Card`: a public account card. */
+export interface SiteCardProps extends RenderContext {
+  card: { id: string; title: string; fields: Record<string, unknown> };
+  display: RenderTree;
+  layout?: Layout;
 }

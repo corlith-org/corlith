@@ -116,7 +116,7 @@ export default function PeopleForm({ user, roles, can_reset_two_step }: PeopleFo
   };
   return (
     <>
-      <PageHeader title={user ? t("admin-people-edit-title", { username: user.username }) : t("admin-people-add")} />
+      <PageHeader title={user ? t("admin-people-edit-title", { username: user.username }) : t("admin-people-add")} actions={user ? <Link href={peopleUrl(user.id, "card")}>{t("admin-people-card-link")}</Link> : undefined} />
       <form className="form" onSubmit={onSubmit}>
         <Field id="username" label={t("admin-people-username")} errors={form.error("username")} required>
           {(control) => (

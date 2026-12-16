@@ -32,9 +32,12 @@ async fn index_and_forms(db: Db) {
         .iter()
         .map(|t| t["name"].as_str().expect("name"))
         .collect();
-    assert_eq!(names, ["block", "content", "media", "menu_link", "term"]);
-    assert_keys(&types[1], &["name", "label", "bundles"]);
-    assert_eq!(types[1]["bundles"][0]["name"], json!("article"));
+    assert_eq!(
+        names,
+        ["block", "card", "content", "media", "menu_link", "term"]
+    );
+    assert_keys(&types[2], &["name", "label", "bundles"]);
+    assert_eq!(types[2]["bundles"][0]["name"], json!("article"));
 
     let new = page_get(&mut client, "/admin/structure/content/new").await;
     assert_props(&new, &["entity_type", "bundle", "field_types"]);

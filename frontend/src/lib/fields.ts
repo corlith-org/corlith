@@ -1,4 +1,4 @@
-import type { Bundle, Entity, FieldDefinition } from "../types/contract";
+import type { Bundle, Entity, FieldDefinition, OfferedComponent } from "../types/contract";
 import type { JsonValue } from "../types/json";
 
 /** Whether the field stores an array of values. */
@@ -128,3 +128,22 @@ export function stringListSetting(field: FieldDefinition, key: string): string[]
   const value = field.settings[key];
   return Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [];
 }
+
+/** The offered components in order, grouped into their sections where the first of a section is. */
+export function grouped(components: readonly OfferedComponent[]): ({ section: null; component: OfferedComponent } | { section: string; components: OfferedComponent[] })[] {
+  const out: ({ section: null; component: OfferedComponent } | { section: string; components: OfferedComponent[] })[] = [];
+  for (const component of components) {
+    if (component.section === null) {
+      out.push({ section: null, component });
+      continue;
+    }
+    const existing = out.find((entry) => entry.section === component.section);
+    if (existing !== undefined && existing.section !== null) {
+      existing.components.push(component);
+    } else {
+      out.push({ section: component.section, components: [component] });
+    }
+  }
+  return out;
+}
+

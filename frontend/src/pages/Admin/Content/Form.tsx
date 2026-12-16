@@ -13,7 +13,7 @@ import { useAppForm } from "../../../hooks/useAppForm";
 import { useT } from "../../../hooks/useMessages";
 import { useAutosave } from "../../../hooks/useAutosave";
 import { extrasPayload, initialExtras, type ContentExtras } from "../../../lib/content-extras";
-import { initialValues, submitValue } from "../../../lib/fields";
+import { grouped, initialValues, submitValue } from "../../../lib/fields";
 import { humanize } from "../../../lib/format";
 import { postJson } from "../../../lib/stream";
 import { contentUrl, newContentUrl, previewUrl, translationsUrl, workingCopyUrl, type EditSubject } from "../../../lib/routes";
@@ -30,24 +30,6 @@ interface ContentFormData {
   /** Review stages: the move to make with the save ("" for none) and its note. */
   move: string;
   note: string;
-}
-
-/** The offered components in order, grouped into their sections where the first of a section is. */
-function grouped(components: readonly OfferedComponent[]): ({ section: null; component: OfferedComponent } | { section: string; components: OfferedComponent[] })[] {
-  const out: ({ section: null; component: OfferedComponent } | { section: string; components: OfferedComponent[] })[] = [];
-  for (const component of components) {
-    if (component.section === null) {
-      out.push({ section: null, component });
-      continue;
-    }
-    const existing = out.find((entry) => entry.section === component.section);
-    if (existing !== undefined && existing.section !== null) {
-      existing.components.push(component);
-    } else {
-      out.push({ section: component.section, components: [component] });
-    }
-  }
-  return out;
 }
 
 export default function ContentForm({

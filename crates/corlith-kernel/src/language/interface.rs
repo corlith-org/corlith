@@ -377,15 +377,54 @@ pub fn problems(ctx_packages: &[(String, Checked)], overrides: &Overrides) -> Va
     errors
 }
 
-/// Store `code`'s overrides as `actor` (who needs [`INTERFACE_OVERRIDE`]), under the authority
-/// gate's lock, audited [`OVERRIDES_UPDATE`] with the overrides before and after. An empty set
-/// removes the document.
+/// Store `code`'s overrides as `actor` (who needs [`INTERFACE_OVERRIDE`] and a step-up), under
+/// the authority gate's lock, audited [`OVERRIDES_UPDATE`] with the overrides before and after.
+/// An empty set removes the document.
 pub async fn save_overrides(
     ctx: &AppContext,
     actor: &Actor,
     code: &str,
     overrides: Overrides,
 ) -> Result<()> {
+    update_overrides(ctx, actor, code, |stored| *stored = overrides).await
+}
+
+/// Change one of `code`'s overrides as `actor`, like [`save_overrides`]: message `id` gets
+/// `text`, or loses its override when `text` is `None`. The stored set is read under the lock,
+/// so a change made meanwhile (on this instance or another) is neither lost nor restored
+/// (seventeenth review H13).
+pub async fn change_override(
+    ctx: &AppContext,
+    actor: &Actor,
+    code: &str,
+    id: &str,
+    text: Option<String>,
+) -> Result<()> {
+    update_overrides(ctx, actor, code, |stored| match text {
+        Some(text) => {
+            stored.messages.insert(id.to_owned(), text);
+        }
+        None => {
+            stored.messages.remove(id);
+        }
+    })
+    .await
+}
+
+/// Read `code`'s overrides under the gate's lock, apply `change`, check and store the result.
+async fn update_overrides(
+    ctx: &AppContext,
+    actor: &Actor,
+    code: &str,
+    change: impl FnOnce(&mut Overrides),
+) -> Result<()> {
+    // The wording of sign-in, step-up and account mail is what keeps people safe: not on a
+    // session alone (seventeenth review H3).
+    crate::governance::require_step_up(actor)?;
+    let document = overrides_document(code);
+    let lock = ctx.governance.lock().await?;
+    lock.require(actor, INTERFACE_OVERRIDE).await?;
+    // The languages are read under the lock too: one removed meanwhile gets no overrides.
     let settings = ctx.languages.settings().await?;
     if settings.language(code).is_none() {
         return Err(Error::invalid(
@@ -393,12 +432,14 @@ pub async fn save_overrides(
             msg!("interface-unknown-language"),
         ));
     }
-    problems(&ctx.interface.packages(), &overrides).into_result()?;
-    let document = overrides_document(code);
-    let lock = ctx.governance.lock().await?;
-    lock.require(actor, INTERFACE_OVERRIDE).await?;
     let config = ctx.config.on(lock.db());
     let before = config.get(&document).await?;
+    let mut overrides = match &before {
+        Some(value) => serde_json::from_value(value.clone()).map_err(Error::internal)?,
+        None => Overrides::default(),
+    };
+    change(&mut overrides);
+    problems(&ctx.interface.packages(), &overrides).into_result()?;
     let after = if overrides.messages.is_empty() {
         config.delete(&document).await?;
         Value::Null

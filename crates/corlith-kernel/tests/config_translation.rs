@@ -113,7 +113,7 @@ async fn french_translator(ctx: &AppContext) -> Actor {
         ],
     )
     .await;
-    Actor::user(user(ctx, "claire", &["config_fr"]).await.id)
+    Actor::unattended(user(ctx, "claire", &["config_fr"]).await.id)
 }
 
 async fn anonymous(ctx: &AppContext) -> Principal {
@@ -664,7 +664,7 @@ async fn a_translator_for_one_language_cannot_write_another(db: Db) {
     assert_eq!(stored(ctx, "de", "menu.nav").await, None);
     // A content translator into French translates no configuration.
     role(ctx, "content_fr", &["language.fr.translate"]).await;
-    let bruno = Actor::user(user(ctx, "bruno", &["content_fr"]).await.id);
+    let bruno = Actor::unattended(user(ctx, "bruno", &["content_fr"]).await.id);
     assert!(matches!(
         configuration::save(ctx, &bruno, "fr", "menu.nav", texts(&[("label", "x")])).await,
         Err(Error::AccessDenied(_))
@@ -886,7 +886,11 @@ async fn overlays_are_saved_through_the_gate_and_audited(db: Db) {
     .expect("saved");
     assert_eq!(
         stored(ctx, "fr", "bundle.content.report").await,
-        Some(json!({ "texts": { "fields.body.label": "Corps", "label": "Article (fr)" } }))
+        // Each text with the original it translates (seventeenth review H7).
+        Some(json!({
+            "texts": { "fields.body.label": "Corps", "label": "Article (fr)" },
+            "of": { "fields.body.label": { "text": "Body" }, "label": { "text": "Article" } }
+        }))
     );
     let records = audit_log(
         ctx,
@@ -990,7 +994,10 @@ async fn overlays_export_and_import_with_the_configuration(db: Db) {
     let overlay = overlay_document("fr", "menu.nav");
     assert_eq!(
         exported.get(&overlay),
-        Some(&json!({ "texts": { "label": "Navigation (fr)" } }))
+        Some(&json!({
+            "texts": { "label": "Navigation (fr)" },
+            "of": { "label": { "text": "Navigation" } }
+        }))
     );
     // What was exported imports again (a dry run and the import itself), and an import with a
     // new text stores it.

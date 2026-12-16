@@ -39,6 +39,7 @@ uuid.workspace = true
 
 [dev-dependencies]
 argon2.workspace = true
+corlith-i18n.workspace = true
 corlith-auth = { workspace = true, features = ["testing"] }
 corlith-jobs = { workspace = true, features = ["testing"] }
 corlith-mail = { workspace = true, features = ["testing", "auth"] }

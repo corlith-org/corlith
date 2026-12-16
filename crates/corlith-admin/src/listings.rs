@@ -27,7 +27,6 @@ use serde_json::{Map, Value, json};
 
 use crate::presented::{fields_by_id, finish, trees_of};
 use crate::support::{admin, done, parse_id, parse_name};
-use crate::view::entity_views;
 
 /// The listings page.
 pub const INDEX: &str = "/admin/listings";
@@ -509,7 +508,7 @@ async fn render(
             props.insert(
                 "results".to_owned(),
                 json!({
-                    "items": entity_views(ctx, &shown.items).await?,
+                    "items": crate::view::public_entity_views(ctx, &shown.items).await?,
                     "total": results.total,
                     "page": results.page + 1,
                     "page_size": results.page_size,

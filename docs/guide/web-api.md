@@ -329,9 +329,14 @@ search page (`429 rate_limited` past it), besides the API's own budgets.
 | Revoke the token of this request | `DELETE /api/v1/tokens/current` |
 | Accounts (`admin.access` and `user.view`; `email` is `null` but for your own account or with `user.administer`; `q` searches names and addresses and needs `user.administer`) | `GET /api/v1/users?q=…` |
 | One account (yours, or any with `admin.access` and `user.view`) | `GET /api/v1/users/{id}` |
+| An account card as you may see it: `{id, name, public, url, fields}` with the fields of the audiences you reach (your own card, people administrators, or a card the site made public); anything else is 404, alike | `GET /api/v1/cards/{id}` |
 | Menus as you see them | `GET /api/v1/menus`, `GET /api/v1/menus/{name}` |
 | What a path of the site shows | `GET /api/v1/paths/resolve?path=/about` |
 | A file's metadata | `GET /api/v1/files/{id}` |
+
+An item's `owner` member is the author's username only for callers with `admin.access` and
+`user.view` (who see the people list anyway); for everyone else it is the author's byline (a
+public account card's display name, while the site shows bylines) or `null`.
 
 `paths/resolve` answers `{"kind": "item", "path", "item", "type"}` for an alias, or
 `{"kind": "redirect", "path", "status", "location"}`; the alias of an item you may not view

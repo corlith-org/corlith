@@ -171,8 +171,12 @@ fn publish_translation_refused() -> String {
     Text::from(msg!("kernel-access-publish-translation")).current()
 }
 
-/// The permissions declared for an entity type.
+/// The permissions declared for an entity type (none for account cards: no grant reaches
+/// them, see [`Grants::permitted`]).
 pub fn type_permissions(def: &EntityTypeDef) -> Vec<Permission> {
+    if corlith_core::is_closed_entity_type(def.name.as_str()) {
+        return Vec::new();
+    }
     vec![
         Permission::new(
             PERMISSION_PROVIDER,
@@ -188,8 +192,11 @@ pub fn type_permissions(def: &EntityTypeDef) -> Vec<Permission> {
     ]
 }
 
-/// The permissions declared for a bundle.
+/// The permissions declared for a bundle (none for the account card's).
 pub fn bundle_permissions(bundle: &Bundle) -> Vec<Permission> {
+    if corlith_core::is_closed_entity_type(bundle.entity_type.as_str()) {
+        return Vec::new();
+    }
     let label = bundle.label.as_str();
     let titles = [
         msg!("kernel-access-bundle-create", bundle = label),
@@ -325,6 +332,11 @@ impl Grants {
     /// it. A translator never gains anything on the original.
     pub fn permitted(&self, operation: Operation, target: &Target<'_>) -> bool {
         let (entity_type, bundle) = (target.entity_type.as_str(), target.bundle.as_str());
+        // Account cards are read and written by their own module only, by its own rules
+        // (`crate::cards`): no grant reaches them, the administrator flag included.
+        if corlith_core::is_closed_entity_type(entity_type) {
+            return false;
+        }
         let can = |action: &str| self.can(&bundle_permission(entity_type, bundle, action));
         let own = self.account.is_some() && self.account == target.owner;
         let translator = target.entity.is_some_and(|entity| {
@@ -391,6 +403,10 @@ impl Grants {
         bundles: &[MachineName],
     ) -> Option<Restriction> {
         let entity_type = entity_type.as_str();
+        // No principal lists account cards (see `permitted`).
+        if corlith_core::is_closed_entity_type(entity_type) {
+            return Some(Restriction::AnyOf(Vec::new()));
+        }
         if self.can(&view_permission(entity_type, false)) {
             return None;
         }
@@ -621,17 +637,26 @@ impl EntityAccess {
 
     /// Whether a view decision on items of `entity_type` may run access hooks (any handler,
     /// in process or a plugin's, on the type's broad or per-type access hook; a per-bundle
-    /// handler counts too). Unknown: yes.
+    /// handler counts too), or `restrict_query` handlers other than the kernel's own (every
+    /// view decision asks them about its one item: seventeenth review H4). Unknown: yes.
     pub fn access_hooked(&self, entity_type: &MachineName) -> bool {
         let scope = format!("entity.{entity_type}.");
         let event = format!(".{ACCESS_EVENT}");
-        !self
-            .inner
+        let restrict = EntityHook::RestrictQuery;
+        let restrict_scoped = format!(".{}", restrict.event());
+        self.inner
             .hooks
             .registrations_matching(|name| {
-                name == HOOK_ENTITY_ACCESS || (name.starts_with(&scope) && name.ends_with(&event))
+                name == HOOK_ENTITY_ACCESS
+                    || name == restrict.name()
+                    || (name.starts_with(&scope)
+                        && (name.ends_with(&event) || name.ends_with(&restrict_scoped)))
             })
-            .is_empty()
+            .into_iter()
+            .any(|(name, provider)| {
+                let restricts = name == restrict.name() || name.ends_with(&restrict_scoped);
+                !restricts || provider != HOOK_PROVIDER
+            })
     }
 
     /// The stage set of content type `bundle` of `entity_type`, if it has one.
@@ -1559,8 +1584,19 @@ impl EntityAccess {
         if let Some(set) = self.staged_item(&stored).await? {
             return self.stage_revert(principal, stored, &set, revision).await;
         }
+        let restored = self.inner.entities.get_revision(revision).await?;
+        // A version saved for review and never published (a pending version, replaced or
+        // left when the type lost its stages) is not restored into the row: what review held
+        // back would go out without it (seventeenth review H8). Saved under stages and never
+        // published is all the history tells, so a draft of an item that was never published
+        // is refused too.
+        if restored.entity_id == stored.id && restored.stage.is_some() && !restored.status {
+            return Err(Error::invalid(
+                "revision",
+                msg!("kernel-revert-unreviewed-version"),
+            ));
+        }
         if stored.is_translation() {
-            let restored = self.inner.entities.get_revision(revision).await?;
             self.check_version_publish(principal, &stored, restored.status)
                 .await?;
         }

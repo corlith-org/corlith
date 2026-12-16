@@ -84,6 +84,8 @@ pub struct Services {
     pub paths: crate::paths::PathsService,
     /// Presentations, entry forms and field access ([`crate::display`]).
     pub display: crate::display::DisplayService,
+    /// Account cards: their quiet writes and the own-save limit ([`crate::cards`]).
+    pub cards: crate::cards::CardService,
     /// Working copies, live preview and scheduled publishing ([`crate::editorial`]).
     pub editorial: crate::editorial::EditorialService,
     /// The site's languages ([`crate::language`]).

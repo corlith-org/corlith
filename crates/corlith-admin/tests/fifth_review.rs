@@ -253,7 +253,7 @@ async fn v2_a_bundle_a_plugin_restricts_cannot_be_renamed_or_deleted(db: Db) {
 
     let renamed = corlith_kernel::bundle_rename::rename_bundle(
         ctx,
-        &Actor::user(sam.id),
+        &Actor::unattended(sam.id),
         &name("content"),
         &name("article"),
         name("article2"),
@@ -275,7 +275,11 @@ async fn v2_a_bundle_a_plugin_restricts_cannot_be_renamed_or_deleted(db: Db) {
 
     let deleted = ctx
         .entity_access
-        .delete_bundle(&Actor::user(sam.id), &name("content"), &name("article"))
+        .delete_bundle(
+            &Actor::unattended(sam.id),
+            &name("content"),
+            &name("article"),
+        )
         .await;
     assert!(
         matches!(&deleted, Err(Error::Conflict(message)) if message.contains("guard")),
@@ -284,7 +288,7 @@ async fn v2_a_bundle_a_plugin_restricts_cannot_be_renamed_or_deleted(db: Db) {
     // A bundle no plugin names is renamed as before.
     let page_bundle = corlith_kernel::bundle_rename::rename_bundle(
         ctx,
-        &Actor::user(sam.id),
+        &Actor::unattended(sam.id),
         &name("content"),
         &name("page"),
         name("sheet"),

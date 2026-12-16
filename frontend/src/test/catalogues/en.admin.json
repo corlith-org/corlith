@@ -409,6 +409,55 @@
       },
       " seconds"
     ],
+    "admin-cards-account-link": "Account",
+    "admin-cards-audience-administrators": "also everyone who may see the people list",
+    "admin-cards-audience-own": "the account and people administrators",
+    "admin-cards-audience-public": "everyone who may see the card",
+    "admin-cards-audiences": "Who sees each field",
+    "admin-cards-audiences-help": "A field is shown only to its audience and wider ones. The display name is shown wherever the card is.",
+    "admin-cards-behind-other": "This account has not agreed to the current card settings: what they show beyond its last save stays hidden until it saves its card.",
+    "admin-cards-behind-own": "The site now shows more of cards than when you last saved yours. Nothing more of yours is shown until you save this form, which agrees to what it says.",
+    "admin-cards-behind-title": "The card settings changed",
+    "admin-cards-bylines": "Name authors on public pages",
+    "admin-cards-bylines-help": "Bylines show a public card’s display name, linked to its page. Usernames are never shown on public pages.",
+    "admin-cards-description": "What the account says about itself. Sign-in details (username, address, password, roles) are never part of it.",
+    "admin-cards-display-name": "Display name",
+    "admin-cards-display-name-help": "Shown wherever the card is: on its page and in bylines when the site uses them.",
+    "admin-cards-own-title": "Your account card",
+    "admin-cards-pages": "Public card pages",
+    "admin-cards-pages-authors": "Accounts with published content that show theirs",
+    "admin-cards-pages-chosen": "Accounts that turn theirs on",
+    "admin-cards-pages-help": "Which accounts' cards have a public page. A blocked or unconfirmed account's card is never public.",
+    "admin-cards-pages-hidden": "None (the default)",
+    "admin-cards-private-body": "Until the site makes cards public, a card is seen only by the account, people administrators, and those who may see the people list (its display name and the fields marked for them).",
+    "admin-cards-private-title": "Cards are private on this site",
+    "admin-cards-public-link": "Public page",
+    "admin-cards-public-summary": [
+      "If this card is shown publicly, everyone may see its display name and: ",
+      {
+        "v": "fields"
+      },
+      "."
+    ],
+    "admin-cards-public-summary-name": "If this card is shown publicly, everyone may see its display name only.",
+    "admin-cards-seen-by": [
+      "Seen by: ",
+      {
+        "v": "audience"
+      }
+    ],
+    "admin-cards-settings-description": "Nothing about an account is public until you choose it here and the account shows its card. What you widen here is shown on a card only once its account saves the card again.",
+    "admin-cards-settings-title": "Account cards",
+    "admin-cards-show-publicly": "Show this card publicly",
+    "admin-cards-show-publicly-help": "Its page and the fields marked public are shown to everyone.",
+    "admin-cards-shown-publicly": "Shown publicly",
+    "admin-cards-shown-publicly-help": "Only the account turns its card on; you may turn it off. Renaming a card that is shown turns it off.",
+    "admin-cards-title": [
+      "Account card of ",
+      {
+        "v": "username"
+      }
+    ],
     "admin-config-apply": "Apply import",
     "admin-config-archive": "Configuration archive",
     "admin-config-archive-description": [
@@ -2893,6 +2942,7 @@
     "admin-people-admin-role": "Administrator role",
     "admin-people-administrator": "Administrator",
     "admin-people-built-in": "Built in",
+    "admin-people-card-link": "Account card",
     "admin-people-delete-label": [
       "Delete ",
       {
@@ -2939,6 +2989,13 @@
     "admin-people-password": "Password",
     "admin-people-pending-note": "waiting for the address to be confirmed",
     "admin-people-permission": "Permission",
+    "admin-people-permission-declared": [
+      "Declared as “",
+      {
+        "v": "title"
+      },
+      "”"
+    ],
     "admin-people-permissions": "Permissions",
     "admin-people-permissions-by-role": "Permissions by role",
     "admin-people-permissions-description": "Administrator roles have every permission. Restricted permissions give significant control over the site; grant them only to trusted roles.",
@@ -4487,6 +4544,15 @@
       "By ",
       {
         "v": "owner"
+      }
+    ],
+    "site-card-description": [
+      {
+        "v": "name"
+      },
+      " on ",
+      {
+        "v": "site"
       }
     ],
     "site-entity-description": [

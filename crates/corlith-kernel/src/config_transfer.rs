@@ -198,6 +198,12 @@ pub const NAMESPACES: &[Namespace] = &[
         exact: true,
         owner: Owner::Permission(crate::search::SEARCH_ADMINISTER),
     },
+    // What of the account cards is public.
+    Namespace {
+        prefix: crate::cards::SETTINGS_DOCUMENT,
+        exact: true,
+        owner: Owner::Permission(crate::cards::CARDS_ADMINISTER),
+    },
     // Configuration translation: the overlays of each language.
     Namespace {
         prefix: corlith_entity::OVERLAY_PREFIX,

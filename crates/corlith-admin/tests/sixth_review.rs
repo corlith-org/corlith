@@ -258,7 +258,7 @@ async fn w7_a_type_level_restriction_hook_blocks_bundle_changes(db: Db) {
     // Rename: the plugin's type-level hook receives every bundle and can branch on its name.
     let renamed = corlith_kernel::bundle_rename::rename_bundle(
         ctx,
-        &Actor::user(sam.id),
+        &Actor::unattended(sam.id),
         &name("content"),
         &name("page"),
         name("sheet"),
@@ -277,7 +277,7 @@ async fn w7_a_type_level_restriction_hook_blocks_bundle_changes(db: Db) {
     }
     let deleted = ctx
         .entity_access
-        .delete_bundle(&Actor::user(sam.id), &name("content"), &name("page"))
+        .delete_bundle(&Actor::unattended(sam.id), &name("content"), &name("page"))
         .await;
     assert!(
         matches!(&deleted, Err(corlith_core::Error::Conflict(message)) if message.contains("guard")),

@@ -86,8 +86,49 @@ pub(crate) async fn write(tx: &mut Tx, name: &str, data: &Value) -> Result<()> {
     tx.execute(&upsert_statement(name, data)?).await.map(drop)
 }
 
-pub(crate) async fn remove(tx: &mut Tx, name: &str) -> Result<bool> {
+/// Remove one document and, in the same transaction, its configuration-translation overlays in
+/// every language: an overlay never outlives its original to attach to a successor of the same
+/// name (seventeenth review H7).
+/// Remove one document only, its overlays left for the caller: a move to another name, whose
+/// overlays the bundle rename carries ([`ConfigStore::rename_bundle`]).
+pub(crate) async fn remove_moved(tx: &mut Tx, name: &str) -> Result<bool> {
     Ok(tx.execute(&delete_statement(name)).await? > 0)
+}
+
+pub(crate) async fn remove(tx: &mut Tx, name: &str) -> Result<bool> {
+    let removed = tx.execute(&delete_statement(name)).await? > 0;
+    let overlays: Vec<(String,)> = tx
+        .fetch_all(&overlay_names_statement(tx.backend())?)
+        .await?;
+    for overlay in overlays_of(name, overlays) {
+        tx.execute(&delete_statement(&overlay)).await?;
+    }
+    Ok(removed)
+}
+
+/// `SELECT name FROM config` of every overlay document.
+fn overlay_names_statement(backend: Backend) -> Result<SelectStatement> {
+    Ok(Query::select()
+        .column("name")
+        .from("config")
+        .and_where(starts_with(
+            backend,
+            "name",
+            crate::config_translation::OVERLAY_PREFIX,
+        )?)
+        .to_owned())
+}
+
+/// Of overlay document names `found`, those translating document `name`.
+fn overlays_of(name: &str, found: Vec<(String,)>) -> Vec<String> {
+    found
+        .into_iter()
+        .map(|(overlay,)| overlay)
+        .filter(|overlay| {
+            crate::config_translation::overlay_target(overlay)
+                .is_some_and(|(_, original)| original == name)
+        })
+        .collect()
 }
 
 /// What a secret document's value is replaced with when it leaves the server, and the
@@ -164,6 +205,13 @@ pub trait ConfigSchema: Send + Sync + Debug {
     /// schema adds is never left untranslatable by omission; a document without
     /// human-readable text answers with none.
     fn translatable(&self, name: &str, data: &Value) -> Vec<crate::TranslatableText>;
+
+    /// Whether the stored document `name` is never deleted (a type's one fixed bundle):
+    /// [`ConfigStore::delete`] refuses it, and an import whose documents lack it keeps it
+    /// (an export taken before the document existed imports cleanly; eighteenth review J6).
+    fn kept(&self, _name: &str) -> bool {
+        false
+    }
 }
 
 /// A bundle being renamed: `entity_type`'s bundle `from` becomes `to`.
@@ -324,6 +372,14 @@ impl ConfigStore {
             .collect()
     }
 
+    /// Whether document `name` is never deleted ([`ConfigSchema::kept`]): the one check every
+    /// path that deletes documents asks.
+    pub fn is_kept(&self, name: &str) -> bool {
+        self.schemas_for(name)
+            .iter()
+            .any(|schema| schema.kept(name))
+    }
+
     /// Problems with `data` as document `name` under every matching schema.
     pub fn validate_document(
         &self,
@@ -369,10 +425,25 @@ impl ConfigStore {
             .map(drop)
     }
 
-    /// Remove a document; `false` if it did not exist.
+    /// Remove a document; `false` if it did not exist. Its configuration-translation overlays
+    /// go with it (seventeenth review H7): on a transaction's handle, in that transaction.
     pub async fn delete(&self, name: &str) -> Result<bool> {
         validate_config_name(name)?;
-        Ok(self.db.execute(&delete_statement(name)).await? > 0)
+        if self.is_kept(name) {
+            return Err(Error::conflict(
+                corlith_core::Text::from(corlith_core::msg!("entity-config-kept", name = name))
+                    .current(),
+            ));
+        }
+        let removed = self.db.execute(&delete_statement(name)).await? > 0;
+        let overlays: Vec<(String,)> = self
+            .db
+            .fetch_all(&overlay_names_statement(self.db.backend())?)
+            .await?;
+        for overlay in overlays_of(name, overlays) {
+            self.db.execute(&delete_statement(&overlay)).await?;
+        }
+        Ok(removed)
     }
 
     /// Inside a bundle rename (on its transaction's handle): rewrite every document a
@@ -395,7 +466,8 @@ impl ConfigStore {
                 };
                 self.set(&renamed, &new_data).await?;
                 if renamed != name {
-                    self.delete(&name).await?;
+                    // Moved, not deleted: its overlays are carried below.
+                    self.db.execute(&delete_statement(&name)).await?;
                 }
                 written.push(renamed.clone());
                 rewritten.insert(
@@ -552,7 +624,7 @@ impl ConfigStore {
         }
         summary.deleted = existing
             .keys()
-            .filter(|name| !incoming.contains_key(*name))
+            .filter(|name| !incoming.contains_key(*name) && !self.is_kept(name))
             .cloned()
             .collect();
         let plan = ImportPlan {

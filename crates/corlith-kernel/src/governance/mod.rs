@@ -111,6 +111,8 @@ use crate::context::AppContext;
 pub mod api_tokens;
 pub mod audit;
 pub mod plugins;
+#[cfg(test)]
+mod step_up_coverage;
 pub mod two_step;
 
 pub use audit::{
@@ -534,6 +536,7 @@ pub const SITE_KEY_RESET: &str = "site.key_reset";
 /// two-step key, every API token for the token key. Audited [`SITE_KEY_RESET`]. Returns how
 /// many accounts or tokens were affected.
 pub async fn reset_site_key(ctx: &AppContext, actor: &Actor, which: SiteKeyName) -> Result<u64> {
+    require_step_up(actor)?;
     if !actor.is_operator() {
         return Err(Error::access_denied(said(no_authority())));
     }
@@ -716,6 +719,80 @@ where
         outcome,
     )
     .await
+}
+
+/// A change to someone else's account that is not authority itself (its account card,
+/// `crate::cards`), held to the rules of people changes: the acting session's step-up
+/// ([`require_step_up`]), `user.administer`, and the takeover rule (a limited actor changes
+/// only accounts whose every role it covers). Checked under the lock and audited as `action`
+/// on `account`, before ("attempted") and after ("completed" or "failed") `operation`, which
+/// runs outside the lock (an entity write cannot join the gate's transaction). The checks
+/// run again under the lock after it: if the authority changed meanwhile (the actor lost
+/// `user.administer`, or the account gained a role the actor does not cover), the record
+/// says so (`authority_changed`) and the caller gets the refusal, though the change was
+/// written (eighteenth review J8).
+pub async fn run_account_action<T, F, Fut>(
+    ctx: &AppContext,
+    actor: &Actor,
+    action: &str,
+    account: Uuid,
+    intent: Value,
+    operation: F,
+    outcome: impl FnOnce(&T) -> Value,
+) -> Result<T>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = Result<T>>,
+{
+    require_step_up(actor)?;
+    let lock = ctx.governance.lock().await?;
+    let target = lock.users.get(account).await?;
+    lock.require(actor, USER_ADMINISTER).await?;
+    let plan = Plan::current(&lock).await?;
+    let authority = authority(&lock, &plan, actor).await?;
+    guard_account(&lock, &plan, &authority, actor, target.id).await?;
+    lock.record(
+        actor,
+        action,
+        Target::user(&target),
+        phased("attempted", &intent, None),
+    )
+    .await?;
+    lock.release().await?;
+    let done = operation().await;
+    let lock = ctx.governance.lock().await?;
+    let still = async {
+        let target = lock.users.get(account).await?;
+        lock.require(actor, USER_ADMINISTER).await?;
+        let plan = Plan::current(&lock).await?;
+        let now = self::authority(&lock, &plan, actor).await?;
+        guard_account(&lock, &plan, &now, actor, target.id).await
+    }
+    .await;
+    let (done, summary) = match (done, still) {
+        (Ok(value), Err(refused)) => {
+            let mut outcome = outcome(&value);
+            if let Value::Object(map) = &mut outcome {
+                map.insert("authority_changed".to_owned(), Value::Bool(true));
+            }
+            (Err(refused), phased("completed", &intent, Some(outcome)))
+        }
+        (done, _) => {
+            let summary = match &done {
+                Ok(value) => phased("completed", &intent, Some(outcome(value))),
+                Err(error) => phased(
+                    "failed",
+                    &intent,
+                    Some(json!({ "error": truncate(&error.to_string(), 200) })),
+                ),
+            };
+            (done, summary)
+        }
+    };
+    lock.record(actor, action, Target::user(&target), summary)
+        .await?;
+    lock.release().await?;
+    done
 }
 
 /// [`run_job_action`] for files and media (`crate::media`): audited as `action` on the file
@@ -911,6 +988,23 @@ enum ActorKind {
     TokenHolder,
 }
 
+/// How the account acting for a change is present (seventeenth review H3). Stated by whoever
+/// builds the actor; an actor that states nothing is held to a session's rule, so a request path
+/// that forgets its origin is refused rather than exempt.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Bearer {
+    /// Not stated: treated as a session that has not stepped up ([`require_step_up`] refuses).
+    #[default]
+    Unstated,
+    /// A signed-in browser session.
+    Session,
+    /// An API token: it can never step up, so it makes no privileged change.
+    Token,
+    /// No one is present and nothing can be stolen: a job, a schedule, or code given an
+    /// account's authority to act with ([`Actor::unattended`]). Never a request path.
+    Unattended,
+}
+
 /// Where a request-path change came from, as the audit log records it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Origin {
@@ -923,6 +1017,8 @@ pub struct Origin {
     /// ([`Actor::with_step_up`]). Privileged changes through a session need it
     /// ([`require_step_up`]; sixteenth review G4).
     pub stepped_up: bool,
+    /// How the acting account is present.
+    pub bearer: Bearer,
 }
 
 impl Origin {
@@ -942,13 +1038,26 @@ pub struct Actor {
 }
 
 impl Actor {
-    /// A signed-in user acting through the admin interface.
+    /// A signed-in user acting through the admin interface. Its origin is unstated until
+    /// [`from_origin`](Self::from_origin) gives it one, and [`require_step_up`] treats it as a
+    /// session that has not stepped up: a request path uses `Principal::actor`, and code with no
+    /// one present says so with [`unattended`](Self::unattended).
     pub fn user(id: Uuid) -> Self {
         Self {
             kind: ActorKind::User(id),
             source: Source::Admin,
             origin: Origin::default(),
         }
+    }
+
+    /// Account `id`'s authority used by code with no one present: a job, a schedule, a fixture.
+    /// It needs no step-up (there is no session to steal) and must never be built on a request
+    /// path, whose actor is the request's principal with its origin (`Principal::actor`).
+    pub fn unattended(id: Uuid) -> Self {
+        Self::user(id).from_origin(Origin {
+            bearer: Bearer::Unattended,
+            ..Origin::default()
+        })
     }
 
     /// The request's principal (anonymous visitors have no authority).
@@ -1078,16 +1187,22 @@ pub const STEP_UP_FIELD: &str = "step_up";
 pub const STEP_UP_NEEDED: &str = "Confirm it is you (your password, and a code from your \
                                   authenticator app if you use one) to make this change.";
 
-/// Refuse a privileged change made through a signed-in session unless its account confirmed
-/// it is itself recently: a session alone — a stolen one — creates no account, changes no
-/// account's credentials or roles and confers no authority (sixteenth review G4). The command
-/// line, the installer and code acting without a session need none (they are not a session's
-/// bearer). Errors keyed [`STEP_UP_FIELD`].
+/// Refuse a privileged change made by an account unless it confirmed it is itself recently: a
+/// session alone — a stolen one — creates or deletes no account, changes no account's
+/// credentials or roles, confers no authority, runs no new plugin code and rewords nothing the
+/// interface says (sixteenth review G4, seventeenth review H3). The command line, the installer
+/// and plugins are no account. An account's authority used with no one present is exempt only
+/// when stated ([`Actor::unattended`]): an actor whose origin is unstated is refused like a
+/// session, and an API token (which cannot step up) is refused. Errors keyed [`STEP_UP_FIELD`].
 pub fn require_step_up(actor: &Actor) -> Result<()> {
-    if actor.user_id().is_some() && actor.origin.session.is_some() && !actor.origin.stepped_up {
-        return Err(Error::invalid(STEP_UP_FIELD, step_up_needed()));
+    let exempt = actor.user_id().is_none()
+        || actor.origin.stepped_up
+        || actor.origin.bearer == Bearer::Unattended;
+    if exempt {
+        Ok(())
+    } else {
+        Err(Error::invalid(STEP_UP_FIELD, step_up_needed()))
     }
-    Ok(())
 }
 
 /// What an actor may do, read under the lock (or, for reads such as an export, now).
@@ -2116,6 +2231,9 @@ pub async fn update_user(
     if user.status == UserStatus::Blocked {
         discard_working_copies(ctx, user.id).await;
     }
+    if user.status != target.status {
+        crate::cards::account_status_changed(ctx, user.id).await;
+    }
     Ok(user)
 }
 
@@ -2166,6 +2284,7 @@ pub async fn set_user_status(
     if user.status == UserStatus::Blocked {
         discard_working_copies(ctx, user.id).await;
     }
+    crate::cards::account_status_changed(ctx, user.id).await;
     Ok(user)
 }
 
@@ -2180,6 +2299,7 @@ async fn discard_working_copies(ctx: &AppContext, id: Uuid) {
 /// Replace an account's password (checked against the policy). Ends its sessions and
 /// voids its tokens.
 pub async fn set_password(ctx: &AppContext, actor: &Actor, id: Uuid, password: &str) -> Result<()> {
+    require_step_up(actor)?;
     let prepared = match ctx.users.get(id).await {
         Ok(account) => {
             prepare_password(ctx, actor, password, &account.username, &account.email).await
@@ -2218,6 +2338,7 @@ pub async fn set_password(ctx: &AppContext, actor: &Actor, id: Uuid, password: &
 
 /// Delete an account; returns it as it was.
 pub async fn delete_user(ctx: &AppContext, actor: &Actor, id: Uuid) -> Result<User> {
+    require_step_up(actor)?;
     let lock = ctx.governance.lock().await?;
     let g = &lock;
     let target = g.users.get(id).await?;
@@ -2237,6 +2358,9 @@ pub async fn delete_user(ctx: &AppContext, actor: &Actor, id: Uuid) -> Result<Us
     }
     plan.keeps_role_administration(g, &before, None).await?;
     g.users.delete(&g.witness(), target.id).await?;
+    // The account's card is nobody's from this commit (eighteenth review J7); its row is
+    // deleted after it.
+    let card = crate::cards::unlink(&g.db(), target.id).await?;
     g.record(
         actor,
         "user.delete",
@@ -2246,6 +2370,7 @@ pub async fn delete_user(ctx: &AppContext, actor: &Actor, id: Uuid) -> Result<Us
     .await?;
     lock.release().await?;
     discard_working_copies(ctx, target.id).await;
+    crate::cards::account_deleted(ctx, card).await;
     Ok(target)
 }
 
@@ -3129,6 +3254,45 @@ mod tests {
         let mut errors = ValidationErrors::new();
         check_assignable(&roles, &["editor".into(), "anonymous".into()], &mut errors);
         assert_eq!(errors.get("roles").len(), 1);
+    }
+
+    #[test]
+    fn require_step_up_refuses_a_user_actor_without_origin() {
+        let id = Uuid::now_v7();
+        let refused = |actor: &Actor| matches!(require_step_up(actor), Err(Error::Validation(errors)) if !errors.get(STEP_UP_FIELD).is_empty());
+        // An account's actor that states nothing is held to a session's rule (seventeenth
+        // review H3): a request path that forgets its origin is refused, never exempt.
+        assert!(refused(&Actor::user(id)));
+        let session = Origin {
+            session: Some("digest".to_owned()),
+            bearer: Bearer::Session,
+            ..Origin::default()
+        };
+        assert!(refused(&Actor::user(id).from_origin(session.clone())));
+        // An origin without a session states nothing either.
+        assert!(refused(&Actor::user(id).from_origin(Origin::default())));
+        let token = Origin {
+            bearer: Bearer::Token,
+            ..Origin::default()
+        };
+        assert!(refused(&Actor::user(id).from_origin(token)));
+        // A stepped-up session, code with no one present said so, and actors that are no
+        // account pass.
+        let stepped_up = Origin {
+            stepped_up: true,
+            ..session
+        };
+        assert!(!refused(&Actor::user(id).from_origin(stepped_up)));
+        assert!(!refused(&Actor::unattended(id)));
+        assert!(!refused(&Actor::operator()));
+        assert!(!refused(&Actor::system()));
+        assert!(!refused(&Actor::plugin(
+            MachineName::new("p").expect("name")
+        )));
+        // Giving an unattended actor a request's origin takes the exemption away.
+        assert!(refused(
+            &Actor::unattended(id).from_origin(Origin::default())
+        ));
     }
 
     #[test]

@@ -130,7 +130,7 @@ async fn t1_a_user_manager_cannot_take_over_a_privileged_account(db: Db) {
     let manager = user(ctx, "manager", &["manager"]).await;
     let ops = user(ctx, "ops", &["ops"]).await;
     let plain = user(ctx, "plain", &["viewer"]).await;
-    let actor = Actor::user(manager.id);
+    let actor = Actor::unattended(manager.id);
 
     // The password, with the roles unchanged (the reported attack).
     let mut takeover = change(&ops);
@@ -221,7 +221,7 @@ async fn a_limited_role_administrator_retires_only_what_it_could_assign(db: Db) 
     role(ctx, "editors", &["content.article.create", "user.view"]).await;
     role(ctx, "spare", &["user.view"]).await;
     let keeper = user(ctx, "keeper", &["keeper"]).await;
-    let actor = Actor::user(keeper.id);
+    let actor = Actor::unattended(keeper.id);
     const KEEP: [&str; 2] = ["admin.access", "role.administer"];
 
     denied(
@@ -324,11 +324,16 @@ async fn plugins_and_visitors_have_no_authority(db: Db) {
     }
     // An administrator blocked meanwhile acts with nothing.
     let second = user(ctx, "second", &["administrator"]).await;
-    governance::set_user_status(ctx, &Actor::user(root.id), second.id, UserStatus::Blocked)
-        .await
-        .expect("blocked");
+    governance::set_user_status(
+        ctx,
+        &Actor::unattended(root.id),
+        second.id,
+        UserStatus::Blocked,
+    )
+    .await
+    .expect("blocked");
     denied(
-        governance::set_password(ctx, &Actor::user(second.id), target.id, NEW_PASSWORD).await,
+        governance::set_password(ctx, &Actor::unattended(second.id), target.id, NEW_PASSWORD).await,
         NO_AUTHORITY,
     );
     assert!(ctx.roles.get("sneaky").await.is_err());
@@ -340,7 +345,7 @@ async fn plugins_and_visitors_have_no_authority(db: Db) {
 async fn n6_account_changes_through_the_gate_end_sessions(db: Db) {
     let app = app(db).await;
     let ctx = app.context();
-    let root = Actor::user(user(ctx, "root", &["administrator"]).await.id);
+    let root = Actor::unattended(user(ctx, "root", &["administrator"]).await.id);
     role(ctx, "viewer", &["user.view"]).await;
     let bob = user(ctx, "bob", &[]).await;
     let resolves = |epoch: i64| async move {
@@ -423,7 +428,7 @@ async fn changes_are_audited_atomically(db: Db) {
     .expect("created");
     let created = governance::create_user(
         ctx,
-        &Actor::user(root.id),
+        &Actor::unattended(root.id),
         UserChange {
             username: "carol".into(),
             email: "carol@example.com".into(),

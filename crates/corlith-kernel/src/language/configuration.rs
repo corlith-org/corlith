@@ -97,8 +97,16 @@ impl ConfigTranslations {
 
     /// The overlay of `original` in `code` (empty when there is none), cached until it changes
     /// (tagged with its document and the authority tag: every overlay change and every import
-    /// passes the gate, which moves that tag in its transaction).
+    /// passes the gate, which moves that tag in its transaction). Empty for the site language
+    /// and for a language the site does not have: configuration is written in the one, and the
+    /// other's translators were retired with it (seventeenth review H11).
     pub async fn overlay(&self, code: &str, original: &str) -> Result<Overlay> {
+        if !super::LanguageService::cached(&self.config, &self.bin)
+            .await?
+            .translated(code)
+        {
+            return Ok(Overlay::default());
+        }
         let document = overlay_document(code, original);
         let cached = self
             .bin
@@ -234,25 +242,28 @@ pub async fn save(
     if validate_config_name(original).is_err() || original.starts_with(OVERLAY_PREFIX) {
         return Err(Error::not_found("configuration document"));
     }
-    let settings = ctx.languages.settings().await?;
+    let texts: BTreeMap<String, String> = texts
+        .into_iter()
+        .map(|(key, text)| (key, text.trim().to_owned()))
+        .filter(|(_, text)| !text.is_empty())
+        .collect();
+    let document = overlay_document(code, original);
+    let lock = ctx.governance.lock().await?;
+    let config = ctx.config.on(lock.db());
+    // The languages as they stand under the lock: one made the site language, or removed,
+    // meanwhile takes no overlay (seventeenth review H11).
+    let settings = super::LanguageService::load(&config).await?;
     if let Some(problem) = language_problem(&settings, code) {
         return Err(Error::invalid("language", problem));
     }
-    let overlay = Overlay {
-        texts: texts
-            .into_iter()
-            .map(|(key, text)| (key, text.trim().to_owned()))
-            .filter(|(_, text)| !text.is_empty())
-            .collect(),
-    };
-    let document = overlay_document(code, original);
-    let lock = ctx.governance.lock().await?;
     let authority = lock.require(actor, &permission(code)).await?;
-    let config = ctx.config.on(lock.db());
     let Some(stored) = config.get(original).await? else {
         return Err(Error::not_found("configuration document"));
     };
     let members = config.translatable(original, &stored);
+    // Each text is recorded with the original it translates: it applies only while that
+    // original stands (seventeenth review H7, H12).
+    let overlay = Overlay::recorded(texts, &members, &stored);
     if members.is_empty() {
         return Err(Error::invalid(
             "document",
@@ -384,6 +395,7 @@ pub(crate) fn prune_export(
             let marked: std::collections::BTreeSet<&str> =
                 members.iter().map(|member| member.key.as_str()).collect();
             overlay.texts.retain(|key, _| marked.contains(key.as_str()));
+            overlay.of.retain(|key, _| marked.contains(key.as_str()));
             (!overlay.texts.is_empty())
                 .then(|| serde_json::to_value(&overlay).ok())
                 .flatten()

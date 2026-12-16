@@ -865,6 +865,15 @@ impl HookPolicy {
             return found.clone();
         }
         let segments: Vec<&str> = hook.split('.').collect();
+        // An entity type closed to plugins (account cards) has no typed hook a plugin may
+        // subscribe to (eighteenth review J1).
+        if let ["entity", entity_type, ..] = segments.as_slice()
+            && corlith_core::is_closed_entity_type(entity_type)
+        {
+            return Classification::Refused(format!(
+                "`{hook}` fires for `{entity_type}` entities, which are not available to plugins"
+            ));
+        }
         let typed = |entity_type: &str| MachineName::new(entity_type).ok().map(Data::Entity);
         let broad = |kind: &str, event: &str| {
             Classification::Refused(format!(

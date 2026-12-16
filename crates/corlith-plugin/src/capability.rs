@@ -103,6 +103,11 @@ impl FromStr for Capability {
             (Some("entity"), Some(access @ ("read" | "write")), Some(entity_type)) => {
                 let entity_type = MachineName::new(entity_type)
                     .map_err(|_| invalid("the entity type must be a machine name"))?;
+                // Account cards and any other closed type: only their own module reaches
+                // them, never a plugin (eighteenth review J1).
+                if corlith_core::is_closed_entity_type(entity_type.as_str()) {
+                    return Err(invalid("this entity type is not available to plugins"));
+                }
                 if access == "read" {
                     Self::EntityRead(entity_type)
                 } else {
@@ -255,6 +260,8 @@ mod tests {
             "entity:read:Article",
             "entity:admin:content",
             "entity:read:a:b",
+            "entity:read:card",
+            "entity:write:card",
             "http:fetch",
             "http:fetch:",
             "http:fetch:*",

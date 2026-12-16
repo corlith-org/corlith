@@ -16,6 +16,7 @@ pub enum OperationId {
     RevokeCurrentToken,
     ListUsers,
     GetUser,
+    GetCard,
     ListTypes,
     GetType,
     ListItems,
@@ -45,6 +46,7 @@ impl OperationId {
             Self::RevokeCurrentToken => "revokeCurrentToken",
             Self::ListUsers => "listUsers",
             Self::GetUser => "getUser",
+            Self::GetCard => "getCard",
             Self::ListTypes => "listTypes",
             Self::GetType => "getType",
             Self::ListItems => "listItems",
@@ -522,6 +524,20 @@ pub const OPERATIONS: &[Operation] = &[
             Code::CsrfFailed,
             Code::ValidationFailed,
         ],
+    },
+    Operation {
+        id: OperationId::GetCard,
+        method: Method::Get,
+        path: "/api/v1/cards/{id}",
+        summary: "An account card",
+        description: "An account card as the caller may see it: the fields of the audiences \
+                      the caller reaches (one's own card, people administrators, or a card \
+                      the site made public). Anything else is not found, alike.",
+        needs_account: false,
+        params: &[path("id", "uuid", "The card's id (not the account's).")],
+        request: None,
+        success: (200, Some("Card")),
+        errors: &[Code::NotFound],
     },
     Operation {
         id: OperationId::GetFile,

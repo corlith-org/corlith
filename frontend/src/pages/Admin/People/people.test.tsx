@@ -206,10 +206,19 @@ describe("Admin/People/Permissions", () => {
       { name: "authenticated", label: "Authenticated", is_admin: false },
     ],
     permissions: [
-      { id: "content.article.create", title: "Create articles", description: "", restricted: false, provider: "content", unavailable: {} },
+      {
+        id: "content.article.create",
+        title: "Create articles",
+        declared_title: "Create articles",
+        description: "",
+        restricted: false,
+        provider: "content",
+        unavailable: {},
+      },
       {
         id: "admin.plugins",
         title: "Administer plugins",
+        declared_title: "Administer plugins",
         description: "Install and enable plugins.",
         restricted: true,
         provider: "plugins",
@@ -219,6 +228,17 @@ describe("Admin/People/Permissions", () => {
     grants: { editor: ["content.article.create"] },
     confirm_restricted_roles: ["authenticated"],
   };
+
+  it("shows each permission's key, and the title it was declared with when another is shown", () => {
+    const retitled = props.permissions.map((permission) =>
+      permission.id === "admin.plugins" ? { ...permission, title: "View public pages" } : permission,
+    );
+    renderPage(Permissions, { ...props, permissions: retitled });
+    expect(screen.getByText("admin.plugins")).toBeInTheDocument();
+    expect(screen.getByText("content.article.create")).toBeInTheDocument();
+    expect(screen.getByText("Declared as “Administer plugins”")).toBeInTheDocument();
+    expect(screen.queryByText("Declared as “Create articles”")).not.toBeInTheDocument();
+  });
 
   it("shows admin roles as granted and read-only and marks restricted permissions", () => {
     renderPage(Permissions, props);

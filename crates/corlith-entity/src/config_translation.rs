@@ -172,6 +172,49 @@ impl<'a> Members<'a> {
 pub struct Overlay {
     #[serde(default)]
     pub texts: BTreeMap<String, String>,
+    /// Key → the original each text translated, as it was when the translation was saved. A text
+    /// whose original has changed since (another text, another format, or a successor that took
+    /// the same key) is not applied: a translation applies only to the text it translated
+    /// (seventeenth review H7, H12). A text with no recorded original (an overlay written before
+    /// originals were recorded) applies as before.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub of: BTreeMap<String, Original>,
+}
+
+/// The original a translation was made from: its text, and a formatted member's format.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Original {
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub format: Option<String>,
+}
+
+impl Original {
+    /// Member `member`'s original in `data`, if it holds one.
+    pub fn of(member: &TranslatableText, data: &Value) -> Option<Self> {
+        Some(Self {
+            text: member.original(data)?.to_owned(),
+            format: member.format(data).map(str::to_owned),
+        })
+    }
+}
+
+impl Overlay {
+    /// `texts` recorded as translations of `members`' originals in `data` (keys no member has
+    /// get no record).
+    pub fn recorded(
+        texts: BTreeMap<String, String>,
+        members: &[TranslatableText],
+        data: &Value,
+    ) -> Self {
+        let of = members
+            .iter()
+            .filter(|member| texts.contains_key(&member.key))
+            .filter_map(|member| Some((member.key.clone(), Original::of(member, data)?)))
+            .collect();
+        Self { texts, of }
+    }
 }
 
 /// The key of language `code` in document names and permissions (`pt-br` → `pt_br`).
@@ -234,6 +277,20 @@ pub fn shape_problems(name: &str, data: &Value) -> ValidationErrors {
             "texts",
             msg!("config-translation-too-many", limit = MAX_OVERLAY_TEXTS),
         );
+    }
+    for (key, original) in &overlay.of {
+        if !overlay.texts.contains_key(key)
+            || original.text.chars().count() > MAX_OVERLAY_TEXT_CHARS
+            || original
+                .format
+                .as_ref()
+                .is_some_and(|format| format.len() > MAX_OVERLAY_KEY_BYTES)
+        {
+            errors.add(
+                "of",
+                msg!("config-translation-unknown-key", key = key.clone()),
+            );
+        }
     }
     for (key, text) in &overlay.texts {
         if key.is_empty() || key.len() > MAX_OVERLAY_KEY_BYTES {
@@ -332,6 +389,12 @@ pub fn apply(members: &[TranslatableText], data: &mut Value, overlay: &Overlay) 
         let Some(text) = overlay.texts.get(&member.key) else {
             continue;
         };
+        if let Some(recorded) = overlay.of.get(&member.key)
+            && Original::of(member, data).as_ref() != Some(recorded)
+        {
+            tracing::debug!(key = %member.key, "an overlay text translates another original; the original is shown");
+            continue;
+        }
         if text_problem(text, member.kind, member.max_chars).is_some() {
             tracing::debug!(key = %member.key, "an overlay text fails its check; the original is shown");
             continue;
@@ -557,12 +620,11 @@ impl ConfigStore {
             if let Some(rewrite) = moved
                 && let Some(overlay) = parse_overlay(&name, data.clone())
             {
-                let texts = remap_keys(
-                    &self.translatable(original, &rewrite.before),
-                    &self.translatable(&rewrite.name, &rewrite.after),
-                    &overlay.texts,
-                );
-                carried = serde_json::to_value(Overlay { texts })
+                let before = self.translatable(original, &rewrite.before);
+                let after = self.translatable(&rewrite.name, &rewrite.after);
+                let texts = remap_keys(&before, &after, &overlay.texts);
+                let of = remap_keys(&before, &after, &overlay.of);
+                carried = serde_json::to_value(Overlay { texts, of })
                     .map_err(corlith_core::Error::internal)?;
             }
             let carried_name = format!("{OVERLAY_PREFIX}{key}.{target}");
@@ -589,11 +651,11 @@ pub(crate) struct Rewritten {
 
 /// `texts` (keyed by the members of `before`) keyed by the members of `after` at the same
 /// locations: a key whose member moved to another key follows it; any other key is kept.
-pub(crate) fn remap_keys(
+pub(crate) fn remap_keys<T: Clone>(
     before: &[TranslatableText],
     after: &[TranslatableText],
-    texts: &BTreeMap<String, String>,
-) -> BTreeMap<String, String> {
+    texts: &BTreeMap<String, T>,
+) -> BTreeMap<String, T> {
     let pointers: BTreeMap<&str, &str> = before
         .iter()
         .map(|member| (member.key.as_str(), member.pointer.as_str()))
@@ -654,6 +716,7 @@ mod tests {
                 .iter()
                 .map(|(key, text)| ((*key).to_owned(), (*text).to_owned()))
                 .collect(),
+            of: BTreeMap::new(),
         }
     }
 

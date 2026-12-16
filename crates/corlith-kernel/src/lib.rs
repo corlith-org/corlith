@@ -60,6 +60,7 @@ mod app;
 pub mod assistant;
 pub mod body_limit;
 pub mod bundle_rename;
+pub mod cards;
 pub mod client;
 pub mod composition;
 pub mod config_transfer;

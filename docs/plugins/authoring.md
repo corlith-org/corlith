@@ -290,6 +290,13 @@ carries and what a handler's reply can do. The rule (enforced in one place,
   `settings`) may not change,
   and `entity.<type>.load` may not add, drop or reorder entities. A reply that tries is
   refused (through a vetoing hook, that fails the operation).
+- **Account cards** (`entity.card.*`, with `entity:read:card`): a card's payloads carry the
+  card — its id, its title (the display name), `owner_id` (the account's id) and the fields
+  the site defined for cards — and nothing of the account itself: no username, address,
+  password, status, roles or two-step state, which never leave the authority tables. A
+  plugin granted `entity:read:card` reads every card's fields whatever their audience (the
+  capability is the site's decision); `entity:write:card` lets it change card fields, never
+  the account.
 - Displaying and editing items have three entity events of their own (see
   `docs/ARCHITECTURE.md`, "Display"): `entity.<type>[.<bundle>].view_fields` (*collect*: reply
   `{"hidden": ["field", …]}` to hide fields from the viewer; a failure hides every field; for a

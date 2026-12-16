@@ -241,8 +241,12 @@ pub async fn permissions(
                     ))
                 })
                 .collect();
+            // The title shown may come from a catalogue or an override; what was declared (the
+            // manifest's or the framework's English, which the install review showed) is shown
+            // beside it, with the permission's key (seventeenth review H6).
             json!({
-                "id": p.id, "title": p.title, "description": p.description,
+                "id": p.id, "title": p.title, "declared_title": p.title.as_str(),
+                "description": p.description,
                 "restricted": p.restricted, "provider": p.provider,
                 "unavailable": unavailable,
             })

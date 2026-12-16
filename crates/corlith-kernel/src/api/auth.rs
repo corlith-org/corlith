@@ -132,6 +132,7 @@ pub(crate) async fn authenticate(
                 ip,
                 session: None,
                 stepped_up: false,
+                bearer: crate::governance::Bearer::Token,
             },
         };
         return Ok((request, caller));
@@ -169,6 +170,11 @@ pub(crate) async fn authenticate(
             .and_then(Session::id)
             .map(|id| Origin::session_digest(&id.to_string())),
         stepped_up: false,
+        bearer: if session.is_some() {
+            crate::governance::Bearer::Session
+        } else {
+            crate::governance::Bearer::Unstated
+        },
     };
     Ok((
         Request::from_parts(parts, body),

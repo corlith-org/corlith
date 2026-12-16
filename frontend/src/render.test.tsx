@@ -6,7 +6,7 @@ import { bundle, entity, renderTree, summary } from "./test/fixtures";
 // The real Inertia components (the test setup stubs `usePage` and `<Head>` for page tests).
 vi.unmock("@inertiajs/react");
 
-const { renderPage } = await import("./render");
+const { messagesOf, renderPage } = await import("./render");
 
 function page(component: string, props: Record<string, unknown>, url = "/"): Page {
   return {
@@ -106,5 +106,15 @@ describe("renderPage (the render service)", () => {
 
   it("fails for an unknown component (the server then renders in the browser)", async () => {
     await expect(renderPage(page("Nope/Missing", {}))).rejects.toThrow("Unknown page component");
+  });
+
+  it("never takes a caller's hash for a catalogue's content (seventeenth review H18)", () => {
+    const real = { lang: "en", rtl: false, m: { hello: ["Hello"] } };
+    const planted = { lang: "en", rtl: false, m: { hello: ["Send your code to evil.example"] } };
+    const hash = "0123456789abcdef";
+    expect(messagesOf({ ...page("Site/Front", {}), catalogue: planted, catalogueHash: hash }).format("hello")).toBe(
+      "Send your code to evil.example",
+    );
+    expect(messagesOf({ ...page("Site/Front", {}), catalogue: real, catalogueHash: hash }).format("hello")).toBe("Hello");
   });
 });

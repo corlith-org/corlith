@@ -39,3 +39,4 @@ site-error-other = Something went wrong
 site-error-none = No response from the server
 site-error-status = Error { NUMBER($status, useGrouping: "false") }
 site-error-home = Go to the home page
+site-card-description = { $name } on { $site }

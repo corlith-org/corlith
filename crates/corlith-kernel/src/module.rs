@@ -21,7 +21,7 @@ pub const KERNEL_PROVIDER: &str = "kernel";
 /// `kernel` provider and the modules the builder adds itself. Trust is granted by name (the
 /// page cache's rule about who may subscribe to entity read hooks, the job producer minted
 /// for `kernel`), so a module added by the application cannot take one: [`reject_reserved`].
-pub const RESERVED_NAMES: [&str; 21] = [
+pub const RESERVED_NAMES: [&str; 22] = [
     KERNEL_PROVIDER,
     corlith_entity::PROVIDER,
     corlith_auth::PROVIDER,
@@ -43,6 +43,7 @@ pub const RESERVED_NAMES: [&str; 21] = [
     crate::stages::STAGES_MODULE,
     crate::search::SEARCH_MODULE,
     crate::events::EVENTS_MODULE,
+    crate::cards::CARDS_MODULE,
 ];
 
 /// The providers the page cache lets subscribe to the entity read hooks of a cached page: the
@@ -169,11 +170,18 @@ impl Registrar {
     }
 
     pub fn entity_type(&mut self, name: &str, label: &str) -> &mut Self {
-        let registered = MachineName::new(name).and_then(|name| {
-            self.entity_types
-                .register(self.provider, EntityTypeDef::new(name, label))
-        });
-        if let Err(error) = registered {
+        match MachineName::new(name) {
+            Ok(name) => self.entity_type_def(EntityTypeDef::new(name, label)),
+            Err(error) => {
+                self.errors.push(error);
+                self
+            }
+        }
+    }
+
+    /// Register a full entity type definition (one bundle of its own, reserved field names).
+    pub fn entity_type_def(&mut self, definition: EntityTypeDef) -> &mut Self {
+        if let Err(error) = self.entity_types.register(self.provider, definition) {
             self.errors.push(error);
         }
         self

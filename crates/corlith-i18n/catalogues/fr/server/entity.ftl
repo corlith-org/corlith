@@ -34,6 +34,9 @@ entity-translation-language-in-use = l’élément a une traduction dans cette l
 ### Définitions de types de contenu.
 
 entity-bundle-rename-same = le nouveau nom est le nom actuel
+entity-bundle-single = les éléments `{ $entity_type }` n’ont qu’un type qui leur est propre ; un autre ne peut pas être créé
+entity-bundle-fixed = le type des éléments `{ $entity_type }` ne peut être ni supprimé ni renommé
+entity-bundle-field-reserved = `{ $name }` est un nom réservé pour ce genre d’élément
 entity-bundle-order-invalid = le nouvel ordre doit nommer chaque champ exactement une fois
 entity-bundle-field-duplicate = nom de champ en double
 entity-bundle-field-type-fixed = le type d’un champ existant ne peut pas changer ; supprimez-le et ajoutez-le de nouveau
@@ -64,3 +67,4 @@ entity-field-must-be-entity-id = doit être un identifiant d’entité (UUID)
 entity-field-format-twice = le format autorisé `{ $format }` est listé deux fois
 entity-field-formatted-shape = doit être un objet avec le texte dans `value` et le nom d’un format de texte dans `format`
 entity-field-format-not-offered = le format de texte `{ $format }` n’est pas proposé pour ce champ
+entity-config-kept = le document `{ $name }` n’est jamais supprimé

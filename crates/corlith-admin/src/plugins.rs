@@ -637,6 +637,11 @@ pub async fn install(
     let installed = governance::plugins::install(&ctx, &principal.actor(), &package)
         .await
         .map_err(|error| match error {
+            // The step-up the change needs is asked for by the admin's dialog, not shown on
+            // the package.
+            Error::Validation(errors) if !errors.get(governance::STEP_UP_FIELD).is_empty() => {
+                Error::Validation(errors)
+            }
             Error::Validation(errors) => {
                 let messages: Vec<String> = errors
                     .iter()
@@ -1101,6 +1106,7 @@ pub async fn save_settings(
 fn keep_password(field: &str, message: &str) -> (String, String) {
     let field = if field == governance::plugins::PASSWORD_FIELD
         || field == governance::plugins::ACKNOWLEDGE_FIELD
+        || field == governance::STEP_UP_FIELD
     {
         field
     } else {

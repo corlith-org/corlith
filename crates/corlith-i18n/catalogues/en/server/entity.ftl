@@ -33,6 +33,9 @@ entity-translation-language-in-use = the item has a translation in this language
 ### Bundle definitions.
 
 entity-bundle-rename-same = the new name is the current name
+entity-bundle-single = `{ $entity_type }` items have one bundle of their own; another cannot be created
+entity-bundle-fixed = the bundle of `{ $entity_type }` items cannot be deleted or renamed
+entity-bundle-field-reserved = `{ $name }` is a reserved name for this kind of item
 entity-bundle-order-invalid = the new order must name every field exactly once
 entity-bundle-field-duplicate = duplicate field name
 entity-bundle-field-type-fixed = the type of an existing field cannot change; remove and re-add it
@@ -63,3 +66,4 @@ entity-field-must-be-entity-id = must be an entity id (UUID)
 entity-field-format-twice = allowed format `{ $format }` is listed twice
 entity-field-formatted-shape = must be an object with the text as `value` and a text format name as `format`
 entity-field-format-not-offered = the text format `{ $format }` is not offered for this field
+entity-config-kept = the document `{ $name }` is never deleted

@@ -163,6 +163,15 @@
         "v": "owner"
       }
     ],
+    "site-card-description": [
+      {
+        "v": "name"
+      },
+      " on ",
+      {
+        "v": "site"
+      }
+    ],
     "site-entity-description": [
       {
         "v": "bundle"

@@ -123,7 +123,7 @@ async fn z5_moving_escape_text_before_markdown_needs_full_authority(db: Db) {
     let app = app(db).await;
     let ctx = app.context();
     role(ctx, "typesetter", &["admin.access", TEXT_ADMINISTER]).await;
-    let typesetter = Actor::user(user(ctx, "tess", &["typesetter"]).await.id);
+    let typesetter = Actor::unattended(user(ctx, "tess", &["typesetter"]).await.id);
     let markdown = FilterConfig::Markdown {
         raw_html: RawHtml::Escape,
         tables: false,
@@ -170,7 +170,7 @@ async fn z5_delete_then_recreate_does_not_launder_a_widening_and_grants_are_reti
     let app = app(db).await;
     let ctx = app.context();
     role(ctx, "typesetter", &["admin.access", TEXT_ADMINISTER]).await;
-    let typesetter = Actor::user(user(ctx, "tess", &["typesetter"]).await.id);
+    let typesetter = Actor::unattended(user(ctx, "tess", &["typesetter"]).await.id);
     assert!(
         grants_of(ctx, "authenticated")
             .await
@@ -270,7 +270,7 @@ async fn z6_another_instance_refuses_grants_a_format_change_made_restricted(db: 
         &["admin.access", "role.administer", "text.format.basic.use"],
     )
     .await;
-    let granter = Actor::user(user(two.context(), "gina", &["granter"]).await.id);
+    let granter = Actor::unattended(user(two.context(), "gina", &["granter"]).await.id);
     role(two.context(), "editors", &[]).await;
     let refused = governance::save_grants(
         two.context(),

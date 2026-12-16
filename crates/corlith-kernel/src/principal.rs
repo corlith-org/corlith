@@ -13,7 +13,7 @@ use corlith_http::session::{self, Session};
 use tokio::sync::OnceCell;
 
 use crate::context::AppContext;
-use crate::governance::Origin;
+use crate::governance::{Bearer, Origin};
 
 /// The acting principal of the current request.
 ///
@@ -61,6 +61,11 @@ where
                 .and_then(Session::id)
                 .map(|id| Origin::session_digest(&id.to_string())),
             stepped_up,
+            bearer: if session.is_some() {
+                Bearer::Session
+            } else {
+                Bearer::Unstated
+            },
         };
         Ok(Self(principal, origin))
     }

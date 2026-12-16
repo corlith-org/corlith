@@ -234,8 +234,12 @@ pub struct EntitySummary {
     pub bundle: String,
     pub title: String,
     pub published: bool,
-    /// Owner username.
+    /// Owner username (admin pages); on public pages the author's byline name or nothing
+    /// (`corlith_kernel::cards::bylines`: never the username).
     pub owner: Option<String>,
+    /// The author's public card page (public pages with bylines only).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub owner_url: Option<String>,
     pub updated_at: DateTime<Utc>,
 }
 
@@ -277,6 +281,7 @@ fn summary(entity: &Entity, owners: &BTreeMap<Uuid, String>) -> EntitySummary {
         title: entity.title.clone(),
         published: entity.status,
         owner: entity.owner_id.and_then(|id| owners.get(&id).cloned()),
+        owner_url: None,
         updated_at: entity.updated_at,
     }
 }
@@ -298,6 +303,42 @@ pub async fn entity_views(ctx: &AppContext, entities: &[Entity]) -> Result<Vec<E
             langcode: entity.langcode.clone(),
         })
         .collect())
+}
+
+/// [`entity_views`] for public pages: the owner is named by its byline only (a public card's
+/// display name and page, while the site shows bylines), never by its username.
+pub async fn public_entity_views(ctx: &AppContext, entities: &[Entity]) -> Result<Vec<EntityView>> {
+    let owners: Vec<Uuid> = entities.iter().filter_map(|e| e.owner_id).collect();
+    let bylines = corlith_kernel::cards::bylines(ctx, &owners).await?;
+    let names: BTreeMap<Uuid, String> = bylines
+        .iter()
+        .map(|(account, byline)| (*account, byline.name.clone()))
+        .collect();
+    Ok(entities
+        .iter()
+        .map(|entity| {
+            let mut summary = summary(entity, &names);
+            summary.owner_url = entity
+                .owner_id
+                .and_then(|owner| bylines.get(&owner))
+                .map(|byline| byline.url.clone());
+            EntityView {
+                summary,
+                revision_id: entity.revision_id,
+                created_at: entity.created_at,
+                fields: entity.fields.clone(),
+                langcode: entity.langcode.clone(),
+            }
+        })
+        .collect())
+}
+
+/// [`public_entity_views`] of one item.
+pub async fn public_entity_view(ctx: &AppContext, entity: &Entity) -> Result<EntityView> {
+    public_entity_views(ctx, std::slice::from_ref(entity))
+        .await?
+        .pop()
+        .ok_or_else(|| Error::internal("entity view"))
 }
 
 pub async fn entity_view(ctx: &AppContext, entity: &Entity) -> Result<EntityView> {

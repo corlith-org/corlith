@@ -191,6 +191,13 @@ fn host_name(text: &str) -> bool {
 }
 
 impl LanguageSettings {
+    /// Whether configuration is shown translated in `code`: one of the site's languages, not
+    /// the site language (configuration is written in it). Overlays of any other language are
+    /// never applied (seventeenth review H11).
+    pub fn translated(&self, code: &str) -> bool {
+        self.language(code).is_some() && code != self.default
+    }
+
     /// The language with code `code`.
     pub fn language(&self, code: &str) -> Option<&Language> {
         self.languages.iter().find(|language| language.code == code)
@@ -432,31 +439,36 @@ impl LanguageService {
     /// The settings, cached until the document changes (tagged with it and the authority
     /// tag, which every gate change moves in its transaction).
     pub async fn settings(&self) -> Result<LanguageSettings> {
+        let settings = Self::cached(&self.config, &self.bin).await?;
+        self.declare(&settings);
+        Ok(settings)
+    }
+
+    /// The settings through `bin` (see [`settings`](Self::settings)), for readers that hold the
+    /// store and the bin but not the service.
+    pub(crate) async fn cached(config: &ConfigStore, bin: &CacheBin) -> Result<LanguageSettings> {
         let tags = || -> Result<Vec<corlith_cache::Tag>> {
             Ok(vec![
                 corlith_cache::Tag::config(SETTINGS_DOCUMENT)?,
                 crate::pages::authority_tag()?,
             ])
         };
-        let cached = self
-            .bin
+        let cached = bin
             .get_or_compute_json("language.settings", || async {
                 Ok(corlith_cache::Computed::value(
-                    Self::load(&self.config).await?,
+                    Self::load(config).await?,
                     tags()?,
                 ))
             })
             .await;
-        let settings = match cached {
+        Ok(match cached {
             Ok(Some(settings)) => settings,
-            Ok(None) => Self::load(&self.config).await?,
+            Ok(None) => Self::load(config).await?,
             Err(error) => {
                 tracing::warn!(%error, "the cache failed; reading the languages directly");
-                Self::load(&self.config).await?
+                Self::load(config).await?
             }
-        };
-        self.declare(&settings);
-        Ok(settings)
+        })
     }
 
     /// Declare the per-language translate permissions of `settings`, if they changed since
@@ -576,6 +588,18 @@ pub async fn save_settings(
         .await?
         .into_result()?;
     config.set(SETTINGS_DOCUMENT, &value).await?;
+    // A removed language's configuration translations go with it, in the same transaction:
+    // they do not come back should the language be added again (seventeenth review H11).
+    for language in before
+        .languages
+        .iter()
+        .filter(|language| settings.language(&language.code).is_none())
+    {
+        let prefix = corlith_entity::overlay_document(&language.code, "");
+        for name in config.list(&prefix).await?.into_keys() {
+            config.delete(&name).await?;
+        }
+    }
     drop(config);
     lock.record(
         actor,

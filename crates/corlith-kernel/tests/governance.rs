@@ -92,7 +92,7 @@ async fn a_pool_of_one_connection_never_deadlocks() {
         role(ctx, "editor", &["admin.access"]).await;
         let created = governance::create_user(
             ctx,
-            &Actor::user(root.id),
+            &Actor::unattended(root.id),
             UserChange {
                 username: "editor1".into(),
                 email: "editor1@example.com".into(),
@@ -105,7 +105,7 @@ async fn a_pool_of_one_connection_never_deadlocks() {
         .expect("created");
         governance::update_user(
             ctx,
-            &Actor::user(root.id),
+            &Actor::unattended(root.id),
             created.id,
             change(&created, UserStatus::Blocked, &["editor"]),
             &[],
@@ -114,7 +114,7 @@ async fn a_pool_of_one_connection_never_deadlocks() {
         .expect("updated");
         governance::save_grants(
             ctx,
-            &Actor::user(root.id),
+            &Actor::unattended(root.id),
             [("editor".to_owned(), vec!["user.view".to_owned()])].into(),
             false,
             &[],
@@ -124,10 +124,10 @@ async fn a_pool_of_one_connection_never_deadlocks() {
         governance::grant(ctx, &Actor::operator(), "editor", "admin.access", false)
             .await
             .expect("grant");
-        governance::delete_user(ctx, &Actor::user(root.id), created.id)
+        governance::delete_user(ctx, &Actor::unattended(root.id), created.id)
             .await
             .expect("deleted");
-        governance::delete_role(ctx, &Actor::user(root.id), "editor", &[])
+        governance::delete_role(ctx, &Actor::unattended(root.id), "editor", &[])
             .await
             .expect("role deleted");
         governance::revoke_forbidden_grants(ctx, &Actor::system())
@@ -171,7 +171,7 @@ async fn a_change_that_fails_half_way_applies_nothing(db: Db) {
     db.migrate(&[TRIPWIRE]).await.expect("tripwire");
     let mut renamed = change(&target, UserStatus::Blocked, &["tripwire"]);
     renamed.username = "renamed".into();
-    governance::update_user(ctx, &Actor::user(root.id), target.id, renamed, &[])
+    governance::update_user(ctx, &Actor::unattended(root.id), target.id, renamed, &[])
         .await
         .expect_err("the role write fails");
     let after = ctx.users.get(target.id).await.expect("user");
@@ -184,7 +184,7 @@ async fn a_change_that_fails_half_way_applies_nothing(db: Db) {
     // Creating an account with that role leaves no account behind.
     let created = governance::create_user(
         ctx,
-        &Actor::user(root.id),
+        &Actor::unattended(root.id),
         UserChange {
             username: "ghost".into(),
             email: "ghost@example.com".into(),
@@ -205,7 +205,7 @@ async fn a_change_that_fails_half_way_applies_nothing(db: Db) {
     // The lock is free again: the next change goes through.
     governance::update_user(
         ctx,
-        &Actor::user(root.id),
+        &Actor::unattended(root.id),
         target.id,
         change(&target, UserStatus::Blocked, &["editor"]),
         &[],
@@ -232,7 +232,7 @@ async fn instances_serialize_changes_and_keep_an_administrator(db: Db) {
                     .expect("blocked");
             }
         }
-        let (by_one, by_two) = (Actor::user(one.id), Actor::user(two.id));
+        let (by_one, by_two) = (Actor::unattended(one.id), Actor::unattended(two.id));
         let (x, y) = tokio::join!(
             governance::set_user_status(a, &by_one, two.id, UserStatus::Blocked),
             governance::set_user_status(b, &by_two, one.id, UserStatus::Blocked),
@@ -274,7 +274,7 @@ async fn role_assignment_is_limited_to_what_the_actor_holds(db: Db) {
     role(ctx, "configurer", &["content.article.create"]).await;
     let manager = user(ctx, "manager", &["manager"]).await;
     let other = user(ctx, "other", &["plugins"]).await;
-    let actor = &Actor::user(manager.id);
+    let actor = &Actor::unattended(manager.id);
 
     // Self-assigning a role that carries a restricted permission is refused.
     let error = governance::update_user(

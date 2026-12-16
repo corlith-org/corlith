@@ -222,10 +222,22 @@ export class Messages {
     return this.plurals;
   }
 
+  /**
+   * A value as text. Formatting never throws while a page renders: options `Intl` refuses (a
+   * catalogue the server should have refused) give the plain value instead.
+   */
   private stringify(value: Value): string {
     if (typeof value === "string") {
       return value;
     }
+    try {
+      return this.formatted(value);
+    } catch {
+      return String(value.value);
+    }
+  }
+
+  private formatted(value: NumberValue | DateValue): string {
     if (value.kind === "number") {
       const key = JSON.stringify(value.options);
       let format = this.numbers.get(key);

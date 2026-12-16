@@ -592,7 +592,7 @@ async fn deleting_a_language_with_content_is_refused(db: Db) {
         .expect("disabled and removed");
     // An account without `languages.administer` is refused, and changes are audited.
     let someone = user(ctx, "someone", &[]).await;
-    let refused = language::save_settings(ctx, &Actor::user(someone.id), languages()).await;
+    let refused = language::save_settings(ctx, &Actor::unattended(someone.id), languages()).await;
     assert!(
         matches!(refused, Err(Error::AccessDenied(_))),
         "{refused:?}"

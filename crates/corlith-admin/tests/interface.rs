@@ -164,7 +164,7 @@ async fn only_holders_of_the_permission_override_the_wording(db: Db) {
     );
     let refused = interface::save_overrides(
         ctx,
-        &Actor::user(user(ctx, "editor2", &["editor"]).await.id),
+        &Actor::unattended(user(ctx, "editor2", &["editor"]).await.id),
         "fr",
         Overrides {
             messages: [("common-save".to_owned(), "Garder".to_owned())].into(),

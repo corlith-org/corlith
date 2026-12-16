@@ -228,7 +228,7 @@ impl Event {
             .take(MAX_DETAIL_KEYS)
             .map(|(key, value)| {
                 // A detail named like a secret keeps its name only.
-                let mut value = if secret_name(&key.to_ascii_lowercase()) {
+                let mut value = if secret_name(key) {
                     "[redacted]".to_owned()
                 } else {
                     redact(value)
@@ -259,8 +259,12 @@ impl Event {
 
 /// Names whose `name=value` / `name: value` values are never kept (lower case; a name that
 /// ends in one of them counts too: `x_api_key`, `access_token`).
-const SECRET_NAMES: [&str; 18] = [
+const SECRET_NAMES: [&str; 22] = [
     "password",
+    "pwd",
+    "pw",
+    "passphrase",
+    "pin",
     "passwd",
     "pass",
     "secret",
@@ -327,7 +331,8 @@ fn redact_word(word: &str) -> String {
     .count();
     if (word.len() >= MIXED_RUN && classes >= 2 && !is_uuid(word))
         || is_code(word)
-        || (word.len() == 6 && word.chars().all(|c| c.is_ascii_digit()))
+        // Six to eight digits: one-time codes, PINs (seventeenth review H17).
+        || ((6..=8).contains(&word.len()) && word.chars().all(|c| c.is_ascii_digit()))
     {
         return "[redacted]".to_owned();
     }
@@ -368,7 +373,7 @@ fn redact_named_values(text: &str) -> String {
         }
         let name: String = chars[start..index].iter().collect();
         out.push_str(&name);
-        if !secret_name(&name.to_ascii_lowercase()) {
+        if !secret_name(&name) {
             continue;
         }
         // An optional closing quote, spaces, the separator, spaces.
@@ -430,12 +435,24 @@ fn redact_named_values(text: &str) -> String {
 /// Whether `name` (lower case) names a secret.
 fn secret_name(name: &str) -> bool {
     let name = name.trim_matches(|c: char| !c.is_ascii_alphanumeric());
+    let lower = name.to_ascii_lowercase();
+    // A camelCase name counts by its last words too (`userPass`, `dbPassword`: seventeenth
+    // review H17).
+    let camel_tails = name
+        .char_indices()
+        .zip(name.chars().skip(1))
+        .filter(|((_, before), after)| {
+            (before.is_ascii_lowercase() || before.is_ascii_digit()) && after.is_ascii_uppercase()
+        })
+        .map(|((at, before), _)| lower[at + before.len_utf8()..].to_owned());
     SECRET_NAMES.iter().any(|secret| {
-        name == *secret
-            || name.ends_with(&format!("_{secret}"))
-            || name.ends_with(&format!("-{secret}"))
-            || (secret.len() >= 5 && name.ends_with(secret))
-    })
+        lower == *secret
+            || lower.ends_with(&format!("_{secret}"))
+            || lower.ends_with(&format!("-{secret}"))
+            || (secret.len() >= 5 && lower.ends_with(secret))
+    }) || camel_tails
+        .into_iter()
+        .any(|tail| SECRET_NAMES.contains(&tail.as_str()))
 }
 
 /// `text` safe to store and show (see the module documentation): no control or invisible
@@ -521,7 +538,7 @@ pub fn redact(text: &str) -> String {
                 word.push('&');
             }
             match pair.split_once('=') {
-                Some((name, _)) if secret_name(&name.to_ascii_lowercase()) => {
+                Some((name, _)) if secret_name(name) => {
                     word.push_str(name);
                     word.push_str("=[redacted]");
                 }
@@ -1269,6 +1286,16 @@ mod tests {
                 "crlt_abcdef0123456789",
             ),
             ("authorization=Basic dXNlcjpwYXNz", "dXNlcjpwYXNz"),
+            // Seventeenth review H17: short names, camelCase names, codes of seven or eight
+            // digits.
+            ("pwd=abc1 next", "abc1"),
+            ("login pw=abc1 next", "abc1"),
+            ("card pin=4321 next", "4321"),
+            ("passphrase: three words", "three"),
+            ("userPass=abc1 next", "abc1"),
+            ("dbPassword: abc1 next", "abc1"),
+            ("the code 4928173 was wrong", "4928173"),
+            ("the code 49281734 was wrong", "49281734"),
         ];
         for (text, secret) in cases {
             let redacted = redact(text);

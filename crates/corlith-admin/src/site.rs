@@ -42,23 +42,32 @@ use std::collections::BTreeMap;
 
 use crate::presented::{fields_by_id, finish, present, trees_of};
 use crate::support::{Params, offset, parse_id};
-use crate::view::{BundleView, Paginated, entity_view, entity_views};
+use crate::view::{BundleView, Paginated, public_entity_view, public_entity_views};
 
 /// Items per front page.
 pub const HOME_PAGE_SIZE: u32 = 10;
 
 /// The tags every public page carries: the authority that decides what is visible, and the
 /// content type's listings.
-fn base_metadata(ctx: &AppContext) -> corlith_core::Result<CacheMetadata> {
-    Ok(CacheMetadata::new()
+pub(crate) fn base_metadata(ctx: &AppContext) -> corlith_core::Result<CacheMetadata> {
+    let mut metadata = CacheMetadata::new()
         .with_max_age(ctx.pages.max_age())
         .with_context(Context::new(Context::URL_PATH)?)
-        .with_tag(authority_tag()?))
+        .with_tag(authority_tag()?);
+    // Bylines follow the card settings (and each card's own tag, added where one is shown).
+    for tag in corlith_kernel::cards::tags()? {
+        metadata = metadata.with_tag(tag);
+    }
+    Ok(metadata)
 }
 
 /// The page's props as the Inertia response takes them, and the headers its cache metadata
 /// derives.
-async fn respond(inertia: Inertia, component: &str, page: Rendered) -> Result<Response, HttpError> {
+pub(crate) async fn respond(
+    inertia: Inertia,
+    component: &str,
+    page: Rendered,
+) -> Result<Response, HttpError> {
     let mut props = Props::new();
     for (key, value) in page.props {
         props = props.value(key, value);
@@ -68,14 +77,16 @@ async fn respond(inertia: Inertia, component: &str, page: Rendered) -> Result<Re
     Ok(response)
 }
 
-fn object(entries: impl IntoIterator<Item = (&'static str, Value)>) -> Map<String, Value> {
+pub(crate) fn object(
+    entries: impl IntoIterator<Item = (&'static str, Value)>,
+) -> Map<String, Value> {
     entries
         .into_iter()
         .map(|(key, value)| (key.to_owned(), value))
         .collect()
 }
 
-fn json<T: serde::Serialize>(value: &T) -> corlith_core::Result<Value> {
+pub(crate) fn json<T: serde::Serialize>(value: &T) -> corlith_core::Result<Value> {
     serde_json::to_value(value)
         .map_err(|error| corlith_core::Error::internal(format!("page props: {error}")))
 }
@@ -183,7 +194,7 @@ pub async fn home(
                 shown.push(presented.entity);
             }
             metadata = metadata.merged(&media.metadata());
-            let items = Paginated::from_page(&page, entity_views(&ctx, &shown).await?);
+            let items = Paginated::from_page(&page, public_entity_views(&ctx, &shown).await?);
             let props = object([
                 ("items", json(&items)?),
                 ("displays", Value::Object(displays)),
@@ -270,7 +281,7 @@ pub async fn entity(
                 ("bundle", json(&BundleView::from(&bundle))?),
                 (
                     "entity",
-                    json(&entity_view(&ctx, &presented.entity).await?)?,
+                    json(&public_entity_view(&ctx, &presented.entity).await?)?,
                 ),
                 ("display", json(&presented.tree)?),
                 ("media", Value::Object(presented.media.files)),

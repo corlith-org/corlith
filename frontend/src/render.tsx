@@ -13,24 +13,24 @@ const CACHED = 16;
 const cache = new Map<string, Messages>();
 
 /**
- * The messages of a render request's catalogue (kept by its hash, so each language's
- * formatters are built once per process).
+ * The messages of a render request's catalogue, kept by the catalogue's own content (so each
+ * language's formatters are built once per process). The hash the caller sends is not trusted:
+ * a caller that could reach the service would otherwise plant text under a real catalogue's
+ * hash for later pages (seventeenth review H18).
  */
 export function messagesOf(request: RenderRequest): Messages {
-  const { catalogue, catalogueHash } = request;
+  const { catalogue } = request;
   if (!isCatalogue(catalogue)) {
     return fallbackMessages();
   }
-  if (typeof catalogueHash !== "string") {
-    return new Messages(catalogue);
-  }
-  let messages = cache.get(catalogueHash);
+  const key = JSON.stringify(catalogue);
+  let messages = cache.get(key);
   if (messages === undefined) {
     messages = new Messages(catalogue);
     if (cache.size >= CACHED) {
       cache.clear();
     }
-    cache.set(catalogueHash, messages);
+    cache.set(key, messages);
   }
   return messages;
 }

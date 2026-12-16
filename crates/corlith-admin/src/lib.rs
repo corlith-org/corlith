@@ -10,6 +10,7 @@ mod assistant;
 mod audit;
 mod auth;
 mod caches;
+mod cards;
 mod config;
 mod config_translation;
 mod content;
@@ -107,6 +108,14 @@ impl Module for AdminModule {
                 .icon("users")
                 .requires(USER_VIEW)
                 .weight(30),
+            MenuItem::new("cards", msg!("admin-menu-cards"), cards::SETTINGS)
+                .requires(corlith_kernel::cards::CARDS_ADMINISTER)
+                .weight(3)
+                .parent("people"),
+            MenuItem::new("own_card", msg!("admin-menu-own-card"), cards::OWN)
+                .icon("id-card")
+                .requires(corlith_kernel::cards::CARDS_EDIT_OWN)
+                .weight(96),
             MenuItem::new("roles", msg!("admin-menu-roles"), "/admin/people/roles")
                 .requires(ROLE_ADMINISTER)
                 .parent("people"),
@@ -287,6 +296,15 @@ impl Module for AdminModule {
             .page("/", site::home)
             .page("/content/{id}", site::entity)
             .page("/term/{id}", terms::page)
+            // Account cards: public pages (only for public cards), the card form of one's
+            // own account and of others', and the site's card settings.
+            .page("/cards/{id}", cards::page)
+            .get(cards::OWN, cards::own_form)
+            .put(cards::OWN, cards::own_save)
+            .get(cards::SETTINGS, cards::settings_page)
+            .put(cards::SETTINGS, cards::save_settings)
+            .get("/admin/people/{id}/card", cards::person_form)
+            .put("/admin/people/{id}/card", cards::person_save)
             // Listing pages, reached at their own paths through the router's fallback.
             .page("/listing/{name}", listings::page)
             .get("/listing/{name}/feed", listings::feed)

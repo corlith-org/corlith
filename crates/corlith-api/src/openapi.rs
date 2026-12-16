@@ -157,6 +157,19 @@ pub fn schemas() -> Map<String, Value> {
         ),
         ("UserPage", page_of("User")),
         (
+            "Card",
+            object(
+                json!({
+                    "id": uuid(),
+                    "name": string(),
+                    "public": { "type": "boolean" },
+                    "url": nullable(string()),
+                    "fields": { "type": "object" },
+                }),
+                &["id", "name", "public", "url", "fields"],
+            ),
+        ),
+        (
             "Field",
             object(
                 json!({

@@ -668,7 +668,7 @@ async fn display_changes_go_through_the_gate_and_are_audited(db: Db) {
     // `structure.administer` is the admin module's; at the kernel level the operator holds
     // full authority and a writer none of it.
     role(ctx, "writer", &["content.report.create"]).await;
-    let writer = Actor::user(user(ctx, "wendy", &["writer"]).await.id);
+    let writer = Actor::unattended(user(ctx, "wendy", &["writer"]).await.id);
     let builder = Actor::operator();
     let mut card = Presentation::default_for(&bundle, &name("full"), ctx.display.registry());
     card.components = vec![Component {

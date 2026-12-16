@@ -19,7 +19,7 @@ use serde_json::{Map, Value, json};
 use crate::permissions::{ADMIN_ACCESS, STRUCTURE_ADMINISTER};
 use crate::presented::{fields_by_id, finish, present, trees_of};
 use crate::support::{Params, admin, done, offset, parse_id, parse_name};
-use crate::view::{BundleView, Paginated, entity_views};
+use crate::view::{BundleView, Paginated};
 
 const INDEX: &str = "/admin/terms";
 
@@ -321,7 +321,7 @@ pub async fn page(
             props.insert("term_set".to_owned(), to(&BundleView::from(&set))?);
             props.insert(
                 "term".to_owned(),
-                to(&crate::view::entity_view(&ctx, &presented.entity).await?)?,
+                to(&crate::view::public_entity_view(&ctx, &presented.entity).await?)?,
             );
             props.insert("display".to_owned(), to(&presented.tree)?);
             props.insert("children".to_owned(), to(&children)?);
@@ -329,7 +329,7 @@ pub async fn page(
                 "items".to_owned(),
                 to(&Paginated::from_page(
                     &listed,
-                    entity_views(&ctx, &shown).await?,
+                    crate::view::public_entity_views(&ctx, &shown).await?,
                 ))?,
             );
             props.insert("displays".to_owned(), Value::Object(displays));

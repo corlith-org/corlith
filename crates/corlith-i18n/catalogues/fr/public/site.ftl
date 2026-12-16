@@ -40,3 +40,4 @@ site-error-other = Une erreur est survenue
 site-error-none = Aucune réponse du serveur
 site-error-status = Erreur { NUMBER($status, useGrouping: "false") }
 site-error-home = Aller à la page d’accueil
+site-card-description = { $name } sur { $site }

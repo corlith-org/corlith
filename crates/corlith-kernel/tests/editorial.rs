@@ -900,7 +900,7 @@ async fn the_site_time_zone_is_configuration_changed_through_the_gate(db: Db) {
     assert!(
         editorial::save_settings(
             ctx,
-            &Actor::user(alice.id),
+            &Actor::unattended(alice.id),
             editorial::Settings {
                 time_zone: "Europe/Berlin".into()
             }
