@@ -140,7 +140,7 @@ Passkeys and single sign-on are not available yet.
 column for each role. Tick a box to grant it.
 
 Every module and plugin declares its own permissions. Each content type adds
-`<type>.view_published` and `<type>.view_unpublished`, and each bundle (see
+`<type>.view_published` and `<type>.view_unpublished`, and each subtype (see
 [Content types](#content-types-and-fields)) adds permissions to create, edit own, edit any, delete
 own and delete any.
 
@@ -201,13 +201,13 @@ or roles into a card.
 Corlith models content as typed items.
 
 - An **entity type** is a family of content, such as `content`.
-- A **bundle** is a kind within it, such as an `article` or a `page`. Each bundle has its own
+- A **subtype** is a kind within it, such as an `article` or a `page`. Each subtype has its own
   fields and its own permissions.
 - A **field** has a machine name, a label, a description, a field type, whether it is required,
   and how many values it may hold.
 
 **Structure** (`/admin/structure`, needs `structure.administer`) lists entity types and their
-bundles. You can create a bundle, edit its fields, rename it and delete it.
+subtypes. You can create a subtype, edit its fields, rename it and delete it.
 
 Field types:
 
@@ -236,21 +236,21 @@ Things to know:
 - A reference field says what happens to the referring item when the target is deleted:
   `restrict` (the default: refuse to delete while something refers to it), `set_null` (save the
   referrers without the reference) or `cascade` (delete the referrers too).
-- **Renaming a bundle** moves its content, its permissions and every role's grants with it, in
-  one step. Renaming or deleting a bundle is refused while an enabled or held plugin subscribes
+- **Renaming a subtype** moves its content, its permissions and every role's grants with it, in
+  one step. Renaming or deleting a subtype is refused while an enabled or held plugin subscribes
   to it by name. The message names the plugins. Disabled plugins only produce a warning.
-- **Deleting a bundle** is refused while it still has content. When it succeeds, its permissions
+- **Deleting a subtype** is refused while it still has content. When it succeeds, its permissions
   are removed and every role's grants of them are revoked. Removing a field deletes the values
   stored in it. Think before you do either.
-- Bundles and fields are stored as configuration. You can move them between sites with
+- Subtypes and fields are stored as configuration. You can move them between sites with
   [export and import](#configuration-export-and-import).
 
 ## Content
 
-**Content** (`/admin/content/content`) lists items you may see. Filter by bundle and status
+**Content** (`/admin/content/content`) lists items you may see. Filter by subtype and status
 (published or not), or search by title.
 
-To create an item, pick a bundle, fill in the title and fields, and choose whether it is
+To create an item, pick a subtype, fill in the title and fields, and choose whether it is
 **published**. Only published items are shown to visitors who hold `<type>.view_published`.
 
 - **Revisions.** Every save makes a revision. The **Revisions** page shows who saved what and
@@ -261,7 +261,7 @@ To create an item, pick a bundle, fill in the title and fields, and choose wheth
 - **References.** Deleting an item that others refer to with `restrict` is refused, and a page
   shows what refers to it. Referrers you may not view are only counted.
 - **What you can see and do** depends on your permissions: view published or unpublished,
-  and create, edit and delete for each bundle (your own, or anyone's). Lists show, and count,
+  and create, edit and delete for each subtype (your own, or anyone's). Lists show, and count,
   only what you may view.
 
 The public site shows a front page that lists content, and a page for each item at
@@ -273,7 +273,7 @@ clears it.
 
 Each content type has **presentations** (how its items are shown) and **entry forms** (how
 they are edited). Open them from **Structure**: the **Display of …** link beside a content type
-(`/admin/structure/<type>/<bundle>/display`). You need `structure.administer`.
+(`/admin/structure/<type>/<subtype>/display`). You need `structure.administer`.
 
 - **Presentations.** `full` is an item's own page, `summary` is how it appears in listings (the
   front page, term pages). You can add more, for example a "card". For each field choose
@@ -434,7 +434,7 @@ terms arranged as a tree, up to 8 levels deep.
 - **Deleting a term** moves its children to the top level. A term that content refers to cannot
   be deleted while it does (as for any referenced item).
 - **Filing content.** Add a field of type *Entity reference* with target type `term` and the
-  set in its target bundles. In the entry form, edit it with **Pick from the term tree** or
+  set in its target subtypes. In the entry form, edit it with **Pick from the term tree** or
   **Type term names**; with `{"create_new": true}` an editor who may add terms to the set can
   add one by typing its name.
 - **Term pages.** Every term has a public page at `/term/<id>` listing the published content
@@ -652,7 +652,7 @@ kept as configuration (`listing.<name>`), so it is exported and imported with th
 
 A listing has:
 
-- **Content types**: the bundles it covers (one to ten).
+- **Content types**: the subtypes it covers (one to ten).
 - **Criteria**: conditions that must *all* or *any* hold, in groups up to three deep. A condition
   is on one of the item's own properties — *title* contains, *published* is (or is not),
   *author* is (an account, or *the viewer*), *created* or *updated* before, after or within the
@@ -783,11 +783,11 @@ scripts, styles, event handlers, forms, frames or embedded objects.
 
 **Configuration** (`/admin/config`, needs `config.administer`) has two parts.
 
-The site settings are the site name and the bundle used for the front page.
+The site settings are the site name and the subtype used for the front page.
 
 ### Configuration export and import
 
-Configuration is content structure (bundles and fields), the site settings and plugin settings.
+Configuration is content structure (subtypes and fields), the site settings and plugin settings.
 You can export it as a `.tar.gz` of YAML files, one per document, and import it on another site.
 This is how you move a structure from a test site to the live site.
 
@@ -798,11 +798,11 @@ This is how you move a structure from a test site to the live site.
   and enter your password (see [Confirm with your password](#confirm-with-your-password)).
   Applying uses the same archive you previewed; a different one is refused.
 - Importing is all or nothing. If any document is invalid, nothing is applied. The preview
-  also reports bundle renames or deletions that plugins would block.
+  also reports subtype renames or deletions that plugins would block.
 - An import makes the stored configuration match the archive, in the parts you administer.
-  Bundles that are not in the archive are deleted. Read the preview.
+  Subtypes that are not in the archive are deleted. Read the preview.
 - What an archive can contain depends on your permissions: `system.site` needs
-  `config.administer`, `bundle.*` needs `structure.administer`, `plugin.<id>.<key>` needs
+  `config.administer`, `subtype.*` needs `structure.administer`, `plugin.<id>.<key>` needs
   `plugin.administer`, and `text.format.*` needs `text.administer` (and an administrator when
   the import makes a format keep more). A document you do not administer refuses the import.
 - Archive size is limited (4 MiB compressed). Documents site-local to a server are never
@@ -820,7 +820,7 @@ consent, content structure, and the jobs, cache and mail actions an administrato
 Each entry shows:
 
 - when it happened and what the action was (for example `user.`, `role.`, `config.`,
-  `plugin.`, `bundle.`, `job.`, `cache.` and `mail.` families),
+  `plugin.`, `subtype.`, `job.`, `cache.` and `mail.` families),
 - who did it (a person, the command-line operator, the system, a plugin, or someone using a
   sign-up or reset link),
 - where it came from: the admin, the command line, a configuration import, the system,

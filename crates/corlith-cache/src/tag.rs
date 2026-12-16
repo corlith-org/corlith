@@ -49,9 +49,9 @@ impl Tag {
         Self::trusted(format!("entity_list:{entity_type}"))
     }
 
-    /// `entity_list:<type>:<bundle>`: listings restricted to one bundle.
-    pub fn bundle_list(entity_type: &MachineName, bundle: &MachineName) -> Self {
-        Self::trusted(format!("entity_list:{entity_type}:{bundle}"))
+    /// `entity_list:<type>:<subtype>`: listings restricted to one subtype.
+    pub fn subtype_list(entity_type: &MachineName, subtype: &MachineName) -> Self {
+        Self::trusted(format!("entity_list:{entity_type}:{subtype}"))
     }
 
     /// `config:<name>`: one configuration document.
@@ -143,18 +143,18 @@ mod tests {
         );
         assert_eq!(Tag::entity_list(&content).as_str(), "entity_list:content");
         assert_eq!(
-            Tag::bundle_list(&content, &article).as_str(),
+            Tag::subtype_list(&content, &article).as_str(),
             "entity_list:content:article"
         );
         assert_eq!(
-            Tag::config("bundle.content.article")
+            Tag::config("subtype.content.article")
                 .expect("valid")
                 .as_str(),
-            "config:bundle.content.article"
+            "config:subtype.content.article"
         );
         // The longest machine names still make valid tags.
         let long = MachineName::new("a".repeat(MachineName::MAX_LEN)).expect("valid");
-        assert!(Tag::new(Tag::bundle_list(&long, &long).as_str()).is_ok());
+        assert!(Tag::new(Tag::subtype_list(&long, &long).as_str()).is_ok());
         assert!(Tag::new(Tag::entity(&long, id).as_str()).is_ok());
     }
 }

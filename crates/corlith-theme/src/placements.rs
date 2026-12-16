@@ -139,7 +139,7 @@ pub struct Conditions {
     pub page_kinds: Vec<PageKind>,
     /// Content types of item pages (a page that is not an item's matches none).
     #[serde(default)]
-    pub bundles: Vec<MachineName>,
+    pub subtypes: Vec<MachineName>,
     /// The viewer holds one of these roles (`anonymous`, `authenticated`, …).
     #[serde(default)]
     pub roles: Vec<MachineName>,
@@ -155,7 +155,7 @@ pub struct PageContext<'a> {
     pub path: &'a str,
     pub kind: PageKind,
     /// The content type of the item an item page shows.
-    pub bundle: Option<&'a str>,
+    pub subtype: Option<&'a str>,
     pub language: &'a str,
 }
 
@@ -215,9 +215,11 @@ impl Conditions {
         let path_ok = self.paths.is_empty() || (path_listed != self.exclude_paths);
         path_ok
             && (self.page_kinds.is_empty() || self.page_kinds.contains(&page.kind))
-            && (self.bundles.is_empty()
-                || page.bundle.is_some_and(|bundle| {
-                    self.bundles.iter().any(|wanted| wanted.as_str() == bundle)
+            && (self.subtypes.is_empty()
+                || page.subtype.is_some_and(|subtype| {
+                    self.subtypes
+                        .iter()
+                        .any(|wanted| wanted.as_str() == subtype)
                 }))
             && (self.roles.is_empty()
                 || self
@@ -332,7 +334,7 @@ impl Placements {
             for (name, length) in [
                 ("paths", conditions.paths.len()),
                 ("page_kinds", conditions.page_kinds.len()),
-                ("bundles", conditions.bundles.len()),
+                ("subtypes", conditions.subtypes.len()),
                 ("roles", conditions.roles.len()),
                 ("languages", conditions.languages.len()),
             ] {
@@ -462,11 +464,11 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    fn page<'a>(path: &'a str, kind: PageKind, bundle: Option<&'a str>) -> PageContext<'a> {
+    fn page<'a>(path: &'a str, kind: PageKind, subtype: Option<&'a str>) -> PageContext<'a> {
         PageContext {
             path,
             kind,
-            bundle,
+            subtype,
             language: "en",
         }
     }
@@ -497,7 +499,7 @@ mod tests {
         let conditions: Conditions = serde_json::from_value(json!({
             "paths": ["/blog/*"],
             "page_kinds": ["item"],
-            "bundles": ["article"],
+            "subtypes": ["article"],
             "roles": ["editor"],
             "languages": ["en"],
         }))

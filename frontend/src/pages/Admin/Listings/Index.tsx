@@ -41,7 +41,7 @@ export default function ListingsIndex({ listings, max_listings }: ListingsIndexP
         columns={[
           { key: "label", header: t("admin-listings-listing"), rowHeader: true, render: (row) => <Link href={listingUrl(row.name)}>{row.label}</Link> },
           { key: "name", header: t("admin-listings-machine-name"), render: (row) => <code>{row.name}</code> },
-          { key: "bundles", header: t("admin-listings-content-types"), render: (row) => `${row.entity_type}: ${row.bundles.join(", ")}` },
+          { key: "subtypes", header: t("admin-listings-content-types"), render: (row) => `${row.entity_type}: ${row.subtypes.join(", ")}` },
           {
             key: "path",
             header: t("admin-listings-page"),

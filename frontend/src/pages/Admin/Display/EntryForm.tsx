@@ -31,16 +31,16 @@ interface Data {
  * One entry form of a content type: which fields it offers, in what order and with which
  * input. A form can make a field required, never optional; a required field cannot be hidden.
  */
-export default function DisplayEntryForm({ bundle, document, built_in, inputs }: DisplayEntryFormProps) {
+export default function DisplayEntryForm({ subtype, document, built_in, inputs }: DisplayEntryFormProps) {
   const t = useT();
   const form = useAppForm<Data>({ label: document.label, components: document.components, hidden: document.hidden, sections: document.sections });
   const [announcement, setAnnouncement] = useState("");
   form.transform((data): EntryFormPayload => data);
   const onSubmit = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
-    form.submit("put", entryFormUrl(bundle.entity_type, bundle.name, document.name));
+    form.submit("put", entryFormUrl(subtype.entity_type, subtype.name, document.name));
   };
-  const definition = (name: string) => bundle.fields.find((field) => field.name === name);
+  const definition = (name: string) => subtype.fields.find((field) => field.name === name);
   const labelOf = (name: string) => definition(name)?.label ?? name;
   const hint = (input: string) => (Object.hasOwn(SETTINGS_HINTS, input) ? t(SETTINGS_HINTS[input] ?? "") : undefined);
   const choices = (field: string) => (Object.hasOwn(inputs, field) ? (inputs[field] ?? []) : []);
@@ -50,10 +50,10 @@ export default function DisplayEntryForm({ bundle, document, built_in, inputs }:
         title={t("admin-display-entry-title", { label: document.label })}
         description={
           built_in
-            ? t("admin-display-entry-description-built-in", { label: bundle.label, name: document.name })
-            : t("admin-display-entry-description", { label: bundle.label, name: document.name })
+            ? t("admin-display-entry-description-built-in", { label: subtype.label, name: document.name })
+            : t("admin-display-entry-description", { label: subtype.label, name: document.name })
         }
-        actions={<Link href={displayUrl(bundle.entity_type, bundle.name)}>{t("admin-display-all")}</Link>}
+        actions={<Link href={displayUrl(subtype.entity_type, subtype.name)}>{t("admin-display-all")}</Link>}
       />
       <p className="visually-hidden" aria-live="polite">
         {announcement}
@@ -177,7 +177,7 @@ export default function DisplayEntryForm({ bundle, document, built_in, inputs }:
           <Button type="submit" variant="primary" disabled={form.processing}>
             {t("common-save")}
           </Button>
-          <Link href={displayUrl(bundle.entity_type, bundle.name)}>{t("common-cancel")}</Link>
+          <Link href={displayUrl(subtype.entity_type, subtype.name)}>{t("common-cancel")}</Link>
         </div>
       </form>
     </>

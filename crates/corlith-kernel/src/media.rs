@@ -49,7 +49,7 @@ use corlith_auth::Principal;
 use corlith_cache::{CacheMetadata, Clock, SystemClock};
 use corlith_core::{Error, HookBus, MachineName, Permission, Result, Settings, msg};
 use corlith_db::Db;
-use corlith_entity::{Bundle, BundleStore, Entity, KvStore};
+use corlith_entity::{Entity, KvStore, Subtype, SubtypeStore};
 use corlith_http::HttpError;
 use corlith_media::{
     ClientKey, FileField, FilePage, FileRecord, FileStore, Media, MediaSettings, UploadPolicy,
@@ -459,7 +459,7 @@ impl MediaService {
     /// [`EntityAccess`](crate::EntityAccess) operation, as formatted text is — never for the
     /// entity's owner; a write with no author (a plugin's, a nested save) may only keep the
     /// references already stored (tenth review A2).
-    pub(crate) fn register_hooks(&self, hooks: &HookBus, bundles: &BundleStore) {
+    pub(crate) fn register_hooks(&self, hooks: &HookBus, subtypes: &SubtypeStore) {
         use corlith_media::hooks::Writer;
         let writer: corlith_media::hooks::WriterOf =
             Arc::new(|| match crate::text::current_author() {
@@ -471,7 +471,7 @@ impl MediaService {
                 },
                 None => Writer::Nobody,
             });
-        corlith_media::hooks::register_with(hooks, self.files(), bundles, writer);
+        corlith_media::hooks::register_with(hooks, self.files(), subtypes, writer);
     }
 
     // -- uploads ---------------------------------------------------------------------
@@ -653,14 +653,14 @@ impl MediaService {
             {
                 continue;
             }
-            let bundle = match ctx.bundles.get(&raw.entity_type, &raw.bundle).await {
-                Ok(bundle) => bundle,
+            let subtype = match ctx.subtypes.get(&raw.entity_type, &raw.subtype).await {
+                Ok(subtype) => subtype,
                 Err(Error::NotFound(_)) => continue,
                 Err(error) => return Err(error),
             };
             if ctx
                 .display
-                .visible_fields(principal, &raw, &bundle)
+                .visible_fields(principal, &raw, &subtype)
                 .await?
                 .contains(&reference.field_name)
             {
@@ -680,7 +680,7 @@ impl MediaService {
         &self,
         ctx: &AppContext,
         principal: &Principal,
-        bundle: &Bundle,
+        subtype: &Subtype,
         original: Option<&Entity>,
         files: Map<String, Value>,
     ) -> Result<Map<String, Value>> {
@@ -688,11 +688,11 @@ impl MediaService {
         if let Some(original) = original {
             let visible = ctx
                 .display
-                .visible_fields(principal, original, bundle)
+                .visible_fields(principal, original, subtype)
                 .await?;
             let mut shown = original.fields.clone();
             shown.retain(|field, _| visible.contains(field));
-            held.extend(field_files(bundle, &shown, &self.inner.field_types));
+            held.extend(field_files(subtype, &shown, &self.inner.field_types));
         }
         let mut kept = Map::new();
         for (id, view) in files {
@@ -803,15 +803,15 @@ impl MediaService {
         }
     }
 
-    /// The files referenced by `bundle`'s `file`/`image` fields in `fields`, as a prop
+    /// The files referenced by `subtype`'s `file`/`image` fields in `fields`, as a prop
     /// (file id → [`FileView`]), and whether any is private. A file that no longer exists is
     /// left out.
     pub async fn page_media(
         &self,
-        bundle: &Bundle,
+        subtype: &Subtype,
         fields: &Map<String, Value>,
     ) -> Result<PageMedia> {
-        let ids = field_files(bundle, fields, &self.inner.field_types);
+        let ids = field_files(subtype, fields, &self.inner.field_types);
         if ids.is_empty() {
             return Ok(PageMedia::default());
         }
@@ -911,15 +911,15 @@ fn may_manage(principal: &Principal, file: &FileRecord) -> Option<&'static str> 
     (own && principal.can(MEDIA_UPLOAD)).then_some(MEDIA_UPLOAD)
 }
 
-/// The file ids in `bundle`'s `file`/`image` fields of `fields`, and those held inside
+/// The file ids in `subtype`'s `file`/`image` fields of `fields`, and those held inside
 /// structured values of other field types (a composition's image and file parts).
 pub fn field_files(
-    bundle: &Bundle,
+    subtype: &Subtype,
     fields: &Map<String, Value>,
     types: &corlith_entity::FieldTypeRegistry,
 ) -> Vec<Uuid> {
     let mut ids = Vec::new();
-    for field in &bundle.fields {
+    for field in &subtype.fields {
         let items: Vec<&Value> = match fields.get(field.name.as_str()) {
             Some(Value::Array(items)) => items.iter().collect(),
             Some(value) => vec![value],

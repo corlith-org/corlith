@@ -22,7 +22,7 @@ const EDITORIAL: StageSet = {
     { name: "submit", label: "Submit", from: ["draft"], to: "in_review", not_by_author: false, note_required: false },
     { name: "publish", label: "Publish", from: ["in_review"], to: "published", not_by_author: true, note_required: false },
   ],
-  bundles: ["article"],
+  subtypes: ["article"],
   scheduled_publish: "publish",
 };
 
@@ -45,7 +45,7 @@ async function violations(container: HTMLElement): Promise<string[]> {
 }
 
 describe("Admin/Stages/Index", () => {
-  const events: StageSet = { ...EDITORIAL, name: "events", label: "Events", bundles: [], moves: [EDITORIAL.moves[0] as StageSet["moves"][number]] };
+  const events: StageSet = { ...EDITORIAL, name: "events", label: "Events", subtypes: [], moves: [EDITORIAL.moves[0] as StageSet["moves"][number]] };
 
   it("lists the sets with their stages, content types and moves, and deletes one after confirmation", async () => {
     const visits = spyVisits();
@@ -176,14 +176,14 @@ describe("Admin/Stages/Form", () => {
         { name: "approve_it", label: "Approve", from: ["in_review"], to: "published", not_by_author: true, note_required: true },
         { name: "publish", label: "Publish", from: ["writing"], to: "published", not_by_author: true, note_required: true },
       ],
-      bundles: ["page"],
+      subtypes: ["page"],
       scheduled_publish: "approve_it",
     });
 
     // Unchecking a content type takes it out again.
     await userEvent.click(within(types).getByRole("checkbox", { name: "Basic page" }));
     await userEvent.click(screen.getByRole("button", { name: "Save the stage set" }));
-    expect(sent(visits).bundles).toEqual([]);
+    expect(sent(visits).subtypes).toEqual([]);
   });
 
   it("removing a stage clears what named it", async () => {
@@ -207,7 +207,7 @@ describe("Admin/Stages/Form", () => {
           "stages.1.name": "is used by another stage",
           "moves.0.from": "names no stage",
           start: "may not be a live stage",
-          bundles: "`event` already uses the stage set `events`",
+          subtypes: "`event` already uses the stage set `events`",
           scheduled_publish: "is not one of the moves",
           moves: "at most 2 moves",
           "": "is not a stage set",
@@ -248,7 +248,7 @@ describe("Admin/Stages/Form", () => {
     await userEvent.click(screen.getByRole("button", { name: "Save the stage set" }));
     expect(visit(visits)).toMatchObject({ url: "/admin/stages/editorial", method: "put" });
     const set = sent(visits);
-    expect(set).toMatchObject({ name: "editorial", label: "Editorial desk", bundles: ["article"], start: "in_review" });
+    expect(set).toMatchObject({ name: "editorial", label: "Editorial desk", subtypes: ["article"], start: "in_review" });
     expect(set.stages).toEqual([
       { name: "in_review", label: "Checking", live: false },
       { name: "published", label: "Published", live: true },
@@ -271,7 +271,7 @@ describe("Admin/Stages/Form", () => {
 
 const QUEUED: QueueItem = {
   id: "0190a000-0000-7000-8000-0000000000aa",
-  bundle: "article",
+  subtype: "article",
   title: "Hello world",
   langcode: "en",
   translation_of: null,

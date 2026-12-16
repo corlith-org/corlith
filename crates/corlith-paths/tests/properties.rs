@@ -124,8 +124,8 @@ proptest! {
     fn patterns_replace_tokens_once(source in hostile(), title in hostile()) {
         let values = TokenValues {
             title: title.clone(),
-            bundle: "page".into(),
-            bundle_label: "Page".into(),
+            subtype: "page".into(),
+            subtype_label: "Page".into(),
             id: "id".into(),
             created: chrono::DateTime::from_timestamp(0, 0).expect("epoch"),
             site: "Site".into(),

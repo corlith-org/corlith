@@ -13,7 +13,7 @@ admin-display-remove-section = Retirer la section { $label }
 admin-display-new-section = Nouvelle section
 admin-display-add-section = Ajouter une section
 
-## Liste des documents d'un bundle.
+## Liste des documents d'un sous-type.
 admin-display-add-label = Ajouter une présentation ou un formulaire de saisie
 admin-display-kind = Sorte
 admin-display-kind-presentation = Présentation (comment les éléments sont affichés)

@@ -7,7 +7,7 @@
 //! rendered markup is embedded so search engines and visitors without JavaScript see the
 //! page, and the browser client hydrates it.
 //!
-//! The render service is our own bundle, but the transport is treated as untrusted:
+//! The render service is our own subtype, but the transport is treated as untrusted:
 //!
 //! * strict timeout, response size cap and `Content-Type: application/json` check;
 //! * the body must have exactly the shape above; only the markup inside the root element is

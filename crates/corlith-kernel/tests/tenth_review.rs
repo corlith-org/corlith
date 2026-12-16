@@ -6,7 +6,7 @@ use axum::http::{HeaderMap, Method};
 use corlith_auth::{NewRole, NewUser, Principal, User};
 use corlith_core::{Error, MachineName, Settings};
 use corlith_db::Db;
-use corlith_entity::{Bundle, FieldDefinition, RevisionMeta};
+use corlith_entity::{FieldDefinition, RevisionMeta, Subtype};
 use corlith_kernel::governance::{self, Actor};
 use corlith_kernel::media::{MEDIA_ADMINISTER, MEDIA_UPLOAD, NewUpload};
 use corlith_kernel::{App, AppBuilder, AppContext, EntityEdit};
@@ -154,9 +154,9 @@ async fn upload(ctx: &AppContext, who: &Principal, visibility: Visibility) -> Fi
         .expect("uploaded")
 }
 
-/// An `album` bundle with an image and a file field.
+/// An `album` subtype with an image and a file field.
 async fn albums(ctx: &AppContext) {
-    let bundle = Bundle::new(name("content"), name("album"), "Album")
+    let subtype = Subtype::new(name("content"), name("album"), "Album")
         .with_field(FieldDefinition::new(name("cover"), "Cover", name("image")))
         .with_field(FieldDefinition::new(
             name("attachment"),
@@ -164,9 +164,9 @@ async fn albums(ctx: &AppContext) {
             name("file"),
         ));
     ctx.entity_access
-        .create_bundle(&Actor::operator(), bundle)
+        .create_subtype(&Actor::operator(), subtype)
         .await
-        .expect("bundle");
+        .expect("subtype");
 }
 
 fn album(cover: &FileRecord, attachment: Option<&FileRecord>, published: bool) -> EntityEdit {
@@ -402,14 +402,14 @@ async fn a3_a_load_hook_cannot_put_a_private_file_on_a_page(db: Db) {
         Some(&json!(secret.id.to_string())),
         "A3: a load hook put another file in the field: {shown:?}"
     );
-    let bundle = ctx
-        .bundles
+    let subtype = ctx
+        .subtypes
         .get(&name("content"), &name("album"))
         .await
-        .expect("bundle");
+        .expect("subtype");
     let media = ctx
         .media
-        .page_media(&bundle, &loaded.fields)
+        .page_media(&subtype, &loaded.fields)
         .await
         .expect("media");
     assert!(
@@ -425,13 +425,13 @@ async fn a3_a_load_hook_cannot_put_a_private_file_on_a_page(db: Db) {
 async fn a4_a_load_hook_cannot_author_formatted_text(db: Db) {
     let app = app(db).await;
     let ctx = app.context();
-    let bundle = Bundle::new(name("content"), name("note"), "Note").with_field(
+    let subtype = Subtype::new(name("content"), name("note"), "Note").with_field(
         FieldDefinition::new(name("body"), "Body", name("formatted_text")),
     );
     ctx.entity_access
-        .create_bundle(&Actor::operator(), bundle)
+        .create_subtype(&Actor::operator(), subtype)
         .await
-        .expect("bundle");
+        .expect("subtype");
     let admin = user(ctx, "root", &["administrator"]).await;
     let admin = principal(ctx, Some(&admin)).await;
     let mut fields = Map::new();

@@ -10,7 +10,7 @@ use corlith_auth::NewUser;
 use corlith_core::MachineName;
 use corlith_db::Db;
 use corlith_db::sea_query::{Expr, ExprTrait, Query};
-use corlith_entity::{Bundle, EntityData, NewEntity, RevisionMeta};
+use corlith_entity::{EntityData, NewEntity, RevisionMeta, Subtype};
 use corlith_http::testing::TestClient;
 use corlith_kernel::governance::{self, Actor};
 use corlith_kernel::pages::{Computed, Tag, authority_tag};
@@ -53,7 +53,7 @@ async fn site_settings_are_cached_until_the_document_changes(db: Db) {
     ctx.config
         .set(
             "system.site",
-            &json!({ "name": "Behind the cache", "front_page_bundle": "" }),
+            &json!({ "name": "Behind the cache", "front_page_subtype": "" }),
         )
         .await
         .expect("a direct write");
@@ -61,7 +61,7 @@ async fn site_settings_are_cached_until_the_document_changes(db: Db) {
     // Saving through the context invalidates it, in the same transaction.
     ctx.save_site(SiteConfig {
         name: "Saved".into(),
-        front_page_bundle: String::new(),
+        front_page_subtype: String::new(),
     })
     .await
     .expect("saved");
@@ -71,7 +71,7 @@ async fn site_settings_are_cached_until_the_document_changes(db: Db) {
     ctx.config
         .set(
             "system.site",
-            &json!({ "name": "Imported", "front_page_bundle": "" }),
+            &json!({ "name": "Imported", "front_page_subtype": "" }),
         )
         .await
         .expect("a direct write");
@@ -108,7 +108,7 @@ async fn saved_site_settings_reach_another_instance(db: Db) {
     one.context()
         .save_site(SiteConfig {
             name: "From one".into(),
-            front_page_bundle: String::new(),
+            front_page_subtype: String::new(),
         })
         .await
         .expect("saved");
@@ -118,7 +118,7 @@ async fn saved_site_settings_reach_another_instance(db: Db) {
         .context()
         .save_site(SiteConfig {
             name: String::new(),
-            front_page_bundle: String::new(),
+            front_page_subtype: String::new(),
         })
         .await
         .expect_err("refused");
@@ -206,7 +206,7 @@ async fn an_authority_change_invalidates_in_its_transaction_and_a_refused_one_do
 }
 
 #[corlith_db::test]
-async fn entity_and_bundle_changes_invalidate_by_their_tags(db: Db) {
+async fn entity_and_subtype_changes_invalidate_by_their_tags(db: Db) {
     let app = app(db).await;
     let ctx = app.context();
     let calls = Arc::new(AtomicU64::new(0));
@@ -231,26 +231,29 @@ async fn entity_and_bundle_changes_invalidate_by_their_tags(db: Db) {
     );
     assert_eq!(read(ctx, &calls, &list).await, second, "cached again");
 
-    // A bundle change: its configuration document's tag (by the hook handler, which runs
-    // on a task of its own because bundle events fire inside the authority gate).
-    let bundle_tag = [Tag::config("bundle.content.news").expect("tag")];
-    let before = read(ctx, &calls, &bundle_tag).await;
+    // A subtype change: its configuration document's tag (by the hook handler, which runs
+    // on a task of its own because subtype events fire inside the authority gate).
+    let subtype_tag = [Tag::config("subtype.content.news").expect("tag")];
+    let before = read(ctx, &calls, &subtype_tag).await;
     ctx.entity_access
-        .create_bundle(
+        .create_subtype(
             &Actor::operator(),
-            Bundle::new(name("content"), name("news"), "News"),
+            Subtype::new(name("content"), name("news"), "News"),
         )
         .await
         .expect("created");
     let mut recomputed = false;
     for _ in 0..100 {
-        if read(ctx, &calls, &bundle_tag).await > before {
+        if read(ctx, &calls, &subtype_tag).await > before {
             recomputed = true;
             break;
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    assert!(recomputed, "a bundle change invalidates its document's tag");
+    assert!(
+        recomputed,
+        "a subtype change invalidates its document's tag"
+    );
 }
 
 #[corlith_db::test]
@@ -260,10 +263,10 @@ async fn the_invalidation_handlers_are_the_cache_crates_on_the_hook_bus(db: Db) 
     for hook in [
         "entity.saved",
         "entity.deleted",
-        "bundle.created",
-        "bundle.updated",
-        "bundle.deleted",
-        "bundle.renamed",
+        "subtype.created",
+        "subtype.updated",
+        "subtype.deleted",
+        "subtype.renamed",
     ] {
         assert!(
             hooks
@@ -401,7 +404,7 @@ async fn the_instance_that_changes_something_forgets_it_at_once(db: Db) {
     // Through the context.
     ctx.save_site(SiteConfig {
         name: "Saved".into(),
-        front_page_bundle: String::new(),
+        front_page_subtype: String::new(),
     })
     .await
     .expect("saved");
@@ -410,7 +413,7 @@ async fn the_instance_that_changes_something_forgets_it_at_once(db: Db) {
     ctx.config
         .set(
             "system.site",
-            &json!({ "name": "Imported", "front_page_bundle": "" }),
+            &json!({ "name": "Imported", "front_page_subtype": "" }),
         )
         .await
         .expect("a direct write");

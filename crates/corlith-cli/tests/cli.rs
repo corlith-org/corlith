@@ -1048,9 +1048,9 @@ async fn config_export_dry_run_and_import(db: Db) {
     let env = environment(&db, dir.path());
     let out = ok(&env, &["config", "export", path(&exported)], "").await;
     assert!(out.starts_with("Exported "), "{out}");
-    let bundle = exported.join("bundle.content.page.yml");
+    let subtype = exported.join("subtype.content.page.yml");
     assert!(
-        bundle.exists(),
+        subtype.exists(),
         "{:?}",
         std::fs::read_dir(&exported).map(|d| d.count())
     );
@@ -1064,7 +1064,7 @@ async fn config_export_dry_run_and_import(db: Db) {
 
     std::fs::write(
         exported.join("system.site.yml"),
-        "name: Imported\nfront_page_bundle: ''\n",
+        "name: Imported\nfront_page_subtype: ''\n",
     )
     .expect("write");
     let dry = ok(

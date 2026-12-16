@@ -122,13 +122,13 @@ export interface FieldDefinition {
   required: boolean;
   /** `null` = unlimited; `1` = single value. */
   cardinality: number | null;
-  /** e.g. `{ max_length }`, `{ allowed_values }`, `{ target_type, target_bundles }`. */
+  /** e.g. `{ max_length }`, `{ allowed_values }`, `{ target_type, target_subtypes }`. */
   settings: Record<string, unknown>;
   /** Each language has its own value; otherwise one value shared by every language. */
   per_language?: boolean;
 }
 
-export interface Bundle {
+export interface Subtype {
   entity_type: string;
   name: string;
   label: string;
@@ -139,7 +139,7 @@ export interface Bundle {
 export interface EntitySummary {
   id: string;
   entity_type: string;
-  bundle: string;
+  subtype: string;
   title: string;
   published: boolean;
   /** Owner username on admin pages; on public pages the author's byline name (a public
@@ -180,12 +180,16 @@ export interface RoleInfo extends RoleOption {
   is_admin: boolean;
 }
 
-export interface PermissionInfo {
+/** How every page names a permission (`PermissionName` on the server). */
+export interface PermissionName {
   id: string;
   /** In the viewer's language: a catalogue's or an override's wording when there is one. */
   title: string;
   /** As declared (the package manifest's or the framework's English): what was reviewed. */
   declared_title: string;
+}
+
+export interface PermissionInfo extends PermissionName {
   description: string;
   restricted: boolean;
   provider: string;
@@ -476,17 +480,17 @@ export interface DashboardProps {
 
 export interface ContentIndexProps {
   entity_type: string;
-  bundles: Bundle[];
+  subtypes: Subtype[];
   items: Paginated<EntitySummary>;
   /** `q` matches titles; `text` searches the indexed text (most relevant first); `stage`: the
    * review stage filter (only when the type has stage sets; empty while `text` is searched). */
-  filters: { bundle: string; status: string; q: string; stage?: string; text?: string };
+  filters: { subtype: string; status: string; q: string; stage?: string; text?: string };
   /** The stages of the stage sets covering the type's content types (empty: none). */
   stages?: { name: string; label: string }[];
 }
 
 export interface ContentFormProps {
-  bundle: Bundle;
+  subtype: Subtype;
   entity: Entity | null;
   /** The entry form the item is edited in: what it offers, in order. */
   entry_form: EntryFormOffer;
@@ -554,7 +558,7 @@ export interface TranslationLanguageRow {
 
 export interface ContentTranslationsProps {
   entity_type: string;
-  item: { id: string; title: string; bundle: string; language: string };
+  item: { id: string; title: string; subtype: string; language: string };
   languages: TranslationLanguageRow[];
 }
 
@@ -617,7 +621,7 @@ export interface ConfigTranslationLanguage {
 /** A configuration document with translatable text. */
 export interface ConfigTranslationDocument {
   name: string;
-  /** The first segment of its name (`bundle`, `menu`, `listing`, …). */
+  /** The first segment of its name (`subtype`, `menu`, `listing`, …). */
   family: string;
   title: string;
   /** How many translatable texts it has, and how many are translated. */
@@ -724,7 +728,7 @@ export interface CompositionRules {
 export interface WorkingCopy {
   id: string;
   entity_type: string;
-  bundle: string;
+  subtype: string;
   entity_id: string | null;
   base_revision: string | null;
   entry_form: string;
@@ -825,8 +829,8 @@ export interface StageSet {
   /** Where new items and new versions of published items begin (a stage that is not live). */
   start: string;
   moves: StageMoveDefinition[];
-  /** The content types (bundles of `content`) whose items pass through these stages. */
-  bundles: string[];
+  /** The content types (subtypes of `content`) whose items pass through these stages. */
+  subtypes: string[];
   /** The move a publish schedule makes. */
   scheduled_publish?: string | null;
   /** The move an unpublish schedule makes. */
@@ -894,7 +898,7 @@ export interface StagesFormProps {
 /** One item of the review queue. */
 export interface QueueItem {
   id: string;
-  bundle: string;
+  subtype: string;
   title: string;
   langcode: string;
   translation_of: string | null;
@@ -915,7 +919,7 @@ export interface StagesQueueProps {
 export interface ReferrerView {
   id: string;
   entity_type: string;
-  bundle: string;
+  subtype: string;
   title: string;
   /** The referencing field. */
   field: string;
@@ -934,12 +938,12 @@ export interface ContentReferencesProps {
 export interface ReferenceCandidate {
   id: string;
   title: string;
-  bundle: string;
+  subtype: string;
   published: boolean;
 }
 
 export interface StructureIndexProps {
-  entity_types: { name: string; label: string; bundles: Bundle[] }[];
+  entity_types: { name: string; label: string; subtypes: Subtype[] }[];
 }
 
 export interface FieldTypeOption {
@@ -949,7 +953,7 @@ export interface FieldTypeOption {
 
 export interface StructureFormProps {
   entity_type: string;
-  bundle: Bundle | null;
+  subtype: Subtype | null;
   field_types: FieldTypeOption[];
 }
 
@@ -997,7 +1001,7 @@ export interface AuditChain {
 export interface AuditIndexProps {
   entries: Paginated<AuditEntry>;
   filters: { action: string; source: string; q: string };
-  /** Action families offered as a filter (`user.`, `role.`, `config.`, `plugin.`, `bundle.`, `job.`, `cache.`). */
+  /** Action families offered as a filter (`user.`, `role.`, `config.`, `plugin.`, `subtype.`, `job.`, `cache.`). */
   actions: string[];
   sources: string[];
   chain: AuditChain;
@@ -1050,7 +1054,7 @@ export interface PluginPageProps {
 
 export interface ConfigProps {
   /** The site settings (not `site`: that shared prop belongs to the kernel). */
-  site_settings: { name: string; front_page_bundle: string };
+  site_settings: { name: string; front_page_subtype: string };
   export_available: boolean;
   /** Set after an archive was uploaded for preview. */
   import_preview: ImportPreview | null;
@@ -1078,7 +1082,7 @@ export interface SiteHomeProps {
 }
 
 export interface SiteEntityProps {
-  bundle: Bundle;
+  subtype: Subtype;
   /** Its fields are only those the visitor may see and its tree shows. */
   entity: Entity;
   /** The files its file and image fields show, by id. */
@@ -1322,7 +1326,7 @@ export interface RevokeKeyPayload {
 
 export interface ConfigPayload {
   name: string;
-  front_page_bundle: string;
+  front_page_subtype: string;
 }
 
 export interface AssistantPayload {
@@ -1512,6 +1516,8 @@ export interface TextFormatRole {
 export interface TextFormatsFormProps {
   format: TextFormatConfig;
   restricted: boolean;
+  /** The permission whose grant lets a role use the format. */
+  permission: PermissionName;
   roles: TextFormatRole[];
   /** What a format may be configured with. */
   universe: {
@@ -1618,7 +1624,7 @@ export interface AliasRow {
 
 export interface RegenerateStatus {
   state: "queued" | "running" | "done" | "failed";
-  bundle: string | null;
+  subtype: string | null;
   total: number;
   done: number;
   changed: number;
@@ -1630,7 +1636,7 @@ export interface RegenerateStatus {
 export interface PathsAliasesProps {
   aliases: Paginated<AliasRow>;
   filters: { q: string };
-  bundles: { name: string; label: string; has_pattern: boolean }[];
+  subtypes: { name: string; label: string; has_pattern: boolean }[];
   regenerate: RegenerateStatus | null;
 }
 
@@ -1643,7 +1649,7 @@ export interface PathPatternRow {
 }
 
 export interface PathsPatternsProps {
-  bundles: PathPatternRow[];
+  subtypes: PathPatternRow[];
   tokens: { name: string; description: string }[];
 }
 
@@ -1868,7 +1874,7 @@ export interface RenderSection {
 /** An item as one presentation shows it to the viewer (only fields they may see). */
 export interface RenderTree {
   entity_type: string;
-  bundle: string;
+  subtype: string;
   id: string;
   presentation: string;
   items: (RenderField | RenderSection)[];
@@ -1938,7 +1944,7 @@ export interface DisplayDocumentRef {
 
 /** `Admin/Display/Index`: a content type's presentations and entry forms. */
 export interface DisplayIndexProps {
-  bundle: Bundle;
+  subtype: Subtype;
   presentations: DisplayDocumentRef[];
   entry_forms: DisplayDocumentRef[];
   max_documents: number;
@@ -1946,7 +1952,7 @@ export interface DisplayIndexProps {
 
 /** `Admin/Display/Presentation`: one presentation with every field placed. */
 export interface DisplayPresentationProps {
-  bundle: Bundle;
+  subtype: Subtype;
   document: { name: string; label: string; components: PresentationComponent[]; hidden: string[]; sections: DisplaySection[] };
   customised: boolean;
   /** `full` and `summary` always exist: they are reset, never deleted. */
@@ -1958,7 +1964,7 @@ export interface DisplayPresentationProps {
 
 /** `Admin/Display/EntryForm`: one entry form with every field placed. */
 export interface DisplayEntryFormProps {
-  bundle: Bundle;
+  subtype: Subtype;
   document: { name: string; label: string; components: EntryFormComponentDefinition[]; hidden: string[]; sections: DisplaySection[] };
   customised: boolean;
   built_in: boolean;
@@ -2007,7 +2013,7 @@ export interface EntryFormOffer {
 /** `Admin/Content/Show`: an item as a presentation shows it to the user. */
 export interface ContentShowProps extends RenderContext {
   entity: EntitySummary;
-  bundle: Bundle;
+  subtype: Subtype;
   presentation: string;
   presentations: { name: string }[];
   display: RenderTree;
@@ -2046,7 +2052,7 @@ export interface TermsIndexProps {
 
 /** `Admin/Terms/Tree`: the terms of a set the user may view, to rearrange. */
 export interface TermsTreeProps {
-  term_set: Bundle;
+  term_set: Subtype;
   tree: TermNode[];
   hierarchical: boolean;
   max_depth: number;
@@ -2063,7 +2069,7 @@ export type FormTerms = Record<string, { set: string | null; tree: TermNode[]; c
 
 /** `Site/Term`: a term, the terms below it and the content that references it. */
 export interface SiteTermProps extends RenderContext {
-  term_set: Bundle;
+  term_set: Subtype;
   term: Entity;
   display: RenderTree;
   children: TermNode[];
@@ -2132,7 +2138,7 @@ export interface ListingPiece {
   id: string;
   title: string | null;
   listing: ListingDescription;
-  items: { id: string; title: string; bundle: string; langcode?: string }[];
+  items: { id: string; title: string; subtype: string; langcode?: string }[];
   displays: Record<string, RenderTree>;
   markup: Record<string, SafeHtml>;
   media: Record<string, FileView>;
@@ -2179,7 +2185,7 @@ export interface ListingDefinition {
   label: string;
   description: string;
   entity_type: string;
-  bundles: string[];
+  subtypes: string[];
   criteria: { match: ListingMatch; items: ListingCriterion[] };
   sort: ListingSort[];
   page_size: number;
@@ -2206,11 +2212,11 @@ export interface ListingFieldOption {
 }
 
 export interface ListingOptions {
-  entity_types: { name: string; label: string; bundles: { name: string; label: string; fields: ListingFieldOption[]; presentations: string[] }[] }[];
+  entity_types: { name: string; label: string; subtypes: { name: string; label: string; fields: ListingFieldOption[]; presentations: string[] }[] }[];
   languages: { code: string; name: string }[];
   properties: { name: Exclude<ListingOn, "field">; operators: ListingOp[] }[];
   limits: {
-    max_bundles: number;
+    max_subtypes: number;
     max_criteria: number;
     max_depth: number;
     max_sorts: number;
@@ -2227,7 +2233,7 @@ export interface ListingRow {
   name: string;
   label: string;
   entity_type: string;
-  bundles: string[];
+  subtypes: string[];
   path: string | null;
   feed: "none" | "atom" | "rss";
   api: boolean;
@@ -2248,7 +2254,7 @@ export interface ListingPreview {
   problems: Record<string, string>;
   unavailable: string | null;
   results: {
-    items: { id: string; title: string; bundle: string; published: boolean; langcode: string; created_at: string; href: string | null }[];
+    items: { id: string; title: string; subtype: string; published: boolean; langcode: string; created_at: string; href: string | null }[];
     total: number | null;
     more: boolean;
     checked: boolean;
@@ -2274,7 +2280,7 @@ export interface ApiTokenRow {
 export interface ApiTokensProps {
   tokens: ApiTokenRow[];
   /** The permissions the account holds: what a scope may name. */
-  scopes: { id: string; title: string }[];
+  scopes: PermissionName[];
   /** The account holds `api.tokens.own`. */
   can_create: boolean;
   /** `[api] enabled`: whether the site answers the API at all. */
@@ -2457,7 +2463,7 @@ export interface PlacementConditions {
   /** Every page but those `paths` match. */
   exclude_paths: boolean;
   page_kinds: PageKind[];
-  bundles: string[];
+  subtypes: string[];
   roles: string[];
   languages: string[];
 }
@@ -2511,7 +2517,7 @@ export interface SearchResult {
   /** The item. */
   id: string;
   entity_type: string;
-  bundle: string;
+  subtype: string;
   langcode: string;
   title: SearchSegment[];
   snippet: SearchSegment[];
@@ -2544,9 +2550,9 @@ export interface SiteSearchProps {
 
 /** The search settings (`search.settings`). */
 export interface SearchSettingsDocument {
-  /** `<entity type>.<bundle>` → fields indexed beside the title. */
+  /** `<entity type>.<subtype>` → fields indexed beside the title. */
   fields: Record<string, string[]>;
-  /** `<entity type>.<bundle>` not searched. */
+  /** `<entity type>.<subtype>` not searched. */
   excluded: string[];
   page_size: number;
 }
@@ -2570,10 +2576,10 @@ export interface SearchStatus {
 export interface AdminSearchProps {
   settings: SearchSettingsDocument;
   options: {
-    bundles: {
+    subtypes: {
       key: string;
       entity_type: string;
-      bundle: string;
+      subtype: string;
       label: string;
       fields: { name: string; label: string; field_type: string }[];
       /** Field access or load handlers exist: only titles are matched. */
@@ -2632,7 +2638,7 @@ export interface CardFormProps {
   own: boolean;
   /** Where the form is saved (`PUT`). */
   action: string;
-  bundle: Bundle;
+  subtype: Subtype;
   /** The card as stored, or null before its first save. */
   entity: Entity | null;
   entry_form: EntryFormOffer;

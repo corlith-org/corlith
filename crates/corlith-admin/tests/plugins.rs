@@ -638,7 +638,7 @@ async fn oversized_uploads_get_a_readable_413(db: Db) {
         .header("content-type", "application/json")
         .header("referer", "http://localhost:8080/admin/config")
         .body(Body::from(
-            json!({ "name": "Small", "front_page_bundle": "" }).to_string(),
+            json!({ "name": "Small", "front_page_subtype": "" }).to_string(),
         ))
         .expect("request");
     assert_redirect(&client.send(request).await, 303, "/admin/config");

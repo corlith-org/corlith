@@ -8,7 +8,7 @@ use std::collections::BTreeSet;
 
 use corlith_core::{Error, MachineName};
 use corlith_db::Db;
-use corlith_entity::{Bundle, EntityData, FieldDefinition, NewEntity, RevisionMeta};
+use corlith_entity::{EntityData, FieldDefinition, NewEntity, RevisionMeta, Subtype};
 use corlith_kernel::governance::{self, Actor, AuditQuery};
 use corlith_kernel::host::KernelHost;
 use corlith_kernel::{App, AppBuilder, AppContext};
@@ -98,15 +98,15 @@ async fn l3_a_plugin_delete_cascades_only_into_types_it_may_write(db: Db) {
     let app = app(db).await;
     let ctx = app.context();
     ctx.entity_access
-        .create_bundle(
+        .create_subtype(
             &corlith_kernel::governance::Actor::system(),
-            Bundle::new(name("note"), name("memo"), "Memo").with_field(
+            Subtype::new(name("note"), name("memo"), "Memo").with_field(
                 FieldDefinition::new(name("about"), "About", name("entity_reference"))
                     .settings(json!({ "target_type": "content", "on_delete": "cascade" })),
             ),
         )
         .await
-        .expect("bundle");
+        .expect("subtype");
     enable_plugin(
         ctx,
         "writer",

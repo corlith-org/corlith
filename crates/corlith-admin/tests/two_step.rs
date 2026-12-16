@@ -175,12 +175,12 @@ async fn attack_a_pending_sign_in_reads_listings_as_an_anonymous_visitor(db: Db)
     let root = admin(ctx).await;
     let (secret, _) = enrol(ctx, root.id).await;
     ctx.entity_access
-        .create_bundle(
+        .create_subtype(
             &governance::Actor::operator(),
-            corlith_entity::Bundle::new(name("content"), name("story"), "Story"),
+            corlith_entity::Subtype::new(name("content"), name("story"), "Story"),
         )
         .await
-        .expect("bundle");
+        .expect("subtype");
     for (title, published) in [("Open story", true), ("Draft story", false)] {
         ctx.entities
             .create(
@@ -198,7 +198,7 @@ async fn attack_a_pending_sign_in_reads_listings_as_an_anonymous_visitor(db: Db)
         "name": "news",
         "label": "News",
         "entity_type": "content",
-        "bundles": ["story"],
+        "subtypes": ["story"],
         "sort": [{ "by": "title" }],
         "api": true,
         "page": { "path": "/news", "title": "News", "feed": "atom" },
@@ -244,7 +244,7 @@ async fn attack_a_pending_sign_in_reads_listings_as_an_anonymous_visitor(db: Db)
     let preview = post(
         &mut client,
         "/admin/listings/preview",
-        json!({ "name": "news", "label": "News", "entity_type": "content", "bundles": ["story"] }),
+        json!({ "name": "news", "label": "News", "entity_type": "content", "subtypes": ["story"] }),
     )
     .await;
     assert_ne!(preview.status, StatusCode::OK, "{}", preview.text());

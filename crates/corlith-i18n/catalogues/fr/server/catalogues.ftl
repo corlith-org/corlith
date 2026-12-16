@@ -10,6 +10,7 @@ catalogue-id-reserved = Le message « { $id } » utilise un identifiant réserv�
 catalogue-duplicate = Le message « { $id } » est défini plusieurs fois.
 catalogue-forbidden-character = Le message « { $id } » contient un caractère interdit ({ $code }).
 catalogue-markup = Le message « { $id } » contient du balisage ; les messages sont du texte brut.
+catalogue-single-line = Le message « { $id } » tient sur une ligne (un objet de courriel) : il ne peut pas aller à la ligne.
 catalogue-unknown-function = Le message « { $id } » appelle une fonction inconnue, { $function }.
 catalogue-unknown-option = Le message « { $id } » passe une option non autorisée, { $option }.
 catalogue-option-value = Le message « { $id } » donne à l’option { $option } une valeur qu’elle n’accepte pas.

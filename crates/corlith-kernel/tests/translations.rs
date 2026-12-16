@@ -7,7 +7,7 @@ use std::net::{IpAddr, Ipv4Addr};
 use corlith_auth::{NewRole, NewUser, Principal, User};
 use corlith_core::{Error, MachineName, Settings, handler_fn};
 use corlith_db::Db;
-use corlith_entity::{Bundle, EntityQuery, FieldDefinition};
+use corlith_entity::{EntityQuery, FieldDefinition, Subtype};
 use corlith_kernel::governance::{self, Actor, AuditQuery, audit_log};
 use corlith_kernel::language::translation::{self, TranslationState};
 use corlith_kernel::language::{self, Direction, LANGUAGES_ADMINISTER, Language, LanguageSettings};
@@ -126,11 +126,11 @@ async fn anonymous(ctx: &AppContext) -> Principal {
 
 /// `story`: per-language `body` (formatted text), `summary` and `photo` (image); shared `code`
 /// and `related` (a reference).
-async fn stories(ctx: &AppContext) -> Bundle {
+async fn stories(ctx: &AppContext) -> Subtype {
     ctx.entity_access
-        .create_bundle(
+        .create_subtype(
             &Actor::operator(),
-            Bundle::new(name("content"), name("story"), "Story")
+            Subtype::new(name("content"), name("story"), "Story")
                 .with_field(
                     FieldDefinition::new(name("body"), "Body", name("formatted_text"))
                         .per_language(true),
@@ -149,7 +149,7 @@ async fn stories(ctx: &AppContext) -> Bundle {
                 ),
         )
         .await
-        .expect("bundle")
+        .expect("subtype")
 }
 
 /// Edits any story; writes basic text; uploads.
@@ -309,7 +309,7 @@ async fn a_translator_cannot_change_shared_fields(db: Db) {
 }
 
 /// Translation rights are per language: a French translator cannot add, change or delete a
-/// German translation, nor translate without the bundle's translate permission.
+/// German translation, nor translate without the subtype's translate permission.
 #[corlith_db::test]
 async fn translation_rights_are_per_language(db: Db) {
     let app = app(db).await;
@@ -360,7 +360,7 @@ async fn translation_rights_are_per_language(db: Db) {
             .is_err()
     );
 
-    // Without the bundle's translate permission, the language alone gives nothing.
+    // Without the subtype's translate permission, the language alone gives nothing.
     role(
         ctx,
         "fr_only",
@@ -651,16 +651,16 @@ async fn translations_go_with_their_original_and_keep_reference_integrity(db: Db
     let ctx = app.context();
     configure(ctx).await;
     ctx.entity_access
-        .create_bundle(
+        .create_subtype(
             &Actor::operator(),
-            Bundle::new(name("content"), name("note"), "Note").with_field(
+            Subtype::new(name("content"), name("note"), "Note").with_field(
                 FieldDefinition::new(name("see"), "See", name("entity_reference"))
                     .per_language(true)
                     .settings(json!({ "target_type": "content" })),
             ),
         )
         .await
-        .expect("bundle");
+        .expect("subtype");
     stories(ctx).await;
     let author = editor(ctx, "author").await;
     role(

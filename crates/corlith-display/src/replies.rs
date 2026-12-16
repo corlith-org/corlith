@@ -401,7 +401,7 @@ mod tests {
         let applied = apply_present(&items, &payload).expect("accepted");
         let applied_tree = RenderTree {
             entity_type: "content".into(),
-            bundle: "article".into(),
+            subtype: "article".into(),
             id: Uuid::nil(),
             presentation: "full".into(),
             items: applied,

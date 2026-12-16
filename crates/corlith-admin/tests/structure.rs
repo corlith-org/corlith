@@ -1,4 +1,4 @@
-//! `Admin/Structure/*` and the dynamic per-bundle permissions.
+//! `Admin/Structure/*` and the dynamic per-subtype permissions.
 
 mod common;
 
@@ -36,12 +36,12 @@ async fn index_and_forms(db: Db) {
         names,
         ["block", "card", "content", "media", "menu_link", "term"]
     );
-    assert_keys(&types[2], &["name", "label", "bundles"]);
-    assert_eq!(types[2]["bundles"][0]["name"], json!("article"));
+    assert_keys(&types[2], &["name", "label", "subtypes"]);
+    assert_eq!(types[2]["subtypes"][0]["name"], json!("article"));
 
     let new = page_get(&mut client, "/admin/structure/content/new").await;
-    assert_props(&new, &["entity_type", "bundle", "field_types"]);
-    assert_eq!(new.props["bundle"], Value::Null);
+    assert_props(&new, &["entity_type", "subtype", "field_types"]);
+    assert_eq!(new.props["subtype"], Value::Null);
     assert_eq!(
         new.props["field_types"].as_array().expect("types").len(),
         15,
@@ -50,7 +50,7 @@ async fn index_and_forms(db: Db) {
     assert_keys(&new.props["field_types"][0], &["name", "label"]);
 
     let edit = page_get(&mut client, "/admin/structure/content/article/edit").await;
-    assert_keys(&edit.props["bundle"], &BUNDLE_KEYS);
+    assert_keys(&edit.props["subtype"], &SUBTYPE_KEYS);
     assert_eq!(
         client
             .inertia_get("/admin/structure/content/nope/edit")
@@ -115,14 +115,14 @@ async fn create_update_delete_with_dynamic_permissions(db: Db) {
     )
     .await;
     assert_eq!(
-        edit.props["bundle"]["fields"][1]["cardinality"],
+        edit.props["subtype"]["fields"][1]["cardinality"],
         Value::Null
     );
     assert_eq!(
-        edit.props["bundle"]["fields"][1]["settings"],
+        edit.props["subtype"]["fields"][1]["settings"],
         json!({ "max_length": 20 })
     );
-    assert_eq!(edit.props["bundle"]["fields"][0]["cardinality"], json!(1));
+    assert_eq!(edit.props["subtype"]["fields"][0]["cardinality"], json!(1));
 
     // Duplicate name.
     let response = send(
@@ -185,7 +185,7 @@ async fn create_update_delete_with_dynamic_permissions(db: Db) {
     );
     assert!(
         ctx.permissions.contains("content.article.create"),
-        "other bundles keep theirs"
+        "other subtypes keep theirs"
     );
 }
 
@@ -216,7 +216,7 @@ async fn validation_errors_are_keyed_by_field_index(db: Db) {
         ["fields.0.cardinality", "fields.0.name", "name"]
     );
 
-    // Errors from the bundle store (by field name) come back by index too.
+    // Errors from the subtype store (by field name) come back by index too.
     let store = json!({
         "name": "thing", "label": "", "description": "",
         "fields": [
@@ -269,7 +269,7 @@ async fn validation_errors_are_keyed_by_field_index(db: Db) {
 }
 
 #[corlith_db::test]
-async fn bundles_in_use_cannot_be_deleted(db: Db) {
+async fn subtypes_in_use_cannot_be_deleted(db: Db) {
     let app = app(db).await;
     let ctx = app.context();
     admin(ctx).await;

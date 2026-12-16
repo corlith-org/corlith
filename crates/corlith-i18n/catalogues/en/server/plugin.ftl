@@ -55,7 +55,7 @@ plugin-capability-visitor-read = See who each visitor is: their account id and r
 plugin-hook-needs-capability = hook `{ $hook }` delivers data that needs the `{ $capability }` capability
 plugin-hook-unavailable = hook `{ $hook }` is not available to plugins (no module classifies what it carries)
 plugin-hook-description = { $data ->
-        [entity] Receives `{ $entity_type }` entities (or their bundle and field definitions) as they are processed, including unpublished ones; for access checks, listings and deletions it also learns whether the visitor is signed in and which `{ $entity_type }` permissions they hold (who they are and their roles only with `visitor:read`); of a listing it sees only the bundles it is limited to (the visitor's search terms and filters only with `visitor:read`)
+        [entity] Receives `{ $entity_type }` entities (or their subtype and field definitions) as they are processed, including unpublished ones; for access checks, listings and deletions it also learns whether the visitor is signed in and which `{ $entity_type }` permissions they hold (who they are and their roles only with `visitor:read`); of a listing it sees only the subtypes it is limited to (the visitor's search terms and filters only with `visitor:read`)
         [page] Receives the shared properties of every page (site name, properties added by others; the visitor's menu only with `visitor:read`), never the visitor's account, messages, form errors or form input
         [own] Receives calls addressed to this plugin only
        *[open] Receives a notification that carries no site data

@@ -154,6 +154,10 @@ pub async fn form(
             Props::new()
                 .value("format", format)
                 .value("restricted", permission.restricted)
+                .value(
+                    "permission",
+                    crate::permissions::PermissionName::of(&permission),
+                )
                 .value("roles", roles)
                 .value("universe", universe(&ctx))
                 .value("can_loosen", principal.is_admin)

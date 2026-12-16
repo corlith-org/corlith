@@ -11,12 +11,12 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 /// The props `path`, `meta`, `menus` and `menu_link` of the form for an item of
-/// `entity_type` and `bundle` (`id` when editing). Other entity types get `null`s.
+/// `entity_type` and `subtype` (`id` when editing). Other entity types get `null`s.
 pub async fn props(
     ctx: &AppContext,
     principal: &Principal,
     entity_type: &str,
-    bundle: &str,
+    subtype: &str,
     id: Option<Uuid>,
 ) -> Result<Vec<(&'static str, Value)>> {
     if entity_type != CONTENT {
@@ -51,7 +51,7 @@ pub async fn props(
     }
     let pattern = ctx
         .paths
-        .patterns(CONTENT, bundle)
+        .patterns(CONTENT, subtype)
         .await?
         .map(|patterns| patterns.alias.as_str().to_owned())
         .unwrap_or_default();

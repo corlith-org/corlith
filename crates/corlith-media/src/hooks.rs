@@ -14,7 +14,7 @@ use std::sync::Arc;
 use corlith_core::hooks::{HookHandler, handler_fn};
 use corlith_core::{HookBus, MachineName, Result, Text, msg};
 use corlith_entity::hooks::EntityHook;
-use corlith_entity::{Bundle, BundleStore, FieldTypeRegistry, HOOK_PENDING_SAVED};
+use corlith_entity::{FieldTypeRegistry, HOOK_PENDING_SAVED, Subtype, SubtypeStore};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -74,9 +74,9 @@ struct FileUse {
 
 /// Every file reference in `entity`'s file fields, and every file held inside a structured
 /// value of another field type ([`corlith_entity::FieldType::embedded`]).
-fn references(bundle: &Bundle, types: &FieldTypeRegistry, entity: &Value) -> Vec<FileUse> {
+fn references(subtype: &Subtype, types: &FieldTypeRegistry, entity: &Value) -> Vec<FileUse> {
     let mut found = Vec::new();
-    for field in &bundle.fields {
+    for field in &subtype.fields {
         let value = &entity["fields"][field.name.as_str()];
         let image = match field.field_type.as_str() {
             "file" => false,
@@ -120,13 +120,13 @@ fn uuid(value: &Value) -> Option<Uuid> {
     value.as_str().and_then(|text| Uuid::parse_str(text).ok())
 }
 
-async fn bundle_of(bundles: &BundleStore, entity: &Value) -> Result<Option<Bundle>> {
-    let (Some(entity_type), Some(bundle)) =
-        (machine(&entity["entity_type"]), machine(&entity["bundle"]))
+async fn subtype_of(subtypes: &SubtypeStore, entity: &Value) -> Result<Option<Subtype>> {
+    let (Some(entity_type), Some(subtype)) =
+        (machine(&entity["entity_type"]), machine(&entity["subtype"]))
     else {
         return Ok(None);
     };
-    bundles.get(&entity_type, &bundle).await.map(Some)
+    subtypes.get(&entity_type, &subtype).await.map(Some)
 }
 
 /// The problems of one reference, given the file (if it exists).
@@ -183,15 +183,15 @@ fn may_newly_reference(writer: Writer, file: &FileRecord, owner: Option<Uuid>) -
 
 async fn validate(
     files: &FileStore,
-    bundles: &BundleStore,
+    subtypes: &SubtypeStore,
     writer: Writer,
     payload: &Value,
 ) -> Result<Value> {
-    let Some(bundle) = bundle_of(bundles, payload).await? else {
+    let Some(subtype) = subtype_of(subtypes, payload).await? else {
         return Ok(json!({}));
     };
-    let types = bundles.field_types();
-    let wanted = references(&bundle, types, payload);
+    let types = subtypes.field_types();
+    let wanted = references(&subtype, types, payload);
     if wanted.is_empty() {
         return Ok(json!({}));
     }
@@ -199,7 +199,7 @@ async fn validate(
     // usable in that same field only (thirteenth review D7: a file moved from a field the
     // writer cannot see — which no write of theirs changes — into one they can is a new use
     // of it, judged for them).
-    let before: BTreeSet<(MachineName, Uuid)> = references(&bundle, types, &payload["original"])
+    let before: BTreeSet<(MachineName, Uuid)> = references(&subtype, types, &payload["original"])
         .into_iter()
         .map(|reference| (reference.field, reference.id))
         .collect();
@@ -219,7 +219,7 @@ async fn validate(
     let owner = uuid(&payload["owner_id"]);
     let mut errors: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for reference in &wanted {
-        let settings = match bundle.field(reference.field.as_str()) {
+        let settings = match subtype.field(reference.field.as_str()) {
             Some(field) if !reference.nested => {
                 FileFieldSettings::parse(&field.settings).unwrap_or_default()
             }
@@ -248,7 +248,7 @@ async fn validate(
 /// review names is in use from that save until the version is promoted, replaced or gone
 /// (sixteenth review G3). A row save of an entity with a pending version is followed by that
 /// notification, which records both, so `entity.saved` leaves it alone.
-async fn saved(files: &FileStore, bundles: &BundleStore, payload: &Value) -> Result<()> {
+async fn saved(files: &FileStore, subtypes: &SubtypeStore, payload: &Value) -> Result<()> {
     let (Some(entity_type), Some(id)) = (machine(&payload["entity_type"]), uuid(&payload["id"]))
     else {
         return Ok(());
@@ -257,17 +257,17 @@ async fn saved(files: &FileStore, bundles: &BundleStore, payload: &Value) -> Res
     if pending.is_none() && !payload["pending"].is_null() {
         return Ok(());
     }
-    let Some(bundle) = bundle_of(bundles, payload).await? else {
+    let Some(subtype) = subtype_of(subtypes, payload).await? else {
         return Ok(());
     };
-    let types = bundles.field_types();
-    let mut uses: Vec<(MachineName, Uuid)> = references(&bundle, types, payload)
+    let types = subtypes.field_types();
+    let mut uses: Vec<(MachineName, Uuid)> = references(&subtype, types, payload)
         .into_iter()
         .map(|reference| (reference.field, reference.id))
         .collect();
     if let Some(pending) = pending {
         uses.extend(
-            references(&bundle, types, pending)
+            references(&subtype, types, pending)
                 .into_iter()
                 .map(|reference| (reference.field, reference.id)),
         );
@@ -286,21 +286,21 @@ async fn deleted(files: &FileStore, payload: &Value) -> Result<()> {
 /// The handlers, by hook name. Register each under [`PROVIDER`] with the default priority.
 pub fn hook_handlers(
     files: &FileStore,
-    bundles: &BundleStore,
+    subtypes: &SubtypeStore,
     writer: WriterOf,
 ) -> Vec<(&'static str, Arc<dyn HookHandler>)> {
-    let (f1, b1) = (files.clone(), bundles.clone());
+    let (f1, b1) = (files.clone(), subtypes.clone());
     let validate = handler_fn(move |payload: Value| {
-        let (files, bundles) = (f1.clone(), b1.clone());
+        let (files, subtypes) = (f1.clone(), b1.clone());
         // Asked in the saving task, where the writer is known.
         let writer = writer();
-        async move { validate(&files, &bundles, writer, &payload).await }
+        async move { validate(&files, &subtypes, writer, &payload).await }
     });
-    let (f2, b2) = (files.clone(), bundles.clone());
+    let (f2, b2) = (files.clone(), subtypes.clone());
     let saved = handler_fn(move |payload: Value| {
-        let (files, bundles) = (f2.clone(), b2.clone());
+        let (files, subtypes) = (f2.clone(), b2.clone());
         async move {
-            saved(&files, &bundles, &payload).await?;
+            saved(&files, &subtypes, &payload).await?;
             Ok(Value::Null)
         }
     });
@@ -322,13 +322,13 @@ pub fn hook_handlers(
 
 /// Register [`hook_handlers`] on `bus` for an embedding without principals
 /// ([`Writer::EntityOwner`]). An application with accounts uses [`register_with`].
-pub fn register(bus: &HookBus, files: &FileStore, bundles: &BundleStore) {
-    register_with(bus, files, bundles, Arc::new(|| Writer::EntityOwner));
+pub fn register(bus: &HookBus, files: &FileStore, subtypes: &SubtypeStore) {
+    register_with(bus, files, subtypes, Arc::new(|| Writer::EntityOwner));
 }
 
 /// Register [`hook_handlers`] on `bus`, asking `writer` who writes each validated save.
-pub fn register_with(bus: &HookBus, files: &FileStore, bundles: &BundleStore, writer: WriterOf) {
-    for (hook, handler) in hook_handlers(files, bundles, writer) {
+pub fn register_with(bus: &HookBus, files: &FileStore, subtypes: &SubtypeStore, writer: WriterOf) {
+    for (hook, handler) in hook_handlers(files, subtypes, writer) {
         bus.register(hook, PROVIDER, HookBus::DEFAULT_PRIORITY, handler);
     }
 }

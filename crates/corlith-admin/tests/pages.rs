@@ -51,7 +51,7 @@ async fn configuration(db: Db) {
     );
     assert_eq!(
         page.props["site_settings"],
-        json!({ "name": "Corlith", "front_page_bundle": "" })
+        json!({ "name": "Corlith", "front_page_subtype": "" })
     );
     assert_eq!(page.props["export_available"], json!(true));
 
@@ -60,34 +60,34 @@ async fn configuration(db: Db) {
         &mut client,
         Method::PUT,
         referer,
-        json!({ "name": " ", "front_page_bundle": "nope" }),
+        json!({ "name": " ", "front_page_subtype": "nope" }),
         referer,
     )
     .await;
     let errors = errors_after(&mut client, &response, referer).await;
     assert_eq!(
         keys(&errors).into_iter().collect::<Vec<_>>(),
-        ["front_page_bundle", "name"]
+        ["front_page_subtype", "name"]
     );
     let response = send(
         &mut client,
         Method::PUT,
         referer,
-        json!({ "name": "Bad", "front_page_bundle": "Not Valid" }),
+        json!({ "name": "Bad", "front_page_subtype": "Not Valid" }),
         referer,
     )
     .await;
     let errors = errors_after(&mut client, &response, referer).await;
     assert_eq!(
         errors,
-        json!({ "front_page_bundle": "is not a content bundle" })
+        json!({ "front_page_subtype": "is not a content subtype" })
     );
 
     let response = send(
         &mut client,
         Method::PUT,
         referer,
-        json!({ "name": " My Site ", "front_page_bundle": "page" }),
+        json!({ "name": " My Site ", "front_page_subtype": "page" }),
         referer,
     )
     .await;
@@ -95,13 +95,13 @@ async fn configuration(db: Db) {
     let next = client.follow(&response, true).await.page();
     assert_eq!(
         next.props["site_settings"],
-        json!({ "name": "My Site", "front_page_bundle": "page" })
+        json!({ "name": "My Site", "front_page_subtype": "page" })
     );
-    assert_eq!(ctx.site().await.expect("site").front_page_bundle, "page");
+    assert_eq!(ctx.site().await.expect("site").front_page_subtype, "page");
 }
 
 #[corlith_db::test]
-async fn site_pages_and_front_page_bundle(db: Db) {
+async fn site_pages_and_front_page_subtype(db: Db) {
     let app = app(db).await;
     let ctx = app.context();
     let root = admin(ctx).await;
@@ -131,10 +131,10 @@ async fn site_pages_and_front_page_bundle(db: Db) {
     assert_props(
         &entity,
         &[
-            "bundle", "entity", "layout", "media", "display", "markup", "urls",
+            "subtype", "entity", "layout", "media", "display", "markup", "urls",
         ],
     );
-    assert_keys(&entity.props["bundle"], &BUNDLE_KEYS);
+    assert_keys(&entity.props["subtype"], &SUBTYPE_KEYS);
     assert_keys(&entity.props["entity"], &ENTITY_KEYS);
     assert_eq!(
         client
@@ -146,7 +146,7 @@ async fn site_pages_and_front_page_bundle(db: Db) {
 
     ctx.save_site(corlith_kernel::SiteConfig {
         name: "S".into(),
-        front_page_bundle: "page".into(),
+        front_page_subtype: "page".into(),
     })
     .await
     .expect("saved");
@@ -164,7 +164,7 @@ async fn site_pages_and_front_page_bundle(db: Db) {
         .expect("revoke");
     ctx.save_site(corlith_kernel::SiteConfig {
         name: "S".into(),
-        front_page_bundle: String::new(),
+        front_page_subtype: String::new(),
     })
     .await
     .expect("saved");

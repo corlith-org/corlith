@@ -3,8 +3,8 @@
 //!
 //! * **V3** — removing a security-critical plugin's restrictions (disable, uninstall, its
 //!   settings) needs full administrator authority and the password, as adding them does.
-//! * **V2** — a bundle rename (or delete) is refused while a plugin subscribes to hooks
-//!   scoped to that bundle.
+//! * **V2** — a subtype rename (or delete) is refused while a plugin subscribes to hooks
+//!   scoped to that subtype.
 //! * **V8** — an out-of-range `?offset=` never becomes a cache key.
 //! * **V11** — a job or cache action is audited before it runs, and its result after.
 
@@ -232,7 +232,7 @@ async fn v3_an_administrator_needs_the_password_to_remove_a_security_critical_pl
 // V2
 
 #[corlith_db::test]
-async fn v2_a_bundle_a_plugin_restricts_cannot_be_renamed_or_deleted(db: Db) {
+async fn v2_a_subtype_a_plugin_restricts_cannot_be_renamed_or_deleted(db: Db) {
     let app = site(db, "entity.content.article.access").await;
     let ctx = app.context();
     admin(ctx).await;
@@ -251,7 +251,7 @@ async fn v2_a_bundle_a_plugin_restricts_cannot_be_renamed_or_deleted(db: Db) {
     .expect("the plugin denies");
     assert_eq!(status(&app, &path).await, 404, "restricted");
 
-    let renamed = corlith_kernel::bundle_rename::rename_bundle(
+    let renamed = corlith_kernel::subtype_rename::rename_subtype(
         ctx,
         &Actor::unattended(sam.id),
         &name("content"),
@@ -264,7 +264,7 @@ async fn v2_a_bundle_a_plugin_restricts_cannot_be_renamed_or_deleted(db: Db) {
             assert!(message.contains("guard"), "names the plugin: {message}");
         }
         other => panic!(
-            "V2: renaming a bundle a plugin restricts was not refused with a conflict: {other:?}"
+            "V2: renaming a subtype a plugin restricts was not refused with a conflict: {other:?}"
         ),
     }
     assert_eq!(
@@ -275,7 +275,7 @@ async fn v2_a_bundle_a_plugin_restricts_cannot_be_renamed_or_deleted(db: Db) {
 
     let deleted = ctx
         .entity_access
-        .delete_bundle(
+        .delete_subtype(
             &Actor::unattended(sam.id),
             &name("content"),
             &name("article"),
@@ -283,10 +283,10 @@ async fn v2_a_bundle_a_plugin_restricts_cannot_be_renamed_or_deleted(db: Db) {
         .await;
     assert!(
         matches!(&deleted, Err(Error::Conflict(message)) if message.contains("guard")),
-        "V2: deleting a bundle a plugin restricts was not refused: {deleted:?}"
+        "V2: deleting a subtype a plugin restricts was not refused: {deleted:?}"
     );
-    // A bundle no plugin names is renamed as before.
-    let page_bundle = corlith_kernel::bundle_rename::rename_bundle(
+    // A subtype no plugin names is renamed as before.
+    let page_subtype = corlith_kernel::subtype_rename::rename_subtype(
         ctx,
         &Actor::unattended(sam.id),
         &name("content"),
@@ -294,7 +294,7 @@ async fn v2_a_bundle_a_plugin_restricts_cannot_be_renamed_or_deleted(db: Db) {
         name("sheet"),
     )
     .await;
-    assert!(page_bundle.is_ok(), "{page_bundle:?}");
+    assert!(page_subtype.is_ok(), "{page_subtype:?}");
 }
 
 // ---------------------------------------------------------------------------------------

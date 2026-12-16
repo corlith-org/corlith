@@ -1,7 +1,7 @@
 import { screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
-import { bundle, entity, entryForm, field, renderTree, uploadRules } from "../../../test/fixtures";
+import { subtype, entity, entryForm, field, renderTree, uploadRules } from "../../../test/fixtures";
 import { renderPage, spyVisits, visit } from "../../../test/harness";
 import type { CardFormProps } from "../../../types/contract";
 import SiteCard from "../../Site/Card";
@@ -9,16 +9,16 @@ import SiteEntity from "../../Site/Entity";
 import CardForm from "./Card";
 import CardSettings from "./CardSettings";
 
-const cardBundle = bundle({ entity_type: "card", name: "card", label: "Account card", fields: [field({ name: "links", label: "Links", field_type: "url" })] });
+const cardSubtype = subtype({ entity_type: "card", name: "card", label: "Account card", fields: [field({ name: "links", label: "Links", field_type: "url" })] });
 
 function formProps(overrides: Partial<CardFormProps> = {}): CardFormProps {
   return {
     account: { id: "a1", username: "ada" },
     own: true,
     action: "/admin/account/card",
-    bundle: cardBundle,
+    subtype: cardSubtype,
     entity: null,
-    entry_form: entryForm(cardBundle),
+    entry_form: entryForm(cardSubtype),
     terms: {},
     text_formats: [],
     media: {},
@@ -51,7 +51,7 @@ describe("Admin/People/Card", () => {
       formProps({
         own: false,
         action: "/admin/people/a1/card",
-        entity: entity({ entity_type: "card", bundle: "card", title: "Ada L.", published: true, fields: { links: [] } }),
+        entity: entity({ entity_type: "card", subtype: "card", title: "Ada L.", published: true, fields: { links: [] } }),
         card_settings: chosen,
         public_url: "/cards/c1",
       }),
@@ -70,7 +70,7 @@ describe("Admin/People/Card", () => {
     // A card that is off: no switch for anyone but its account.
     renderPage(
       CardForm,
-      formProps({ own: false, action: "/admin/people/a1/card", entity: entity({ entity_type: "card", bundle: "card", title: "Ada L.", published: false, fields: { links: [] } }), card_settings: chosen }),
+      formProps({ own: false, action: "/admin/people/a1/card", entity: entity({ entity_type: "card", subtype: "card", title: "Ada L.", published: false, fields: { links: [] } }), card_settings: chosen }),
     );
     expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
   });
@@ -117,7 +117,7 @@ describe("Site/Card and bylines", () => {
   });
 
   it("links a byline to the author's card page, and names nobody without one", () => {
-    const props = { bundle: bundle(), display: renderTree({ items: [] }), markup: {}, urls: {}, media: {} };
+    const props = { subtype: subtype(), display: renderTree({ items: [] }), markup: {}, urls: {}, media: {} };
     const { unmount } = renderPage(SiteEntity, { ...props, entity: entity({ owner: "Ada L.", owner_url: "/cards/c1" }) });
     expect(screen.getByRole("link", { name: "By Ada L." })).toHaveAttribute("href", "/cards/c1");
     unmount();

@@ -2,7 +2,7 @@ import { fireEvent, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import axe from "axe-core";
 import { describe, expect, it } from "vitest";
-import { bundle, entity, ENTITY_ID, entryForm, summary, uploadRules } from "../../../test/fixtures";
+import { subtype, entity, ENTITY_ID, entryForm, summary, uploadRules } from "../../../test/fixtures";
 import { renderPage, spyVisits, visit } from "../../../test/harness";
 import type { ContentFormProps, ContentStageState, MoveView, StageView } from "../../../types/contract";
 import ContentForm from "./Form";
@@ -35,7 +35,7 @@ function stages(overrides: Partial<ContentStageState> = {}): ContentStageState {
 }
 
 function props(overrides: Partial<ContentFormProps> = {}): ContentFormProps {
-  return { bundle: bundle(), entity: entity({ published: false }), entry_form: entryForm(), terms: {}, text_formats: [], media: {}, upload: uploadRules(), ...overrides };
+  return { subtype: subtype(), entity: entity({ published: false }), entry_form: entryForm(), terms: {}, text_formats: [], media: {}, upload: uploadRules(), ...overrides };
 }
 
 async function violations(container: HTMLElement): Promise<string[]> {
@@ -193,9 +193,9 @@ describe("Admin/Content/Form with review stages", () => {
 describe("Admin/Content/Index with review stages", () => {
   const page = {
     entity_type: "content",
-    bundles: [bundle()],
+    subtypes: [subtype()],
     items: { items: [summary()], total: 1, limit: 20, offset: 0 },
-    filters: { bundle: "", status: "", q: "", stage: "" },
+    filters: { subtype: "", status: "", q: "", stage: "" },
     stages: [
       { name: "draft", label: "Draft" },
       { name: "in_review", label: "In review" },
@@ -205,7 +205,7 @@ describe("Admin/Content/Index with review stages", () => {
   it("filters by stage with a GET visit", async () => {
     const visits = spyVisits();
     // Filters from a server that leaves out an unset stage read as "any stage".
-    renderPage(ContentIndex, { ...page, filters: { bundle: "", status: "", q: "" } });
+    renderPage(ContentIndex, { ...page, filters: { subtype: "", status: "", q: "" } });
     expect(screen.getByRole("combobox", { name: "Stage" })).toHaveValue("");
     await userEvent.selectOptions(screen.getByRole("combobox", { name: "Stage" }), "in_review");
     await userEvent.click(screen.getByRole("button", { name: "Filter" }));

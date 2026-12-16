@@ -6,10 +6,10 @@ use axum::extract::{Path, Query, State};
 use axum::response::Response;
 use corlith_core::{Error, MachineName, msg};
 use corlith_display::registry::{TermAutocompleteSettings, parse as parse_settings};
-use corlith_entity::Bundle;
+use corlith_entity::Subtype;
 use corlith_http::session::Session;
 use corlith_http::{HttpError, Inertia, Props};
-use corlith_kernel::access::bundle_permission;
+use corlith_kernel::access::subtype_permission;
 use corlith_kernel::pages::{CacheMetadata, Context, PageRequest, Tag, authority_tag};
 use corlith_kernel::terms::{self, MAX_DEPTH, PAGE_SIZE, TERM, TreeEntry};
 use corlith_kernel::{AppContext, Input, Principal};
@@ -19,7 +19,7 @@ use serde_json::{Map, Value, json};
 use crate::permissions::{ADMIN_ACCESS, STRUCTURE_ADMINISTER};
 use crate::presented::{fields_by_id, finish, present, trees_of};
 use crate::support::{Params, admin, done, offset, parse_id, parse_name};
-use crate::view::{BundleView, Paginated};
+use crate::view::{Paginated, SubtypeView};
 
 const INDEX: &str = "/admin/terms";
 
@@ -27,9 +27,9 @@ fn term_type() -> corlith_core::Result<MachineName> {
     MachineName::new(TERM)
 }
 
-/// The term sets (every `term` bundle).
-async fn sets(ctx: &AppContext) -> corlith_core::Result<Vec<Bundle>> {
-    ctx.bundles.list(&term_type()?).await
+/// The term sets (every `term` subtype).
+async fn sets(ctx: &AppContext) -> corlith_core::Result<Vec<Subtype>> {
+    ctx.subtypes.list(&term_type()?).await
 }
 
 /// `Admin/Terms/Index`: the term sets, and whether the principal may add one.
@@ -48,7 +48,7 @@ pub async fn index(
                 "label": set.label,
                 "description": set.description,
                 "hierarchical": terms::hierarchical(set),
-                "can_create": principal.can(&bundle_permission(TERM, set.name.as_str(), "create")),
+                "can_create": principal.can(&subtype_permission(TERM, set.name.as_str(), "create")),
             })
         })
         .collect();
@@ -73,7 +73,7 @@ struct SetInput {
     description: String,
 }
 
-/// Create a term set (a `term` bundle with the hierarchy fields), as a structure change.
+/// Create a term set (a `term` subtype with the hierarchy fields), as a structure change.
 pub async fn create(
     State(ctx): State<AppContext>,
     principal: Principal,
@@ -107,8 +107,8 @@ pub async fn create(
 }
 
 /// The term set named in the path.
-async fn set(ctx: &AppContext, name: &str) -> Result<Bundle, HttpError> {
-    Ok(ctx.bundles.get(&term_type()?, &parse_name(name)?).await?)
+async fn set(ctx: &AppContext, name: &str) -> Result<Subtype, HttpError> {
+    Ok(ctx.subtypes.get(&term_type()?, &parse_name(name)?).await?)
 }
 
 /// `Admin/Terms/Tree`: the terms of a set the principal may view, as a tree to rearrange.
@@ -121,12 +121,12 @@ pub async fn tree(
     principal.require(ADMIN_ACCESS)?;
     let set = set(&ctx, &name).await?;
     let tree = terms::tree(&ctx, &principal, &set.name).await?;
-    let may = |action: &str| principal.can(&bundle_permission(TERM, set.name.as_str(), action));
+    let may = |action: &str| principal.can(&subtype_permission(TERM, set.name.as_str(), action));
     inertia
         .render(
             "Admin/Terms/Tree",
             Props::new()
-                .value("term_set", BundleView::from(&set))
+                .value("term_set", SubtypeView::from(&set))
                 .value("tree", tree)
                 .value("hierarchical", terms::hierarchical(&set))
                 .value("max_depth", MAX_DEPTH)
@@ -178,7 +178,7 @@ pub async fn save_tree(
 pub async fn form_terms(
     ctx: &AppContext,
     principal: &Principal,
-    bundle: &Bundle,
+    subtype: &Subtype,
     entry_form: &Value,
 ) -> corlith_core::Result<Value> {
     let mut out = Map::new();
@@ -195,7 +195,7 @@ pub async fn form_terms(
         let Some(field) = component
             .get("field")
             .and_then(Value::as_str)
-            .and_then(|name| bundle.field(name))
+            .and_then(|name| subtype.field(name))
         else {
             continue;
         };
@@ -211,7 +211,7 @@ pub async fn form_terms(
         let tree = terms::tree(ctx, principal, &set).await?;
         let can_create = control == Some("term_autocomplete")
             && settings.create_new
-            && principal.can(&bundle_permission(TERM, set.as_str(), "create"));
+            && principal.can(&subtype_permission(TERM, set.as_str(), "create"));
         out.insert(
             field.name.to_string(),
             json!({ "set": set, "tree": tree, "can_create": can_create }),
@@ -263,7 +263,7 @@ pub async fn page(
     if stored.entity_type.as_str() != TERM {
         return Err(Error::not_found("page").into());
     }
-    let offset = clamped(&ctx, &principal, &stored.bundle, id, offset(&params)).await?;
+    let offset = clamped(&ctx, &principal, &stored.subtype, id, offset(&params)).await?;
     let request = PageRequest {
         name: "site.term",
         path: format!("/term/{}", id.hyphenated()),
@@ -275,7 +275,7 @@ pub async fn page(
             // The term (and the items) in the version the visitor sees in the page's language.
             let term =
                 corlith_kernel::language::translation::load_shown(&ctx, &principal, id).await?;
-            let set = ctx.bundles.get(&term.entity_type, &term.bundle).await?;
+            let set = ctx.subtypes.get(&term.entity_type, &term.subtype).await?;
             let presented = present(&ctx, &principal, &term, &set, corlith_display::FULL).await?;
             let content = MachineName::new(corlith_kernel::CONTENT)?;
             let mut metadata = CacheMetadata::new()
@@ -284,7 +284,7 @@ pub async fn page(
                 .with_context(Context::url_query())
                 .with_tag(authority_tag()?)
                 .with_tag(Tag::entity(&term.entity_type, term.id))
-                .with_tag(Tag::bundle_list(&term.entity_type, &term.bundle))
+                .with_tag(Tag::subtype_list(&term.entity_type, &term.subtype))
                 .with_tag(Tag::entity_list(&content))
                 .merged(&presented.media.metadata());
             let query = terms::items_query(&ctx, &set.name, id)
@@ -305,9 +305,9 @@ pub async fn page(
             let mut private = presented.media.private;
             for item in &listed.items {
                 metadata = metadata.with_tag(Tag::entity(&content, item.id));
-                let bundle = ctx.bundles.get(&content, &item.bundle).await?;
+                let subtype = ctx.subtypes.get(&content, &item.subtype).await?;
                 let summary =
-                    present(&ctx, &principal, item, &bundle, corlith_display::SUMMARY).await?;
+                    present(&ctx, &principal, item, &subtype, corlith_display::SUMMARY).await?;
                 displays.insert(item.id.to_string(), to(&summary.tree)?);
                 private |= summary.media.private;
                 media.extend(summary.media.files);
@@ -318,7 +318,7 @@ pub async fn page(
             }
             let children = terms::children(&ctx, &principal, &set.name, id).await?;
             let mut props = Map::new();
-            props.insert("term_set".to_owned(), to(&BundleView::from(&set))?);
+            props.insert("term_set".to_owned(), to(&SubtypeView::from(&set))?);
             props.insert(
                 "term".to_owned(),
                 to(&crate::view::public_entity_view(&ctx, &presented.entity).await?)?,

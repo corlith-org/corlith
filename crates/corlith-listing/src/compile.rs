@@ -12,8 +12,8 @@ use std::collections::BTreeMap;
 use chrono::{DateTime, TimeDelta, Utc};
 use corlith_core::{MachineName, Text, msg};
 use corlith_entity::{
-    Bundle, Comparable, Condition, Direction, FieldDefinition, FieldKind, FieldRestriction,
-    Quantifier, Restriction, SortKey, TimeBound, TimeOp,
+    Comparable, Condition, Direction, FieldDefinition, FieldKind, FieldRestriction, Quantifier,
+    Restriction, SortKey, Subtype, TimeBound, TimeOp,
 };
 use serde_json::{Number, Value};
 use uuid::Uuid;
@@ -45,17 +45,17 @@ impl Context<'static> {
     }
 }
 
-/// The fields of the bundles a listing covers: each field's definition, kind and the bundles
+/// The fields of the subtypes a listing covers: each field's definition, kind and the subtypes
 /// that have it (one type in all of them).
 #[derive(Debug, Clone, Default)]
 pub struct FieldMap(BTreeMap<String, (FieldDefinition, Vec<MachineName>)>);
 
 impl FieldMap {
-    /// The fields of `bundles`; refused when one field name has two types.
-    pub fn of(bundles: &[Bundle]) -> Result<Self, Text> {
+    /// The fields of `subtypes`; refused when one field name has two types.
+    pub fn of(subtypes: &[Subtype]) -> Result<Self, Text> {
         let mut map: BTreeMap<String, (FieldDefinition, Vec<MachineName>)> = BTreeMap::new();
-        for bundle in bundles {
-            for field in &bundle.fields {
+        for subtype in subtypes {
+            for field in &subtype.fields {
                 match map.get_mut(field.name.as_str()) {
                     Some((known, holders)) => {
                         if known.field_type != field.field_type {
@@ -65,12 +65,12 @@ impl FieldMap {
                             )
                             .into());
                         }
-                        holders.push(bundle.name.clone());
+                        holders.push(subtype.name.clone());
                     }
                     None => {
                         map.insert(
                             field.name.to_string(),
-                            (field.clone(), vec![bundle.name.clone()]),
+                            (field.clone(), vec![subtype.name.clone()]),
                         );
                     }
                 }
@@ -88,7 +88,7 @@ impl FieldMap {
         self.0.get(name.as_str()).map(|(field, _)| field)
     }
 
-    /// The bundles that have field `name`.
+    /// The subtypes that have field `name`.
     pub fn holders(&self, name: &MachineName) -> &[MachineName] {
         self.0
             .get(name.as_str())
@@ -466,7 +466,7 @@ pub fn sort_keys(sorts: &[SortSpec]) -> Vec<(SortKey, Direction)> {
 }
 
 impl Listing {
-    /// The listing's criteria as one restriction (its bundles excluded: the query is limited
+    /// The listing's criteria as one restriction (its subtypes excluded: the query is limited
     /// to them separately).
     pub fn restriction(&self, fields: &FieldMap, cx: &Context<'_>) -> Result<Restriction, Text> {
         group(self.criteria.matching, &self.criteria.items, fields, cx)

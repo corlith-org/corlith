@@ -1,4 +1,4 @@
-import type { Bundle, Entity, FieldDefinition, OfferedComponent } from "../types/contract";
+import type { Subtype, Entity, FieldDefinition, OfferedComponent } from "../types/contract";
 import type { JsonValue } from "../types/json";
 
 /** Whether the field stores an array of values. */
@@ -73,10 +73,10 @@ export function initialValue(field: FieldDefinition, stored: unknown): JsonValue
   return stored === undefined || stored === null ? emptyValue(field) : toJson(stored);
 }
 
-/** Editable values for every field of `bundle`, taken from `entity` when editing. */
-export function initialValues(bundle: Bundle, entity: Entity | null): Record<string, JsonValue> {
+/** Editable values for every field of `subtype`, taken from `entity` when editing. */
+export function initialValues(subtype: Subtype, entity: Entity | null): Record<string, JsonValue> {
   const values: Record<string, JsonValue> = {};
-  for (const field of bundle.fields) {
+  for (const field of subtype.fields) {
     // Own properties only: a field named `constructor` is not an inherited member (Z11).
     const stored = entity !== null && Object.hasOwn(entity.fields, field.name) ? entity.fields[field.name] : undefined;
     values[field.name] = initialValue(field, stored);
@@ -102,10 +102,10 @@ export function submitValue(field: FieldDefinition, value: JsonValue): JsonValue
   return isBlank(value) ? null : value;
 }
 
-/** Submit values for every field of `bundle`. */
-export function submitValues(bundle: Bundle, values: Record<string, JsonValue>): Record<string, JsonValue> {
+/** Submit values for every field of `subtype`. */
+export function submitValues(subtype: Subtype, values: Record<string, JsonValue>): Record<string, JsonValue> {
   const out: Record<string, JsonValue> = {};
-  for (const field of bundle.fields) {
+  for (const field of subtype.fields) {
     out[field.name] = submitValue(field, (Object.hasOwn(values, field.name) ? values[field.name] : undefined) ?? emptyValue(field));
   }
   return out;

@@ -245,10 +245,10 @@ Disabling or uninstalling a plugin that restricts access, and changing its setti
 administrator authority and the password again, as enabling it does (removing a restriction needs what
 adding one needs); so do enabling, approving, activating or rolling back to a version that removes
 restrictions (the change's removed restrictions are listed and acknowledged, and a limited
-plugin administrator is refused with 403). Renaming or deleting a content bundle is refused while an
-enabled or held plugin subscribes to hooks scoped to that bundle by name, or has a type-level
-restriction hook for the entity type (it receives every bundle and can branch on the bundle's name); the
-conflict names the plugins and which kind. Disabled plugins and staged candidates bound to the bundle
+plugin administrator is refused with 403). Renaming or deleting a content subtype is refused while an
+enabled or held plugin subscribes to hooks scoped to that subtype by name, or has a type-level
+restriction hook for the entity type (it receives every subtype and can branch on the subtype's name); the
+conflict names the plugins and which kind. Disabled plugins and staged candidates bound to the subtype
 are only a warning (audited with the change, and listed in the configuration import's dry run, which
 reports the same conflicts as the import). Native module names `kernel`, `entity`, `auth`, `system`,
 `jobs` and `cache` are reserved for the kernel's own modules: registering another module with one is

@@ -2,9 +2,9 @@
 //!
 //! # Storage: one row per language version, no second path
 //!
-//! A translation is an entity of the same type and bundle whose `translation_of` names the
+//! A translation is an entity of the same type and subtype whose `translation_of` names the
 //! original (`corlith-entity`, migration `0002_translations`; at most one per original and
-//! language). It holds its own title, published state and the values of the bundle's
+//! language). It holds its own title, published state and the values of the subtype's
 //! **per-language** fields; **shared** fields live on the original only — the entity crate
 //! refuses a shared value in a translation — so no translation can carry or change one. Every
 //! save of a translation is an ordinary save through the one pipeline: revisions, hooks,
@@ -40,7 +40,7 @@ use corlith_db::Db;
 use corlith_db::Timestamp;
 use corlith_db::schema::{Column, Index, Migration, Step, Table, Type};
 use corlith_db::sea_query::{Expr, ExprTrait, Order, Query};
-use corlith_entity::{Bundle, BundleStore, Entity, EntityHook, EntityQuery};
+use corlith_entity::{Entity, EntityHook, EntityQuery, Subtype, SubtypeStore};
 use serde::Serialize;
 use serde_json::Value;
 use uuid::Uuid;
@@ -223,9 +223,9 @@ async fn forget(db: &Db, id: Uuid) -> Result<()> {
 
 /// Whether `before` and `after` (an original before and after a save) differ in what a
 /// translation translates: the title or a per-language field.
-fn translated_part_changed(before: &Entity, after: &Entity, bundle: &Bundle) -> bool {
+fn translated_part_changed(before: &Entity, after: &Entity, subtype: &Subtype) -> bool {
     before.title != after.title
-        || bundle
+        || subtype
             .fields
             .iter()
             .filter(|field| field.per_language)
@@ -238,7 +238,7 @@ fn translated_part_changed(before: &Entity, after: &Entity, bundle: &Bundle) -> 
 /// its translations outdated (`entity.updated`); a deleted entity's state goes with it
 /// (`entity.deleted`). Notifications after commit; a failure is logged (the state is a hint
 /// for translators, never an access decision).
-pub(crate) fn register_hooks(hooks: &HookBus, db: Db, bundles: BundleStore) {
+pub(crate) fn register_hooks(hooks: &HookBus, db: Db, subtypes: SubtypeStore) {
     {
         let db = db.clone();
         hooks.register(
@@ -246,7 +246,7 @@ pub(crate) fn register_hooks(hooks: &HookBus, db: Db, bundles: BundleStore) {
             LANGUAGE_MODULE,
             HookBus::DEFAULT_PRIORITY,
             handler_fn(move |payload: Value| {
-                let (db, bundles) = (db.clone(), bundles.clone());
+                let (db, subtypes) = (db.clone(), subtypes.clone());
                 async move {
                     let after: Option<Entity> = serde_json::from_value(payload.clone()).ok();
                     let before: Option<Entity> = payload
@@ -254,8 +254,8 @@ pub(crate) fn register_hooks(hooks: &HookBus, db: Db, bundles: BundleStore) {
                         .and_then(|original| serde_json::from_value(original.clone()).ok());
                     if let (Some(after), Some(before)) = (after, before)
                         && !after.is_translation()
-                        && let Ok(bundle) = bundles.get(&after.entity_type, &after.bundle).await
-                        && translated_part_changed(&before, &after, &bundle)
+                        && let Ok(subtype) = subtypes.get(&after.entity_type, &after.subtype).await
+                        && translated_part_changed(&before, &after, &subtype)
                         && let Err(error) = mark_outdated(&db, after.id).await
                     {
                         tracing::warn!(%error, id = %after.id, "could not mark translations outdated");
@@ -336,13 +336,13 @@ pub async fn translation_in(
         .pop())
 }
 
-/// `translation` completed for display: the shared fields of `bundle` take `original`'s
+/// `translation` completed for display: the shared fields of `subtype` take `original`'s
 /// values, and the item's identity (the original's id and creation time) is kept; the
 /// title, published state, language, revision and per-language values are the
 /// translation's. No access decision: only [`completed`] calls it.
-fn complete(translation: &Entity, original: &Entity, bundle: &Bundle) -> Entity {
+fn complete(translation: &Entity, original: &Entity, subtype: &Subtype) -> Entity {
     let mut shown = translation.clone();
-    for field in bundle.fields.iter().filter(|field| !field.per_language) {
+    for field in subtype.fields.iter().filter(|field| !field.per_language) {
         match original.fields.get(field.name.as_str()) {
             Some(value) => {
                 shown.fields.insert(field.name.to_string(), value.clone());
@@ -452,21 +452,21 @@ pub async fn completed(
     {
         return Ok(None);
     }
-    let bundle = ctx
-        .bundles
-        .get(&original.entity_type, &original.bundle)
+    let subtype = ctx
+        .subtypes
+        .get(&original.entity_type, &original.subtype)
         .await?;
     let base = ctx.entities.get(original.id).await?;
     // Field access on the translation, which is decided on its original as well (fourteenth
     // review E1: one decision for shared and per-language fields alike).
     let visible = ctx
         .display
-        .visible_fields(principal, stored, &bundle)
+        .visible_fields(principal, stored, &subtype)
         .await?;
-    let mut shown = complete(version, &base, &bundle);
+    let mut shown = complete(version, &base, &subtype);
     shown
         .fields
-        .retain(|name, _| bundle.field(name).is_some() && visible.contains(name));
+        .retain(|name, _| subtype.field(name).is_some() && visible.contains(name));
     Ok(Some(shown))
 }
 
@@ -702,7 +702,7 @@ pub async fn overview(
             && (edits_original
                 || grants.can_translate(
                     &original.entity_type,
-                    &original.bundle,
+                    &original.subtype,
                     original.owner_id,
                     &language.code,
                 ));
@@ -867,7 +867,7 @@ mod tests {
         Entity {
             id,
             entity_type: name("content"),
-            bundle: name("article"),
+            subtype: name("article"),
             title: format!("title {langcode}"),
             status: true,
             owner_id: None,
@@ -882,8 +882,8 @@ mod tests {
         }
     }
 
-    fn bundle() -> Bundle {
-        Bundle::new(name("content"), name("article"), "Article")
+    fn subtype() -> Subtype {
+        Subtype::new(name("content"), name("article"), "Article")
             .with_field(FieldDefinition::new(name("body"), "Body", name("text")).per_language(true))
             .with_field(FieldDefinition::new(name("image"), "Image", name("text")))
             .with_field(FieldDefinition::new(name("note"), "Note", name("text")))
@@ -902,7 +902,7 @@ mod tests {
             json!({ "body": "Bonjour", "note": "x" }),
         );
         translation.translation_of = Some(original.id);
-        let shown = complete(&translation, &original, &bundle());
+        let shown = complete(&translation, &original, &subtype());
         assert_eq!(shown.id, original.id);
         assert_eq!(shown.translation_of, None);
         assert_eq!(shown.langcode, "fr");
@@ -916,7 +916,7 @@ mod tests {
         let mut bare = original.clone();
         bare.fields.remove("image");
         assert!(
-            !complete(&translation, &bare, &bundle())
+            !complete(&translation, &bare, &subtype())
                 .fields
                 .contains_key("image")
         );
@@ -927,12 +927,12 @@ mod tests {
         let before = entity(Uuid::now_v7(), "en", json!({ "body": "a", "image": "p" }));
         let mut after = before.clone();
         after.fields.insert("image".into(), json!("q"));
-        assert!(!translated_part_changed(&before, &after, &bundle()));
+        assert!(!translated_part_changed(&before, &after, &subtype()));
         after.fields.insert("body".into(), json!("b"));
-        assert!(translated_part_changed(&before, &after, &bundle()));
+        assert!(translated_part_changed(&before, &after, &subtype()));
         let mut retitled = before.clone();
         retitled.title = "New".into();
-        assert!(translated_part_changed(&before, &retitled, &bundle()));
+        assert!(translated_part_changed(&before, &retitled, &subtype()));
     }
 
     #[test]

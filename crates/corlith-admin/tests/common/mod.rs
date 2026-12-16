@@ -267,7 +267,7 @@ pub fn assert_props(page: &Page, own: &[&str]) {
 pub const SUMMARY_KEYS: [&str; 7] = [
     "id",
     "entity_type",
-    "bundle",
+    "subtype",
     "title",
     "published",
     "owner",
@@ -276,7 +276,7 @@ pub const SUMMARY_KEYS: [&str; 7] = [
 pub const ENTITY_KEYS: [&str; 11] = [
     "id",
     "entity_type",
-    "bundle",
+    "subtype",
     "title",
     "published",
     "owner",
@@ -286,7 +286,7 @@ pub const ENTITY_KEYS: [&str; 11] = [
     "fields",
     "langcode",
 ];
-pub const BUNDLE_KEYS: [&str; 5] = ["entity_type", "name", "label", "description", "fields"];
+pub const SUBTYPE_KEYS: [&str; 5] = ["entity_type", "name", "label", "description", "fields"];
 pub const FIELD_KEYS: [&str; 8] = [
     "name",
     "label",

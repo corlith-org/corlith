@@ -310,7 +310,7 @@ const LAYOUT_TTL: std::time::Duration = std::time::Duration::from_secs(3600);
 /// signed in, nothing deciding per request), the whole prop is cached too (tenth review
 /// A11): keyed by the shared change counter (every entity write and authority change moves
 /// it) and the page, and tagged with everything else it reads — menus, aliases, item
-/// metadata, the site settings, the item's patterns and bundle, the authority tag — so a
+/// metadata, the site settings, the item's patterns and subtype, the authority tag — so a
 /// warm hit reads no table but the counter's.
 pub async fn layout(
     ctx: &AppContext,
@@ -334,7 +334,7 @@ async fn layout_without_zones(
     if ctx.pages.bypass_reason(principal).is_some() {
         return build_layout(ctx, principal, page).await;
     }
-    let (name, bundle) = match page {
+    let (name, subtype) = match page {
         LayoutPage::Home => ("home".to_owned(), None),
         // Titled by the caller: built per request.
         LayoutPage::Page { .. } | LayoutPage::Listing { .. } | LayoutPage::Search { .. } => {
@@ -346,7 +346,7 @@ async fn layout_without_zones(
                 .and_then(Value::as_str)
                 .ok_or_else(|| Error::internal("an entity page without an id"))?
                 .to_owned(),
-            entity.get("bundle").and_then(Value::as_str),
+            entity.get("subtype").and_then(Value::as_str),
         ),
     };
     let tags = || -> Result<Vec<Tag>> {
@@ -357,15 +357,15 @@ async fn layout_without_zones(
             Tag::config(crate::context::SITE_CONFIG)?,
             crate::pages::authority_tag()?,
         ];
-        if let Some(bundle) = bundle {
+        if let Some(subtype) = subtype {
             let content = corlith_core::MachineName::new(crate::CONTENT)?;
             tags.push(Tag::config(&corlith_paths::config::pattern_document(
                 crate::CONTENT,
-                bundle,
+                subtype,
             ))?);
-            if let Ok(bundle) = corlith_core::MachineName::new(bundle) {
-                tags.push(Tag::config(&corlith_entity::Bundle::config_name(
-                    &content, &bundle,
+            if let Ok(subtype) = corlith_core::MachineName::new(subtype) {
+                tags.push(Tag::config(&corlith_entity::Subtype::config_name(
+                    &content, &subtype,
                 ))?);
             }
         }
@@ -466,32 +466,32 @@ async fn build_layout(
             let meta = ctx.paths.item_meta(id).await?;
             let patterns = match (
                 entity.get("entity_type").and_then(Value::as_str),
-                entity.get("bundle").and_then(Value::as_str),
+                entity.get("subtype").and_then(Value::as_str),
             ) {
-                (Some(kind), Some(bundle)) => ctx.paths.patterns(kind, bundle).await?,
+                (Some(kind), Some(subtype)) => ctx.paths.patterns(kind, subtype).await?,
                 _ => None,
             };
-            let bundle = entity
-                .get("bundle")
+            let subtype = entity
+                .get("subtype")
                 .and_then(Value::as_str)
                 .unwrap_or_default()
                 .to_owned();
-            let bundle_label = match (
+            let subtype_label = match (
                 corlith_core::MachineName::new(crate::CONTENT),
-                corlith_core::MachineName::new(bundle.as_str()),
+                corlith_core::MachineName::new(subtype.as_str()),
             ) {
                 (Ok(kind), Ok(name)) => ctx
-                    .bundles
+                    .subtypes
                     .get(&kind, &name)
                     .await
                     .map(|found| found.label)
-                    .unwrap_or_else(|_| bundle.clone()),
-                _ => bundle.clone(),
+                    .unwrap_or_else(|_| subtype.clone()),
+                _ => subtype.clone(),
             };
             let values = TokenValues {
                 title: title_of(entity),
-                bundle,
-                bundle_label,
+                subtype,
+                subtype_label,
                 id: id.hyphenated().to_string(),
                 created: entity
                     .get("created_at")
@@ -502,7 +502,7 @@ async fn build_layout(
                 site: site.name.clone(),
             };
             let from_pattern =
-                |pick: fn(&corlith_paths::BundlePatterns) -> &corlith_paths::Pattern,
+                |pick: fn(&corlith_paths::SubtypePatterns) -> &corlith_paths::Pattern,
                  max: usize| {
                     patterns
                         .as_ref()

@@ -13,7 +13,7 @@ const OPTIONS: ListingOptions = {
     { name: "language", operators: ["eq"] },
   ],
   limits: {
-    max_bundles: 10,
+    max_subtypes: 10,
     max_criteria: 30,
     max_depth: 3,
     max_sorts: 3,

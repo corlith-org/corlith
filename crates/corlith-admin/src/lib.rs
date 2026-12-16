@@ -331,8 +331,8 @@ impl Module for AdminModule {
             .get("/admin/terms/{set}", terms::tree)
             .put("/admin/terms/{set}", terms::save_tree)
             .get("/admin/content/{type}", content::index)
-            .get("/admin/content/{type}/new/{bundle}", content::create_form)
-            .post("/admin/content/{type}/new/{bundle}", content::create)
+            .get("/admin/content/{type}/new/{subtype}", content::create_form)
+            .post("/admin/content/{type}/new/{subtype}", content::create)
             .get("/admin/content/{type}/{id}", content::show)
             .put("/admin/content/{type}/{id}", content::update)
             .delete("/admin/content/{type}/{id}", content::delete)
@@ -360,20 +360,20 @@ impl Module for AdminModule {
                 editor::discard_item,
             )
             .post(
-                "/admin/content/{type}/new/{bundle}/working-copy",
+                "/admin/content/{type}/new/{subtype}/working-copy",
                 editor::save_new,
             )
             .post(
-                "/admin/content/{type}/new/{bundle}/working-copy/discard",
+                "/admin/content/{type}/new/{subtype}/working-copy/discard",
                 editor::discard_new,
             )
             .get("/admin/content/{type}/{id}/preview", editor::preview_item)
             .get(
-                "/admin/content/{type}/new/{bundle}/preview",
+                "/admin/content/{type}/new/{subtype}/preview",
                 editor::preview_new,
             )
             .no_store("/admin/content/{type}/{id}/preview")
-            .no_store("/admin/content/{type}/new/{bundle}/preview")
+            .no_store("/admin/content/{type}/new/{subtype}/preview")
             .put("/admin/content/{type}/{id}/schedule", editor::save_schedule)
             .get(editor::SCHEDULED_URL, editor::scheduled)
             .put("/admin/scheduled/settings", editor::save_settings)
@@ -394,37 +394,40 @@ impl Module for AdminModule {
             .get("/admin/structure", structure::index)
             .post("/admin/structure/{type}", structure::create)
             .get("/admin/structure/{type}/new", structure::create_form)
-            .put("/admin/structure/{type}/{bundle}", structure::update)
-            .delete("/admin/structure/{type}/{bundle}", structure::delete)
-            .post("/admin/structure/{type}/{bundle}/rename", structure::rename)
+            .put("/admin/structure/{type}/{subtype}", structure::update)
+            .delete("/admin/structure/{type}/{subtype}", structure::delete)
+            .post(
+                "/admin/structure/{type}/{subtype}/rename",
+                structure::rename,
+            )
             .get(
-                "/admin/structure/{type}/{bundle}/edit",
+                "/admin/structure/{type}/{subtype}/edit",
                 structure::edit_form,
             )
             // Presentations and entry forms of a content type (`display`).
-            .get("/admin/structure/{type}/{bundle}/display", display::index)
+            .get("/admin/structure/{type}/{subtype}/display", display::index)
             .get(
-                "/admin/structure/{type}/{bundle}/presentations/{name}",
+                "/admin/structure/{type}/{subtype}/presentations/{name}",
                 display::presentation,
             )
             .put(
-                "/admin/structure/{type}/{bundle}/presentations/{name}",
+                "/admin/structure/{type}/{subtype}/presentations/{name}",
                 display::save_presentation,
             )
             .delete(
-                "/admin/structure/{type}/{bundle}/presentations/{name}",
+                "/admin/structure/{type}/{subtype}/presentations/{name}",
                 display::reset_presentation,
             )
             .get(
-                "/admin/structure/{type}/{bundle}/entry-forms/{name}",
+                "/admin/structure/{type}/{subtype}/entry-forms/{name}",
                 display::entry_form,
             )
             .put(
-                "/admin/structure/{type}/{bundle}/entry-forms/{name}",
+                "/admin/structure/{type}/{subtype}/entry-forms/{name}",
                 display::save_entry_form,
             )
             .delete(
-                "/admin/structure/{type}/{bundle}/entry-forms/{name}",
+                "/admin/structure/{type}/{subtype}/entry-forms/{name}",
                 display::reset_entry_form,
             )
             .get("/admin/people", people::index)
@@ -470,7 +473,7 @@ impl Module for AdminModule {
             .get("/admin/paths", paths::aliases)
             .post("/admin/paths/regenerate", paths::regenerate)
             .get("/admin/paths/patterns", paths::patterns)
-            .put("/admin/paths/patterns/{bundle}", paths::save_pattern)
+            .put("/admin/paths/patterns/{subtype}", paths::save_pattern)
             .get("/admin/paths/settings", paths::settings)
             .put("/admin/paths/settings", paths::save_settings)
             .put("/admin/paths/{id}", paths::update_alias)

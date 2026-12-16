@@ -14,7 +14,7 @@ use axum::http::{Method, StatusCode};
 use common::*;
 use corlith_core::handler_fn;
 use corlith_db::Db;
-use corlith_entity::{Bundle, Entity, EntityData, FieldDefinition, NewEntity, RevisionMeta};
+use corlith_entity::{Entity, EntityData, FieldDefinition, NewEntity, RevisionMeta, Subtype};
 use corlith_http::testing::TestClient;
 use corlith_jobs::testing::InlineRunner;
 use corlith_kernel::AppContext;
@@ -27,9 +27,9 @@ use serde_json::{Value, json};
 /// searched by all three.
 async fn stories(ctx: &AppContext) {
     ctx.entity_access
-        .create_bundle(
+        .create_subtype(
             &Actor::operator(),
-            Bundle::new(name("content"), name("story"), "Story")
+            Subtype::new(name("content"), name("story"), "Story")
                 .with_field(FieldDefinition::new(
                     name("body"),
                     "Body",
@@ -42,7 +42,7 @@ async fn stories(ctx: &AppContext) {
                 ),
         )
         .await
-        .expect("bundle");
+        .expect("subtype");
     let settings: SearchSettings = serde_json::from_value(json!({
         "fields": { "content.story": ["body", "code", "summary"] },
     }))
@@ -712,11 +712,11 @@ async fn choosing_what_is_searched_needs_the_restricted_permission(db: Db) {
     let settings = page(&mut root, search_page_path(), "Admin/Search/Index").await;
     assert_props(&settings, &["settings", "options", "status"]);
     assert!(
-        settings.props["options"]["bundles"]
+        settings.props["options"]["subtypes"]
             .as_array()
-            .expect("bundles")
+            .expect("subtypes")
             .iter()
-            .any(|bundle| bundle["key"] == json!("content.story"))
+            .any(|subtype| subtype["key"] == json!("content.story"))
     );
     // A field that is not text is refused; a good change is saved, audited and rebuilt.
     let bad = root

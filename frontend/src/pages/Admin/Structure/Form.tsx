@@ -11,9 +11,9 @@ import { useAppForm } from "../../../hooks/useAppForm";
 import { cleanSettings, toEditable, type EditableField } from "../../../lib/field-settings";
 import { humanize, MACHINE_NAME_PATTERN, toMachineName } from "../../../lib/format";
 import { structureUrl } from "../../../lib/routes";
-import type { Bundle, StructureFormProps } from "../../../types/contract";
+import type { Subtype, StructureFormProps } from "../../../types/contract";
 
-interface BundleFormData {
+interface SubtypeFormData {
   entity_type: string;
   name: string;
   label: string;
@@ -21,24 +21,24 @@ interface BundleFormData {
   fields: EditableField[];
 }
 
-export default function StructureForm({ entity_type, bundle, field_types }: StructureFormProps) {
+export default function StructureForm({ entity_type, subtype, field_types }: StructureFormProps) {
   const t = useT();
-  const form = useAppForm<BundleFormData>({
+  const form = useAppForm<SubtypeFormData>({
     entity_type,
-    name: bundle?.name ?? "",
-    label: bundle?.label ?? "",
-    description: bundle?.description ?? "",
-    fields: (bundle?.fields ?? []).map(toEditable),
+    name: subtype?.name ?? "",
+    label: subtype?.label ?? "",
+    description: subtype?.description ?? "",
+    fields: (subtype?.fields ?? []).map(toEditable),
   });
-  // A new bundle's machine name follows its label until edited by hand.
-  const [nameEdited, setNameEdited] = useState(bundle !== null);
+  // A new subtype's machine name follows its label until edited by hand.
+  const [nameEdited, setNameEdited] = useState(subtype !== null);
   form.transform(
-    (data): Bundle => ({ ...data, fields: data.fields.map((field) => ({ ...field, settings: cleanSettings(field) })) }),
+    (data): Subtype => ({ ...data, fields: data.fields.map((field) => ({ ...field, settings: cleanSettings(field) })) }),
   );
   const onSubmit = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (bundle) {
-      form.submit("put", structureUrl(entity_type, bundle.name));
+    if (subtype) {
+      form.submit("put", structureUrl(entity_type, subtype.name));
     } else {
       form.submit("post", structureUrl(entity_type));
     }
@@ -46,8 +46,8 @@ export default function StructureForm({ entity_type, bundle, field_types }: Stru
   return (
     <>
       <PageHeader
-        title={bundle ? t("admin-structure-edit", { label: bundle.label }) : t("admin-structure-add", { type: humanize(entity_type) })}
-        actions={bundle ? <TranslateLink document={`bundle.${entity_type}.${bundle.name}`} /> : undefined}
+        title={subtype ? t("admin-structure-edit", { label: subtype.label }) : t("admin-structure-add", { type: humanize(entity_type) })}
+        actions={subtype ? <TranslateLink document={`subtype.${entity_type}.${subtype.name}`} /> : undefined}
       />
       <form className="form" onSubmit={onSubmit}>
         <Field id="label" label={t("admin-structure-name")} errors={form.error("label")} required>
@@ -66,14 +66,14 @@ export default function StructureForm({ entity_type, bundle, field_types }: Stru
           label={t("admin-structure-machine-name")}
           errors={form.error("name")}
           required
-          description={bundle ? t("admin-structure-machine-name-rename") : t("admin-structure-machine-name-new")}
+          description={subtype ? t("admin-structure-machine-name-rename") : t("admin-structure-machine-name-new")}
         >
           {(control) => (
             <TextInput
               {...control}
               className="input--code"
               pattern={MACHINE_NAME_PATTERN}
-              readOnly={bundle !== null}
+              readOnly={subtype !== null}
               value={form.data.name}
               onValueChange={(name) => {
                 setNameEdited(true);
@@ -112,27 +112,27 @@ export default function StructureForm({ entity_type, bundle, field_types }: Stru
           <Link href={structureUrl()}>{t("common-cancel")}</Link>
         </div>
       </form>
-      {bundle && <RenameBundle entityType={entity_type} bundle={bundle} />}
+      {subtype && <RenameSubtype entityType={entity_type} subtype={subtype} />}
     </>
   );
 }
 
 /**
  * Change the machine name. Content, permissions and every role's grants move with the
- * bundle in one step, so it is a separate, explicit action.
+ * subtype in one step, so it is a separate, explicit action.
  */
-function RenameBundle({ entityType, bundle }: { entityType: string; bundle: Bundle }) {
+function RenameSubtype({ entityType, subtype }: { entityType: string; subtype: Subtype }) {
   const t = useT();
   const form = useAppForm({ new_name: "" });
   const onSubmit = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
-    form.submit("post", structureUrl(entityType, bundle.name, "rename"));
+    form.submit("post", structureUrl(entityType, subtype.name, "rename"));
   };
   return (
     <section aria-labelledby="rename-heading" className="form">
       <h2 id="rename-heading">{t("admin-structure-rename")}</h2>
       <p>
-        {t("admin-structure-rename-before")} <code>{bundle.name}</code> {t("admin-structure-rename-after")}
+        {t("admin-structure-rename-before")} <code>{subtype.name}</code> {t("admin-structure-rename-after")}
       </p>
       <form onSubmit={onSubmit}>
         <Field

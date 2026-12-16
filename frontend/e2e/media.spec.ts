@@ -68,7 +68,7 @@ async function postFile(page: Page, name: string, mimeType: string, buffer: Buff
   });
 }
 
-async function createImageBundle(page: Page, label: string): Promise<string> {
+async function createImageSubtype(page: Page, label: string): Promise<string> {
   await page.goto("/admin/structure/content/new");
   await page.locator("#label").fill(label);
   const machineName = await page.locator("#name").inputValue();
@@ -76,7 +76,7 @@ async function createImageBundle(page: Page, label: string): Promise<string> {
   await page.locator("#def-0-label").fill("Photo");
   await page.locator("#def-0-type").selectOption("image");
   await expect(page.getByRole("checkbox", { name: "Alternative text is required" })).toBeChecked();
-  await page.getByRole("button", { name: "Save bundle" }).click();
+  await page.getByRole("button", { name: "Save subtype" }).click();
   await expect(page.getByRole("link", { name: label, exact: true })).toBeVisible();
   return machineName;
 }
@@ -118,19 +118,19 @@ async function createUser(page: Page, username: string, role: string | null): Pr
 test.describe.configure({ mode: "serial" });
 
 test.describe("files and images", () => {
-  const bundleLabel = unique("Gallery");
+  const subtypeLabel = unique("Gallery");
   const role = unique("media_editor");
   const editor = unique("uploader");
   // A self-registered account has no roles. Registration needs the mail catcher
   // (`accounts.spec.ts`); an account without roles made on the People page is the same
   // principal for this purpose: signed in, holding only what `authenticated` holds.
   const plain = unique("plainuser");
-  let bundle = "";
+  let subtype = "";
   let fileUrl = "";
 
   test("setup: only an administrator-assigned role can hold the upload permission", async ({ page }) => {
     await login(page);
-    bundle = await createImageBundle(page, bundleLabel);
+    subtype = await createImageSubtype(page, subtypeLabel);
     await createRole(page, role);
 
     await page.goto("/admin/people/permissions");
@@ -149,7 +149,7 @@ test.describe("files and images", () => {
       }
     }
 
-    await grant(page, role, [ADMIN_ACCESS_TITLE, "Upload files", `${bundleLabel}: create new`, `${bundleLabel}: edit own`]);
+    await grant(page, role, [ADMIN_ACCESS_TITLE, "Upload files", `${subtypeLabel}: create new`, `${subtypeLabel}: edit own`]);
     await createUser(page, editor, role);
     await createUser(page, plain, null);
     await logout(page);
@@ -158,7 +158,7 @@ test.describe("files and images", () => {
   test("an editor uploads an image into an image field and the public page shows it", async ({ page }) => {
     await login(page, editor, PASSWORD);
     const title = unique("Photo post");
-    await page.goto(`/admin/content/content/new/${bundle}`);
+    await page.goto(`/admin/content/content/new/${subtype}`);
     await page.getByLabel("Title", { exact: true }).fill(title);
 
     const picker = page.getByLabel("Photo", { exact: true });
@@ -196,7 +196,7 @@ test.describe("files and images", () => {
 
   test("an SVG with a script is refused and nothing ever runs", async ({ page }) => {
     await login(page, editor, PASSWORD);
-    await page.goto(`/admin/content/content/new/${bundle}`);
+    await page.goto(`/admin/content/content/new/${subtype}`);
     const picker = page.getByLabel("Photo", { exact: true });
     await picker.setInputFiles({ name: "evil.svg", mimeType: "image/svg+xml", buffer: Buffer.from(SVG) });
     // Either the page's own check or the server's refusal: SVG is not an accepted type.

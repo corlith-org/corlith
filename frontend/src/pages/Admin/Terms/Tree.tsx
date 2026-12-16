@@ -34,7 +34,7 @@ export default function TermsTree({ term_set, tree, hierarchical, max_depth, can
         actions={
           <>
             {can_create && <ButtonLink href={newContentUrl("term", term_set.name)}>{t("admin-terms-add-term", { label: term_set.label })}</ButtonLink>}
-            <TranslateLink document={`bundle.term.${term_set.name}`} />
+            <TranslateLink document={`subtype.term.${term_set.name}`} />
             <Link href={TERMS_URL}>{t("admin-terms-all")}</Link>
           </>
         }

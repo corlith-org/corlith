@@ -34,7 +34,7 @@ export const PLACEMENTS_TEXT = {
   paths: messageId("admin-placements-paths"),
   excludePaths: messageId("admin-placements-exclude-paths"),
   pageKinds: messageId("admin-placements-page-kinds"),
-  bundles: messageId("admin-placements-bundles"),
+  subtypes: messageId("admin-placements-subtypes"),
   roles: messageId("admin-placements-roles"),
   languages: messageId("admin-placements-languages"),
   showLogo: messageId("admin-placements-show-logo"),
@@ -95,7 +95,7 @@ function defaultPiece(kind: PieceKind): PieceSpec {
   }
 }
 
-const NO_CONDITIONS: PlacementConditions = { paths: [], exclude_paths: false, page_kinds: [], bundles: [], roles: [], languages: [] };
+const NO_CONDITIONS: PlacementConditions = { paths: [], exclude_paths: false, page_kinds: [], subtypes: [], roles: [], languages: [] };
 
 /** A placement id not used yet, from its kind (`text`, `text-2`, …). */
 export function newId(kind: PieceKind, taken: readonly string[]): string {
@@ -431,15 +431,15 @@ export default function PlacementsIndex(props: PlacementsIndexProps) {
             ))}
           </Fieldset>
           {content_types.length > 0 && (
-            <Fieldset id={`${id}-bundles`} legend={t(PLACEMENTS_TEXT.bundles)}>
-              {content_types.map((bundle) => (
+            <Fieldset id={`${id}-subtypes`} legend={t(PLACEMENTS_TEXT.subtypes)}>
+              {content_types.map((subtype) => (
                 <CheckboxField
-                  key={bundle.name}
-                  id={`${id}-bundle-${bundle.name}`}
-                  label={bundle.label}
-                  checked={conditions.bundles.includes(bundle.name)}
+                  key={subtype.name}
+                  id={`${id}-subtype-${subtype.name}`}
+                  label={subtype.label}
+                  checked={conditions.subtypes.includes(subtype.name)}
                   onCheckedChange={(on) => {
-                    setConditions(placement.id, (current) => ({ ...current, bundles: toggle(current.bundles, bundle.name, on) }));
+                    setConditions(placement.id, (current) => ({ ...current, subtypes: toggle(current.subtypes, subtype.name, on) }));
                   }}
                 />
               ))}

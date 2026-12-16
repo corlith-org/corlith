@@ -5,6 +5,7 @@ import { Badge } from "../../../components/display";
 import { FieldErrors } from "../../../components/Field";
 import { Checkbox } from "../../../components/inputs";
 import { PageHeader } from "../../../components/PageHeader";
+import { PermissionName } from "../../../components/PermissionName";
 import { useAppForm } from "../../../hooks/useAppForm";
 import { useT } from "../../../hooks/useMessages";
 import { peopleUrl, rolesUrl } from "../../../lib/routes";
@@ -113,14 +114,8 @@ export default function Permissions({ roles, permissions, grants, confirm_restri
                 {group.map((permission) => (
                   <tr key={permission.id} className={permission.restricted ? "matrix__restricted" : undefined}>
                     <th scope="row">
-                      <span className="matrix__title">{permission.title}</span>
+                      <PermissionName permission={permission} />
                       {permission.restricted && <Badge tone="warning">{t("admin-people-restricted")}</Badge>}
-                      <code className="matrix__key">{permission.id}</code>
-                      {permission.declared_title !== permission.title && (
-                        <span className="matrix__declared">
-                          {t("admin-people-permission-declared", { title: permission.declared_title })}
-                        </span>
-                      )}
                       {permission.description && <span className="matrix__description">{permission.description}</span>}
                     </th>
                     {roles.map((role) => {

@@ -6,7 +6,7 @@ mod common;
 use common::{fixture, name};
 use corlith_core::Error;
 use corlith_db::Db;
-use corlith_entity::{Bundle, EntityData, FieldDefinition, NewEntity, RevisionMeta};
+use corlith_entity::{EntityData, FieldDefinition, NewEntity, RevisionMeta, Subtype};
 use serde_json::json;
 
 fn reference(field: &str, policy: Option<&str>) -> FieldDefinition {
@@ -23,14 +23,14 @@ fn reference(field: &str, policy: Option<&str>) -> FieldDefinition {
 #[corlith_db::test]
 async fn g15_restrict_and_set_null_count_pending_references(db: Db) {
     let f = fixture(db).await;
-    f.bundles
+    f.subtypes
         .create(
-            Bundle::new(name("content"), name("note"), "Note")
+            Subtype::new(name("content"), name("note"), "Note")
                 .with_field(reference("about", None))
                 .with_field(reference("see", Some("set_null"))),
         )
         .await
-        .expect("bundle");
+        .expect("subtype");
     let about = f.create("content", "note", "About", json!({})).await;
     let see = f.create("content", "note", "See", json!({})).await;
     let live = f

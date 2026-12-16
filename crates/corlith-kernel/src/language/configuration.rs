@@ -21,7 +21,7 @@ use std::collections::BTreeMap;
 
 use corlith_cache::{CacheBin, Computed, Tag};
 use corlith_core::{Error, Result, ValidationErrors, msg};
-use corlith_entity::config_translation::{OVERLAY_PREFIX, Overlay, overlay_target};
+use corlith_entity::config_translation::{OVERLAY_PREFIX, Original, Overlay, overlay_target};
 use corlith_entity::{ConfigStore, TextKind, overlay_document, validate_config_name};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -314,10 +314,16 @@ pub async fn save(
 /// only the keys it marks, text fit for each — and the importer must be allowed the formats of
 /// formatted members it translates. Overlays already stored that the archive does not bring are
 /// kept as they are (a key their original no longer has is ignored when read).
+///
+/// **A translation's recorded original is what the store holds when it is accepted**
+/// (nineteenth review K2): every text must name the original it translates (`of`), and a text
+/// whose recorded original is not the original the store will hold (another text, another
+/// format) is left out of the import, so neither a missing record nor a forged one makes a
+/// translation apply to an original it was not made for. `incoming` is changed accordingly.
 pub(crate) fn check_import(
     ctx: &AppContext,
     authority: &Authority,
-    incoming: &BTreeMap<String, Value>,
+    incoming: &mut BTreeMap<String, Value>,
     after: &BTreeMap<String, Value>,
 ) -> Result<()> {
     let settings: super::LanguageSettings = after
@@ -326,7 +332,7 @@ pub(crate) fn check_import(
         .unwrap_or_default();
     let mut problems = Vec::new();
     for (name, data) in incoming
-        .iter()
+        .iter_mut()
         .filter(|(name, _)| name.starts_with(OVERLAY_PREFIX))
     {
         let Some((key, original)) = overlay_target(name) else {
@@ -343,7 +349,7 @@ pub(crate) fn check_import(
         }
         let stored = after.get(original);
         let mut errors = ctx.config.overlay_problems(name, data, stored);
-        if let (Some(stored), Ok(overlay)) =
+        if let (Some(stored), Ok(mut overlay)) =
             (stored, serde_json::from_value::<Overlay>(data.clone()))
         {
             let members = ctx.config.translatable(original, stored);
@@ -353,6 +359,30 @@ pub(crate) fn check_import(
                 for message in messages {
                     errors.add(key, message.clone());
                 }
+            }
+            for member in &members {
+                if !overlay.texts.contains_key(&member.key) {
+                    continue;
+                }
+                match overlay.of.get(&member.key) {
+                    None => {
+                        errors.add(
+                            format!("of.{}", member.key),
+                            msg!(
+                                "config-translation-record-missing",
+                                key = member.key.clone()
+                            ),
+                        );
+                    }
+                    Some(recorded) if Original::of(member, stored).as_ref() != Some(recorded) => {
+                        overlay.texts.remove(&member.key);
+                        overlay.of.remove(&member.key);
+                    }
+                    Some(_) => {}
+                }
+            }
+            if errors.is_empty() {
+                *data = serde_json::to_value(&overlay).map_err(Error::internal)?;
             }
         }
         if !errors.is_empty() {

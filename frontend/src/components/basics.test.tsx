@@ -136,12 +136,12 @@ describe("Pagination", () => {
   });
 
   it("links previous and next pages, preserving filters", () => {
-    render(<Pagination total={45} limit={10} offset={20} path="/admin/content/content" query={{ bundle: "article", q: "" }} />);
+    render(<Pagination total={45} limit={10} offset={20} path="/admin/content/content" query={{ subtype: "article", q: "" }} />);
     expect(screen.getByRole("navigation", { name: "Pagination" })).toBeInTheDocument();
     expect(screen.getByText("Showing 21–30 of 45")).toBeInTheDocument();
     expect(screen.getByText("Page 3 of 5")).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Previous" })).toHaveAttribute("href", "/admin/content/content?bundle=article&offset=10");
-    expect(screen.getByRole("link", { name: "Next" })).toHaveAttribute("href", "/admin/content/content?bundle=article&offset=30");
+    expect(screen.getByRole("link", { name: "Previous" })).toHaveAttribute("href", "/admin/content/content?subtype=article&offset=10");
+    expect(screen.getByRole("link", { name: "Next" })).toHaveAttribute("href", "/admin/content/content?subtype=article&offset=30");
   });
 
   it("drops the offset for the first page and disables the edges", () => {

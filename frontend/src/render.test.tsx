@@ -1,7 +1,7 @@
 // @vitest-environment node
 import type { Page } from "@inertiajs/core";
 import { describe, expect, it, vi } from "vitest";
-import { bundle, entity, renderTree, summary } from "./test/fixtures";
+import { subtype, entity, renderTree, summary } from "./test/fixtures";
 
 // The real Inertia components (the test setup stubs `usePage` and `<Head>` for page tests).
 vi.unmock("@inertiajs/react");
@@ -52,7 +52,7 @@ describe("renderPage (the render service)", () => {
 
   it("renders an entity page with the entity title and an escaped description", async () => {
     const { head, body } = await renderPage(
-      page("Site/Entity", { bundle: bundle(), entity: entity({ title: 'Quote "this"' }), display: renderTree(), markup: {}, urls: {}, media: {} }, `/content/${summary().id}`),
+      page("Site/Entity", { subtype: subtype(), entity: entity({ title: 'Quote "this"' }), display: renderTree(), markup: {}, urls: {}, media: {} }, `/content/${summary().id}`),
     );
     expect(head).toContain('<title data-inertia="">Quote &quot;this&quot; · Acme &#60;News&#62;</title>');
     expect(head.some((element) => element.includes('property="og:title" content="Quote &quot;this&quot;"'))).toBe(true);
@@ -79,7 +79,7 @@ describe("renderPage (the render service)", () => {
       },
     };
     const { head, body } = await renderPage(
-      page("Site/Entity", { bundle: bundle(), entity: entity({ title: "About" }), display: renderTree(), markup: {}, urls: {}, media: {}, layout }, "/about"),
+      page("Site/Entity", { subtype: subtype(), entity: entity({ title: "About" }), display: renderTree(), markup: {}, urls: {}, media: {}, layout }, "/about"),
     );
     expect(head.some((element) => element.includes('rel="canonical" href="https://example.com/about"'))).toBe(true);
     expect(head.some((element) => element.includes('name="robots" content="noindex"'))).toBe(true);

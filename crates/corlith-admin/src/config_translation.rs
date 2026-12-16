@@ -246,7 +246,7 @@ mod tests {
 
     #[test]
     fn families_titles_and_query_values() {
-        assert_eq!(family("bundle.content.article"), "bundle");
+        assert_eq!(family("subtype.content.article"), "subtype");
         assert_eq!(family("system.site"), "system");
         let data = json!({ "label": "Article", "name": "article" });
         let mut members = corlith_entity::Members::new(&data);

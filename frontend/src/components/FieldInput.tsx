@@ -176,7 +176,7 @@ function TypeInput({ field, value, onChange, control, textFormats, media, upload
         return (
           <ReferencePicker
             targetType={target}
-            targetBundles={stringListSetting(field, "target_bundles")}
+            targetSubtypes={stringListSetting(field, "target_subtypes")}
             value={asString(value)}
             onChange={onChange}
             control={control}

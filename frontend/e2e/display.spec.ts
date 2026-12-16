@@ -1,5 +1,5 @@
 import AxeBuilder from "@axe-core/playwright";
-import { createBundle, expect, login, submit, test, unique } from "./support";
+import { createSubtype, expect, login, submit, test, unique } from "./support";
 
 /**
  * Presentations and entry forms: an item's page follows its content type's `full`
@@ -12,13 +12,13 @@ const token = unique("d").slice(2);
 const title = `Presented ${token}`;
 
 test.describe.serial("presentations and entry forms", () => {
-  let bundle = "";
+  let subtype = "";
 
   test.beforeAll(async ({ browser }) => {
     const page = await browser.newPage();
     await login(page);
-    bundle = await createBundle(page, unique("Shown"));
-    await page.goto(`/admin/content/content/new/${bundle}`);
+    subtype = await createSubtype(page, unique("Shown"));
+    await page.goto(`/admin/content/content/new/${subtype}`);
     await page.getByLabel("Title", { exact: true }).fill(title);
     await page.getByLabel("Summary").fill(`Summary of ${token}`);
     await page.getByRole("textbox", { name: "Tags item 1" }).fill(`tag-${token}`);
@@ -32,7 +32,7 @@ test.describe.serial("presentations and entry forms", () => {
   });
 
   test("the full presentation is rearranged with the keyboard and the public page follows it", async ({ page }) => {
-    await page.goto(`/admin/structure/content/${bundle}/presentations/full`);
+    await page.goto(`/admin/structure/content/${subtype}/presentations/full`);
     await expect(page.getByRole("heading", { level: 1, name: /Presentation:/ })).toBeVisible();
     // Keyboard only: focus the button and press Enter.
     const up = page.getByRole("button", { name: "Move Tags up" });
@@ -58,7 +58,7 @@ test.describe.serial("presentations and entry forms", () => {
   });
 
   test("a quick entry form leaves a field out and keeps its value", async ({ page }) => {
-    await page.goto(`/admin/structure/content/${bundle}/display`);
+    await page.goto(`/admin/structure/content/${subtype}/display`);
     await page.getByLabel("Kind").selectOption("entry_form");
     await page.getByRole("textbox", { name: /^Name shown/ }).fill("Quick");
     await submit(page, () => page.getByRole("button", { name: "Add" }).click());

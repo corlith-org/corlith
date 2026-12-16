@@ -31,7 +31,7 @@
 use axum::extract::{Path, Query, State};
 use axum::response::Response;
 use corlith_core::MachineName;
-use corlith_entity::{Bundle, Direction, EntityQuery, SortKey};
+use corlith_entity::{Direction, EntityQuery, SortKey, Subtype};
 use corlith_http::{HttpError, Inertia, Props};
 use corlith_kernel::media::PageMedia;
 use corlith_kernel::pages::{CacheMetadata, Context, PageRequest, Rendered, Tag, authority_tag};
@@ -42,7 +42,7 @@ use std::collections::BTreeMap;
 
 use crate::presented::{fields_by_id, finish, present, trees_of};
 use crate::support::{Params, offset, parse_id};
-use crate::view::{BundleView, Paginated, public_entity_view, public_entity_views};
+use crate::view::{Paginated, SubtypeView, public_entity_view, public_entity_views};
 
 /// Items per front page.
 pub const HOME_PAGE_SIZE: u32 = 10;
@@ -106,8 +106,8 @@ async fn clamped_offset(
     let mut query = EntityQuery::new(MachineName::new(CONTENT)?)
         .status(true)
         .limit(1);
-    if !site.front_page_bundle.is_empty() {
-        query = query.bundle(MachineName::new(site.front_page_bundle)?);
+    if !site.front_page_subtype.is_empty() {
+        query = query.subtype(MachineName::new(site.front_page_subtype)?);
     }
     let total = ctx.entity_access.query(principal, query).await?.total;
     Ok(clamp_to_pages(requested, total, HOME_PAGE_SIZE))
@@ -121,7 +121,7 @@ fn clamp_to_pages(requested: u64, total: u64, size: u32) -> u64 {
     (requested / size * size).min(last)
 }
 
-/// Published content (of the configured front page bundle, if any), newest first.
+/// Published content (of the configured front page subtype, if any), newest first.
 pub async fn home(
     State(ctx): State<AppContext>,
     principal: Principal,
@@ -155,10 +155,10 @@ pub async fn home(
                 .with_context(Context::url_query())
                 .with_tag(Tag::config(SITE_CONFIG)?)
                 .with_tag(Tag::entity_list(&content));
-            if !site.front_page_bundle.is_empty() {
-                let bundle = MachineName::new(site.front_page_bundle)?;
-                metadata = metadata.with_tag(Tag::bundle_list(&content, &bundle));
-                query = query.bundle(bundle);
+            if !site.front_page_subtype.is_empty() {
+                let subtype = MachineName::new(site.front_page_subtype)?;
+                metadata = metadata.with_tag(Tag::subtype_list(&content, &subtype));
+                query = query.subtype(subtype);
             }
             // Restricted in the database to what the visitor may view: the total agrees. Each
             // item in the version the visitor sees in the request's language.
@@ -174,20 +174,22 @@ pub async fn home(
             let mut shown = Vec::new();
             let mut displays = Map::new();
             let mut media = PageMedia::default();
-            let mut bundles: BTreeMap<MachineName, Bundle> = BTreeMap::new();
+            let mut subtypes: BTreeMap<MachineName, Subtype> = BTreeMap::new();
             for entity in &page.items {
                 metadata = metadata.with_tag(Tag::entity(&content, entity.id));
-                if !bundles.contains_key(&entity.bundle) {
-                    let bundle = ctx.bundles.get(&content, &entity.bundle).await?;
-                    metadata = metadata
-                        .with_tag(Tag::config(&Bundle::config_name(&content, &entity.bundle))?);
-                    bundles.insert(entity.bundle.clone(), bundle);
+                if !subtypes.contains_key(&entity.subtype) {
+                    let subtype = ctx.subtypes.get(&content, &entity.subtype).await?;
+                    metadata = metadata.with_tag(Tag::config(&Subtype::config_name(
+                        &content,
+                        &entity.subtype,
+                    ))?);
+                    subtypes.insert(entity.subtype.clone(), subtype);
                 }
-                let Some(bundle) = bundles.get(&entity.bundle) else {
+                let Some(subtype) = subtypes.get(&entity.subtype) else {
                     continue;
                 };
                 let presented =
-                    present(&ctx, &principal, entity, bundle, corlith_display::SUMMARY).await?;
+                    present(&ctx, &principal, entity, subtype, corlith_display::SUMMARY).await?;
                 displays.insert(entity.id.to_string(), json(&presented.tree)?);
                 media.private |= presented.media.private;
                 media.files.extend(presented.media.files);
@@ -263,22 +265,25 @@ pub async fn entity(
             if entity.entity_type.as_str() != CONTENT {
                 return Err(corlith_core::Error::not_found("page"));
             }
-            let bundle = ctx.bundles.get(&entity.entity_type, &entity.bundle).await?;
+            let subtype = ctx
+                .subtypes
+                .get(&entity.entity_type, &entity.subtype)
+                .await?;
             // The item in its `full` presentation, with only the fields the visitor may see;
             // the files those fields show (a private one makes the page uncacheable: it is
             // served only after an access check, per visitor).
             let presented =
-                present(&ctx, &principal, &entity, &bundle, corlith_display::FULL).await?;
+                present(&ctx, &principal, &entity, &subtype, corlith_display::FULL).await?;
             let metadata = base_metadata(&ctx)?
                 .merged(&presented.media.metadata())
                 .with_tag(Tag::entity(&entity.entity_type, entity.id))
-                .with_tag(Tag::bundle_list(&entity.entity_type, &entity.bundle))
-                .with_tag(Tag::config(&Bundle::config_name(
+                .with_tag(Tag::subtype_list(&entity.entity_type, &entity.subtype))
+                .with_tag(Tag::config(&Subtype::config_name(
                     &entity.entity_type,
-                    &entity.bundle,
+                    &entity.subtype,
                 ))?);
             let props = object([
-                ("bundle", json(&BundleView::from(&bundle))?),
+                ("subtype", json(&SubtypeView::from(&subtype))?),
                 (
                     "entity",
                     json(&public_entity_view(&ctx, &presented.entity).await?)?,

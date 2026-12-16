@@ -8,7 +8,7 @@ use axum::http::{Method, StatusCode};
 use common::*;
 use corlith_auth::Principal;
 use corlith_db::Db;
-use corlith_entity::{Bundle, FieldDefinition};
+use corlith_entity::{FieldDefinition, Subtype};
 use corlith_http::testing::{TestClient, TestResponse};
 use corlith_kernel::governance::Actor;
 use corlith_kernel::language::translation;
@@ -58,9 +58,9 @@ async fn d1_a_takedown_takes_every_language_down(db: Db) {
         .await
         .expect("languages");
     ctx.entity_access
-        .create_bundle(
+        .create_subtype(
             &Actor::operator(),
-            Bundle::new(name("content"), name("story"), "Story")
+            Subtype::new(name("content"), name("story"), "Story")
                 .with_field(
                     FieldDefinition::new(name("summary"), "Summary", name("text"))
                         .per_language(true),
@@ -68,7 +68,7 @@ async fn d1_a_takedown_takes_every_language_down(db: Db) {
                 .with_field(FieldDefinition::new(name("code"), "Code", name("text"))),
         )
         .await
-        .expect("bundle");
+        .expect("subtype");
     let root = root(ctx).await;
     let original = ctx
         .entity_access
@@ -163,12 +163,12 @@ async fn d11_the_schedule_form_refuses_a_revision_its_author_did_not_see(db: Db)
     let app = app(db).await;
     let ctx = app.context();
     ctx.entity_access
-        .create_bundle(
+        .create_subtype(
             &Actor::operator(),
-            Bundle::new(name("content"), name("story"), "Story"),
+            Subtype::new(name("content"), name("story"), "Story"),
         )
         .await
-        .expect("bundle");
+        .expect("subtype");
     let root = root(ctx).await;
     let item = ctx
         .entity_access

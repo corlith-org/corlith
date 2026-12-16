@@ -3,7 +3,7 @@
 //!
 //! * **X15** — a limited plugin administrator cannot enable a version that lacks what the plugin
 //!   last enforced once retention dropped the version that enforced it.
-//! * **W7** (remainder) — a bundle renamed or a field deleted while a restricting plugin is not
+//! * **W7** (remainder) — a subtype renamed or a field deleted while a restricting plugin is not
 //!   running must be acknowledged, with full authority, when it is enabled again; deleting a
 //!   field is refused while such a plugin runs.
 
@@ -105,9 +105,9 @@ async fn limited_administrator(app: &App) -> TestClient {
         "content.view_published".to_owned(),
         "content.view_unpublished".to_owned(),
     ];
-    for bundle in ctx.bundles.list(&name("content")).await.expect("bundles") {
+    for subtype in ctx.subtypes.list(&name("content")).await.expect("subtypes") {
         for action in ["create", "edit_any", "delete_any"] {
-            permissions.push(format!("content.{}.{action}", bundle.name));
+            permissions.push(format!("content.{}.{action}", subtype.name));
         }
     }
     let permissions: Vec<&str> = permissions.iter().map(String::as_str).collect();
@@ -192,7 +192,7 @@ async fn w7_a_rename_while_a_restricting_plugin_is_disabled_is_acknowledged_when
     disable_as_operator(ctx).await;
     let before = ctx.plugins.review(&name("guard")).await.expect("review");
     // The type-level hook is a dormant restriction: a warning names it.
-    let renamed = corlith_kernel::bundle_rename::rename_bundle(
+    let renamed = corlith_kernel::subtype_rename::rename_subtype(
         ctx,
         &Actor::operator(),
         &name("content"),
@@ -204,7 +204,7 @@ async fn w7_a_rename_while_a_restricting_plugin_is_disabled_is_acknowledged_when
     let log = governance::audit_log(
         ctx,
         &governance::AuditQuery {
-            action: Some("bundle.rename".to_owned()),
+            action: Some("subtype.rename".to_owned()),
             limit: 5,
             ..governance::AuditQuery::default()
         },
@@ -274,29 +274,29 @@ async fn w7_deleting_a_field_is_refused_while_a_restricting_plugin_runs_and_note
     install(ctx, &key, "1.0.0", &[ACCESS]).await;
     enable_as_operator(ctx, &[]).await.expect("enabled");
     let article = ctx
-        .bundles
+        .subtypes
         .get(&name("content"), &name("article"))
         .await
-        .expect("the article bundle");
+        .expect("the article subtype");
     let mut without = article.clone();
     without.fields.retain(|field| field.name.as_str() != "body");
     assert!(
         without.fields.len() < article.fields.len(),
-        "the article bundle has a body field"
+        "the article subtype has a body field"
     );
     let refused = ctx
         .entity_access
-        .update_bundle(&Actor::operator(), without.clone())
+        .update_subtype(&Actor::operator(), without.clone())
         .await;
     assert!(
         matches!(&refused, Err(Error::Conflict(message)) if message.contains("guard") && message.contains("`body`")),
-        "W7: deleting a field of a bundle a running plugin restricts was not refused: {refused:?}"
+        "W7: deleting a field of a subtype a running plugin restricts was not refused: {refused:?}"
     );
     assert!(
-        ctx.bundles
+        ctx.subtypes
             .get(&name("content"), &name("article"))
             .await
-            .expect("bundle")
+            .expect("subtype")
             .fields
             .iter()
             .any(|field| field.name.as_str() == "body"),
@@ -306,13 +306,13 @@ async fn w7_deleting_a_field_is_refused_while_a_restricting_plugin_runs_and_note
     let mut relabelled = article.clone();
     relabelled.label = "Story".to_owned();
     ctx.entity_access
-        .update_bundle(&Actor::operator(), relabelled)
+        .update_subtype(&Actor::operator(), relabelled)
         .await
         .expect("a label change goes ahead");
 
     disable_as_operator(ctx).await;
     ctx.entity_access
-        .update_bundle(&Actor::operator(), without)
+        .update_subtype(&Actor::operator(), without)
         .await
         .expect("with the plugin disabled, the field is deleted");
     let review = ctx.plugins.review(&name("guard")).await.expect("review");

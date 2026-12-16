@@ -493,7 +493,7 @@ async fn the_audit_log_lists_authority_changes(db: Db) {
             "role.",
             "config.",
             "plugin.",
-            "bundle.",
+            "subtype.",
             "job.",
             "cache.",
             "mail.",

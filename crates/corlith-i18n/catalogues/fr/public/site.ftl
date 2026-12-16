@@ -2,8 +2,8 @@
 ### Les pages du site public.
 
 site-by = Par { $owner }
-site-entity-description = { $bundle } sur { $site } : { $title }
-site-entity-description-owner = { $bundle } par { $owner } sur { $site } : { $title }
+site-entity-description = { $subtype } sur { $site } : { $title }
+site-entity-description-owner = { $subtype } par { $owner } sur { $site } : { $title }
 site-home-description = Les derniers contenus de { $site }.
 site-home-empty = Rien n’a encore été publié.
 

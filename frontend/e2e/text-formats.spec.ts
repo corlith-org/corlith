@@ -56,15 +56,15 @@ async function expectNoScript(page: Page, dialogs: string[]): Promise<void> {
   expect(attributes).toEqual([]);
 }
 
-/** A content bundle with a formatted-text `Body` field, created through the structure page. */
-async function createFormattedBundle(page: Page, label: string): Promise<string> {
+/** A content subtype with a formatted-text `Body` field, created through the structure page. */
+async function createFormattedSubtype(page: Page, label: string): Promise<string> {
   await page.goto("/admin/structure/content/new");
   await page.locator("#label").fill(label);
   const machineName = await page.locator("#name").inputValue();
   await page.getByRole("button", { name: "Add field" }).click();
   await page.locator("#def-0-label").fill("Body");
   await page.locator("#def-0-type").selectOption("formatted_text");
-  await page.getByRole("button", { name: "Save bundle" }).click();
+  await page.getByRole("button", { name: "Save subtype" }).click();
   await expect(page.getByRole("link", { name: label, exact: true })).toBeVisible();
   return machineName;
 }
@@ -80,10 +80,10 @@ test.describe("formatted text", () => {
       dialogs.push(dialog.message());
       void dialog.dismiss();
     });
-    const bundle = await createFormattedBundle(page, unique("Formatted"));
+    const subtype = await createFormattedSubtype(page, unique("Formatted"));
     for (const format of ["plain", "basic", "rich", "markdown"]) {
       const title = unique(`Text_${format}`);
-      await page.goto(`/admin/content/content/new/${bundle}`);
+      await page.goto(`/admin/content/content/new/${subtype}`);
       await page.getByLabel("Title", { exact: true }).fill(title);
       await page.getByRole("textbox", { name: "Body" }).fill(HOSTILE);
       await page.getByRole("combobox", { name: "Text format" }).selectOption(format);
@@ -127,5 +127,7 @@ test.describe("formatted text", () => {
     await expect(page.getByRole("checkbox", { name: "<strong>" })).toBeChecked();
     await expect(page.getByRole("checkbox", { name: "<img>" })).not.toBeChecked();
     await expect(page.getByRole("form", { name: "Who may use this format" })).toBeVisible();
+    // The permission its roles are granted, by key (seventeenth review H6).
+    await expect(page.getByRole("form", { name: "Who may use this format" }).locator("code")).toHaveText(/^text\.format\.basic/);
   });
 });

@@ -555,13 +555,13 @@ The exemption is sound today but fails open by construction (H3).
 | H3 | Step-up gaps; fail-open exemption | Low-Medium | fix written, awaiting independent verification |
 | H4 | G7 bypass (`restrict_query`, one client) | Low-Medium | fix written (per-process share remains), awaiting independent verification |
 | H5 | `Intl` options crash pages | Low-Medium | fix written, awaiting independent verification |
-| H6 | Permissions retitled after review | Low-Medium | fix written (declared title shown; overrides allowed: owner decision), awaiting independent verification |
+| H6 | Permissions retitled after review | Low-Medium | fix written (key and declared title shown on the grant matrix, the API token scopes and the text-format page through one builder; overrides allowed: owner decision), awaiting independent verification |
 | H7 | Overlays outlive their original | Low-Medium | fix written, awaiting independent verification |
 | H8 | Unstaged revert of pending revisions | Low | fix written, awaiting independent verification |
-| H9 | Pending references listed | Low | fix written, no exploit test yet |
+| H9 | Pending references listed | Low | fix written, exploit tests written (`225ddd8`: admin `h9_a_pending_reference_is_not_listed_to_those_who_may_not_see_the_version`, `h9_a_file_only_a_pending_version_uses_is_not_named_to_those_who_may_not_see_it`), awaiting independent verification |
 | H10 | Pending referrer pins deletes | Low | open (needs owner decision; ROADMAP) |
-| H11 | Overlays of the default or a removed language | Low | fix written, awaiting independent verification |
-| H12 | Formatted translation follows a wider format | Low (latent) | fix written (format recorded per translation), awaiting independent verification |
+| H11 | Overlays of the default or a removed language | Low | fix written (deleted on the settings page and, since the nineteenth review, by an import), awaiting independent verification |
+| H12 | Formatted translation follows a wider format | Low (latent) | fix written (format recorded per translation; imports recorded against the stored original, K2), test written (`h12_a_translation_does_not_follow_its_original_into_a_wider_format`), awaiting independent verification |
 | H13 | Override lost update / stale restore | Low | fix written, awaiting independent verification |
 | H14 | Invisible characters allowed | Low | fix written (Cn not refused), awaiting independent verification |
 | H15 | Catalogue cost per request | Low | open (ROADMAP) |

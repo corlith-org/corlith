@@ -87,7 +87,7 @@ pub const CAPTURED_FIELDS: [&str; 14] = [
     "attempt",
     "faults",
     "hook",
-    "bundle",
+    "subtype",
     "entity_type",
     "document",
     "status",

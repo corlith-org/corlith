@@ -39,8 +39,8 @@ pub use crate::input::VisitorInput;
 pub const DOCUMENT_PREFIX: &str = "listing.";
 /// Most listings a site has.
 pub const MAX_LISTINGS: usize = 200;
-/// Most bundles one listing covers.
-pub const MAX_BUNDLES: usize = 10;
+/// Most subtypes one listing covers.
+pub const MAX_SUBTYPES: usize = 10;
 /// Most criteria (conditions and groups) of one listing.
 pub const MAX_CRITERIA: usize = 30;
 /// Deepest nesting of criteria groups.

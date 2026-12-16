@@ -1124,7 +1124,7 @@ async fn bulk_regeneration_runs_as_a_job_with_progress(db: Db) {
         &mut root,
         Method::POST,
         "/admin/paths/regenerate",
-        json!({ "bundle": "article" }),
+        json!({ "subtype": "article" }),
         "/admin/paths",
     )
     .await;

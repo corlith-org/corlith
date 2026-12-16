@@ -22,7 +22,7 @@ import SiteEntity from "./pages/Site/Entity";
 import SiteListing from "./pages/Site/Listing";
 import SiteSearch from "./pages/Site/Search";
 import Home from "./pages/Site/Home";
-import { bundle, enrolment, entity, listingDescription, renderTree } from "./test/fixtures";
+import { subtype, enrolment, entity, listingDescription, renderTree } from "./test/fixtures";
 import { ADMIN, ANONYMOUS, renderWithPage } from "./test/harness";
 import type { Layout, ThemeProp } from "./types/contract";
 
@@ -79,7 +79,7 @@ describe("the default theme's pages have no automated accessibility violations",
   });
 
   it("an item, with its sidebar", async () => {
-    const props = { bundle: bundle(), entity: entity(), display: renderTree(), markup: {}, media: {}, urls: {}, layout: { ...LAYOUT } };
+    const props = { subtype: subtype(), entity: entity(), display: renderTree(), markup: {}, media: {}, urls: {}, layout: { ...LAYOUT } };
     const arranged = { ...HARBOUR, arrangements: { ...HARBOUR.arrangements, error: "sidebar_end" as const } };
     expect(
       await violations(
@@ -138,7 +138,7 @@ describe("the default theme's pages have no automated accessibility violations",
       show: { style: "fields", layout: "table", fields: [{ name: "body", label: "Body" }] },
       feed: "/news/feed",
     });
-    const piece = { kind: "listing" as const, id: "latest", title: "Latest", listing: listingDescription(), items: [{ id: "x", title: "Elsewhere", bundle: "article" }], displays: {}, markup: {}, media: {}, urls: { x: "/x" }, more: true };
+    const piece = { kind: "listing" as const, id: "latest", title: "Latest", listing: listingDescription(), items: [{ id: "x", title: "Elsewhere", subtype: "article" }], displays: {}, markup: {}, media: {}, urls: { x: "/x" }, more: true };
     const layout = { ...LAYOUT, zones: { ...LAYOUT.zones, after_content: [piece] } };
     const props = {
       listing,
@@ -165,7 +165,7 @@ describe("the default theme's pages have no automated accessibility violations",
           {
             id: "x",
             entity_type: "content",
-            bundle: "article",
+            subtype: "article",
             langcode: "en",
             title: [{ text: "Boats", mark: true }, { text: " for hire" }],
             snippet: [{ text: "… our " }, { text: "boats", mark: true }, { text: " are …" }],

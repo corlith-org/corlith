@@ -11,17 +11,17 @@ import type { PathPatternRow, PathsPatternsProps } from "../../../types/contract
 
 type PatternPayload = Pick<PathPatternRow, "alias" | "title" | "description">;
 
-function PatternForm({ bundle, tokenHelp }: { bundle: PathPatternRow; tokenHelp: string }) {
+function PatternForm({ subtype, tokenHelp }: { subtype: PathPatternRow; tokenHelp: string }) {
   const t = useT();
-  const form = useAppForm<PatternPayload>({ alias: bundle.alias, title: bundle.title, description: bundle.description });
+  const form = useAppForm<PatternPayload>({ alias: subtype.alias, title: subtype.title, description: subtype.description });
   // Errors are keyed by the field name, the same on every form of the page: show them only
   // under the form that was submitted.
   const [submitted, setSubmitted] = useState(false);
-  const prefix = `pattern-${bundle.name}`;
+  const prefix = `pattern-${subtype.name}`;
   const onSubmit = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
     setSubmitted(true);
-    form.submit("put", pathPatternUrl(bundle.name), { preserveState: "errors" });
+    form.submit("put", pathPatternUrl(subtype.name), { preserveState: "errors" });
   };
   const text = (name: keyof PatternPayload, label: string, description?: string) => (
     <Field id={`${prefix}-${name}`} label={label} description={description} errors={submitted ? form.error(name) : []}>
@@ -37,8 +37,8 @@ function PatternForm({ bundle, tokenHelp }: { bundle: PathPatternRow; tokenHelp:
     </Field>
   );
   return (
-    <form className="card form" aria-label={t("admin-paths-patterns-for", { label: bundle.label })} onSubmit={onSubmit}>
-      <h2>{bundle.label}</h2>
+    <form className="card form" aria-label={t("admin-paths-patterns-for", { label: subtype.label })} onSubmit={onSubmit}>
+      <h2>{subtype.label}</h2>
       {text("alias", t("admin-paths-pattern-alias"), tokenHelp)}
       {text("title", t("admin-paths-pattern-title"))}
       {text("description", t("admin-paths-pattern-description"))}
@@ -52,7 +52,7 @@ function PatternForm({ bundle, tokenHelp }: { bundle: PathPatternRow; tokenHelp:
 }
 
 /** How the address, page title and description of each content type are generated. */
-export default function PathsPatterns({ bundles, tokens }: PathsPatternsProps) {
+export default function PathsPatterns({ subtypes, tokens }: PathsPatternsProps) {
   const t = useT();
   const tokenHelp = tokens.length === 0 ? "" : t("admin-paths-tokens-help", { tokens: tokens.map((token) => `{${token.name}}`).join(" ") });
   return (
@@ -77,9 +77,9 @@ export default function PathsPatterns({ bundles, tokens }: PathsPatternsProps) {
           ))}
         </dl>
       )}
-      {bundles.length === 0 ? <p className="empty-state">{t("admin-paths-no-types")}</p> : null}
-      {bundles.map((bundle) => (
-        <PatternForm key={bundle.name} bundle={bundle} tokenHelp={tokenHelp} />
+      {subtypes.length === 0 ? <p className="empty-state">{t("admin-paths-no-types")}</p> : null}
+      {subtypes.map((subtype) => (
+        <PatternForm key={subtype.name} subtype={subtype} tokenHelp={tokenHelp} />
       ))}
     </>
   );

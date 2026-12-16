@@ -14,7 +14,7 @@ use axum::http::{Method, Request, StatusCode};
 use common::*;
 use corlith_core::handler_fn;
 use corlith_db::Db;
-use corlith_entity::{Bundle, Entity, EntityData, FieldDefinition, NewEntity, RevisionMeta};
+use corlith_entity::{Entity, EntityData, FieldDefinition, NewEntity, RevisionMeta, Subtype};
 use corlith_http::testing::{TestClient, TestResponse};
 use corlith_kernel::governance::Actor;
 use corlith_kernel::listings::{self, LISTINGS_ADMINISTER};
@@ -30,9 +30,9 @@ async fn stories(ctx: &AppContext) {
         .await
         .expect("set");
     ctx.entity_access
-        .create_bundle(
+        .create_subtype(
             &Actor::operator(),
-            Bundle::new(name("content"), name("story"), "Story")
+            Subtype::new(name("content"), name("story"), "Story")
                 .with_field(FieldDefinition::new(
                     name("rating"),
                     "Rating",
@@ -42,7 +42,7 @@ async fn stories(ctx: &AppContext) {
                 .with_field(
                     FieldDefinition::new(name("topic"), "Topic", name("entity_reference"))
                         .cardinality(corlith_entity::Cardinality::Unlimited)
-                        .settings(json!({ "target_type": "term", "target_bundles": ["topics"] })),
+                        .settings(json!({ "target_type": "term", "target_subtypes": ["topics"] })),
                 )
                 .with_field(
                     FieldDefinition::new(name("summary"), "Summary", name("text"))
@@ -50,13 +50,13 @@ async fn stories(ctx: &AppContext) {
                 ),
         )
         .await
-        .expect("bundle");
+        .expect("subtype");
 }
 
 async fn create(
     ctx: &AppContext,
     entity_type: &str,
-    bundle: &str,
+    subtype: &str,
     title: &str,
     published: bool,
     owner: Option<Uuid>,
@@ -66,7 +66,7 @@ async fn create(
     data.fields = fields.as_object().cloned().unwrap_or_default();
     ctx.entities
         .create(
-            NewEntity::new(name(entity_type), name(bundle), data),
+            NewEntity::new(name(entity_type), name(subtype), data),
             RevisionMeta::default(),
         )
         .await
@@ -91,7 +91,7 @@ fn news(extra: Value) -> Listing {
             "name": "news",
             "label": "News",
             "entity_type": "content",
-            "bundles": ["story"],
+            "subtypes": ["story"],
             "page_size": 2,
             "sort": [{ "by": "title" }],
             "page": { "path": "/news", "title": "News" },
@@ -591,7 +591,7 @@ async fn fields_some_viewers_may_not_see_are_never_selected_sorted_or_counted(db
             "name": "picks",
             "label": "Picks",
             "entity_type": "content",
-            "bundles": ["story"],
+            "subtypes": ["story"],
             "sort": [{ "by": "title" }],
             "api": true,
             "visitor_filters": [
@@ -850,11 +850,11 @@ async fn defining_listings_needs_the_restricted_permission(db: Db) {
     assert_props(&index, &["listings", "max_listings"]);
     let form = page(&mut root, "/admin/listings/new", "Admin/Listings/Form").await;
     assert_props(&form, &["listing", "options"]);
-    let story_type = &form.props["options"]["entity_types"][0]["bundles"]
+    let story_type = &form.props["options"]["entity_types"][0]["subtypes"]
         .as_array()
-        .expect("bundles")
+        .expect("subtypes")
         .iter()
-        .find(|bundle| bundle["name"] == json!("story"))
+        .find(|subtype| subtype["name"] == json!("story"))
         .cloned()
         .expect("story");
     let rating = story_type["fields"]
@@ -1033,7 +1033,7 @@ async fn paths_are_checked_and_resolved(db: Db) {
     }
     define(ctx, news(json!({}))).await;
     let other: Listing = serde_json::from_value(json!({
-        "name": "other", "label": "Other", "entity_type": "content", "bundles": ["story"],
+        "name": "other", "label": "Other", "entity_type": "content", "subtypes": ["story"],
         "page": { "path": "/news", "title": "Other" },
     }))
     .expect("listing");
@@ -1062,7 +1062,7 @@ async fn paths_are_checked_and_resolved(db: Db) {
     define(
         ctx,
         serde_json::from_value(json!({
-            "name": "quiet", "label": "Quiet", "entity_type": "content", "bundles": ["story"],
+            "name": "quiet", "label": "Quiet", "entity_type": "content", "subtypes": ["story"],
         }))
         .expect("listing"),
     )
@@ -1144,7 +1144,7 @@ async fn address_parameters_name_only_terms_the_visitor_may_view(db: Db) {
     define(
         ctx,
         serde_json::from_value(json!({
-            "name": "authors", "label": "Authors", "entity_type": "content", "bundles": ["story"],
+            "name": "authors", "label": "Authors", "entity_type": "content", "subtypes": ["story"],
             "page": { "path": "/by", "title": "By" },
             "parameter": { "kind": "author" },
         }))
@@ -1349,7 +1349,7 @@ async fn the_web_api_reads_only_listings_that_offer_it(db: Db) {
 // -- configuration import --------------------------------------------------------------
 
 #[corlith_db::test]
-async fn imports_check_listings_against_bundles_and_paths(db: Db) {
+async fn imports_check_listings_against_subtypes_and_paths(db: Db) {
     let app = app(db).await;
     let ctx = app.context();
     stories(ctx).await;
@@ -1385,7 +1385,7 @@ async fn imports_check_listings_against_bundles_and_paths(db: Db) {
     let good = serde_json::to_value(news(json!({}))).expect("json");
     for (bad, why) in [
         (
-            merged(good.clone(), json!({ "bundles": ["nope"] })),
+            merged(good.clone(), json!({ "subtypes": ["nope"] })),
             "not a content type",
         ),
         (

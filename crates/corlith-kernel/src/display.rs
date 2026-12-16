@@ -1,26 +1,26 @@
 //! Presentations and entry forms, wired from `corlith-display`.
 //!
-//! * **Configuration.** `presentation.<type>.<bundle>.<name>` and
-//!   `entry_form.<type>.<bundle>.<name>` documents, owned by `structure.administer` like the
-//!   bundles they describe: exported and imported (each document checked alone by its schema,
-//!   and against the bundle it names — from the same import or the stored ones — by
+//! * **Configuration.** `presentation.<type>.<subtype>.<name>` and
+//!   `entry_form.<type>.<subtype>.<name>` documents, owned by `structure.administer` like the
+//!   subtypes they describe: exported and imported (each document checked alone by its schema,
+//!   and against the subtype it names — from the same import or the stored ones — by
 //!   [`check_import`]), validated at start ([`DisplayService::start`]: a document that does
 //!   not parse stops the start; one that names a presenter, input or image style that is gone,
-//!   or no longer fits its bundle, is logged and applied as far as it still fits, the defaults
+//!   or no longer fits its subtype, is logged and applied as far as it still fits, the defaults
 //!   standing in), and changed only through the
 //!   authority gate ([`save_presentation`], [`save_entry_form`], [`reset_document`]), audited
 //!   `display.presentation.update` / `display.entry_form.update` / `display.*.reset`. A
 //!   change moves the decision epoch (every gate change does), so no cached page outlives it.
-//!   Renaming or deleting a bundle moves or deletes its documents in the same transaction.
+//!   Renaming or deleting a subtype moves or deletes its documents in the same transaction.
 //! * **Field access** ([`DisplayService::visible_fields`]): the `view_fields` entity hooks
-//!   (`entity.view_fields`, `entity.<type>.view_fields`, `entity.<type>.<bundle>.view_fields`),
+//!   (`entity.view_fields`, `entity.<type>.view_fields`, `entity.<type>.<subtype>.view_fields`),
 //!   *collect*, hide wins: every handler is asked, a reply `{"hidden": [field…]}` hides those
 //!   fields, and a failing handler or a malformed reply hides every field. **Field access is
 //!   a confidentiality boundary** ([`visible_fields`], one function every reader and writer
 //!   goes through): a hidden field is in nothing a response is built from (render tree, the
 //!   entity's fields, rendered text, files, the web API's items, expansions and revisions),
 //!   is not offered by an entry form (so it can be neither read back nor overwritten through
-//!   one), and no listing of a bundle with field access handlers selects, sorts or counts on
+//!   one), and no listing of a subtype with field access handlers selects, sorts or counts on
 //!   its fields ([`field_access_hooked`]). **Hiding a field in a presentation is not access
 //!   control**: it decides what a page shows, and pages send only the fields their tree
 //!   shows, but the field stays readable wherever field access lets the viewer read it (the
@@ -50,8 +50,8 @@ use corlith_display::replies::{FormOffer, apply_form, apply_present, present_ite
 use corlith_display::tree::{Node, RenderTree};
 use corlith_display::{EntryForm, Presentation, Registry, SettingsContext};
 use corlith_entity::{
-    Bundle, BundleStore, ConfigSchema, ConfigStore, Entity, EntityQuery, EntityService,
-    FormattedText, Restriction,
+    ConfigSchema, ConfigStore, Entity, EntityQuery, EntityService, FormattedText, Restriction,
+    Subtype, SubtypeStore,
 };
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
@@ -76,15 +76,15 @@ pub const PRESENTATION_RESET: &str = "display.presentation.reset";
 pub const ENTRY_FORM_RESET: &str = "display.entry_form.reset";
 /// Most referenced items whose titles one render tree resolves (beyond: not shown).
 pub const MAX_REFERENCES: usize = 100;
-/// Most presentations and entry forms per bundle.
-pub const MAX_DOCUMENTS_PER_BUNDLE: usize = 20;
+/// Most presentations and entry forms per subtype.
+pub const MAX_DOCUMENTS_PER_SUBTYPE: usize = 20;
 
-/// The scoped names of an entity `event` for `entity_type`/`bundle`, broad to narrow.
-pub fn scoped(event: &str, entity_type: &MachineName, bundle: &MachineName) -> [String; 3] {
+/// The scoped names of an entity `event` for `entity_type`/`subtype`, broad to narrow.
+pub fn scoped(event: &str, entity_type: &MachineName, subtype: &MachineName) -> [String; 3] {
     [
         format!("entity.{event}"),
         format!("entity.{entity_type}.{event}"),
-        format!("entity.{entity_type}.{bundle}.{event}"),
+        format!("entity.{entity_type}.{subtype}.{event}"),
     ]
 }
 
@@ -142,7 +142,7 @@ struct Inner {
     registry: Arc<Registry>,
     context: SettingsContext,
     config: ConfigStore,
-    bundles: BundleStore,
+    subtypes: SubtypeStore,
     hooks: Arc<HookBus>,
     /// The originals a translation's field access is decided on as well.
     entities: EntityService,
@@ -154,7 +154,7 @@ struct Inner {
 /// What [`DisplayService::new`] needs.
 pub(crate) struct DisplayWiring {
     pub config: ConfigStore,
-    pub bundles: BundleStore,
+    pub subtypes: SubtypeStore,
     pub entities: EntityService,
     pub hooks: Arc<HookBus>,
     pub bin: CacheBin,
@@ -176,13 +176,13 @@ impl ConfigSchema for DisplaySchema {
         self.kind.prefix()
     }
 
-    /// A bundle's presentations and entry forms: named after the bundle, which they also
+    /// A subtype's presentations and entry forms: named after the subtype, which they also
     /// hold; they move with it.
-    fn rename_bundle(
+    fn rename_subtype(
         &self,
         name: &str,
         data: &Value,
-        rename: &corlith_entity::BundleRename,
+        rename: &corlith_entity::SubtypeRename,
     ) -> Option<(String, Value)> {
         let prefix = format!(
             "{}{}.{}.",
@@ -193,7 +193,7 @@ impl ConfigSchema for DisplaySchema {
         let own = name.strip_prefix(&prefix)?;
         let mut data = data.clone();
         if let Value::Object(map) = &mut data {
-            map.insert("bundle".to_owned(), Value::String(rename.to.to_string()));
+            map.insert("subtype".to_owned(), Value::String(rename.to.to_string()));
         }
         Some((
             format!(
@@ -319,7 +319,7 @@ impl DisplayService {
                     wiring.bin.clone(),
                 ),
                 config: wiring.config,
-                bundles: wiring.bundles,
+                subtypes: wiring.subtypes,
                 hooks: wiring.hooks,
                 entities: wiring.entities,
                 bin: wiring.bin,
@@ -339,21 +339,21 @@ impl DisplayService {
 
     /// Check every stored document at start: one that does not parse stops the start; one
     /// that is no longer valid on its own (a presenter, input or style that is gone) or no
-    /// longer fits its bundle is logged, and rendering falls back to the defaults for it.
+    /// longer fits its subtype is logged, and rendering falls back to the defaults for it.
     pub(crate) async fn start(&self) -> Result<()> {
         for kind in [Kind::Presentation, Kind::EntryForm] {
             for (name, data) in self.inner.config.list(kind.prefix()).await? {
                 let document = parse_document(kind, &name, &data).map_err(|problem| {
                     Error::config(format!("{name} {problem}; the site does not start"))
                 })?;
-                let (alone, bundle) = match &document {
+                let (alone, subtype) = match &document {
                     Document::Presentation(doc) => (
                         doc.problems(&self.inner.registry, &self.inner.context),
-                        (doc.entity_type.clone(), doc.bundle.clone()),
+                        (doc.entity_type.clone(), doc.subtype.clone()),
                     ),
                     Document::EntryForm(doc) => (
                         doc.problems(&self.inner.registry, &self.inner.context),
-                        (doc.entity_type.clone(), doc.bundle.clone()),
+                        (doc.entity_type.clone(), doc.subtype.clone()),
                     ),
                 };
                 if !alone.is_empty() {
@@ -363,7 +363,7 @@ impl DisplayService {
                     tracing::warn!(document = %name, problems = %alone, "a display document names something that no longer exists; the defaults are used for it");
                     continue;
                 }
-                match self.inner.bundles.get(&bundle.0, &bundle.1).await {
+                match self.inner.subtypes.get(&subtype.0, &subtype.1).await {
                     Ok(stored) => {
                         let fits = match &document {
                             Document::Presentation(doc) => doc.problems_against(
@@ -414,14 +414,14 @@ impl DisplayService {
         }
     }
 
-    /// Presentation `name` of `bundle`: the stored one, else the built-in for `full` and
+    /// Presentation `name` of `subtype`: the stored one, else the built-in for `full` and
     /// `summary`. A stored document that no longer parses is logged and replaced by the
     /// built-in (`full`'s for another name). Not found for an unknown custom name.
-    pub async fn presentation(&self, bundle: &Bundle, name: &str) -> Result<Presentation> {
+    pub async fn presentation(&self, subtype: &Subtype, name: &str) -> Result<Presentation> {
         let name = MachineName::new(name).map_err(|_| Error::not_found("presentation"))?;
         let document = Presentation::document(
-            bundle.entity_type.as_str(),
-            bundle.name.as_str(),
+            subtype.entity_type.as_str(),
+            subtype.name.as_str(),
             name.as_str(),
         );
         match self.stored(&document).await? {
@@ -437,18 +437,18 @@ impl DisplayService {
             None => {}
         }
         Ok(Presentation::default_for(
-            bundle,
+            subtype,
             &name,
             &self.inner.registry,
         ))
     }
 
-    /// Entry form `name` of `bundle`: the stored one, else the built-in `default`.
-    pub async fn entry_form(&self, bundle: &Bundle, name: &str) -> Result<EntryForm> {
+    /// Entry form `name` of `subtype`: the stored one, else the built-in `default`.
+    pub async fn entry_form(&self, subtype: &Subtype, name: &str) -> Result<EntryForm> {
         let name = MachineName::new(name).map_err(|_| Error::not_found("entry form"))?;
         let document = EntryForm::document(
-            bundle.entity_type.as_str(),
-            bundle.name.as_str(),
+            subtype.entity_type.as_str(),
+            subtype.name.as_str(),
             name.as_str(),
         );
         match self.stored(&document).await? {
@@ -463,13 +463,13 @@ impl DisplayService {
             }
             None => {}
         }
-        Ok(EntryForm::default_for(bundle, &name))
+        Ok(EntryForm::default_for(subtype, &name))
     }
 
-    /// The names of `bundle`'s documents of `kind`: the built-in ones first, then those
+    /// The names of `subtype`'s documents of `kind`: the built-in ones first, then those
     /// stored, each with whether it is stored (customised).
-    pub async fn names(&self, kind: Kind, bundle: &Bundle) -> Result<Vec<(String, bool)>> {
-        let prefix = format!("{}{}.{}.", kind.prefix(), bundle.entity_type, bundle.name);
+    pub async fn names(&self, kind: Kind, subtype: &Subtype) -> Result<Vec<(String, bool)>> {
+        let prefix = format!("{}{}.{}.", kind.prefix(), subtype.entity_type, subtype.name);
         let stored: BTreeSet<String> = self
             .inner
             .config
@@ -501,14 +501,14 @@ impl DisplayService {
         &self,
         principal: &Principal,
         entity: &Entity,
-        bundle: &Bundle,
+        subtype: &Subtype,
     ) -> Result<BTreeSet<String>> {
         visible_fields(
             &self.inner.hooks,
             &self.inner.entities,
             principal,
             entity,
-            bundle,
+            subtype,
         )
         .await
     }
@@ -520,27 +520,27 @@ impl DisplayService {
         principal: &Principal,
         entity: &Entity,
         stored: &Entity,
-        bundle: &Bundle,
+        subtype: &Subtype,
     ) -> Result<Entity> {
-        let visible = self.visible_fields(principal, stored, bundle).await?;
+        let visible = self.visible_fields(principal, stored, subtype).await?;
         let mut shown = entity.clone();
         shown.fields.retain(|field, _| visible.contains(field));
         Ok(shown)
     }
 
-    /// Whether field access handlers may hide fields of `bundle` from someone (a closed bus
+    /// Whether field access handlers may hide fields of `subtype` from someone (a closed bus
     /// counts as yes). While they may, no listing selects, sorts or counts on its fields: which
     /// items match would reveal hidden values (eleventh review B3).
-    pub fn field_access_hooked(&self, bundle: &Bundle) -> bool {
-        field_access_hooked(&self.inner.hooks, bundle)
+    pub fn field_access_hooked(&self, subtype: &Subtype) -> bool {
+        field_access_hooked(&self.inner.hooks, subtype)
     }
 
     // -- rendering ------------------------------------------------------------------------
 }
 
-/// Whether `view_fields` handlers are subscribed for `bundle` (a closed bus counts as yes).
-pub fn field_access_hooked(hooks: &HookBus, bundle: &Bundle) -> bool {
-    let names = scoped(VIEW_FIELDS_EVENT, &bundle.entity_type, &bundle.name);
+/// Whether `view_fields` handlers are subscribed for `subtype` (a closed bus counts as yes).
+pub fn field_access_hooked(hooks: &HookBus, subtype: &Subtype) -> bool {
+    let names = scoped(VIEW_FIELDS_EVENT, &subtype.entity_type, &subtype.name);
     !matches!(hooks.idle(names.iter().map(String::as_str)), Ok(true))
 }
 
@@ -554,7 +554,7 @@ pub fn field_access_hooked(hooks: &HookBus, bundle: &Bundle) -> bool {
 /// principal cannot see is neither offered nor shown, nor given to `prepare_form` handlers,
 /// and keeps its stored value on save), reverts (a hidden field keeps its current value),
 /// working copies and their previews, and
-/// listings (no selection, sort or count on the fields of a bundle with handlers:
+/// listings (no selection, sort or count on the fields of a subtype with handlers:
 /// [`field_access_hooked`]).
 ///
 /// **A translation's fields are decided on its original as well** (fourteenth review E1): a
@@ -568,10 +568,10 @@ pub async fn visible_fields(
     entities: &EntityService,
     principal: &Principal,
     entity: &Entity,
-    bundle: &Bundle,
+    subtype: &Subtype,
 ) -> Result<BTreeSet<String>> {
-    let all: BTreeSet<String> = bundle.fields.iter().map(|f| f.name.to_string()).collect();
-    let names = scoped(VIEW_FIELDS_EVENT, &entity.entity_type, &entity.bundle);
+    let all: BTreeSet<String> = subtype.fields.iter().map(|f| f.name.to_string()).collect();
+    let names = scoped(VIEW_FIELDS_EVENT, &entity.entity_type, &entity.subtype);
     match hooks.idle(names.iter().map(String::as_str)) {
         Ok(true) => return Ok(all),
         Ok(false) => {}
@@ -602,7 +602,7 @@ async fn hooked_fields(
 ) -> Result<BTreeSet<String>> {
     let payload = json!({
         "entity_type": entity.entity_type,
-        "bundle": entity.bundle,
+        "subtype": entity.subtype,
         "id": entity.id,
         "entity": entity,
         "original": original,
@@ -650,27 +650,27 @@ impl DisplayService {
         ctx: &AppContext,
         principal: &Principal,
         entity: &Entity,
-        bundle: &Bundle,
+        subtype: &Subtype,
         name: &str,
         visible: &BTreeSet<String>,
     ) -> Result<RenderTree> {
-        let presentation = self.presentation(bundle, name).await?;
+        let presentation = self.presentation(subtype, name).await?;
         let presentation = self
             .inner
             .translations
             .shown(&presentation.document_name(), presentation)
             .await;
-        self.render_presentation(ctx, principal, entity, bundle, &presentation, visible)
+        self.render_presentation(ctx, principal, entity, subtype, &presentation, visible)
             .await
     }
 
-    /// `bundle` with its labels and descriptions in the task's language (configuration
+    /// `subtype` with its labels and descriptions in the task's language (configuration
     /// translation). For what is shown; never saved.
-    pub async fn shown_bundle(&self, bundle: &Bundle) -> Bundle {
-        let document = Bundle::config_name(&bundle.entity_type, &bundle.name);
+    pub async fn shown_subtype(&self, subtype: &Subtype) -> Subtype {
+        let document = Subtype::config_name(&subtype.entity_type, &subtype.name);
         self.inner
             .translations
-            .shown(&document, bundle.clone())
+            .shown(&document, subtype.clone())
             .await
     }
 
@@ -682,15 +682,15 @@ impl DisplayService {
         ctx: &AppContext,
         principal: &Principal,
         entity: &Entity,
-        bundle: &Bundle,
+        subtype: &Subtype,
         presentation: &Presentation,
         visible: &BTreeSet<String>,
     ) -> Result<RenderTree> {
         // Field labels in the page's language.
-        let bundle = &self.shown_bundle(bundle).await;
+        let subtype = &self.shown_subtype(subtype).await;
         let mut tree = build(
             presentation,
-            bundle,
+            subtype,
             &self.inner.registry,
             entity.id,
             &entity.fields,
@@ -709,7 +709,7 @@ impl DisplayService {
         visible: &BTreeSet<String>,
         tree: &mut RenderTree,
     ) {
-        let names = scoped(PRESENT_EVENT, &entity.entity_type, &entity.bundle);
+        let names = scoped(PRESENT_EVENT, &entity.entity_type, &entity.subtype);
         match self.inner.hooks.idle(names.iter().map(String::as_str)) {
             Ok(true) => return,
             Ok(false) => {}
@@ -735,7 +735,7 @@ impl DisplayService {
         for name in &names {
             let payload = json!({
                 "entity_type": entity.entity_type,
-                "bundle": entity.bundle,
+                "subtype": entity.subtype,
                 "id": entity.id,
                 "presentation": tree.presentation,
                 "entity": shown,
@@ -760,7 +760,7 @@ impl DisplayService {
 
     // -- entry forms ----------------------------------------------------------------------
 
-    /// What entry form `name` of `bundle` offers `principal` for `entity` (as stored; `None`:
+    /// What entry form `name` of `subtype` offers `principal` for `entity` (as stored; `None`:
     /// a new item), after the `prepare_form` hooks. Only fields the principal may see are
     /// offered (field access, [`visible_fields`]; for a new item decided on an unsaved one
     /// they would own): a field they cannot see can neither be read through the form nor
@@ -769,11 +769,11 @@ impl DisplayService {
     pub async fn offer(
         &self,
         principal: &Principal,
-        bundle: &Bundle,
+        subtype: &Subtype,
         entity: Option<&Entity>,
         name: &str,
     ) -> Result<FormOffer> {
-        let form = self.entry_form(bundle, name).await?;
+        let form = self.entry_form(subtype, name).await?;
         // Labels, help texts and section labels in the request's language: only what the form
         // shows (the values it accepts are decided on the stored documents).
         let form = self
@@ -781,28 +781,29 @@ impl DisplayService {
             .translations
             .shown(&form.document_name(), form)
             .await;
-        let mut offer =
-            FormOffer::new(form.effective(&self.shown_bundle(bundle).await, &self.inner.registry));
+        let mut offer = FormOffer::new(
+            form.effective(&self.shown_subtype(subtype).await, &self.inner.registry),
+        );
         let unsaved;
         let decided_on = match entity {
             Some(entity) => entity,
             None => {
-                unsaved = unsaved_item(bundle, principal);
+                unsaved = unsaved_item(subtype, principal);
                 &unsaved
             }
         };
-        let visible = self.visible_fields(principal, decided_on, bundle).await?;
+        let visible = self.visible_fields(principal, decided_on, subtype).await?;
         // A translation's form offers its per-language fields only: the shared ones are the
         // original's, and no translation holds them.
         let translation = decided_on.is_translation();
         offer.components.retain(|offered| {
             visible.contains(offered.component.field.as_str())
                 && (!translation
-                    || bundle
+                    || subtype
                         .field(offered.component.field.as_str())
                         .is_some_and(|field| field.per_language))
         });
-        let names = scoped(PREPARE_FORM_EVENT, &bundle.entity_type, &bundle.name);
+        let names = scoped(PREPARE_FORM_EVENT, &subtype.entity_type, &subtype.name);
         if self.inner.hooks.idle(names.iter().map(String::as_str))? {
             return Ok(offer);
         }
@@ -814,8 +815,8 @@ impl DisplayService {
         });
         for hook in &names {
             let payload = json!({
-                "entity_type": bundle.entity_type,
-                "bundle": bundle.name,
+                "entity_type": subtype.entity_type,
+                "subtype": subtype.name,
                 "id": entity.map(|entity| entity.id),
                 "form": form.name,
                 "entity": shown,
@@ -851,14 +852,14 @@ pub fn is_preview() -> bool {
     PREVIEW.try_with(|()| ()).is_ok()
 }
 
-/// An item of `bundle` that `principal` is about to create (no id, no values): what field
+/// An item of `subtype` that `principal` is about to create (no id, no values): what field
 /// access decides on for a new item.
-pub fn unsaved_item(bundle: &Bundle, principal: &Principal) -> Entity {
+pub fn unsaved_item(subtype: &Subtype, principal: &Principal) -> Entity {
     let now = chrono::Utc::now();
     Entity {
         id: Uuid::nil(),
-        entity_type: bundle.entity_type.clone(),
-        bundle: bundle.name.clone(),
+        entity_type: subtype.entity_type.clone(),
+        subtype: subtype.name.clone(),
         title: String::new(),
         status: false,
         owner_id: principal.user_id(),
@@ -965,7 +966,9 @@ pub(crate) async fn viewable_titles(
         let Ok(entity_type) = MachineName::new(entity_type) else {
             continue;
         };
-        if ctx.entity_types.get(entity_type.as_str()).is_none() {
+        if ctx.entity_types.get(entity_type.as_str()).is_none()
+            || corlith_core::is_closed_entity_type(entity_type.as_str())
+        {
             continue;
         }
         let ids: Vec<Uuid> = ids.into_iter().take(budget).collect();
@@ -1101,7 +1104,7 @@ pub fn shown_files(tree: &RenderTree) -> Vec<Uuid> {
 // Changes, through the authority gate
 // ---------------------------------------------------------------------------------------
 
-/// Check `document` against `bundle` (errors keyed as the document's), then store it as
+/// Check `document` against `subtype` (errors keyed as the document's), then store it as
 /// `actor` under the gate (`structure.administer`), audited `action` with before and after.
 async fn write(
     ctx: &AppContext,
@@ -1136,39 +1139,45 @@ async fn write(
     Ok(())
 }
 
-/// How many documents of `kind` `bundle` may still get (custom names count).
-async fn room(ctx: &AppContext, kind: Kind, bundle: &Bundle, name: &str) -> Result<()> {
-    let names = ctx.display.names(kind, bundle).await?;
-    if names.iter().any(|(existing, _)| existing == name) || names.len() < MAX_DOCUMENTS_PER_BUNDLE
+/// How many documents of `kind` `subtype` may still get (custom names count).
+async fn room(ctx: &AppContext, kind: Kind, subtype: &Subtype, name: &str) -> Result<()> {
+    let names = ctx.display.names(kind, subtype).await?;
+    if names.iter().any(|(existing, _)| existing == name) || names.len() < MAX_DOCUMENTS_PER_SUBTYPE
     {
         Ok(())
     } else {
         Err(Error::invalid(
             "name",
-            msg!("kernel-display-too-many", max = MAX_DOCUMENTS_PER_BUNDLE),
+            msg!("kernel-display-too-many", max = MAX_DOCUMENTS_PER_SUBTYPE),
         ))
     }
 }
 
-/// Store `presentation` (for an existing bundle, checked against it) as `actor`
+/// Store `presentation` (for an existing subtype, checked against it) as `actor`
 /// (`structure.administer`), audited [`PRESENTATION_UPDATE`].
 pub async fn save_presentation(
     ctx: &AppContext,
     actor: &Actor,
     presentation: Presentation,
 ) -> Result<Presentation> {
-    let bundle = ctx
-        .bundles
-        .get(&presentation.entity_type, &presentation.bundle)
+    let subtype = ctx
+        .subtypes
+        .get(&presentation.entity_type, &presentation.subtype)
         .await?;
     presentation
         .problems_against(
-            &bundle,
+            &subtype,
             ctx.display.registry(),
             ctx.display.settings_context(),
         )
         .into_result()?;
-    room(ctx, Kind::Presentation, &bundle, presentation.name.as_str()).await?;
+    room(
+        ctx,
+        Kind::Presentation,
+        &subtype,
+        presentation.name.as_str(),
+    )
+    .await?;
     let value = serde_json::to_value(&presentation).map_err(Error::internal)?;
     write(
         ctx,
@@ -1181,21 +1190,21 @@ pub async fn save_presentation(
     Ok(presentation)
 }
 
-/// Store `form` (checked against its bundle: no required field hidden) as `actor`, audited
+/// Store `form` (checked against its subtype: no required field hidden) as `actor`, audited
 /// [`ENTRY_FORM_UPDATE`].
 pub async fn save_entry_form(
     ctx: &AppContext,
     actor: &Actor,
     form: EntryForm,
 ) -> Result<EntryForm> {
-    let bundle = ctx.bundles.get(&form.entity_type, &form.bundle).await?;
+    let subtype = ctx.subtypes.get(&form.entity_type, &form.subtype).await?;
     form.problems_against(
-        &bundle,
+        &subtype,
         ctx.display.registry(),
         ctx.display.settings_context(),
     )
     .into_result()?;
-    room(ctx, Kind::EntryForm, &bundle, form.name.as_str()).await?;
+    room(ctx, Kind::EntryForm, &subtype, form.name.as_str()).await?;
     let value = serde_json::to_value(&form).map_err(Error::internal)?;
     write(
         ctx,
@@ -1214,19 +1223,19 @@ pub async fn reset_document(
     ctx: &AppContext,
     actor: &Actor,
     kind: Kind,
-    bundle: &Bundle,
+    subtype: &Subtype,
     name: &str,
 ) -> Result<()> {
     let name = MachineName::new(name).map_err(|_| Error::not_found("document"))?;
     let document = match kind {
         Kind::Presentation => Presentation::document(
-            bundle.entity_type.as_str(),
-            bundle.name.as_str(),
+            subtype.entity_type.as_str(),
+            subtype.name.as_str(),
             name.as_str(),
         ),
         Kind::EntryForm => EntryForm::document(
-            bundle.entity_type.as_str(),
-            bundle.name.as_str(),
+            subtype.entity_type.as_str(),
+            subtype.name.as_str(),
             name.as_str(),
         ),
     };
@@ -1240,14 +1249,14 @@ pub async fn reset_document(
     write(ctx, actor, document, None, action).await
 }
 
-/// Inside a bundle deletion (under the gate): delete the bundle's documents.
+/// Inside a subtype deletion (under the gate): delete the subtype's documents.
 pub(crate) async fn delete_documents(
     config: &ConfigStore,
     entity_type: &MachineName,
-    bundle: &MachineName,
+    subtype: &MachineName,
 ) -> Result<()> {
     for kind in [Kind::Presentation, Kind::EntryForm] {
-        let prefix = format!("{}{entity_type}.{bundle}.", kind.prefix());
+        let prefix = format!("{}{entity_type}.{subtype}.", kind.prefix());
         for name in config.list(&prefix).await?.into_keys() {
             config.delete(&name).await?;
         }
@@ -1255,9 +1264,9 @@ pub(crate) async fn delete_documents(
     Ok(())
 }
 
-/// A configuration import's display documents, checked against the bundles they name (the
-/// imported version of a bundle when the import has one, else the stored one): a document
-/// for a bundle that will not exist, a field that is not the bundle's, a presenter or input
+/// A configuration import's display documents, checked against the subtypes they name (the
+/// imported version of a subtype when the import has one, else the stored one): a document
+/// for a subtype that will not exist, a field that is not the subtype's, a presenter or input
 /// that cannot handle its field's type, or a required field hidden from a form refuses the
 /// import (keyed by document).
 pub(crate) fn check_import(
@@ -1274,24 +1283,24 @@ pub(crate) fn check_import(
         let Ok(document) = parse_document(kind, name, data) else {
             continue;
         };
-        let Some((entity_type, bundle, _)) = parse_name(kind.prefix(), name) else {
+        let Some((entity_type, subtype, _)) = parse_name(kind.prefix(), name) else {
             continue;
         };
-        let bundle_document = Bundle::config_name(&entity_type, &bundle);
+        let subtype_document = Subtype::config_name(&entity_type, &subtype);
         let found = documents
-            .get(&bundle_document)
-            .or_else(|| stored.get(&bundle_document))
-            .and_then(|data| serde_json::from_value::<Bundle>(data.clone()).ok());
-        let Some(bundle) = found else {
+            .get(&subtype_document)
+            .or_else(|| stored.get(&subtype_document))
+            .and_then(|data| serde_json::from_value::<Subtype>(data.clone()).ok());
+        let Some(subtype) = found else {
             errors.add(name.clone(), msg!("kernel-display-no-content-type"));
             continue;
         };
         let problems = match &document {
             Document::Presentation(doc) => {
-                doc.problems_against(&bundle, display.registry(), display.settings_context())
+                doc.problems_against(&subtype, display.registry(), display.settings_context())
             }
             Document::EntryForm(doc) => {
-                doc.problems_against(&bundle, display.registry(), display.settings_context())
+                doc.problems_against(&subtype, display.registry(), display.settings_context())
             }
         };
         for (key, messages) in problems.iter() {
@@ -1303,28 +1312,28 @@ pub(crate) fn check_import(
             }
         }
     }
-    // At most `MAX_DOCUMENTS_PER_BUNDLE` of each kind per bundle (the built-in ones counted),
+    // At most `MAX_DOCUMENTS_PER_SUBTYPE` of each kind per subtype (the built-in ones counted),
     // as the admin allows (eleventh review B17).
     let mut counts: BTreeMap<(&'static str, String, String), usize> = BTreeMap::new();
     for name in documents.keys() {
         let Some(kind) = kind_of(name) else {
             continue;
         };
-        let Some((entity_type, bundle, document)) = parse_name(kind.prefix(), name) else {
+        let Some((entity_type, subtype, document)) = parse_name(kind.prefix(), name) else {
             continue;
         };
         if kind.built_in().contains(&document.as_str()) {
             continue;
         }
         *counts
-            .entry((kind.prefix(), entity_type.to_string(), bundle.to_string()))
+            .entry((kind.prefix(), entity_type.to_string(), subtype.to_string()))
             .or_insert_with(|| kind.built_in().len()) += 1;
     }
-    for ((prefix, entity_type, bundle), count) in counts {
-        if count > MAX_DOCUMENTS_PER_BUNDLE {
+    for ((prefix, entity_type, subtype), count) in counts {
+        if count > MAX_DOCUMENTS_PER_SUBTYPE {
             errors.add(
-                format!("{prefix}{entity_type}.{bundle}"),
-                msg!("kernel-display-too-many", max = MAX_DOCUMENTS_PER_BUNDLE),
+                format!("{prefix}{entity_type}.{subtype}"),
+                msg!("kernel-display-too-many", max = MAX_DOCUMENTS_PER_SUBTYPE),
             );
         }
     }
@@ -1382,7 +1391,7 @@ mod tests {
 
     #[test]
     fn documents_must_name_their_content() {
-        let data = json!({ "entity_type": "content", "bundle": "article", "name": "full", "label": "Full" });
+        let data = json!({ "entity_type": "content", "subtype": "article", "name": "full", "label": "Full" });
         assert!(
             parse_document(
                 Kind::Presentation,
@@ -1397,7 +1406,7 @@ mod tests {
         assert!(parse_document(Kind::EntryForm, "entry_form.content.article.full", &data).is_ok());
         assert_eq!(kind_of("presentation.x.y.z"), Some(Kind::Presentation));
         assert_eq!(kind_of("entry_form.x.y.z"), Some(Kind::EntryForm));
-        assert_eq!(kind_of("bundle.x.y"), None);
+        assert_eq!(kind_of("subtype.x.y"), None);
         assert_eq!(
             scoped(VIEW_FIELDS_EVENT, &name("content"), &name("article")),
             [

@@ -567,9 +567,41 @@ fn route_problems(
     errors
 }
 
+/// The codes of the languages `before` configures that `after` does not.
+fn removed_codes(before: &LanguageSettings, after: &LanguageSettings) -> Vec<String> {
+    before
+        .languages
+        .iter()
+        .filter(|language| after.language(&language.code).is_none())
+        .map(|language| language.code.clone())
+        .collect()
+}
+
+/// The configuration translation documents of the languages `codes`.
+async fn translations_of(config: &ConfigStore, codes: &[String]) -> Result<Vec<String>> {
+    let mut names = Vec::new();
+    for code in codes {
+        let prefix = corlith_entity::overlay_document(code, "");
+        names.extend(config.list(&prefix).await?.into_keys());
+    }
+    Ok(names)
+}
+
+/// Delete the configuration translations of the languages `codes`, in `config`'s transaction:
+/// they do not come back should a language be added again (seventeenth review H11). Every
+/// path that removes a language calls this: the settings page and the configuration import.
+async fn drop_translations(config: &ConfigStore, codes: &[String]) -> Result<()> {
+    for name in translations_of(config, codes).await? {
+        config.delete(&name).await?;
+    }
+    Ok(())
+}
+
 /// Store the languages as `actor` (who needs [`LANGUAGES_ADMINISTER`]), under the authority
 /// gate's lock, audited [`SETTINGS_UPDATE`] with the settings before and after. A language
-/// content is written in cannot be removed.
+/// content is written in cannot be removed. Removing a language that has configuration
+/// translations deletes them for good, so it needs the acting session's step-up (nineteenth
+/// review K6).
 pub async fn save_settings(
     ctx: &AppContext,
     actor: &Actor,
@@ -579,6 +611,16 @@ pub async fn save_settings(
     merge(&mut errors, route_problems(&settings, ctx.paths.reserved()));
     errors.into_result()?;
     let value = serde_json::to_value(&settings).map_err(Error::internal)?;
+    // Asked before the lock so a refusal costs nothing, and again under it.
+    let removes_translations = !translations_of(
+        &ctx.config,
+        &removed_codes(&ctx.languages.settings().await?, &settings),
+    )
+    .await?
+    .is_empty();
+    if removes_translations {
+        crate::governance::require_step_up(actor)?;
+    }
     let lock = ctx.governance.lock().await?;
     lock.require(actor, LANGUAGES_ADMINISTER).await?;
     let config = ctx.config.on(lock.db());
@@ -587,19 +629,12 @@ pub async fn save_settings(
     removal_problems(&lock.db(), &before, &settings)
         .await?
         .into_result()?;
-    config.set(SETTINGS_DOCUMENT, &value).await?;
-    // A removed language's configuration translations go with it, in the same transaction:
-    // they do not come back should the language be added again (seventeenth review H11).
-    for language in before
-        .languages
-        .iter()
-        .filter(|language| settings.language(&language.code).is_none())
-    {
-        let prefix = corlith_entity::overlay_document(&language.code, "");
-        for name in config.list(&prefix).await?.into_keys() {
-            config.delete(&name).await?;
-        }
+    let removed = removed_codes(&before, &settings);
+    if !translations_of(&config, &removed).await?.is_empty() {
+        crate::governance::require_step_up(actor)?;
     }
+    config.set(SETTINGS_DOCUMENT, &value).await?;
+    drop_translations(&config, &removed).await?;
     drop(config);
     lock.record(
         actor,
@@ -683,19 +718,38 @@ pub(crate) fn retired_by_import(
     documents: &BTreeMap<String, Value>,
     stored: &BTreeMap<String, Value>,
 ) -> BTreeSet<String> {
+    removed_by_import(documents, stored)
+        .iter()
+        .flat_map(|code| LanguageSettings::language_permissions(code))
+        .collect()
+}
+
+/// The codes of the languages `stored` configures that `documents` (what the store holds
+/// after an import) no longer do.
+fn removed_by_import(
+    documents: &BTreeMap<String, Value>,
+    stored: &BTreeMap<String, Value>,
+) -> Vec<String> {
     let parse = |value: Option<&Value>| -> LanguageSettings {
         value
             .and_then(|value| serde_json::from_value(value.clone()).ok())
             .unwrap_or_default()
     };
-    let before = parse(stored.get(SETTINGS_DOCUMENT));
-    let after = parse(documents.get(SETTINGS_DOCUMENT));
-    before
-        .languages
-        .iter()
-        .filter(|language| after.language(&language.code).is_none())
-        .flat_map(|language| LanguageSettings::language_permissions(&language.code))
-        .collect()
+    removed_codes(
+        &parse(stored.get(SETTINGS_DOCUMENT)),
+        &parse(documents.get(SETTINGS_DOCUMENT)),
+    )
+}
+
+/// After an import was written (under the lock, in its transaction): the configuration
+/// translations of the languages it removed go with them, as when the settings page removes
+/// one (seventeenth review H11).
+pub(crate) async fn after_import(
+    config: &ConfigStore,
+    documents: &BTreeMap<String, Value>,
+    stored: &BTreeMap<String, Value>,
+) -> Result<()> {
+    drop_translations(config, &removed_by_import(documents, stored)).await
 }
 
 /// The schema of `language.settings`, checked on import: exactly a [`LanguageSettings`] with
@@ -708,13 +762,13 @@ impl ConfigSchema for SettingsSchema {
         "language."
     }
 
-    /// The language settings name no bundle (a bundle's translate permissions move with its
+    /// The language settings name no subtype (a subtype's translate permissions move with its
     /// other permissions).
-    fn rename_bundle(
+    fn rename_subtype(
         &self,
         _name: &str,
         _data: &Value,
-        _rename: &corlith_entity::BundleRename,
+        _rename: &corlith_entity::SubtypeRename,
     ) -> Option<(String, Value)> {
         None
     }

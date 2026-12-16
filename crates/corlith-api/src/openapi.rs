@@ -404,7 +404,7 @@ pub fn schemas() -> Map<String, Value> {
                 json!({
                     "id": { "type": "string", "format": "uuid", "description": "The item." },
                     "entity_type": string(),
-                    "bundle": string(),
+                    "subtype": string(),
                     "langcode": string(),
                     "title": { "type": "array", "items": reference("SearchSegment") },
                     "snippet": { "type": "array", "items": reference("SearchSegment") },
@@ -413,7 +413,7 @@ pub fn schemas() -> Map<String, Value> {
                 &[
                     "id",
                     "entity_type",
-                    "bundle",
+                    "subtype",
                     "langcode",
                     "title",
                     "snippet",

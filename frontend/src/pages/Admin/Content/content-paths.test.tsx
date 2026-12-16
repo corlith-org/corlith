@@ -2,7 +2,7 @@ import { screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import { initialExtras, extrasPayload } from "../../../lib/content-extras";
-import { bundle, entity, entryForm } from "../../../test/fixtures";
+import { subtype, entity, entryForm } from "../../../test/fixtures";
 import { renderPage, spyVisits, visit } from "../../../test/harness";
 import type { ContentFormProps, MenuChoice } from "../../../types/contract";
 import ContentForm from "./Form";
@@ -22,7 +22,7 @@ const MENUS: MenuChoice[] = [
 
 function props(overrides: Partial<ContentFormProps> = {}): ContentFormProps {
   return {
-    bundle: bundle(),
+    subtype: subtype(),
     entity: entity(),
     entry_form: entryForm(),
     terms: {},

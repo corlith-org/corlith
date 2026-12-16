@@ -19,7 +19,7 @@ pub(crate) const E: &str = "e";
 pub(crate) const ENTITY_COLUMNS: [&str; 15] = [
     "id",
     "entity_type",
-    "bundle",
+    "subtype",
     "title",
     "status",
     "owner_id",
@@ -52,7 +52,7 @@ pub(crate) fn select_entities() -> SelectStatement {
 pub(crate) struct EntityRow {
     id: Uuid,
     entity_type: String,
-    bundle: String,
+    subtype: String,
     title: String,
     status: bool,
     owner_id: Option<Uuid>,
@@ -123,7 +123,7 @@ fn select_revisions() -> SelectStatement {
 /// {
 ///   "id": "0190…",              // UUID v7
 ///   "entity_type": "content",
-///   "bundle": "article",
+///   "subtype": "article",
 ///   "title": "Hello",
 ///   "status": true,             // published
 ///   "owner_id": "0190…",        // or null
@@ -138,10 +138,10 @@ fn select_revisions() -> SelectStatement {
 ///
 /// # Translations
 ///
-/// A translation of an item is an entity of its own (same type and bundle) whose
+/// A translation of an item is an entity of its own (same type and subtype) whose
 /// [`translation_of`](Self::translation_of) names the original — the item as first written —
 /// and whose `langcode` is the translation's language (at most one per original and language).
-/// It holds the title, published state and the values of the bundle's **per-language** fields
+/// It holds the title, published state and the values of the subtype's **per-language** fields
 /// only ([`FieldDefinition::per_language`](crate::FieldDefinition::per_language)); the shared
 /// fields live on the original alone, so no translation can carry or change them. Everything
 /// else — revisions, hooks, access, reference integrity — treats it as the entity it is.
@@ -164,7 +164,7 @@ fn select_revisions() -> SelectStatement {
 pub struct Entity {
     pub id: Uuid,
     pub entity_type: MachineName,
-    pub bundle: MachineName,
+    pub subtype: MachineName,
     pub title: String,
     /// Published.
     pub status: bool,
@@ -308,10 +308,10 @@ impl EntityData {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct NewEntity {
     pub entity_type: MachineName,
-    pub bundle: MachineName,
+    pub subtype: MachineName,
     #[serde(flatten)]
     pub data: EntityData,
-    /// Make the new entity a translation of this original (same type and bundle; its
+    /// Make the new entity a translation of this original (same type and subtype; its
     /// `data.langcode` is the translation's language). See [`Entity`]'s "Translations".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub translation_of: Option<Uuid>,
@@ -321,10 +321,10 @@ pub struct NewEntity {
 }
 
 impl NewEntity {
-    pub fn new(entity_type: MachineName, bundle: MachineName, data: EntityData) -> Self {
+    pub fn new(entity_type: MachineName, subtype: MachineName, data: EntityData) -> Self {
         Self {
             entity_type,
-            bundle,
+            subtype,
             data,
             translation_of: None,
             stage: None,
@@ -424,7 +424,7 @@ impl TryFrom<EntityRow> for Entity {
         Ok(Self {
             id: row.id,
             entity_type: stored_name(row.entity_type, "entity_type")?,
-            bundle: stored_name(row.bundle, "bundle")?,
+            subtype: stored_name(row.subtype, "subtype")?,
             title: row.title,
             status: row.status,
             owner_id: row.owner_id,
@@ -495,7 +495,7 @@ pub(crate) fn insert(entity: &Entity) -> Result<InsertStatement> {
     let mut columns = vec![
         ("id", Expr::val(entity.id)),
         ("entity_type", Expr::val(entity.entity_type.as_str())),
-        ("bundle", Expr::val(entity.bundle.as_str())),
+        ("subtype", Expr::val(entity.subtype.as_str())),
         ("created_at", Expr::val(at(entity.created_at)?)),
         // Written once: a translation's original never changes.
         ("translation_of", Expr::val(entity.translation_of)),
@@ -613,7 +613,7 @@ mod tests {
         assert_eq!(parsed.langcode, DEFAULT_LANGCODE);
 
         let new: NewEntity = serde_json::from_value(json!({
-            "entity_type": "content", "bundle": "page", "title": "T", "status": true
+            "entity_type": "content", "subtype": "page", "title": "T", "status": true
         }))
         .expect("flattened");
         assert!(new.data.status);
@@ -637,7 +637,7 @@ mod tests {
     #[test]
     fn corrupt_rows_are_storage_errors() {
         assert!(matches!(
-            stored_name("Not Valid".into(), "bundle"),
+            stored_name("Not Valid".into(), "subtype"),
             Err(Error::Storage(_))
         ));
         assert!(matches!(stored_fields(json!([])), Err(Error::Storage(_))));

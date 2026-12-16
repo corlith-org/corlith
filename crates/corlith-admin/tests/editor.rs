@@ -9,19 +9,19 @@ use axum::http::{Method, StatusCode};
 use common::*;
 use corlith_core::handler_fn;
 use corlith_db::Db;
-use corlith_entity::{Bundle, Entity, EntityData, FieldDefinition, NewEntity, RevisionMeta};
+use corlith_entity::{Entity, EntityData, FieldDefinition, NewEntity, RevisionMeta, Subtype};
 use corlith_http::testing::json_request;
 use corlith_kernel::AppContext;
 use corlith_kernel::editorial::PUBLISHING_SCHEDULE;
 use corlith_kernel::governance::Actor;
 use serde_json::{Value, json};
 
-/// A `story` bundle with a composition `body` and a text `summary`.
+/// A `story` subtype with a composition `body` and a text `summary`.
 async fn stories(ctx: &AppContext) {
     ctx.entity_access
-        .create_bundle(
+        .create_subtype(
             &Actor::operator(),
-            Bundle::new(name("content"), name("story"), "Story")
+            Subtype::new(name("content"), name("story"), "Story")
                 .with_field(FieldDefinition::new(
                     name("summary"),
                     "Summary",
@@ -34,7 +34,7 @@ async fn stories(ctx: &AppContext) {
                 )),
         )
         .await
-        .expect("bundle");
+        .expect("subtype");
 }
 
 async fn writer(ctx: &AppContext, username: &str) {

@@ -8,7 +8,7 @@ use corlith_api::etag;
 use corlith_auth::{NewRole, NewUser, User};
 use corlith_core::MachineName;
 use corlith_db::Db;
-use corlith_entity::{Bundle, FieldDefinition};
+use corlith_entity::{FieldDefinition, Subtype};
 use corlith_http::testing::{TestClient, TestResponse};
 use corlith_kernel::governance::Actor;
 use corlith_kernel::governance::api_tokens::{self, NewToken};
@@ -129,13 +129,13 @@ fn uuid(value: &Value) -> Uuid {
 /// reader (published content); their tokens.
 async fn site(ctx: &AppContext) -> (String, String, String) {
     ctx.entity_access
-        .create_bundle(
+        .create_subtype(
             &Actor::operator(),
-            Bundle::new(name("content"), name("report"), "Report")
+            Subtype::new(name("content"), name("report"), "Report")
                 .with_field(FieldDefinition::new(name("body"), "Body", name("text"))),
         )
         .await
-        .expect("bundle");
+        .expect("subtype");
     let set: StageSet = serde_json::from_value(json!({
         "name": "editorial",
         "label": "Editorial review",
@@ -150,7 +150,7 @@ async fn site(ctx: &AppContext) -> (String, String, String) {
             { "name": "publish", "label": "Publish", "from": ["in_review"], "to": "published",
               "not_by_author": true }
         ],
-        "bundles": ["report"]
+        "subtypes": ["report"]
     }))
     .expect("set");
     stages::config::save(ctx, &Actor::operator(), set, true)

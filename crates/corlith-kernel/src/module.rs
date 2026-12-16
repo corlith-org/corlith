@@ -179,7 +179,7 @@ impl Registrar {
         }
     }
 
-    /// Register a full entity type definition (one bundle of its own, reserved field names).
+    /// Register a full entity type definition (one subtype of its own, reserved field names).
     pub fn entity_type_def(&mut self, definition: EntityTypeDef) -> &mut Self {
         if let Err(error) = self.entity_types.register(self.provider, definition) {
             self.errors.push(error);

@@ -1,4 +1,4 @@
-import { confirm, createBundle, expect, login, submit, test, unique } from "./support";
+import { confirm, createSubtype, expect, login, submit, test, unique } from "./support";
 
 test.describe("jobs and caches", () => {
   test.beforeEach(async ({ page }) => {
@@ -6,13 +6,13 @@ test.describe("jobs and caches", () => {
   });
 
   test("an unpublished page is gone for visitors at once, though they had it cached", async ({ page, browser }, testInfo) => {
-    const bundle = await createBundle(page, unique("Cached"));
+    const subtype = await createSubtype(page, unique("Cached"));
     const title = unique("Story");
-    await page.goto(`/admin/content/content/new/${bundle}`);
+    await page.goto(`/admin/content/content/new/${subtype}`);
     await page.getByLabel("Title", { exact: true }).fill(title);
     await page.getByRole("checkbox", { name: "Published" }).check();
     await submit(page, () => page.getByRole("button", { name: "Save", exact: true }).click());
-    await page.goto(`/admin/content/content?bundle=${bundle}`);
+    await page.goto(`/admin/content/content?subtype=${subtype}`);
     await page.getByRole("link", { name: title, exact: true }).click();
     await page.waitForURL(/\/admin\/content\/content\/[^/]+\/edit$/);
     const id = /\/admin\/content\/content\/([^/]+)\/edit/.exec(page.url())?.[1] ?? "";

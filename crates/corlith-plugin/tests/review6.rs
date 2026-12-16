@@ -421,14 +421,14 @@ on_both_runtimes! {
 }
 
 // ---------------------------------------------------------------------------------------
-// W7 (plugin side): what a bundle rename lifts beyond bundle-scoped hooks.
+// W7 (plugin side): what a subtype rename lifts beyond subtype-scoped hooks.
 // ---------------------------------------------------------------------------------------
 
 on_both_runtimes! {
     /// Every enabled or held plugin with a type-level restriction hook for an entity type
-    /// (it may branch on the bundle name in the payload); disabled plugins and staged
-    /// candidates with bundle-scoped hooks are reported for a warning, flagged as such.
-    async fn w7_type_restrictors_and_inactive_bundle_bindings_are_listed() {
+    /// (it may branch on the subtype name in the payload); disabled plugins and staged
+    /// candidates with subtype-scoped hooks are reported for a warning, flagged as such.
+    async fn w7_type_restrictors_and_inactive_subtype_bindings_are_listed() {
         let fixture = Fixture::new();
         let manager = open_keyed(&fixture, None).await.expect("opens");
         tenancy(&fixture, &manager, &fixture.other).await;
@@ -449,14 +449,14 @@ on_both_runtimes! {
         let found = manager.type_restrictors("content").await.expect("lists");
         assert!(found.len() == 1 && found[0].held, "{found:?}");
 
-        // Bundle bindings: the disabled plugin, and a staged candidate that would subscribe.
+        // Subtype bindings: the disabled plugin, and a staged candidate that would subscribe.
         install_enabled_by(&fixture, &manager, &spy("s", "1.0.0", &WRITE, &[ACCESS]), &fixture.key, &WRITE).await;
         let staged = manager
             .install(&package(&spy("s", "1.1.0", &WRITE, &[ACCESS, "entity.content.secret.restrict_query"]), wasm("hostile"), Some(&fixture.key)), &fixture.policy())
             .await
             .expect("installs");
         assert!(staged.staged, "{staged:?}");
-        let bindings = manager.bundle_bindings("content", "secret").await.expect("lists");
+        let bindings = manager.subtype_bindings("content", "secret").await.expect("lists");
         let state = |name: &str| bindings.iter().find(|binding| binding.id == id(name)).map(|binding| binding.state);
         assert_eq!(state("d"), Some(corlith_plugin::BindingState::Disabled), "{bindings:?}");
         assert_eq!(state("s"), Some(corlith_plugin::BindingState::Staged), "{bindings:?}");
@@ -466,6 +466,6 @@ on_both_runtimes! {
         assert_eq!(s.hooks, ["entity.content.secret.restrict_query"]);
         assert_eq!(s.restrictions, ["entity.content.secret.restrict_query"]);
         // The kernel's refusal list is unchanged: neither is enabled or held.
-        assert!(manager.bundle_subscribers("content", "secret").await.expect("lists").is_empty());
+        assert!(manager.subtype_subscribers("content", "secret").await.expect("lists").is_empty());
     }
 }

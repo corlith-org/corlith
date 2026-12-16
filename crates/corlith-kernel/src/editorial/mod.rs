@@ -84,7 +84,7 @@ const WORKING_TABLE: Table = Table::new(WORKING_COPIES)
         Column::new("account_id", Type::Uuid),
         Column::new("subject", Type::Text { max: Some(160) }),
         Column::new("entity_type", Type::Text { max: Some(64) }),
-        Column::new("bundle", Type::Text { max: Some(64) }),
+        Column::new("subtype", Type::Text { max: Some(64) }),
         Column::new("entity_id", Type::Uuid).nullable(),
         Column::new("base_revision", Type::Uuid).nullable(),
         Column::new("entry_form", Type::Text { max: Some(64) }),
@@ -376,12 +376,12 @@ impl ConfigSchema for SettingsSchema {
         "editorial."
     }
 
-    /// The publishing settings name no bundle (only a time zone).
-    fn rename_bundle(
+    /// The publishing settings name no subtype (only a time zone).
+    fn rename_subtype(
         &self,
         _name: &str,
         _data: &Value,
-        _rename: &corlith_entity::BundleRename,
+        _rename: &corlith_entity::SubtypeRename,
     ) -> Option<(String, Value)> {
         None
     }

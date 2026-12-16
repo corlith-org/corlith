@@ -66,13 +66,13 @@ pub use host::{Host, LogLevel, OutboundRequest, OutboundResponse};
 pub use interface::InterfaceVersion;
 pub use limits::{ArchiveLimits, Limits};
 pub use manager::{
-    BindingState, BundleBinding, BundleSubscriber, CandidateSummary, CapabilityReview,
-    DECISION_INVALIDATING_EVENTS, DEFAULT_RETAINED_VERSIONS, DisableConfirmation, FailedProbation,
-    InstallDecision, InstallGate, InstallGateRef, InstallPolicy, InstallRefusal, InstallReview,
-    InstalledPlugin, InstalledVersion, LEDGER_ADOPTION_PENDING, ManagerOptions, PluginManager,
-    PluginPrincipal, PluginRequest, PluginResponse, PluginReview, PluginServices, ProbationEvent,
+    BindingState, CandidateSummary, CapabilityReview, DECISION_INVALIDATING_EVENTS,
+    DEFAULT_RETAINED_VERSIONS, DisableConfirmation, FailedProbation, InstallDecision, InstallGate,
+    InstallGateRef, InstallPolicy, InstallRefusal, InstallReview, InstalledPlugin,
+    InstalledVersion, LEDGER_ADOPTION_PENDING, ManagerOptions, PluginManager, PluginPrincipal,
+    PluginRequest, PluginResponse, PluginReview, PluginServices, ProbationEvent,
     REFUSED_WHILE_ADOPTION_PENDING, RecoverableVersion, RecoveryDecision, RecoveryRecord,
-    ReleaseAgePolicy, ThemeFiles, TrustAnchors, UndatedRelease,
+    ReleaseAgePolicy, SubtypeBinding, SubtypeSubscriber, ThemeFiles, TrustAnchors, UndatedRelease,
 };
 pub use manifest::{Manifest, Method, PackageKind};
 pub use package::{

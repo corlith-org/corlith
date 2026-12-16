@@ -12,7 +12,7 @@ use axum::http::{HeaderMap, Method};
 use corlith_auth::{ANONYMOUS_ROLE, AUTHENTICATED_ROLE, NewRole, NewUser, Principal, User};
 use corlith_core::{Error, HookBus, MachineName, Settings, Text, handler_fn, msg};
 use corlith_db::Db;
-use corlith_entity::{Bundle, FieldDefinition, FormattedText};
+use corlith_entity::{FieldDefinition, FormattedText, Subtype};
 use corlith_jobs::JobFilter;
 use corlith_jobs::testing::InlineRunner;
 use corlith_kernel::governance::{self, Actor, AuditQuery, audit_log};
@@ -208,9 +208,9 @@ fn field_errors(error: &Error, field: &str) -> String {
     }
 }
 
-/// An `album` bundle with an image and a file field.
+/// An `album` subtype with an image and a file field.
 async fn albums(ctx: &AppContext) {
-    let bundle = Bundle::new(name("content"), name("album"), "Album")
+    let subtype = Subtype::new(name("content"), name("album"), "Album")
         .with_field(FieldDefinition::new(name("cover"), "Cover", name("image")))
         .with_field(FieldDefinition::new(
             name("attachment"),
@@ -218,9 +218,9 @@ async fn albums(ctx: &AppContext) {
             name("file"),
         ));
     ctx.entity_access
-        .create_bundle(&Actor::operator(), bundle)
+        .create_subtype(&Actor::operator(), subtype)
         .await
-        .expect("bundle");
+        .expect("subtype");
 }
 
 fn album(cover: &FileRecord, published: bool) -> EntityEdit {
@@ -844,15 +844,15 @@ async fn private_files_are_served_only_to_whom_may_see_them(db: Db) {
         .expect("so may visitors");
 
     // Its page view lists the file and marks the page uncacheable.
-    let bundle = ctx
-        .bundles
+    let subtype = ctx
+        .subtypes
         .get(&name("content"), &name("album"))
         .await
-        .expect("bundle");
+        .expect("subtype");
     let entity = ctx.entities.get(draft.id).await.expect("entity");
     let page = ctx
         .media
-        .page_media(&bundle, &entity.fields)
+        .page_media(&subtype, &entity.fields)
         .await
         .expect("media");
     assert!(page.private);

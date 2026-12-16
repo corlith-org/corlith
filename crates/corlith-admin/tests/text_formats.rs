@@ -12,7 +12,7 @@ use std::rc::Rc;
 use axum::http::{Method, StatusCode};
 use common::*;
 use corlith_db::Db;
-use corlith_entity::{Bundle, FieldDefinition};
+use corlith_entity::{FieldDefinition, Subtype};
 use corlith_http::testing::TestClient;
 use corlith_kernel::governance::{Actor, AuditQuery, audit_log};
 use corlith_kernel::{App, AppContext};
@@ -33,19 +33,19 @@ const WRITER: [&str; 3] = [
     "content.note.edit_any",
 ];
 
-/// A `note` bundle with a formatted-text `body`.
+/// A `note` subtype with a formatted-text `body`.
 async fn notes(ctx: &AppContext) {
     ctx.entity_access
-        .create_bundle(
+        .create_subtype(
             &Actor::operator(),
-            Bundle::new(name("content"), name("note"), "Note").with_field(FieldDefinition::new(
+            Subtype::new(name("content"), name("note"), "Note").with_field(FieldDefinition::new(
                 name("body"),
                 "Body",
                 name("formatted_text"),
             )),
         )
         .await
-        .expect("bundle");
+        .expect("subtype");
 }
 
 fn parse(html: &str, context: &str) -> RcDom {
@@ -180,6 +180,7 @@ async fn the_formats_pages_list_and_show_each_format(db: Db) {
         &[
             "format",
             "restricted",
+            "permission",
             "roles",
             "universe",
             "can_loosen",
@@ -187,6 +188,15 @@ async fn the_formats_pages_list_and_show_each_format(db: Db) {
         ],
     );
     assert_eq!(form.props["format"]["name"], json!("rich"));
+    // The permission its roles are granted, named as on the permissions page (H6).
+    assert_keys(
+        &form.props["permission"],
+        &["id", "title", "declared_title"],
+    );
+    assert_eq!(
+        form.props["permission"]["id"],
+        json!("text.format.rich.use")
+    );
     assert_eq!(form.props["can_loosen"], json!(true));
     assert_keys(
         &form.props["universe"],

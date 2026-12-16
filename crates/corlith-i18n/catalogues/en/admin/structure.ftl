@@ -1,4 +1,4 @@
-### Structure: bundles and their field definitions.
+### Structure: subtypes and their field definitions.
 
 admin-structure-ondelete-restrict = Refuse to delete the referenced item
 admin-structure-ondelete-set-null = Remove the reference
@@ -19,11 +19,11 @@ admin-structure-max-width = Maximum width (pixels)
 admin-structure-max-height = Maximum height (pixels)
 admin-structure-alt-required = Alternative text is required
 admin-structure-target-type = Target entity type
-admin-structure-target-bundles = Target bundles
-admin-structure-target-bundles-help = Comma-separated; leave empty for any.
+admin-structure-target-subtypes = Target subtypes
+admin-structure-target-subtypes-help = Comma-separated; leave empty for any.
 admin-structure-on-delete = When the referenced item is deleted
 admin-structure-on-delete-help = Deleting is refused, the reference is removed (a new revision), or this item is deleted with it.
-admin-structure-no-fields = This bundle has no fields yet.
+admin-structure-no-fields = This subtype has no fields yet.
 admin-structure-field-item = field { $name }
 admin-structure-new-field = New field
 admin-structure-label = Label
@@ -36,32 +36,32 @@ admin-structure-help-text = Help text
 admin-structure-per-language = Translated per language
 admin-structure-per-language-help = Each translation has its own value. Otherwise one value is shared by every language and changed on the original only.
 admin-structure-remove-title = Remove the { $label } field?
-admin-structure-remove-message = When you save, its values are deleted from every item of this bundle.
+admin-structure-remove-message = When you save, its values are deleted from every item of this subtype.
 admin-structure-add-field = Add field
 admin-structure-reorder-group = Arrange { $item }
 admin-structure-reorder-up = Move { $item } up
 admin-structure-reorder-down = Move { $item } down
 admin-structure-reorder-remove = Remove { $item }
 
-## Bundle form and list.
+## Subtype form and list.
 admin-structure-edit = Edit { $label }
-admin-structure-add = Add { $type } bundle
+admin-structure-add = Add { $type } subtype
 admin-structure-name = Name
 admin-structure-machine-name-rename = Change it with Rename below.
 admin-structure-description = Description
 admin-structure-fields = Fields
-admin-structure-save = Save bundle
+admin-structure-save = Save subtype
 admin-structure-rename = Rename
 admin-structure-rename-before = Gives
 admin-structure-rename-after = a new machine name. Its content, its permissions and every role’s grants of them move with it; reference fields that target it are updated.
 admin-structure-new-name = New machine name
-admin-structure-rename-button = Rename bundle
+admin-structure-rename-button = Rename subtype
 admin-structure-title = Structure
-admin-structure-description-page = Entity types, their bundles and fields.
-admin-structure-add-bundle = Add { $type } bundle
-admin-structure-caption = { $type } bundles
-admin-structure-empty = No { $type } bundles yet.
+admin-structure-description-page = Entity types, their subtypes and fields.
+admin-structure-add-subtype = Add { $type } subtype
+admin-structure-caption = { $type } subtypes
+admin-structure-empty = No { $type } subtypes yet.
 admin-structure-display-of = Display of { $label }
 admin-structure-delete = Delete { $label }
-admin-structure-delete-title = Delete the { $label } bundle?
-admin-structure-delete-message = The bundle and its field definitions will be deleted. This cannot be undone.
+admin-structure-delete-title = Delete the { $label } subtype?
+admin-structure-delete-message = The subtype and its field definitions will be deleted. This cannot be undone.

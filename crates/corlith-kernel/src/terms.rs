@@ -1,7 +1,7 @@
 //! Classification: term sets and their terms, as ordinary entities.
 //!
-//! * **Terms are entities** of the `term` type; a **term set** is a bundle of it (stored,
-//!   exported and imported like every bundle, created and changed through the authority gate
+//! * **Terms are entities** of the `term` type; a **term set** is a subtype of it (stored,
+//!   exported and imported like every subtype, created and changed through the authority gate
 //!   with `structure.administer`). Terms go through `EntityService` like any item: fields,
 //!   revisions, hooks, access (`term.view_published`, and per set `term.<set>.create`,
 //!   `.edit_own`, `.edit_any`, `.delete_own`, `.delete_any`) and reference integrity.
@@ -17,7 +17,7 @@
 //!   level, so a cycle that concurrent saves in different processes might make (each checked
 //!   against the other's old state) cannot hide or duplicate terms.
 //! * **Referencing terms** is the `entity_reference` field type with `target_type = "term"`
-//!   (and the set in `target_bundles`), edited through the `term_select` or
+//!   (and the set in `target_subtypes`), edited through the `term_select` or
 //!   `term_autocomplete` inputs (`corlith-display`). With `create_new`, an editor who may
 //!   create terms in the set adds one by typing its name ([`create_typed_terms`]).
 //! * **Term pages** (`/term/<id>`) list the published content that references the term,
@@ -32,8 +32,8 @@ use corlith_core::{Error, HookBus, MachineName, Result, Text, ValidationErrors, 
 use corlith_display::registry::{TermAutocompleteSettings, parse as parse_settings};
 use corlith_display::replies::FormOffer;
 use corlith_entity::{
-    Bundle, Condition, Direction, Entity, EntityHook, EntityQuery, EntityService, FieldDefinition,
-    FieldRestriction, Quantifier, Restriction, SortKey,
+    Condition, Direction, Entity, EntityHook, EntityQuery, EntityService, FieldDefinition,
+    FieldRestriction, Quantifier, Restriction, SortKey, Subtype,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -100,12 +100,12 @@ fn site_context() -> Value {
     json!({ "kind": "principal", "account": null, "roles": [], "admin": true, "permissions": [] })
 }
 
-/// A new term set: a `term` bundle with the hierarchy fields.
-pub fn new_set(name: MachineName, label: &str, description: &str) -> Result<Bundle> {
-    let mut bundle = Bundle::new(term()?, name.clone(), label.trim());
-    bundle.description = description.trim().to_owned();
-    bundle.fields = hierarchy_fields(&name)?;
-    Ok(bundle)
+/// A new term set: a `term` subtype with the hierarchy fields.
+pub fn new_set(name: MachineName, label: &str, description: &str) -> Result<Subtype> {
+    let mut subtype = Subtype::new(term()?, name.clone(), label.trim());
+    subtype.description = description.trim().to_owned();
+    subtype.fields = hierarchy_fields(&name)?;
+    Ok(subtype)
 }
 
 /// `parent` (a reference to a term of the same set; deleting it moves the children up) and
@@ -117,7 +117,7 @@ pub fn hierarchy_fields(set: &MachineName) -> Result<Vec<FieldDefinition>> {
             "Parent",
             MachineName::new("entity_reference")?,
         )
-        .settings(json!({ "target_type": TERM, "target_bundles": [set], "on_delete": "set_null" }))
+        .settings(json!({ "target_type": TERM, "target_subtypes": [set], "on_delete": "set_null" }))
         .description("The term this one is filed under (none: the top level)."),
         FieldDefinition::new(
             MachineName::new(WEIGHT_FIELD)?,
@@ -129,19 +129,19 @@ pub fn hierarchy_fields(set: &MachineName) -> Result<Vec<FieldDefinition>> {
     ])
 }
 
-/// Whether `bundle` is a term set with the hierarchy fields (a parent referencing its own
+/// Whether `subtype` is a term set with the hierarchy fields (a parent referencing its own
 /// set). A set without them is a flat list.
-pub fn hierarchical(bundle: &Bundle) -> bool {
-    bundle.entity_type.as_str() == TERM
-        && bundle.field(PARENT_FIELD).is_some_and(|field| {
+pub fn hierarchical(subtype: &Subtype) -> bool {
+    subtype.entity_type.as_str() == TERM
+        && subtype.field(PARENT_FIELD).is_some_and(|field| {
             field.field_type.as_str() == "entity_reference"
                 && field.settings.get("target_type").and_then(Value::as_str) == Some(TERM)
                 && field
                     .settings
-                    .get("target_bundles")
+                    .get("target_subtypes")
                     .and_then(Value::as_array)
                     .is_some_and(|sets| {
-                        sets.len() == 1 && sets[0].as_str() == Some(bundle.name.as_str())
+                        sets.len() == 1 && sets[0].as_str() == Some(subtype.name.as_str())
                     })
         })
 }
@@ -153,9 +153,9 @@ pub async fn create_set(
     name: MachineName,
     label: &str,
     description: &str,
-) -> Result<Bundle> {
+) -> Result<Subtype> {
     ctx.entity_access
-        .create_bundle(actor, new_set(name, label, description)?)
+        .create_subtype(actor, new_set(name, label, description)?)
         .await
 }
 
@@ -202,7 +202,7 @@ async fn stored_places(entities: &EntityService, set: &MachineName) -> Result<Ve
         let page = entities
             .query(
                 &EntityQuery::new(term()?)
-                    .bundle(set.clone())
+                    .subtype(set.clone())
                     .sort(SortKey::CreatedAt, Direction::Asc)
                     .limit(corlith_entity::MAX_LIMIT)
                     .offset(offset)
@@ -300,7 +300,7 @@ pub fn forest(places: &[Place]) -> Vec<TreeNode> {
 async fn places_as_seen(
     ctx: &AppContext,
     principal: &Principal,
-    set: &Bundle,
+    set: &Subtype,
     items: &[Entity],
 ) -> Result<Vec<Place>> {
     if !ctx.display.field_access_hooked(set) {
@@ -325,7 +325,7 @@ pub async fn tree(
     principal: &Principal,
     set: &MachineName,
 ) -> Result<Vec<TreeNode>> {
-    let bundle = ctx.bundles.get(&term()?, set).await?;
+    let subtype = ctx.subtypes.get(&term()?, set).await?;
     let mut places = Vec::new();
     let mut offset = 0_u64;
     loop {
@@ -334,13 +334,13 @@ pub async fn tree(
             .query(
                 principal,
                 EntityQuery::new(term()?)
-                    .bundle(set.clone())
+                    .subtype(set.clone())
                     .sort(SortKey::CreatedAt, Direction::Asc)
                     .limit(corlith_entity::MAX_LIMIT)
                     .offset(offset),
             )
             .await?;
-        places.extend(places_as_seen(ctx, principal, &bundle, &page.items).await?);
+        places.extend(places_as_seen(ctx, principal, &subtype, &page.items).await?);
         offset += page.items.len() as u64;
         if page.items.is_empty() || offset >= page.total || places.len() >= MAX_TERMS {
             break;
@@ -456,16 +456,16 @@ async fn validate_hierarchy(entities: &EntityService, payload: &Value) -> Result
     let Ok(entity) = serde_json::from_value::<Entity>(payload.clone()) else {
         return no_errors();
     };
-    let bundle = match entities
-        .bundles()
-        .get(&entity.entity_type, &entity.bundle)
+    let subtype = match entities
+        .subtypes()
+        .get(&entity.entity_type, &entity.subtype)
         .await
     {
-        Ok(bundle) => bundle,
+        Ok(subtype) => subtype,
         Err(Error::NotFound(_)) => return no_errors(),
         Err(error) => return Err(error),
     };
-    if !hierarchical(&bundle) {
+    if !hierarchical(&subtype) {
         return no_errors();
     }
     let place = Place::of(&entity);
@@ -474,10 +474,9 @@ async fn validate_hierarchy(entities: &EntityService, payload: &Value) -> Result
         .filter(|original| !original.is_null())
         .and_then(|original| serde_json::from_value::<Entity>(original.clone()).ok())
         .map(|original| Place::of(&original).parent);
-    let planned = PLANNED
-        .try_with(Clone::clone)
-        .ok()
-        .filter(|plan| plan.set == entity.bundle && corlith_entity::hook_depth() == plan.depth + 1);
+    let planned = PLANNED.try_with(Clone::clone).ok().filter(|plan| {
+        plan.set == entity.subtype && corlith_entity::hook_depth() == plan.depth + 1
+    });
     if original_parent == Some(place.parent) && planned.is_none() {
         // The parent did not change: nothing about the hierarchy to check.
         return no_errors();
@@ -485,7 +484,7 @@ async fn validate_hierarchy(entities: &EntityService, payload: &Value) -> Result
     // A whole-tree save's plan holds every term of the set (read once for the whole save).
     let mut parents: BTreeMap<Uuid, Option<Uuid>> = match planned {
         Some(plan) => plan.parents,
-        None => stored_places(entities, &entity.bundle)
+        None => stored_places(entities, &entity.subtype)
             .await?
             .into_iter()
             .map(|stored| (stored.id, stored.parent))
@@ -551,9 +550,9 @@ pub async fn save_tree(
     set: &MachineName,
     entries: &[TreeEntry],
 ) -> Result<usize> {
-    let bundle = ctx.bundles.get(&term()?, set).await?;
+    let subtype = ctx.subtypes.get(&term()?, set).await?;
     let may = |action: &str| {
-        principal.can(&crate::access::bundle_permission(
+        principal.can(&crate::access::subtype_permission(
             TERM,
             set.as_str(),
             action,
@@ -564,7 +563,7 @@ pub async fn save_tree(
             Text::from(msg!("kernel-terms-may-not-rearrange")).current(),
         ));
     }
-    if !hierarchical(&bundle) {
+    if !hierarchical(&subtype) {
         return Err(Error::invalid("tree", msg!("kernel-terms-no-hierarchy")));
     }
     if entries.len() > MAX_TERMS {
@@ -730,7 +729,7 @@ async fn listable_terms(
             .query(
                 principal,
                 EntityQuery::new(term()?)
-                    .bundle(set.clone())
+                    .subtype(set.clone())
                     .sort(SortKey::CreatedAt, Direction::Asc)
                     .limit(corlith_entity::MAX_LIMIT)
                     .offset(offset),
@@ -749,12 +748,12 @@ async fn listable_terms(
 // Referencing terms
 // ---------------------------------------------------------------------------------------
 
-/// The term set a term reference field picks from: its only `target_bundles` entry.
+/// The term set a term reference field picks from: its only `target_subtypes` entry.
 pub fn field_set(field: &FieldDefinition) -> Option<MachineName> {
     if !corlith_display::registry::references_terms(field) {
         return None;
     }
-    let sets = field.settings.get("target_bundles")?.as_array()?;
+    let sets = field.settings.get("target_subtypes")?.as_array()?;
     match sets.as_slice() {
         [only] => only.as_str().and_then(|set| MachineName::new(set).ok()),
         _ => None,
@@ -778,7 +777,7 @@ fn typed_name(value: &Value) -> Option<&str> {
 pub async fn create_typed_terms(
     ctx: &AppContext,
     principal: &Principal,
-    bundle: &Bundle,
+    subtype: &Subtype,
     offer: &FormOffer,
     mut fields: Map<String, Value>,
 ) -> Result<Map<String, Value>> {
@@ -791,7 +790,7 @@ pub async fn create_typed_terms(
         let settings: TermAutocompleteSettings =
             parse_settings(&component.settings).unwrap_or_default();
         let key = format!("fields.{}", component.field);
-        let Some(definition) = bundle.field(component.field.as_str()) else {
+        let Some(definition) = subtype.field(component.field.as_str()) else {
             continue;
         };
         let Some(value) = fields.get_mut(component.field.as_str()) else {
@@ -869,7 +868,7 @@ async fn existing_term(
         .query(
             principal,
             EntityQuery::new(term()?)
-                .bundle(set.clone())
+                .subtype(set.clone())
                 .title_contains(name)
                 .limit(corlith_entity::MAX_LIMIT),
         )
@@ -895,28 +894,28 @@ pub async fn addresses(_ctx: &AppContext, ids: &[Uuid]) -> Result<BTreeMap<Uuid,
 }
 
 /// The published content items that reference term `id` of `set` through a term reference
-/// field that may hold terms of that set, newest first: every content bundle's such fields,
-/// each confined to its bundle (an item matches when any value of one is the term). The
+/// field that may hold terms of that set, newest first: every content subtype's such fields,
+/// each confined to its subtype (an item matches when any value of one is the term). The
 /// caller runs it through `EntityAccess::query`, so it is restricted to what the visitor may
 /// view and its total counts only those. Matches nothing when no field references the set.
 ///
-/// The fields of a bundle with field access handlers are left out (eleventh review B3):
+/// The fields of a subtype with field access handlers are left out (eleventh review B3):
 /// which items a listing selects and counts would reveal values of fields the visitor may
 /// not see, so a listing selects only on fields no handler can hide.
 pub async fn items_query(ctx: &AppContext, set: &MachineName, id: Uuid) -> Result<EntityQuery> {
     let content = MachineName::new(crate::CONTENT)?;
     let mut any = Vec::new();
-    for bundle in ctx.bundles.list(&content).await? {
-        if ctx.display.field_access_hooked(&bundle) {
+    for subtype in ctx.subtypes.list(&content).await? {
+        if ctx.display.field_access_hooked(&subtype) {
             continue;
         }
-        for field in &bundle.fields {
+        for field in &subtype.fields {
             if !corlith_display::registry::references_terms(field) {
                 continue;
             }
             let sets = field
                 .settings
-                .get("target_bundles")
+                .get("target_subtypes")
                 .and_then(Value::as_array)
                 .cloned()
                 .unwrap_or_default();
@@ -928,7 +927,7 @@ pub async fn items_query(ctx: &AppContext, set: &MachineName, id: Uuid) -> Resul
                 continue;
             }
             any.push(Restriction::AllOf(vec![
-                Restriction::Bundles(vec![bundle.name.clone()]),
+                Restriction::Subtypes(vec![subtype.name.clone()]),
                 Restriction::Field(FieldRestriction {
                     name: field.name.clone(),
                     quantifier: Quantifier::Any,
@@ -950,13 +949,13 @@ pub async fn children(
     set: &MachineName,
     id: Uuid,
 ) -> Result<Vec<TreeNode>> {
-    let bundle = ctx.bundles.get(&term()?, set).await?;
+    let subtype = ctx.subtypes.get(&term()?, set).await?;
     let page = ctx
         .entity_access
         .query(
             principal,
             EntityQuery::new(term()?)
-                .bundle(set.clone())
+                .subtype(set.clone())
                 .restrict(Restriction::Field(FieldRestriction {
                     name: MachineName::new(PARENT_FIELD)?,
                     quantifier: Quantifier::Any,
@@ -967,7 +966,7 @@ pub async fn children(
         .await?;
     // Selected on `parent`: with field access handlers on the set, only the children whose
     // parent the principal may see.
-    let places: Vec<Place> = places_as_seen(ctx, principal, &bundle, &page.items)
+    let places: Vec<Place> = places_as_seen(ctx, principal, &subtype, &page.items)
         .await?
         .into_iter()
         .filter(|place| place.parent == Some(id))
@@ -1089,7 +1088,7 @@ mod tests {
             "Tags",
             MachineName::new("entity_reference").expect("name"),
         )
-        .settings(json!({ "target_type": "term", "target_bundles": ["topics"] }));
+        .settings(json!({ "target_type": "term", "target_subtypes": ["topics"] }));
         assert_eq!(
             field_set(&field).map(|set| set.to_string()),
             Some("topics".into())

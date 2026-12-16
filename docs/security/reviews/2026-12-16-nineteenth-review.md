@@ -343,17 +343,19 @@ J2's rule covers the published flag and the display name. An administrator cover
 
 | ID | Title | Severity | Status |
 |---|---|---|---|
-| K1 | Step-up coverage guard drift; four false exempt reasons | Low | open |
-| K2 | Imported overlays choose their own `of` | Low (partly latent) | open |
-| K3 | Reference fields may target `card` | Low | open (suspected) |
-| K4 | Consent and link written after the counter moved | Low | open (suspected) |
-| K5 | Trimming can delete the current card revision | Low | open (suspected) |
-| K6 | Language removal destroys translations on a session alone | Low | open |
-| K7 | Card consent defaults (opt-out, implicit acceptance) | Info | owner decision |
-| K8 | `"none"` style accepted, `Intl` refuses | Info | open |
-| K9 | An override can stop account mail | Info | open |
-| K10 | Documentation drift | Info | open |
-| K11 | Administrators rewrite public card content | Info | owner decision |
+| K1 | Step-up coverage guard drift; four false exempt reasons | Low | fix written (a `syn` check over every function taking an `Actor`, held proven on the syntax tree; the four reasons corrected), awaiting independent verification; handlers taking a `Principal` and the import's admin-side password remain (ROADMAP) |
+| K2 | Imported overlays choose their own `of` | Low (partly latent) | fix written (a missing record refused, a mismatched one left out; orphans not adopted by a rename), awaiting independent verification |
+| K3 | Reference fields may target `card` | Low | fix written (field settings, reference values, and the generic entity service refuses card writes), awaiting independent verification |
+| K4 | Consent and link written after the counter moved | Low | fix written (in the save's transaction, before the counter), awaiting independent verification |
+| K5 | Trimming can delete the current card revision | Low | fix written (the current revision is never trimmed; by revision id; in the save's transaction), awaiting independent verification |
+| K6 | Language removal destroys translations on a session alone | Low | fix written (step-up when translations would be deleted), awaiting independent verification |
+| K7 | Card consent defaults (opt-out, implicit acceptance) | Info | owner decision (ROADMAP) |
+| K8 | `"none"` style accepted, `Intl` refuses | Info | fix written, awaiting independent verification |
+| K9 | An override can stop account mail | Info | fix written (subjects single-line at check time and in the mail builder), awaiting independent verification |
+| K10 | Documentation drift | Info | corrected (eighteenth status table, seventeenth H9/H6/H11/H12 rows, roadmap, the core crate's comment, the overrides' language read) |
+| K11 | Administrators rewrite public card content | Info | owner decision (ROADMAP) |
+
+The earlier findings this pass touched: J8 stays partly fixed (ROADMAP: the write under the lock is not contained); H6 now names permissions through one builder on the grant matrix, the API token scopes and the text-format page; H11's deletion of a removed language's overlays now also happens on import; J4's test asserts the limit's own refusal.
 
 ## To run when the machine allows
 

@@ -1,17 +1,17 @@
-//! Entity, bundle and field hooks: their names, payloads and the rules they run by.
+//! Entity, subtype and field hooks: their names, payloads and the rules they run by.
 //!
 //! # Names
 //!
 //! Every hook exists at three scopes, fired broad to narrow:
 //!
-//! | Scope | Entity hooks | Bundle hooks | Field hooks |
+//! | Scope | Entity hooks | Subtype hooks | Field hooks |
 //! |---|---|---|---|
-//! | every entity type | `entity.<event>` | `bundle.<event>` | `field.<event>` |
-//! | one entity type | `entity.<type>.<event>` | `bundle.<type>.<event>` | `field.<type>.<event>` |
-//! | one bundle | `entity.<type>.<bundle>.<event>` | `bundle.<type>.<bundle>.<event>` | `field.<type>.<bundle>.<event>` |
+//! | every entity type | `entity.<event>` | `subtype.<event>` | `field.<event>` |
+//! | one entity type | `entity.<type>.<event>` | `subtype.<type>.<event>` | `field.<type>.<event>` |
+//! | one subtype | `entity.<type>.<subtype>.<event>` | `subtype.<type>.<subtype>.<event>` | `field.<type>.<subtype>.<event>` |
 //!
 //! Segment counts differ per scope, so names never collide whatever the entity types and
-//! bundles are called. Build names with [`EntityHook`], [`BundleHook`] and [`FieldHook`]
+//! subtypes are called. Build names with [`EntityHook`], [`SubtypeHook`] and [`FieldHook`]
 //! rather than by hand. Field normalisation adds two narrower scopes (see
 //! [`EntityHook::NormalizeField`]).
 //!
@@ -29,9 +29,9 @@
 //!
 //! | Hook (`entity.` + event) | Style | Payload → reply | Failure | When |
 //! |---|---|---|---|---|
-//! | `load` | filter chain | `{"entities": [E…], "originals": {translation id: E}}` (for each translation in the batch, the item it is a version of, as stored: a module keying on shared values or the item's id decides on it) → same; only the presentation (title, langcode and fields) of each entity is taken back — `id`, type, bundle, `status`, `owner_id`, revision and timestamps never change, so access decisions are unaffected (and should use `EntityService::get_raw`); adding, dropping or re-ordering entities discards the result | veto | after a read, once per scope per batch |
+//! | `load` | filter chain | `{"entities": [E…], "originals": {translation id: E}}` (for each translation in the batch, the item it is a version of, as stored: a module keying on shared values or the item's id decides on it) → same; only the presentation (title, langcode and fields) of each entity is taken back — `id`, type, subtype, `status`, `owner_id`, revision and timestamps never change, so access decisions are unaffected (and should use `EntityService::get_raw`); adding, dropping or re-ordering entities discards the result | veto | after a read, once per scope per batch |
 //! | `presave` | filter chain | `E` + `original` (`E` or `null`) → `E`; a field whose values carry authority (`FieldType::load_may_rewrite` is `false`: formatted text, files, compositions) may only keep, reorder or drop items that were submitted or are stored — a new item is a validation error (the handler's value is not the saving principal's). The handler **may** change `title`, `status` (published) and `owner_id` (and the other fields) under the saving principal's save: no more than a plugin holding `entity:write` can do with its own host write, but a subscriber can publish or re-own what the principal saves (twelfth review C11) | veto | before the transaction |
-//! | `normalize_field` | filter chain | `{entity_type, bundle, field, field_type, settings, value}` → same with `value` changed; held to the same rule as `presave` | veto | before validation, per non-empty field |
+//! | `normalize_field` | filter chain | `{entity_type, subtype, field, field_type, settings, value}` → same with `value` changed; held to the same rule as `presave` | veto | before validation, per non-empty field |
 //! | `validate` | collect | `E` + `original` + `errors` (core errors), and `"draft": true` when an unsaved edit (a working copy, a live preview) is checked like a save (`EntityService::check_draft`: nothing is written; a handler should report only what makes the values unfit to hold or show, not that they are incomplete) → `{"errors": {key: [msg…]}}` (additions only) | veto | before the transaction; for a draft, before it is stored or shown |
 //! | `inserted` | notify | `E` | isolated | after commit (create) |
 //! | `updated` | notify | `E` + `original` | isolated | after commit (update, revert, `set_null`) |
@@ -40,13 +40,13 @@
 //! | `revision_reverted` | notify | `E` + `revision` + `reverted_from` (the restored revision) | isolated | after commit, after `revision_created` |
 //! | `predelete` | veto check | `E` + `context` (the deleter's, from `EntityService::delete_with_context`; `null` otherwise) + `deleted_with` (the id of the entity whose deletion cascades to this one; `null` for that entity itself) (reply ignored) | veto | before the transaction, for every entity a delete removes, cascaded ones included |
 //! | `deleted` | notify | `E` | isolated | after commit, per removed entity |
-//! | `restrict_query` | collect | `{entity_type, bundle, query, context}` → `{"restrictions": [Restriction…]}` | veto (fail closed) | before a query runs |
+//! | `restrict_query` | collect | `{entity_type, subtype, query, context}` → `{"restrictions": [Restriction…]}` | veto (fail closed) | before a query runs |
 //!
 //! | Hook | Style | Payload | Failure | When |
 //! |---|---|---|---|---|
-//! | `bundle.created` / `updated` / `deleted` | notify | `{"bundle": Bundle, "original": Bundle or null}` | isolated | after commit (also after a config import) |
-//! | `bundle.renamed` | notify | `{"bundle": new, "original": old}`; the bundle-scoped name uses the **old** bundle name | isolated | after commit |
-//! | `field.created` / `updated` / `deleted` | notify | `{"entity_type", "bundle", "field": FieldDefinition, "original": FieldDefinition or null}` | isolated | after commit, after the bundle event |
+//! | `subtype.created` / `updated` / `deleted` | notify | `{"subtype": Subtype, "original": Subtype or null}` | isolated | after commit (also after a config import) |
+//! | `subtype.renamed` | notify | `{"subtype": new, "original": old}`; the subtype-scoped name uses the **old** subtype name | isolated | after commit |
+//! | `field.created` / `updated` / `deleted` | notify | `{"entity_type", "subtype", "field": FieldDefinition, "original": FieldDefinition or null}` | isolated | after commit, after the subtype event |
 //!
 //! *Collect* hooks call every handler with the same payload and combine what they return,
 //! so no handler can undo another's contribution: validation errors are only ever added,
@@ -97,7 +97,7 @@ pub enum EntityHook {
     /// Field value normalisation. Besides the three usual scopes it fires per field type
     /// ([`for_field_type`](Self::for_field_type)) and per field
     /// ([`for_field`](Self::for_field)), in the order: every entity, field type, entity
-    /// type, bundle, field.
+    /// type, subtype, field.
     NormalizeField,
     Validate,
     Inserted,
@@ -190,18 +190,18 @@ impl EntityHook {
     }
 
     /// e.g. `entity.content.article.saved`.
-    pub fn for_bundle(self, entity_type: &MachineName, bundle: &MachineName) -> String {
-        format!("entity.{entity_type}.{bundle}.{}", self.event())
+    pub fn for_subtype(self, entity_type: &MachineName, subtype: &MachineName) -> String {
+        format!("entity.{entity_type}.{subtype}.{}", self.event())
     }
 
     /// e.g. `entity.content.article.body.normalize_field`.
     pub fn for_field(
         self,
         entity_type: &MachineName,
-        bundle: &MachineName,
+        subtype: &MachineName,
         field: &MachineName,
     ) -> String {
-        format!("entity.{entity_type}.{bundle}.{field}.{}", self.event())
+        format!("entity.{entity_type}.{subtype}.{field}.{}", self.event())
     }
 
     /// e.g. `field_type.text.normalize_field`.
@@ -210,25 +210,25 @@ impl EntityHook {
     }
 
     /// The three scoped names, broad to narrow.
-    pub fn scoped(self, entity_type: &MachineName, bundle: &MachineName) -> [String; 3] {
+    pub fn scoped(self, entity_type: &MachineName, subtype: &MachineName) -> [String; 3] {
         [
             self.name().to_owned(),
             self.for_type(entity_type),
-            self.for_bundle(entity_type, bundle),
+            self.for_subtype(entity_type, subtype),
         ]
     }
 }
 
-/// Bundle lifecycle notifications.
+/// Subtype lifecycle notifications.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum BundleHook {
+pub enum SubtypeHook {
     Created,
     Updated,
     Deleted,
     Renamed,
 }
 
-impl BundleHook {
+impl SubtypeHook {
     pub const ALL: [Self; 4] = [Self::Created, Self::Updated, Self::Deleted, Self::Renamed];
 
     pub const fn event(self) -> &'static str {
@@ -240,31 +240,31 @@ impl BundleHook {
         }
     }
 
-    /// e.g. `bundle.created`.
+    /// e.g. `subtype.created`.
     pub const fn name(self) -> &'static str {
         match self {
-            Self::Created => "bundle.created",
-            Self::Updated => "bundle.updated",
-            Self::Deleted => "bundle.deleted",
-            Self::Renamed => "bundle.renamed",
+            Self::Created => "subtype.created",
+            Self::Updated => "subtype.updated",
+            Self::Deleted => "subtype.deleted",
+            Self::Renamed => "subtype.renamed",
         }
     }
 
-    /// e.g. `bundle.content.created`.
+    /// e.g. `subtype.content.created`.
     pub fn for_type(self, entity_type: &MachineName) -> String {
-        format!("bundle.{entity_type}.{}", self.event())
+        format!("subtype.{entity_type}.{}", self.event())
     }
 
-    /// e.g. `bundle.content.article.created`.
-    pub fn for_bundle(self, entity_type: &MachineName, bundle: &MachineName) -> String {
-        format!("bundle.{entity_type}.{bundle}.{}", self.event())
+    /// e.g. `subtype.content.article.created`.
+    pub fn for_subtype(self, entity_type: &MachineName, subtype: &MachineName) -> String {
+        format!("subtype.{entity_type}.{subtype}.{}", self.event())
     }
 
-    pub fn scoped(self, entity_type: &MachineName, bundle: &MachineName) -> [String; 3] {
+    pub fn scoped(self, entity_type: &MachineName, subtype: &MachineName) -> [String; 3] {
         [
             self.name().to_owned(),
             self.for_type(entity_type),
-            self.for_bundle(entity_type, bundle),
+            self.for_subtype(entity_type, subtype),
         ]
     }
 }
@@ -303,15 +303,15 @@ impl FieldHook {
     }
 
     /// e.g. `field.content.article.created`.
-    pub fn for_bundle(self, entity_type: &MachineName, bundle: &MachineName) -> String {
-        format!("field.{entity_type}.{bundle}.{}", self.event())
+    pub fn for_subtype(self, entity_type: &MachineName, subtype: &MachineName) -> String {
+        format!("field.{entity_type}.{subtype}.{}", self.event())
     }
 
-    pub fn scoped(self, entity_type: &MachineName, bundle: &MachineName) -> [String; 3] {
+    pub fn scoped(self, entity_type: &MachineName, subtype: &MachineName) -> [String; 3] {
         [
             self.name().to_owned(),
             self.for_type(entity_type),
-            self.for_bundle(entity_type, bundle),
+            self.for_subtype(entity_type, subtype),
         ]
     }
 }
@@ -389,35 +389,38 @@ mod tests {
         let (t, b, f) = (name("content"), name("article"), name("body"));
         let mut seen = BTreeSet::new();
         for hook in EntityHook::ALL {
-            let [general, by_type, by_bundle] = hook.scoped(&t, &b);
+            let [general, by_type, by_subtype] = hook.scoped(&t, &b);
             assert_eq!(general, format!("entity.{}", hook.event()));
             assert_eq!(by_type, format!("entity.content.{}", hook.event()));
             assert_eq!(
-                by_bundle,
+                by_subtype,
                 format!("entity.content.article.{}", hook.event())
             );
-            for each in [general, by_type, by_bundle] {
+            for each in [general, by_type, by_subtype] {
                 assert!(seen.insert(each));
             }
         }
-        for hook in BundleHook::ALL {
-            let [general, by_type, by_bundle] = hook.scoped(&t, &b);
-            assert_eq!(general, format!("bundle.{}", hook.event()));
-            assert_eq!(by_type, format!("bundle.content.{}", hook.event()));
+        for hook in SubtypeHook::ALL {
+            let [general, by_type, by_subtype] = hook.scoped(&t, &b);
+            assert_eq!(general, format!("subtype.{}", hook.event()));
+            assert_eq!(by_type, format!("subtype.content.{}", hook.event()));
             assert_eq!(
-                by_bundle,
-                format!("bundle.content.article.{}", hook.event())
+                by_subtype,
+                format!("subtype.content.article.{}", hook.event())
             );
-            for each in [general, by_type, by_bundle] {
+            for each in [general, by_type, by_subtype] {
                 assert!(seen.insert(each));
             }
         }
         for hook in FieldHook::ALL {
-            let [general, by_type, by_bundle] = hook.scoped(&t, &b);
+            let [general, by_type, by_subtype] = hook.scoped(&t, &b);
             assert_eq!(general, format!("field.{}", hook.event()));
             assert_eq!(by_type, format!("field.content.{}", hook.event()));
-            assert_eq!(by_bundle, format!("field.content.article.{}", hook.event()));
-            for each in [general, by_type, by_bundle] {
+            assert_eq!(
+                by_subtype,
+                format!("field.content.article.{}", hook.event())
+            );
+            for each in [general, by_type, by_subtype] {
                 assert!(seen.insert(each));
             }
         }

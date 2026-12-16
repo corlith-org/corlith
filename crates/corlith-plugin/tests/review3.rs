@@ -190,8 +190,8 @@ const ADMIN: &str = "01900000-0000-7000-8000-0000000000ad";
 fn restrict_payload() -> Value {
     json!({
         "entity_type": "content",
-        "bundle": null,
-        "query": {"bundles": ["article"], "owner": ACCOUNT, "title_contains": "salary review of jane", "status": null, "conditions": [], "limit": 10, "offset": 0},
+        "subtype": null,
+        "query": {"subtypes": ["article"], "owner": ACCOUNT, "title_contains": "salary review of jane", "status": null, "conditions": [], "limit": 10, "offset": 0},
         "context": {
             "kind": "principal",
             "account": ACCOUNT,
@@ -206,7 +206,7 @@ fn access_payload(account: Option<&str>, entity: u64) -> Value {
     json!({
         "operation": "view",
         "entity_type": "content",
-        "bundle": "article",
+        "subtype": "article",
         "entity": {"entity_type": "content", "id": entity.to_string(), "revision_id": 1},
         "account": account,
         "roles": [],
@@ -1017,7 +1017,7 @@ on_both_runtimes! {
         for secret in ["salary", ACCOUNT, "editor", "title_contains", "owner"] {
             assert!(!text.contains(secret), "`{secret}` reached the plugin: {text}");
         }
-        assert_eq!(seen["query"], json!({"bundles": ["article"]}));
+        assert_eq!(seen["query"], json!({"subtypes": ["article"]}));
         assert_eq!(seen["context"]["permissions"], json!(["content.view_published"]));
 
         // With `visitor:read` the plugin sees the query as the kernel built it.
@@ -1051,7 +1051,7 @@ on_both_runtimes! {
             }
         }
         assert_eq!(access[0].result.as_ref().expect("answered")["authenticated"], true);
-        assert_eq!(listing[0].result.as_ref().expect("answered")["query"], json!({"bundles": ["article"]}));
+        assert_eq!(listing[0].result.as_ref().expect("answered")["query"], json!({"subtypes": ["article"]}));
     }
 }
 

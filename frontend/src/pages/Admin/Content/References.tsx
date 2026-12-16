@@ -30,7 +30,7 @@ export default function ContentReferences({ entity, referrers, hidden }: Content
             rowHeader: true,
             render: (row) => (row.edit_url === null ? row.title : <Link href={row.edit_url}>{row.title}</Link>),
           },
-          { key: "bundle", header: t("common-type"), render: (row) => `${row.entity_type} / ${row.bundle}` },
+          { key: "subtype", header: t("common-type"), render: (row) => `${row.entity_type} / ${row.subtype}` },
           { key: "field", header: t("admin-content-field"), render: (row) => <code>{row.field}</code> },
         ]}
       />

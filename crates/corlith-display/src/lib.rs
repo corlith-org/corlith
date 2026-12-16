@@ -1,6 +1,6 @@
 //! Presentations and entry forms (see `docs/ARCHITECTURE.md`, "Display").
 //!
-//! * A **presentation** is a named way of showing items of one content type (bundle):
+//! * A **presentation** is a named way of showing items of one content type (subtype):
 //!   which fields are shown, in what order, through which **presenter** with which
 //!   settings, where each label goes, grouped into **sections** ([`Presentation`]).
 //!   `full` (an item's own page) and `summary` (listings) always exist.

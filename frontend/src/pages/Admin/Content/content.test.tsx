@@ -2,7 +2,7 @@ import { fireEvent, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { router } from "@inertiajs/react";
 import { describe, expect, it, vi } from "vitest";
-import { bundle, entity, ENTITY_ID, entryForm, fileView, FILE_ID, summary, uploadRules } from "../../../test/fixtures";
+import { subtype, entity, ENTITY_ID, entryForm, fileView, FILE_ID, summary, uploadRules } from "../../../test/fixtures";
 import { renderPage, spyVisits, userAuth, visit } from "../../../test/harness";
 import ContentForm from "./Form";
 import ContentIndex from "./Index";
@@ -11,9 +11,9 @@ import ContentRevisions from "./Revisions";
 
 const page = (overrides = {}) => ({
   entity_type: "content",
-  bundles: [bundle(), bundle({ name: "page", label: "Basic page" })],
-  items: { items: [summary(), summary({ id: "id-2", title: "Draft", published: false, owner: null, bundle: "unknown" })], total: 2, limit: 20, offset: 0 },
-  filters: { bundle: "", status: "", q: "" },
+  subtypes: [subtype(), subtype({ name: "page", label: "Basic page" })],
+  items: { items: [summary(), summary({ id: "id-2", title: "Draft", published: false, owner: null, subtype: "unknown" })], total: 2, limit: 20, offset: 0 },
+  filters: { subtype: "", status: "", q: "" },
   ...overrides,
 });
 
@@ -48,12 +48,12 @@ describe("Admin/Content/Index", () => {
     await userEvent.selectOptions(screen.getByRole("combobox", { name: "Type" }), "article");
     await userEvent.selectOptions(screen.getByRole("combobox", { name: "Status" }), "published");
     await userEvent.click(screen.getByRole("button", { name: "Filter" }));
-    expect(visit(visits)).toMatchObject({ url: "/admin/content/content?bundle=article&status=published&q=hello", method: "get" });
+    expect(visit(visits)).toMatchObject({ url: "/admin/content/content?subtype=article&status=published&q=hello", method: "get" });
   });
 
   it("searches the indexed text, keeping it in the page links", async () => {
     const visits = spyVisits();
-    renderPage(ContentIndex, page({ items: { items: [summary()], total: 50, limit: 20, offset: 0 }, filters: { bundle: "", status: "", q: "", text: "garden" } }));
+    renderPage(ContentIndex, page({ items: { items: [summary()], total: 50, limit: 20, offset: 0 }, filters: { subtype: "", status: "", q: "", text: "garden" } }));
     const box = screen.getByRole("searchbox", { name: "Search text" });
     expect(box).toHaveValue("garden");
     expect(screen.getByRole("link", { name: "Reset" })).toBeInTheDocument();
@@ -65,7 +65,7 @@ describe("Admin/Content/Index", () => {
   });
 
   it("shows a filtered empty state with reset", () => {
-    renderPage(ContentIndex, page({ items: { items: [], total: 0, limit: 20, offset: 0 }, filters: { bundle: "page", status: "", q: "" } }));
+    renderPage(ContentIndex, page({ items: { items: [], total: 0, limit: 20, offset: 0 }, filters: { subtype: "page", status: "", q: "" } }));
     expect(screen.getByText("No content matches these filters.")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Reset" })).toHaveAttribute("href", "/admin/content/content");
   });
@@ -85,15 +85,15 @@ describe("Admin/Content/Index", () => {
   });
 
   it("paginates keeping filters", () => {
-    renderPage(ContentIndex, page({ items: { items: [summary()], total: 50, limit: 20, offset: 0 }, filters: { bundle: "article", status: "", q: "" } }));
-    expect(screen.getByRole("link", { name: "Next" })).toHaveAttribute("href", "/admin/content/content?bundle=article&offset=20");
+    renderPage(ContentIndex, page({ items: { items: [summary()], total: 50, limit: 20, offset: 0 }, filters: { subtype: "article", status: "", q: "" } }));
+    expect(screen.getByRole("link", { name: "Next" })).toHaveAttribute("href", "/admin/content/content?subtype=article&offset=20");
   });
 });
 
 describe("Admin/Content/Form", () => {
-  it("creates content from the bundle's field definitions", async () => {
+  it("creates content from the subtype's field definitions", async () => {
     const visits = spyVisits();
-    renderPage(ContentForm, { bundle: bundle(), entity: null, entry_form: entryForm(), terms: {}, text_formats: [], media: {}, upload: uploadRules() });
+    renderPage(ContentForm, { subtype: subtype(), entity: null, entry_form: entryForm(), terms: {}, text_formats: [], media: {}, upload: uploadRules() });
     expect(document.title).toBe("Create Article");
     expect(screen.getByText("News and posts.")).toBeInTheDocument();
     await userEvent.type(screen.getByRole("textbox", { name: /^Title/ }), "New post");
@@ -115,7 +115,7 @@ describe("Admin/Content/Form", () => {
 
   it("edits with the revision id and shows field errors", async () => {
     const visits = spyVisits();
-    renderPage(ContentForm, { bundle: bundle(), entity: entity(), entry_form: entryForm(), terms: {}, text_formats: [], media: {}, upload: uploadRules() }, { errors: { "fields.rating": "Must be at most 5." } });
+    renderPage(ContentForm, { subtype: subtype(), entity: entity(), entry_form: entryForm(), terms: {}, text_formats: [], media: {}, upload: uploadRules() }, { errors: { "fields.rating": "Must be at most 5." } });
     expect(document.title).toBe("Edit Hello world");
     expect(screen.getByRole("link", { name: "Revisions" })).toHaveAttribute("href", `/admin/content/content/${ENTITY_ID}/revisions`);
     expect(screen.getByRole("spinbutton", { name: "Rating" })).toHaveAccessibleDescription("Must be at most 5.");
@@ -130,9 +130,9 @@ describe("Admin/Content/Form", () => {
     const visits = spyVisits();
     const hero = { name: "hero", label: "Hero", description: "", field_type: "image", required: false, cardinality: 1, settings: {} };
     renderPage(ContentForm, {
-      bundle: bundle({ fields: [hero] }),
+      subtype: subtype({ fields: [hero] }),
       entity: entity({ fields: { hero: { file_id: FILE_ID, alt: "A mountain" } } }),
-      entry_form: entryForm(bundle({ fields: [hero] })),
+      entry_form: entryForm(subtype({ fields: [hero] })),
       terms: {},
       text_formats: [],
       media: { [FILE_ID]: fileView() },
@@ -148,14 +148,14 @@ describe("Admin/Content/Form", () => {
   });
 
   it("restores old input after a validation failure", () => {
-    renderPage(ContentForm, { bundle: bundle(), entity: null, entry_form: entryForm(), terms: {}, text_formats: [], media: {}, upload: uploadRules() }, { old: { title: "Typed before", fields: { body: "Kept" } } });
+    renderPage(ContentForm, { subtype: subtype(), entity: null, entry_form: entryForm(), terms: {}, text_formats: [], media: {}, upload: uploadRules() }, { old: { title: "Typed before", fields: { body: "Kept" } } });
     expect(screen.getByRole("textbox", { name: /^Title/ })).toHaveValue("Typed before");
     expect(screen.getByRole("textbox", { name: "Body" })).toHaveValue("Kept");
   });
 
   it("explains an edit conflict and offers a reload", async () => {
     const reload = vi.spyOn(router, "reload").mockImplementation(() => undefined);
-    renderPage(ContentForm, { bundle: bundle({ description: "" }), entity: entity(), entry_form: entryForm(), terms: {}, text_formats: [], media: {}, upload: uploadRules() }, { errors: { revision_id: "A newer revision exists." } });
+    renderPage(ContentForm, { subtype: subtype({ description: "" }), entity: entity(), entry_form: entryForm(), terms: {}, text_formats: [], media: {}, upload: uploadRules() }, { errors: { revision_id: "A newer revision exists." } });
     const alert = screen.getByRole("alert");
     expect(alert).toHaveTextContent("This content was changed by someone else");
     expect(alert).toHaveTextContent("A newer revision exists.");
@@ -187,7 +187,7 @@ describe("Admin/Content/References", () => {
   const referrer = {
     id: "ref-1",
     entity_type: "content",
-    bundle: "note",
+    subtype: "note",
     title: "A note",
     field: "about",
     edit_url: "/admin/content/content/ref-1/edit",

@@ -25,7 +25,7 @@ export const LISTING_FORM_TEXT = {
   label: messageId("admin-listings-form-label"),
   about: messageId("admin-listings-form-about"),
   entityType: messageId("admin-listings-form-entity-type"),
-  bundles: messageId("admin-listings-form-bundles"),
+  subtypes: messageId("admin-listings-form-subtypes"),
   criteria: messageId("admin-listings-form-criteria"),
   order: messageId("admin-listings-form-order"),
   pageSize: messageId("admin-listings-form-page-size"),
@@ -96,9 +96,9 @@ export default function ListingForm({ listing, options }: ListingFormProps) {
     form.set(key, value);
   };
   const type = options.entity_types.find((candidate) => candidate.name === data.entity_type);
-  const fields = fieldsOf(options, data.entity_type, data.bundles);
+  const fields = fieldsOf(options, data.entity_type, data.subtypes);
   const termFields = fields.filter((field) => field.terms);
-  const presentations = presentationsOf(options, data.entity_type, data.bundles);
+  const presentations = presentationsOf(options, data.entity_type, data.subtypes);
   const onSubmit = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (existing) {
@@ -168,22 +168,22 @@ export default function ListingForm({ listing, options }: ListingFormProps) {
                 value={data.entity_type}
                 options={options.entity_types.map((candidate) => ({ value: candidate.name, label: candidate.label }))}
                 onValueChange={(entityType) => {
-                  form.update((previous) => ({ ...previous, entity_type: entityType, bundles: [] }));
+                  form.update((previous) => ({ ...previous, entity_type: entityType, subtypes: [] }));
                 }}
               />
             )}
           </Field>
-          <Fieldset id="listing-bundles" legend={t(LISTING_FORM_TEXT.bundles)} errors={form.error("bundles")}>
-            {(type?.bundles ?? []).map((bundle) => (
+          <Fieldset id="listing-subtypes" legend={t(LISTING_FORM_TEXT.subtypes)} errors={form.error("subtypes")}>
+            {(type?.subtypes ?? []).map((subtype) => (
               <CheckboxField
-                key={bundle.name}
-                id={`listing-bundle-${bundle.name}`}
-                label={bundle.label}
-                checked={data.bundles.includes(bundle.name)}
+                key={subtype.name}
+                id={`listing-subtype-${subtype.name}`}
+                label={subtype.label}
+                checked={data.subtypes.includes(subtype.name)}
                 onCheckedChange={(on) => {
                   form.update((previous) => ({
                     ...previous,
-                    bundles: on ? [...previous.bundles, bundle.name] : previous.bundles.filter((name) => name !== bundle.name),
+                    subtypes: on ? [...previous.subtypes, subtype.name] : previous.subtypes.filter((name) => name !== subtype.name),
                   }));
                 }}
               />

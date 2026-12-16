@@ -115,11 +115,11 @@ async fn invalid_entities_are_rejected_with_field_keys_and_nothing_is_written(db
     let errors = validation(f.try_create("nope", "article", "x", json!({})).await);
     assert!(!errors.get("entity_type").is_empty());
     let errors = validation(f.try_create("content", "nope", "x", json!({})).await);
-    assert_eq!(errors.get("bundle"), ["unknown bundle `content.nope`"]);
+    assert_eq!(errors.get("subtype"), ["unknown subtype `content.nope`"]);
 }
 
 #[corlith_db::test]
-async fn entity_references_must_exist_and_match_type_and_bundle(db: Db) {
+async fn entity_references_must_exist_and_match_type_and_subtype(db: Db) {
     let f = fixture(db).await;
     let target = f.article("Target").await;
     let page = f.create("content", "page", "Page", json!({})).await;
@@ -148,15 +148,15 @@ async fn entity_references_must_exist_and_match_type_and_bundle(db: Db) {
         )
         .await,
     );
-    // Second review L10: a missing entity, one of another bundle and one of another type
+    // Second review L10: a missing entity, one of another subtype and one of another type
     // get the same message (from the field's settings), so the errors reveal nothing about
     // entities the editor may not see.
     let related = errors.get("fields.related");
     assert_eq!(
         related,
         [
-            "must reference an existing `content` entity of one of these bundles: article",
-            "must reference an existing `content` entity of one of these bundles: article"
+            "must reference an existing `content` entity of one of these subtypes: article",
+            "must reference an existing `content` entity of one of these subtypes: article"
         ],
         "{errors}"
     );
@@ -550,7 +550,7 @@ async fn get_many_keeps_requested_order_and_skips_missing(db: Db) {
 async fn saving_fails_cleanly_when_a_field_type_disappears(db: Db) {
     let f: Fixture = fixture(db).await;
     let entity = f.article("Before").await;
-    f.bundles
+    f.subtypes
         .field_types()
         .remove_provider(corlith_entity::PROVIDER);
     let result = f
@@ -579,16 +579,16 @@ async fn corrupt_rows_surface_as_storage_errors(db: Db) {
             .and_where(Expr::col("id").eq(entity.id))
             .to_owned()
     };
-    f.db.execute(&corrupt("bundle", Expr::val("Not Valid")))
+    f.db.execute(&corrupt("subtype", Expr::val("Not Valid")))
         .await
-        .expect("corrupt bundle");
+        .expect("corrupt subtype");
     assert!(matches!(
         f.entities.get(entity.id).await,
         Err(Error::Storage(_))
     ));
-    f.db.execute(&corrupt("bundle", Expr::val("article")))
+    f.db.execute(&corrupt("subtype", Expr::val("article")))
         .await
-        .expect("bundle restored");
+        .expect("subtype restored");
     f.db.execute(&corrupt("fields", Expr::val(json!([]))))
         .await
         .expect("corrupt fields");
@@ -598,19 +598,19 @@ async fn corrupt_rows_surface_as_storage_errors(db: Db) {
     ));
 }
 
-/// A save racing a bundle rename or deletion (found by `bundle_rename_has_no_window_under_
-/// concurrency` on SQLite): the entity was read in its old bundle, which is gone by the
+/// A save racing a subtype rename or deletion (found by `subtype_rename_has_no_window_under_
+/// concurrency` on SQLite): the entity was read in its old subtype, which is gone by the
 /// time the save looks it up. That is a concurrent change — a conflict the editor retries —
 /// never a validation error about a field the editor did not touch.
 #[corlith_db::test]
-async fn a_save_racing_a_bundle_change_is_a_conflict(db: Db) {
+async fn a_save_racing_a_subtype_change_is_a_conflict(db: Db) {
     let f = fixture(db).await;
     let item = f.article("Moved meanwhile").await;
     // What the rename or deletion leaves behind for a save that read the entity before it
-    // committed: the stored bundle no longer exists.
+    // committed: the stored subtype no longer exists.
     assert!(
         f.config
-            .delete("bundle.content.article")
+            .delete("subtype.content.article")
             .await
             .expect("deleted")
     );
@@ -677,7 +677,7 @@ async fn a_commit_marker_is_left_to_the_enclosing_transaction(db: Db) {
         EntityService::with_storage(
             Arc::new(DbEntityStorage::new(on).with_commit_marker(marker.clone())),
             Arc::clone(&f.hooks),
-            f.bundles.clone(),
+            f.subtypes.clone(),
         )
     };
     // Its own transaction: the marker runs.
@@ -700,4 +700,128 @@ async fn a_commit_marker_is_left_to_the_enclosing_transaction(db: Db) {
         .expect("created in the scope");
     scope.commit().await.expect("committed");
     assert_eq!(counter().await, 1, "a nested transaction moved the counter");
+}
+
+/// Nineteenth review K4, K5: what the owner of the entities records beside a write (the card
+/// module: a link, a consent, trimmed revisions) runs in the write's own transaction, after the
+/// entity writes and before the commit marker. It is told what was written, and a failure
+/// rolls back the entity and the marker with it: nobody can see the entity, or the moved
+/// counter, without what was recorded beside it.
+#[corlith_db::test]
+async fn work_before_the_commit_commits_with_the_write_or_not_at_all(db: Db) {
+    use corlith_db::schema::{Column, Migration, Step, Table, Type};
+    use corlith_db::sea_query::Func;
+    use corlith_entity::{BeforeCommit, DbEntityStorage, EntityService, Written};
+    use std::sync::{Arc, Mutex};
+
+    const PROBE: Table = Table::new("before_commit_probe")
+        .columns(&[
+            Column::new("id", Type::Uuid),
+            Column::new("revision", Type::Uuid),
+        ])
+        .primary_key(&["id"]);
+
+    #[derive(Debug)]
+    struct Record {
+        fail: bool,
+        seen: Mutex<Vec<Written>>,
+    }
+
+    #[async_trait::async_trait]
+    impl BeforeCommit for Record {
+        async fn run(
+            &self,
+            tx: &mut corlith_db::Tx,
+            written: &[Written],
+        ) -> corlith_core::Result<()> {
+            self.seen.lock().expect("lock").extend_from_slice(written);
+            for item in written {
+                tx.execute(
+                    &Query::insert()
+                        .into_table("before_commit_probe")
+                        .columns(["id", "revision"])
+                        .values_panic([item.entity_id.into(), item.revision_id.into()])
+                        .to_owned(),
+                )
+                .await?;
+            }
+            if self.fail {
+                return Err(Error::conflict("refused"));
+            }
+            Ok(())
+        }
+    }
+
+    let f = fixture(db.clone()).await;
+    db.migrate(&[Migration::new(
+        "probe",
+        "0001_before_commit_probe",
+        &[Step::CreateTable(PROBE)],
+    )])
+    .await
+    .expect("probe table");
+    let probes = || async {
+        let (n,): (i64,) = db
+            .fetch_one(
+                &Query::select()
+                    .expr(Func::count(Expr::col("id")))
+                    .from("before_commit_probe")
+                    .to_owned(),
+            )
+            .await
+            .expect("reads");
+        n
+    };
+    let entities = || async {
+        let (n,): (i64,) = db
+            .fetch_one(
+                &Query::select()
+                    .expr(Func::count(Expr::col("id")))
+                    .from("entities")
+                    .to_owned(),
+            )
+            .await
+            .expect("reads");
+        n
+    };
+    let service = |work: Arc<Record>| {
+        EntityService::with_storage(
+            Arc::new(DbEntityStorage::new(db.clone()).with_before_commit(work)),
+            Arc::clone(&f.hooks),
+            f.subtypes.clone(),
+        )
+    };
+    let failing = Arc::new(Record {
+        fail: true,
+        seen: Mutex::default(),
+    });
+    let refused = service(Arc::clone(&failing))
+        .create(
+            NewEntity::new(name("content"), name("page"), EntityData::new("refused")),
+            RevisionMeta::default(),
+        )
+        .await;
+    assert!(matches!(refused, Err(Error::Conflict(_))), "{refused:?}");
+    assert_eq!(failing.seen.lock().expect("lock").len(), 1, "it ran");
+    assert_eq!(entities().await, 0, "the entity went with the refusal");
+    assert_eq!(probes().await, 0, "and so did what was recorded");
+    let recording = Arc::new(Record {
+        fail: false,
+        seen: Mutex::default(),
+    });
+    let created = service(Arc::clone(&recording))
+        .create(
+            NewEntity::new(name("content"), name("page"), EntityData::new("kept")),
+            RevisionMeta::default(),
+        )
+        .await
+        .expect("created");
+    assert_eq!(
+        *recording.seen.lock().expect("lock"),
+        [Written {
+            entity_id: created.id,
+            revision_id: created.revision_id,
+        }]
+    );
+    assert_eq!(probes().await, 1);
 }

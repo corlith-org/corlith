@@ -18,7 +18,7 @@ const ACTION_LABELS: Record<string, string> = {
   "role.": messageId("admin-audit-action-role"),
   "config.": messageId("admin-audit-action-config"),
   "plugin.": messageId("admin-audit-action-plugin"),
-  "bundle.": messageId("admin-audit-action-bundle"),
+  "subtype.": messageId("admin-audit-action-subtype"),
   "job.": messageId("admin-audit-action-job"),
   "cache.": messageId("admin-audit-action-cache"),
 };

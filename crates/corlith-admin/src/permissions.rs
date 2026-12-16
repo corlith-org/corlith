@@ -5,8 +5,31 @@
 //! included (see `corlith_kernel::config_transfer` for which namespace each one owns).
 
 use corlith_core::{Permission, msg};
+use serde::Serialize;
 
 use crate::PROVIDER;
+
+/// **How every page names a permission** (seventeenth review H6, nineteenth review): its key,
+/// its title in the viewer's language (a catalogue's or an override's wording), and its title
+/// as declared (the framework's English or the package manifest's: what was reviewed), so a
+/// retitled permission is never shown under its new wording alone. The grant matrix, the API
+/// token scopes and the text-format page all use it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct PermissionName {
+    pub id: String,
+    pub title: String,
+    pub declared_title: String,
+}
+
+impl PermissionName {
+    pub(crate) fn of(permission: &Permission) -> Self {
+        Self {
+            id: permission.id.clone(),
+            title: permission.title.current(),
+            declared_title: permission.title.as_str().to_owned(),
+        }
+    }
+}
 
 /// Declared by `corlith-auth`.
 pub const ADMIN_ACCESS: &str = "admin.access";

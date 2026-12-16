@@ -57,15 +57,15 @@ pub async fn index(
         .await
 }
 
-/// What the form offers: the entity types and their bundles with every field's kind (which
+/// What the form offers: the entity types and their subtypes with every field's kind (which
 /// conditions and sorts it takes), the presentations, the languages and the bounds.
 async fn options(ctx: &AppContext) -> corlith_core::Result<Value> {
     let mut types = Vec::new();
     for entity_type in LISTED_TYPES {
         let name = MachineName::new(entity_type)?;
-        let mut bundles = Vec::new();
-        for bundle in ctx.bundles.list(&name).await? {
-            let fields: Vec<Value> = bundle
+        let mut subtypes = Vec::new();
+        for subtype in ctx.subtypes.list(&name).await? {
+            let fields: Vec<Value> = subtype
                 .fields
                 .iter()
                 .map(|field| {
@@ -87,14 +87,14 @@ async fn options(ctx: &AppContext) -> corlith_core::Result<Value> {
                 .collect();
             let presentations: Vec<String> = ctx
                 .display
-                .names(Kind::Presentation, &bundle)
+                .names(Kind::Presentation, &subtype)
                 .await?
                 .into_iter()
                 .map(|(name, _)| name)
                 .collect();
-            bundles.push(json!({
-                "name": bundle.name,
-                "label": bundle.label,
+            subtypes.push(json!({
+                "name": subtype.name,
+                "label": subtype.label,
                 "fields": fields,
                 "presentations": presentations,
             }));
@@ -102,7 +102,7 @@ async fn options(ctx: &AppContext) -> corlith_core::Result<Value> {
         types.push(json!({
             "name": entity_type,
             "label": if entity_type == corlith_kernel::CONTENT { "Content" } else { "Terms" },
-            "bundles": bundles,
+            "subtypes": subtypes,
         }));
     }
     let languages: Vec<Value> = ctx
@@ -125,7 +125,7 @@ async fn options(ctx: &AppContext) -> corlith_core::Result<Value> {
             { "name": "language", "operators": ["eq", "in"] },
         ],
         "limits": {
-            "max_bundles": corlith_listing::MAX_BUNDLES,
+            "max_subtypes": corlith_listing::MAX_SUBTYPES,
             "max_criteria": corlith_listing::MAX_CRITERIA,
             "max_depth": corlith_listing::MAX_DEPTH,
             "max_sorts": corlith_listing::MAX_SORTS,
@@ -256,12 +256,12 @@ pub async fn preview(
 ) -> Result<Json<Value>, HttpError> {
     admin(&principal, LISTINGS_ADMINISTER)?;
     let listing: Listing = input.parse()?;
-    // The definition's own problems and those against its bundles (not its page path: a
+    // The definition's own problems and those against its subtypes (not its page path: a
     // preview shows results).
     let mut problems = listing.problems();
     if LISTED_TYPES.contains(&listing.entity_type.as_str()) {
-        let bundles = ctx.bundles.list(&listing.entity_type).await?;
-        problems = listing.problems_against(&bundles);
+        let subtypes = ctx.subtypes.list(&listing.entity_type).await?;
+        problems = listing.problems_against(&subtypes);
     } else {
         problems.add("entity_type", msg!("admin-listings-type-not-covered"));
     }
@@ -302,7 +302,7 @@ pub async fn preview(
             json!({
                 "id": item.id,
                 "title": item.title,
-                "bundle": item.bundle,
+                "subtype": item.subtype,
                 "published": item.status,
                 "langcode": item.langcode,
                 "created_at": item.created_at,

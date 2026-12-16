@@ -12,7 +12,7 @@ use corlith_db::Db;
 use corlith_db::Timestamp;
 use corlith_db::sea_query::{Expr, ExprTrait, Query};
 use corlith_entity::FormattedText;
-use corlith_entity::{Bundle, Cardinality, Entity, FieldDefinition};
+use corlith_entity::{Cardinality, Entity, FieldDefinition, Subtype};
 use corlith_kernel::editorial::schedule::{self, Action};
 use corlith_kernel::editorial::working::{self, Draft, Subject};
 use corlith_kernel::editorial::{PUBLISHING_SCHEDULE, SCHEDULES, WORKING_COPIES};
@@ -185,11 +185,11 @@ fn refused_on<T: std::fmt::Debug>(result: &Result<T, Error>, field: &str) -> boo
 }
 
 /// `story`: an image, a composition, formatted text and a plain `secret`.
-async fn stories(ctx: &AppContext) -> Bundle {
+async fn stories(ctx: &AppContext) -> Subtype {
     ctx.entity_access
-        .create_bundle(
+        .create_subtype(
             &Actor::operator(),
-            Bundle::new(name("content"), name("story"), "Story")
+            Subtype::new(name("content"), name("story"), "Story")
                 .with_field(FieldDefinition::new(name("image"), "Image", name("image")))
                 .with_field(FieldDefinition::new(
                     name("body"),
@@ -204,7 +204,7 @@ async fn stories(ctx: &AppContext) -> Bundle {
                 .with_field(FieldDefinition::new(name("secret"), "Secret", name("text"))),
         )
         .await
-        .expect("bundle")
+        .expect("subtype")
 }
 
 /// An editor of stories who may upload and write basic text: what the content editor needs.
@@ -252,7 +252,7 @@ fn hide(ctx: &AppContext, hidden: &'static [&'static str]) {
 fn new_story() -> Subject {
     Subject::New {
         entity_type: name("content"),
-        bundle: name("story"),
+        subtype: name("story"),
     }
 }
 
@@ -281,7 +281,7 @@ async fn insert_copy(ctx: &AppContext, who: &Principal, subject_key: &str, data:
                     "account_id",
                     "subject",
                     "entity_type",
-                    "bundle",
+                    "subtype",
                     "entity_id",
                     "base_revision",
                     "entry_form",
@@ -321,7 +321,7 @@ async fn insert_copy(ctx: &AppContext, who: &Principal, subject_key: &str, data:
 async fn c1_a_working_copy_passes_the_same_author_checks_as_a_save(db: Db) {
     let app = app(db).await;
     let ctx = app.context();
-    let bundle = stories(ctx).await;
+    let subtype = stories(ctx).await;
     let owner = writer(ctx, "owner").await;
     let author = writer(ctx, "author").await;
     let private = upload(ctx, &owner, Visibility::Private).await;
@@ -411,7 +411,7 @@ async fn c1_a_working_copy_passes_the_same_author_checks_as_a_save(db: Db) {
     files.insert(own.id.to_string(), json!({ "id": own.id }));
     let kept = ctx
         .media
-        .previewable(ctx, &author, &bundle, None, files)
+        .previewable(ctx, &author, &subtype, None, files)
         .await
         .expect("held");
     assert!(
@@ -431,18 +431,18 @@ async fn c2_every_item_of_a_multi_valued_composition_gets_the_author_checks(db: 
     let app = app(db).await;
     let ctx = app.context();
     stories(ctx).await;
-    let bundle = ctx
+    let subtype = ctx
         .entity_access
-        .create_bundle(
+        .create_subtype(
             &Actor::operator(),
-            Bundle::new(name("content"), name("leaflet"), "Leaflet").with_field(
+            Subtype::new(name("content"), name("leaflet"), "Leaflet").with_field(
                 FieldDefinition::new(name("body"), "Body", name("composition"))
                     .cardinality(Cardinality::Unlimited)
                     .settings(json!({ "format": "rich" })),
             ),
         )
         .await
-        .expect("bundle");
+        .expect("subtype");
     let owner = writer(ctx, "owner").await;
     let hidden = ctx
         .entity_access
@@ -523,7 +523,7 @@ async fn c2_every_item_of_a_multi_valued_composition_gets_the_author_checks(db: 
     // Values shown keep only the embeds the viewer may view, in every item.
     let mut shown = fields(json!({ "body": [paragraph.clone(), embed(hidden.id)] }));
     let anonymous = principal(ctx, None).await;
-    corlith_kernel::composition::viewable_embeds(ctx, &anonymous, &bundle, &mut shown)
+    corlith_kernel::composition::viewable_embeds(ctx, &anonymous, &subtype, &mut shown)
         .await
         .expect("cut");
     assert!(
@@ -1062,7 +1062,7 @@ async fn c6_a_publish_schedule_publishes_only_what_its_scheduler_decided(db: Db)
 async fn c7_an_embed_does_not_pin_an_item_against_deletion(db: Db) {
     let app = app(db).await;
     let ctx = app.context();
-    let bundle = stories(ctx).await;
+    let subtype = stories(ctx).await;
     role(
         ctx,
         "owner",
@@ -1118,7 +1118,7 @@ async fn c7_an_embed_does_not_pin_an_item_against_deletion(db: Db) {
         .await
         .expect("a dangling embed kept as stored does not block a save");
     let mut shown = ctx.entities.get_raw(pin.id).await.expect("draft").fields;
-    corlith_kernel::composition::viewable_embeds(ctx, &bob, &bundle, &mut shown)
+    corlith_kernel::composition::viewable_embeds(ctx, &bob, &subtype, &mut shown)
         .await
         .expect("cut");
     assert!(
@@ -1187,7 +1187,7 @@ async fn c8_a_preview_renders_text_without_the_shared_cache(db: Db) {
 async fn c10_present_handlers_are_told_a_preview_is_one(db: Db) {
     let app = app(db).await;
     let ctx = app.context();
-    let bundle = stories(ctx).await;
+    let subtype = stories(ctx).await;
     let alice = writer(ctx, "alice").await;
     let item = ctx
         .entity_access
@@ -1218,16 +1218,16 @@ async fn c10_present_handlers_are_told_a_preview_is_one(db: Db) {
     );
     let visible = ctx
         .display
-        .visible_fields(&alice, &item, &bundle)
+        .visible_fields(&alice, &item, &subtype)
         .await
         .expect("visible");
     ctx.display
-        .render(ctx, &alice, &item, &bundle, "full", &visible)
+        .render(ctx, &alice, &item, &subtype, "full", &visible)
         .await
         .expect("rendered");
     corlith_kernel::display::as_preview(
         ctx.display
-            .render(ctx, &alice, &item, &bundle, "full", &visible),
+            .render(ctx, &alice, &item, &subtype, "full", &visible),
     )
     .await
     .expect("previewed");
@@ -1331,7 +1331,7 @@ async fn c9_working_copies_go_with_their_account(db: Db) {
 async fn c14_prepare_form_handlers_get_no_hidden_field(db: Db) {
     let app = app(db).await;
     let ctx = app.context();
-    let bundle = stories(ctx).await;
+    let subtype = stories(ctx).await;
     hide(ctx, &["secret"]);
     let admin = administrator(ctx, "root").await;
     let editor = writer(ctx, "editor").await;
@@ -1363,7 +1363,7 @@ async fn c14_prepare_form_handlers_get_no_hidden_field(db: Db) {
         }),
     );
     ctx.display
-        .offer(&editor, &bundle, Some(&item), "default")
+        .offer(&editor, &subtype, Some(&item), "default")
         .await
         .expect("offered");
     let seen = seen.lock().expect("lock").clone();

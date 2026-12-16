@@ -12,7 +12,7 @@ use corlith_http::session::Session;
 use corlith_http::{HttpError, Inertia, Props};
 use corlith_kernel::governance::api_tokens::{self, API_TOKENS_OWN, NewToken};
 use corlith_kernel::{AppContext, Input, Principal};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::permissions::ADMIN_ACCESS;
@@ -27,12 +27,6 @@ pub const LISTED: u64 = 200;
 pub use crate::config::wrong_password;
 
 /// A permission the token's scope may name: one the account holds.
-#[derive(Debug, Serialize)]
-struct ScopeChoice {
-    id: String,
-    title: String,
-}
-
 /// The page's props, with `created` the token just made (once).
 async fn render(
     ctx: &AppContext,
@@ -44,15 +38,12 @@ async fn render(
     let user = principal.user_id().ok_or(Error::Unauthenticated)?;
     let (tokens, _) = api_tokens::list(ctx, Some(user), 0, LISTED).await?;
     let now = chrono::Utc::now();
-    let mut scopes: Vec<ScopeChoice> = ctx
+    let mut scopes: Vec<crate::permissions::PermissionName> = ctx
         .permissions
         .all()
-        .into_iter()
+        .iter()
         .filter(|permission| principal.can(&permission.id))
-        .map(|permission| ScopeChoice {
-            id: permission.id,
-            title: permission.title.current(),
-        })
+        .map(crate::permissions::PermissionName::of)
         .collect();
     scopes.sort_by(|a, b| a.id.cmp(&b.id));
     // A new token's text is a credential: kept encrypted in the browser's history, whose key

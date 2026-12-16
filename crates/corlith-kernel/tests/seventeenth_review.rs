@@ -7,7 +7,7 @@ use std::net::{IpAddr, Ipv4Addr};
 use corlith_auth::{NewRole, NewUser, Principal, User};
 use corlith_core::{Error, MachineName, ValidationErrors};
 use corlith_db::Db;
-use corlith_entity::{Bundle, Entity, FieldDefinition, overlay_document};
+use corlith_entity::{Entity, FieldDefinition, Subtype, overlay_document};
 use corlith_kernel::governance::{self, Actor, Bearer, Origin, STEP_UP_FIELD};
 use corlith_kernel::language::interface::change_override;
 use corlith_kernel::language::{self, Direction, Language, LanguageSettings};
@@ -442,7 +442,7 @@ async fn overlays_of_a_removed_language_do_not_return_with_it(db: Db) {
 // ---------------------------------------------------------------------------------------
 // H8: reverting after unstaging
 
-fn editorial(bundles: &[&str]) -> StageSet {
+fn editorial(subtypes: &[&str]) -> StageSet {
     serde_json::from_value(json!({
         "name": "editorial",
         "label": "Editorial review",
@@ -456,7 +456,7 @@ fn editorial(bundles: &[&str]) -> StageSet {
             { "name": "submit", "label": "Submit", "from": ["draft"], "to": "in_review" },
             { "name": "publish", "label": "Publish", "from": ["in_review"], "to": "published" }
         ],
-        "bundles": bundles
+        "subtypes": subtypes
     }))
     .expect("a stage set")
 }
@@ -493,13 +493,13 @@ async fn g1_a_revision_never_published_is_not_reverted_into_the_row_after_unstag
     let app = app(db).await;
     let ctx = app.context();
     ctx.entity_access
-        .create_bundle(
+        .create_subtype(
             &Actor::operator(),
-            Bundle::new(name("content"), name("report"), "Report")
+            Subtype::new(name("content"), name("report"), "Report")
                 .with_field(FieldDefinition::new(name("body"), "Body", name("text"))),
         )
         .await
-        .expect("bundle");
+        .expect("subtype");
     stages::config::save(ctx, &Actor::operator(), editorial(&["report"]), true)
         .await
         .expect("stage set");

@@ -9,8 +9,8 @@ use corlith_core::{Error, handler_fn};
 use corlith_db::sea_query::{Expr, ExprTrait, Query};
 use corlith_db::{Db, Timestamp};
 use corlith_entity::{
-    Bundle, Cardinality, Entity, EntityData, EntityHook, FieldDefinition, MAX_REFERENCE_CASCADE,
-    NewEntity, RevisionMeta,
+    Cardinality, Entity, EntityData, EntityHook, FieldDefinition, MAX_REFERENCE_CASCADE, NewEntity,
+    RevisionMeta, Subtype,
 };
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -27,9 +27,9 @@ fn reference(field: &str, target: &str, policy: Option<&str>) -> FieldDefinition
 /// `see` (single, set_null).
 async fn notes(db: Db) -> Fixture {
     let f = fixture(db).await;
-    f.bundles
+    f.subtypes
         .create(
-            Bundle::new(name("content"), name("note"), "Note")
+            Subtype::new(name("content"), name("note"), "Note")
                 .with_field(reference("about", "content", None))
                 .with_field(
                     reference("tags", "term", Some("set_null")).cardinality(Cardinality::Unlimited),
@@ -38,7 +38,7 @@ async fn notes(db: Db) -> Fixture {
                 .with_field(reference("see", "content", Some("set_null"))),
         )
         .await
-        .expect("bundle");
+        .expect("subtype");
     f
 }
 
@@ -80,7 +80,7 @@ async fn restrict_is_the_default_and_the_index_follows_saves(db: Db) {
     assert_eq!(found[0].source_id, referrer.id);
     assert_eq!(found[0].field.as_str(), "about");
     assert_eq!(
-        (found[0].entity_type.as_str(), found[0].bundle.as_str()),
+        (found[0].entity_type.as_str(), found[0].subtype.as_str()),
         ("content", "note")
     );
     assert_eq!(found[0].delta, 0);
@@ -150,7 +150,7 @@ async fn set_null_detaches_through_the_save_pipeline(db: Db) {
         .collect();
     assert_eq!(deltas, [0, 2], "multi-valued fields index every position");
 
-    let presaves = f.record(&EntityHook::Presave.for_bundle(&name("content"), &name("note")));
+    let presaves = f.record(&EntityHook::Presave.for_subtype(&name("content"), &name("note")));
     let updates = f.record(EntityHook::Updated.name());
     let deleted = f.record(EntityHook::Deleted.name());
     f.entities.delete(t1.id).await.expect("deleted");
@@ -198,13 +198,13 @@ async fn set_null_detaches_through_the_save_pipeline(db: Db) {
 #[corlith_db::test]
 async fn set_null_that_would_leave_a_referrer_invalid_refuses_the_delete(db: Db) {
     let f = fixture(db).await;
-    f.bundles
+    f.subtypes
         .create(
-            Bundle::new(name("content"), name("strict"), "Strict")
+            Subtype::new(name("content"), name("strict"), "Strict")
                 .with_field(reference("topic", "term", Some("set_null")).required(true)),
         )
         .await
-        .expect("bundle");
+        .expect("subtype");
     let topic = term(&f, "topic").await;
     let strict = f
         .create(
@@ -295,7 +295,7 @@ async fn a_veto_or_restrict_anywhere_in_the_cascade_aborts_everything(db: Db) {
         .expect("updated");
 
     f.hooks.register(
-        EntityHook::Predelete.for_bundle(&name("content"), &name("note")),
+        EntityHook::Predelete.for_subtype(&name("content"), &name("note")),
         "guard",
         0,
         handler_fn(|payload: Value| async move {
@@ -368,7 +368,7 @@ async fn large_fan_out_and_the_cascade_bound(db: Db) {
     insert.into_table("entities").columns([
         "id",
         "entity_type",
-        "bundle",
+        "subtype",
         "title",
         "title_folded",
         "langcode",
@@ -443,7 +443,7 @@ async fn rebuild_restores_a_lost_index_and_removed_fields_drop_their_rows(db: Db
         1
     );
 
-    f.bundles
+    f.subtypes
         .remove_field(&name("content"), &name("note"), &name("about"))
         .await
         .expect("removed");
@@ -469,7 +469,7 @@ async fn a_reference_created_while_its_target_is_deleted_never_dangles(db: Db) {
     let deleter = f.entities.clone();
     let target_id = target.id;
     f.hooks.register(
-        EntityHook::Validate.for_bundle(&name("content"), &name("note")),
+        EntityHook::Validate.for_subtype(&name("content"), &name("note")),
         "racer",
         0,
         handler_fn(move |payload: Value| {
@@ -504,7 +504,7 @@ async fn a_reference_created_while_its_target_is_deleted_never_dangles(db: Db) {
     let created = Arc::new(Mutex::new(None));
     let slot = Arc::clone(&created);
     f.hooks.register(
-        EntityHook::Predelete.for_bundle(&name("content"), &name("article")),
+        EntityHook::Predelete.for_subtype(&name("content"), &name("article")),
         "sneaky",
         0,
         handler_fn(move |payload: Value| {
@@ -588,7 +588,7 @@ async fn cascades_carry_the_deleters_context_to_every_predelete(db: Db) {
 
     let f = notes(db).await;
     // Terms that disappear with the article they describe: a cascade across entity types.
-    f.bundles
+    f.subtypes
         .add_field(
             &name("term"),
             &name("tags"),

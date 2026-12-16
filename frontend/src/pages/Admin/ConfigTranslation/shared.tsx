@@ -10,8 +10,8 @@ import type { ConfigTranslationLanguage } from "../../../types/contract";
 /** The message id naming a family of configuration documents (the first segment of their names). */
 export function familyMessage(family: string) {
   switch (family) {
-    case "bundle":
-      return "admin-config-translation-family-bundle" as const;
+    case "subtype":
+      return "admin-config-translation-family-subtype" as const;
     case "menu":
       return "admin-config-translation-family-menu" as const;
     case "listing":

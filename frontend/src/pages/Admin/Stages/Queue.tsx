@@ -42,7 +42,7 @@ export default function StagesQueue({ items }: StagesQueueProps) {
               </>
             ),
           },
-          { key: "bundle", header: t("admin-stages-content-type"), render: (row) => row.bundle },
+          { key: "subtype", header: t("admin-stages-content-type"), render: (row) => row.subtype },
           {
             key: "stage",
             header: t("admin-content-stage"),

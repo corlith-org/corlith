@@ -14,18 +14,18 @@ async fn documents_are_read_in_a_language(db: Db) {
     let config = &fixture.config;
     config
         .set(
-            &overlay_document("fr", "bundle.content.article"),
+            &overlay_document("fr", "subtype.content.article"),
             &json!({ "texts": { "label": "Article (fr)", "fields.body.label": "Corps", "name": "pirate" } }),
         )
         .await
         .expect("overlay");
     let original = config
-        .get("bundle.content.article")
+        .get("subtype.content.article")
         .await
         .expect("read")
         .expect("original");
     let shown = config
-        .get_in("bundle.content.article", Some("fr"))
+        .get_in("subtype.content.article", Some("fr"))
         .await
         .expect("read")
         .expect("shown");
@@ -42,53 +42,53 @@ async fn documents_are_read_in_a_language(db: Db) {
     // Another language, no language and a missing document.
     assert_eq!(
         config
-            .get_in("bundle.content.article", Some("de"))
+            .get_in("subtype.content.article", Some("de"))
             .await
             .expect("read"),
         Some(original.clone())
     );
     assert_eq!(
         config
-            .get_in("bundle.content.article", None)
+            .get_in("subtype.content.article", None)
             .await
             .expect("read"),
         Some(original.clone())
     );
     assert_eq!(
         config
-            .get_in("bundle.content.nope", Some("fr"))
+            .get_in("subtype.content.nope", Some("fr"))
             .await
             .expect("read"),
         None
     );
     // Lists apply each document's own overlay.
     let listed = config
-        .list_in("bundle.content.", Some("fr"))
+        .list_in("subtype.content.", Some("fr"))
         .await
         .expect("list");
-    assert_eq!(listed["bundle.content.article"]["label"], "Article (fr)");
+    assert_eq!(listed["subtype.content.article"]["label"], "Article (fr)");
     assert_eq!(
-        listed["bundle.content.page"]["label"],
+        listed["subtype.content.page"]["label"],
         config
-            .get("bundle.content.page")
+            .get("subtype.content.page")
             .await
             .expect("read")
             .expect("page")["label"]
     );
     assert!(!listed.keys().any(|key| key.starts_with(OVERLAY_PREFIX)));
     // Typed reads.
-    let bundle = fixture
-        .bundles
+    let subtype = fixture
+        .subtypes
         .get_in(&name("content"), &name("article"), Some("fr"))
         .await
-        .expect("bundle");
-    assert_eq!(bundle.label, "Article (fr)");
+        .expect("subtype");
+    assert_eq!(subtype.label, "Article (fr)");
     assert_eq!(
         fixture
-            .bundles
+            .subtypes
             .get(&name("content"), &name("article"))
             .await
-            .expect("bundle")
+            .expect("subtype")
             .label,
         original["label"].as_str().expect("label")
     );
@@ -99,7 +99,7 @@ async fn a_malformed_overlay_is_ignored(db: Db) {
     let fixture = fixture(db).await;
     let config = &fixture.config;
     let original = config
-        .get("bundle.content.article")
+        .get("subtype.content.article")
         .await
         .expect("read")
         .expect("original");
@@ -110,12 +110,12 @@ async fn a_malformed_overlay_is_ignored(db: Db) {
         json!({ "texts": { "label": "a\u{202e}b" } }),
     ] {
         config
-            .set(&overlay_document("fr", "bundle.content.article"), &overlay)
+            .set(&overlay_document("fr", "subtype.content.article"), &overlay)
             .await
             .expect("stored directly");
         assert_eq!(
             config
-                .get_in("bundle.content.article", Some("fr"))
+                .get_in("subtype.content.article", Some("fr"))
                 .await
                 .expect("read"),
             Some(original.clone()),
@@ -129,11 +129,11 @@ async fn overlays_are_checked_as_configuration(db: Db) {
     let fixture = fixture(db).await;
     let config = &fixture.config;
     let original = config
-        .get("bundle.content.article")
+        .get("subtype.content.article")
         .await
         .expect("read")
         .expect("original");
-    let name = overlay_document("fr", "bundle.content.article");
+    let name = overlay_document("fr", "subtype.content.article");
     assert!(
         config
             .overlay_problems(

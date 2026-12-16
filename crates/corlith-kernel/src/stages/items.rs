@@ -164,7 +164,7 @@ pub struct HistoryEntry {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct QueueItem {
     pub id: Uuid,
-    pub bundle: MachineName,
+    pub subtype: MachineName,
     pub title: String,
     pub langcode: String,
     pub translation_of: Option<Uuid>,
@@ -675,12 +675,12 @@ impl EntityAccess {
             return Err(newer_version_hidden());
         }
         let latest = self.entity_service().latest(&stored).await?;
-        let bundle = self
+        let subtype = self
             .entity_service()
-            .bundles()
-            .get(&stored.entity_type, &stored.bundle)
+            .subtypes()
+            .get(&stored.entity_type, &stored.subtype)
             .await?;
-        let hidden = self.hidden_fields(principal, &stored, &bundle).await?;
+        let hidden = self.hidden_fields(principal, &stored, &subtype).await?;
         let mut data = latest.data();
         crate::access::merge_edit(&mut data, edit, &hidden);
         let changes = data.title != latest.title || !same_values(&data.fields, &latest.fields);
@@ -769,7 +769,7 @@ impl EntityAccess {
                 let placeholder = Entity {
                     id: Uuid::nil(),
                     entity_type: new.entity_type.clone(),
-                    bundle: new.bundle.clone(),
+                    subtype: new.subtype.clone(),
                     title: String::new(),
                     status: false,
                     owner_id: principal.user_id(),
@@ -957,12 +957,12 @@ impl EntityAccess {
                 })
                 .map(|stage| stage.name.to_string())
                 .collect();
-            if waiting.is_empty() || set.bundles.is_empty() {
+            if waiting.is_empty() || set.subtypes.is_empty() {
                 continue;
             }
             let query = EntityQuery::new(MachineName::new(super::STAGED_TYPE)?)
                 .every_row()
-                .bundles(set.bundles.iter().cloned())
+                .subtypes(set.subtypes.iter().cloned())
                 .restrict(Restriction::AnyOf(vec![
                     Restriction::PendingStages(waiting.clone()),
                     Restriction::AllOf(vec![
@@ -1004,7 +1004,7 @@ impl EntityAccess {
                 }
                 queue.push(QueueItem {
                     id: stored.id,
-                    bundle: stored.bundle.clone(),
+                    subtype: stored.subtype.clone(),
                     title,
                     langcode: stored.langcode.clone(),
                     translation_of: stored.translation_of,
@@ -1122,7 +1122,7 @@ mod tests {
             parent = id;
         }
         let mut stored: Entity = serde_json::from_value(json!({
-            "id": Uuid::nil(), "entity_type": "content", "bundle": "report", "title": "Live",
+            "id": Uuid::nil(), "entity_type": "content", "subtype": "report", "title": "Live",
             "status": true, "owner_id": null, "langcode": "en", "fields": {},
             "revision_id": current, "created_at": chrono::Utc::now(),
             "updated_at": chrono::Utc::now(), "stage": "published",

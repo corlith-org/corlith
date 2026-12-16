@@ -11,7 +11,7 @@ use corlith_auth::{NewRole, NewUser, Principal, User};
 use corlith_core::{Error, MachineName, Settings, handler_fn};
 use corlith_db::Db;
 use corlith_display::tree::{Node, ShownPart};
-use corlith_entity::{Bundle, Entity, EntityData, FieldDefinition, NewEntity, RevisionMeta};
+use corlith_entity::{Entity, EntityData, FieldDefinition, NewEntity, RevisionMeta, Subtype};
 use corlith_kernel::governance::{self, Actor};
 use corlith_kernel::media::NewUpload;
 use corlith_kernel::{App, AppBuilder, AppContext, EntityEdit};
@@ -136,10 +136,10 @@ async fn principal(ctx: &AppContext, user: Option<&User>) -> Principal {
         .expect("principal")
 }
 
-/// A `page` bundle with a composition `body` (format `basic`) and a `notes` composition
+/// A `page` subtype with a composition `body` (format `basic`) and a `notes` composition
 /// whose format is `plain` (no marks).
-async fn pages(ctx: &AppContext) -> Bundle {
-    let bundle = Bundle::new(name("content"), name("feature"), "Feature")
+async fn pages(ctx: &AppContext) -> Subtype {
+    let subtype = Subtype::new(name("content"), name("feature"), "Feature")
         .with_field(FieldDefinition::new(
             name("body"),
             "Body",
@@ -154,9 +154,9 @@ async fn pages(ctx: &AppContext) -> Bundle {
                 .settings(json!({ "format": "rich" })),
         );
     ctx.entity_access
-        .create_bundle(&Actor::operator(), bundle)
+        .create_subtype(&Actor::operator(), subtype)
         .await
-        .expect("bundle")
+        .expect("subtype")
 }
 
 /// An editor of pages (own and any), viewing published content, writing `basic`.
@@ -277,7 +277,7 @@ async fn unknown_kinds_attributes_oversized_and_deep_values_are_refused(db: Db) 
 async fn markup_smuggled_through_attributes_or_text_never_becomes_markup(db: Db) {
     let app = app(db).await;
     let ctx = app.context();
-    let bundle = pages(ctx).await;
+    let subtype = pages(ctx).await;
     let alice = editor(ctx, "alice").await;
     let alice = principal(ctx, Some(&alice)).await;
     // Dangerous links are refused, wherever they sit.
@@ -317,12 +317,12 @@ async fn markup_smuggled_through_attributes_or_text_never_becomes_markup(db: Db)
     let shown = ctx.entities.get(item.id).await.expect("loads");
     let visible = ctx
         .display
-        .visible_fields(&anonymous, &shown, &bundle)
+        .visible_fields(&anonymous, &shown, &subtype)
         .await
         .expect("visible");
     let tree = ctx
         .display
-        .render(ctx, &anonymous, &shown, &bundle, "full", &visible)
+        .render(ctx, &anonymous, &shown, &subtype, "full", &visible)
         .await
         .expect("tree");
     let json = serde_json::to_string(&tree).expect("json");
@@ -575,10 +575,10 @@ async fn files_in_parts_follow_the_writer_rule_and_are_tracked(db: Db) {
     let media = ctx
         .media
         .page_media(
-            &ctx.bundles
+            &ctx.subtypes
                 .get(&name("content"), &name("feature"))
                 .await
-                .expect("bundle"),
+                .expect("subtype"),
             &page.fields,
         )
         .await
@@ -676,7 +676,7 @@ async fn marks_links_and_writing_follow_the_fields_text_format(db: Db) {
 async fn embedded_items_are_indexed_protected_and_resolved_per_viewer(db: Db) {
     let app = app(db).await;
     let ctx = app.context();
-    let bundle = pages(ctx).await;
+    let subtype = pages(ctx).await;
     let alice = editor(ctx, "alice").await;
     let alice_principal = principal(ctx, Some(&alice)).await;
     let public = create(
@@ -720,12 +720,12 @@ async fn embedded_items_are_indexed_protected_and_resolved_per_viewer(db: Db) {
     let loaded = ctx.entities.get(host.id).await.expect("loads");
     let visible = ctx
         .display
-        .visible_fields(&anonymous, &loaded, &bundle)
+        .visible_fields(&anonymous, &loaded, &subtype)
         .await
         .expect("visible");
     let tree = ctx
         .display
-        .render(ctx, &anonymous, &loaded, &bundle, "full", &visible)
+        .render(ctx, &anonymous, &loaded, &subtype, "full", &visible)
         .await
         .expect("tree");
     let items: Vec<(Uuid, String)> = tree
@@ -749,7 +749,7 @@ async fn embedded_items_are_indexed_protected_and_resolved_per_viewer(db: Db) {
     corlith_kernel::composition::viewable_embeds(
         ctx,
         &anonymous,
-        &bundle,
+        &subtype,
         &mut fields_for_anonymous,
     )
     .await

@@ -15,7 +15,7 @@ use common::*;
 use corlith_core::settings::Registration;
 use corlith_core::{HookBus, handler_fn};
 use corlith_db::Db;
-use corlith_entity::{Bundle, FieldDefinition};
+use corlith_entity::{FieldDefinition, Subtype};
 use corlith_http::testing::{TestClient, TestResponse};
 use corlith_jobs::testing::InlineRunner;
 use corlith_kernel::governance::Actor;
@@ -141,7 +141,7 @@ async fn editor(app: &App, username: &str) -> TestClient {
     let roles = ctx.roles.list().await.expect("roles");
     if !roles.iter().any(|role| role.name == "media_editor") {
         if ctx
-            .bundles
+            .subtypes
             .get(&name("content"), &name("album"))
             .await
             .is_err()
@@ -166,12 +166,12 @@ async fn editor(app: &App, username: &str) -> TestClient {
 }
 
 async fn albums(ctx: &AppContext) {
-    let bundle = Bundle::new(name("content"), name("album"), "Album")
+    let subtype = Subtype::new(name("content"), name("album"), "Album")
         .with_field(FieldDefinition::new(name("cover"), "Cover", name("image")));
     ctx.entity_access
-        .create_bundle(&Actor::operator(), bundle)
+        .create_subtype(&Actor::operator(), subtype)
         .await
-        .expect("bundle");
+        .expect("subtype");
 }
 
 fn file_id(response: &TestResponse) -> String {

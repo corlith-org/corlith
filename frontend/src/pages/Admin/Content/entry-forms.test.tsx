@@ -2,25 +2,25 @@ import { router } from "@inertiajs/react";
 import { screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
-import { bundle, entity, ENTITY_ID, entryForm, field, renderTree, summary, uploadRules } from "../../../test/fixtures";
+import { subtype, entity, ENTITY_ID, entryForm, field, renderTree, summary, uploadRules } from "../../../test/fixtures";
 import { renderPage, spyVisits, visit } from "../../../test/harness";
 import type { ContentFormProps } from "../../../types/contract";
 import ContentForm from "./Form";
 import ContentShow from "./Show";
 
-const STORY = bundle({
+const STORY = subtype({
   fields: [
     field({ name: "body", label: "Body", field_type: "long_text" }),
     field({ name: "secret", label: "Secret", field_type: "text" }),
     field({ name: "mood", label: "Mood", field_type: "list", settings: { allowed_values: ["calm", "loud"] } }),
-    field({ name: "topic", label: "Topic", field_type: "entity_reference", settings: { target_type: "term", target_bundles: ["topics"] } }),
+    field({ name: "topic", label: "Topic", field_type: "entity_reference", settings: { target_type: "term", target_subtypes: ["topics"] } }),
   ],
 });
 
 function props(overrides: Partial<ContentFormProps> = {}): ContentFormProps {
   const offer = entryForm(STORY);
   return {
-    bundle: STORY,
+    subtype: STORY,
     entity: entity({ fields: { body: "Stored", secret: "kept", mood: "calm", topic: "t1" } }),
     entry_form: {
       ...offer,
@@ -74,7 +74,7 @@ describe("Admin/Content/Show", () => {
     const get = vi.spyOn(router, "get").mockImplementation(() => undefined);
     renderPage(ContentShow, {
       entity: summary(),
-      bundle: bundle(),
+      subtype: subtype(),
       presentation: "full",
       presentations: [{ name: "full" }, { name: "summary" }],
       display: renderTree(),
@@ -93,7 +93,7 @@ describe("Admin/Content/Show", () => {
   it("says when the presentation shows nothing to the user", () => {
     renderPage(ContentShow, {
       entity: summary(),
-      bundle: bundle(),
+      subtype: subtype(),
       presentation: "summary",
       presentations: [{ name: "summary" }],
       display: renderTree({ items: [] }),

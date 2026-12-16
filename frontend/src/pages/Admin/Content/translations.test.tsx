@@ -1,7 +1,7 @@
 import { screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
-import { bundle, entity, entryForm, field } from "../../../test/fixtures";
+import { subtype, entity, entryForm, field } from "../../../test/fixtures";
 import { renderPage, spyVisits, visit } from "../../../test/harness";
 import type { ContentFormProps, ContentTranslationsProps, TranslationFormState } from "../../../types/contract";
 import ContentForm from "./Form";
@@ -9,7 +9,7 @@ import ContentTranslations from "./Translations";
 
 const OVERVIEW: ContentTranslationsProps = {
   entity_type: "content",
-  item: { id: "item-1", title: "Hello", bundle: "article", language: "en" },
+  item: { id: "item-1", title: "Hello", subtype: "article", language: "en" },
   languages: [
     { code: "en", name: "English", enabled: true, original: true, translation: null, can_add: false },
     {
@@ -85,11 +85,11 @@ describe("Admin/Content/Translations", () => {
 });
 
 function translated(state: Partial<TranslationFormState> = {}): ContentFormProps {
-  const story = bundle({
+  const story = subtype({
     fields: [field({ name: "body", label: "Body", field_type: "long_text", per_language: true })],
   });
   return {
-    bundle: story,
+    subtype: story,
     entity: entity({ title: "Hello", fields: { body: "Hello there" } }),
     entry_form: entryForm(story),
     terms: {},

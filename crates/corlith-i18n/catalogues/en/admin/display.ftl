@@ -12,7 +12,7 @@ admin-display-remove-section = Remove section { $label }
 admin-display-new-section = New section
 admin-display-add-section = Add section
 
-## Index of a bundle's documents.
+## Index of a subtype's documents.
 admin-display-add-label = Add a presentation or entry form
 admin-display-kind = Kind
 admin-display-kind-presentation = Presentation (how items are shown)

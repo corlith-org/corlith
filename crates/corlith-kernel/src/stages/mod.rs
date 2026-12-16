@@ -7,7 +7,7 @@
 //!   generated permission [`move_permission`], optionally refused to the version's authors —
 //!   the **own-work rule** — and optionally needing a **note**), the content types assigned to
 //!   the set, and the moves schedules make. Checked alone on save and import ([`StageSet::problems`]),
-//!   against the site on save and import ([`config`]: bundles exist and are assigned once, no
+//!   against the site on save and import ([`config`]: subtypes exist and are assigned once, no
 //!   stage in use removed, no stage in use made live or not live, no content type with pending
 //!   versions unassigned), changed only through the authority gate, audited.
 //! * **The published flag stays the one source of truth for visibility.** A stage maps onto
@@ -61,7 +61,7 @@ pub const ITEM_MOVE: &str = "content.stage.move";
 pub const MAX_SETS: usize = 50;
 pub const MAX_STAGES: usize = 20;
 pub const MAX_MOVES: usize = 60;
-pub const MAX_BUNDLES: usize = 100;
+pub const MAX_SUBTYPES: usize = 100;
 pub const MAX_LABEL_CHARS: usize = 100;
 pub const MAX_DESCRIPTION_CHARS: usize = 1000;
 /// Longest note on a move.
@@ -125,9 +125,9 @@ pub struct StageSet {
     pub start: MachineName,
     #[serde(default)]
     pub moves: Vec<StageMove>,
-    /// The content types (bundles of `content`) whose items pass through these stages.
+    /// The content types (subtypes of `content`) whose items pass through these stages.
     #[serde(default)]
-    pub bundles: Vec<MachineName>,
+    pub subtypes: Vec<MachineName>,
     /// The move a publish schedule makes (into a live stage).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scheduled_publish: Option<MachineName>,
@@ -302,18 +302,18 @@ impl StageSet {
                 }
             }
         }
-        if self.bundles.len() > MAX_BUNDLES {
+        if self.subtypes.len() > MAX_SUBTYPES {
             errors.add(
-                "bundles",
-                msg!("kernel-stages-too-many-bundles", max = MAX_BUNDLES),
+                "subtypes",
+                msg!("kernel-stages-too-many-subtypes", max = MAX_SUBTYPES),
             );
         }
-        let mut bundles = BTreeSet::new();
-        for bundle in &self.bundles {
-            if !bundles.insert(bundle.as_str()) {
+        let mut subtypes = BTreeSet::new();
+        for subtype in &self.subtypes {
+            if !subtypes.insert(subtype.as_str()) {
                 errors.add(
-                    "bundles",
-                    msg!("kernel-stages-bundle-twice", bundle = bundle.as_str()),
+                    "subtypes",
+                    msg!("kernel-stages-subtype-twice", subtype = subtype.as_str()),
                 );
             }
         }
@@ -342,17 +342,17 @@ impl ConfigSchema for StageSetSchema {
     }
 
     /// The content types a set covers: a renamed one stays covered (sixteenth review G1).
-    fn rename_bundle(
+    fn rename_subtype(
         &self,
         name: &str,
         data: &Value,
-        rename: &corlith_entity::BundleRename,
+        rename: &corlith_entity::SubtypeRename,
     ) -> Option<(String, Value)> {
         if rename.entity_type.as_str() != STAGED_TYPE {
             return None;
         }
         rename
-            .in_list_at(data, "bundles")
+            .in_list_at(data, "subtypes")
             .map(|data| (name.to_owned(), data))
     }
 
@@ -540,11 +540,11 @@ impl StageService {
         Ok(sets)
     }
 
-    /// The set content type `bundle` of `entity_type` uses, if any.
-    pub async fn for_bundle(
+    /// The set content type `subtype` of `entity_type` uses, if any.
+    pub async fn for_subtype(
         &self,
         entity_type: &MachineName,
-        bundle: &MachineName,
+        subtype: &MachineName,
     ) -> Result<Option<StageSet>> {
         if entity_type.as_str() != STAGED_TYPE {
             return Ok(None);
@@ -553,7 +553,7 @@ impl StageService {
             .sets()
             .await?
             .into_iter()
-            .find(|set| set.bundles.contains(bundle)))
+            .find(|set| set.subtypes.contains(subtype)))
     }
 
     /// Set `name`, if stored.
@@ -680,7 +680,7 @@ async fn guard(service: &StageService, ticket: Option<Ticket>, payload: &Value) 
         })?),
     };
     let Some(set) = service
-        .for_bundle(&entity.entity_type, &entity.bundle)
+        .for_subtype(&entity.entity_type, &entity.subtype)
         .await?
     else {
         // An item with a pending version is staged whatever its type is called now: no save
@@ -760,7 +760,7 @@ mod tests {
                 { "name": "retire", "label": "Retire", "from": ["published"], "to": "retired",
                   "note_required": true }
             ],
-            "bundles": ["article"],
+            "subtypes": ["article"],
             "scheduled_publish": "publish",
             "scheduled_unpublish": "retire"
         }))
@@ -864,12 +864,12 @@ mod tests {
                 Box::new(|set| set.scheduled_unpublish = Some(name("publish"))),
             ),
             (
-                "bundles",
-                Box::new(|set| set.bundles = vec![name("a"), name("a")]),
+                "subtypes",
+                Box::new(|set| set.subtypes = vec![name("a"), name("a")]),
             ),
             (
-                "bundles",
-                Box::new(|set| set.bundles = (0..101).map(|i| name(&format!("b{i}"))).collect()),
+                "subtypes",
+                Box::new(|set| set.subtypes = (0..101).map(|i| name(&format!("b{i}"))).collect()),
             ),
             (
                 "moves",

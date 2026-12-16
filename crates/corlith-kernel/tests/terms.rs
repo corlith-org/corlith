@@ -1,5 +1,5 @@
 //! Term sets and terms at the kernel level, on every backend: terms as ordinary entities of a
-//! `term` bundle, the hierarchy checks (no cycles, bounded depth) on every save, whole-tree
+//! `term` subtype, the hierarchy checks (no cycles, bounded depth) on every save, whole-tree
 //! saves through the editor's own access, delete behaviour, typed new terms behind their
 //! permission, and the term page's listing restricted in the query.
 
@@ -8,7 +8,7 @@ use corlith_core::{Error, MachineName};
 use corlith_db::Db;
 use corlith_display::document::EffectiveComponent;
 use corlith_display::replies::FormOffer;
-use corlith_entity::{Bundle, Entity, EntityData, FieldDefinition, NewEntity, RevisionMeta};
+use corlith_entity::{Entity, EntityData, FieldDefinition, NewEntity, RevisionMeta, Subtype};
 use corlith_kernel::governance::{self, Actor};
 use corlith_kernel::terms::{
     self, MAX_DEPTH, PARENT_FIELD, TreeEntry, WEIGHT_FIELD, create_typed_terms,
@@ -77,7 +77,7 @@ async fn principal(ctx: &AppContext, user: Option<&User>) -> Principal {
         .expect("principal")
 }
 
-async fn topics(ctx: &AppContext) -> Bundle {
+async fn topics(ctx: &AppContext) -> Subtype {
     terms::create_set(
         ctx,
         &Actor::operator(),
@@ -311,14 +311,14 @@ async fn deleting_a_parent_moves_its_children_up_and_referenced_terms_follow_the
     let parent = term(ctx, "Parent", None).await;
     let child = term(ctx, "Child", Some(&parent)).await;
     // Content that references the parent with the default policy keeps it from being deleted.
-    let articles = Bundle::new(name("content"), name("story"), "Story").with_field(
+    let articles = Subtype::new(name("content"), name("story"), "Story").with_field(
         FieldDefinition::new(name("topic"), "Topic", name("entity_reference"))
-            .settings(json!({ "target_type": "term", "target_bundles": ["topics"] })),
+            .settings(json!({ "target_type": "term", "target_subtypes": ["topics"] })),
     );
     ctx.entity_access
-        .create_bundle(&Actor::operator(), articles)
+        .create_subtype(&Actor::operator(), articles)
         .await
-        .expect("bundle");
+        .expect("subtype");
     let mut data = EntityData::new("Story").published(true);
     data.fields
         .insert("topic".to_owned(), json!(parent.id.to_string()));
@@ -364,16 +364,16 @@ async fn typed_new_terms_need_the_sets_create_permission(db: Db) {
     let ctx = app.context();
     topics(ctx).await;
     let existing = term(ctx, "Rust", None).await;
-    let stories = Bundle::new(name("content"), name("story"), "Story").with_field(
+    let stories = Subtype::new(name("content"), name("story"), "Story").with_field(
         FieldDefinition::new(name("topic"), "Topic", name("entity_reference"))
             .cardinality(corlith_entity::Cardinality::Unlimited)
-            .settings(json!({ "target_type": "term", "target_bundles": ["topics"] })),
+            .settings(json!({ "target_type": "term", "target_subtypes": ["topics"] })),
     );
     let stories = ctx
         .entity_access
-        .create_bundle(&Actor::operator(), stories)
+        .create_subtype(&Actor::operator(), stories)
         .await
-        .expect("bundle");
+        .expect("subtype");
     role(
         ctx,
         "writer",
@@ -497,15 +497,15 @@ async fn term_pages_list_and_count_only_what_the_visitor_may_view(db: Db) {
     let ctx = app.context();
     topics(ctx).await;
     let topic = term(ctx, "Rust", None).await;
-    let stories = Bundle::new(name("content"), name("story"), "Story").with_field(
+    let stories = Subtype::new(name("content"), name("story"), "Story").with_field(
         FieldDefinition::new(name("topic"), "Topic", name("entity_reference"))
             .cardinality(corlith_entity::Cardinality::Unlimited)
-            .settings(json!({ "target_type": "term", "target_bundles": ["topics"] })),
+            .settings(json!({ "target_type": "term", "target_subtypes": ["topics"] })),
     );
     ctx.entity_access
-        .create_bundle(&Actor::operator(), stories)
+        .create_subtype(&Actor::operator(), stories)
         .await
-        .expect("bundle");
+        .expect("subtype");
     for (title, published) in [("One", true), ("Two", true), ("Secret draft", false)] {
         let mut data = EntityData::new(title).published(published);
         data.fields

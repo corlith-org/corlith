@@ -78,7 +78,7 @@ impl FieldType for CompositionField {
                         id,
                         ReferenceTarget {
                             entity_type: entity_type.clone(),
-                            bundles: Vec::new(),
+                            subtypes: Vec::new(),
                         },
                     )
                 })

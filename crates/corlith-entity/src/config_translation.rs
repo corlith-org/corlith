@@ -27,7 +27,7 @@ use corlith_db::sqlx::types::Json;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::config::{BundleRename, ConfigStore, validate_config_name};
+use crate::config::{ConfigStore, SubtypeRename, validate_config_name};
 
 /// The name prefix of overlay documents.
 pub const OVERLAY_PREFIX: &str = "config_translation.";
@@ -432,11 +432,11 @@ impl crate::ConfigSchema for OverlaySchema {
 
     /// Overlays move with the documents they translate, which the store knows only after
     /// every schema has answered (`ConfigStore::carry_overlays`).
-    fn rename_bundle(
+    fn rename_subtype(
         &self,
         _name: &str,
         _data: &Value,
-        _rename: &BundleRename,
+        _rename: &SubtypeRename,
     ) -> Option<(String, Value)> {
         None
     }
@@ -593,29 +593,48 @@ impl ConfigStore {
         Ok(documents)
     }
 
-    /// Inside a bundle rename, after every schema rewrote its documents (`rewritten`, by their
+    /// Inside a subtype rename, after every schema rewrote its documents (`rewritten`, by their
     /// old names): move each overlay to the name of the document it translates — the new name
-    /// of a rewritten document, or the original's name with the bundle renamed in it (a
-    /// bundle's own document, moved by the bundle store) — and give its texts the keys the
+    /// of a rewritten document, or the original's name with the subtype renamed in it (a
+    /// subtype's own document, moved by the subtype store) — and give its texts the keys the
     /// rewritten document has for the same locations ([`remap_keys`]). Returns the overlays
     /// written.
     pub(crate) async fn carry_overlays(
         &self,
-        rename: &BundleRename,
+        rename: &SubtypeRename,
         rewritten: &BTreeMap<String, Rewritten>,
     ) -> Result<Vec<String>> {
         let mut written = Vec::new();
-        for (name, data) in self.list(OVERLAY_PREFIX).await? {
+        let target_of = |original: &str| match rewritten.get(original) {
+            Some(rewrite) => rewrite.name.clone(),
+            None => rename
+                .in_name(original)
+                .unwrap_or_else(|| original.to_owned()),
+        };
+        let overlays = self.list(OVERLAY_PREFIX).await?;
+        // The renamed subtype's new name was nobody's (a rename onto an existing subtype is
+        // refused), so no document named with it existed: an overlay of one is an orphan its
+        // original left behind (written before overlays went with their originals), and is
+        // deleted rather than adopted by the document that moves there (nineteenth review K2).
+        let mut orphans = BTreeSet::new();
+        for name in overlays.keys() {
+            if let Some((_, original)) = overlay_target(name)
+                && target_of(original) == original
+                && rename.names_new(original)
+            {
+                self.delete(name).await?;
+                orphans.insert(name.clone());
+            }
+        }
+        for (name, data) in overlays {
+            if orphans.contains(&name) {
+                continue;
+            }
             let Some((key, original)) = overlay_target(&name) else {
                 continue;
             };
             let moved = rewritten.get(original);
-            let target = match moved {
-                Some(rewrite) => rewrite.name.clone(),
-                None => rename
-                    .in_name(original)
-                    .unwrap_or_else(|| original.to_owned()),
-            };
+            let target = target_of(original);
             let mut carried = data.clone();
             if let Some(rewrite) = moved
                 && let Some(overlay) = parse_overlay(&name, data.clone())
@@ -641,7 +660,7 @@ impl ConfigStore {
     }
 }
 
-/// A document a bundle rename rewrote: its new name, and its value before and after.
+/// A document a subtype rename rewrote: its new name, and its value before and after.
 #[derive(Debug, Clone)]
 pub(crate) struct Rewritten {
     pub name: String,
@@ -877,23 +896,23 @@ mod tests {
     }
 
     #[test]
-    fn a_bundle_is_renamed_in_document_names_as_whole_segments() {
-        let rename = BundleRename {
+    fn a_subtype_is_renamed_in_document_names_as_whole_segments() {
+        let rename = SubtypeRename {
             entity_type: corlith_core::MachineName::new("content").expect("name"),
             from: corlith_core::MachineName::new("news").expect("name"),
             to: corlith_core::MachineName::new("dispatch").expect("name"),
         };
         assert_eq!(
-            rename.in_name("bundle.content.news").as_deref(),
-            Some("bundle.content.dispatch")
+            rename.in_name("subtype.content.news").as_deref(),
+            Some("subtype.content.dispatch")
         );
         assert_eq!(
             rename.in_name("display.content.news.full").as_deref(),
             Some("display.content.dispatch.full")
         );
         for unrelated in [
-            "bundle.content.newsletter",
-            "bundle.term.news",
+            "subtype.content.newsletter",
+            "subtype.term.news",
             "listing.news",
             "content",
         ] {

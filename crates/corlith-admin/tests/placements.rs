@@ -7,7 +7,7 @@ mod common;
 use axum::http::{Method, StatusCode};
 use common::*;
 use corlith_db::Db;
-use corlith_entity::{Bundle, EntityData, FieldDefinition, NewEntity, RevisionMeta};
+use corlith_entity::{EntityData, FieldDefinition, NewEntity, RevisionMeta, Subtype};
 use corlith_http::testing::TestClient;
 use corlith_kernel::governance::Actor;
 use serde_json::{Value, json};
@@ -71,7 +71,7 @@ async fn pieces_follow_their_conditions_and_their_order(db: Db) {
         ctx,
         &corlith_kernel::governance::Actor::operator(),
         serde_json::from_value(json!({
-            "name": "latest", "label": "Latest", "entity_type": "content", "bundles": ["article"],
+            "name": "latest", "label": "Latest", "entity_type": "content", "subtypes": ["article"],
         }))
         .expect("a listing"),
         true,
@@ -85,7 +85,7 @@ async fn pieces_follow_their_conditions_and_their_order(db: Db) {
             text("second", "feature", "Two", json!({})),
             text("home_only", "footer", "Front", json!({ "paths": ["/"] })),
             text("not_home", "footer", "Elsewhere", json!({ "paths": ["/"], "exclude_paths": true })),
-            text("articles", "before_content", "About articles", json!({ "page_kinds": ["item"], "bundles": ["article"] })),
+            text("articles", "before_content", "About articles", json!({ "page_kinds": ["item"], "subtypes": ["article"] })),
             text("staff", "feature", "Staff notice", json!({ "roles": ["editor"] })),
             text("first", "feature", "One", json!({})),
             { "id": "off", "zone": "feature", "enabled": false, "piece": { "kind": "text", "text": "Off" } },
@@ -184,13 +184,13 @@ async fn a_content_piece_shows_only_to_viewers_who_may_see_it(db: Db) {
     let ctx = app.context();
     admin(ctx).await;
     ctx.entity_access
-        .create_bundle(
+        .create_subtype(
             &Actor::operator(),
-            Bundle::new(name("block"), name("basic"), "Basic piece")
+            Subtype::new(name("block"), name("basic"), "Basic piece")
                 .with_field(FieldDefinition::new(name("body"), "Body", name("text"))),
         )
         .await
-        .expect("bundle");
+        .expect("subtype");
     let create = |title: &'static str, published: bool, body: &'static str| {
         let ctx = ctx.clone();
         async move {
@@ -540,14 +540,14 @@ async fn content_term_and_menu_pieces_show_the_viewers_language(db: Db) {
         .await
         .expect("principal");
     ctx.entity_access
-        .create_bundle(
+        .create_subtype(
             &Actor::operator(),
-            Bundle::new(name("block"), name("basic"), "Basic piece").with_field(
+            Subtype::new(name("block"), name("basic"), "Basic piece").with_field(
                 FieldDefinition::new(name("body"), "Body", name("text")).per_language(true),
             ),
         )
         .await
-        .expect("bundle");
+        .expect("subtype");
     let about = ctx
         .entities
         .create(
@@ -746,14 +746,14 @@ async fn pieces_never_show_a_translation_of_a_hidden_original(db: Db) {
         .await
         .expect("principal");
     ctx.entity_access
-        .create_bundle(
+        .create_subtype(
             &Actor::operator(),
-            Bundle::new(name("block"), name("basic"), "Basic piece").with_field(
+            Subtype::new(name("block"), name("basic"), "Basic piece").with_field(
                 FieldDefinition::new(name("body"), "Body", name("text")).per_language(true),
             ),
         )
         .await
-        .expect("bundle");
+        .expect("subtype");
     let about = ctx
         .entity_access
         .create(

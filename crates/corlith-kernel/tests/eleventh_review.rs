@@ -7,7 +7,7 @@ use axum::http::{HeaderMap, Method, Request, StatusCode};
 use corlith_auth::{NewRole, NewUser, Principal, User};
 use corlith_core::{Error, HookBus, MachineName, Settings, handler_fn};
 use corlith_db::Db;
-use corlith_entity::{Bundle, Entity, FieldDefinition};
+use corlith_entity::{Entity, FieldDefinition, Subtype};
 use corlith_http::testing::{TestClient, TestResponse};
 use corlith_kernel::governance::api_tokens::{self, NewToken};
 use corlith_kernel::governance::{self, Actor};
@@ -165,18 +165,18 @@ async fn upload(ctx: &AppContext, who: &Principal, visibility: Visibility) -> Fi
         .expect("uploaded")
 }
 
-async fn create_bundle(ctx: &AppContext, bundle: Bundle) {
+async fn create_subtype(ctx: &AppContext, subtype: Subtype) {
     ctx.entity_access
-        .create_bundle(&Actor::operator(), bundle)
+        .create_subtype(&Actor::operator(), subtype)
         .await
-        .expect("bundle");
+        .expect("subtype");
 }
 
 /// `album`: an image and a file. `note`: formatted text.
 async fn albums_and_notes(ctx: &AppContext) {
-    create_bundle(
+    create_subtype(
         ctx,
-        Bundle::new(name("content"), name("album"), "Album")
+        Subtype::new(name("content"), name("album"), "Album")
             .with_field(FieldDefinition::new(name("cover"), "Cover", name("image")))
             .with_field(FieldDefinition::new(
                 name("attachment"),
@@ -185,9 +185,9 @@ async fn albums_and_notes(ctx: &AppContext) {
             )),
     )
     .await;
-    create_bundle(
+    create_subtype(
         ctx,
-        Bundle::new(name("content"), name("note"), "Note").with_field(FieldDefinition::new(
+        Subtype::new(name("content"), name("note"), "Note").with_field(FieldDefinition::new(
             name("body"),
             "Body",
             name("formatted_text"),
@@ -474,9 +474,9 @@ async fn get(app: &App, path: &str, token: &str) -> TestResponse {
 
 /// `story`: a number and a reference.
 async fn stories(ctx: &AppContext) {
-    create_bundle(
+    create_subtype(
         ctx,
-        Bundle::new(name("content"), name("story"), "Story")
+        Subtype::new(name("content"), name("story"), "Story")
             .with_field(FieldDefinition::new(
                 name("rating"),
                 "Rating",
@@ -741,14 +741,14 @@ async fn b5_a_hidden_field_can_be_neither_written_nor_read_back(db: Db) {
         "B5: a hidden field was overwritten"
     );
     // And a form offers it to no one who cannot see it.
-    let bundle = ctx
-        .bundles
+    let subtype = ctx
+        .subtypes
         .get(&name("content"), &name("story"))
         .await
-        .expect("bundle");
+        .expect("subtype");
     let offer = ctx
         .display
-        .offer(&principal, &bundle, Some(&stored), "default")
+        .offer(&principal, &subtype, Some(&stored), "default")
         .await
         .expect("offer");
     assert!(!offer.fields().contains("rating"));
@@ -1037,7 +1037,7 @@ async fn b13_a_removed_image_style_does_not_stop_the_site(db: Db) {
         .set(
             "presentation.content.album.full",
             &json!({
-                "entity_type": "content", "bundle": "album", "name": "full", "label": "Full",
+                "entity_type": "content", "subtype": "album", "name": "full", "label": "Full",
                 "components": [{ "field": "cover", "presenter": "image", "settings": { "style": "thumb" } }],
             }),
         )
@@ -1058,7 +1058,7 @@ async fn b13_a_removed_image_style_does_not_stop_the_site(db: Db) {
 // -- B17, B20 -------------------------------------------------------------------------------
 
 /// B17: a configuration import stored any number of presentations for one content type (the
-/// admin allows `MAX_DOCUMENTS_PER_BUNDLE`).
+/// admin allows `MAX_DOCUMENTS_PER_SUBTYPE`).
 #[corlith_db::test]
 async fn b17_an_import_holds_the_documents_per_content_type_limit(db: Db) {
     let app = app(db).await;
@@ -1073,7 +1073,7 @@ async fn b17_an_import_holds_the_documents_per_content_type_limit(db: Db) {
             let card = format!("card{n}");
             all.insert(
                 format!("presentation.content.note.{card}"),
-                json!({ "entity_type": "content", "bundle": "note", "name": card, "label": "Card" }),
+                json!({ "entity_type": "content", "subtype": "note", "name": card, "label": "Card" }),
             );
         }
         let dir = tempfile::tempdir().expect("dir");
@@ -1089,7 +1089,7 @@ async fn b17_an_import_holds_the_documents_per_content_type_limit(db: Db) {
         async move { governance::import_config(ctx, &Actor::operator(), documents, false).await }
     };
     // `full` and `summary` always exist: room for the rest.
-    let most = corlith_kernel::display::MAX_DOCUMENTS_PER_BUNDLE - 2;
+    let most = corlith_kernel::display::MAX_DOCUMENTS_PER_SUBTYPE - 2;
     import(most).await.expect("within the limit");
     assert!(
         import(most + 1).await.is_err(),
@@ -1103,9 +1103,9 @@ async fn b20_a_load_reply_cannot_repeat_a_stored_item(db: Db) {
     let app = app(db).await;
     let ctx = app.context();
     stories(ctx).await;
-    create_bundle(
+    create_subtype(
         ctx,
-        Bundle::new(name("content"), name("list"), "List").with_field(
+        Subtype::new(name("content"), name("list"), "List").with_field(
             FieldDefinition::new(name("refs"), "Refs", name("entity_reference"))
                 .cardinality(corlith_entity::Cardinality::Unlimited)
                 .settings(json!({ "target_type": "content" })),
@@ -1136,7 +1136,7 @@ async fn b20_a_load_reply_cannot_repeat_a_stored_item(db: Db) {
             async move {
                 if let Some(entities) = payload["entities"].as_array_mut() {
                     for entity in entities {
-                        if entity["bundle"] == json!("list") {
+                        if entity["subtype"] == json!("list") {
                             entity["fields"]["refs"] = repeated.clone();
                         }
                     }

@@ -7,19 +7,19 @@ use serde::{Deserialize, Serialize};
 
 use crate::registry::ProviderRegistry;
 
-/// An entity type. Bundles subdivide it; storage and queries are always scoped to one.
+/// An entity type. Subtypes subdivide it; storage and queries are always scoped to one.
 ///
-/// A type a module owns may fix its shape: [`single_bundle`](Self::single_bundle) names the
-/// one bundle it may have (no other is created, and that one is neither renamed nor deleted),
-/// and [`reserved_fields`](Self::reserved_fields) lists field names its bundles may never
-/// use. Both are checked wherever a bundle is stored — the structure pages, the authority
-/// gate and configuration imports alike — because they are part of the bundle check.
+/// A type a module owns may fix its shape: [`single_subtype`](Self::single_subtype) names the
+/// one subtype it may have (no other is created, and that one is neither renamed nor deleted),
+/// and [`reserved_fields`](Self::reserved_fields) lists field names its subtypes may never
+/// use. Both are checked wherever a subtype is stored — the structure pages, the authority
+/// gate and configuration imports alike — because they are part of the subtype check.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EntityTypeDef {
     pub name: MachineName,
     pub label: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub single_bundle: Option<MachineName>,
+    pub single_subtype: Option<MachineName>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reserved_fields: Vec<String>,
 }
@@ -29,19 +29,19 @@ impl EntityTypeDef {
         Self {
             name,
             label: label.into(),
-            single_bundle: None,
+            single_subtype: None,
             reserved_fields: Vec::new(),
         }
     }
 
-    /// This type with `bundle` as its only bundle.
+    /// This type with `subtype` as its only subtype.
     #[must_use]
-    pub fn single_bundle(mut self, bundle: MachineName) -> Self {
-        self.single_bundle = Some(bundle);
+    pub fn single_subtype(mut self, subtype: MachineName) -> Self {
+        self.single_subtype = Some(subtype);
         self
     }
 
-    /// This type with `names` refused as field names of its bundles.
+    /// This type with `names` refused as field names of its subtypes.
     #[must_use]
     pub fn reserved_fields(mut self, names: impl IntoIterator<Item = String>) -> Self {
         self.reserved_fields = names.into_iter().collect();
@@ -50,14 +50,14 @@ impl EntityTypeDef {
         self
     }
 
-    /// Whether bundle `name` may exist for this type.
-    pub fn allows_bundle(&self, name: &str) -> bool {
-        self.single_bundle
+    /// Whether subtype `name` may exist for this type.
+    pub fn allows_subtype(&self, name: &str) -> bool {
+        self.single_subtype
             .as_ref()
             .is_none_or(|only| only.as_str() == name)
     }
 
-    /// Whether bundles of this type may have a field named `name`.
+    /// Whether subtypes of this type may have a field named `name`.
     pub fn allows_field(&self, name: &str) -> bool {
         !self.reserved_fields.iter().any(|reserved| reserved == name)
     }
@@ -166,17 +166,17 @@ mod tests {
     }
 
     #[test]
-    fn a_fixed_type_allows_one_bundle_and_no_reserved_field() {
+    fn a_fixed_type_allows_one_subtype_and_no_reserved_field() {
         let name = |text: &str| MachineName::new(text).expect("valid");
         let card = EntityTypeDef::new(name("card"), "Card")
-            .single_bundle(name("card"))
+            .single_subtype(name("card"))
             .reserved_fields(["email".to_owned(), "roles".to_owned(), "email".to_owned()]);
-        assert!(card.allows_bundle("card"));
-        assert!(!card.allows_bundle("other"));
+        assert!(card.allows_subtype("card"));
+        assert!(!card.allows_subtype("other"));
         assert!(!card.allows_field("email") && !card.allows_field("roles"));
         assert!(card.allows_field("biography"));
         assert_eq!(card.reserved_fields, ["email", "roles"]);
         let open = EntityTypeDef::new(name("content"), "Content");
-        assert!(open.allows_bundle("anything") && open.allows_field("email"));
+        assert!(open.allows_subtype("anything") && open.allows_field("email"));
     }
 }

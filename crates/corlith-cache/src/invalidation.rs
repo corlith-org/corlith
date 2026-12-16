@@ -1,4 +1,4 @@
-//! Tag invalidation driven by entity and bundle hooks.
+//! Tag invalidation driven by entity and subtype hooks.
 //!
 //! The kernel registers [`hook_handlers`] on its `HookBus` (or calls [`register`]). The
 //! handlers subscribe to after-commit notifications only, so they never run inside a
@@ -6,12 +6,12 @@
 //!
 //! | Hook | Tags invalidated |
 //! |---|---|
-//! | `entity.saved`, `entity.deleted` | `entity:<type>:<id>`, `entity_list:<type>`, `entity_list:<type>:<bundle>` |
-//! | `bundle.created` / `updated` / `deleted` | `entity_list:<type>`, `entity_list:<type>:<bundle>`, `config:bundle.<type>.<bundle>` |
-//! | `bundle.renamed` | the above for both the old and the new name |
+//! | `entity.saved`, `entity.deleted` | `entity:<type>:<id>`, `entity_list:<type>`, `entity_list:<type>:<subtype>` |
+//! | `subtype.created` / `updated` / `deleted` | `entity_list:<type>`, `entity_list:<type>:<subtype>`, `config:subtype.<type>.<subtype>` |
+//! | `subtype.renamed` | the above for both the old and the new name |
 //!
-//! Field definition changes arrive as bundle updates, so `field.*` needs no handler.
-//! Configuration writes that bypass bundles call [`invalidate_config`].
+//! Field definition changes arrive as subtype updates, so `field.*` needs no handler.
+//! Configuration writes that bypass subtypes call [`invalidate_config`].
 //!
 //! A failed invalidation is not lost: [`Cache::invalidate_tags`] keeps it pending and
 //! retries it before every later read, and until it lands every read of that cache misses,
@@ -24,8 +24,8 @@ use std::sync::Arc;
 
 use corlith_core::hooks::{HookHandler, handler_fn};
 use corlith_core::{HookBus, MachineName, Result};
-use corlith_entity::Bundle;
-use corlith_entity::hooks::{BundleHook, EntityHook};
+use corlith_entity::Subtype;
+use corlith_entity::hooks::{EntityHook, SubtypeHook};
 use serde_json::Value;
 use uuid::Uuid;
 
@@ -40,9 +40,9 @@ pub const PROVIDER: &str = crate::PROVIDER;
 pub fn tags_for(hook: &str, payload: &Value) -> Vec<Tag> {
     let mut tags = Vec::new();
     if hook == EntityHook::Saved.name() || hook == EntityHook::Deleted.name() {
-        let (Some(entity_type), Some(bundle), Some(id)) = (
+        let (Some(entity_type), Some(subtype), Some(id)) = (
             machine(&payload["entity_type"]),
-            machine(&payload["bundle"]),
+            machine(&payload["subtype"]),
             payload["id"]
                 .as_str()
                 .and_then(|id| Uuid::parse_str(id).ok()),
@@ -51,18 +51,18 @@ pub fn tags_for(hook: &str, payload: &Value) -> Vec<Tag> {
         };
         tags.push(Tag::entity(&entity_type, id));
         tags.push(Tag::entity_list(&entity_type));
-        tags.push(Tag::bundle_list(&entity_type, &bundle));
-    } else if BundleHook::ALL.iter().any(|event| event.name() == hook) {
-        for side in ["bundle", "original"] {
+        tags.push(Tag::subtype_list(&entity_type, &subtype));
+    } else if SubtypeHook::ALL.iter().any(|event| event.name() == hook) {
+        for side in ["subtype", "original"] {
             let subject = &payload[side];
-            let (Some(entity_type), Some(bundle)) =
+            let (Some(entity_type), Some(subtype)) =
                 (machine(&subject["entity_type"]), machine(&subject["name"]))
             else {
                 continue;
             };
             tags.push(Tag::entity_list(&entity_type));
-            tags.push(Tag::bundle_list(&entity_type, &bundle));
-            if let Ok(tag) = Tag::config(&Bundle::config_name(&entity_type, &bundle)) {
+            tags.push(Tag::subtype_list(&entity_type, &subtype));
+            if let Ok(tag) = Tag::config(&Subtype::config_name(&entity_type, &subtype)) {
                 tags.push(tag);
             }
         }
@@ -82,10 +82,10 @@ pub fn hook_handlers(cache: &Cache) -> Vec<(&'static str, Arc<dyn HookHandler>)>
     let hooks = [
         EntityHook::Saved.name(),
         EntityHook::Deleted.name(),
-        BundleHook::Created.name(),
-        BundleHook::Updated.name(),
-        BundleHook::Deleted.name(),
-        BundleHook::Renamed.name(),
+        SubtypeHook::Created.name(),
+        SubtypeHook::Updated.name(),
+        SubtypeHook::Deleted.name(),
+        SubtypeHook::Renamed.name(),
     ];
     hooks
         .into_iter()
@@ -111,7 +111,7 @@ pub fn register(bus: &HookBus, cache: &Cache) {
     }
 }
 
-/// Invalidate `config:<name>`, for configuration written outside the bundle store.
+/// Invalidate `config:<name>`, for configuration written outside the subtype store.
 pub async fn invalidate_config(cache: &Cache, name: &str) -> Result<()> {
     cache.invalidate_tags(&[Tag::config(name)?]).await
 }
@@ -134,7 +134,7 @@ mod tests {
     #[test]
     fn entity_events_map_to_entity_and_list_tags() {
         let payload =
-            json!({"id": ID, "entity_type": "content", "bundle": "article", "title": "x"});
+            json!({"id": ID, "entity_type": "content", "subtype": "article", "title": "x"});
         let expected = [
             format!("entity:content:{ID}"),
             "entity_list:content".to_owned(),
@@ -148,38 +148,38 @@ mod tests {
         assert!(
             tags_for(
                 "entity.saved",
-                &json!({"id": "nope", "entity_type": "content", "bundle": "a"})
+                &json!({"id": "nope", "entity_type": "content", "subtype": "a"})
             )
             .is_empty()
         );
         assert!(
             tags_for(
                 "entity.saved",
-                &json!({"id": ID, "entity_type": "Bad", "bundle": "a"})
+                &json!({"id": ID, "entity_type": "Bad", "subtype": "a"})
             )
             .is_empty()
         );
     }
 
     #[test]
-    fn bundle_events_cover_both_names() {
+    fn subtype_events_cover_both_names() {
         let renamed = json!({
-            "bundle": {"entity_type": "content", "name": "post"},
+            "subtype": {"entity_type": "content", "name": "post"},
             "original": {"entity_type": "content", "name": "article"},
         });
         assert_eq!(
-            strings(tags_for("bundle.renamed", &renamed)),
+            strings(tags_for("subtype.renamed", &renamed)),
             [
-                "config:bundle.content.article",
-                "config:bundle.content.post",
+                "config:subtype.content.article",
+                "config:subtype.content.post",
                 "entity_list:content",
                 "entity_list:content:article",
                 "entity_list:content:post",
             ]
         );
-        let deleted = json!({"bundle": {"entity_type": "term", "name": "tags"}, "original": null});
-        assert_eq!(tags_for("bundle.deleted", &deleted).len(), 3);
-        assert!(tags_for("bundle.updated", &json!({})).is_empty());
+        let deleted = json!({"subtype": {"entity_type": "term", "name": "tags"}, "original": null});
+        assert_eq!(tags_for("subtype.deleted", &deleted).len(), 3);
+        assert!(tags_for("subtype.updated", &json!({})).is_empty());
     }
 
     #[tokio::test]
@@ -208,7 +208,7 @@ mod tests {
         let outcomes = bus
             .dispatch(
                 "entity.saved",
-                &json!({"id": ID, "entity_type": "content", "bundle": "page"}),
+                &json!({"id": ID, "entity_type": "content", "subtype": "page"}),
             )
             .await;
         assert!(outcomes.iter().all(|outcome| outcome.result.is_ok()));

@@ -121,7 +121,7 @@ async fn export_preview_and_apply(db: Db) {
     let exported = export(&mut client).await;
     let names: Vec<String> = files(&exported).into_iter().map(|(name, _)| name).collect();
     assert!(
-        names.contains(&"bundle.content.article.yml".to_owned()),
+        names.contains(&"subtype.content.article.yml".to_owned()),
         "{names:?}"
     );
     assert!(
@@ -129,14 +129,14 @@ async fn export_preview_and_apply(db: Db) {
         "{names:?}"
     );
 
-    // Change the site name in a copy of the export and drop the `page` bundle.
+    // Change the site name in a copy of the export and drop the `page` subtype.
     let mut changed: Vec<(String, String)> = files(&exported)
         .into_iter()
-        .filter(|(name, _)| name != "bundle.content.page.yml")
+        .filter(|(name, _)| name != "subtype.content.page.yml")
         .collect();
     changed.push((
         "system.site.yml".to_owned(),
-        "name: Imported\nfront_page_bundle: ''\n".to_owned(),
+        "name: Imported\nfront_page_subtype: ''\n".to_owned(),
     ));
     let borrowed: Vec<(&str, &str)> = changed
         .iter()
@@ -154,7 +154,7 @@ async fn export_preview_and_apply(db: Db) {
             "digest": digest(&upload),
             "created": ["system.site"],
             "updated": [],
-            "deleted": ["bundle.content.page"],
+            "deleted": ["subtype.content.page"],
         })
     );
     assert!(
@@ -232,7 +232,7 @@ async fn export_preview_and_apply(db: Db) {
     assert_eq!(ctx.site().await.expect("site").name, "Imported");
     assert!(
         !ctx.permissions.contains("content.page.create"),
-        "bundle permissions follow"
+        "subtype permissions follow"
     );
     // Module markers were kept: nothing is reinstalled.
     assert!(
@@ -445,16 +445,16 @@ async fn n5_configuration_administrators_reach_only_their_namespace(db: Db) {
         .expect("a plugin setting");
     let article = ctx
         .config
-        .get("bundle.content.article")
+        .get("subtype.content.article")
         .await
         .expect("get")
-        .expect("the article bundle");
+        .expect("the article subtype");
     let mut client = login(&app, "configurer").await;
 
-    // Export: the site settings only — no bundles, no plugin settings or their tokens.
+    // Export: the site settings only — no subtypes, no plugin settings or their tokens.
     ctx.save_site(corlith_kernel::SiteConfig {
         name: "Mine".into(),
-        front_page_bundle: String::new(),
+        front_page_subtype: String::new(),
     })
     .await
     .expect("site");
@@ -463,12 +463,12 @@ async fn n5_configuration_administrators_reach_only_their_namespace(db: Db) {
     assert_eq!(names, ["system.site.yml"], "{exported:?}");
     assert!(!exported.iter().any(|(_, text)| text.contains("token-123")));
 
-    // Import: dropping a field of a bundle, or changing a plugin's webhook, is refused.
+    // Import: dropping a field of a subtype, or changing a plugin's webhook, is refused.
     let mut dropped = article.clone();
     dropped["fields"] = json!([]);
     for upload in [
         archive(&[(
-            "bundle.content.article.yml",
+            "subtype.content.article.yml",
             // JSON is YAML.
             &serde_json::to_string(&dropped).expect("json"),
         )]),
@@ -483,7 +483,10 @@ async fn n5_configuration_administrators_reach_only_their_namespace(db: Db) {
         );
     }
     assert_eq!(
-        ctx.config.get("bundle.content.article").await.expect("get"),
+        ctx.config
+            .get("subtype.content.article")
+            .await
+            .expect("get"),
         Some(article),
         "the field survives"
     );
@@ -495,14 +498,14 @@ async fn n5_configuration_administrators_reach_only_their_namespace(db: Db) {
     // Its own namespace imports, and leaves every other namespace alone.
     let response = import_archive(
         &mut client,
-        &archive(&[("system.site.yml", "name: Renamed\nfront_page_bundle: ''\n")]),
+        &archive(&[("system.site.yml", "name: Renamed\nfront_page_subtype: ''\n")]),
     )
     .await;
     assert_redirect(&response, 302, CONFIG);
     assert_eq!(ctx.site().await.expect("site").name, "Renamed");
     assert!(
         ctx.config
-            .get("bundle.content.page")
+            .get("subtype.content.page")
             .await
             .expect("get")
             .is_some()

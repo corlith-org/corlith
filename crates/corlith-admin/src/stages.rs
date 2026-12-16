@@ -6,7 +6,7 @@
 use axum::extract::{Path, State};
 use axum::response::Response;
 use corlith_core::{Error, MachineName, msg};
-use corlith_entity::{Bundle, Entity};
+use corlith_entity::{Entity, Subtype};
 use corlith_http::session::Session;
 use corlith_http::{HttpError, Inertia, Props};
 use corlith_kernel::stages::items::{MoveRequest, StageView, Version};
@@ -47,16 +47,16 @@ pub async fn index(
 async fn content_types(ctx: &AppContext) -> corlith_core::Result<Vec<Value>> {
     let sets = ctx.stages.sets().await?;
     Ok(ctx
-        .bundles
+        .subtypes
         .list(&MachineName::new(stages::STAGED_TYPE)?)
         .await?
         .into_iter()
-        .map(|bundle| {
+        .map(|subtype| {
             let set = sets
                 .iter()
-                .find(|set| set.bundles.contains(&bundle.name))
+                .find(|set| set.subtypes.contains(&subtype.name))
                 .map(|set| set.name.clone());
-            json!({ "name": bundle.name, "label": bundle.label, "set": set })
+            json!({ "name": subtype.name, "label": subtype.label, "set": set })
         })
         .collect())
 }
@@ -265,13 +265,13 @@ pub async fn make_move(
 pub(crate) async fn form_prop(
     ctx: &AppContext,
     principal: &Principal,
-    bundle: &Bundle,
+    subtype: &Subtype,
     stored: Option<&Entity>,
 ) -> corlith_core::Result<Value> {
     let Some(stored) = stored else {
         let Some(set) = ctx
             .stages
-            .for_bundle(&bundle.entity_type, &bundle.name)
+            .for_subtype(&subtype.entity_type, &subtype.name)
             .await?
         else {
             return Ok(Value::Null);

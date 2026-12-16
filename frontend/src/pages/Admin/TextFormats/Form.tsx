@@ -5,6 +5,7 @@ import { Badge, Notice } from "../../../components/display";
 import { CheckboxField, Field, FieldErrors, Fieldset } from "../../../components/Field";
 import { Checkbox, NumberInput, Select, TextInput } from "../../../components/inputs";
 import { PageHeader } from "../../../components/PageHeader";
+import { PermissionName } from "../../../components/PermissionName";
 import { useAppForm } from "../../../hooks/useAppForm";
 import { useT } from "../../../hooks/useMessages";
 import { messageId } from "../../../lib/messages";
@@ -64,6 +65,7 @@ function withFilter(filters: readonly TextFilterConfig[], order: readonly string
 export default function TextFormatsForm({
   format,
   restricted,
+  permission,
   roles,
   universe,
   can_loosen,
@@ -357,6 +359,9 @@ export default function TextFormatsForm({
           description={t("admin-formats-who-help")}
           errors={grants.error("roles")}
         >
+          <p className="field__description">
+            <PermissionName permission={permission} />
+          </p>
           {roles.map((role) => (
             <CheckboxField
               key={role.name}

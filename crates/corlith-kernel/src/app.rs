@@ -17,8 +17,8 @@ use corlith_core::{Error, HookBus, PermissionRegistry, Result, Settings};
 use corlith_db::Db;
 use corlith_db::schema::Migration;
 use corlith_entity::{
-    BundleStore, ConfigStore, DbEntityStorage, EntityService, EntityTypeRegistry,
-    FieldTypeRegistry, KvStore,
+    ConfigStore, DbEntityStorage, EntityService, EntityTypeRegistry, FieldTypeRegistry, KvStore,
+    SubtypeStore,
 };
 use corlith_http::inertia::RootTemplate;
 use corlith_http::session::{self, MemoryStore, SessionConfig};
@@ -791,7 +791,7 @@ impl AppBuilder {
         config.register_schema(Arc::new(crate::search::SettingsSchema));
         config.register_schema(Arc::new(crate::cards::SettingsSchema));
         let kv = KvStore::new(db.clone());
-        let bundles = BundleStore::new(
+        let subtypes = SubtypeStore::new(
             config.clone(),
             Arc::clone(&entity_types),
             Arc::clone(&field_types),
@@ -804,14 +804,11 @@ impl AppBuilder {
                     .with_commit_marker(crate::plugins::decision_epoch_bump()),
             ),
             Arc::clone(&hooks),
-            bundles.clone(),
+            subtypes.clone(),
         );
         // Card writes no public page shows move no change counter (`crate::cards`).
-        let cards = crate::cards::CardService::new(EntityService::with_storage(
-            Arc::new(DbEntityStorage::new(db.clone())),
-            Arc::clone(&hooks),
-            bundles.clone(),
-        ));
+        let cards =
+            crate::cards::CardService::new(db.clone(), Arc::clone(&hooks), subtypes.clone());
         // The witness mint of the raw authority layer: made here, bound into the user and
         // role services, and owned by the authority gate (no process-wide claim).
         let mint = GateMint::new();
@@ -843,7 +840,7 @@ impl AppBuilder {
         entity_access.sync_permissions().await?;
         entity_access.register_hooks();
 
-        // The cache, invalidated by entity and bundle changes (hooks, after commit) and by
+        // The cache, invalidated by entity and subtype changes (hooks, after commit) and by
         // every authority change (inside its transaction).
         let guarded = db.guarded(governance::AUTHORITY_TABLES);
         let (cache, settling) = pages::build(&settings.cache, &guarded, &hooks)?;
@@ -934,7 +931,7 @@ impl AppBuilder {
         let text = crate::text::TextService::new(crate::text::TextWiring {
             settings: settings.text.clone(),
             config: config.clone(),
-            bundles: bundles.clone(),
+            subtypes: subtypes.clone(),
             permissions: Arc::clone(&permissions),
             documents: pages.kernel_bin().clone(),
             cache: cache.clone(),
@@ -951,7 +948,7 @@ impl AppBuilder {
         // render trees (the image styles are the ones `[media]` defines).
         let display = crate::display::DisplayService::new(crate::display::DisplayWiring {
             config: config.clone(),
-            bundles: bundles.clone(),
+            subtypes: subtypes.clone(),
             entities: entities.clone(),
             hooks: Arc::clone(&hooks),
             bin: pages.kernel_bin().clone(),
@@ -974,7 +971,7 @@ impl AppBuilder {
             field_types: Arc::clone(&field_types),
         })
         .await?;
-        media.register_hooks(&hooks, &bundles);
+        media.register_hooks(&hooks, &subtypes);
         // Compositions: their presenter and input, and the save-time checks of their text
         // format and embedded items.
         crate::composition::register_display(display.registry())?;
@@ -984,14 +981,14 @@ impl AppBuilder {
                 text: text.clone(),
                 access: entity_access.clone(),
                 entities: entities.clone(),
-                bundles: bundles.clone(),
+                subtypes: subtypes.clone(),
             },
         );
         // Aliases, redirects and menus: the reserved prefixes are every module's routes.
         let paths = crate::paths::PathsService::new(crate::paths::PathsWiring {
             db: guarded.clone(),
             config: config.clone(),
-            bundles: bundles.clone(),
+            subtypes: subtypes.clone(),
             hooks: Arc::clone(&hooks),
             cache: cache.clone(),
             reserved: crate::paths::reserved_prefixes(&modules),
@@ -1039,7 +1036,7 @@ impl AppBuilder {
         stages.register_hooks(&hooks);
         entity_access.attach_stages(stages.clone());
         entity_access.attach_display(display.clone());
-        crate::language::translation::register_hooks(&hooks, guarded.clone(), bundles.clone());
+        crate::language::translation::register_hooks(&hooks, guarded.clone(), subtypes.clone());
         // A manual unpublish cancels the item's pending publish schedules (audited).
         crate::editorial::schedule::register_hooks(
             &hooks,
@@ -1123,7 +1120,7 @@ impl AppBuilder {
                 entity_types,
                 config: config.clone(),
                 kv,
-                bundles,
+                subtypes,
                 entities,
                 users,
                 roles,
@@ -1204,7 +1201,7 @@ impl AppBuilder {
             );
         }
 
-        // What installing the modules invalidated (bundle events run their invalidation on a
+        // What installing the modules invalidated (subtype events run their invalidation on a
         // task of their own) lands before the first request, not in the middle of it.
         ctx.pages.settle().await;
 

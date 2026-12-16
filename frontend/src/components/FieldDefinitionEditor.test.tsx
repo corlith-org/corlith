@@ -40,7 +40,7 @@ describe("FieldDefinitionEditor", () => {
   it("shows an empty state and adds a field whose name follows its label", async () => {
     const spy = vi.fn();
     render(<Harness initial={[]} spy={spy} />);
-    expect(screen.getByText("This bundle has no fields yet.")).toBeInTheDocument();
+    expect(screen.getByText("This subtype has no fields yet.")).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Add field" }));
     const label = screen.getByRole("textbox", { name: /^Label/ });
     await userEvent.type(label, "Hero Image");
@@ -120,13 +120,13 @@ describe("FieldDefinitionEditor", () => {
     fireEvent.change(allowed, { target: { value: "x\ny\n" } });
     expect(last(spy)[2]?.settings).toEqual({ allowed_values: ["x", "y", ""] });
     fireEvent.change(within_(3).getByRole("textbox", { name: /Target entity type/ }), { target: { value: "content" } });
-    fireEvent.change(within_(3).getByRole("textbox", { name: /Target bundles/ }), { target: { value: "a,b" } });
-    expect(last(spy)[3]?.settings).toEqual({ target_type: "content", target_bundles: ["a", "b"] });
+    fireEvent.change(within_(3).getByRole("textbox", { name: /Target subtypes/ }), { target: { value: "a,b" } });
+    expect(last(spy)[3]?.settings).toEqual({ target_type: "content", target_subtypes: ["a", "b"] });
     const onDelete = within_(3).getByRole("combobox", { name: /When the referenced item is deleted/ });
     expect(onDelete).toHaveValue("restrict");
     expect(within(onDelete).getAllByRole("option").map((o) => o.getAttribute("value"))).toEqual(["restrict", "set_null", "cascade"]);
     fireEvent.change(onDelete, { target: { value: "cascade" } });
-    expect(last(spy)[3]?.settings).toEqual({ target_type: "content", target_bundles: ["a", "b"], on_delete: "cascade" });
+    expect(last(spy)[3]?.settings).toEqual({ target_type: "content", target_subtypes: ["a", "b"], on_delete: "cascade" });
     const json = within_(4).getByRole("textbox", { name: /Settings \(JSON object\)/ });
     fireEvent.change(json, { target: { value: '{"precision": 6}' } });
     expect(last(spy)[4]?.settings).toEqual({ precision: 6 });

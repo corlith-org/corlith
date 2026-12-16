@@ -34,7 +34,7 @@ pub mod target;
 pub const PROVIDER: &str = "paths";
 
 pub use crate::canonical::{canonicalise, encode};
-pub use crate::config::{BundlePatterns, CasePolicy, ItemMeta, PathSettings};
+pub use crate::config::{CasePolicy, ItemMeta, PathSettings, SubtypePatterns};
 pub use crate::menu::{LinkTarget, Menu, MenuLink, ResolvedLink};
 pub use crate::pattern::{Pattern, Token, TokenValues};
 pub use crate::redirect::Status;

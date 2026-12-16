@@ -1,6 +1,6 @@
 /** Representative contract data for tests. */
 import type {
-  Bundle,
+  Subtype,
   Entity,
   EntitySummary,
   EntryFormOffer,
@@ -28,7 +28,7 @@ export function field(overrides: Partial<FieldDefinition> = {}): FieldDefinition
   };
 }
 
-export function bundle(overrides: Partial<Bundle> = {}): Bundle {
+export function subtype(overrides: Partial<Subtype> = {}): Subtype {
   return {
     entity_type: "content",
     name: "article",
@@ -50,7 +50,7 @@ export function summary(overrides: Partial<EntitySummary> = {}): EntitySummary {
   return {
     id: ENTITY_ID,
     entity_type: "content",
-    bundle: "article",
+    subtype: "article",
     title: "Hello world",
     published: true,
     owner: "admin",
@@ -177,7 +177,7 @@ export function uploadRules(overrides: Partial<UploadRules> = {}): UploadRules {
 export function renderTree(overrides: Partial<RenderTree> = {}): RenderTree {
   return {
     entity_type: "content",
-    bundle: "article",
+    subtype: "article",
     id: ENTITY_ID,
     presentation: "full",
     items: [
@@ -203,8 +203,8 @@ const CONTROLS: Record<string, InputControl> = {
   image: "upload",
 };
 
-/** The `default` entry form of `bundle`: every field with its type's default input. */
-export function entryForm(of: Bundle = bundle(), overrides: Partial<EntryFormOffer> = {}): EntryFormOffer {
+/** The `default` entry form of `subtype`: every field with its type's default input. */
+export function entryForm(of: Subtype = subtype(), overrides: Partial<EntryFormOffer> = {}): EntryFormOffer {
   return {
     name: "default",
     label: "Default",

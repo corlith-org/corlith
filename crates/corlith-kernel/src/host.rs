@@ -134,9 +134,9 @@ pub fn plugin_principal(
 #[serde(deny_unknown_fields)]
 struct PluginQuery {
     #[serde(default)]
-    bundle: Option<MachineName>,
+    subtype: Option<MachineName>,
     #[serde(default)]
-    bundles: Vec<MachineName>,
+    subtypes: Vec<MachineName>,
     #[serde(default)]
     status: Option<bool>,
     #[serde(default)]
@@ -316,7 +316,7 @@ impl Host for KernelHost {
             serde_json::from_value(query).map_err(|error| malformed("query", error))?
         };
         let mut query = EntityQuery::new(entity_type.clone())
-            .bundles(filter.bundle.into_iter().chain(filter.bundles));
+            .subtypes(filter.subtype.into_iter().chain(filter.subtypes));
         if let Some(status) = filter.status {
             query = query.status(status);
         }

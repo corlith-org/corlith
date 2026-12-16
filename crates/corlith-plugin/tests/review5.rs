@@ -50,8 +50,8 @@ fn spy(id: &str, version: &str, capabilities: &[&str], hooks: &[&str]) -> String
 fn restrict_payload() -> Value {
     json!({
         "entity_type": "content",
-        "bundle": null,
-        "query": {"bundles": ["article"]},
+        "subtype": null,
+        "query": {"subtypes": ["article"]},
         "context": {"kind": "principal", "account": null, "roles": [], "admin": false, "permissions": []},
     })
 }
@@ -60,7 +60,7 @@ fn access_payload() -> Value {
     json!({
         "operation": "view",
         "entity_type": "content",
-        "bundle": "article",
+        "subtype": "article",
         "entity": {"entity_type": "content", "id": "1", "revision_id": 1},
         "account": null,
         "roles": [],
@@ -420,14 +420,14 @@ on_both_runtimes! {
 }
 
 // ---------------------------------------------------------------------------------------
-// V2 (plugin side): what a bundle rename would unbind.
+// V2 (plugin side): what a subtype rename would unbind.
 // ---------------------------------------------------------------------------------------
 
 on_both_runtimes! {
-    /// Every enabled or held plugin subscribed to hooks scoped to a bundle, with its
+    /// Every enabled or held plugin subscribed to hooks scoped to a subtype, with its
     /// restrictions there: what the kernel refuses a rename over (or lists for an
     /// itemised confirmation).
-    async fn v2_bundle_subscribers_lists_enabled_and_held_plugins() {
+    async fn v2_subtype_subscribers_lists_enabled_and_held_plugins() {
         let fixture = Fixture::new();
         let manager = manager_with_access(&fixture).await;
         let secret = ["entity.content.secret.access", "entity.content.secret.restrict_query"];
@@ -437,17 +437,17 @@ on_both_runtimes! {
             .install(&package(&spy("c", "1.0.0", &WRITE, &[secret[0]]), wasm("hostile"), Some(&fixture.key)), &fixture.policy())
             .await
             .expect("installs");
-        let found = manager.bundle_subscribers("content", "secret").await.expect("lists");
+        let found = manager.subtype_subscribers("content", "secret").await.expect("lists");
         assert_eq!(found.len(), 1, "{found:?}");
         assert_eq!(found[0].id, id("b"));
         assert!(!found[0].held);
         assert_eq!(found[0].hooks, secret);
         assert_eq!(found[0].restrictions, secret);
-        assert!(manager.bundle_subscribers("content", "public").await.expect("lists").is_empty());
-        assert!(manager.bundle_subscribers("user", "secret").await.expect("lists").is_empty());
-        // Held (signer revoked): its stubs bind to the bundle name too.
+        assert!(manager.subtype_subscribers("content", "public").await.expect("lists").is_empty());
+        assert!(manager.subtype_subscribers("user", "secret").await.expect("lists").is_empty());
+        // Held (signer revoked): its stubs bind to the subtype name too.
         manager.revoke_key(&fixture.other_public, "incident").await.expect("revokes");
-        let found = manager.bundle_subscribers("content", "secret").await.expect("lists");
+        let found = manager.subtype_subscribers("content", "secret").await.expect("lists");
         assert_eq!(found.len(), 1, "{found:?}");
         assert!(found[0].held, "{found:?}");
         assert_eq!(found[0].restrictions, secret);

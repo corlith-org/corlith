@@ -110,7 +110,7 @@ async fn every_hook_the_kernel_or_admin_fires_is_classified(db: Db) {
     for hook in &hooks {
         match hook.split('.').collect::<Vec<_>>().as_slice() {
             // Entity events fire typed (`entity.<type>.<event>`,
-            // `entity.<type>.<bundle>.<event>`); the broad name is never delivered.
+            // `entity.<type>.<subtype>.<event>`); the broad name is never delivered.
             ["entity", event] => {
                 for typed in [
                     format!("entity.content.{event}"),

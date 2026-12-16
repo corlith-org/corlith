@@ -7,7 +7,7 @@ use common::{Fixture, bare, name};
 use corlith_core::{Error, handler_fn};
 use corlith_db::Db;
 use corlith_entity::{
-    Bundle, Entity, EntityData, EntityQuery, FieldDefinition, NewEntity, Restriction, RevisionMeta,
+    Entity, EntityData, EntityQuery, FieldDefinition, NewEntity, Restriction, RevisionMeta, Subtype,
 };
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
@@ -15,9 +15,9 @@ use std::sync::{Arc, Mutex};
 /// `content.story`: a required per-language `summary`, a shared required `code`.
 async fn stories(db: Db) -> Fixture {
     let f = bare(db).await;
-    f.bundles
+    f.subtypes
         .create(
-            Bundle::new(name("content"), name("story"), "Story")
+            Subtype::new(name("content"), name("story"), "Story")
                 .with_field(
                     FieldDefinition::new(name("summary"), "Summary", name("text"))
                         .per_language(true)
@@ -28,7 +28,7 @@ async fn stories(db: Db) -> Fixture {
                 ),
         )
         .await
-        .expect("bundle");
+        .expect("subtype");
     f
 }
 
@@ -63,7 +63,7 @@ async fn translate(
     data.fields = fields;
     f.entities
         .create(
-            NewEntity::new(of.entity_type.clone(), of.bundle.clone(), data).translating(of.id),
+            NewEntity::new(of.entity_type.clone(), of.subtype.clone(), data).translating(of.id),
             RevisionMeta::default(),
         )
         .await

@@ -3,7 +3,7 @@ import type { JsonValue } from "../types/json";
 import { toJson } from "./fields";
 import { messageId } from "./messages";
 
-/** A field definition as edited in the bundle form (settings as JSON). */
+/** A field definition as edited in the subtype form (settings as JSON). */
 export type EditableField = Omit<FieldDefinition, "settings"> & { settings: Record<string, JsonValue> };
 
 /** Built-in field types without settings. */
@@ -84,7 +84,7 @@ export function cleanSettings(field: EditableField): Record<string, JsonValue> {
       const onDelete = typeof s.on_delete === "string" && ON_DELETE.has(s.on_delete) ? s.on_delete : "restrict";
       return {
         ...(target === "" ? {} : { target_type: target }),
-        target_bundles: cleanList(s.target_bundles),
+        target_subtypes: cleanList(s.target_subtypes),
         on_delete: onDelete,
       };
     }

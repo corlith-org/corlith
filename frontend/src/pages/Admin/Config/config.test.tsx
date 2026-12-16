@@ -6,7 +6,7 @@ import type { ConfigProps } from "../../../types/contract";
 import ConfigIndex from "./Index";
 
 const base: ConfigProps = {
-  site_settings: { name: "Old", front_page_bundle: "article" },
+  site_settings: { name: "Old", front_page_subtype: "article" },
   export_available: true,
   import_preview: null,
   max_archive_bytes: 4 * 1024 * 1024,
@@ -25,7 +25,7 @@ describe("Admin/Config/Index", () => {
     await userEvent.type(name, "New");
     fireEvent.change(screen.getByRole("textbox", { name: /Front page/ }), { target: { value: "page" } });
     await userEvent.click(screen.getByRole("button", { name: "Save configuration" }));
-    expect(visit(visits)).toMatchObject({ url: "/admin/config", method: "put", data: { name: "New", front_page_bundle: "page" } });
+    expect(visit(visits)).toMatchObject({ url: "/admin/config", method: "put", data: { name: "New", front_page_subtype: "page" } });
   });
 
   it("offers the export as a plain download link", () => {
@@ -72,12 +72,12 @@ describe("Admin/Config/Index", () => {
     const file = archive();
     await userEvent.upload(screen.getByLabelText(/Configuration archive/), file);
     fireEvent.submit(screen.getByRole("button", { name: "Preview import" }).closest("form")!);
-    const preview = { digest: "abc123", created: ["bundle.content.news"], updated: ["system.site"], deleted: [] };
+    const preview = { digest: "abc123", created: ["subtype.content.news"], updated: ["system.site"], deleted: [] };
     act(() => {
       visit(visits).options.onSuccess?.({ props: { import_preview: preview } } as never);
     });
     const changes = screen.getByRole("heading", { name: "Changes" }).parentElement!;
-    expect(within(changes).getByRole("region", { name: "Created" })).toHaveTextContent("bundle.content.news");
+    expect(within(changes).getByRole("region", { name: "Created" })).toHaveTextContent("subtype.content.news");
     expect(within(changes).getByRole("region", { name: "Updated" })).toHaveTextContent("system.site");
     expect(within(changes).queryByRole("region", { name: "Deleted" })).not.toBeInTheDocument();
     const apply = screen.getByRole("button", { name: "Apply import" });

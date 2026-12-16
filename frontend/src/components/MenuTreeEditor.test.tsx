@@ -143,7 +143,7 @@ describe("MenuTreeEditor", () => {
 
   it("adds an item link chosen with the reference picker, using the item's title when none is typed", async () => {
     const onTree = vi.fn<(links: MenuLinkInput[]) => void>();
-    const found = { id: "item-9", title: "Found item", bundle: "article", published: true };
+    const found = { id: "item-9", title: "Found item", subtype: "article", published: true };
     vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(JSON.stringify({ items: [found] }), { status: 200 }));
     render(<Harness initial={[]} onTree={onTree} />);
     await userEvent.type(screen.getByRole("searchbox"), "Found");

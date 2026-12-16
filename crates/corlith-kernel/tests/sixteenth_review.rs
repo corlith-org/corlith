@@ -6,13 +6,13 @@ use corlith_auth::{NewRole, NewUser, Principal, User};
 use corlith_core::{Error, MachineName};
 use corlith_db::Db;
 use corlith_db::sea_query::{Expr, ExprTrait, Query};
-use corlith_entity::{Bundle, Entity, EntityData, FieldDefinition};
-use corlith_kernel::bundle_rename;
+use corlith_entity::{Entity, EntityData, FieldDefinition, Subtype};
 use corlith_kernel::governance::{self, Actor};
 use corlith_kernel::host::KernelHost;
 use corlith_kernel::media::NewUpload;
 use corlith_kernel::stages::items::{MoveRequest, Version};
 use corlith_kernel::stages::{self, StageSet};
+use corlith_kernel::subtype_rename;
 use corlith_kernel::{App, AppBuilder, AppContext, EntityEdit};
 use corlith_media::{FileRecord, Visibility};
 use corlith_plugin::Host;
@@ -82,7 +82,7 @@ async fn user(ctx: &AppContext, username: &str, roles: &[&str]) -> User {
     user
 }
 
-fn editorial(bundle: &str) -> StageSet {
+fn editorial(subtype: &str) -> StageSet {
     serde_json::from_value(json!({
         "name": "editorial",
         "label": "Editorial review",
@@ -97,7 +97,7 @@ fn editorial(bundle: &str) -> StageSet {
             { "name": "publish", "label": "Publish", "from": ["in_review"], "to": "published",
               "not_by_author": true }
         ],
-        "bundles": [bundle]
+        "subtypes": [subtype]
     }))
     .expect("a stage set")
 }
@@ -113,33 +113,33 @@ fn edit(title: &str, published: bool, fields: Value) -> EntityEdit {
     }
 }
 
-/// A content type `bundle` (a text `body` and an image `cover`) in the editorial set; a
+/// A content type `subtype` (a text `body` and an image `cover`) in the editorial set; a
 /// writer (edits, uploads, submits) and a publisher (publishes, not their own work).
 struct Site {
     ctx: AppContext,
-    bundle: String,
+    subtype: String,
     writer: User,
     publisher: User,
 }
 
 impl Site {
-    async fn new(ctx: AppContext, bundle: &str) -> Self {
+    async fn new(ctx: AppContext, subtype: &str) -> Self {
         ctx.entity_access
-            .create_bundle(
+            .create_subtype(
                 &Actor::operator(),
-                Bundle::new(name("content"), name(bundle), "Report")
+                Subtype::new(name("content"), name(subtype), "Report")
                     .with_field(FieldDefinition::new(name("body"), "Body", name("text")))
                     .with_field(FieldDefinition::new(name("cover"), "Cover", name("image"))),
             )
             .await
-            .expect("bundle");
-        stages::config::save(&ctx, &Actor::operator(), editorial(bundle), true)
+            .expect("subtype");
+        stages::config::save(&ctx, &Actor::operator(), editorial(subtype), true)
             .await
             .expect("stage set");
         let base = [
             "admin.access".to_owned(),
-            format!("content.{bundle}.create"),
-            format!("content.{bundle}.edit_any"),
+            format!("content.{subtype}.create"),
+            format!("content.{subtype}.edit_any"),
             "content.view_published".to_owned(),
             "content.view_unpublished".to_owned(),
         ];
@@ -155,7 +155,7 @@ impl Site {
         let publisher = user(&ctx, "pete", &["publisher"]).await;
         Self {
             ctx,
-            bundle: bundle.to_owned(),
+            subtype: subtype.to_owned(),
             writer,
             publisher,
         }
@@ -197,7 +197,7 @@ impl Site {
             .create(
                 &writer,
                 name("content"),
-                name(&self.bundle),
+                name(&self.subtype),
                 edit(title, false, json!({ "body": "live" })),
             )
             .await
@@ -278,7 +278,7 @@ async fn upload(ctx: &AppContext, who: &Principal) -> FileRecord {
 // -- G1 -------------------------------------------------------------------------------------
 
 /// G1: renaming a staged content type took it out of its stage set (the set still named the
-/// old bundle): anyone with the type's ordinary permissions published directly, with no move
+/// old subtype): anyone with the type's ordinary permissions published directly, with no move
 /// and no review.
 #[corlith_db::test]
 async fn g1_renaming_a_staged_type_keeps_its_stages(db: Db) {
@@ -286,7 +286,7 @@ async fn g1_renaming_a_staged_type_keeps_its_stages(db: Db) {
     let site = Site::new(app.context().clone(), "report").await;
     let ctx = &site.ctx;
     site.published("Before").await;
-    bundle_rename::rename_bundle(
+    subtype_rename::rename_subtype(
         ctx,
         &Actor::operator(),
         &name("content"),
@@ -297,7 +297,7 @@ async fn g1_renaming_a_staged_type_keeps_its_stages(db: Db) {
     .expect("renamed");
     let set = ctx
         .stages
-        .for_bundle(&name("content"), &name("dispatch"))
+        .for_subtype(&name("content"), &name("dispatch"))
         .await
         .expect("sets");
     assert!(set.is_some(), "the renamed type is still in its set");
@@ -336,7 +336,7 @@ async fn g1_an_item_with_a_pending_version_is_never_saved_as_unstaged(db: Db) {
     assert!(site.row(live.id).await.pending.is_some());
     // A naming gap, written past every check: no set covers the type any more.
     let mut set = editorial("report");
-    set.bundles.clear();
+    set.subtypes.clear();
     ctx.config
         .set(
             "stage_set.editorial",
@@ -347,7 +347,7 @@ async fn g1_an_item_with_a_pending_version_is_never_saved_as_unstaged(db: Db) {
     ctx.cache.invalidate_all().await.expect("invalidated");
     assert!(
         ctx.stages
-            .for_bundle(&name("content"), &name("report"))
+            .for_subtype(&name("content"), &name("report"))
             .await
             .expect("sets")
             .is_none()
@@ -379,10 +379,10 @@ async fn g1_an_item_with_a_pending_version_is_never_saved_as_unstaged(db: Db) {
     assert!(row.pending.is_some());
 }
 
-/// G1, the invariant: after a rename, no configuration document names the old bundle (each
+/// G1, the invariant: after a rename, no configuration document names the old subtype (each
 /// registered schema says what its documents name; a new one cannot forget).
 #[corlith_db::test]
-async fn g1_a_rename_leaves_no_configuration_naming_the_old_bundle(db: Db) {
+async fn g1_a_rename_leaves_no_configuration_naming_the_old_subtype(db: Db) {
     let app = app(db).await;
     let site = Site::new(app.context().clone(), "dispatch_old").await;
     let ctx = &site.ctx;
@@ -390,7 +390,7 @@ async fn g1_a_rename_leaves_no_configuration_naming_the_old_bundle(db: Db) {
         (
             "listing.news",
             json!({ "name": "news", "label": "News", "entity_type": "content",
-                    "bundles": ["dispatch_old"] }),
+                    "subtypes": ["dispatch_old"] }),
         ),
         (
             "search.settings",
@@ -401,26 +401,26 @@ async fn g1_a_rename_leaves_no_configuration_naming_the_old_bundle(db: Db) {
             "theme.placements",
             json!({ "placements": [{ "id": "a", "zone": "footer",
                     "piece": { "kind": "text", "text": "Hi" },
-                    "conditions": { "bundles": ["dispatch_old"] } }] }),
+                    "conditions": { "subtypes": ["dispatch_old"] } }] }),
         ),
         (
             "paths.pattern.content.dispatch_old",
-            json!({ "entity_type": "content", "bundle": "dispatch_old",
+            json!({ "entity_type": "content", "subtype": "dispatch_old",
                     "alias": "news/[title]" }),
         ),
         (
             "system.site",
-            json!({ "name": "Site", "front_page_bundle": "dispatch_old" }),
+            json!({ "name": "Site", "front_page_subtype": "dispatch_old" }),
         ),
         (
             "presentation.content.dispatch_old.card",
-            json!({ "entity_type": "content", "bundle": "dispatch_old", "name": "card",
+            json!({ "entity_type": "content", "subtype": "dispatch_old", "name": "card",
                     "label": "Card", "sections": [{ "name": "main", "label": "Main" }] }),
         ),
-        // Configuration translation: the overlays of the bundle's own document, of a document
-        // named after the bundle and of one that only lists it.
+        // Configuration translation: the overlays of the subtype's own document, of a document
+        // named after the subtype and of one that only lists it.
         (
-            "config_translation.fr.bundle.content.dispatch_old",
+            "config_translation.fr.subtype.content.dispatch_old",
             json!({ "texts": { "label": "Dépêche" } }),
         ),
         (
@@ -435,7 +435,7 @@ async fn g1_a_rename_leaves_no_configuration_naming_the_old_bundle(db: Db) {
     for (document, data) in &documents {
         ctx.config.set(document, data).await.expect("written");
     }
-    bundle_rename::rename_bundle(
+    subtype_rename::rename_subtype(
         ctx,
         &Actor::operator(),
         &name("content"),
@@ -463,7 +463,7 @@ async fn g1_a_rename_leaves_no_configuration_naming_the_old_bundle(db: Db) {
         .filter(|(document, data)| document.contains("dispatch_old") || names_it(data))
         .map(|(document, _)| document)
         .collect();
-    assert!(stale.is_empty(), "still naming the old bundle: {stale:?}");
+    assert!(stale.is_empty(), "still naming the old subtype: {stale:?}");
     for document in [
         "listing.news",
         "search.settings",
@@ -475,13 +475,13 @@ async fn g1_a_rename_leaves_no_configuration_naming_the_old_bundle(db: Db) {
         let data = ctx.config.get(document).await.expect("read");
         assert!(
             data.is_some_and(|data| data.to_string().contains("dispatch_new")),
-            "{document} names the new bundle"
+            "{document} names the new subtype"
         );
     }
     // The overlays moved with their documents, their texts intact.
     for (document, texts) in [
         (
-            "config_translation.fr.bundle.content.dispatch_new",
+            "config_translation.fr.subtype.content.dispatch_new",
             json!({ "label": "Dépêche" }),
         ),
         (

@@ -85,7 +85,7 @@ export function TermAutocomplete({ set, value, onChange, control, canCreate }: T
     <div className="term-autocomplete">
       <ReferencePicker
         targetType="term"
-        targetBundles={set === null ? [] : [set]}
+        targetSubtypes={set === null ? [] : [set]}
         value={typeof value === "string" ? value : ""}
         onChange={onChange}
         control={control}

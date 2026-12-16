@@ -16,11 +16,12 @@ entity-pending-base-moved = la version publiée a changé après l’écriture d
 entity-referenced-by-pending = l’entité { $target } est référencée par la version de l’entité { $source } en attente de révision (champ `{ $field }`) ; publiez ou modifiez d’abord cette version
 entity-hook-introduced-value = a été modifié par un point d’extension avec une valeur ni soumise ni enregistrée ; un tel champ ne peut conserver qu’une valeur soumise ou enregistrée
 entity-reference-must-exist = doit référencer une entité `{ $entity_type }` existante
-entity-reference-must-exist-bundles = doit référencer une entité `{ $entity_type }` existante parmi ces types de contenu : { $bundles }
-entity-unknown-bundle = type de contenu inconnu `{ $entity_type }.{ $bundle }`
+entity-reference-must-exist-subtypes = doit référencer une entité `{ $entity_type }` existante parmi ces types de contenu : { $subtypes }
+entity-unknown-subtype = type de contenu inconnu `{ $entity_type }.{ $subtype }`
 entity-unknown-field-type = type de champ inconnu `{ $name }`
 entity-unknown-entity-type = type d’entité inconnu `{ $name }`
 entity-unknown-target-type = type d’entité cible inconnu `{ $name }`
+entity-closed-type = Les entités `{ $entity_type }` ne sont écrites que par leur propre module.
 
 ### Traductions.
 
@@ -33,16 +34,16 @@ entity-translation-language-in-use = l’élément a une traduction dans cette l
 
 ### Définitions de types de contenu.
 
-entity-bundle-rename-same = le nouveau nom est le nom actuel
-entity-bundle-single = les éléments `{ $entity_type }` n’ont qu’un type qui leur est propre ; un autre ne peut pas être créé
-entity-bundle-fixed = le type des éléments `{ $entity_type }` ne peut être ni supprimé ni renommé
-entity-bundle-field-reserved = `{ $name }` est un nom réservé pour ce genre d’élément
-entity-bundle-order-invalid = le nouvel ordre doit nommer chaque champ exactement une fois
-entity-bundle-field-duplicate = nom de champ en double
-entity-bundle-field-type-fixed = le type d’un champ existant ne peut pas changer ; supprimez-le et ajoutez-le de nouveau
-entity-bundle-malformed = n’est pas un type de contenu : { $error }
-entity-bundle-stored-name = un type de contenu nommé `{ $bundle }` doit être enregistré sous `{ $key }`
-entity-bundle-has-entities = le type de contenu a encore des éléments et ne peut pas être supprimé
+entity-subtype-rename-same = le nouveau nom est le nom actuel
+entity-subtype-single = les éléments `{ $entity_type }` n’ont qu’un type qui leur est propre ; un autre ne peut pas être créé
+entity-subtype-fixed = le type des éléments `{ $entity_type }` ne peut être ni supprimé ni renommé
+entity-subtype-field-reserved = `{ $name }` est un nom réservé pour ce genre d’élément
+entity-subtype-order-invalid = le nouvel ordre doit nommer chaque champ exactement une fois
+entity-subtype-field-duplicate = nom de champ en double
+entity-subtype-field-type-fixed = le type d’un champ existant ne peut pas changer ; supprimez-le et ajoutez-le de nouveau
+entity-subtype-malformed = n’est pas un type de contenu : { $error }
+entity-subtype-stored-name = un type de contenu nommé `{ $subtype }` doit être enregistré sous `{ $key }`
+entity-subtype-has-entities = le type de contenu a encore des éléments et ne peut pas être supprimé
 
 ### Vérifications des types de champ.
 
@@ -63,6 +64,7 @@ entity-field-allowed-values-empty = allowed_values ne doit pas être vide
 entity-field-allowed-value-twice = la valeur autorisée `{ $value }` est listée deux fois
 entity-field-not-allowed = `{ $value }` n’est pas une valeur autorisée
 entity-field-target-type-required = target_type est obligatoire
+entity-field-target-type-closed = les entités `{ $name }` ne peuvent pas être référencées : seul leur propre module les lit et les écrit
 entity-field-must-be-entity-id = doit être un identifiant d’entité (UUID)
 entity-field-format-twice = le format autorisé `{ $format }` est listé deux fois
 entity-field-formatted-shape = doit être un objet avec le texte dans `value` et le nom d’un format de texte dans `format`

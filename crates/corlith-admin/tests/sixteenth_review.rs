@@ -7,7 +7,7 @@ mod common;
 use axum::http::{Method, StatusCode};
 use common::*;
 use corlith_db::Db;
-use corlith_entity::{Bundle, Entity, FieldDefinition};
+use corlith_entity::{Entity, FieldDefinition, Subtype};
 use corlith_kernel::governance::Actor;
 use corlith_kernel::stages::items::{MoveRequest, Version};
 use corlith_kernel::stages::{self, StageSet};
@@ -21,13 +21,13 @@ use serde_json::json;
 /// `report` in an editorial set; `wanda` writes and submits, `pete` publishes.
 async fn staged_site(ctx: &AppContext) {
     ctx.entity_access
-        .create_bundle(
+        .create_subtype(
             &Actor::operator(),
-            Bundle::new(name("content"), name("report"), "Report")
+            Subtype::new(name("content"), name("report"), "Report")
                 .with_field(FieldDefinition::new(name("body"), "Body", name("text"))),
         )
         .await
-        .expect("bundle");
+        .expect("subtype");
     let set: StageSet = serde_json::from_value(json!({
         "name": "editorial",
         "label": "Editorial review",
@@ -42,7 +42,7 @@ async fn staged_site(ctx: &AppContext) {
             { "name": "publish", "label": "Publish", "from": ["in_review"], "to": "published",
               "not_by_author": true }
         ],
-        "bundles": ["report"]
+        "subtypes": ["report"]
     }))
     .expect("set");
     stages::config::save(ctx, &Actor::operator(), set, true)
@@ -348,7 +348,7 @@ async fn the_step_up_and_admin_saves_keep_the_pages_version(db: Db) {
         &mut client,
         Method::PUT,
         "/admin/config",
-        json!({ "name": "Renamed", "front_page_bundle": "" }),
+        json!({ "name": "Renamed", "front_page_subtype": "" }),
         "/admin/config",
     )
     .await;
@@ -414,16 +414,16 @@ async fn g7_one_search_makes_bounded_access_decisions_and_never_starves_page_vie
     let app = app(db).await;
     let ctx = app.context();
     ctx.entity_access
-        .create_bundle(
+        .create_subtype(
             &Actor::operator(),
-            Bundle::new(name("content"), name("story"), "Story").with_field(FieldDefinition::new(
+            Subtype::new(name("content"), name("story"), "Story").with_field(FieldDefinition::new(
                 name("body"),
                 "Body",
                 name("text"),
             )),
         )
         .await
-        .expect("bundle");
+        .expect("subtype");
     let mut last = None;
     for index in 0..400 {
         let data = EntityData::new(format!("Garden {index}"))

@@ -7,7 +7,7 @@ mod common;
 use axum::http::{Method, StatusCode};
 use common::*;
 use corlith_db::Db;
-use corlith_entity::{Bundle, FieldDefinition};
+use corlith_entity::{FieldDefinition, Subtype};
 use corlith_kernel::AppContext;
 use corlith_kernel::governance::Actor;
 use corlith_kernel::stages::{self, StageSet};
@@ -31,19 +31,19 @@ fn editorial() -> Value {
             { "name": "retire", "label": "Retire", "from": ["published"], "to": "retired",
               "note_required": true }
         ],
-        "bundles": ["report"]
+        "subtypes": ["report"]
     })
 }
 
 async fn site(ctx: &AppContext) {
     ctx.entity_access
-        .create_bundle(
+        .create_subtype(
             &Actor::operator(),
-            Bundle::new(name("content"), name("report"), "Report")
+            Subtype::new(name("content"), name("report"), "Report")
                 .with_field(FieldDefinition::new(name("body"), "Body", name("text"))),
         )
         .await
-        .expect("bundle");
+        .expect("subtype");
     let set: StageSet = serde_json::from_value(editorial()).expect("set");
     stages::config::save(ctx, &Actor::operator(), set, true)
         .await
@@ -332,7 +332,7 @@ async fn stage_sets_are_defined_by_their_administrators_only(db: Db) {
     assert_eq!(denied.status, StatusCode::FORBIDDEN);
     let mut set = editorial();
     set["name"] = json!("other");
-    set["bundles"] = json!([]);
+    set["subtypes"] = json!([]);
     let denied = send(
         &mut wanda,
         Method::POST,
@@ -369,7 +369,7 @@ async fn stage_sets_are_defined_by_their_administrators_only(db: Db) {
             .any(|t| t["name"] == json!("report") && t["set"] == json!("editorial"))
     );
     // A content type another set covers is refused.
-    set["bundles"] = json!(["report"]);
+    set["subtypes"] = json!(["report"]);
     let refused = send(
         &mut root,
         Method::PUT,
@@ -379,7 +379,7 @@ async fn stage_sets_are_defined_by_their_administrators_only(db: Db) {
     )
     .await;
     let errors = errors_after(&mut root, &refused, "/admin/stages/other").await;
-    assert!(!errors["bundles"].is_null(), "{errors}");
+    assert!(!errors["subtypes"].is_null(), "{errors}");
     let deleted = send(
         &mut root,
         Method::DELETE,

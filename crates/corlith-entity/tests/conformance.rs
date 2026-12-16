@@ -14,7 +14,7 @@ use corlith_entity::{
 use serde_json::{Value, json};
 
 fn articles() -> EntityQuery {
-    EntityQuery::new(name("content")).bundle(name("article"))
+    EntityQuery::new(name("content")).subtype(name("article"))
 }
 
 async fn titles(f: &Fixture, query: EntityQuery) -> Vec<String> {
@@ -175,7 +175,7 @@ async fn contains_folds_case_in_rust_and_follows_field_removal(db: Db) {
     );
 
     // Removing a field strips it from `fields` and from the search mirror together.
-    f.bundles
+    f.subtypes
         .remove_field(&name("content"), &name("article"), &name("tags"))
         .await
         .expect("removed");

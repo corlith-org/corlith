@@ -76,7 +76,7 @@ async fn card(ctx: &AppContext, account: &corlith_auth::User, published: bool) -
     };
     let agreed = cards::Consent::offered(
         &cards::settings(ctx).await.expect("settings"),
-        &cards::bundle(ctx).await.expect("bundle"),
+        &cards::subtype(ctx).await.expect("subtype"),
     );
     cards::save(
         ctx,
@@ -283,7 +283,7 @@ async fn an_account_cannot_choose_a_card_entry_form_to_set_extra_fields(db: corl
     let plain = user(ctx, "plain", &[]).await;
     let form = |form: &str, components: Vec<FormComponent>, hidden: Vec<&str>| EntryForm {
         entity_type: name(cards::CARD),
-        bundle: name(cards::CARD),
+        subtype: name(cards::CARD),
         name: name(form),
         label: form.to_owned(),
         components,
@@ -360,7 +360,7 @@ async fn an_account_edits_its_own_card_without_the_admin_area(db: corlith_db::Db
     assert_eq!(page.props["card_settings"]["consent_behind"], false);
     // The form's own props (the shared `auth` prop carries the signed-in account's own
     // details, as on every page): never the address.
-    for key in ["account", "entity", "bundle", "card_settings"] {
+    for key in ["account", "entity", "subtype", "card_settings"] {
         let text = serde_json::to_string(&page.props[key]).expect("json");
         assert!(
             !text.contains("plain@example.com"),

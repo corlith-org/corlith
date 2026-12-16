@@ -4,7 +4,7 @@
 //! not let an editor set. The owner is always the creating caller; revisions, their author and
 //! message and the times are the service's.
 
-use corlith_entity::Bundle;
+use corlith_entity::Subtype;
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
@@ -53,12 +53,12 @@ pub struct MoveBody {
     pub note: Option<String>,
 }
 
-/// Refuse field names `bundle` does not have (as validation problems keyed
+/// Refuse field names `subtype` does not have (as validation problems keyed
 /// `fields.<name>`).
-pub fn known_fields(bundle: &Bundle, fields: &Map<String, Value>) -> Result<(), ApiError> {
+pub fn known_fields(subtype: &Subtype, fields: &Map<String, Value>) -> Result<(), ApiError> {
     let mut problems = std::collections::BTreeMap::new();
     for name in fields.keys() {
-        if !bundle
+        if !subtype
             .fields
             .iter()
             .any(|field| field.name.as_str() == name)
@@ -118,7 +118,7 @@ mod tests {
             "updated_at",
             "id",
             "type",
-            "bundle",
+            "subtype",
             "langcode",
             "log",
         ] {
@@ -143,14 +143,14 @@ mod tests {
 
     #[test]
     fn fields_are_checked_and_merged() {
-        let bundle = Bundle::new(name("content"), name("article"), "Article")
+        let subtype = Subtype::new(name("content"), name("article"), "Article")
             .with_field(FieldDefinition::new(name("a"), "A", name("text")))
             .with_field(FieldDefinition::new(name("b"), "B", name("text")));
         let mut fields = Map::new();
         fields.insert("a".into(), json!("1"));
-        assert!(known_fields(&bundle, &fields).is_ok());
+        assert!(known_fields(&subtype, &fields).is_ok());
         fields.insert("zzz".into(), json!("1"));
-        let error = known_fields(&bundle, &fields).expect_err("unknown");
+        let error = known_fields(&subtype, &fields).expect_err("unknown");
         assert!(error.fields.expect("fields").contains_key("fields.zzz"));
         let mut stored = Map::new();
         stored.insert("a".into(), json!("old"));

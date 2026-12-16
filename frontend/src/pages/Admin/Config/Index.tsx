@@ -13,7 +13,7 @@ import { useT } from "../../../hooks/useMessages";
 
 function SiteForm({ site }: { site: ConfigProps["site_settings"] }) {
   const t = useT();
-  const form = useAppForm<ConfigPayload>({ name: site.name, front_page_bundle: site.front_page_bundle });
+  const form = useAppForm<ConfigPayload>({ name: site.name, front_page_subtype: site.front_page_subtype });
   const onSubmit = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
     form.submit("put", CONFIG_URL);
@@ -32,19 +32,19 @@ function SiteForm({ site }: { site: ConfigProps["site_settings"] }) {
         )}
       </Field>
       <Field
-        id="front_page_bundle"
+        id="front_page_subtype"
         label={t("admin-config-front-page")}
         description={t("admin-config-front-page-description")}
-        errors={form.error("front_page_bundle")}
+        errors={form.error("front_page_subtype")}
       >
         {(control) => (
           <TextInput
             {...control}
             className="input--code"
             pattern={MACHINE_NAME_PATTERN}
-            value={form.data.front_page_bundle}
+            value={form.data.front_page_subtype}
             onValueChange={(value) => {
-              form.set("front_page_bundle", value);
+              form.set("front_page_subtype", value);
             }}
           />
         )}

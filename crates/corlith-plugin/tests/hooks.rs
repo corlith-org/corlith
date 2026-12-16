@@ -87,7 +87,7 @@ async fn without_the_capability_entity_hooks_cannot_even_be_subscribed() {
         ),
         (
             &["entity:read:content"][..],
-            "bundle.created",
+            "subtype.created",
             "every entity type",
         ),
         (

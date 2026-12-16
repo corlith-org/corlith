@@ -12,18 +12,18 @@ const token = unique("e").slice(2);
 const title = `Composed ${token}`;
 
 test.describe.serial("the content editor", () => {
-  let bundle = "";
+  let subtype = "";
 
   test.beforeAll(async ({ browser }) => {
     const page = await browser.newPage();
     await login(page);
     await page.goto("/admin/structure/content/new");
     await page.locator("#label").fill(unique("Composed"));
-    bundle = await page.locator("#name").inputValue();
+    subtype = await page.locator("#name").inputValue();
     await page.getByRole("button", { name: "Add field" }).click();
     await page.locator("#def-0-label").fill("Story");
     await page.locator("#def-0-type").selectOption("composition");
-    await submit(page, () => page.getByRole("button", { name: "Save bundle" }).click());
+    await submit(page, () => page.getByRole("button", { name: "Save subtype" }).click());
     await page.close();
   });
 
@@ -32,7 +32,7 @@ test.describe.serial("the content editor", () => {
   });
 
   test("a composition is written with the keyboard alone", async ({ page }) => {
-    await page.goto(`/admin/content/content/new/${bundle}`);
+    await page.goto(`/admin/content/content/new/${subtype}`);
     await page.getByLabel("Title", { exact: true }).fill(title);
     // Add a paragraph from the menu.
     const add = page.getByRole("button", { name: "Add part" });

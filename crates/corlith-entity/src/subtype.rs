@@ -1,4 +1,4 @@
-//! Bundles and their field definitions, persisted as configuration.
+//! Subtypes and their field definitions, persisted as configuration.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -12,26 +12,26 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::config::{self, ConfigSchema, ConfigStore, ImportPlan};
-use crate::hooks::{self, BundleHook, FieldHook};
+use crate::hooks::{self, FieldHook, SubtypeHook};
 use crate::{EntityTypeRegistry, FieldTypeRegistry};
 
-const CONFIG_PREFIX: &str = "bundle";
+const CONFIG_PREFIX: &str = "subtype";
 
-/// `entity_type = ? AND bundle = ?` on `entities`.
-fn of_bundle(entity_type: &MachineName, name: &MachineName) -> Expr {
+/// `entity_type = ? AND subtype = ?` on `entities`.
+fn of_subtype(entity_type: &MachineName, name: &MachineName) -> Expr {
     Expr::col("entity_type")
         .eq(entity_type.as_str())
-        .and(Expr::col("bundle").eq(name.as_str()))
+        .and(Expr::col("subtype").eq(name.as_str()))
 }
 
-/// Store a new bundle document; a conflict if the name is taken. A plain insert: an
+/// Store a new subtype document; a conflict if the name is taken. A plain insert: an
 /// insert-ignore's row count differs between backends.
-async fn insert_new(tx: &mut Tx, key: &str, bundle: &Bundle) -> Result<()> {
-    let data = serde_json::to_value(bundle).map_err(Error::internal)?;
+async fn insert_new(tx: &mut Tx, key: &str, subtype: &Subtype) -> Result<()> {
+    let data = serde_json::to_value(subtype).map_err(Error::internal)?;
     match tx.execute(&config::insert_statement(key, &data)?).await {
         Err(Error::Conflict(_)) => Err(Error::conflict(format!(
-            "bundle `{}.{}` already exists",
-            bundle.entity_type, bundle.name
+            "subtype `{}.{}` already exists",
+            subtype.entity_type, subtype.name
         ))),
         other => other.map(drop),
     }
@@ -111,7 +111,7 @@ impl From<Cardinality> for CardinalityRepr {
     }
 }
 
-/// One field on a bundle.
+/// One field on a subtype.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FieldDefinition {
     pub name: MachineName,
@@ -182,7 +182,7 @@ impl FieldDefinition {
 
 /// A subtype of an entity type with an ordered list of fields.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Bundle {
+pub struct Subtype {
     pub entity_type: MachineName,
     pub name: MachineName,
     pub label: String,
@@ -192,7 +192,7 @@ pub struct Bundle {
     pub fields: Vec<FieldDefinition>,
 }
 
-impl Bundle {
+impl Subtype {
     pub fn new(entity_type: MachineName, name: MachineName, label: impl Into<String>) -> Self {
         Self {
             entity_type,
@@ -213,33 +213,33 @@ impl Bundle {
         self.fields.iter().find(|field| field.name.as_str() == name)
     }
 
-    /// The config key the bundle is stored under: `bundle.<entity_type>.<name>`.
+    /// The config key the subtype is stored under: `subtype.<entity_type>.<name>`.
     pub fn config_name(entity_type: &MachineName, name: &MachineName) -> String {
         format!("{CONFIG_PREFIX}.{entity_type}.{name}")
     }
 }
 
-/// Persists bundles through the config table so structure is exportable configuration.
+/// Persists subtypes through the config table so structure is exportable configuration.
 ///
-/// Every change fires the bundle and field notifications of [`crate::hooks`] after commit,
+/// Every change fires the subtype and field notifications of [`crate::hooks`] after commit,
 /// once a hook bus is attached ([`attach_hooks`](Self::attach_hooks);
 /// [`EntityService::new`](crate::EntityService::new) does it).
 #[derive(Debug, Clone)]
-pub struct BundleStore {
+pub struct SubtypeStore {
     config: ConfigStore,
     entity_types: Arc<EntityTypeRegistry>,
     field_types: Arc<FieldTypeRegistry>,
 }
 
-impl BundleStore {
-    /// Also registers the bundle [`ConfigSchema`] with `config`, so config imports validate
-    /// bundle documents exactly as this store does.
+impl SubtypeStore {
+    /// Also registers the subtype [`ConfigSchema`] with `config`, so config imports validate
+    /// subtype documents exactly as this store does.
     pub fn new(
         config: ConfigStore,
         entity_types: Arc<EntityTypeRegistry>,
         field_types: Arc<FieldTypeRegistry>,
     ) -> Self {
-        config.register_schema(Arc::new(BundleSchema {
+        config.register_schema(Arc::new(SubtypeSchema {
             entity_types: Arc::clone(&entity_types),
             field_types: Arc::clone(&field_types),
         }));
@@ -260,7 +260,7 @@ impl BundleStore {
         }
     }
 
-    /// Send bundle and field events to `hooks` (shared by every clone of this store and of
+    /// Send subtype and field events to `hooks` (shared by every clone of this store and of
     /// its config store; the first attachment wins).
     pub fn attach_hooks(&self, hooks: Arc<HookBus>) {
         self.config.attach_hooks(hooks);
@@ -274,19 +274,19 @@ impl BundleStore {
         &self.field_types
     }
 
-    /// Whether `entity_type.name` is the only bundle its type may have (it is never deleted).
+    /// Whether `entity_type.name` is the only subtype its type may have (it is never deleted).
     pub fn is_fixed(&self, entity_type: &MachineName, name: &MachineName) -> bool {
         is_fixed(&self.entity_types, entity_type, name)
     }
 
-    /// The configuration store the bundles are kept in (on the same database handle), so
-    /// documents that describe a bundle can change in the same transaction as it.
+    /// The configuration store the subtypes are kept in (on the same database handle), so
+    /// documents that describe a subtype can change in the same transaction as it.
     pub fn config(&self) -> &ConfigStore {
         &self.config
     }
 
-    pub async fn get(&self, entity_type: &MachineName, name: &MachineName) -> Result<Bundle> {
-        let key = Bundle::config_name(entity_type, name);
+    pub async fn get(&self, entity_type: &MachineName, name: &MachineName) -> Result<Subtype> {
+        let key = Subtype::config_name(entity_type, name);
         self.config
             .get_as(&key)
             .await?
@@ -301,26 +301,26 @@ impl BundleStore {
         entity_type: &MachineName,
         name: &MachineName,
         code: Option<&str>,
-    ) -> Result<Bundle> {
-        let key = Bundle::config_name(entity_type, name);
+    ) -> Result<Subtype> {
+        let key = Subtype::config_name(entity_type, name);
         self.config
             .get_as_in(&key, code)
             .await?
             .ok_or_else(|| not_found(entity_type, name))
     }
 
-    /// Bundles of `entity_type`, sorted by name.
-    pub async fn list(&self, entity_type: &MachineName) -> Result<Vec<Bundle>> {
+    /// Subtypes of `entity_type`, sorted by name.
+    pub async fn list(&self, entity_type: &MachineName) -> Result<Vec<Subtype>> {
         self.list_prefix(&format!("{CONFIG_PREFIX}.{entity_type}."))
             .await
     }
 
-    /// Every bundle of every entity type, sorted by entity type then name.
-    pub async fn list_all(&self) -> Result<Vec<Bundle>> {
+    /// Every subtype of every entity type, sorted by entity type then name.
+    pub async fn list_all(&self) -> Result<Vec<Subtype>> {
         self.list_prefix(&format!("{CONFIG_PREFIX}.")).await
     }
 
-    /// Names of the stored bundles of `entity_type`, without parsing the documents.
+    /// Names of the stored subtypes of `entity_type`, without parsing the documents.
     pub(crate) async fn names(&self, entity_type: &MachineName) -> Result<Vec<MachineName>> {
         let prefix = format!("{CONFIG_PREFIX}.{entity_type}.");
         Ok(self
@@ -335,49 +335,50 @@ impl BundleStore {
             .collect())
     }
 
-    async fn list_prefix(&self, prefix: &str) -> Result<Vec<Bundle>> {
+    async fn list_prefix(&self, prefix: &str) -> Result<Vec<Subtype>> {
         self.config
             .list(prefix)
             .await?
             .into_iter()
-            .map(|(key, data)| parse_bundle(&key, data))
+            .map(|(key, data)| parse_subtype(&key, data))
             .collect()
     }
 
-    /// Store a new bundle. Conflict if one with the same name exists.
-    pub async fn create(&self, bundle: Bundle) -> Result<Bundle> {
-        self.validate(&bundle, None)?;
+    /// Store a new subtype. Conflict if one with the same name exists.
+    pub async fn create(&self, subtype: Subtype) -> Result<Subtype> {
+        self.validate(&subtype, None)?;
         let mut tx = self.config.db().begin_write().await?;
-        let key = Bundle::config_name(&bundle.entity_type, &bundle.name);
-        insert_new(&mut tx, &key, &bundle).await?;
+        let key = Subtype::config_name(&subtype.entity_type, &subtype.name);
+        insert_new(&mut tx, &key, &subtype).await?;
         tx.commit().await?;
-        self.events(BundleHook::Created, Some(&bundle), None).await;
-        Ok(bundle)
+        self.events(SubtypeHook::Created, Some(&subtype), None)
+            .await;
+        Ok(subtype)
     }
 
-    /// Replace an existing bundle's label, description and fields.
+    /// Replace an existing subtype's label, description and fields.
     ///
     /// The type of a retained field cannot change. Fields that are dropped are also removed
-    /// from every entity of the bundle (revisions keep their historical values).
-    pub async fn update(&self, bundle: Bundle) -> Result<Bundle> {
-        let (entity_type, name) = (bundle.entity_type.clone(), bundle.name.clone());
+    /// from every entity of the subtype (revisions keep their historical values).
+    pub async fn update(&self, subtype: Subtype) -> Result<Subtype> {
+        let (entity_type, name) = (subtype.entity_type.clone(), subtype.name.clone());
         self.modify(&entity_type, &name, move |current| {
-            *current = bundle;
+            *current = subtype;
             Ok(())
         })
         .await
     }
 
-    /// Remove a bundle. Refused with a conflict while entities of the bundle exist.
+    /// Remove a subtype. Refused with a conflict while entities of the subtype exist.
     ///
-    /// The check holds under concurrency: the bundle document is locked exclusively here,
+    /// The check holds under concurrency: the subtype document is locked exclusively here,
     /// and every entity save share-locks it until its own commit, so a save either
-    /// finishes first (and is seen by the check) or finds the bundle gone.
+    /// finishes first (and is seen by the check) or finds the subtype gone.
     pub async fn delete(&self, entity_type: &MachineName, name: &MachineName) -> Result<()> {
         if self.is_fixed(entity_type, name) {
-            return Err(fixed_bundle(entity_type));
+            return Err(fixed_subtype(entity_type));
         }
-        let key = Bundle::config_name(entity_type, name);
+        let key = Subtype::config_name(entity_type, name);
         let mut tx = self.config.db().begin_write().await?;
         let Some(data) = config::read_for_update(&mut tx, &key).await? else {
             return Err(not_found(entity_type, name));
@@ -387,35 +388,35 @@ impl BundleStore {
         }
         config::remove(&mut tx, &key).await?;
         tx.commit().await?;
-        let deleted = parse_bundle(&key, data).ok();
-        self.events(BundleHook::Deleted, None, deleted.as_ref())
+        let deleted = parse_subtype(&key, data).ok();
+        self.events(SubtypeHook::Deleted, None, deleted.as_ref())
             .await;
         Ok(())
     }
 
-    /// Change a bundle's machine name.
+    /// Change a subtype's machine name.
     ///
     /// In one transaction: the config document moves to the new key, every entity of the
-    /// bundle is moved to it (revisions do not record the bundle, so history is unaffected)
-    /// and reference fields of every bundle that name the old bundle in `target_bundles`
-    /// are rewritten. Conflict if the new name is taken. Fires `bundle.renamed` (scoped by
-    /// the old name) and `bundle.updated` for each bundle whose reference settings changed.
+    /// subtype is moved to it (revisions do not record the subtype, so history is unaffected)
+    /// and reference fields of every subtype that name the old subtype in `target_subtypes`
+    /// are rewritten. Conflict if the new name is taken. Fires `subtype.renamed` (scoped by
+    /// the old name) and `subtype.updated` for each subtype whose reference settings changed.
     pub async fn rename(
         &self,
         entity_type: &MachineName,
         name: &MachineName,
         new_name: MachineName,
-    ) -> Result<Bundle> {
+    ) -> Result<Subtype> {
         if name == &new_name {
-            return Err(Error::invalid("name", msg!("entity-bundle-rename-same")));
+            return Err(Error::invalid("name", msg!("entity-subtype-rename-same")));
         }
-        let key = Bundle::config_name(entity_type, name);
-        let new_key = Bundle::config_name(entity_type, &new_name);
+        let key = Subtype::config_name(entity_type, name);
+        let new_key = Subtype::config_name(entity_type, &new_name);
         let mut tx = self.config.db().begin_write().await?;
         let Some(data) = config::read_for_update(&mut tx, &key).await? else {
             return Err(not_found(entity_type, name));
         };
-        let current = parse_bundle(&key, data)?;
+        let current = parse_subtype(&key, data)?;
         let mut renamed = current.clone();
         renamed.name = new_name.clone();
         retarget(
@@ -428,13 +429,13 @@ impl BundleStore {
         self.validate(&renamed, Some(&current))?;
 
         insert_new(&mut tx, &new_key, &renamed).await?;
-        // Moved, not deleted: the bundle rename carries its overlays.
+        // Moved, not deleted: the subtype rename carries its overlays.
         config::remove_moved(&mut tx, &key).await?;
         tx.execute(
             &Query::update()
                 .table("entities")
-                .value("bundle", new_name.as_str())
-                .and_where(of_bundle(entity_type, name))
+                .value("subtype", new_name.as_str())
+                .and_where(of_subtype(entity_type, name))
                 .to_owned(),
         )
         .await?;
@@ -444,7 +445,7 @@ impl BundleStore {
             if other_key == new_key {
                 continue;
             }
-            let Ok(before) = parse_bundle(&other_key, other) else {
+            let Ok(before) = parse_subtype(&other_key, other) else {
                 continue;
             };
             let mut after = before.clone();
@@ -458,16 +459,16 @@ impl BundleStore {
         tx.commit().await?;
 
         if let Some(hooks) = self.config.hooks() {
-            let payload = json!({ "bundle": renamed, "original": current });
+            let payload = json!({ "subtype": renamed, "original": current });
             hooks::notify(
                 hooks,
-                &BundleHook::Renamed.scoped(entity_type, name),
+                &SubtypeHook::Renamed.scoped(entity_type, name),
                 &payload,
             )
             .await;
         }
         for (before, after) in retargeted {
-            self.events(BundleHook::Updated, Some(&after), Some(&before))
+            self.events(SubtypeHook::Updated, Some(&after), Some(&before))
                 .await;
         }
         Ok(renamed)
@@ -479,9 +480,9 @@ impl BundleStore {
         entity_type: &MachineName,
         name: &MachineName,
         field: FieldDefinition,
-    ) -> Result<Bundle> {
-        self.modify(entity_type, name, move |bundle| {
-            bundle.fields.push(field);
+    ) -> Result<Subtype> {
+        self.modify(entity_type, name, move |subtype| {
+            subtype.fields.push(field);
             Ok(())
         })
         .await
@@ -493,25 +494,25 @@ impl BundleStore {
         entity_type: &MachineName,
         name: &MachineName,
         field: FieldDefinition,
-    ) -> Result<Bundle> {
-        self.modify(entity_type, name, move |bundle| {
-            let slot = field_slot(bundle, &field.name)?;
-            bundle.fields[slot] = field;
+    ) -> Result<Subtype> {
+        self.modify(entity_type, name, move |subtype| {
+            let slot = field_slot(subtype, &field.name)?;
+            subtype.fields[slot] = field;
             Ok(())
         })
         .await
     }
 
-    /// Remove a field from the bundle and its values from every entity of the bundle.
+    /// Remove a field from the subtype and its values from every entity of the subtype.
     pub async fn remove_field(
         &self,
         entity_type: &MachineName,
         name: &MachineName,
         field: &MachineName,
-    ) -> Result<Bundle> {
-        self.modify(entity_type, name, |bundle| {
-            let slot = field_slot(bundle, field)?;
-            bundle.fields.remove(slot);
+    ) -> Result<Subtype> {
+        self.modify(entity_type, name, |subtype| {
+            let slot = field_slot(subtype, field)?;
+            subtype.fields.remove(slot);
             Ok(())
         })
         .await
@@ -523,9 +524,9 @@ impl BundleStore {
         entity_type: &MachineName,
         name: &MachineName,
         order: &[MachineName],
-    ) -> Result<Bundle> {
-        self.modify(entity_type, name, |bundle| {
-            let mut by_name: BTreeMap<MachineName, FieldDefinition> = bundle
+    ) -> Result<Subtype> {
+        self.modify(entity_type, name, |subtype| {
+            let mut by_name: BTreeMap<MachineName, FieldDefinition> = subtype
                 .fields
                 .drain(..)
                 .map(|field| (field.name.clone(), field))
@@ -537,26 +538,26 @@ impl BundleStore {
             if !by_name.is_empty() || reordered.len() != order.len() {
                 return Err(Error::invalid(
                     "fields",
-                    msg!("entity-bundle-order-invalid"),
+                    msg!("entity-subtype-order-invalid"),
                 ));
             }
-            bundle.fields = reordered;
+            subtype.fields = reordered;
             Ok(())
         })
         .await
     }
 
-    /// Lock, load, change, validate and store a bundle in one transaction.
+    /// Lock, load, change, validate and store a subtype in one transaction.
     async fn modify(
         &self,
         entity_type: &MachineName,
         name: &MachineName,
-        change: impl FnOnce(&mut Bundle) -> Result<()>,
-    ) -> Result<Bundle> {
-        let key = Bundle::config_name(entity_type, name);
+        change: impl FnOnce(&mut Subtype) -> Result<()>,
+    ) -> Result<Subtype> {
+        let key = Subtype::config_name(entity_type, name);
         let mut tx = self.config.db().begin_write().await?;
         let current = match config::read_for_update(&mut tx, &key).await? {
-            Some(data) => parse_bundle(&key, data)?,
+            Some(data) => parse_subtype(&key, data)?,
             None => return Err(not_found(entity_type, name)),
         };
         let mut next = current.clone();
@@ -566,49 +567,54 @@ impl BundleStore {
         let data = serde_json::to_value(&next).map_err(Error::internal)?;
         config::write(&mut tx, &key, &data).await?;
         tx.commit().await?;
-        self.events(BundleHook::Updated, Some(&next), Some(&current))
+        self.events(SubtypeHook::Updated, Some(&next), Some(&current))
             .await;
         Ok(next)
     }
 
-    /// Check a bundle against the registries. `previous` is the stored version when updating.
-    fn validate(&self, bundle: &Bundle, previous: Option<&Bundle>) -> Result<()> {
-        check_bundle(&self.entity_types, &self.field_types, bundle, previous).into_result()
+    /// Check a subtype against the registries. `previous` is the stored version when updating.
+    fn validate(&self, subtype: &Subtype, previous: Option<&Subtype>) -> Result<()> {
+        check_subtype(&self.entity_types, &self.field_types, subtype, previous).into_result()
     }
 
-    /// Fire a bundle event and the field events it implies, if a hook bus is attached.
-    async fn events(&self, event: BundleHook, bundle: Option<&Bundle>, original: Option<&Bundle>) {
+    /// Fire a subtype event and the field events it implies, if a hook bus is attached.
+    async fn events(
+        &self,
+        event: SubtypeHook,
+        subtype: Option<&Subtype>,
+        original: Option<&Subtype>,
+    ) {
         if let Some(hooks) = self.config.hooks() {
-            bundle_events(hooks, event, bundle, original).await;
+            subtype_events(hooks, event, subtype, original).await;
         }
     }
 }
 
-/// `bundle.*` events plus the `field.*` events for every field definition that appeared,
-/// changed or disappeared between `original` and `bundle`.
-pub(crate) async fn bundle_events(
+/// `subtype.*` events plus the `field.*` events for every field definition that appeared,
+/// changed or disappeared between `original` and `subtype`.
+pub(crate) async fn subtype_events(
     hooks: &HookBus,
-    event: BundleHook,
-    bundle: Option<&Bundle>,
-    original: Option<&Bundle>,
+    event: SubtypeHook,
+    subtype: Option<&Subtype>,
+    original: Option<&Subtype>,
 ) {
-    let Some(subject) = bundle.or(original) else {
+    let Some(subject) = subtype.or(original) else {
         return;
     };
     let (entity_type, name) = (&subject.entity_type, &subject.name);
     let payload = match event {
-        BundleHook::Deleted => json!({ "bundle": original, "original": null }),
-        _ => json!({ "bundle": bundle, "original": original }),
+        SubtypeHook::Deleted => json!({ "subtype": original, "original": null }),
+        _ => json!({ "subtype": subtype, "original": original }),
     };
     hooks::notify(hooks, &event.scoped(entity_type, name), &payload).await;
 
     let empty = Vec::new();
     let old_fields = original.map_or(&empty, |b| &b.fields);
-    let new_fields = bundle.map_or(&empty, |b| &b.fields);
+    let new_fields = subtype.map_or(&empty, |b| &b.fields);
     let field_payload = |field: &FieldDefinition, previous: Option<&FieldDefinition>| {
         json!({
             "entity_type": entity_type,
-            "bundle": name,
+            "subtype": name,
             "field": field,
             "original": previous,
         })
@@ -637,17 +643,17 @@ pub(crate) async fn bundle_events(
     }
 }
 
-/// Point reference fields of `bundle` that allow `entity_type.from` at `to` instead.
+/// Point reference fields of `subtype` that allow `entity_type.from` at `to` instead.
 /// Returns whether anything changed.
 fn retarget(
-    bundle: &mut Bundle,
+    subtype: &mut Subtype,
     field_types: &FieldTypeRegistry,
     entity_type: &MachineName,
     from: &MachineName,
     to: &MachineName,
 ) -> bool {
     let mut changed = false;
-    for field in &mut bundle.fields {
+    for field in &mut subtype.fields {
         let targets_type = field_types
             .get(field.field_type.as_str())
             .and_then(|field_type| field_type.reference_target(&field.settings))
@@ -655,8 +661,8 @@ fn retarget(
         if !targets_type {
             continue;
         }
-        if let Some(Value::Array(bundles)) = field.settings.get_mut("target_bundles") {
-            for allowed in bundles.iter_mut() {
+        if let Some(Value::Array(subtypes)) = field.settings.get_mut("target_subtypes") {
+            for allowed in subtypes.iter_mut() {
                 if allowed.as_str() == Some(from.as_str()) {
                     *allowed = Value::String(to.to_string());
                     changed = true;
@@ -667,46 +673,46 @@ fn retarget(
     changed
 }
 
-/// Problems with a bundle definition. `previous` is the stored version when updating.
-pub(crate) fn check_bundle(
+/// Problems with a subtype definition. `previous` is the stored version when updating.
+pub(crate) fn check_subtype(
     entity_types: &EntityTypeRegistry,
     field_types: &FieldTypeRegistry,
-    bundle: &Bundle,
-    previous: Option<&Bundle>,
+    subtype: &Subtype,
+    previous: Option<&Subtype>,
 ) -> ValidationErrors {
     let mut errors = ValidationErrors::new();
-    let definition = entity_types.get(bundle.entity_type.as_str());
+    let definition = entity_types.get(subtype.entity_type.as_str());
     match &definition {
         None => {
             errors.add(
                 "entity_type",
                 msg!(
                     "entity-unknown-entity-type",
-                    name = bundle.entity_type.as_str()
+                    name = subtype.entity_type.as_str()
                 ),
             );
         }
-        // A type that owns its only bundle has no other (rename included: the renamed bundle
+        // A type that owns its only subtype has no other (rename included: the renamed subtype
         // is checked under its new name).
-        Some(definition) if !definition.allows_bundle(bundle.name.as_str()) => {
+        Some(definition) if !definition.allows_subtype(subtype.name.as_str()) => {
             errors.add(
                 "name",
                 msg!(
-                    "entity-bundle-single",
-                    entity_type = bundle.entity_type.as_str()
+                    "entity-subtype-single",
+                    entity_type = subtype.entity_type.as_str()
                 ),
             );
         }
         Some(_) => {}
     }
-    if bundle.label.trim().is_empty() {
+    if subtype.label.trim().is_empty() {
         errors.add("label", msg!("entity-required"));
     }
     let mut seen = BTreeSet::new();
-    for field in &bundle.fields {
+    for field in &subtype.fields {
         let key = format!("fields.{}", field.name);
         if !seen.insert(&field.name) {
-            errors.add(key.clone(), msg!("entity-bundle-field-duplicate"));
+            errors.add(key.clone(), msg!("entity-subtype-field-duplicate"));
         }
         if definition
             .as_ref()
@@ -714,7 +720,7 @@ pub(crate) fn check_bundle(
         {
             errors.add(
                 format!("{key}.name"),
-                msg!("entity-bundle-field-reserved", name = field.name.as_str()),
+                msg!("entity-subtype-field-reserved", name = field.name.as_str()),
             );
         }
         if field.label.trim().is_empty() {
@@ -725,7 +731,7 @@ pub(crate) fn check_bundle(
         {
             errors.add(
                 format!("{key}.field_type"),
-                msg!("entity-bundle-field-type-fixed"),
+                msg!("entity-subtype-field-type-fixed"),
             );
         }
         let Some(field_type) = field_types.get(field.field_type.as_str()) else {
@@ -756,56 +762,57 @@ pub(crate) fn check_bundle(
     errors
 }
 
-/// The [`ConfigSchema`] of `bundle.<entity_type>.<name>` documents.
+/// The [`ConfigSchema`] of `subtype.<entity_type>.<name>` documents.
 #[derive(Debug)]
-struct BundleSchema {
+struct SubtypeSchema {
     entity_types: Arc<EntityTypeRegistry>,
     field_types: Arc<FieldTypeRegistry>,
 }
 
-impl ConfigSchema for BundleSchema {
+impl ConfigSchema for SubtypeSchema {
     fn prefix(&self) -> &str {
-        "bundle."
+        "subtype."
     }
 
-    /// The bundle's own document and the reference settings of other bundles naming it are
-    /// moved by [`BundleStore::rename`] itself, in the same transaction.
-    fn rename_bundle(
+    /// The subtype's own document and the reference settings of other subtypes naming it are
+    /// moved by [`SubtypeStore::rename`] itself, in the same transaction.
+    fn rename_subtype(
         &self,
         _name: &str,
         _data: &Value,
-        _rename: &crate::config::BundleRename,
+        _rename: &crate::config::SubtypeRename,
     ) -> Option<(String, Value)> {
         None
     }
 
     fn validate(&self, name: &str, data: &Value, current: Option<&Value>) -> ValidationErrors {
         let mut errors = ValidationErrors::new();
-        let bundle: Bundle = match serde_json::from_value(data.clone()) {
-            Ok(bundle) => bundle,
+        let subtype: Subtype = match serde_json::from_value(data.clone()) {
+            Ok(subtype) => subtype,
             Err(error) => {
                 errors.add(
                     "",
-                    msg!("entity-bundle-malformed", error = error.to_string()),
+                    msg!("entity-subtype-malformed", error = error.to_string()),
                 );
                 return errors;
             }
         };
-        if Bundle::config_name(&bundle.entity_type, &bundle.name) != name {
+        if Subtype::config_name(&subtype.entity_type, &subtype.name) != name {
             errors.add(
                 "name",
                 msg!(
-                    "entity-bundle-stored-name",
-                    bundle = format!("{}.{}", bundle.entity_type, bundle.name),
-                    key = Bundle::config_name(&bundle.entity_type, &bundle.name)
+                    "entity-subtype-stored-name",
+                    subtype = format!("{}.{}", subtype.entity_type, subtype.name),
+                    key = Subtype::config_name(&subtype.entity_type, &subtype.name)
                 ),
             );
         }
-        let previous = current.and_then(|data| serde_json::from_value::<Bundle>(data.clone()).ok());
-        for (key, messages) in check_bundle(
+        let previous =
+            current.and_then(|data| serde_json::from_value::<Subtype>(data.clone()).ok());
+        for (key, messages) in check_subtype(
             &self.entity_types,
             &self.field_types,
-            &bundle,
+            &subtype,
             previous.as_ref(),
         )
         .iter()
@@ -818,26 +825,26 @@ impl ConfigSchema for BundleSchema {
     }
 
     fn translatable(&self, _name: &str, data: &Value) -> Vec<crate::TranslatableText> {
-        bundle_translatable(data)
+        subtype_translatable(data)
     }
 
-    /// A type's one fixed bundle is never deleted, by an import either.
+    /// A type's one fixed subtype is never deleted, by an import either.
     fn kept(&self, name: &str) -> bool {
-        bundle_key(name).is_some_and(|(entity_type, bundle)| {
-            is_fixed(&self.entity_types, &entity_type, &bundle)
+        subtype_key(name).is_some_and(|(entity_type, subtype)| {
+            is_fixed(&self.entity_types, &entity_type, &subtype)
         })
     }
 }
 
-/// Longest translation of a bundle's or field's label.
+/// Longest translation of a subtype's or field's label.
 pub const MAX_LABEL_TRANSLATION_CHARS: usize = 255;
-/// Longest translation of a bundle's or field's description (its help text).
+/// Longest translation of a subtype's or field's description (its help text).
 pub const MAX_DESCRIPTION_TRANSLATION_CHARS: usize = 2_000;
 
-/// The translatable members of a bundle document (content types and term sets alike): its
+/// The translatable members of a subtype document (content types and term sets alike): its
 /// label and description, and each field's label and description (keyed by the field's machine
 /// name).
-pub fn bundle_translatable(data: &Value) -> Vec<crate::TranslatableText> {
+pub fn subtype_translatable(data: &Value) -> Vec<crate::TranslatableText> {
     use crate::config_translation::pointer;
     let mut members = crate::Members::new(data);
     members.line("label", pointer(&["label"]), MAX_LABEL_TRANSLATION_CHARS);
@@ -862,14 +869,14 @@ pub fn bundle_translatable(data: &Value) -> Vec<crate::TranslatableText> {
     members.finish()
 }
 
-fn parse_bundle(key: &str, data: Value) -> Result<Bundle> {
+fn parse_subtype(key: &str, data: Value) -> Result<Subtype> {
     serde_json::from_value(data)
         .map_err(|error| Error::config(format!("config `{key}` is malformed: {error}")))
 }
 
-/// `(entity_type, name)` of a `bundle.<entity_type>.<name>` config key.
-/// Whether `entity_type.name` is its type's one fixed bundle: the one rule every path that
-/// deletes a bundle asks (the bundle store's delete, a document delete, an import).
+/// `(entity_type, name)` of a `subtype.<entity_type>.<name>` config key.
+/// Whether `entity_type.name` is its type's one fixed subtype: the one rule every path that
+/// deletes a subtype asks (the subtype store's delete, a document delete, an import).
 fn is_fixed(
     entity_types: &EntityTypeRegistry,
     entity_type: &MachineName,
@@ -877,12 +884,12 @@ fn is_fixed(
 ) -> bool {
     entity_types
         .get(entity_type.as_str())
-        .and_then(|definition| definition.single_bundle.clone())
+        .and_then(|definition| definition.single_subtype.clone())
         .is_some_and(|only| &only == name)
 }
 
-fn bundle_key(key: &str) -> Option<(MachineName, MachineName)> {
-    let rest = key.strip_prefix("bundle.")?;
+fn subtype_key(key: &str) -> Option<(MachineName, MachineName)> {
+    let rest = key.strip_prefix("subtype.")?;
     let (entity_type, name) = rest.split_once('.')?;
     Some((
         MachineName::new(entity_type).ok()?,
@@ -897,7 +904,7 @@ fn in_use_statement(
     Query::select()
         .expr(Expr::val(1))
         .from("entities")
-        .and_where(of_bundle(entity_type, name))
+        .and_where(of_subtype(entity_type, name))
         .limit(1)
         .to_owned()
 }
@@ -912,7 +919,7 @@ async fn in_use_tx(tx: &mut Tx, entity_type: &MachineName, name: &MachineName) -
 /// Remove the values (and reference index rows) of fields `next` dropped from `current`.
 ///
 /// `fields` and its search mirror `fields_search` are rewritten in the same statement.
-async fn strip_removed_fields(tx: &mut Tx, current: &Bundle, next: &Bundle) -> Result<()> {
+async fn strip_removed_fields(tx: &mut Tx, current: &Subtype, next: &Subtype) -> Result<()> {
     let removed: Vec<MachineName> = current
         .fields
         .iter()
@@ -934,7 +941,7 @@ async fn strip_removed_fields(tx: &mut Tx, current: &Bundle, next: &Bundle) -> R
                     json.remove_keys(Expr::col("fields_search"), &removed)?,
                 ),
             ])
-            .and_where(of_bundle(entity_type, name))
+            .and_where(of_subtype(entity_type, name))
             .and_where(json.has_any_key(Expr::col("fields"), &removed)?)
             .to_owned(),
     )
@@ -947,7 +954,7 @@ async fn strip_removed_fields(tx: &mut Tx, current: &Bundle, next: &Bundle) -> R
                     Query::select()
                         .column("id")
                         .from("entities")
-                        .and_where(of_bundle(entity_type, name))
+                        .and_where(of_subtype(entity_type, name))
                         .to_owned(),
                 ),
             )
@@ -958,21 +965,21 @@ async fn strip_removed_fields(tx: &mut Tx, current: &Bundle, next: &Bundle) -> R
     Ok(())
 }
 
-/// The bundle changes an import plans: `(key, stored, incoming)` for each bundle document
+/// The subtype changes an import plans: `(key, stored, incoming)` for each subtype document
 /// created, updated or deleted.
-fn planned_bundles(plan: &ImportPlan) -> Vec<(&String, Option<&Value>, Option<&Value>)> {
+fn planned_subtypes(plan: &ImportPlan) -> Vec<(&String, Option<&Value>, Option<&Value>)> {
     let summary = &plan.summary;
     summary
         .created
         .iter()
         .chain(&summary.updated)
         .chain(&summary.deleted)
-        .filter(|key| bundle_key(key).is_some())
+        .filter(|key| subtype_key(key).is_some())
         .map(|key| (key, plan.existing.get(key), plan.incoming.get(key)))
         .collect()
 }
 
-/// Read-only checks an import needs beyond the schema: deleting a bundle that still has
+/// Read-only checks an import needs beyond the schema: deleting a subtype that still has
 /// entities is refused.
 pub(crate) async fn import_problems(
     db: &Db,
@@ -980,23 +987,23 @@ pub(crate) async fn import_problems(
     errors: &mut ValidationErrors,
 ) -> Result<()> {
     for key in &plan.summary.deleted {
-        if let Some((entity_type, name)) = bundle_key(key)
+        if let Some((entity_type, name)) = subtype_key(key)
             && db
                 .fetch_optional::<(i32,)>(&in_use_statement(&entity_type, &name))
                 .await?
                 .is_some()
         {
-            errors.add(key.clone(), msg!("entity-bundle-has-entities"));
+            errors.add(key.clone(), msg!("entity-subtype-has-entities"));
         }
     }
     Ok(())
 }
 
-/// Inside the import transaction: lock every bundle document the import touches, re-check
+/// Inside the import transaction: lock every subtype document the import touches, re-check
 /// deletions under the lock and strip the values of removed fields.
 pub(crate) async fn apply_import(tx: &mut Tx, plan: &ImportPlan) -> Result<()> {
-    for (key, _, incoming) in planned_bundles(plan) {
-        let Some((entity_type, name)) = bundle_key(key) else {
+    for (key, _, incoming) in planned_subtypes(plan) {
+        let Some((entity_type, name)) = subtype_key(key) else {
             continue;
         };
         let stored = config::read_for_update(tx, key).await?;
@@ -1007,8 +1014,8 @@ pub(crate) async fn apply_import(tx: &mut Tx, plan: &ImportPlan) -> Result<()> {
                 }
             }
             Some(incoming) => {
-                let current = stored.and_then(|data| serde_json::from_value::<Bundle>(data).ok());
-                let next = serde_json::from_value::<Bundle>(incoming.clone()).ok();
+                let current = stored.and_then(|data| serde_json::from_value::<Subtype>(data).ok());
+                let next = serde_json::from_value::<Subtype>(incoming.clone()).ok();
                 if let (Some(current), Some(next)) = (current, next) {
                     strip_removed_fields(tx, &current, &next).await?;
                 }
@@ -1018,30 +1025,30 @@ pub(crate) async fn apply_import(tx: &mut Tx, plan: &ImportPlan) -> Result<()> {
     Ok(())
 }
 
-/// After an import commits: the bundle and field events for every bundle it changed.
+/// After an import commits: the subtype and field events for every subtype it changed.
 pub(crate) async fn import_events(hooks: &HookBus, plan: &ImportPlan) {
-    for (_, stored, incoming) in planned_bundles(plan) {
+    for (_, stored, incoming) in planned_subtypes(plan) {
         let parse = |data: Option<&Value>| {
-            data.and_then(|data| serde_json::from_value::<Bundle>(data.clone()).ok())
+            data.and_then(|data| serde_json::from_value::<Subtype>(data.clone()).ok())
         };
         let (before, after) = (parse(stored), parse(incoming));
         let event = match (&before, &after) {
-            (None, Some(_)) => BundleHook::Created,
-            (Some(_), Some(_)) => BundleHook::Updated,
-            _ => BundleHook::Deleted,
+            (None, Some(_)) => SubtypeHook::Created,
+            (Some(_), Some(_)) => SubtypeHook::Updated,
+            _ => SubtypeHook::Deleted,
         };
-        bundle_events(hooks, event, after.as_ref(), before.as_ref()).await;
+        subtype_events(hooks, event, after.as_ref(), before.as_ref()).await;
     }
 }
 
 fn still_has_entities(entity_type: &MachineName, name: &MachineName) -> Error {
-    Error::conflict(format!("bundle `{entity_type}.{name}` still has entities"))
+    Error::conflict(format!("subtype `{entity_type}.{name}` still has entities"))
 }
 
-fn fixed_bundle(entity_type: &MachineName) -> Error {
+fn fixed_subtype(entity_type: &MachineName) -> Error {
     Error::conflict(
         corlith_core::Text::from(msg!(
-            "entity-bundle-fixed",
+            "entity-subtype-fixed",
             entity_type = entity_type.as_str()
         ))
         .current(),
@@ -1049,11 +1056,11 @@ fn fixed_bundle(entity_type: &MachineName) -> Error {
 }
 
 fn not_found(entity_type: &MachineName, name: &MachineName) -> Error {
-    Error::not_found(format!("bundle `{entity_type}.{name}`"))
+    Error::not_found(format!("subtype `{entity_type}.{name}`"))
 }
 
-fn field_slot(bundle: &Bundle, field: &MachineName) -> Result<usize> {
-    bundle
+fn field_slot(subtype: &Subtype, field: &MachineName) -> Result<usize> {
+    subtype
         .fields
         .iter()
         .position(|candidate| &candidate.name == field)
@@ -1126,11 +1133,11 @@ mod tests {
                     .expect("object")
                     .contains_key("settings")
         );
-        let bundle = Bundle::new(name("content"), name("article"), "Article").with_field(built);
-        assert!(bundle.field("tags").is_some() && bundle.field("nope").is_none());
+        let subtype = Subtype::new(name("content"), name("article"), "Article").with_field(built);
+        assert!(subtype.field("tags").is_some() && subtype.field("nope").is_none());
         assert_eq!(
-            Bundle::config_name(&bundle.entity_type, &bundle.name),
-            "bundle.content.article"
+            Subtype::config_name(&subtype.entity_type, &subtype.name),
+            "subtype.content.article"
         );
     }
 }

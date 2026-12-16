@@ -133,30 +133,30 @@ export default function AdminSearch({ settings, options, status }: AdminSearchPr
       <PageHeader title={t(ADMIN_SEARCH_TEXT.title)} description={t(ADMIN_SEARCH_TEXT.description)} />
       <StatusPanel status={current} />
       <form className="form" aria-label={t("admin-search-settings")} onSubmit={onSubmit}>
-        {options.bundles.map((bundle) => {
-          const searched = !form.data.excluded.includes(bundle.key);
-          const chosen = fieldsOf(bundle.key);
-          const id = `search-${bundle.key.replace(".", "-")}`;
+        {options.subtypes.map((subtype) => {
+          const searched = !form.data.excluded.includes(subtype.key);
+          const chosen = fieldsOf(subtype.key);
+          const id = `search-${subtype.key.replace(".", "-")}`;
           return (
-            <Fieldset key={bundle.key} id={id} legend={bundle.label} errors={form.error(`fields.${bundle.key}`)}>
+            <Fieldset key={subtype.key} id={id} legend={subtype.label} errors={form.error(`fields.${subtype.key}`)}>
               <CheckboxField
                 id={`${id}-searched`}
                 label={t(ADMIN_SEARCH_TEXT.searched)}
                 checked={searched}
                 onCheckedChange={(on) => {
-                  setSearched(bundle.key, on);
+                  setSearched(subtype.key, on);
                 }}
               />
-              {bundle.title_only && (
+              {subtype.title_only && (
                 <Notice level="info">
                   <p>{t(ADMIN_SEARCH_TEXT.titleOnly)}</p>
                 </Notice>
               )}
-              {bundle.fields.length === 0 ? (
+              {subtype.fields.length === 0 ? (
                 <p className="field__description">{t(ADMIN_SEARCH_TEXT.noFields)}</p>
               ) : (
                 <Fieldset id={`${id}-fields`} legend={t(ADMIN_SEARCH_TEXT.fields)} description={t(ADMIN_SEARCH_TEXT.atMost, { max: options.limits.max_fields })}>
-                  {bundle.fields.map((field) => {
+                  {subtype.fields.map((field) => {
                     const on = chosen.includes(field.name);
                     return (
                       <CheckboxField
@@ -166,7 +166,7 @@ export default function AdminSearch({ settings, options, status }: AdminSearchPr
                         checked={on}
                         disabled={!searched || (!on && chosen.length >= options.limits.max_fields)}
                         onCheckedChange={(checked) => {
-                          setFields(bundle.key, checked ? [...chosen, field.name] : chosen.filter((name) => name !== field.name));
+                          setFields(subtype.key, checked ? [...chosen, field.name] : chosen.filter((name) => name !== field.name));
                         }}
                       />
                     );

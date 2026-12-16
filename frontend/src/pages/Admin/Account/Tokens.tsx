@@ -7,6 +7,7 @@ import { Badge, Notice, Time } from "../../../components/display";
 import { Field } from "../../../components/Field";
 import { Checkbox, NumberInput, TextInput } from "../../../components/inputs";
 import { PageHeader } from "../../../components/PageHeader";
+import { PermissionName } from "../../../components/PermissionName";
 import { SecondStepField } from "../../../components/SecondStepField";
 import { useAppForm } from "../../../hooks/useAppForm";
 import { useT } from "../../../hooks/useMessages";
@@ -112,7 +113,7 @@ function CreateForm({ scopes, lifetime, secondStep }: CreateFormProps) {
                       toggle(scope.id, on);
                     }}
                   />{" "}
-                  {scope.title} <code>{scope.id}</code>
+                  <PermissionName permission={scope} />
                 </label>
               </li>
             ))}

@@ -10,18 +10,18 @@
 //! | Namespace | Owner | Checked against |
 //! |---|---|---|
 //! | `system.site` | `config.administer` | the site settings schema |
-//! | `bundle.*` | `structure.administer` | the bundle schema (fields, references) |
+//! | `subtype.*` | `structure.administer` | the subtype schema (fields, references) |
 //! | `plugin.<id>.<key>` | `plugin.administer` | that installed plugin's manifest |
 //! | `text.format.*` | `text.administer` | a text format that compiles; widening one needs full authority (`crate::text::check_import`) |
 //! | `paths.settings`, `paths.pattern.*` | `paths.administer` | path settings (`robots.txt` checked); patterns with known tokens only, an alias pattern not starting with a reserved prefix |
 //! | `menu.*` | `menus.administer` | a menu passing every check of the menu editor (bounded, link targets checked) |
 //! | `language.settings` | `languages.administer` | the languages (BCP 47 codes, prefixes that take no route, a site language that is enabled); a language content is written in cannot be removed (`crate::language::check_import`) |
-//! | `presentation.*`, `entry_form.*` | `structure.administer` | known presenters and inputs with valid settings, named like their document; against the bundle (imported or stored): its fields, types that fit, no required field hidden from a form (`crate::display::check_import`) |
+//! | `presentation.*`, `entry_form.*` | `structure.administer` | known presenters and inputs with valid settings, named like their document; against the subtype (imported or stored): its fields, types that fit, no required field hidden from a form (`crate::display::check_import`) |
 //! | `theme.placements` | `placements.administer` | placements of a fixed shape (kinds, zones, conditions, bounds); what a piece names is checked when saved through the admin and tolerated when missing (the piece is left out) |
 //! | `theme.site`, `theme.settings.*` | `themes.administer` | the site's theme by id; settings with the settings' shape, against the theme's declaration when it is running (`crate::themes::DocumentSchema`) |
 //! | `stage_set.*` | `stages.administer` | a stage set of a fixed shape (stages, a starting stage that is not live, moves between existing stages, bounded); against the content types it covers (imported or stored; each covered by one set) and the items in the database: no stage in use removed or made live or not live, no content type with pending versions taken out (`crate::stages::config::check_import`) |
-//! | `listing.*` | `listings.administer` | a listing of a fixed shape (bounded criteria, typed values, allow-listed visitor filters); against the bundles it covers (imported or stored) and the presentation it names; a page path no alias, redirect, reserved prefix or other listing holds (`crate::listings::check_import`) |
-//! | `search.settings` | `search.administer` | the search settings (searched types of `content` and `term`, bounded); against the bundles they name (imported or stored): fields that exist and hold text (`crate::search::check_import`) |
+//! | `listing.*` | `listings.administer` | a listing of a fixed shape (bounded criteria, typed values, allow-listed visitor filters); against the subtypes it covers (imported or stored) and the presentation it names; a page path no alias, redirect, reserved prefix or other listing holds (`crate::listings::check_import`) |
+//! | `search.settings` | `search.administer` | the search settings (searched types of `content` and `term`, bounded); against the subtypes they name (imported or stored): fields that exist and hold text (`crate::search::check_import`) |
 //! | `config_translation.<language key>.<original>` | `language.<language key>.translate_configuration` | an overlay of `{ texts }` (`corlith_entity::config_translation`): a language the site will have (not the site language), an original that will exist, only the keys its schema marks, plain text fit for each, formats the importer may use (`crate::language::configuration::check_import`); an export holds only what its original still marks |
 //! | `system.module.*` | site-local: never exported, imported or deleted by an import | — |
 //!
@@ -121,7 +121,7 @@ pub const NAMESPACES: &[Namespace] = &[
         owner: Owner::Permission("config.administer"),
     },
     Namespace {
-        prefix: "bundle.",
+        prefix: "subtype.",
         exact: false,
         owner: Owner::Permission("structure.administer"),
     },
@@ -145,7 +145,7 @@ pub const NAMESPACES: &[Namespace] = &[
         exact: false,
         owner: Owner::Permission(crate::paths::MENUS_ADMINISTER),
     },
-    // Presentations and entry forms describe how bundles are shown and edited: structure.
+    // Presentations and entry forms describe how subtypes are shown and edited: structure.
     Namespace {
         prefix: corlith_display::PRESENTATION_PREFIX,
         exact: false,
@@ -687,12 +687,12 @@ mod tests {
     fn reads_top_level_config_files() {
         let bytes = archive(&[
             ("system.site.yml", tar::EntryType::Regular, b"name: X\n"),
-            ("bundle.content.page.yml", tar::EntryType::Regular, b"{}\n"),
+            ("subtype.content.page.yml", tar::EntryType::Regular, b"{}\n"),
         ]);
         let read = read_archive(&bytes).expect("valid");
         assert_eq!(
             read.names().collect::<Vec<_>>(),
-            ["bundle.content.page", "system.site"]
+            ["subtype.content.page", "system.site"]
         );
         assert_eq!(read.digest(), digest(&bytes));
         assert_eq!(read.digest().len(), 64);

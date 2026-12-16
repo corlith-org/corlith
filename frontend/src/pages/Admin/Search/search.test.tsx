@@ -11,11 +11,11 @@ function props(overrides: Partial<AdminSearchProps> = {}): AdminSearchProps {
   return {
     settings: { fields: { "content.article": ["body"] }, excluded: ["content.page"], page_size: 10 },
     options: {
-      bundles: [
+      subtypes: [
         {
           key: "content.article",
           entity_type: "content",
-          bundle: "article",
+          subtype: "article",
           label: "Article",
           fields: [
             { name: "body", label: "Body", field_type: "formatted_text" },
@@ -24,7 +24,7 @@ function props(overrides: Partial<AdminSearchProps> = {}): AdminSearchProps {
           ],
           title_only: false,
         },
-        { key: "content.page", entity_type: "content", bundle: "page", label: "Basic page", fields: [], title_only: true },
+        { key: "content.page", entity_type: "content", subtype: "page", label: "Basic page", fields: [], title_only: true },
       ],
       limits: { max_fields: 2, max_page_size: 50 },
     },

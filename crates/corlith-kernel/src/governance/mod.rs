@@ -61,9 +61,9 @@
 //!   granted capability confers authority, so a limited actor grants only capabilities
 //!   whose permissions it holds ([`plugins::capability_permissions`]); enabling and
 //!   approving need the password re-entered; revoking a key needs full authority.
-//! * **Content structure.** Creating, changing, renaming and deleting a bundle (a
-//!   bundle declares permissions) run under the lock and are audited
-//!   ([`crate::EntityAccess::create_bundle`] and its siblings).
+//! * **Content structure.** Creating, changing, renaming and deleting a subtype (a
+//!   subtype declares permissions) run under the lock and are audited
+//!   ([`crate::EntityAccess::create_subtype`] and its siblings).
 //!
 //! # Writers
 //!
@@ -379,10 +379,10 @@ pub const WRITERS: &[&str] = &[
     "governance::plugins::maintain (background: probation and soak)",
     "governance::plugins::restore_revocations (startup)",
     "governance::plugins::adopt_ledger_key_at_startup (startup)",
-    "EntityAccess::create_bundle",
-    "EntityAccess::update_bundle",
-    "EntityAccess::delete_bundle (GovernanceLock::revoke_retired)",
-    "bundle_rename::rename_bundle (GovernanceLock::move_grants)",
+    "EntityAccess::create_subtype",
+    "EntityAccess::update_subtype",
+    "EntityAccess::delete_subtype (GovernanceLock::revoke_retired)",
+    "subtype_rename::rename_subtype (GovernanceLock::move_grants)",
     "text::save_format",
     "text::install_formats (installation)",
     "paths::save_pattern, paths::save_settings (configuration: audit records)",
@@ -1457,7 +1457,7 @@ impl GovernanceLock {
         }
     }
 
-    /// Move every role's grant of each `old` permission to its `new` one (a bundle
+    /// Move every role's grant of each `old` permission to its `new` one (a subtype
     /// rename: the same authority under a new name). Audited per role.
     pub(crate) async fn move_grants(
         &self,
@@ -1489,7 +1489,7 @@ impl GovernanceLock {
         Ok(())
     }
 
-    /// Revoke every role's grants of `retired` permissions (their bundle or plugin is
+    /// Revoke every role's grants of `retired` permissions (their subtype or plugin is
     /// gone, so they confer nothing any more). Audited per role.
     pub(crate) async fn revoke_retired(
         &self,
@@ -1670,9 +1670,9 @@ impl Target {
         }
     }
 
-    pub(crate) fn bundle(entity_type: &str, name: &str) -> Self {
+    pub(crate) fn subtype(entity_type: &str, name: &str) -> Self {
         Self {
-            kind: "bundle",
+            kind: "subtype",
             name: format!("{entity_type}.{name}"),
         }
     }
@@ -3040,7 +3040,7 @@ pub async fn authority_now(ctx: &AppContext, actor: &Actor) -> Result<Authority>
 
 /// Import configuration `documents` (see [`crate::config_transfer`] for the namespace
 /// rules) through the gate: under the lock, in one transaction with its audit record and
-/// with the grants of bundles it deletes retired. With `dry_run` nothing changes and only
+/// with the grants of subtypes it deletes retired. With `dry_run` nothing changes and only
 /// what would change is returned (the same checks run). Content problems are reported on
 /// the `archive` field; a document of a namespace the actor does not administer is
 /// refused with access denied.
@@ -3073,29 +3073,29 @@ pub async fn import_config(
     let stored = config.list("").await?;
     // Text formats: widening one needs full authority, as in the admin.
     crate::text::check_import(&authority, &documents.0, &stored)?;
-    // Presentations and entry forms against the bundles they describe (imported or stored).
+    // Presentations and entry forms against the subtypes they describe (imported or stored).
     crate::display::check_import(&ctx.display, &documents.0, &stored)?;
     // Languages: no prefix taking a route, no language removed that content is written in —
     // decided on what the store will hold, so a document the actor does not administer is
     // kept, never read as removed (fourteenth review E6).
     let after = staged(&authority, &documents, &stored);
     crate::language::check_import(ctx, &g.db(), &after, &stored).await?;
-    // Listings: every one the store will hold against the bundles it will hold, and the ones
+    // Listings: every one the store will hold against the subtypes it will hold, and the ones
     // that change against the site's paths (fifteenth review F14: not the archive alone).
     crate::listings::check_import(ctx, &g.db(), &after, &stored).await?;
     // Stage sets: against the content types and the items in their stages.
     crate::stages::config::check_import(&g.db(), &after, &stored).await?;
-    // Search settings: against the bundles they name.
+    // Search settings: against the subtypes they name.
     crate::search::check_import(&documents.0, &stored)?;
     // Overlays of configuration translation: against their originals as they will be stored.
-    crate::language::configuration::check_import(ctx, &authority, &documents.0, &after)?;
+    crate::language::configuration::check_import(ctx, &authority, &mut documents.0, &after)?;
     restore_secrets(ctx, &mut documents, &stored)?;
     let dir = stage(&authority, &documents, &stored)?;
     if dry_run {
         let mut summary = config.diff_dir(dir.path()).await.map_err(on_archive)?;
         // The same refusals as the import itself (sixth review W7), and its warnings.
         drop(config);
-        summary.warnings = plugins::bundle_changes(
+        summary.warnings = plugins::subtype_changes(
             ctx,
             &summary.deleted,
             &summary.updated,
@@ -3111,10 +3111,10 @@ pub async fn import_config(
         .await
         .map_err(on_archive)?;
     drop(config);
-    // A bundle plugins restrict is not deleted, nor a field of it, by an import either (fifth
+    // A subtype plugins restrict is not deleted, nor a field of it, by an import either (fifth
     // review V2, sixth review W7: the refusal rolls the whole import back with the lock); plugins
     // not running that would restrict it get the change recorded against them.
-    let (warnings, changes) = plugins::bundle_changes(
+    let (warnings, changes) = plugins::subtype_changes(
         ctx,
         &summary.deleted,
         &summary.updated,
@@ -3127,22 +3127,22 @@ pub async fn import_config(
     // The paths the listings now stored claim, checked under the paths' write lock (fifteenth
     // review F7): a refusal rolls the import back with the lock.
     crate::listings::sync_claims(&lock.db(), &ctx.config.on(lock.db()), true).await?;
-    // Grants of deleted bundles' permissions are retired with them.
-    let deleted_bundles: BTreeSet<String> = summary
+    // Grants of deleted subtypes' permissions are retired with them.
+    let deleted_subtypes: BTreeSet<String> = summary
         .deleted
         .iter()
-        .filter_map(|name| name.strip_prefix("bundle."))
-        .map(|bundle| format!("{bundle}."))
+        .filter_map(|name| name.strip_prefix("subtype."))
+        .map(|subtype| format!("{subtype}."))
         .collect();
-    if !deleted_bundles.is_empty() {
+    if !deleted_subtypes.is_empty() {
         lock.revoke_retired(
             actor,
             |permission| {
-                deleted_bundles
+                deleted_subtypes
                     .iter()
                     .any(|prefix| permission.starts_with(prefix.as_str()))
             },
-            "bundle deleted by a configuration import",
+            "subtype deleted by a configuration import",
         )
         .await?;
     }
@@ -3164,6 +3164,8 @@ pub async fn import_config(
     }
     // Items of newly staged content types settle into their stages; removed moves' grants go.
     crate::stages::config::after_import(&lock, actor, &after, &stored).await?;
+    // Removed languages' configuration translations go with them (seventeenth review H11).
+    crate::language::after_import(&ctx.config.on(lock.db()), &after, &stored).await?;
     // Grants of removed languages' translate permissions too (thirteenth review D19).
     let retired_languages = crate::language::retired_by_import(&after, &stored);
     if !retired_languages.is_empty() {

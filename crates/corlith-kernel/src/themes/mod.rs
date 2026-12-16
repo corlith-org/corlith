@@ -808,12 +808,12 @@ impl corlith_entity::ConfigSchema for DocumentSchema {
     }
 
     /// The placements: the content types of their conditions and the term sets of their
-    /// terms pieces. A theme's own settings name no bundle.
-    fn rename_bundle(
+    /// terms pieces. A theme's own settings name no subtype.
+    fn rename_subtype(
         &self,
         name: &str,
         data: &Value,
-        rename: &corlith_entity::BundleRename,
+        rename: &corlith_entity::SubtypeRename,
     ) -> Option<(String, Value)> {
         if name != corlith_theme::placements::PLACEMENTS_DOCUMENT {
             return None;
@@ -828,7 +828,7 @@ impl corlith_entity::ConfigSchema for DocumentSchema {
         {
             if rename.entity_type.as_str() == crate::CONTENT
                 && let Some(conditions) = placement.get_mut("conditions")
-                && let Some(renamed) = rename.in_list_at(conditions, "bundles")
+                && let Some(renamed) = rename.in_list_at(conditions, "subtypes")
             {
                 *conditions = renamed;
                 changed = true;

@@ -1,7 +1,7 @@
 import { fireEvent, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
-import { bundle, field } from "../../../test/fixtures";
+import { subtype, field } from "../../../test/fixtures";
 import { renderPage, spyVisits, visit } from "../../../test/harness";
 import StructureForm from "./Form";
 import StructureIndex from "./Index";
@@ -12,22 +12,22 @@ const FIELD_TYPES = [
 ];
 
 describe("Admin/Structure/Index", () => {
-  it("lists bundles per entity type and deletes after confirmation", async () => {
+  it("lists subtypes per entity type and deletes after confirmation", async () => {
     const visits = spyVisits();
     renderPage(StructureIndex, {
       entity_types: [
-        { name: "content", label: "Content", bundles: [bundle()] },
-        { name: "term", label: "Term", bundles: [] },
+        { name: "content", label: "Content", subtypes: [subtype()] },
+        { name: "term", label: "Term", subtypes: [] },
       ],
     });
     expect(document.title).toBe("Structure");
     expect(screen.getByRole("link", { name: "Article" })).toHaveAttribute("href", "/admin/structure/content/article/edit");
-    const add = screen.getByRole("link", { name: "Add Content bundle" });
+    const add = screen.getByRole("link", { name: "Add Content subtype" });
     expect(add).toHaveAttribute("href", "/admin/structure/content/new");
     // Label in name (WCAG 2.5.3): the visible text is the accessible name.
-    expect(add).toHaveTextContent(/^Add Content bundle$/);
+    expect(add).toHaveTextContent(/^Add Content subtype$/);
     expect(add).not.toHaveAttribute("aria-label");
-    expect(screen.getByText("No Term bundles yet.")).toBeInTheDocument();
+    expect(screen.getByText("No Term subtypes yet.")).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Delete Article" }));
     await userEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Delete" }));
     expect(visit(visits)).toMatchObject({ url: "/admin/structure/content/article", method: "delete" });
@@ -35,10 +35,10 @@ describe("Admin/Structure/Index", () => {
 });
 
 describe("Admin/Structure/Form", () => {
-  it("creates a bundle with fields, deriving machine names", async () => {
+  it("creates a subtype with fields, deriving machine names", async () => {
     const visits = spyVisits();
-    renderPage(StructureForm, { entity_type: "content", bundle: null, field_types: FIELD_TYPES });
-    expect(document.title).toBe("Add Content bundle");
+    renderPage(StructureForm, { entity_type: "content", subtype: null, field_types: FIELD_TYPES });
+    expect(document.title).toBe("Add Content subtype");
     await userEvent.type(screen.getByRole("textbox", { name: /^Name/ }), "Blog post");
     expect(screen.getAllByRole("textbox", { name: /^Machine name/ })[0]!).toHaveValue("blog_post");
     fireEvent.change(screen.getByRole("textbox", { name: "Description" }), { target: { value: "Posts." } });
@@ -47,7 +47,7 @@ describe("Admin/Structure/Form", () => {
     await userEvent.type(item.getByRole("textbox", { name: /^Label/ }), "Colour");
     await userEvent.selectOptions(item.getByRole("combobox", { name: /Type/ }), "list");
     fireEvent.change(item.getByRole("textbox", { name: /Allowed values/ }), { target: { value: " red\n\ngreen " } });
-    await userEvent.click(screen.getByRole("button", { name: "Save bundle" }));
+    await userEvent.click(screen.getByRole("button", { name: "Save subtype" }));
     const sent = visit(visits);
     expect(sent).toMatchObject({ url: "/admin/structure/content", method: "post" });
     expect(sent.data).toEqual({
@@ -70,17 +70,17 @@ describe("Admin/Structure/Form", () => {
   });
 
   it("stops deriving the machine name once edited", async () => {
-    renderPage(StructureForm, { entity_type: "content", bundle: null, field_types: FIELD_TYPES });
+    renderPage(StructureForm, { entity_type: "content", subtype: null, field_types: FIELD_TYPES });
     fireEvent.change(screen.getAllByRole("textbox", { name: /^Machine name/ })[0]!, { target: { value: "custom" } });
     await userEvent.type(screen.getByRole("textbox", { name: /^Name/ }), "Other");
     expect(screen.getAllByRole("textbox", { name: /^Machine name/ })[0]!).toHaveValue("custom");
   });
 
-  it("edits an existing bundle with a fixed machine name", async () => {
+  it("edits an existing subtype with a fixed machine name", async () => {
     const visits = spyVisits();
     renderPage(
       StructureForm,
-      { entity_type: "content", bundle: bundle({ fields: [field({ name: "body", label: "Body", settings: { max_length: 50 } })] }), field_types: FIELD_TYPES },
+      { entity_type: "content", subtype: subtype({ fields: [field({ name: "body", label: "Body", settings: { max_length: 50 } })] }), field_types: FIELD_TYPES },
       { errors: { label: "Label taken." } },
     );
     expect(document.title).toBe("Edit Article");
@@ -88,23 +88,23 @@ describe("Admin/Structure/Form", () => {
     expect(screen.getByRole("textbox", { name: /^Name/ })).toHaveAccessibleDescription("Label taken.");
     await userEvent.type(screen.getByRole("textbox", { name: /^Name/ }), "s");
     expect(screen.getAllByRole("textbox", { name: /^Machine name/ })[0]!).toHaveValue("article");
-    await userEvent.click(screen.getByRole("button", { name: "Save bundle" }));
+    await userEvent.click(screen.getByRole("button", { name: "Save subtype" }));
     const sent = visit(visits);
     expect(sent).toMatchObject({ url: "/admin/structure/content/article", method: "put" });
     expect(sent.data).toMatchObject({ label: "Articles", fields: [{ name: "body", settings: { max_length: 50 } }] });
   });
 
-  it("renames a bundle through its own action, with errors in place", async () => {
+  it("renames a subtype through its own action, with errors in place", async () => {
     const visits = spyVisits();
     renderPage(
       StructureForm,
-      { entity_type: "content", bundle: bundle(), field_types: FIELD_TYPES },
-      { errors: { new_name: "a bundle named `page` already exists" } },
+      { entity_type: "content", subtype: subtype(), field_types: FIELD_TYPES },
+      { errors: { new_name: "a subtype named `page` already exists" } },
     );
     expect(screen.getByRole("heading", { name: "Rename" })).toBeInTheDocument();
     const input = screen.getByRole("textbox", { name: /New machine name/ });
     expect(input).toHaveAccessibleDescription(/already exists/);
-    const button = screen.getByRole("button", { name: "Rename bundle" });
+    const button = screen.getByRole("button", { name: "Rename subtype" });
     expect(button).toBeDisabled();
     await userEvent.type(input, "story");
     await userEvent.click(button);
@@ -113,8 +113,8 @@ describe("Admin/Structure/Form", () => {
     expect(sent.data).toEqual({ new_name: "story" });
   });
 
-  it("offers no rename for a new bundle", () => {
-    renderPage(StructureForm, { entity_type: "content", bundle: null, field_types: FIELD_TYPES });
+  it("offers no rename for a new subtype", () => {
+    renderPage(StructureForm, { entity_type: "content", subtype: null, field_types: FIELD_TYPES });
     expect(screen.queryByRole("heading", { name: "Rename" })).not.toBeInTheDocument();
   });
 });

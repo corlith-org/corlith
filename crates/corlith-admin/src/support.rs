@@ -5,7 +5,7 @@ use std::collections::HashMap;
 
 use axum::response::Response;
 use corlith_core::{Error, MachineName, Result, Text, msg};
-use corlith_entity::Bundle;
+use corlith_entity::Subtype;
 use corlith_http::session::{self, Flash, Session};
 use corlith_http::{HttpError, Inertia};
 use corlith_kernel::{AppContext, Principal};
@@ -41,9 +41,9 @@ pub fn entity_type(ctx: &AppContext, name: &str) -> Result<MachineName> {
         .ok_or_else(|| Error::not_found("entity type"))
 }
 
-/// An existing bundle named in the path.
-pub async fn bundle(ctx: &AppContext, entity_type: &MachineName, name: &str) -> Result<Bundle> {
-    ctx.bundles.get(entity_type, &parse_name(name)?).await
+/// An existing subtype named in the path.
+pub async fn subtype(ctx: &AppContext, entity_type: &MachineName, name: &str) -> Result<Subtype> {
+    ctx.subtypes.get(entity_type, &parse_name(name)?).await
 }
 
 /// A trimmed text parameter (empty when absent).

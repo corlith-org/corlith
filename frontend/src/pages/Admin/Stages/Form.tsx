@@ -52,8 +52,8 @@ export const stageFormText = (t: Translate) => ({
   notByAuthor: t("admin-stages-not-by-author"),
   noteRequired: t("admin-stages-note-required"),
   addMove: t("admin-stages-add-move"),
-  bundles: t("admin-stages-bundles"),
-  bundlesHelp: t("admin-stages-bundles-help"),
+  subtypes: t("admin-stages-subtypes"),
+  subtypesHelp: t("admin-stages-subtypes-help"),
   covered: (set: string) => t("admin-stages-covered", { set }),
   noTypes: t("admin-stages-no-types"),
   schedule: t("admin-stages-schedule"),
@@ -360,24 +360,24 @@ export default function StageSetForm({ set, content_types, limits }: StagesFormP
           </Button>
         </section>
 
-        <section className="card" aria-labelledby="stage-set-bundles">
-          <h2 id="stage-set-bundles">{STAGE_FORM_TEXT.bundles}</h2>
-          <Fieldset id="set-bundles" legend={STAGE_FORM_TEXT.bundles} description={STAGE_FORM_TEXT.bundlesHelp} errors={form.error("bundles")}>
+        <section className="card" aria-labelledby="stage-set-subtypes">
+          <h2 id="stage-set-subtypes">{STAGE_FORM_TEXT.subtypes}</h2>
+          <Fieldset id="set-subtypes" legend={STAGE_FORM_TEXT.subtypes} description={STAGE_FORM_TEXT.subtypesHelp} errors={form.error("subtypes")}>
             {content_types.length === 0 && <p>{STAGE_FORM_TEXT.noTypes}</p>}
             {content_types.map((type) => {
               const other = type.set !== null && type.set !== set?.name ? type.set : null;
               return (
                 <CheckboxField
                   key={type.name}
-                  id={`set-bundle-${type.name}`}
+                  id={`set-subtype-${type.name}`}
                   label={type.label}
                   description={other === null ? undefined : STAGE_FORM_TEXT.covered(other)}
                   disabled={other !== null}
-                  checked={data.bundles.includes(type.name)}
+                  checked={data.subtypes.includes(type.name)}
                   onCheckedChange={(on) => {
                     form.update((previous) => ({
                       ...previous,
-                      bundles: on ? [...previous.bundles, type.name] : previous.bundles.filter((name) => name !== type.name),
+                      subtypes: on ? [...previous.subtypes, type.name] : previous.subtypes.filter((name) => name !== type.name),
                     }));
                   }}
                 />

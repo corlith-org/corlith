@@ -27,7 +27,7 @@ use crate::permissions::USER_ADMINISTER;
 use crate::presented::{fields_by_id, finish, trees_of};
 use crate::site::{base_metadata, json as to_json, object, respond};
 use crate::support::{Params, admin, done, parse_id};
-use crate::view::{BundleView, entity_errors, entity_view};
+use crate::view::{SubtypeView, entity_errors, entity_view};
 
 /// One's own card.
 pub const OWN: &str = "/admin/account/card";
@@ -42,7 +42,7 @@ fn person_path(account: Uuid) -> String {
 // The form
 // ---------------------------------------------------------------------------------------
 
-/// `Admin/People/Card` for `account`: the card bundle, the card as stored (when it exists),
+/// `Admin/People/Card` for `account`: the card subtype, the card as stored (when it exists),
 /// the entry form, what the inputs need (formats, files, uploads, terms), each field's
 /// audience, the terms a save of one's own card agrees to (and whether the account's
 /// recorded consent is behind them), whether one may turn the card on, and the card's public
@@ -56,7 +56,7 @@ async fn form(
     own: bool,
     params: &Params,
 ) -> Result<Response, HttpError> {
-    let bundle = cards::bundle(ctx).await?;
+    let subtype = cards::subtype(ctx).await?;
     let card = cards::card_with_consent(ctx, account.id).await?;
     let stored = card.as_ref().map(|(card, _)| card);
     let settings = cards::settings(ctx).await?;
@@ -65,18 +65,18 @@ async fn form(
     } else {
         requested_form(params)
     };
-    let entry_form = entry_form_prop(ctx, principal, &bundle, stored, &form_name).await?;
-    let offered = Consent::offered(&settings, &bundle);
+    let entry_form = entry_form_prop(ctx, principal, &subtype, stored, &form_name).await?;
+    let offered = Consent::offered(&settings, &subtype);
     let behind = card
         .as_ref()
-        .is_some_and(|(_, consent)| consent.behind(&settings, &bundle));
+        .is_some_and(|(_, consent)| consent.behind(&settings, &subtype));
     let (entity, media, public) = match &card {
         Some((stored, consent)) => {
             let entity = ctx
                 .display
-                .restrict(principal, stored, stored, &bundle)
+                .restrict(principal, stored, stored, &subtype)
                 .await?;
-            let media = ctx.media.page_media(&bundle, &entity.fields).await?;
+            let media = ctx.media.page_media(&subtype, &entity.fields).await?;
             let user = ctx.users.get(account.id).await?;
             let public = cards::is_public(ctx, &settings, &user, stored, consent).await?;
             (
@@ -87,7 +87,7 @@ async fn form(
         }
         None => (None, Map::new(), None),
     };
-    let audiences: Map<String, Value> = bundle
+    let audiences: Map<String, Value> = subtype
         .fields
         .iter()
         .map(|field| {
@@ -112,14 +112,14 @@ async fn form(
             },
         )
         .value(
-            "bundle",
-            BundleView::from(&ctx.display.shown_bundle(&bundle).await),
+            "subtype",
+            SubtypeView::from(&ctx.display.shown_subtype(&subtype).await),
         )
         .value("entity", entity)
         .value("entry_form", entry_form.clone())
         .value(
             "terms",
-            crate::terms::form_terms(ctx, principal, &bundle, &entry_form).await?,
+            crate::terms::form_terms(ctx, principal, &subtype, &entry_form).await?,
         )
         .value("text_formats", ctx.text.choices(principal).await?)
         .value("media", media)
@@ -172,12 +172,12 @@ async fn save(
         input.form_name()
     };
     let (mut edit, revision) = input.edit();
-    let bundle = cards::bundle(ctx).await?;
+    let subtype = cards::subtype(ctx).await?;
     let stored = cards::card_of(ctx, account).await?;
     edit.fields = offered_fields(
         ctx,
         principal,
-        &bundle,
+        &subtype,
         stored.as_ref(),
         &form_name,
         std::mem::take(&mut edit.fields),
@@ -290,8 +290,11 @@ pub async fn settings_page(
 ) -> Result<Response, HttpError> {
     admin(&principal, cards::CARDS_ADMINISTER)?;
     let settings = cards::settings(&ctx).await?;
-    let bundle = ctx.display.shown_bundle(&cards::bundle(&ctx).await?).await;
-    let fields: Vec<Value> = bundle
+    let subtype = ctx
+        .display
+        .shown_subtype(&cards::subtype(&ctx).await?)
+        .await;
+    let fields: Vec<Value> = subtype
         .fields
         .iter()
         .map(|field| {
@@ -379,23 +382,23 @@ pub async fn page(
             let seen = cards::seen(&ctx, &principal, id)
                 .await?
                 .ok_or_else(not_found)?;
-            let bundle = cards::bundle(&ctx).await?;
+            let subtype = cards::subtype(&ctx).await?;
             let stored = ctx.entities.get_raw(id).await?;
             let presented = corlith_kernel::presented::present_as(
                 &ctx,
                 &principal,
                 &seen.card,
                 &stored,
-                &bundle,
+                &subtype,
                 corlith_display::FULL,
             )
             .await?;
             let mut metadata = base_metadata(&ctx)?
                 .merged(&presented.media.metadata())
-                .with_tag(Tag::entity(&bundle.entity_type, id))
-                .with_tag(Tag::config(&corlith_entity::Bundle::config_name(
-                    &bundle.entity_type,
-                    &bundle.name,
+                .with_tag(Tag::entity(&subtype.entity_type, id))
+                .with_tag(Tag::config(&corlith_entity::Subtype::config_name(
+                    &subtype.entity_type,
+                    &subtype.name,
                 ))?);
             for tag in cards::tags()? {
                 metadata = metadata.with_tag(tag);

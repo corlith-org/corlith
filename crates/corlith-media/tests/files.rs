@@ -10,8 +10,8 @@ use common::*;
 use corlith_core::{Error, HookBus, MachineName};
 use corlith_db::Db;
 use corlith_entity::{
-    Bundle, BundleStore, Cardinality, ConfigStore, EntityData, EntityService, EntityTypeRegistry,
-    FieldDefinition, FieldTypeRegistry, NewEntity, RevisionMeta,
+    Cardinality, ConfigStore, EntityData, EntityService, EntityTypeRegistry, FieldDefinition,
+    FieldTypeRegistry, NewEntity, RevisionMeta, Subtype, SubtypeStore,
 };
 use corlith_media::{FileField, FileStatus, Storage, UploadPolicy};
 use serde_json::{Map, Value, json};
@@ -38,14 +38,14 @@ async fn site(db: Db) -> Site {
             .expect("registered");
     }
     let hooks = Arc::new(HookBus::new());
-    let bundles = BundleStore::new(
+    let subtypes = SubtypeStore::new(
         ConfigStore::new(db.clone()),
         Arc::new(EntityTypeRegistry::new()),
         Arc::new(field_types),
     );
-    corlith_media::hooks::register(&hooks, &env.files, &bundles);
-    let entities = EntityService::new(db, Arc::clone(&hooks), bundles.clone());
-    let gallery = Bundle::new(name("media"), name("gallery"), "Gallery")
+    corlith_media::hooks::register(&hooks, &env.files, &subtypes);
+    let entities = EntityService::new(db, Arc::clone(&hooks), subtypes.clone());
+    let gallery = Subtype::new(name("media"), name("gallery"), "Gallery")
         .with_field(
             FieldDefinition::new(name("cover"), "Cover", name("image")).settings(
                 json!({"allowed_types": ["image/png"], "max_width": 50, "max_size": 100_000}),
@@ -65,7 +65,7 @@ async fn site(db: Db) -> Site {
             "Caption",
             name("text"),
         ));
-    bundles.create(gallery).await.expect("bundle");
+    subtypes.create(gallery).await.expect("subtype");
     Site { env, entities }
 }
 
@@ -354,7 +354,7 @@ async fn file_fields_validate_against_the_stored_files(db: Db) {
         .await
         .expect_err("foreign file");
     assert!(field_errors(&error, "photos")[0].contains("someone else"));
-    // A bundle without file fields is not affected.
+    // A subtype without file fields is not affected.
     let _ = create(alice, json!({"caption": "no files"}))
         .await
         .expect("saved");

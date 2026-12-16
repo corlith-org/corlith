@@ -244,8 +244,9 @@ pub async fn permissions(
             // The title shown may come from a catalogue or an override; what was declared (the
             // manifest's or the framework's English, which the install review showed) is shown
             // beside it, with the permission's key (seventeenth review H6).
+            let named = crate::permissions::PermissionName::of(p);
             json!({
-                "id": p.id, "title": p.title, "declared_title": p.title.as_str(),
+                "id": named.id, "title": named.title, "declared_title": named.declared_title,
                 "description": p.description,
                 "restricted": p.restricted, "provider": p.provider,
                 "unavailable": unavailable,

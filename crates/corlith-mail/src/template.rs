@@ -268,7 +268,9 @@ impl Templates {
                 .map_err(|error| template_error(name, &error))
         };
         Ok(Rendered {
-            subject: render("subject")?.trim().to_owned(),
+            // A subject is one line, whatever its template says (nineteenth review K9): a line
+            // break would make the message refuse it, and the mail would not be sent.
+            subject: one_line(&render("subject")?),
             text: render("txt")?,
             html: if has_html {
                 Some(render("html")?)
@@ -277,6 +279,11 @@ impl Templates {
             },
         })
     }
+}
+
+/// `text` on one line: every run of white space, line breaks included, is one space.
+fn one_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// An environment holding built-in template `name` in the current language (`None` when it
@@ -749,6 +756,32 @@ mod tests {
                 resource: Arc::new(resource),
             },
         )
+    }
+
+    /// Nineteenth review K9: a subject whose catalogue text breaks lines (an override checked
+    /// before subjects were single lines) is made one line, so the mail is still sent.
+    #[tokio::test]
+    async fn a_subject_is_one_line_whatever_its_text() {
+        let additions = corlith_i18n::Additions {
+            packages: Vec::new(),
+            overrides: vec![smuggled(
+                "mail-reset-subject",
+                "Reset\n    your { $site_name }\r\n    password",
+            )],
+        };
+        let messages = corlith_i18n::messages("en", false, &additions);
+        let reset = corlith_i18n::within(messages, async {
+            Templates::with_defaults()
+                .render(
+                    PASSWORD_RESET,
+                    &json!({ "site_name": "Site", "link": "https://site.example/r", "expires_at": "soon" }),
+                )
+                .expect("renders")
+        })
+        .await;
+        assert!(!reset.subject.contains(['\n', '\r']), "{:?}", reset.subject);
+        assert!(reset.subject.starts_with("Reset"), "{:?}", reset.subject);
+        assert!(reset.subject.ends_with("password"), "{:?}", reset.subject);
     }
 
     #[tokio::test]

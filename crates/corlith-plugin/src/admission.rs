@@ -445,7 +445,7 @@ struct Decision {
 ///   turns a failure into an allow (a user who makes the plugin fail, say by exhausting
 ///   their own budget partition, cannot keep an old allow alive).
 /// * The key is everything a decision depends on: the plugin version and its contents
-///   digest (the invoker's scope), the hook (and with it the scope: entity type, bundle)
+///   digest (the invoker's scope), the hook (and with it the scope: entity type, subtype)
 ///   and the whole payload *as delivered* — the entity id and revision, the query, the
 ///   minimised principal context. Hashing the delivered payload whole means a new payload
 ///   field can never be left out of the key.
@@ -934,7 +934,7 @@ mod tests {
                 "entity.content.access",
                 Effect::Collect,
                 json!({
-                    "operation": "view", "entity_type": "content", "bundle": "article",
+                    "operation": "view", "entity_type": "content", "subtype": "article",
                     "entity": {"entity_type": "content", "id": "7", "revision_id": 3, "status": true, "owner_id": "u2", "title": "t"},
                     "account": "u1", "roles": ["editor"], "allowed": true, "context": principal,
                 }),
@@ -943,8 +943,8 @@ mod tests {
                 "entity.content.restrict_query",
                 Effect::Collect,
                 json!({
-                    "entity_type": "content", "bundle": null,
-                    "query": {"bundles": ["article"], "status": true, "conditions": [["title", "=", "x"]], "limit": 10, "offset": 20},
+                    "entity_type": "content", "subtype": null,
+                    "query": {"subtypes": ["article"], "status": true, "conditions": [["title", "=", "x"]], "limit": 10, "offset": 20},
                     "context": principal,
                 }),
             ),
@@ -952,7 +952,7 @@ mod tests {
                 "entity.content.validate",
                 Effect::Collect,
                 json!({
-                    "entity_type": "content", "bundle": "article", "id": "7", "revision_id": 3,
+                    "entity_type": "content", "subtype": "article", "id": "7", "revision_id": 3,
                     "original": {"title": "a"}, "title": "b", "context": principal,
                 }),
             ),
@@ -960,7 +960,7 @@ mod tests {
                 "entity.content.predelete",
                 Effect::Veto,
                 json!({
-                    "entity_type": "content", "bundle": "article", "id": "7", "context": principal,
+                    "entity_type": "content", "subtype": "article", "id": "7", "context": principal,
                 }),
             ),
         ];

@@ -41,10 +41,10 @@ function useProgressPolling(regenerate: RegenerateStatus | null) {
   }, [active]);
 }
 
-function Progress({ regenerate, bundles }: { regenerate: RegenerateStatus; bundles: PathsAliasesProps["bundles"] }) {
+function Progress({ regenerate, subtypes }: { regenerate: RegenerateStatus; subtypes: PathsAliasesProps["subtypes"] }) {
   const t = useT();
   const scope =
-    regenerate.bundle === null ? t("admin-paths-all-types") : (bundles.find((bundle) => bundle.name === regenerate.bundle)?.label ?? regenerate.bundle);
+    regenerate.subtype === null ? t("admin-paths-all-types") : (subtypes.find((subtype) => subtype.name === regenerate.subtype)?.label ?? regenerate.subtype);
   return (
     <section className="card" aria-labelledby="regenerate-progress-title">
       <h3 id="regenerate-progress-title">{t("admin-paths-regeneration", { scope })}</h3>
@@ -57,9 +57,9 @@ function Progress({ regenerate, bundles }: { regenerate: RegenerateStatus; bundl
   );
 }
 
-function RegenerateForm({ bundles, busy }: { bundles: PathsAliasesProps["bundles"]; busy: boolean }) {
+function RegenerateForm({ subtypes, busy }: { subtypes: PathsAliasesProps["subtypes"]; busy: boolean }) {
   const t = useT();
-  const form = useAppForm<{ bundle: string }>({ bundle: "" });
+  const form = useAppForm<{ subtype: string }>({ subtype: "" });
   const onSubmit = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
     form.submit("post", PATHS_REGENERATE_URL);
@@ -67,20 +67,20 @@ function RegenerateForm({ bundles, busy }: { bundles: PathsAliasesProps["bundles
   return (
     <form className="filters" aria-label={t("admin-paths-regenerate")} onSubmit={onSubmit}>
       <Field
-        id="regenerate-bundle"
+        id="regenerate-subtype"
         label={t("admin-paths-regenerate-of")}
         description={t("admin-paths-regenerate-help")}
-        errors={form.error("bundle")}
+        errors={form.error("subtype")}
       >
         {(control) => (
           <Select
             {...control}
-            value={form.data.bundle}
-            onValueChange={(bundle) => {
-              form.set("bundle", bundle);
+            value={form.data.subtype}
+            onValueChange={(subtype) => {
+              form.set("subtype", subtype);
             }}
             placeholder={t("admin-paths-all-types-option")}
-            options={bundles.map((bundle) => ({ value: bundle.name, label: bundle.label }))}
+            options={subtypes.map((subtype) => ({ value: subtype.name, label: subtype.label }))}
           />
         )}
       </Field>
@@ -124,7 +124,7 @@ function PathEditor({ row, onDone }: { row: AliasRow; onDone: () => void }) {
 }
 
 /** The addresses of content items: search, edit by hand, delete, and regenerate from the patterns. */
-export default function PathsAliases({ aliases, filters, bundles, regenerate }: PathsAliasesProps) {
+export default function PathsAliases({ aliases, filters, subtypes, regenerate }: PathsAliasesProps) {
   const t = useT();
   const [q, setQ] = useState(filters.q);
   const [editing, setEditing] = useState<string | null>(null);
@@ -138,8 +138,8 @@ export default function PathsAliases({ aliases, filters, bundles, regenerate }: 
     <>
       <PageHeader title={t("admin-paths-title")} description={t("admin-paths-description")} />
       <PathsNav current={PATHS_URL} />
-      <RegenerateForm bundles={bundles} busy={busy} />
-      {regenerate !== null && <Progress regenerate={regenerate} bundles={bundles} />}
+      <RegenerateForm subtypes={subtypes} busy={busy} />
+      {regenerate !== null && <Progress regenerate={regenerate} subtypes={subtypes} />}
       <form className="filters" role="search" aria-label={t("admin-paths-search")} onSubmit={onSearch}>
         <Field id="aliases-q" label={t("admin-paths-search-label")}>
           {(control) => <TextInput {...control} type="search" value={q} onValueChange={setQ} />}

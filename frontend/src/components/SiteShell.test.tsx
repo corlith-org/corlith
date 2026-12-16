@@ -203,13 +203,13 @@ describe("PieceView", () => {
 
   it("shows listings, plugin items and content pieces", () => {
     const piece = { kind: "listing" as const, id: "l", title: "Latest", listing: listingDescription(), displays: {}, markup: {}, media: {}, urls: { a: "/news/a" } };
-    const { unmount } = show({ ...piece, items: [{ id: "a", title: "First", bundle: "article" }], more: true });
+    const { unmount } = show({ ...piece, items: [{ id: "a", title: "First", subtype: "article" }], more: true });
     expect(screen.getByRole("heading", { level: 3, name: "First" })).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "First" })).toHaveAttribute("href", "/news/a");
     expect(screen.getByRole("link", { name: "More: News" })).toHaveAttribute("href", "/news");
     unmount();
     // Without more results, or without a page to go to, there is no "More" link.
-    const second = show({ ...piece, title: null, listing: listingDescription({ path: null }), items: [{ id: "a", title: "First", bundle: "article" }], more: true });
+    const second = show({ ...piece, title: null, listing: listingDescription({ path: null }), items: [{ id: "a", title: "First", subtype: "article" }], more: true });
     expect(screen.getByRole("region", { name: "News" })).toBeInTheDocument();
     expect(screen.queryByRole("link", { name: /More/ })).not.toBeInTheDocument();
     second.unmount();
@@ -224,7 +224,7 @@ describe("PieceView", () => {
       item: { id: "i", title: "About us" },
       display: {
         entity_type: "block",
-        bundle: "basic",
+        subtype: "basic",
         id: "i",
         presentation: "full",
         items: [{ kind: "field", key: "body", field: "body", label: "Body", label_position: "none", multiple: false, values: [{ kind: "text", text: "We make things." }] }],
@@ -307,7 +307,7 @@ describe("SiteShell and languages", () => {
       id: "c",
       title: null,
       item: { id: "i", title: "Opening hours", langcode },
-      display: { entity_type: "block", bundle: "basic", id: "i", presentation: "full", items: [] },
+      display: { entity_type: "block", subtype: "basic", id: "i", presentation: "full", items: [] },
       markup: {},
       media: {},
       urls: {},

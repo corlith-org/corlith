@@ -22,7 +22,7 @@ pub const ACTIONS: [&str; 15] = [
     "role.",
     "config.",
     "plugin.",
-    "bundle.",
+    "subtype.",
     "job.",
     "cache.",
     "mail.",

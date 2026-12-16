@@ -37,17 +37,17 @@ async fn index_lists_filters_and_paginates(db: Db) {
     let page = page(&mut client, "/admin/content/content", "Admin/Content/Index").await;
     assert_props(
         &page,
-        &["entity_type", "bundles", "items", "filters", "stages"],
+        &["entity_type", "subtypes", "items", "filters", "stages"],
     );
     assert_eq!(page.props["entity_type"], json!("content"));
     assert_eq!(
         page.props["filters"],
-        json!({ "bundle": "", "status": "", "stage": "", "q": "", "text": "" })
+        json!({ "subtype": "", "status": "", "stage": "", "q": "", "text": "" })
     );
-    let bundles = page.props["bundles"].as_array().expect("bundles");
-    assert_eq!(bundles.len(), 2);
-    assert_keys(&bundles[0], &BUNDLE_KEYS);
-    assert_keys(&bundles[0]["fields"][0], &FIELD_KEYS);
+    let subtypes = page.props["subtypes"].as_array().expect("subtypes");
+    assert_eq!(subtypes.len(), 2);
+    assert_keys(&subtypes[0], &SUBTYPE_KEYS);
+    assert_keys(&subtypes[0]["fields"][0], &FIELD_KEYS);
     assert_keys(&page.props["items"], &PAGINATED_KEYS);
     assert_eq!(page.props["items"]["total"], json!(2));
     let first = &page.props["items"]["items"][0];
@@ -63,13 +63,13 @@ async fn index_lists_filters_and_paginates(db: Db) {
     };
     let filtered = page_of(
         &mut client,
-        "/admin/content/content?status=published&bundle=article&q=alpha",
+        "/admin/content/content?status=published&subtype=article&q=alpha",
     )
     .await;
     assert_eq!(titles(&filtered), ["Alpha news"]);
     assert_eq!(
         filtered.props["filters"],
-        json!({ "bundle": "article", "status": "published", "stage": "", "q": "alpha", "text": "" })
+        json!({ "subtype": "article", "status": "published", "stage": "", "q": "alpha", "text": "" })
     );
     assert_eq!(filtered.props["items"]["items"][0]["owner"], json!("root"));
     let drafts = page_of(&mut client, "/admin/content/content?status=unpublished").await;
@@ -77,12 +77,12 @@ async fn index_lists_filters_and_paginates(db: Db) {
     assert_eq!(drafts.props["items"]["items"][0]["owner"], Value::Null);
     let unknown = page_of(
         &mut client,
-        "/admin/content/content?status=weird&bundle=nope&offset=abc",
+        "/admin/content/content?status=weird&subtype=nope&offset=abc",
     )
     .await;
     assert_eq!(
         unknown.props["filters"],
-        json!({ "bundle": "", "status": "", "stage": "", "q": "", "text": "" })
+        json!({ "subtype": "", "status": "", "stage": "", "q": "", "text": "" })
     );
     let offset = page_of(&mut client, "/admin/content/content?offset=1").await;
     assert_eq!(offset.props["items"]["offset"], json!(1));
@@ -113,7 +113,7 @@ async fn create_form_create_and_validation(db: Db) {
         &form,
         &[
             "stages",
-            "bundle",
+            "subtype",
             "entity",
             "entry_form",
             "terms",
@@ -130,9 +130,9 @@ async fn create_form_create_and_validation(db: Db) {
         ],
     );
     assert_eq!(form.props["entity"], Value::Null);
-    assert_keys(&form.props["bundle"], &BUNDLE_KEYS);
-    assert_eq!(form.props["bundle"]["fields"][0]["settings"], json!({}));
-    assert_eq!(form.props["bundle"]["fields"][0]["cardinality"], json!(1));
+    assert_keys(&form.props["subtype"], &SUBTYPE_KEYS);
+    assert_eq!(form.props["subtype"]["fields"][0]["settings"], json!({}));
+    assert_eq!(form.props["subtype"]["fields"][0]["cardinality"], json!(1));
 
     let referer = "/admin/content/content/new/article";
     let response = send(
@@ -146,7 +146,7 @@ async fn create_form_create_and_validation(db: Db) {
     let errors = errors_after(&mut client, &response, referer).await;
     assert_eq!(
         errors,
-        json!({ "title": "is required", "fields.bogus": "is not a field of this bundle" })
+        json!({ "title": "is required", "fields.bogus": "is not a field of this subtype" })
     );
 
     let response = send(
@@ -177,7 +177,7 @@ async fn create_form_create_and_validation(db: Db) {
     )
     .await;
     assert_eq!(response.status, StatusCode::FORBIDDEN);
-    // Unknown bundle and entity type.
+    // Unknown subtype and entity type.
     assert_eq!(
         client
             .inertia_get("/admin/content/content/new/nope")
@@ -200,7 +200,7 @@ async fn multi_value_item_errors_are_keyed_by_index(db: Db) {
     let ctx = app.context();
     admin(ctx).await;
     let mut client = login(&app, "root").await;
-    let bundle = json!({
+    let subtype = json!({
         "name": "event", "label": "Event", "description": "",
         "fields": [{ "name": "tags", "label": "Tags", "description": "", "field_type": "integer",
                      "required": false, "cardinality": null, "settings": {} }]
@@ -209,7 +209,7 @@ async fn multi_value_item_errors_are_keyed_by_index(db: Db) {
         &mut client,
         Method::POST,
         "/admin/structure/content",
-        bundle,
+        subtype,
         "/admin/structure/content/new",
     )
     .await;
@@ -241,7 +241,7 @@ async fn edit_update_and_stale_revision(db: Db) {
         &form,
         &[
             "stages",
-            "bundle",
+            "subtype",
             "entity",
             "entry_form",
             "terms",
@@ -715,7 +715,7 @@ async fn lists_include_own_drafts_and_counts_match(db: Db) {
     assert_eq!(seen, ["Public", "Removable draft"]);
     assert_eq!(list.props["items"]["total"], json!(2));
 
-    // Only published items, without bundle permissions: answered by the database.
+    // Only published items, without subtype permissions: answered by the database.
     role(ctx, "reader", &["admin.access", "content.view_published"]).await;
     user(ctx, "reader", &["reader"]).await;
     let mut reading = login(&app, "reader").await;

@@ -126,10 +126,10 @@ unless each listed hook is available to plugins and the manifest requests what i
 
 | Hook | Needs | The reply counts with |
 | --- | --- | --- |
-| `entity.<type>.<event>`, `entity.<type>.<bundle>.<event>`, `entity.<type>.<bundle>.<field>.normalize_field`, `bundle.<type>[.<bundle>].<event>`, `field.<type>[.<bundle>].<event>` | `entity:read:<type>` | `entity:write:<type>` (otherwise the plugin only observes) |
+| `entity.<type>.<event>`, `entity.<type>.<subtype>.<event>`, `entity.<type>.<subtype>.<field>.normalize_field`, `subtype.<type>[.<subtype>].<event>`, `field.<type>[.<subtype>].<event>` | `entity:read:<type>` | `entity:write:<type>` (otherwise the plugin only observes) |
 | `page.props` | nothing (the visitor's `auth`, `flash`, `errors` and `old` are removed; replies may only add keys) | – |
 | `<id>.<anything>` (the plugin's own namespace, not a core one) | nothing | – |
-| broad forms (`entity.<event>`, `bundle.<event>`, `field.<event>`, `field_type.<type>.normalize_field`) and any hook no module classified | refused | – |
+| broad forms (`entity.<event>`, `subtype.<event>`, `field.<event>`, `field_type.<type>.normalize_field`) and any hook no module classified | refused | – |
 
 The events and payloads are described in [authoring.md](authoring.md) ("Hooks and
 capabilities").

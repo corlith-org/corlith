@@ -142,7 +142,7 @@ async fn a17_no_page_or_handler_overrides_a_shared_or_page_contract_prop(db: Db)
     // The guard of `page()` checks every shared prop on every page.
     let config = page(&mut root, "/admin/config", "Admin/Config/Index").await;
     assert_eq!(
-        config.props["site_settings"]["front_page_bundle"],
+        config.props["site_settings"]["front_page_subtype"],
         json!("")
     );
     let shadow = root.inertia_get("/shadow").await;

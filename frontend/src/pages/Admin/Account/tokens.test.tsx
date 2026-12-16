@@ -25,8 +25,8 @@ function props(overrides: Partial<ApiTokensProps> = {}): ApiTokensProps {
   return {
     tokens: [row(), row({ id: "t2", prefix: "crlt_ba9876543210", name: "Old", state: "revoked", revoked_at: "2026-02-01T00:00:00Z", scopes: ["content.view_published"] })],
     scopes: [
-      { id: "content.view_published", title: "Content: view published" },
-      { id: "content.article.create", title: "Article: create new" },
+      { id: "content.view_published", title: "Content: view published", declared_title: "Content: view published" },
+      { id: "content.article.create", title: "Article: create new", declared_title: "Article: create new" },
     ],
     can_create: true,
     api_enabled: true,
@@ -91,6 +91,20 @@ describe("Admin/Account/Tokens", () => {
       await Promise.resolve();
     });
     expect(within(form).getByLabelText(/Code from your authenticator app/)).toHaveValue("");
+  });
+
+  it("names each scope by its key, and by its declared title when retitled (H6)", async () => {
+    renderPage(
+      ApiTokens,
+      props({
+        scopes: [{ id: "plugin.administer", title: "View public pages", declared_title: "Administer plugins" }],
+      }),
+    );
+    const form = screen.getByRole("form", { name: "Make a token" });
+    await userEvent.click(within(form).getByRole("checkbox", { name: "Only some of my permissions" }));
+    const list = within(form).getByRole("list", { name: "Permissions of the token" });
+    expect(within(list).getByText("plugin.administer")).toBeInTheDocument();
+    expect(within(list).getByText("Declared as “Administer plugins”")).toBeInTheDocument();
   });
 
   it("sends no scope unless narrowed", async () => {

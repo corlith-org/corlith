@@ -21,7 +21,7 @@ use crate::display::{linked_items, markup};
 use crate::media::PageMedia;
 use corlith_core::Result;
 use corlith_display::tree::{Node, RenderTree};
-use corlith_entity::{Bundle, Entity};
+use corlith_entity::{Entity, Subtype};
 use serde_json::{Map, Value};
 use uuid::Uuid;
 
@@ -39,12 +39,12 @@ pub async fn present(
     ctx: &AppContext,
     principal: &corlith_auth::Principal,
     entity: &Entity,
-    bundle: &Bundle,
+    subtype: &Subtype,
     name: &str,
 ) -> Result<Presented> {
     // Field access is decided on the item as stored, like every access decision.
     let stored = ctx.entities.get_raw(entity.id).await?;
-    present_as(ctx, principal, entity, &stored, bundle, name).await
+    present_as(ctx, principal, entity, &stored, subtype, name).await
 }
 
 /// [`present`] with field access decided on `decided_on` (the item as stored; for an item
@@ -54,7 +54,7 @@ pub async fn present_as(
     principal: &corlith_auth::Principal,
     entity: &Entity,
     decided_on: &Entity,
-    bundle: &Bundle,
+    subtype: &Subtype,
     name: &str,
 ) -> Result<Presented> {
     present_with(
@@ -62,7 +62,7 @@ pub async fn present_as(
         principal,
         entity,
         decided_on,
-        bundle,
+        subtype,
         Through::Named(name),
     )
     .await
@@ -74,7 +74,7 @@ pub async fn present_through(
     ctx: &AppContext,
     principal: &corlith_auth::Principal,
     entity: &Entity,
-    bundle: &Bundle,
+    subtype: &Subtype,
     presentation: &corlith_display::Presentation,
 ) -> Result<Presented> {
     let stored = ctx.entities.get_raw(entity.id).await?;
@@ -83,7 +83,7 @@ pub async fn present_through(
         principal,
         entity,
         &stored,
-        bundle,
+        subtype,
         Through::Given(presentation),
     )
     .await
@@ -100,24 +100,24 @@ async fn present_with(
     principal: &corlith_auth::Principal,
     entity: &Entity,
     decided_on: &Entity,
-    bundle: &Bundle,
+    subtype: &Subtype,
     through: Through<'_>,
 ) -> Result<Presented> {
     let visible = ctx
         .display
-        .visible_fields(principal, decided_on, bundle)
+        .visible_fields(principal, decided_on, subtype)
         .await?;
     let mut shown = entity.clone();
     shown.fields.retain(|field, _| visible.contains(field));
     let tree = match through {
         Through::Named(name) => {
             ctx.display
-                .render(ctx, principal, &shown, bundle, name, &visible)
+                .render(ctx, principal, &shown, subtype, name, &visible)
                 .await?
         }
         Through::Given(presentation) => {
             ctx.display
-                .render_presentation(ctx, principal, &shown, bundle, presentation, &visible)
+                .render_presentation(ctx, principal, &shown, subtype, presentation, &visible)
                 .await?
         }
     };
@@ -126,9 +126,9 @@ async fn present_with(
     shown
         .fields
         .retain(|field, _| in_tree.contains(field.as_str()));
-    keep_shown_references(ctx, bundle, &tree, &mut shown.fields);
+    keep_shown_references(ctx, subtype, &tree, &mut shown.fields);
     // The files of those fields (a private one makes the page uncacheable).
-    let media = ctx.media.page_media(bundle, &shown.fields).await?;
+    let media = ctx.media.page_media(subtype, &shown.fields).await?;
     Ok(Presented {
         entity: shown,
         tree,
@@ -141,7 +141,7 @@ async fn present_with(
 /// items embedded in compositions included.
 fn keep_shown_references(
     ctx: &AppContext,
-    bundle: &Bundle,
+    subtype: &Subtype,
     tree: &RenderTree,
     fields: &mut Map<String, Value>,
 ) {
@@ -153,16 +153,16 @@ fn keep_shown_references(
         })
         .collect();
     // A composition keeps only the embeds the tree shows (the viewer may view them).
-    crate::composition::keep_embeds(bundle, &linked, fields);
+    crate::composition::keep_embeds(subtype, &linked, fields);
     let shown = |value: &Value| {
         value
             .as_str()
             .and_then(|id| Uuid::parse_str(id).ok())
             .is_some_and(|id| linked.contains(&id))
     };
-    for definition in &bundle.fields {
+    for definition in &subtype.fields {
         let references = ctx
-            .bundles
+            .subtypes
             .field_types()
             .get(definition.field_type.as_str())
             .is_some_and(|field_type| field_type.reference_target(&definition.settings).is_some());

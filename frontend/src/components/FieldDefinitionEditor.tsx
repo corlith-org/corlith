@@ -164,13 +164,13 @@ function SettingsEditor({ field, id, onChange, errors }: SettingsEditorProps) {
               />
             )}
           </Field>
-          <Field id={`${id}-target_bundles`} label={t("admin-structure-target-bundles")} description={t("admin-structure-target-bundles-help")}>
+          <Field id={`${id}-target_subtypes`} label={t("admin-structure-target-subtypes")} description={t("admin-structure-target-subtypes-help")}>
             {(control) => (
               <TextInput
                 {...control}
-                value={strings(s.target_bundles).join(",")}
+                value={strings(s.target_subtypes).join(",")}
                 onValueChange={(value) => {
-                  set("target_bundles", value.split(","));
+                  set("target_subtypes", value.split(","));
                 }}
               />
             )}
@@ -210,7 +210,7 @@ export interface FieldDefinitionEditorProps {
   errors: ValidationErrors;
 }
 
-/** Inline editor for a bundle's ordered field definitions. */
+/** Inline editor for a subtype's ordered field definitions. */
 export function FieldDefinitionEditor({ fields, onChange, fieldTypes, errors }: FieldDefinitionEditorProps) {
   const t = useT();
   const list = useListKeys(fields.length);

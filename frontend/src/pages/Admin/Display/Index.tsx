@@ -18,11 +18,11 @@ const BUILT_IN = ["full", "summary", "default"];
 type Kind = "presentation" | "entry_form";
 
 /** Add a presentation or an entry form: a label, its machine name, then the editor. */
-function AddDocument({ entityType, bundle }: { entityType: string; bundle: string }) {
+function AddDocument({ entityType, subtype }: { entityType: string; subtype: string }) {
   const t = useT();
   const form = useAppForm<{ kind: Kind; label: string; name: string }>({ kind: "presentation", label: "", name: "" });
   const url = (data: { kind: Kind; name: string }) =>
-    data.kind === "presentation" ? presentationUrl(entityType, bundle, data.name) : entryFormUrl(entityType, bundle, data.name);
+    data.kind === "presentation" ? presentationUrl(entityType, subtype, data.name) : entryFormUrl(entityType, subtype, data.name);
   form.transform((data) => ({ label: data.label, components: [], hidden: [], sections: [] }));
   const onSubmit = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -82,10 +82,10 @@ function AddDocument({ entityType, bundle }: { entityType: string; bundle: strin
 }
 
 /** A content type's presentations (how its items are shown) and entry forms (how they are edited). */
-export default function DisplayIndex({ bundle, presentations, entry_forms, max_documents }: DisplayIndexProps) {
+export default function DisplayIndex({ subtype, presentations, entry_forms, max_documents }: DisplayIndexProps) {
   const t = useT();
   const table = (kind: Kind, rows: DisplayDocumentRef[]) => {
-    const url = (name: string) => (kind === "presentation" ? presentationUrl(bundle.entity_type, bundle.name, name) : entryFormUrl(bundle.entity_type, bundle.name, name));
+    const url = (name: string) => (kind === "presentation" ? presentationUrl(subtype.entity_type, subtype.name, name) : entryFormUrl(subtype.entity_type, subtype.name, name));
     return (
       <DataTable<DisplayDocumentRef>
         caption={kind === "presentation" ? t("admin-display-presentations") : t("admin-display-entry-forms")}
@@ -137,16 +137,16 @@ export default function DisplayIndex({ bundle, presentations, entry_forms, max_d
   return (
     <>
       <PageHeader
-        title={t("admin-display-title", { label: bundle.label })}
+        title={t("admin-display-title", { label: subtype.label })}
         description={t("admin-display-description", { max: max_documents })}
-        actions={<Link href={structureUrl(bundle.entity_type, bundle.name, "edit")}>{t("admin-display-fields")}</Link>}
+        actions={<Link href={structureUrl(subtype.entity_type, subtype.name, "edit")}>{t("admin-display-fields")}</Link>}
       />
       <h2>{t("admin-display-presentations")}</h2>
       {table("presentation", presentations)}
       <h2>{t("admin-display-entry-forms")}</h2>
       {table("entry_form", entry_forms)}
       <h2>{t("admin-display-add-one")}</h2>
-      <AddDocument entityType={bundle.entity_type} bundle={bundle.name} />
+      <AddDocument entityType={subtype.entity_type} subtype={subtype.name} />
     </>
   );
 }

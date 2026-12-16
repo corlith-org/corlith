@@ -1,6 +1,6 @@
 import AxeBuilder from "@axe-core/playwright";
 import type { Page } from "@playwright/test";
-import { createBundle, expect, login, submit, test, unique } from "./support";
+import { createSubtype, expect, login, submit, test, unique } from "./support";
 
 /**
  * Addresses, redirects, menus and page metadata: an item gets a hand-set alias, changing the
@@ -28,12 +28,12 @@ async function openItem(page: Page): Promise<void> {
 }
 
 test.describe.serial("addresses and menus", () => {
-  let bundle = "";
+  let subtype = "";
 
   test.beforeAll(async ({ browser }) => {
     const page = await browser.newPage();
     await login(page);
-    bundle = await createBundle(page, unique("Paged"));
+    subtype = await createSubtype(page, unique("Paged"));
     await page.close();
   });
 
@@ -42,7 +42,7 @@ test.describe.serial("addresses and menus", () => {
   });
 
   test("an item with a hand-set alias is reached at it", async ({ page }) => {
-    await page.goto(`/admin/content/content/new/${bundle}`);
+    await page.goto(`/admin/content/content/new/${subtype}`);
     await page.getByLabel("Title", { exact: true }).fill(title);
     await page.getByLabel("Summary").fill("Reached by its alias");
     const alias = page.getByRole("group", { name: "URL alias" });

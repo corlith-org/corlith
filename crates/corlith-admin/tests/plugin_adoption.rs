@@ -691,7 +691,7 @@ async fn failed_release(db: Db) -> App {
     let upgrade = install(ctx, &guard_v("1.1.0", &[ACCESS], &key)).await;
     assert!(upgrade.active && !upgrade.staged, "{upgrade:?}");
     let trapping = json!({
-        "operation": "view", "entity_type": "content", "bundle": "article",
+        "operation": "view", "entity_type": "content", "subtype": "article",
         "entity": {"entity_type": "content", "id": "1", "revision_id": 1},
         "account": null, "roles": [], "allowed": true, "trap": true,
     });

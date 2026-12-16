@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use corlith_auth::{NewRole, NewUser, Principal, User, UserStatus};
 use corlith_core::{Error, MachineName, handler_fn};
 use corlith_db::Db;
-use corlith_entity::{Bundle, EntityData, EntityQuery, FieldDefinition, NewEntity, RevisionMeta};
+use corlith_entity::{EntityData, EntityQuery, FieldDefinition, NewEntity, RevisionMeta, Subtype};
 use corlith_kernel::access::Operation;
 use corlith_kernel::cards::{self, Audience, CardSettings, Pages};
 use corlith_kernel::governance::{self, Actor, AuditQuery, Origin};
@@ -44,7 +44,7 @@ async fn app(db: Db) -> App {
 async fn terms(ctx: &AppContext) -> cards::Consent {
     cards::Consent::offered(
         &cards::settings(ctx).await.expect("settings"),
-        &cards::bundle(ctx).await.expect("bundle"),
+        &cards::subtype(ctx).await.expect("subtype"),
     )
 }
 
@@ -56,6 +56,13 @@ fn stepped_up(account: &User) -> Actor {
         stepped_up: true,
         bearer: corlith_kernel::governance::Bearer::Session,
     })
+}
+
+/// A raw writer of cards: the generic entity service refuses them (nineteenth review K3), so
+/// a forger is simulated with an entity service that owns the closed types, as only the cards
+/// module's own is.
+fn raw_writer(ctx: &AppContext) -> corlith_entity::EntityService {
+    ctx.entities.clone().owning_closed_types()
 }
 
 /// How many `card` rows exist, linked or not.
@@ -210,8 +217,8 @@ fn field_names(seen: &Option<cards::Seen>) -> Vec<String> {
 /// Exploit: a site builder (or an import) adds a card field named after authority data — the
 /// address, the roles, the password hash — so that a form, a hook or a mirror could carry it
 /// into the entity layer. Every name of every table and column of the auth schema is refused,
-/// on the structure path and on import alike; another card bundle cannot be made, nor the
-/// card bundle renamed or deleted.
+/// on the structure path and on import alike; another card subtype cannot be made, nor the
+/// card subtype renamed or deleted.
 #[corlith_db::test]
 async fn no_card_field_may_carry_an_authority_name(db: Db) {
     let app = app(db).await;
@@ -229,7 +236,7 @@ async fn no_card_field_may_carry_an_authority_name(db: Db) {
     ] {
         assert!(names.contains(expected), "{expected} is an authority name");
     }
-    let card = cards::bundle(ctx).await.expect("the card bundle exists");
+    let card = cards::subtype(ctx).await.expect("the card subtype exists");
     for field in &names {
         let Ok(field_name) = MachineName::new(field) else {
             continue;
@@ -240,14 +247,14 @@ async fn no_card_field_may_carry_an_authority_name(db: Db) {
             .push(FieldDefinition::new(field_name, "Mirror", name("text")));
         let refused = ctx
             .entity_access
-            .update_bundle(&Actor::operator(), changed.clone())
+            .update_subtype(&Actor::operator(), changed.clone())
             .await;
         assert!(
             matches!(refused, Err(Error::Validation(_))),
             "a card field named `{field}` is refused, got {refused:?}"
         );
         // The same document through a configuration import is refused by the same check.
-        let document = Bundle::config_name(&changed.entity_type, &changed.name);
+        let document = Subtype::config_name(&changed.entity_type, &changed.name);
         let data = serde_json::to_value(&changed).expect("json");
         assert!(
             !ctx.config
@@ -256,22 +263,22 @@ async fn no_card_field_may_carry_an_authority_name(db: Db) {
             "an imported card field named `{field}` is refused"
         );
     }
-    // One bundle of its own, kept.
-    let other = Bundle::new(name(cards::CARD), name("other"), "Other");
+    // One subtype of its own, kept.
+    let other = Subtype::new(name(cards::CARD), name("other"), "Other");
     assert!(
         ctx.entity_access
-            .create_bundle(&Actor::operator(), other)
+            .create_subtype(&Actor::operator(), other)
             .await
             .is_err()
     );
     assert!(
-        ctx.bundles
+        ctx.subtypes
             .delete(&name(cards::CARD), &name(cards::CARD))
             .await
             .is_err()
     );
     assert!(
-        ctx.bundles
+        ctx.subtypes
             .rename(&name(cards::CARD), &name(cards::CARD), name("renamed"))
             .await
             .is_err()
@@ -468,7 +475,7 @@ async fn attack_a_plugin_cannot_read_or_write_cards(db: Db) {
         host.entity_save(
             &plugin,
             &card_type,
-            json!({ "bundle": "card", "title": "Forged", "status": true,
+            json!({ "subtype": "card", "title": "Forged", "status": true,
                     "owner_id": admin.id, "langcode": "en", "fields": {} }),
         )
         .await
@@ -511,8 +518,7 @@ async fn attack_a_forged_card_is_not_any_accounts(db: Db) {
     set_settings(ctx, Pages::Chosen, true, &[]).await;
     let mut data = EntityData::new("Boss (forged)").published(true);
     data.owner_id = Some(admin.id);
-    let forged = ctx
-        .entities
+    let forged = raw_writer(ctx)
         .create(
             NewEntity::new(name(cards::CARD), name(cards::CARD), data),
             RevisionMeta::new(None, "Forged"),
@@ -554,7 +560,7 @@ async fn attack_a_forged_card_is_not_any_accounts(db: Db) {
     let stored = ctx.entities.get_raw(id).await.expect("row");
     let mut moved = stored.data();
     moved.owner_id = Some(admin.id);
-    ctx.entities
+    raw_writer(ctx)
         .update(
             id,
             stored.revision_id,
@@ -1119,7 +1125,7 @@ async fn widening_an_audience_does_not_publish_values_saved_before(db: Db) {
         .expect("card");
     assert!(consent.behind(
         &cards::settings(ctx).await.expect("settings"),
-        &cards::bundle(ctx).await.expect("bundle")
+        &cards::subtype(ctx).await.expect("subtype")
     ));
     // The account saves with the form it was shown before the change: what it agreed to is
     // the narrower of both, so still nothing is public.
@@ -1299,15 +1305,34 @@ async fn own_card_saves_are_rate_limited_and_private_saves_flush_nothing(db: Db)
             break;
         }
     }
-    assert!(
-        matches!(refused, Some(Error::Validation(_))),
-        "own saves are limited: {refused:?}"
-    );
+    // The refusal is the limit's own (keyed `title`, its message), not another validation
+    // failure (nineteenth review, part 4).
+    let throttled =
+        corlith_core::Text::from(corlith_core::msg!("kernel-cards-throttled")).current();
+    match &refused {
+        Some(Error::Validation(errors)) => assert!(
+            errors
+                .get("title")
+                .iter()
+                .any(|message| *message == throttled),
+            "own saves are limited: {errors:?}"
+        ),
+        other => panic!("own saves are limited: {other:?}"),
+    }
     let revisions = ctx.entities.revisions(id).await.expect("revisions").len();
     assert!(
         revisions <= cards::KEPT_REVISIONS,
         "{revisions} revisions kept"
     );
+    // Trimming kept the revision the card shows (nineteenth review K5).
+    let card = cards::card_of(ctx, ada.id)
+        .await
+        .expect("reads")
+        .expect("card");
+    ctx.entities
+        .get_revision(card.revision_id)
+        .await
+        .expect("the current revision is kept");
 }
 
 /// J5. Exploit: with open registration, anyone makes an account and publishes a page on the
@@ -1355,20 +1380,20 @@ async fn a_self_registered_account_cannot_publish_a_card_without_permission(db: 
 }
 
 /// J6. Exploit (no attacker needed): a site re-imports configuration it exported before
-/// cards existed (no card bundle), and the fixed card bundle is deleted with every card form
-/// and page after it. An import that lacks the bundle keeps it; nothing deletes it.
+/// cards existed (no card subtype), and the fixed card subtype is deleted with every card form
+/// and page after it. An import that lacks the subtype keeps it; nothing deletes it.
 #[corlith_db::test]
-async fn an_import_without_the_card_bundle_keeps_it(db: Db) {
+async fn an_import_without_the_card_subtype_keeps_it(db: Db) {
     use corlith_kernel::config_transfer::{Documents, export_documents};
     let app = app(db).await;
     let ctx = app.context();
-    let card_document = Bundle::config_name(&name(cards::CARD), &name(cards::CARD));
+    let card_document = Subtype::config_name(&name(cards::CARD), &name(cards::CARD));
     let mut all = export_documents(ctx, &Actor::operator())
         .await
         .expect("export");
     assert!(
         all.remove(&card_document).is_some(),
-        "exported with the bundle"
+        "exported with the subtype"
     );
     let dir = tempfile::tempdir().expect("dir");
     for (document, value) in &all {
@@ -1382,12 +1407,12 @@ async fn an_import_without_the_card_bundle_keeps_it(db: Db) {
     governance::import_config(ctx, &Actor::operator(), documents, false)
         .await
         .expect("an export from before cards imports cleanly");
-    cards::bundle(ctx).await.expect("the card bundle is kept");
+    cards::subtype(ctx).await.expect("the card subtype is kept");
     assert!(
         ctx.config.delete(&card_document).await.is_err(),
         "no document delete removes it either"
     );
-    cards::bundle(ctx).await.expect("the card bundle is kept");
+    cards::subtype(ctx).await.expect("the card subtype is kept");
 }
 
 /// J7. Exploit: a deleted person's biography and portrait stay in the database (a failed
@@ -1410,8 +1435,7 @@ async fn an_unlinked_card_is_swept_and_a_deleted_accounts_link_goes_with_it(db: 
     // A card row no link names (a lost first save, a failed delete), old enough.
     let mut data = EntityData::new("Left behind");
     data.owner_id = Some(ada.id);
-    let orphan = ctx
-        .entities
+    let orphan = raw_writer(ctx)
         .create(
             NewEntity::new(name(cards::CARD), name(cards::CARD), data),
             RevisionMeta::new(None, "Created"),
@@ -1495,5 +1519,352 @@ async fn a_scoped_token_does_not_read_its_owners_private_card_fields(db: Db) {
     assert_eq!(
         field_names(&cards::seen(ctx, &unscoped, id).await.expect("reads")),
         ["biography"]
+    );
+}
+
+// ---------------------------------------------------------------------------------------
+// Nineteenth review
+// ---------------------------------------------------------------------------------------
+
+/// A field of `content.article` named `pin`, referencing `target_type`.
+fn reference_field(target_type: &str) -> FieldDefinition {
+    FieldDefinition::new(name("pin"), "Pin", name("entity_reference"))
+        .settings(json!({ "target_type": target_type, "on_delete": "restrict" }))
+}
+
+/// K3. Exploit: a site builder (or an import) adds a reference field targeting `card`; a raw
+/// writer's reference then pins a deleted person's card against deletion (`restrict`), or makes
+/// deleting an account delete content (`cascade`). No field may target a closed type — on the
+/// structure path, on import — and a reference value pointing at a card is refused whoever
+/// writes it, even through a field stored before this rule.
+#[corlith_db::test]
+async fn no_reference_field_may_target_cards(db: Db) {
+    use corlith_kernel::config_transfer::{Documents, export_documents};
+    let app = app(db).await;
+    let ctx = app.context();
+    let article = ctx
+        .subtypes
+        .get(&name("content"), &name("article"))
+        .await
+        .expect("article");
+    // The structure path.
+    let mut pinned = article.clone();
+    pinned.fields.push(reference_field(cards::CARD));
+    let refused = ctx
+        .entity_access
+        .update_subtype(&Actor::operator(), pinned.clone())
+        .await;
+    assert!(matches!(refused, Err(Error::Validation(_))), "{refused:?}");
+    // The import.
+    let mut all = export_documents(ctx, &Actor::operator())
+        .await
+        .expect("export");
+    all.insert(
+        Subtype::config_name(&name("content"), &name("article")),
+        serde_json::to_value(&pinned).expect("json"),
+    );
+    let dir = tempfile::tempdir().expect("dir");
+    for (document, value) in &all {
+        std::fs::write(
+            dir.path().join(format!("{document}.yml")),
+            serde_yaml_ng::to_string(value).expect("yaml"),
+        )
+        .expect("written");
+    }
+    let documents = Documents::from_dir(dir.path()).expect("documents");
+    let refused = governance::import_config(ctx, &Actor::operator(), documents, false).await;
+    assert!(refused.is_err(), "an import cannot target cards either");
+    // A field stored before the rule (written raw): its values still cannot point at a card.
+    ctx.config
+        .set(
+            &Subtype::config_name(&name("content"), &name("article")),
+            &serde_json::to_value(&pinned).expect("json"),
+        )
+        .await
+        .expect("a raw write");
+    let ada = user(ctx, "ada", &[]).await;
+    let card = own_card(ctx, &ada, true, json!({})).await;
+    let mut data = EntityData::new("Pinned").published(true);
+    data.fields
+        .insert("pin".to_owned(), json!(card.to_string()));
+    let refused = ctx
+        .entities
+        .create(
+            NewEntity::new(name("content"), name("article"), data),
+            RevisionMeta::new(None, "Created"),
+        )
+        .await;
+    match refused {
+        Err(Error::Validation(errors)) => {
+            assert!(!errors.get("fields.pin").is_empty(), "{errors:?}")
+        }
+        other => panic!("a reference to a card is refused: {other:?}"),
+    }
+    // So the account's deletion still deletes its card.
+    governance::delete_user(ctx, &Actor::operator(), ada.id)
+        .await
+        .expect("deletes");
+    assert_eq!(card_rows(ctx).await, 0);
+}
+
+/// K3. Every generic entry point that takes an entity type refuses `card` (the core crate's
+/// `is_closed_entity_type`): the generic entity service (create, change, delete), entity
+/// access for every principal (the administrator flag included), listings and the plugin
+/// host. Only the cards module writes cards.
+#[corlith_db::test]
+async fn generic_entry_points_refuse_cards(db: Db) {
+    use corlith_kernel::access::Target;
+    use corlith_kernel::host::KernelHost;
+    use corlith_plugin::Host;
+    let app = app(db).await;
+    let ctx = app.context();
+    role(ctx, "boss", &[], true).await;
+    let boss = user(ctx, "boss", &["boss"]).await;
+    let ada = user(ctx, "ada", &[]).await;
+    let id = own_card(ctx, &ada, true, json!({})).await;
+    let card = ctx.entities.get_raw(id).await.expect("row");
+    let closed = |result: Result<(), Error>, what: &str| {
+        assert!(
+            matches!(result, Err(Error::AccessDenied(_))),
+            "{what}: {result:?}"
+        );
+    };
+    // The generic entity service.
+    let mut data = EntityData::new("Forged").published(true);
+    data.owner_id = Some(boss.id);
+    closed(
+        ctx.entities
+            .create(
+                NewEntity::new(name(cards::CARD), name(cards::CARD), data),
+                RevisionMeta::new(None, "Forged"),
+            )
+            .await
+            .map(drop),
+        "create",
+    );
+    closed(
+        ctx.entities
+            .edit(
+                id,
+                card.revision_id,
+                RevisionMeta::new(None, "Rewritten"),
+                |data| {
+                    data.title = "Rewritten".to_owned();
+                    Ok(())
+                },
+            )
+            .await
+            .map(drop),
+        "edit",
+    );
+    closed(
+        ctx.entities
+            .update(
+                id,
+                card.revision_id,
+                card.data(),
+                RevisionMeta::new(None, "Same"),
+            )
+            .await
+            .map(drop),
+        "update",
+    );
+    closed(ctx.entities.delete(id).await, "delete");
+    // Entity access, for the administrator too.
+    let admin = principal(ctx, Some(&boss)).await;
+    for operation in [
+        Operation::View,
+        Operation::Update,
+        Operation::Delete,
+        Operation::Create,
+    ] {
+        assert!(
+            !ctx.entity_access
+                .allows(&admin, operation, &Target::entity(&card))
+                .await
+                .expect("decides"),
+            "{operation:?}"
+        );
+    }
+    // Listings.
+    let listing = serde_json::from_value(json!({
+        "name": "people", "label": "People", "entity_type": cards::CARD,
+        "subtypes": [cards::CARD],
+        "criteria": { "match": "all", "items": [] },
+        "show": { "style": "fields", "fields": [] },
+        "page": { "path": "/people", "title": "People" }
+    }))
+    .expect("listing");
+    let refused = corlith_kernel::listings::save(ctx, &Actor::operator(), listing, true).await;
+    match refused {
+        Err(Error::Validation(errors)) => {
+            assert!(!errors.get("entity_type").is_empty(), "{errors:?}");
+        }
+        other => panic!("no listing lists cards: {other:?}"),
+    }
+    // The plugin host.
+    let host = KernelHost::with_access(
+        ctx.entities.clone(),
+        ctx.config.clone(),
+        ctx.kv.clone(),
+        Some(ctx.entity_access.clone()),
+    );
+    assert!(
+        host.entity_get(&name("directory"), &name(cards::CARD), &id.to_string())
+            .await
+            .is_err()
+    );
+    // The card is as it was.
+    assert_eq!(ctx.entities.get_raw(id).await.expect("row").title, "Ada L.");
+}
+
+/// K4. Exploit (two instances): an account with a public card narrows a field and saves; the
+/// edit commits and moves the shared change counter, another instance renders the card under
+/// the new counter with the old, wider consent and caches it, and only then is the consent
+/// written. The consent is now written in the save's own transaction, before the counter
+/// moves: while that write waits (a row lock held here), the counter has not moved.
+#[corlith_db::test]
+async fn a_narrowing_is_written_before_the_counter_moves(db: Db) {
+    use corlith_db::sea_query::{Expr, ExprTrait, Query};
+    let app = app(db).await;
+    let ctx = app.context();
+    set_settings(ctx, Pages::Chosen, true, &[("biography", Audience::Public)]).await;
+    let ada = user(ctx, "ada", &[]).await;
+    let words = json!({ "biography": { "value": "Call me.", "format": "plain" } });
+    let id = own_card(ctx, &ada, true, words.clone()).await;
+    let anonymous = principal(ctx, None).await;
+    assert_eq!(
+        field_names(&cards::seen(ctx, &anonymous, id).await.expect("reads")),
+        ["biography"]
+    );
+    let owner = principal(ctx, Some(&ada)).await;
+    let stored = cards::card_of(ctx, ada.id)
+        .await
+        .expect("reads")
+        .expect("card");
+    let before = epoch(ctx).await;
+    // Hold the account's link row where row locks exist (SQLite has one writer at a time:
+    // nothing can run between a save's statements there).
+    let held = if ctx.db.backend() == corlith_db::Backend::Sqlite {
+        None
+    } else {
+        let mut tx = ctx.db.begin_write().await.expect("begins");
+        let _: Option<(Uuid,)> = tx
+            .fetch_optional(
+                &Query::select()
+                    .column("card_id")
+                    .from(cards::LINKS_TABLE)
+                    .and_where(Expr::col("account_id").eq(ada.id))
+                    .lock_exclusive()
+                    .to_owned(),
+            )
+            .await
+            .expect("holds the link");
+        Some(tx)
+    };
+    let actor = Actor::unattended(ada.id);
+    let save = cards::save(
+        ctx,
+        &owner,
+        &actor,
+        ada.id,
+        Some(stored.revision_id),
+        edit("Ada L.", true, words),
+        Some(cards::Consent::default()),
+    );
+    let watch = async {
+        let mut moved = false;
+        if let Some(tx) = held {
+            for _ in 0..30 {
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                if epoch(ctx).await != before {
+                    moved = true;
+                    break;
+                }
+            }
+            tx.commit().await.expect("releases");
+        }
+        moved
+    };
+    let (saved, moved_while_held) = tokio::join!(save, watch);
+    saved.expect("saved");
+    assert!(
+        !moved_while_held,
+        "the counter moved before the narrowed consent was written"
+    );
+    assert!(epoch(ctx).await > before, "the save moved the counter");
+    assert!(
+        field_names(&cards::seen(ctx, &anonymous, id).await.expect("reads")).is_empty(),
+        "the narrowed field is not public"
+    );
+}
+
+/// K5. Exploit (clock skew between instances): revisions written with clocks ahead sort above
+/// the one the card shows, and trimming by stored time deletes it; the card no longer loads.
+/// Trimming never deletes the current revision.
+#[corlith_db::test]
+async fn trimming_never_deletes_the_current_revision(db: Db) {
+    use corlith_db::sea_query::Query;
+    let app = app(db).await;
+    let ctx = app.context();
+    let ada = user(ctx, "ada", &[]).await;
+    let id = own_card(ctx, &ada, false, json!({})).await;
+    // Revisions another instance wrote with a clock a day ahead (later times, later ids).
+    let ahead = chrono::Utc::now() + chrono::TimeDelta::days(1);
+    for n in 0..(cards::KEPT_REVISIONS as u32 + 1) {
+        let at = ahead + chrono::TimeDelta::seconds(i64::from(n));
+        let revision = Uuid::new_v7(uuid::Timestamp::from_unix(
+            uuid::NoContext,
+            u64::try_from(at.timestamp()).expect("after 1970"),
+            0,
+        ));
+        ctx.db
+            .execute(
+                &Query::insert()
+                    .into_table("entity_revisions")
+                    .columns([
+                        "id",
+                        "entity_id",
+                        "title",
+                        "status",
+                        "fields",
+                        "log",
+                        "created_at",
+                    ])
+                    .values_panic([
+                        revision.into(),
+                        id.into(),
+                        "Ahead".into(),
+                        false.into(),
+                        json!({}).into(),
+                        "".into(),
+                        corlith_db::Timestamp::from_datetime(at)
+                            .expect("timestamp")
+                            .into(),
+                    ])
+                    .to_owned(),
+            )
+            .await
+            .expect("a revision from a clock ahead");
+    }
+    own_card(
+        ctx,
+        &ada,
+        false,
+        json!({ "links": ["https://example.org/a"] }),
+    )
+    .await;
+    let card = cards::card_of(ctx, ada.id)
+        .await
+        .expect("reads")
+        .expect("card");
+    ctx.entities
+        .get_revision(card.revision_id)
+        .await
+        .expect("the current revision is kept");
+    let revisions = ctx.entities.revisions(id).await.expect("revisions").len();
+    assert!(
+        revisions <= cards::KEPT_REVISIONS,
+        "{revisions} revisions kept"
     );
 }

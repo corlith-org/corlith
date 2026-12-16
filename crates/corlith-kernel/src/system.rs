@@ -5,7 +5,7 @@ use async_trait::async_trait;
 use corlith_auth::{ANONYMOUS_ROLE, AUTHENTICATED_ROLE};
 use corlith_core::{Error, MachineName, Permission, Result};
 use corlith_db::schema::{Check, Column, Index, Migration, Sql, Step, Table, Type};
-use corlith_entity::{Bundle, FieldDefinition};
+use corlith_entity::{FieldDefinition, Subtype};
 
 use crate::access::view_permission;
 use crate::context::AppContext;
@@ -54,7 +54,7 @@ impl Module for AuthModule {
     }
 }
 
-/// Default content structure (`article` and `page` bundles of `content`) and grants
+/// Default content structure (`article` and `page` subtypes of `content`) and grants
 /// (`content.view_published` for anonymous and authenticated users).
 #[derive(Debug, Clone, Copy, Default)]
 pub struct SystemModule;
@@ -301,7 +301,7 @@ fn name(value: &str) -> Result<MachineName> {
     MachineName::new(value)
 }
 
-fn default_bundles() -> Result<Vec<Bundle>> {
+fn default_subtypes() -> Result<Vec<Subtype>> {
     let content = name(crate::CONTENT)?;
     let body = || -> Result<FieldDefinition> {
         Ok(FieldDefinition::new(
@@ -311,9 +311,9 @@ fn default_bundles() -> Result<Vec<Bundle>> {
         ))
     };
     Ok(vec![
-        Bundle::new(content.clone(), name("article")?, "Article")
+        Subtype::new(content.clone(), name("article")?, "Article")
             .with_field(body()?.description("The text of the article.")),
-        Bundle::new(content, name("page")?, "Basic page").with_field(body()?),
+        Subtype::new(content, name("page")?, "Basic page").with_field(body()?),
     ])
 }
 
@@ -336,10 +336,10 @@ impl Module for SystemModule {
     }
 
     async fn install(&self, ctx: &AppContext) -> Result<()> {
-        for bundle in default_bundles()? {
+        for subtype in default_subtypes()? {
             match ctx
                 .entity_access
-                .create_bundle(&crate::governance::Actor::system(), bundle)
+                .create_subtype(&crate::governance::Actor::system(), subtype)
                 .await
             {
                 Ok(_) | Err(Error::Conflict(_)) => {}

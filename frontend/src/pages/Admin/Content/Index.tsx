@@ -21,17 +21,17 @@ const STATUS_OPTIONS = [
   { value: "unpublished", label: messageId("common-unpublished") },
 ];
 
-export default function ContentIndex({ entity_type, bundles, items, filters, stages = [] }: ContentIndexProps) {
+export default function ContentIndex({ entity_type, subtypes, items, filters, stages = [] }: ContentIndexProps) {
   const t = useT();
   const [draft, setDraft] = useState({ ...filters, text: filters.text ?? "" });
   const path = contentUrl(entity_type);
-  const bundleLabel = (name: string) => bundles.find((bundle) => bundle.name === name)?.label ?? name;
+  const subtypeLabel = (name: string) => subtypes.find((subtype) => subtype.name === name)?.label ?? name;
   const applyFilters = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
     router.get(buildUrl(path, draft), {}, { preserveState: true });
   };
   const hasFilters =
-    filters.bundle !== "" ||
+    filters.subtype !== "" ||
     filters.status !== "" ||
     filters.q !== "" ||
     (filters.stage ?? "") !== "" ||
@@ -40,10 +40,10 @@ export default function ContentIndex({ entity_type, bundles, items, filters, sta
     <>
       <PageHeader
         title={humanize(entity_type)}
-        actions={bundles.map((bundle) => (
-          <Can key={bundle.name} permission={`${entity_type}.${bundle.name}.create`}>
-            <ButtonLink variant="primary" href={newContentUrl(entity_type, bundle.name)}>
-              {t("admin-content-add", { type: bundle.label })}
+        actions={subtypes.map((subtype) => (
+          <Can key={subtype.name} permission={`${entity_type}.${subtype.name}.create`}>
+            <ButtonLink variant="primary" href={newContentUrl(entity_type, subtype.name)}>
+              {t("admin-content-add", { type: subtype.label })}
             </ButtonLink>
           </Can>
         ))}
@@ -73,15 +73,15 @@ export default function ContentIndex({ entity_type, bundles, items, filters, sta
             />
           )}
         </Field>
-        <Field id="filter-bundle" label={t("common-type")}>
+        <Field id="filter-subtype" label={t("common-type")}>
           {(control) => (
             <Select
               {...control}
-              value={draft.bundle}
+              value={draft.subtype}
               placeholder={t("admin-content-all-types")}
-              options={bundles.map((bundle) => ({ value: bundle.name, label: bundle.label }))}
-              onValueChange={(bundle) => {
-                setDraft({ ...draft, bundle });
+              options={subtypes.map((subtype) => ({ value: subtype.name, label: subtype.label }))}
+              onValueChange={(subtype) => {
+                setDraft({ ...draft, subtype });
               }}
             />
           )}
@@ -135,7 +135,7 @@ export default function ContentIndex({ entity_type, bundles, items, filters, sta
             rowHeader: true,
             render: (row) => <Link href={contentUrl(entity_type, row.id, "edit")}>{row.title}</Link>,
           },
-          { key: "bundle", header: t("common-type"), render: (row) => bundleLabel(row.bundle) },
+          { key: "subtype", header: t("common-type"), render: (row) => subtypeLabel(row.subtype) },
           { key: "status", header: t("common-status"), render: (row) => <PublishedBadge published={row.published} /> },
           { key: "owner", header: t("admin-content-author"), render: (row) => row.owner ?? "—" },
           { key: "updated", header: t("admin-content-updated"), render: (row) => <Time value={row.updated_at} /> },

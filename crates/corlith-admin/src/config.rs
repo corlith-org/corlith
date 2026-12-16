@@ -1,4 +1,4 @@
-//! `Admin/Config/Index`: site name and front page bundle, and configuration export and
+//! `Admin/Config/Index`: site name and front page subtype, and configuration export and
 //! import.
 //!
 //! Import is two requests: a preview (the uploaded archive is checked and compared with

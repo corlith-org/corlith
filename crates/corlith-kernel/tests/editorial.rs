@@ -12,7 +12,7 @@ use corlith_core::{Error, MachineName, handler_fn};
 use corlith_db::Db;
 use corlith_db::Timestamp;
 use corlith_db::sea_query::{Expr, ExprTrait, Query};
-use corlith_entity::{Bundle, Entity, FieldDefinition};
+use corlith_entity::{Entity, FieldDefinition, Subtype};
 use corlith_kernel::editorial::schedule::{self, Action};
 use corlith_kernel::editorial::working::{self, Draft, Subject};
 use corlith_kernel::editorial::{
@@ -83,9 +83,9 @@ async fn principal(ctx: &AppContext, user: Option<&User>) -> Principal {
         .expect("principal")
 }
 
-/// A `story` bundle with a `body` composition and a `secret` text hidden from non-editors.
-async fn stories(ctx: &AppContext) -> Bundle {
-    let bundle = Bundle::new(name("content"), name("story"), "Story")
+/// A `story` subtype with a `body` composition and a `secret` text hidden from non-editors.
+async fn stories(ctx: &AppContext) -> Subtype {
+    let subtype = Subtype::new(name("content"), name("story"), "Story")
         .with_field(FieldDefinition::new(
             name("body"),
             "Body",
@@ -98,9 +98,9 @@ async fn stories(ctx: &AppContext) -> Bundle {
             name("integer"),
         ));
     ctx.entity_access
-        .create_bundle(&Actor::operator(), bundle)
+        .create_subtype(&Actor::operator(), subtype)
         .await
-        .expect("bundle")
+        .expect("subtype")
 }
 
 async fn writer(ctx: &AppContext, username: &str) -> User {

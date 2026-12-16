@@ -42,7 +42,7 @@ async fn site(db: Db) -> App {
     app.context()
         .save_site(corlith_kernel::SiteConfig {
             name: "Harbour News".into(),
-            front_page_bundle: String::new(),
+            front_page_subtype: String::new(),
         })
         .await
         .expect("site");
@@ -116,12 +116,12 @@ async fn only_the_languages_translators_hold_are_offered_and_saved(db: Db) {
         &mut claire,
         Method::PUT,
         TRANSLATE,
-        json!({ "language": "fr", "document": "system.site", "texts": { "front_page_bundle": "article", "name": "Le\u{202e}port" } }),
+        json!({ "language": "fr", "document": "system.site", "texts": { "front_page_subtype": "article", "name": "Le\u{202e}port" } }),
         &referer,
     )
     .await;
     let errors = errors_after(&mut claire, &response, &referer).await;
-    assert!(errors.get("texts.front_page_bundle").is_some(), "{errors}");
+    assert!(errors.get("texts.front_page_subtype").is_some(), "{errors}");
     assert!(errors.get("texts.name").is_some(), "{errors}");
     assert_eq!(
         ctx.config

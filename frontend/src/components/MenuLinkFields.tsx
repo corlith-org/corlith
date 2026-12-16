@@ -81,7 +81,7 @@ export function MenuLinkFields({ idPrefix, value, onChange, errors = [] }: MenuL
           {(control) => (
             <ReferencePicker
               targetType="content"
-              targetBundles={[]}
+              targetSubtypes={[]}
               value={target.id}
               control={control}
               onChange={(id) => {

@@ -29,10 +29,10 @@ The workspace has about 70 SQL statement sites in `src` and 121 `#[sqlx::test]` 
 | `JSONB` columns; `'{}'::jsonb` default | 4 + 1 | entity `migrations/0001_config_kv.sql:3,10`; entity `migrations/0002_entities.sql:10,28` | DSL `Json`: JSONB / JSON / LONGTEXT (MariaDB) / TEXT |
 | `UUID` columns | 8 | entity `0002`, auth `0001` | DSL `Uuid`: uuid / BINARY(16) / BLOB. sqlx already encodes `Uuid` as bytes on MySQL and SQLite (VERIFIED local) |
 | `TIMESTAMPTZ` | 10 | all migrations; db `src/migrate.rs:37` | DSL `Timestamp`: timestamptz / DATETIME(6) with session time zone `+00:00` (sqlx default, VERIFIED local) / fixed-width TEXT |
-| `DEFAULT now()`; `now()` in DML | 6 + 8 | migrations; entity `src/bundle.rs:21`, `src/config.rs:17-18`, `src/kv.rs:12-13`; auth `src/user.rs:343,361,551` | Bind the time from Rust (the entity crate's `now()` already does this) |
+| `DEFAULT now()`; `now()` in DML | 6 + 8 | migrations; entity `src/subtype.rs:21`, `src/config.rs:17-18`, `src/kv.rs:12-13`; auth `src/user.rs:343,361,551` | Bind the time from Rust (the entity crate's `now()` already does this) |
 | `now() - make_interval(...)` / `interval` literals | 2 + 3 in tests | auth `src/user.rs:567,589`; auth `tests/authenticate.rs:144,185,260` | Compute the cutoff in Rust and bind it |
 | `ON CONFLICT ... DO UPDATE SET ... EXCLUDED` | 2 | entity `src/config.rs:17`, `src/kv.rs:12` | sea-query `OnConflict` (MySQL: `ON DUPLICATE KEY UPDATE`) |
-| `ON CONFLICT DO NOTHING` | 2 | entity `src/bundle.rs:21`; auth `src/role.rs:209` | `do_nothing_on(pk)` on MySQL (VERIFIED, see §2). For `bundle.rs`, a plain INSERT with the unique violation mapped to `Conflict` |
+| `ON CONFLICT DO NOTHING` | 2 | entity `src/subtype.rs:21`; auth `src/role.rs:209` | `do_nothing_on(pk)` on MySQL (VERIFIED, see §2). For `subtype.rs`, a plain INSERT with the unique violation mapped to `Conflict` |
 | `RETURNING` | 6 | entity `src/entity.rs:46`; auth `src/role.rs:125,167`, `src/user.rs:245,343,552` | Remove everywhere: write, then SELECT in the same transaction |
 | `= ANY($1)` with array binds | 8 | auth `src/access.rs:136`, `src/role.rs:313`, `src/user.rs:397,442,466`; entity `src/entity.rs:36,63`, `src/query.rs:288` | Expanded `IN (...)`; an empty list becomes `FALSE` |
 | `unnest($2::text[])` | 2 | auth `src/role.rs:254`, `src/user.rs:421` | Multi-row `VALUES` |
@@ -41,7 +41,7 @@ The workspace has about 70 SQL statement sites in `src` and 121 `#[sqlx::test]` 
 | `starts_with()` | 2 | entity `src/config.rs:16`, `src/kv.rs:16` | `substr(col, 1, n) = ?` on binary-collated columns |
 | `SELECT ... FOR UPDATE` | 1 | entity `src/config.rs:14` | Kept on PG and MySQL; on SQLite, `BEGIN IMMEDIATE` |
 | `count(*) FILTER (WHERE ...)` | 1 | auth `src/user.rs:565` | `SUM(CASE ...)` |
-| `fields - text[]`, `?\|` | 1 | entity `src/bundle.rs:19-20` | JSON layer `remove_keys` (`json_remove` / `JSON_REMOVE`) |
+| `fields - text[]`, `?\|` | 1 | entity `src/subtype.rs:19-20` | JSON layer `remove_keys` (`json_remove` / `JSON_REMOVE`) |
 | jsonb functions and casts: `jsonb_array_elements`, `jsonb_typeof`, `jsonb_build_array`, `->`, `#>>`, `::jsonb`, `COLLATE "C"`, `NULLS LAST` | ~14 fragments | entity `src/query.rs:267-385` | Per-dialect JSON layer (§3.1) |
 | GIN index | 1 | entity `0002:21` | Postgres-only escape hatch |
 | `BIGSERIAL` | 1 | auth `0001:43` | UUID v7 key generated in Rust |
@@ -458,7 +458,7 @@ The conformance file runs on all three backends.
 **Gaps we could not close:**
 
 - JSON field conditions are not indexed on MySQL, MariaDB and SQLite. They scan within
-  `(entity_type, bundle)`. Only PG has a GIN index. MySQL multi-valued indexes would need DDL per
+  `(entity_type, subtype)`. Only PG has a GIN index. MySQL multi-valued indexes would need DDL per
   field and are left for later.
 - Migration runs are not atomic on MySQL and MariaDB (DECIDED, §3.2).
 - Decimal comparison precision differs (§3.4): on MySQL and MariaDB a value below 10⁻³⁰
@@ -523,7 +523,7 @@ keeps the two identical.
 | 1 | M | db | `Db` / `Tx` enums; `connect` per URL scheme (SQLite WAL, busy timeout, foreign keys; MySQL READ COMMITTED, utf8mb4, `+00:00`); the `exec` trust boundary; `frag`; `Timestamp`; error mapping by `kind()` | Error-mapping tests on PG |
 | 2 | M | db | Schema DSL with three renderers; per-dialect migrator (locks, step ledger); constraint-name registry | DDL snapshot tests per dialect; the db crate's migration tests |
 | 3 | S | new test-macro crate, `compose.yaml`, CI | `#[db::test]` harness; MySQL and MariaDB services; four-target CI for the db crate's tests only | db crate suite green on all four targets |
-| 4 | M | entity | DSL migrations (including `fields_search`); config, kv, bundle and service on `Db` via sea-query; generic row decoding | Ported entity tests |
+| 4 | M | entity | DSL migrations (including `fields_search`); config, kv, subtype and service on `Db` via sea-query; generic row decoding | Ported entity tests |
 | 5 | L | entity, db | `json` dialect layer; rewrite `src/query.rs` | Entity query tests plus the new conformance file |
 | 6 | M | auth | DSL migration with folded columns and UUID `login_attempts`; statements on sea-query; throttle cutoff computed in Rust | Ported auth tests |
 | 7 | S | http | Session store enum; MySQL store pointed at the current database | Parameterized session test |
@@ -559,7 +559,7 @@ Ordering and parallelism:
   `governance_lock` row inside a `Scope` (`Scope::begin` is `BEGIN IMMEDIATE`, retried for
   up to 60 s, on SQLite). Every read and write of an administration change goes through
   the lock's services, so a change needs exactly one connection and commits as a whole.
-  The bundle rename moves grants, bundle and entities in the same way, in one
+  The subtype rename moves grants, subtype and entities in the same way, in one
   transaction (its journal and startup recovery are gone).
 - **Test harness**: databases are named `corlith_test_<unix seconds>_<uuid>`; the first test
   of every process drops leftovers over an hour old (and old-style names) that nobody is
@@ -590,7 +590,7 @@ its duration, so a concurrent write elsewhere waits up to the 5 s busy timeout).
   Postgres/SQLite (§2). Code that reports "added or not" from it (e.g. a role grant) must
   read the row back instead.
 - The `fields_search` mirror must be written in the same statement as `fields`; any path that
-  writes `fields` without it (including the field-strip in `bundle.rs`) corrupts `Contains`.
+  writes `fields` without it (including the field-strip in `subtype.rs`) corrupts `Contains`.
   The conformance tests must cover a strip followed by a `Contains`.
 
 ## 7. Decisions

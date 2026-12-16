@@ -1,6 +1,6 @@
 [package]
 name = "corlith-entity"
-description = "Content model: entity types, bundles, fields, revisions, queries, config and key/value stores."
+description = "Content model: entity types, subtypes, fields, revisions, queries, config and key/value stores."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

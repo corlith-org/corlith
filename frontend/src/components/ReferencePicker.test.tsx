@@ -5,8 +5,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ReferenceCandidate } from "../types/contract";
 import { fetchCandidates, ReferencePicker, referenceSearchUrl } from "./ReferencePicker";
 
-const APPLE: ReferenceCandidate = { id: "0190a1b2-0000-7000-8000-000000000001", title: "Apple pie", bundle: "article", published: true };
-const DRAFT: ReferenceCandidate = { id: "0190a1b2-0000-7000-8000-000000000002", title: "Apple draft", bundle: "article", published: false };
+const APPLE: ReferenceCandidate = { id: "0190a1b2-0000-7000-8000-000000000001", title: "Apple pie", subtype: "article", published: true };
+const DRAFT: ReferenceCandidate = { id: "0190a1b2-0000-7000-8000-000000000002", title: "Apple draft", subtype: "article", published: false };
 
 function json(body: unknown, status = 200) {
   return new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
@@ -19,7 +19,7 @@ function Picker({ initial = "", spy }: { initial?: string; spy?: (value: string)
       <label htmlFor="ref">About</label>
       <ReferencePicker
         targetType="content"
-        targetBundles={["article"]}
+        targetSubtypes={["article"]}
         value={value}
         onChange={(next) => {
           setValue(next);
@@ -39,7 +39,7 @@ afterEach(() => {
 describe("referenceSearchUrl", () => {
   it("builds title searches and id lookups", () => {
     expect(referenceSearchUrl("content", ["article", "page"], { q: "a b" })).toBe(
-      "/admin/references?type=content&bundles=article%2Cpage&q=a+b",
+      "/admin/references?type=content&subtypes=article%2Cpage&q=a+b",
     );
     expect(referenceSearchUrl("term", [], { ids: ["x", "y"] })).toBe("/admin/references?type=term&ids=x%2Cy");
     expect(referenceSearchUrl("term", [], {})).toBe("/admin/references?type=term&q=");
@@ -63,7 +63,7 @@ describe("fetchCandidates", () => {
 });
 
 describe("ReferencePicker", () => {
-  it("searches by title within the allowed bundles and picks a result", async () => {
+  it("searches by title within the allowed subtypes and picks a result", async () => {
     const fetch = vi.spyOn(globalThis, "fetch").mockResolvedValue(json({ items: [APPLE, DRAFT] }));
     const spy = vi.fn();
     render(<Picker spy={spy} />);
@@ -76,7 +76,7 @@ describe("ReferencePicker", () => {
     expect(screen.getByRole("status")).toHaveTextContent("2 found.");
     expect(screen.getByText("article · unpublished")).toBeInTheDocument();
     expect(fetch).toHaveBeenLastCalledWith(
-      "/admin/references?type=content&bundles=article&q=apple",
+      "/admin/references?type=content&subtypes=article&q=apple",
       expect.objectContaining({ credentials: "same-origin" }),
     );
     await userEvent.click(screen.getByRole("button", { name: "Apple pie" }));
@@ -93,7 +93,7 @@ describe("ReferencePicker", () => {
     const fetch = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(json({ items: [APPLE] }));
     const { unmount } = render(<Picker initial={APPLE.id} />);
     expect(await screen.findByText("Apple pie", { selector: "strong" })).toBeInTheDocument();
-    expect(fetch).toHaveBeenCalledWith(`/admin/references?type=content&bundles=article&ids=${APPLE.id}`, expect.anything());
+    expect(fetch).toHaveBeenCalledWith(`/admin/references?type=content&subtypes=article&ids=${APPLE.id}`, expect.anything());
     unmount();
     fetch.mockResolvedValueOnce(json({ items: [] }));
     render(<Picker initial={DRAFT.id} />);

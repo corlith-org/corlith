@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use corlith_entity::Bundle;
+use corlith_entity::Subtype;
 use serde_json::{Map, Value};
 use uuid::Uuid;
 
@@ -10,7 +10,7 @@ use crate::document::{Presentation, section_labels};
 use crate::registry::{Presented, Registry};
 use crate::tree::{Emphasis, FieldItem, Item, RenderTree, SectionItem};
 
-/// The render tree of item `id` of `bundle` in `presentation`, from its `fields`.
+/// The render tree of item `id` of `subtype` in `presentation`, from its `fields`.
 ///
 /// Only fields `visible` admits are presented: a field the viewer may not see is never in
 /// the tree (nor in anything built from it). Values that are empty, or that their
@@ -20,7 +20,7 @@ use crate::tree::{Emphasis, FieldItem, Item, RenderTree, SectionItem};
 /// may see, and removes the others ([`RenderTree::prune_empty`] afterwards).
 pub fn build(
     presentation: &Presentation,
-    bundle: &Bundle,
+    subtype: &Subtype,
     registry: &Registry,
     id: Uuid,
     fields: &Map<String, Value>,
@@ -29,13 +29,13 @@ pub fn build(
     let labels = section_labels(&presentation.sections);
     let mut items: Vec<Item> = Vec::new();
     let mut sections: BTreeMap<String, usize> = BTreeMap::new();
-    for component in presentation.effective(bundle, registry) {
+    for component in presentation.effective(subtype, registry) {
         let name = component.field.as_str();
         if !visible(name) {
             continue;
         }
         let (Some(definition), Some(presenter)) = (
-            bundle.field(name),
+            subtype.field(name),
             registry.presenter(component.presenter.as_str()),
         ) else {
             continue;
@@ -95,8 +95,8 @@ pub fn build(
         }
     }
     let mut tree = RenderTree {
-        entity_type: bundle.entity_type.to_string(),
-        bundle: bundle.name.to_string(),
+        entity_type: subtype.entity_type.to_string(),
+        subtype: subtype.name.to_string(),
         id,
         presentation: presentation.name.to_string(),
         items,
@@ -119,8 +119,8 @@ mod tests {
         MachineName::new(text).expect("name")
     }
 
-    fn bundle() -> Bundle {
-        Bundle::new(name("content"), name("article"), "Article")
+    fn subtype() -> Subtype {
+        Subtype::new(name("content"), name("article"), "Article")
             .with_field(FieldDefinition::new(
                 name("body"),
                 "Body",
@@ -142,7 +142,7 @@ mod tests {
     fn trees_follow_the_presentation_and_leave_out_what_may_not_be_seen() {
         let presentation = Presentation {
             entity_type: name("content"),
-            bundle: name("article"),
+            subtype: name("article"),
             name: name("full"),
             label: "Full".into(),
             components: vec![
@@ -186,7 +186,7 @@ mod tests {
         };
         let tree = build(
             &presentation,
-            &bundle(),
+            &subtype(),
             &Registry::new(),
             id,
             &fields,
@@ -214,7 +214,7 @@ mod tests {
         // With nothing visible, nothing at all.
         let empty = build(
             &presentation,
-            &bundle(),
+            &subtype(),
             &Registry::new(),
             id,
             &fields,

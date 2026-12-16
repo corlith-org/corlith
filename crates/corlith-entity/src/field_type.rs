@@ -58,7 +58,7 @@ pub trait FieldType: Send + Sync + Debug {
         value
     }
 
-    /// For reference fields: the entity type and bundles a value must point at.
+    /// For reference fields: the entity type and subtypes a value must point at.
     fn reference_target(&self, _settings: &Value) -> Option<ReferenceTarget> {
         None
     }
@@ -107,8 +107,8 @@ pub struct EmbeddedFile {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReferenceTarget {
     pub entity_type: MachineName,
-    /// Allowed bundles; empty means any bundle of `entity_type`.
-    pub bundles: Vec<MachineName>,
+    /// Allowed subtypes; empty means any subtype of `entity_type`.
+    pub subtypes: Vec<MachineName>,
 }
 
 /// The format datetimes are stored in: UTC, microseconds, `Z` suffix. Fixed width, so
@@ -504,7 +504,7 @@ impl FieldType for ListField {
     }
 }
 
-/// UUID of another entity. Settings: `target_type` (required), `target_bundles`, and
+/// UUID of another entity. Settings: `target_type` (required), `target_subtypes`, and
 /// `on_delete` (`restrict` (default), `set_null` or `cascade`; see
 /// [`OnDelete`](crate::OnDelete)).
 #[derive(Debug)]
@@ -515,7 +515,7 @@ struct EntityReferenceField;
 struct ReferenceSettings {
     target_type: Option<MachineName>,
     #[serde(default)]
-    target_bundles: Vec<MachineName>,
+    target_subtypes: Vec<MachineName>,
     #[serde(default)]
     #[allow(dead_code)] // parsed here for validation; read through `OnDelete::from_settings`
     on_delete: crate::references::OnDelete,
@@ -530,12 +530,14 @@ impl FieldType for EntityReferenceField {
         "Entity reference"
     }
     fn validate_settings_text(&self, settings: &Value) -> Vec<Text> {
-        with_settings(settings, |s: ReferenceSettings| {
-            messages(
-                s.target_type
-                    .is_none()
-                    .then(|| msg!("entity-field-target-type-required").into()),
-            )
+        with_settings(settings, |s: ReferenceSettings| match s.target_type {
+            None => messages(Some(msg!("entity-field-target-type-required").into())),
+            // No field may point at a type only its own module reads and writes (nineteenth
+            // review K3): a reference would pin it against deletion, or delete content with it.
+            Some(target) if corlith_core::is_closed_entity_type(target.as_str()) => messages(Some(
+                msg!("entity-field-target-type-closed", name = target.as_str()).into(),
+            )),
+            Some(_) => Vec::new(),
         })
     }
     fn validate_value_text(&self, value: &Value, _settings: &Value) -> Vec<Text> {
@@ -555,7 +557,7 @@ impl FieldType for EntityReferenceField {
         let s: ReferenceSettings = parse(settings).ok()?;
         Some(ReferenceTarget {
             entity_type: s.target_type?,
-            bundles: s.target_bundles,
+            subtypes: s.target_subtypes,
         })
     }
 }
@@ -1105,7 +1107,7 @@ mod tests {
 
     #[test]
     fn entity_reference() {
-        let settings = json!({ "target_type": "term", "target_bundles": ["tags"] });
+        let settings = json!({ "target_type": "term", "target_subtypes": ["tags"] });
         settings_ok("entity_reference", settings.clone());
         settings_bad("entity_reference", json!({}), "target_type is required");
         settings_bad(
@@ -1136,7 +1138,7 @@ mod tests {
         assert_eq!(reference.normalize(json!("x"), &settings), json!("x"));
         let target = reference.reference_target(&settings).expect("target");
         assert_eq!(target.entity_type.as_str(), "term");
-        assert_eq!(target.bundles[0].as_str(), "tags");
+        assert_eq!(target.subtypes[0].as_str(), "tags");
         assert!(reference.reference_target(&json!({})).is_none());
         assert!(reference.reference_target(&json!(5)).is_none());
     }

@@ -2,7 +2,7 @@
 //!
 //! * **Configuration.** `listing.<name>` documents, owned by the restricted
 //!   `listings.administer`: exported and imported (each document checked alone by
-//!   [`ListingSchema`], and against the bundles it covers — from the same import or the stored
+//!   [`ListingSchema`], and against the subtypes it covers — from the same import or the stored
 //!   ones — and the site's paths by [`check_import`]), changed only through the authority gate
 //!   ([`save`], [`delete`]), audited `listing.update` / `listing.delete`. A change moves the
 //!   decision epoch (every gate change does), so no cached page or piece outlives it.
@@ -12,7 +12,7 @@
 //!   row goes through `translation::shown` — the full decision (`EntityAccess::allows`: the
 //!   access hooks, deny wins; a translation only where its original is visible) and the version
 //!   the viewer sees in the page's language. While no access hook is subscribed for the
-//!   listing's bundles the database restriction *is* the decision, and `total` counts exactly
+//!   listing's subtypes the database restriction *is* the decision, and `total` counts exactly
 //!   the visible rows. While one is, rows are checked one by one and no total is given: a count
 //!   of the database's rows could include items a hook hides.
 //! * **Bounded cost** (fifteenth review F1). While rows are checked one by one, a request checks
@@ -49,7 +49,7 @@ use corlith_auth::Principal;
 use corlith_cache::{Computed, Tag};
 use corlith_core::{Error, MachineName, Permission, Result, Text, ValidationErrors, msg};
 use corlith_display::{Component, LabelPlacement, Presentation};
-use corlith_entity::{Bundle, ConfigSchema, Entity, EntityQuery};
+use corlith_entity::{ConfigSchema, Entity, EntityQuery, Subtype};
 use corlith_listing::{
     AddressParameter, Context, DOCUMENT_PREFIX, Feed, FieldMap, Layout, Listing, MAX_LISTINGS,
     MAX_PAGE_SIZE, MAX_PAGES, Show, VisitorInput,
@@ -140,10 +140,16 @@ pub fn parse(name: &str, data: &Value) -> std::result::Result<Listing, Text> {
     Ok(listing)
 }
 
+/// Whether a listing may cover `entity_type`: one of [`LISTED_TYPES`], and never a closed type
+/// ([`corlith_core::is_closed_entity_type`]).
+fn listed(entity_type: &str) -> bool {
+    !corlith_core::is_closed_entity_type(entity_type) && LISTED_TYPES.contains(&entity_type)
+}
+
 /// The problems of `listing` that need no site: its own checks and its entity type.
 fn alone(listing: &Listing) -> ValidationErrors {
     let mut errors = listing.problems();
-    if !LISTED_TYPES.contains(&listing.entity_type.as_str()) {
+    if !listed(listing.entity_type.as_str()) {
         errors.add(
             "entity_type",
             msg!(
@@ -223,18 +229,18 @@ impl ConfigSchema for ListingSchema {
         DOCUMENT_PREFIX
     }
 
-    /// The bundles a listing covers.
-    fn rename_bundle(
+    /// The subtypes a listing covers.
+    fn rename_subtype(
         &self,
         name: &str,
         data: &Value,
-        rename: &corlith_entity::BundleRename,
+        rename: &corlith_entity::SubtypeRename,
     ) -> Option<(String, Value)> {
         if data.get("entity_type").and_then(Value::as_str) != Some(rename.entity_type.as_str()) {
             return None;
         }
         rename
-            .in_list_at(data, "bundles")
+            .in_list_at(data, "subtypes")
             .map(|data| (name.to_owned(), data))
     }
 
@@ -369,7 +375,7 @@ async fn path_problems(
     Ok(problems)
 }
 
-/// The problems of `listing` on this site: its own checks, against its bundles (stored), the
+/// The problems of `listing` on this site: its own checks, against its subtypes (stored), the
 /// presentation it shows results in, and its page path against `listings` (the others).
 pub async fn check_site(
     ctx: &AppContext,
@@ -380,8 +386,8 @@ pub async fn check_site(
     if !errors.get("entity_type").is_empty() {
         return Ok(errors);
     }
-    let bundles = ctx.bundles.list(&listing.entity_type).await?;
-    for (key, messages) in listing.problems_against(&bundles).iter() {
+    let subtypes = ctx.subtypes.list(&listing.entity_type).await?;
+    for (key, messages) in listing.problems_against(&subtypes).iter() {
         for message in messages {
             if !errors.get(key).contains(message) {
                 errors.add(key, message.clone());
@@ -389,18 +395,18 @@ pub async fn check_site(
         }
     }
     if let Some(name) = listing.show.presentation() {
-        for bundle in bundles
+        for subtype in subtypes
             .iter()
-            .filter(|bundle| listing.bundles.contains(&bundle.name))
+            .filter(|subtype| listing.subtypes.contains(&subtype.name))
         {
-            match ctx.display.presentation(bundle, name).await {
+            match ctx.display.presentation(subtype, name).await {
                 Ok(_) => {}
                 Err(Error::NotFound(_)) => {
                     errors.add(
                         "show.presentation",
                         msg!(
                             "kernel-listings-no-presentation",
-                            bundle = bundle.name.as_str(),
+                            subtype = subtype.name.as_str(),
                             presentation = name
                         ),
                     );
@@ -532,11 +538,11 @@ async fn invalidate(ctx: &AppContext, document: &str) {
     }
 }
 
-/// A configuration import's listings, checked against the bundles they cover, the
+/// A configuration import's listings, checked against the subtypes they cover, the
 /// presentations they name, and the site's paths (no two listings overlap, and no alias,
 /// redirect or reserved prefix is at a path one claims). `documents` is what the store will
 /// hold after the import (`config_transfer::staged`, fifteenth review F14): every listing that
-/// will be stored is checked against the bundles that will be (a structure-only import that
+/// will be stored is checked against the subtypes that will be (a structure-only import that
 /// removes a field a stored listing uses is refused), and the listings that change against
 /// the paths.
 pub(crate) async fn check_import(
@@ -564,32 +570,32 @@ pub(crate) async fn check_import(
         // Malformed documents are refused by the schema with their own message.
         .filter_map(|(name, data)| parse(name, data).ok())
         .collect();
-    let bundle_of = |entity_type: &MachineName, bundle: &MachineName| -> Option<Bundle> {
-        let document = Bundle::config_name(entity_type, bundle);
+    let subtype_of = |entity_type: &MachineName, subtype: &MachineName| -> Option<Subtype> {
+        let document = Subtype::config_name(entity_type, subtype);
         documents
             .get(&document)
             .or_else(|| stored.get(&document))
-            .and_then(|data| serde_json::from_value::<Bundle>(data.clone()).ok())
+            .and_then(|data| serde_json::from_value::<Subtype>(data.clone()).ok())
     };
     for listing in &imported {
         let name = listing.document_name();
         let mut problems = alone(listing);
-        let bundles: Vec<Bundle> = listing
-            .bundles
+        let subtypes: Vec<Subtype> = listing
+            .subtypes
             .iter()
-            .filter_map(|bundle| bundle_of(&listing.entity_type, bundle))
+            .filter_map(|subtype| subtype_of(&listing.entity_type, subtype))
             .collect();
-        problems = merge(problems, listing.problems_against(&bundles));
+        problems = merge(problems, listing.problems_against(&subtypes));
         if let Some(presentation) = listing.show.presentation()
             && !matches!(
                 presentation,
                 corlith_display::FULL | corlith_display::SUMMARY
             )
         {
-            for bundle in &bundles {
+            for subtype in &subtypes {
                 let document = Presentation::document(
-                    bundle.entity_type.as_str(),
-                    bundle.name.as_str(),
+                    subtype.entity_type.as_str(),
+                    subtype.name.as_str(),
                     presentation,
                 );
                 if !documents.contains_key(&document) && !stored.contains_key(&document) {
@@ -597,7 +603,7 @@ pub(crate) async fn check_import(
                         "show.presentation",
                         msg!(
                             "kernel-listings-no-presentation",
-                            bundle = bundle.name.as_str(),
+                            subtype = subtype.name.as_str(),
                             presentation = presentation
                         ),
                     );
@@ -882,15 +888,15 @@ pub async fn addresses(
 // Running
 // ---------------------------------------------------------------------------------------
 
-/// A listing ready to run: its bundles, their fields, what is withdrawn and whether it can
+/// A listing ready to run: its subtypes, their fields, what is withdrawn and whether it can
 /// run at all.
 #[derive(Debug, Clone)]
 pub struct Prepared {
     /// The definition with the visitor filters and sorts withdrawn that use a field a viewer
     /// could be refused.
     pub listing: Listing,
-    /// Its bundles that exist.
-    pub bundles: Vec<Bundle>,
+    /// Its subtypes that exist.
+    pub subtypes: Vec<Subtype>,
     pub fields: FieldMap,
     /// Why it shows nothing, if it does not run.
     pub unavailable: Option<Text>,
@@ -900,37 +906,37 @@ pub struct Prepared {
 
 /// `listing` prepared for running (see the module documentation on field access).
 pub async fn prepare(ctx: &AppContext, listing: &Listing) -> Result<Prepared> {
-    let mut bundles = Vec::new();
-    for name in &listing.bundles {
-        match ctx.bundles.get(&listing.entity_type, name).await {
-            Ok(bundle) => bundles.push(bundle),
+    let mut subtypes = Vec::new();
+    for name in &listing.subtypes {
+        match ctx.subtypes.get(&listing.entity_type, name).await {
+            Ok(subtype) => subtypes.push(subtype),
             Err(Error::NotFound(_)) => {}
             Err(error) => return Err(error),
         }
     }
     let mut prepared = Prepared {
         listing: listing.clone(),
-        bundles: Vec::new(),
+        subtypes: Vec::new(),
         fields: FieldMap::default(),
         unavailable: None,
         checked: false,
     };
-    if bundles.is_empty() || !LISTED_TYPES.contains(&listing.entity_type.as_str()) {
+    if subtypes.is_empty() || !listed(listing.entity_type.as_str()) {
         prepared.unavailable = Some(msg!("kernel-listings-types-gone").into());
         return Ok(prepared);
     }
-    let fields = match FieldMap::of(&bundles) {
+    let fields = match FieldMap::of(&subtypes) {
         Ok(fields) => fields,
         Err(problem) => {
             prepared.unavailable = Some(problem);
             return Ok(prepared);
         }
     };
-    // Field access: bundles some viewer may be refused fields of.
-    let hooked: BTreeSet<MachineName> = bundles
+    // Field access: subtypes some viewer may be refused fields of.
+    let hooked: BTreeSet<MachineName> = subtypes
         .iter()
-        .filter(|bundle| ctx.display.field_access_hooked(bundle))
-        .map(|bundle| bundle.name.clone())
+        .filter(|subtype| ctx.display.field_access_hooked(subtype))
+        .map(|subtype| subtype.name.clone())
         .collect();
     let hidable = |field: &MachineName| {
         fields
@@ -952,11 +958,11 @@ pub async fn prepare(ctx: &AppContext, listing: &Listing) -> Result<Prepared> {
             .any(|sort| sort.field.as_ref().is_some_and(hidable))
     });
     // Access hooks: while any may decide, the database restriction is not the whole decision.
-    prepared.checked = bundles.iter().any(|bundle| {
-        let names = crate::access::access_hooks(&bundle.entity_type, &bundle.name);
+    prepared.checked = subtypes.iter().any(|subtype| {
+        let names = crate::access::access_hooks(&subtype.entity_type, &subtype.name);
         !matches!(ctx.hooks.idle(names.iter().map(String::as_str)), Ok(true))
     });
-    prepared.bundles = bundles;
+    prepared.subtypes = subtypes;
     prepared.fields = fields;
     Ok(prepared)
 }
@@ -1031,7 +1037,7 @@ fn query(
     };
     let invalid = |problem: corlith_core::Text| Error::invalid("listing", problem);
     let mut query = EntityQuery::new(listing.entity_type.clone())
-        .bundles(prepared.bundles.iter().map(|bundle| bundle.name.clone()))
+        .subtypes(prepared.subtypes.iter().map(|subtype| subtype.name.clone()))
         .restrict(
             listing
                 .restriction(&prepared.fields, &cx)
@@ -1435,7 +1441,7 @@ pub async fn term_parameter(
     let sets: Vec<String> = prepared
         .fields
         .definition(field)
-        .and_then(|definition| definition.settings.get("target_bundles"))
+        .and_then(|definition| definition.settings.get("target_subtypes"))
         .and_then(Value::as_array)
         .map(|sets| {
             sets.iter()
@@ -1443,7 +1449,7 @@ pub async fn term_parameter(
                 .collect()
         })
         .unwrap_or_default();
-    if !sets.is_empty() && !sets.contains(&stored.bundle.to_string()) {
+    if !sets.is_empty() && !sets.contains(&stored.subtype.to_string()) {
         return Ok(None);
     }
     crate::language::translation::shown(ctx, principal, &stored, None).await
@@ -1459,10 +1465,10 @@ pub struct Shown {
     pub media: PageMedia,
 }
 
-/// A table or list of `fields` of `bundle`: each through its type's default presenter.
+/// A table or list of `fields` of `subtype`: each through its type's default presenter.
 fn fields_presentation(
     ctx: &AppContext,
-    bundle: &Bundle,
+    subtype: &Subtype,
     fields: &[MachineName],
     layout: Layout,
 ) -> Result<Presentation> {
@@ -1470,7 +1476,7 @@ fn fields_presentation(
     let components: Vec<Component> = fields
         .iter()
         .filter_map(|name| {
-            let definition = bundle.field(name.as_str())?;
+            let definition = subtype.field(name.as_str())?;
             let presenter = registry.default_presenter(definition)?;
             Some(Component {
                 field: name.clone(),
@@ -1484,15 +1490,15 @@ fn fields_presentation(
             })
         })
         .collect();
-    let hidden = bundle
+    let hidden = subtype
         .fields
         .iter()
         .map(|field| field.name.clone())
         .filter(|field| !fields.contains(field))
         .collect();
     Ok(Presentation {
-        entity_type: bundle.entity_type.clone(),
-        bundle: bundle.name.clone(),
+        entity_type: subtype.entity_type.clone(),
+        subtype: subtype.name.clone(),
         name: MachineName::new(FIELDS_PRESENTATION)?,
         label: "Listing".to_owned(),
         components,
@@ -1511,10 +1517,10 @@ pub async fn show(
 ) -> Result<Shown> {
     let mut shown = Shown::default();
     for item in &results.items {
-        let Some(bundle) = prepared
-            .bundles
+        let Some(subtype) = prepared
+            .subtypes
             .iter()
-            .find(|bundle| bundle.name == item.bundle)
+            .find(|subtype| subtype.name == item.subtype)
         else {
             continue;
         };
@@ -1525,13 +1531,13 @@ pub async fn show(
                     .show
                     .presentation()
                     .unwrap_or(corlith_display::SUMMARY);
-                match crate::presented::present(ctx, principal, item, bundle, name).await {
+                match crate::presented::present(ctx, principal, item, subtype, name).await {
                     Err(Error::NotFound(_)) => {
                         crate::presented::present(
                             ctx,
                             principal,
                             item,
-                            bundle,
+                            subtype,
                             corlith_display::SUMMARY,
                         )
                         .await?
@@ -1540,8 +1546,8 @@ pub async fn show(
                 }
             }
             Show::Fields { fields, layout } => {
-                let presentation = fields_presentation(ctx, bundle, fields, *layout)?;
-                crate::presented::present_through(ctx, principal, item, bundle, &presentation)
+                let presentation = fields_presentation(ctx, subtype, fields, *layout)?;
+                crate::presented::present_through(ctx, principal, item, subtype, &presentation)
                     .await?
             }
         };
@@ -1556,7 +1562,7 @@ pub async fn show(
     Ok(shown)
 }
 
-/// The tags of a listing's output: the listing, its bundles and their lists, and the
+/// The tags of a listing's output: the listing, its subtypes and their lists, and the
 /// authority tag (what decides who sees what).
 pub fn tags(listing: &Listing, items: &[Entity]) -> Result<Vec<Tag>> {
     let mut tags = vec![
@@ -1564,10 +1570,10 @@ pub fn tags(listing: &Listing, items: &[Entity]) -> Result<Vec<Tag>> {
         crate::pages::authority_tag()?,
         Tag::entity_list(&listing.entity_type),
     ];
-    for bundle in &listing.bundles {
-        tags.push(Tag::config(&Bundle::config_name(
+    for subtype in &listing.subtypes {
+        tags.push(Tag::config(&Subtype::config_name(
             &listing.entity_type,
-            bundle,
+            subtype,
         ))?);
     }
     for item in items {
@@ -1594,15 +1600,15 @@ pub async fn describe(
             prepared.listing.clone(),
         )
         .await;
-    // The shown fields' labels as the covered bundles have them in `language`.
+    // The shown fields' labels as the covered subtypes have them in `language`.
     let mut labels: BTreeMap<String, String> = BTreeMap::new();
     if let Show::Fields { fields, .. } = &listing.show {
-        for bundle in &listing.bundles {
+        for subtype in &listing.subtypes {
             let Ok(found) = ctx
-                .bundles
+                .subtypes
                 .get_in(
                     &listing.entity_type,
-                    bundle,
+                    subtype,
                     languages.translated(language).then_some(language),
                 )
                 .await
@@ -1814,7 +1820,7 @@ pub struct Row {
     pub name: MachineName,
     pub label: String,
     pub entity_type: MachineName,
-    pub bundles: Vec<MachineName>,
+    pub subtypes: Vec<MachineName>,
     pub path: Option<String>,
     pub feed: Feed,
     pub api: bool,
@@ -1826,7 +1832,7 @@ impl From<&Listing> for Row {
             name: listing.name.clone(),
             label: listing.label.clone(),
             entity_type: listing.entity_type.clone(),
-            bundles: listing.bundles.clone(),
+            subtypes: listing.subtypes.clone(),
             path: listing.page.as_ref().map(|page| page.path.clone()),
             feed: listing.page.as_ref().map_or(Feed::None, |page| page.feed),
             api: listing.api,
@@ -1885,7 +1891,7 @@ mod tests {
 
     #[test]
     fn documents_are_named_like_their_listing_and_cover_listed_types() {
-        let data = json!({ "name": "news", "label": "News", "entity_type": "content", "bundles": ["article"] });
+        let data = json!({ "name": "news", "label": "News", "entity_type": "content", "subtypes": ["article"] });
         assert!(parse("listing.news", &data).is_ok());
         assert!(parse("listing.other", &data).is_err());
         assert!(parse("listing.news", &json!({ "name": "news" })).is_err());
@@ -1893,7 +1899,7 @@ mod tests {
         assert_eq!(schema.prefix(), "listing.");
         assert!(schema.validate("listing.news", &data, None).is_empty());
         let media =
-            json!({ "name": "m", "label": "M", "entity_type": "media", "bundles": ["image"] });
+            json!({ "name": "m", "label": "M", "entity_type": "media", "subtypes": ["image"] });
         assert!(
             !schema
                 .validate("listing.m", &media, None)

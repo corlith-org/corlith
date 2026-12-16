@@ -16,7 +16,7 @@ use corlith_db::Backend;
 use corlith_db::Db;
 use corlith_db::schema::{Column, Migration, Step, Table, Type};
 use corlith_db::sea_query::{Expr, Func, Query};
-use corlith_entity::{Bundle, EntityData, EntityQuery, NewEntity, RevisionMeta};
+use corlith_entity::{EntityData, EntityQuery, NewEntity, RevisionMeta, Subtype};
 use corlith_http::testing::{TestClient, assert_inertia_component};
 use corlith_http::vite::Vite;
 use corlith_http::{HttpError, Inertia, Props};
@@ -141,7 +141,7 @@ async fn modules_are_wired_and_installed_once(db: Db) {
     );
     assert!(
         ctx.permissions.contains("content.article.edit_own"),
-        "default bundles"
+        "default subtypes"
     );
     assert_eq!(ctx.site().await.expect("site").name, "Corlith");
 
@@ -400,17 +400,17 @@ async fn entity_access_decisions(db: Db) {
         .expect("list");
     assert!(own_list.items.iter().any(|e| e.id == reverted.id));
 
-    // Bundles deleted behind the kernel's back disappear on the next sync.
-    ctx.bundles
+    // Subtypes deleted behind the kernel's back disappear on the next sync.
+    ctx.subtypes
         .delete(&content, &name("page"))
         .await
         .expect("deleted");
     assert!(ctx.permissions.contains("content.page.create"));
     ctx.entity_access.sync_permissions().await.expect("sync");
     assert!(!ctx.permissions.contains("content.page.create"));
-    let bundle = Bundle::new(content, name("note"), "Note");
+    let subtype = Subtype::new(content, name("note"), "Note");
     ctx.entity_access
-        .create_bundle(&corlith_kernel::governance::Actor::system(), bundle)
+        .create_subtype(&corlith_kernel::governance::Actor::system(), subtype)
         .await
         .expect("created");
     assert!(ctx.permissions.contains("content.note.delete_any"));
@@ -474,7 +474,7 @@ async fn host_reaches_the_real_services_in_the_plugin_namespace(db: Db) {
 
     let content = name("content");
     let saved = host
-        .entity_save(&hello, &content, json!({ "bundle": "article", "title": "From plugin", "status": true, "fields": { "body": "B" } }))
+        .entity_save(&hello, &content, json!({ "subtype": "article", "title": "From plugin", "status": true, "fields": { "body": "B" } }))
         .await
         .expect("created");
     let id = saved["id"].as_str().expect("id").to_owned();
@@ -526,16 +526,16 @@ async fn host_reaches_the_real_services_in_the_plugin_namespace(db: Db) {
         .entity_save(
             &hello,
             &content,
-            json!({ "bundle": "article", "title": "" }),
+            json!({ "subtype": "article", "title": "" }),
         )
         .await;
     assert!(
         matches!(invalid, Err(Error::Validation(_))),
-        "bundle validation applies"
+        "subtype validation applies"
     );
     for bad in [
         json!([]),
-        json!({ "title": "no bundle" }),
+        json!({ "title": "no subtype" }),
         json!({ "id": id, "revision_id": 5 }),
         json!({ "id": id, "status": "yes" }),
     ] {
@@ -557,7 +557,7 @@ async fn host_reaches_the_real_services_in_the_plugin_namespace(db: Db) {
     ));
 
     let page = host
-        .entity_query(&hello, &content, json!({ "bundle": "article", "status": true, "title_contains": "chan", "limit": 5, "offset": 0 }))
+        .entity_query(&hello, &content, json!({ "subtype": "article", "status": true, "title_contains": "chan", "limit": 5, "offset": 0 }))
         .await
         .expect("query");
     assert_eq!(page["total"], json!(1));

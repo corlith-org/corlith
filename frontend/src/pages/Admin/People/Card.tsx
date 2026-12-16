@@ -25,20 +25,20 @@ interface CardFormData {
  * An account card: the display name, whether it is shown publicly (only the account turns it on; others may turn it off),
  * what showing it makes public, and the card's fields with who sees each. One's own save agrees to the terms shown.
  */
-export default function CardForm({ account, own, action, bundle, entity, entry_form, terms, text_formats, media, upload, card_settings, can_publish, public_url }: CardFormProps) {
+export default function CardForm({ account, own, action, subtype, entity, entry_form, terms, text_formats, media, upload, card_settings, can_publish, public_url }: CardFormProps) {
   const t = useT();
   const form = useAppForm<CardFormData>({
     title: entity?.title ?? "",
     // Under `authors` a new card of an account that may show it is proposed shown (it may opt out).
     published: entity?.published ?? (own && can_publish && card_settings.pages === "authors"),
-    fields: initialValues(bundle, entity),
+    fields: initialValues(subtype, entity),
     ...(entity ? { revision_id: entity.revision_id } : {}),
   });
   const offered = entry_form.components;
   form.transform((data) => {
     const fields: Record<string, JsonValue> = {};
     for (const component of offered) {
-      const definition = bundle.fields.find((field) => field.name === component.field);
+      const definition = subtype.fields.find((field) => field.name === component.field);
       if (definition !== undefined) {
         fields[definition.name] = submitValue(definition, Object.hasOwn(data.fields, definition.name) ? (data.fields[definition.name] ?? null) : null);
       }
@@ -56,7 +56,7 @@ export default function CardForm({ account, own, action, bundle, entity, entry_f
   };
   const sectionLabel = (name: string) => entry_form.sections.find((section) => section.name === name)?.label ?? humanize(name);
   const input = (component: OfferedComponent) => {
-    const definition = bundle.fields.find((field) => field.name === component.field);
+    const definition = subtype.fields.find((field) => field.name === component.field);
     if (definition === undefined) {
       return null;
     }
@@ -81,7 +81,7 @@ export default function CardForm({ account, own, action, bundle, entity, entry_f
     );
   };
   const conflict = form.error("revision_id");
-  const publicFields = bundle.fields.filter((field) => card_settings.audiences[field.name] === "public").map((field) => field.label);
+  const publicFields = subtype.fields.filter((field) => card_settings.audiences[field.name] === "public").map((field) => field.label);
   // Only the account turns its card on (it needs `cards.publish_own`); anyone else sees the switch only to turn it off.
   const stored = entity?.published ?? false;
   const showSwitch = card_settings.pages !== "hidden" && (own ? can_publish || stored : stored);

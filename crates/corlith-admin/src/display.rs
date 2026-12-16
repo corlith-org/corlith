@@ -6,7 +6,7 @@ use axum::response::Response;
 use corlith_core::{Error, MachineName, msg};
 use corlith_display::document::Section;
 use corlith_display::{Component, EntryForm, FormComponent, Presentation, Registry};
-use corlith_entity::Bundle;
+use corlith_entity::Subtype;
 use corlith_http::session::Session;
 use corlith_http::{HttpError, Inertia, Props};
 use corlith_kernel::display::{self, Kind};
@@ -15,23 +15,23 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::permissions::STRUCTURE_ADMINISTER;
-use crate::support::{admin, bundle, done, entity_type, parse_name};
-use crate::view::BundleView;
+use crate::support::{admin, done, entity_type, parse_name, subtype};
+use crate::view::SubtypeView;
 
-fn base(entity_type: &MachineName, bundle: &MachineName) -> String {
-    format!("/admin/structure/{entity_type}/{bundle}")
+fn base(entity_type: &MachineName, subtype: &MachineName) -> String {
+    format!("/admin/structure/{entity_type}/{subtype}")
 }
 
-/// The bundle named in the path, for a principal administering structure.
-async fn load_bundle(
+/// The subtype named in the path, for a principal administering structure.
+async fn load_subtype(
     ctx: &AppContext,
     principal: &Principal,
     kind: &str,
     name: &str,
-) -> Result<Bundle, HttpError> {
+) -> Result<Subtype, HttpError> {
     admin(principal, STRUCTURE_ADMINISTER)?;
     let entity_type = entity_type(ctx, kind)?;
-    Ok(bundle(ctx, &entity_type, name).await?)
+    Ok(subtype(ctx, &entity_type, name).await?)
 }
 
 /// `Admin/Display/Index`: the presentations and entry forms of a content type.
@@ -41,31 +41,31 @@ pub async fn index(
     Path((kind, name)): Path<(String, String)>,
     inertia: Inertia,
 ) -> Result<Response, HttpError> {
-    let bundle = load_bundle(&ctx, &principal, &kind, &name).await?;
+    let subtype = load_subtype(&ctx, &principal, &kind, &name).await?;
     let list = |names: Vec<(String, bool)>| -> Vec<Value> {
         names
             .into_iter()
             .map(|(name, customised)| json!({ "name": name, "customised": customised }))
             .collect()
     };
-    let presentations = list(ctx.display.names(Kind::Presentation, &bundle).await?);
-    let entry_forms = list(ctx.display.names(Kind::EntryForm, &bundle).await?);
+    let presentations = list(ctx.display.names(Kind::Presentation, &subtype).await?);
+    let entry_forms = list(ctx.display.names(Kind::EntryForm, &subtype).await?);
     inertia
         .render(
             "Admin/Display/Index",
             Props::new()
-                .value("bundle", BundleView::from(&bundle))
+                .value("subtype", SubtypeView::from(&subtype))
                 .value("presentations", presentations)
                 .value("entry_forms", entry_forms)
-                .value("max_documents", display::MAX_DOCUMENTS_PER_BUNDLE),
+                .value("max_documents", display::MAX_DOCUMENTS_PER_SUBTYPE),
         )
         .await
 }
 
-/// The choices for each field of `bundle`: field name â†’ `[{name, label, control?}]`.
-fn choices(bundle: &Bundle, registry: &Registry, presenters: bool) -> Value {
+/// The choices for each field of `subtype`: field name â†’ `[{name, label, control?}]`.
+fn choices(subtype: &Subtype, registry: &Registry, presenters: bool) -> Value {
     let mut out = serde_json::Map::new();
-    for field in &bundle.fields {
+    for field in &subtype.fields {
         let names = if presenters {
             registry.presenters_for(field)
         } else {
@@ -95,16 +95,16 @@ fn choices(bundle: &Bundle, registry: &Registry, presenters: bool) -> Value {
     Value::Object(out)
 }
 
-/// Whether document `name` of `kind` is stored for `bundle`.
+/// Whether document `name` of `kind` is stored for `subtype`.
 async fn customised(
     ctx: &AppContext,
     kind: Kind,
-    bundle: &Bundle,
+    subtype: &Subtype,
     name: &str,
 ) -> Result<bool, HttpError> {
     Ok(ctx
         .display
-        .names(kind, bundle)
+        .names(kind, subtype)
         .await?
         .into_iter()
         .any(|(found, stored)| found == name && stored))
@@ -118,12 +118,12 @@ pub async fn presentation(
     Path((kind, name, presentation)): Path<(String, String, String)>,
     inertia: Inertia,
 ) -> Result<Response, HttpError> {
-    let bundle = load_bundle(&ctx, &principal, &kind, &name).await?;
+    let subtype = load_subtype(&ctx, &principal, &kind, &name).await?;
     let registry = ctx.display.registry();
-    let doc = ctx.display.presentation(&bundle, &presentation).await?;
-    let components = doc.effective(&bundle, registry);
+    let doc = ctx.display.presentation(&subtype, &presentation).await?;
+    let components = doc.effective(&subtype, registry);
     let shown: Vec<&MachineName> = components.iter().map(|c| &c.field).collect();
-    let hidden: Vec<&MachineName> = bundle
+    let hidden: Vec<&MachineName> = subtype
         .fields
         .iter()
         .map(|field| &field.name)
@@ -134,7 +134,7 @@ pub async fn presentation(
         .render(
             "Admin/Display/Presentation",
             Props::new()
-                .value("bundle", BundleView::from(&bundle))
+                .value("subtype", SubtypeView::from(&subtype))
                 .value(
                     "document",
                     json!({
@@ -147,14 +147,14 @@ pub async fn presentation(
                 )
                 .value(
                     "customised",
-                    customised(&ctx, Kind::Presentation, &bundle, &presentation).await?,
+                    customised(&ctx, Kind::Presentation, &subtype, &presentation).await?,
                 )
                 .value(
                     "built_in",
                     [corlith_display::FULL, corlith_display::SUMMARY]
                         .contains(&presentation.as_str()),
                 )
-                .value("presenters", choices(&bundle, registry, true))
+                .value("presenters", choices(&subtype, registry, true))
                 .value("image_styles", styles),
         )
         .await
@@ -167,11 +167,11 @@ pub async fn entry_form(
     Path((kind, name, form)): Path<(String, String, String)>,
     inertia: Inertia,
 ) -> Result<Response, HttpError> {
-    let bundle = load_bundle(&ctx, &principal, &kind, &name).await?;
+    let subtype = load_subtype(&ctx, &principal, &kind, &name).await?;
     let registry = ctx.display.registry();
-    let doc = ctx.display.entry_form(&bundle, &form).await?;
+    let doc = ctx.display.entry_form(&subtype, &form).await?;
     let components: Vec<Value> = doc
-        .effective(&bundle, registry)
+        .effective(&subtype, registry)
         .into_iter()
         .map(|component| {
             let stored = doc.components.iter().find(|c| c.field == component.field);
@@ -190,7 +190,7 @@ pub async fn entry_form(
         .iter()
         .filter_map(|c| c["field"].as_str().map(str::to_owned))
         .collect();
-    let hidden: Vec<String> = bundle
+    let hidden: Vec<String> = subtype
         .fields
         .iter()
         .map(|field| field.name.to_string())
@@ -200,7 +200,7 @@ pub async fn entry_form(
         .render(
             "Admin/Display/EntryForm",
             Props::new()
-                .value("bundle", BundleView::from(&bundle))
+                .value("subtype", SubtypeView::from(&subtype))
                 .value(
                     "document",
                     json!({
@@ -213,10 +213,10 @@ pub async fn entry_form(
                 )
                 .value(
                     "customised",
-                    customised(&ctx, Kind::EntryForm, &bundle, &form).await?,
+                    customised(&ctx, Kind::EntryForm, &subtype, &form).await?,
                 )
                 .value("built_in", form == corlith_display::DEFAULT_FORM)
-                .value("inputs", choices(&bundle, registry, false)),
+                .value("inputs", choices(&subtype, registry, false)),
         )
         .await
 }
@@ -265,11 +265,11 @@ pub async fn save_presentation(
     session: Session,
     input: Input,
 ) -> Result<Response, HttpError> {
-    let bundle = load_bundle(&ctx, &principal, &kind, &name).await?;
+    let subtype = load_subtype(&ctx, &principal, &kind, &name).await?;
     let input: PresentationInput = input.parse()?;
     let doc = Presentation {
-        entity_type: bundle.entity_type.clone(),
-        bundle: bundle.name.clone(),
+        entity_type: subtype.entity_type.clone(),
+        subtype: subtype.name.clone(),
         name: document_name(&presentation)?,
         label: input.label.trim().to_owned(),
         components: input
@@ -292,7 +292,7 @@ pub async fn save_presentation(
         msg!("admin-display-presentation-saved", label = saved.label),
         &format!(
             "{}/presentations/{}",
-            base(&bundle.entity_type, &bundle.name),
+            base(&subtype.entity_type, &subtype.name),
             saved.name
         ),
     )
@@ -308,11 +308,11 @@ pub async fn save_entry_form(
     session: Session,
     input: Input,
 ) -> Result<Response, HttpError> {
-    let bundle = load_bundle(&ctx, &principal, &kind, &name).await?;
+    let subtype = load_subtype(&ctx, &principal, &kind, &name).await?;
     let input: EntryFormInput = input.parse()?;
     let doc = EntryForm {
-        entity_type: bundle.entity_type.clone(),
-        bundle: bundle.name.clone(),
+        entity_type: subtype.entity_type.clone(),
+        subtype: subtype.name.clone(),
         name: document_name(&form)?,
         label: input.label.trim().to_owned(),
         components: input
@@ -335,7 +335,7 @@ pub async fn save_entry_form(
         msg!("admin-display-entry-form-saved", label = saved.label),
         &format!(
             "{}/entry-forms/{}",
-            base(&bundle.entity_type, &bundle.name),
+            base(&subtype.entity_type, &subtype.name),
             saved.name
         ),
     )
@@ -350,9 +350,9 @@ async fn reset(
     inertia: Inertia,
     session: Session,
 ) -> Result<Response, HttpError> {
-    let bundle = load_bundle(&ctx, &principal, &kind, &name).await?;
+    let subtype = load_subtype(&ctx, &principal, &kind, &name).await?;
     let document = parse_name(&document)?;
-    display::reset_document(&ctx, &principal.actor(), which, &bundle, document.as_str()).await?;
+    display::reset_document(&ctx, &principal.actor(), which, &subtype, document.as_str()).await?;
     let message = match which {
         Kind::Presentation => msg!("admin-display-presentation-reset", name = document.as_str()),
         Kind::EntryForm => msg!("admin-display-entry-form-reset", name = document.as_str()),
@@ -361,7 +361,7 @@ async fn reset(
         &inertia,
         &session,
         message,
-        &format!("{}/display", base(&bundle.entity_type, &bundle.name)),
+        &format!("{}/display", base(&subtype.entity_type, &subtype.name)),
     )
     .await
 }

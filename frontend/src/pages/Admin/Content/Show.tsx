@@ -10,14 +10,14 @@ import { contentUrl } from "../../../lib/routes";
 import type { ContentShowProps } from "../../../types/contract";
 
 /** An item as one of its presentations shows it to the user, with a switch between them. */
-export default function ContentShow({ entity, bundle, presentation, presentations, display, markup, urls, media, editable }: ContentShowProps) {
+export default function ContentShow({ entity, subtype, presentation, presentations, display, markup, urls, media, editable }: ContentShowProps) {
   const t = useT();
   const base = contentUrl(entity.entity_type, entity.id);
   return (
     <>
       <PageHeader
         title={entity.title}
-        description={t("admin-content-show-description", { type: bundle.label, presentation: humanize(presentation) })}
+        description={t("admin-content-show-description", { type: subtype.label, presentation: humanize(presentation) })}
         actions={
           <>
             <PublishedBadge published={entity.published} />

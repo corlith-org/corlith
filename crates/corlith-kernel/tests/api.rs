@@ -16,7 +16,7 @@ use corlith_auth::{NewRole, NewUser, User, UserStatus};
 use corlith_core::{HookBus, MachineName, Settings, handler_fn};
 use corlith_db::Db;
 use corlith_db::sea_query::{Expr, ExprTrait, Query};
-use corlith_entity::{Bundle, EntityData, FieldDefinition, NewEntity, RevisionMeta};
+use corlith_entity::{EntityData, FieldDefinition, NewEntity, RevisionMeta, Subtype};
 use corlith_http::testing::{TestClient, TestResponse};
 use corlith_kernel::governance::api_tokens::{self, NewToken};
 use corlith_kernel::governance::{self, Actor, AuditQuery, audit_log};
@@ -115,9 +115,9 @@ async fn token(ctx: &AppContext, owner: Uuid, scopes: Option<&[&str]>) -> String
 async fn story_type(ctx: &AppContext) {
     let content = name("content");
     ctx.entity_access
-        .create_bundle(
+        .create_subtype(
             &Actor::operator(),
-            Bundle::new(content, name("story"), "Story")
+            Subtype::new(content, name("story"), "Story")
                 .with_field(FieldDefinition::new(
                     name("body"),
                     "Body",
@@ -134,7 +134,7 @@ async fn story_type(ctx: &AppContext) {
                 ),
         )
         .await
-        .expect("bundle");
+        .expect("subtype");
 }
 
 /// The roles every test uses: `reader` (published content), `writer` (stories: create, edit

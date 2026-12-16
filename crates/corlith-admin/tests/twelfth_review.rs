@@ -8,7 +8,7 @@ use axum::http::{Method, StatusCode};
 use common::*;
 use corlith_auth::User;
 use corlith_db::Db;
-use corlith_entity::{Bundle, FieldDefinition};
+use corlith_entity::{FieldDefinition, Subtype};
 use corlith_kernel::AppContext;
 use corlith_kernel::governance::Actor;
 use corlith_kernel::media::{MEDIA_UPLOAD, NewUpload};
@@ -99,9 +99,9 @@ async fn c1_the_preview_never_describes_a_file_its_author_may_not_use(db: Db) {
     .await;
     let ctx = app.context();
     ctx.entity_access
-        .create_bundle(
+        .create_subtype(
             &Actor::operator(),
-            Bundle::new(name("content"), name("story"), "Story")
+            Subtype::new(name("content"), name("story"), "Story")
                 .with_field(FieldDefinition::new(name("image"), "Image", name("image")))
                 .with_field(FieldDefinition::new(
                     name("body"),
@@ -110,7 +110,7 @@ async fn c1_the_preview_never_describes_a_file_its_author_may_not_use(db: Db) {
                 )),
         )
         .await
-        .expect("bundle");
+        .expect("subtype");
     role(
         ctx,
         "writer",
@@ -182,16 +182,16 @@ async fn c6_the_schedule_form_rebinds_a_stale_publish_and_orders_the_times(db: D
     let app = app(db).await;
     let ctx = app.context();
     ctx.entity_access
-        .create_bundle(
+        .create_subtype(
             &Actor::operator(),
-            Bundle::new(name("content"), name("story"), "Story").with_field(FieldDefinition::new(
+            Subtype::new(name("content"), name("story"), "Story").with_field(FieldDefinition::new(
                 name("summary"),
                 "Summary",
                 name("text"),
             )),
         )
         .await
-        .expect("bundle");
+        .expect("subtype");
     role(
         ctx,
         "writer",

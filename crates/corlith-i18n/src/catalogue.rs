@@ -165,9 +165,9 @@ fn option_value_allowed(name: &str, value: &ast::InlineExpression<&str>) -> bool
         "minimumFractionDigits" | "maximumFractionDigits" => fraction_digits(value).is_some(),
         "useGrouping" => matches!(text, Some("true" | "false")),
         "style" => matches!(text, Some("decimal" | "percent")),
-        "dateStyle" | "timeStyle" => {
-            matches!(text, Some("full" | "long" | "medium" | "short" | "none"))
-        }
+        // `Intl.DateTimeFormat` takes these four only: it throws on `"none"` (nineteenth
+        // review K8).
+        "dateStyle" | "timeStyle" => matches!(text, Some("full" | "long" | "medium" | "short")),
         _ => false,
     }
 }
@@ -444,6 +444,13 @@ fn entry_ids(resource: &FluentResource) -> Vec<String> {
         .collect()
 }
 
+/// Whether message `id` is used as a single line — a mail subject (`…-subject`) — so its
+/// text may not break lines (nineteenth review K9: a line break in a subject would stop the
+/// mail from being built).
+pub fn single_line(id: &str) -> bool {
+    id.ends_with("-subject")
+}
+
 /// Problems found in one catalogue, each a message (`catalogue-…` in the server catalogue).
 pub type Problems = Vec<Message>;
 
@@ -463,6 +470,10 @@ impl Walker<'_> {
     }
 
     fn text(&mut self, text: &str) {
+        if single_line(&self.id) && text.contains(['\n', '\r']) {
+            let id = self.id.clone();
+            self.problem(msg!("catalogue-single-line", id = id));
+        }
         if let Some(c) = text.chars().find(|c| forbidden_char(*c)) {
             let id = self.id.clone();
             self.problem(msg!(
@@ -930,6 +941,8 @@ pub(crate) mod tests {
             "a = { NUMBER($n, useGrouping: \"min2\") }\n",
             "a = { DATETIME($t, dateStyle: \"x\") }\n",
             "a = { DATETIME($t, timeStyle: 1) }\n",
+            "a = { DATETIME($t, dateStyle: \"long\", timeStyle: \"none\") }\n",
+            "a = { DATETIME($t, dateStyle: \"none\") }\n",
         ] {
             assert!(
                 ids(&one(bad).expect_err("refused")).contains(&"catalogue-option-value"),
@@ -939,7 +952,7 @@ pub(crate) mod tests {
         for good in [
             "a = { NUMBER($n, minimumFractionDigits: 0, maximumFractionDigits: 20) }\n",
             "a = { NUMBER($n, style: \"percent\", useGrouping: \"false\") }\n",
-            "a = { DATETIME($t, dateStyle: \"long\", timeStyle: \"none\") }\n",
+            "a = { DATETIME($t, dateStyle: \"long\", timeStyle: \"short\") }\n",
         ] {
             assert!(one(good).is_ok(), "{good}");
         }

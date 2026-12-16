@@ -7,6 +7,7 @@ config-translation-hidden-character = La traduction contient un caractère non a
 config-translation-malformed = Ce n’est pas une traduction de configuration : { $problem }
 config-translation-too-many = Une traduction peut contenir au plus { $limit } textes.
 config-translation-unknown-key = « { $key } » n’est pas un texte traduisible de ce document.
+config-translation-record-missing = La traduction de « { $key } » n’indique pas l’original qu’elle traduit (`of`) : exportez-la de nouveau depuis un site qui contient cet original.
 config-translation-no-original = Le document traduit n’existe pas.
 config-translation-site-language = La configuration est rédigée dans la langue du site : choisissez une autre langue vers laquelle la traduire.
 config-translation-nothing-to-translate = Ce document n’a aucun texte à traduire.

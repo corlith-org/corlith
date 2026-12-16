@@ -23,7 +23,7 @@ describe("resolvePage", () => {
     await expect(resolvePage("Nope/Missing", {})).rejects.toThrow("Unknown page component: Nope/Missing");
   });
 
-  it("finds every contract page in the real bundle", async () => {
+  it("finds every contract page in the real subtype", async () => {
     const names = [
       "Auth/Login",
       "Admin/Dashboard",

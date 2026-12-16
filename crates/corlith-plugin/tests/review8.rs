@@ -124,7 +124,7 @@ async fn install_enabled_by(
 
 on_both_runtimes! {
     /// The reviewer's attack: a running plugin's staged candidate would restrict `content` at
-    /// type level; a field of a bundle is deleted meanwhile, which notes it. A limited actor
+    /// type level; a field of a subtype is deleted meanwhile, which notes it. A limited actor
     /// rejects the candidate and stages the same release again: approving it must still list
     /// the structure change, so it cannot be approved without acknowledging it.
     async fn y10_reject_and_restage_still_lists_the_structure_note() {
@@ -167,7 +167,7 @@ fn access_payload() -> Value {
     json!({
         "operation": "view",
         "entity_type": "content",
-        "bundle": "article",
+        "subtype": "article",
         "entity": {"entity_type": "content", "id": "1", "revision_id": 1},
         "account": null,
         "roles": [],

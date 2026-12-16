@@ -250,12 +250,12 @@
     "admin-assistant-title": "Plugin assistant",
     "admin-assistant-warnings": "Check before using this draft",
     "admin-assistant-working": "The model is working on the draft…",
-    "admin-audit-action-bundle": "Content structure",
     "admin-audit-action-cache": "Caches",
     "admin-audit-action-config": "Configuration",
     "admin-audit-action-job": "Background jobs",
     "admin-audit-action-plugin": "Plugins and publisher keys",
     "admin-audit-action-role": "Roles and permissions",
+    "admin-audit-action-subtype": "Content structure",
     "admin-audit-action-user": "Accounts",
     "admin-audit-anywhere": "Anywhere",
     "admin-audit-change": "Change",
@@ -492,7 +492,7 @@
     "admin-config-export-description": "Download structure and settings as YAML files, to import into another environment.",
     "admin-config-export-title": "Configuration export",
     "admin-config-front-page": "Front page content type",
-    "admin-config-front-page-description": "Machine name of the bundle whose published items are listed on the home page.",
+    "admin-config-front-page-description": "Machine name of the subtype whose published items are listed on the home page.",
     "admin-config-import": "Import configuration",
     "admin-config-import-description": "An import makes this site's configuration match the archive exactly: documents missing from it are deleted. Preview the changes first; nothing changes until you apply them.",
     "admin-config-no-changes": "Nothing would change: the configuration already matches this archive.",
@@ -547,13 +547,13 @@
         "v": "language"
       }
     ],
-    "admin-config-translation-family-bundle": "Content types and term sets",
     "admin-config-translation-family-entry-form": "Entry forms",
     "admin-config-translation-family-listing": "Listings",
     "admin-config-translation-family-menu": "Menus",
     "admin-config-translation-family-other": "Other configuration",
     "admin-config-translation-family-presentation": "Presentations",
     "admin-config-translation-family-stage-set": "Review stages",
+    "admin-config-translation-family-subtype": "Content types and term sets",
     "admin-config-translation-family-system": "Site settings",
     "admin-config-translation-family-theme": "Placements",
     "admin-config-translation-format": [
@@ -2182,7 +2182,6 @@
     "admin-listings-form-api": "Readable through the web API",
     "admin-listings-form-back": "All listings",
     "admin-listings-form-basics": "The listing",
-    "admin-listings-form-bundles": "Content types",
     "admin-listings-form-choose": "Choose…",
     "admin-listings-form-criteria": "Criteria",
     "admin-listings-form-description": "What the listing selects, how it orders and pages, what visitors may change and where it is shown.",
@@ -2227,6 +2226,7 @@
     "admin-listings-form-style": "Each result",
     "admin-listings-form-style-fields": "As chosen fields",
     "admin-listings-form-style-presentation": "Through a presentation",
+    "admin-listings-form-subtypes": "Content types",
     "admin-listings-form-table": "Table",
     "admin-listings-form-visitor-filters": "Visitor filters",
     "admin-listings-form-visitor-sorts": "Visitor sort orders",
@@ -3094,7 +3094,6 @@
       },
       " (unpublished)"
     ],
-    "admin-placements-bundles": "Content types of item pages",
     "admin-placements-choose": "Choose…",
     "admin-placements-conditions": "Show only on",
     "admin-placements-description": "What the public pages show in each zone of the theme, in order, and on which pages. A piece shows content only to visitors who may see it.",
@@ -3169,6 +3168,7 @@
     "admin-placements-search-note": "A search box that sends visitors to the search page. It has no options.",
     "admin-placements-set": "Term set",
     "admin-placements-show-logo": "Show the logo",
+    "admin-placements-subtypes": "Content types of item pages",
     "admin-placements-text": "Text",
     "admin-placements-theme-built-in": "The site uses the built-in look.",
     "admin-placements-theme-named": [
@@ -3834,8 +3834,6 @@
     "admin-stages-back": "All stage sets",
     "admin-stages-basics": "The stage set",
     "admin-stages-begins-in": "A new item begins in",
-    "admin-stages-bundles": "Content types",
-    "admin-stages-bundles-help": "Items of these content types pass through the stages. A content type uses at most one stage set.",
     "admin-stages-choose": "Choose…",
     "admin-stages-content-type": "Content type",
     "admin-stages-covered": [
@@ -4050,6 +4048,8 @@
     ],
     "admin-stages-start": "Starting stage",
     "admin-stages-start-help": "Where new items and new versions of published items begin. It is not live.",
+    "admin-stages-subtypes": "Content types",
+    "admin-stages-subtypes-help": "Items of these content types pass through the stages. A content type uses at most one stage set.",
     "admin-stages-title": "Review stages",
     "admin-stages-to": "To",
     "admin-step-up-code": "Code from your authenticator app",
@@ -4067,16 +4067,16 @@
       {
         "v": "type"
       },
-      " bundle"
+      " subtype"
     ],
-    "admin-structure-add-bundle": [
+    "admin-structure-add-field": "Add field",
+    "admin-structure-add-subtype": [
       "Add ",
       {
         "v": "type"
       },
-      " bundle"
+      " subtype"
     ],
-    "admin-structure-add-field": "Add field",
     "admin-structure-allowed-types": "Allowed types",
     "admin-structure-allowed-types-help": "One media type per line, such as image/png; leave empty for the site's list.",
     "admin-structure-allowed-values": "Allowed values",
@@ -4086,7 +4086,7 @@
       {
         "v": "type"
       },
-      " bundles"
+      " subtypes"
     ],
     "admin-structure-cardinality": "Number of values",
     "admin-structure-cardinality-limit": "Maximum number of values",
@@ -4099,16 +4099,16 @@
         "v": "label"
       }
     ],
-    "admin-structure-delete-message": "The bundle and its field definitions will be deleted. This cannot be undone.",
+    "admin-structure-delete-message": "The subtype and its field definitions will be deleted. This cannot be undone.",
     "admin-structure-delete-title": [
       "Delete the ",
       {
         "v": "label"
       },
-      " bundle?"
+      " subtype?"
     ],
     "admin-structure-description": "Description",
-    "admin-structure-description-page": "Entity types, their bundles and fields.",
+    "admin-structure-description-page": "Entity types, their subtypes and fields.",
     "admin-structure-display-of": [
       "Display of ",
       {
@@ -4126,7 +4126,7 @@
       {
         "v": "type"
       },
-      " bundles yet."
+      " subtypes yet."
     ],
     "admin-structure-field-item": [
       "field ",
@@ -4150,7 +4150,7 @@
     "admin-structure-name": "Name",
     "admin-structure-new-field": "New field",
     "admin-structure-new-name": "New machine name",
-    "admin-structure-no-fields": "This bundle has no fields yet.",
+    "admin-structure-no-fields": "This subtype has no fields yet.",
     "admin-structure-on-delete": "When the referenced item is deleted",
     "admin-structure-on-delete-help": "Deleting is refused, the reference is removed (a new revision), or this item is deleted with it.",
     "admin-structure-ondelete-cascade": "Delete this item too",
@@ -4158,7 +4158,7 @@
     "admin-structure-ondelete-set-null": "Remove the reference",
     "admin-structure-per-language": "Translated per language",
     "admin-structure-per-language-help": "Each translation has its own value. Otherwise one value is shared by every language and changed on the original only.",
-    "admin-structure-remove-message": "When you save, its values are deleted from every item of this bundle.",
+    "admin-structure-remove-message": "When you save, its values are deleted from every item of this subtype.",
     "admin-structure-remove-title": [
       "Remove the ",
       {
@@ -4169,7 +4169,7 @@
     "admin-structure-rename": "Rename",
     "admin-structure-rename-after": "a new machine name. Its content, its permissions and every role’s grants of them move with it; reference fields that target it are updated.",
     "admin-structure-rename-before": "Gives",
-    "admin-structure-rename-button": "Rename bundle",
+    "admin-structure-rename-button": "Rename subtype",
     "admin-structure-reorder-down": [
       "Move ",
       {
@@ -4196,10 +4196,10 @@
       },
       " up"
     ],
-    "admin-structure-save": "Save bundle",
+    "admin-structure-save": "Save subtype",
     "admin-structure-settings-json": "Settings (JSON object)",
-    "admin-structure-target-bundles": "Target bundles",
-    "admin-structure-target-bundles-help": "Comma-separated; leave empty for any.",
+    "admin-structure-target-subtypes": "Target subtypes",
+    "admin-structure-target-subtypes-help": "Comma-separated; leave empty for any.",
     "admin-structure-target-type": "Target entity type",
     "admin-structure-title": "Structure",
     "admin-terms-add-set": "Add a term set",
@@ -4557,7 +4557,7 @@
     ],
     "site-entity-description": [
       {
-        "v": "bundle"
+        "v": "subtype"
       },
       " on ",
       {
@@ -4570,7 +4570,7 @@
     ],
     "site-entity-description-owner": [
       {
-        "v": "bundle"
+        "v": "subtype"
       },
       " by ",
       {

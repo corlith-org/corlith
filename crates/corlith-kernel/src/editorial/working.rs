@@ -11,7 +11,7 @@ use corlith_core::{Error, MachineName, Result, ValidationErrors, msg};
 use corlith_db::Timestamp;
 use corlith_db::sea_query::{Expr, ExprTrait, Order, Query};
 use corlith_db::sqlx::types::Json;
-use corlith_entity::{Bundle, Entity, MAX_TITLE_CHARS};
+use corlith_entity::{Entity, MAX_TITLE_CHARS, Subtype};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use uuid::Uuid;
@@ -31,19 +31,19 @@ pub enum Subject {
     },
     New {
         entity_type: MachineName,
-        bundle: MachineName,
+        subtype: MachineName,
     },
 }
 
 impl Subject {
-    /// The stored key (`item:<id>` or `new:<type>.<bundle>`).
+    /// The stored key (`item:<id>` or `new:<type>.<subtype>`).
     fn key(&self) -> String {
         match self {
             Self::Item { id, .. } => format!("item:{}", id.hyphenated()),
             Self::New {
                 entity_type,
-                bundle,
-            } => format!("new:{entity_type}.{bundle}"),
+                subtype,
+            } => format!("new:{entity_type}.{subtype}"),
         }
     }
 }
@@ -65,7 +65,7 @@ pub struct Draft {
 pub struct WorkingCopy {
     pub id: Uuid,
     pub entity_type: String,
-    pub bundle: String,
+    pub subtype: String,
     pub entity_id: Option<Uuid>,
     /// The revision of the item the edit started from.
     pub base_revision: Option<Uuid>,
@@ -93,7 +93,7 @@ async fn authorize(
     ctx: &AppContext,
     principal: &Principal,
     subject: &Subject,
-) -> Result<(Bundle, Option<Entity>)> {
+) -> Result<(Subtype, Option<Entity>)> {
     match subject {
         Subject::Item { entity_type, id } => {
             let stored = ctx
@@ -103,22 +103,25 @@ async fn authorize(
             if &stored.entity_type != entity_type {
                 return Err(Error::not_found("page"));
             }
-            let bundle = ctx.bundles.get(&stored.entity_type, &stored.bundle).await?;
-            Ok((bundle, Some(stored)))
+            let subtype = ctx
+                .subtypes
+                .get(&stored.entity_type, &stored.subtype)
+                .await?;
+            Ok((subtype, Some(stored)))
         }
         Subject::New {
             entity_type,
-            bundle,
+            subtype,
         } => {
-            let bundle = ctx.bundles.get(entity_type, bundle).await?;
+            let subtype = ctx.subtypes.get(entity_type, subtype).await?;
             ctx.entity_access
                 .authorize(
                     principal,
                     Operation::Create,
-                    &Target::new_entity(&bundle.entity_type, &bundle.name),
+                    &Target::new_entity(&subtype.entity_type, &subtype.name),
                 )
                 .await?;
-            Ok((bundle, None))
+            Ok((subtype, None))
         }
     }
 }
@@ -140,19 +143,19 @@ fn account(principal: &Principal) -> Result<Uuid> {
 async fn checked(
     ctx: &AppContext,
     principal: &Principal,
-    bundle: &Bundle,
+    subtype: &Subtype,
     stored: Option<&Entity>,
     form: &str,
     mut draft: Draft,
 ) -> Result<(Draft, ValidationErrors)> {
-    let offer = ctx.display.offer(principal, bundle, stored, form).await?;
+    let offer = ctx.display.offer(principal, subtype, stored, form).await?;
     let offered: BTreeSet<String> = offer.fields().into_iter().collect();
     draft.fields.retain(|name, _| offered.contains(name));
     let mut errors = ctx
         .entity_access
         .check_draft(
             principal,
-            bundle,
+            subtype,
             stored,
             EntityEdit {
                 title: draft.title.clone(),
@@ -186,19 +189,19 @@ async fn checked(
 async fn usable(
     ctx: &AppContext,
     principal: &Principal,
-    bundle: &Bundle,
+    subtype: &Subtype,
     stored: Option<&Entity>,
     form: &str,
     draft: Draft,
 ) -> Result<Option<Draft>> {
-    let (mut draft, errors) = checked(ctx, principal, bundle, stored, form, draft).await?;
+    let (mut draft, errors) = checked(ctx, principal, subtype, stored, form, draft).await?;
     if errors.is_empty() {
         return Ok(Some(draft));
     }
     draft
         .fields
         .retain(|name, _| errors.get(&format!("fields.{name}")).is_empty());
-    let (draft, errors) = checked(ctx, principal, bundle, stored, form, draft).await?;
+    let (draft, errors) = checked(ctx, principal, subtype, stored, form, draft).await?;
     Ok(errors.is_empty().then_some(draft))
 }
 
@@ -216,7 +219,7 @@ pub async fn save(
     draft: Draft,
 ) -> Result<Saved> {
     let account = account(principal)?;
-    let (bundle, stored) = authorize(ctx, principal, subject).await?;
+    let (subtype, stored) = authorize(ctx, principal, subject).await?;
     if !ctx.editorial.autosave.admit(account, Instant::now()) {
         return Err(Error::invalid("working_copy", throttled()));
     }
@@ -225,7 +228,7 @@ pub async fn save(
     let (draft, errors) = checked(
         ctx,
         principal,
-        &bundle,
+        &subtype,
         stored.as_ref(),
         form.as_str(),
         draft,
@@ -301,7 +304,7 @@ pub async fn save(
                         "account_id",
                         "subject",
                         "entity_type",
-                        "bundle",
+                        "subtype",
                         "entity_id",
                         "base_revision",
                         "entry_form",
@@ -314,8 +317,8 @@ pub async fn save(
                         id.into(),
                         account.into(),
                         key.as_str().into(),
-                        bundle.entity_type.as_str().into(),
-                        bundle.name.as_str().into(),
+                        subtype.entity_type.as_str().into(),
+                        subtype.name.as_str().into(),
                         stored.as_ref().map(|stored| stored.id).into(),
                         base_revision.into(),
                         form.as_str().into(),
@@ -369,9 +372,9 @@ async fn copy_of(
     ctx: &AppContext,
     principal: &Principal,
     subject: &Subject,
-) -> Result<Option<(WorkingCopy, Bundle, Option<Entity>)>> {
+) -> Result<Option<(WorkingCopy, Subtype, Option<Entity>)>> {
     let account = account(principal)?;
-    let (bundle, stored) = authorize(ctx, principal, subject).await?;
+    let (subtype, stored) = authorize(ctx, principal, subject).await?;
     let row: Option<Row> = ctx
         .db
         .fetch_optional(
@@ -379,7 +382,7 @@ async fn copy_of(
                 .columns([
                     "id",
                     "entity_type",
-                    "bundle",
+                    "subtype",
                     "entity_id",
                     "base_revision",
                     "entry_form",
@@ -395,7 +398,7 @@ async fn copy_of(
     let Some((
         id,
         entity_type,
-        bundle_name,
+        subtype_name,
         entity_id,
         base_revision,
         entry_form,
@@ -409,7 +412,15 @@ async fn copy_of(
         tracing::warn!(%id, "a stored working copy does not parse; it is ignored");
         return Ok(None);
     };
-    let Some(draft) = usable(ctx, principal, &bundle, stored.as_ref(), &entry_form, draft).await?
+    let Some(draft) = usable(
+        ctx,
+        principal,
+        &subtype,
+        stored.as_ref(),
+        &entry_form,
+        draft,
+    )
+    .await?
     else {
         tracing::warn!(%id, "a stored working copy no longer passes its checks; it is ignored");
         return Ok(None);
@@ -417,7 +428,7 @@ async fn copy_of(
     let copy = WorkingCopy {
         id,
         entity_type,
-        bundle: bundle_name,
+        subtype: subtype_name,
         entity_id,
         conflict: stored
             .as_ref()
@@ -427,7 +438,7 @@ async fn copy_of(
         draft,
         updated_at: updated_at.as_datetime(),
     };
-    Ok(Some((copy, bundle, stored)))
+    Ok(Some((copy, subtype, stored)))
 }
 
 /// Delete `principal`'s own working copy of `subject` (after a save, or when they discard
@@ -456,17 +467,17 @@ pub async fn preview_item(
     ctx: &AppContext,
     principal: &Principal,
     subject: &Subject,
-) -> Result<(Entity, Bundle)> {
+) -> Result<(Entity, Subtype)> {
     let account = account(principal)?;
     if !ctx.editorial.preview.admit(account, Instant::now()) {
         return Err(Error::invalid("preview", throttled()));
     }
-    let (copy, bundle, stored) = copy_of(ctx, principal, subject)
+    let (copy, subtype, stored) = copy_of(ctx, principal, subject)
         .await?
         .ok_or_else(|| Error::not_found("working copy"))?;
     let mut item = match stored {
         Some(stored) => stored,
-        None => crate::display::unsaved_item(&bundle, principal),
+        None => crate::display::unsaved_item(&subtype, principal),
     };
     item.title = copy.draft.title;
     item.status = copy.draft.published;
@@ -477,7 +488,7 @@ pub async fn preview_item(
             item.fields.insert(name, value);
         }
     }
-    Ok((item, bundle))
+    Ok((item, subtype))
 }
 
 /// Delete every working copy of account `account` (twelfth review C9: an account that is

@@ -3,7 +3,7 @@
 //!
 //! * **W1** — a limited plugin administrator cannot remove restrictions by approving or
 //!   enabling a version that drops them.
-//! * **W7** — a bundle rename is refused while a plugin has a type-level restriction hook for
+//! * **W7** — a subtype rename is refused while a plugin has a type-level restriction hook for
 //!   the entity type; the config-import dry run reports the same conflict.
 
 mod common;
@@ -101,9 +101,9 @@ async fn w1_a_limited_actor_cannot_approve_or_enable_a_version_that_removes_rest
         "content.view_published".to_owned(),
         "content.view_unpublished".to_owned(),
     ];
-    for bundle in ctx.bundles.list(&name("content")).await.expect("bundles") {
+    for subtype in ctx.subtypes.list(&name("content")).await.expect("subtypes") {
         for action in ["create", "edit_any", "delete_any"] {
-            permissions.push(format!("content.{}.{action}", bundle.name));
+            permissions.push(format!("content.{}.{action}", subtype.name));
         }
     }
     let permissions: Vec<&str> = permissions.iter().map(String::as_str).collect();
@@ -246,7 +246,7 @@ async fn import_without(
 }
 
 #[corlith_db::test]
-async fn w7_a_type_level_restriction_hook_blocks_bundle_changes(db: Db) {
+async fn w7_a_type_level_restriction_hook_blocks_subtype_changes(db: Db) {
     let (app, key) = site(db).await;
     let ctx = app.context();
     admin(ctx).await;
@@ -255,8 +255,8 @@ async fn w7_a_type_level_restriction_hook_blocks_bundle_changes(db: Db) {
     install(ctx, &key, "1.0.0", &[ACCESS]).await;
     enable_as_operator(ctx, &[]).await;
 
-    // Rename: the plugin's type-level hook receives every bundle and can branch on its name.
-    let renamed = corlith_kernel::bundle_rename::rename_bundle(
+    // Rename: the plugin's type-level hook receives every subtype and can branch on its name.
+    let renamed = corlith_kernel::subtype_rename::rename_subtype(
         ctx,
         &Actor::unattended(sam.id),
         &name("content"),
@@ -272,19 +272,19 @@ async fn w7_a_type_level_restriction_hook_blocks_bundle_changes(db: Db) {
             );
         }
         other => panic!(
-            "W7: renaming a bundle of a type a plugin restricts at type level was not refused: {other:?}"
+            "W7: renaming a subtype of a type a plugin restricts at type level was not refused: {other:?}"
         ),
     }
     let deleted = ctx
         .entity_access
-        .delete_bundle(&Actor::unattended(sam.id), &name("content"), &name("page"))
+        .delete_subtype(&Actor::unattended(sam.id), &name("content"), &name("page"))
         .await;
     assert!(
         matches!(&deleted, Err(corlith_core::Error::Conflict(message)) if message.contains("guard")),
         "W7: deleting was not refused: {deleted:?}"
     );
     // The configuration import's dry run reports the same conflict.
-    let dry = import_without(ctx, "bundle.content.page", true).await;
+    let dry = import_without(ctx, "subtype.content.page", true).await;
     assert!(
         matches!(&dry, Err(corlith_core::Error::Conflict(message)) if message.contains("guard")),
         "W7: the import dry run does not report the conflict: {dry:?}"
@@ -292,19 +292,19 @@ async fn w7_a_type_level_restriction_hook_blocks_bundle_changes(db: Db) {
 }
 
 #[corlith_db::test]
-async fn w7_disabled_plugins_bound_to_a_bundle_are_a_warning(db: Db) {
+async fn w7_disabled_plugins_bound_to_a_subtype_are_a_warning(db: Db) {
     let (app, key) = site(db).await;
     let ctx = app.context();
     install(ctx, &key, "1.0.0", &["entity.content.page.access"]).await;
     // Installed, never enabled: the change goes ahead, with a warning in the dry run.
-    let dry = import_without(ctx, "bundle.content.page", true)
+    let dry = import_without(ctx, "subtype.content.page", true)
         .await
         .expect("a disabled plugin does not block");
     assert!(
         dry.warnings.iter().any(|warning| warning.contains("guard")),
         "W7: no warning about the disabled plugin: {dry:?}"
     );
-    let renamed = corlith_kernel::bundle_rename::rename_bundle(
+    let renamed = corlith_kernel::subtype_rename::rename_subtype(
         ctx,
         &Actor::operator(),
         &name("content"),

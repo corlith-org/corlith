@@ -16,7 +16,7 @@ export const PREVIEW_POLL_MS = 4000;
  * tree, text, media and layout as `Site/Entity`, marked as a preview, reloaded while open so it
  * follows the editor. The server answers it `no-store` and `noindex`.
  */
-export default function SitePreview({ bundle, entity, display, markup, urls, media, layout, preview }: SitePreviewProps) {
+export default function SitePreview({ subtype, entity, display, markup, urls, media, layout, preview }: SitePreviewProps) {
   const t = useT();
   usePoll(PREVIEW_POLL_MS, { only: ["entity", "display", "markup", "urls", "media"] });
   return (
@@ -24,7 +24,7 @@ export default function SitePreview({ bundle, entity, display, markup, urls, med
       <PageHead layout={layout} fallback={{ title: t("admin-content-preview-title", { title: entity.title }), description: "", ogTitle: entity.title, ogType: "article" }} />
       <Notice level="warning" title={t("common-preview")}>
         <p>
-          {t("admin-content-preview-body", { type: bundle.label.toLowerCase() })} <Link href={preview.edit_url}>{t("admin-content-preview-back")}</Link>
+          {t("admin-content-preview-body", { type: subtype.label.toLowerCase() })} <Link href={preview.edit_url}>{t("admin-content-preview-back")}</Link>
         </p>
         {preview.presentations.length > 1 && (
           <Select
@@ -42,7 +42,7 @@ export default function SitePreview({ bundle, entity, display, markup, urls, med
       <header className="entity__header">
         <h1>{entity.title}</h1>
         <p className="teaser__meta">
-          {bundle.label}
+          {subtype.label}
           {entity.owner !== null && <> · {t("admin-content-by", { owner: entity.owner })}</>} · <Time value={entity.updated_at} />
         </p>
       </header>

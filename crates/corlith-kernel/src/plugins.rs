@@ -992,15 +992,15 @@ impl Plugins {
         Err(Error::conflict(crate::governance::said(stale_state())))
     }
 
-    /// Refuse changing the bundle `entity_type.bundle` (`what`: renaming, deleting it) while a
+    /// Refuse changing the subtype `entity_type.subtype` (`what`: renaming, deleting it) while a
     /// plugin, enabled or held, subscribes to hooks scoped to it by name (fifth review V2) or
-    /// has a restriction hook for the whole entity type, which receives every bundle and may
-    /// branch on the bundle name in its payload (sixth review W7). Either way the change would
+    /// has a restriction hook for the whole entity type, which receives every subtype and may
+    /// branch on the subtype name in its payload (sixth review W7). Either way the change would
     /// silently lift restrictions. A conflict naming the plugins and which kind of hook binds
     /// them; read it under the gate's lock ([`lock_gate`](Self::lock_gate)).
     ///
     /// Returns warnings for plugins that are installed but not running (disabled, awaiting
-    /// review, or a staged candidate) and bind to the bundle by name or restrict the type at
+    /// review, or a staged candidate) and bind to the subtype by name or restrict the type at
     /// type level: the change goes ahead, and the gate records it against them
     /// ([`note_while_dormant`](Self::note_while_dormant)), so enabling or approving them
     /// afterwards needs it acknowledged. The warnings are also appended to the conflict, if
@@ -1008,19 +1008,19 @@ impl Plugins {
     pub(crate) async fn refuse_while_bound(
         &self,
         entity_type: &MachineName,
-        bundle: &MachineName,
+        subtype: &MachineName,
         what: &str,
     ) -> Result<Vec<String>> {
         let manager = self.manager();
         let by_name: Vec<_> = manager
-            .bundle_subscribers(entity_type.as_str(), bundle.as_str())
+            .subtype_subscribers(entity_type.as_str(), subtype.as_str())
             .await?
             .into_iter()
             .filter(|subscriber| !subscriber.hooks.is_empty())
             .collect();
         let type_level = manager.type_restrictors(entity_type.as_str()).await?;
         let waiting: Vec<String> = manager
-            .bundle_bindings(entity_type.as_str(), bundle.as_str())
+            .subtype_bindings(entity_type.as_str(), subtype.as_str())
             .await?
             .into_iter()
             .filter(|binding| {
@@ -1031,7 +1031,7 @@ impl Plugins {
             })
             .map(|binding| {
                 format!(
-                    "plugin `{}` {} ({}) is bound to `{entity_type}.{bundle}` by name but is not \
+                    "plugin `{}` {} ({}) is bound to `{entity_type}.{subtype}` by name but is not \
                      running: the change is recorded against it, and enabling or approving it \
                      afterwards needs the change acknowledged",
                     binding.id,
@@ -1041,10 +1041,10 @@ impl Plugins {
             })
             .collect();
         let mut waiting = waiting;
-        // Type-level restriction hooks of plugins not running receive every bundle too (sixth
+        // Type-level restriction hooks of plugins not running receive every subtype too (sixth
         // review W7: they had no warning).
         for dormant in manager
-            .dormant_restrictors(entity_type.as_str(), bundle.as_str())
+            .dormant_restrictors(entity_type.as_str(), subtype.as_str())
             .await?
         {
             let type_level: Vec<&String> = dormant
@@ -1056,7 +1056,7 @@ impl Plugins {
                 continue;
             }
             waiting.push(format!(
-                "plugin `{}` {} ({}) restricts every `{entity_type}` bundle at type level but is \
+                "plugin `{}` {} ({}) restricts every `{entity_type}` subtype at type level but is \
                  not running: the change is recorded against it, and enabling or approving it \
                  afterwards needs the change acknowledged",
                 dormant.id,
@@ -1072,7 +1072,7 @@ impl Plugins {
             .iter()
             .map(|subscriber| {
                 format!(
-                    "`{}` (hooks scoped to the bundle by name: {}{})",
+                    "`{}` (hooks scoped to the subtype by name: {}{})",
                     subscriber.id,
                     subscriber.hooks.join(", "),
                     if subscriber.held { "; held" } else { "" }
@@ -1081,8 +1081,8 @@ impl Plugins {
             .collect();
         named.extend(type_level.iter().map(|restrictor| {
             format!(
-                "`{}` (type-level restriction hooks for every `{entity_type}` bundle, which may \
-                 branch on the bundle name: {}{})",
+                "`{}` (type-level restriction hooks for every `{entity_type}` subtype, which may \
+                 branch on the subtype name: {}{})",
                 restrictor.id,
                 restrictor.restrictions.join(", "),
                 if restrictor.held { "; held" } else { "" }
@@ -1092,7 +1092,7 @@ impl Plugins {
             return Ok(waiting);
         }
         let mut message = format!(
-            "{what} the bundle `{entity_type}.{bundle}` is refused: plugins that restrict access \
+            "{what} the subtype `{entity_type}.{subtype}` is refused: plugins that restrict access \
              to it would silently stop applying: {}. Disable or uninstall them first.",
             named.join("; ")
         );
@@ -1102,9 +1102,9 @@ impl Plugins {
         Err(Error::conflict(message))
     }
 
-    /// Record each of `changes` — `(entity type, bundle, what happened to it)`, such as
-    /// "the bundle `content.page` was renamed to `content.sheet`" — against every installed plugin
-    /// that is not running but would restrict that bundle once it runs
+    /// Record each of `changes` — `(entity type, subtype, what happened to it)`, such as
+    /// "the subtype `content.page` was renamed to `content.sheet`" — against every installed plugin
+    /// that is not running but would restrict that subtype once it runs
     /// ([`PluginManager::note_structure_change`]): enabling or approving it then lists the
     /// change among what it removes, for an administrator to acknowledge (sixth review W7). In
     /// the gate's transaction `db` the caller holds; drop the guard after the commit, as for
@@ -1118,9 +1118,9 @@ impl Plugins {
         let changes = changes.to_vec();
         let ((), held) = self
             .in_gate(db, |manager| async move {
-                for (entity_type, bundle, change) in &changes {
+                for (entity_type, subtype, change) in &changes {
                     manager
-                        .note_structure_change(entity_type.as_str(), bundle.as_str(), change)
+                        .note_structure_change(entity_type.as_str(), subtype.as_str(), change)
                         .await?;
                 }
                 Ok(())
@@ -1613,7 +1613,7 @@ pub(crate) fn is_key(key: &str) -> bool {
 }
 
 /// Entity events the kernel fires with the usual typed scopes (`entity.<type>.<event>`,
-/// `entity.<type>.<bundle>.<event>`), beyond the entity crate's own, with what a reply
+/// `entity.<type>.<subtype>.<event>`), beyond the entity crate's own, with what a reply
 /// may do. `access` is deny-wins: a reply `{"allowed": false}` or a failure denies.
 /// `view_fields` is hide-wins the same way (`{"hidden": [field…]}`; a failure hides every
 /// field). `present` and `prepare_form` alter what is about to be shown or offered, within
@@ -1917,7 +1917,7 @@ fn integrity(version_dir: &Path, id: &MachineName, recorded: &Recorded<'_>) -> I
 /// The shared decision epoch: the counter in its own row (`decision_epoch`, fifth review V5),
 /// never the gate's lock row. Every change a plugin decision may depend on moves it inside its
 /// own transaction, as the *last* write before the commit: every authority change (accounts,
-/// roles, grants, configuration imports, plugin lifecycle and settings, bundle definitions)
+/// roles, grants, configuration imports, plugin lifecycle and settings, subtype definitions)
 /// when the gate's lock is released, and every entity save, delete and revert just before it
 /// commits ([`decision_epoch_bump`], fourth review F5). So no instance serves a decision
 /// made before a change once the change has committed, and an entity write never waits for
@@ -1960,10 +1960,10 @@ pub(crate) fn invalidate_decisions_on_changes(ctx: &crate::AppContext) {
     for hook in [
         "entity.saved",
         "entity.deleted",
-        "bundle.created",
-        "bundle.updated",
-        "bundle.deleted",
-        "bundle.renamed",
+        "subtype.created",
+        "subtype.updated",
+        "subtype.deleted",
+        "subtype.renamed",
     ] {
         let plugins = Arc::downgrade(&ctx.plugins);
         ctx.hooks.register(

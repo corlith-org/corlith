@@ -24,7 +24,7 @@ export function emptyStageSet(t: Translate): StageSetDraft {
       { name: "publish", label: t("admin-stages-default-publish"), from: ["draft"], to: "published", not_by_author: false, note_required: false },
       { name: "unpublish", label: t("admin-stages-default-unpublish"), from: ["published"], to: "draft", not_by_author: false, note_required: false },
     ],
-    bundles: [],
+    subtypes: [],
     scheduled_publish: "",
     scheduled_unpublish: "",
   };

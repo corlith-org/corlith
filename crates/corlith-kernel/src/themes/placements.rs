@@ -117,7 +117,7 @@ async fn check_references(ctx: &AppContext, placements: &Placements) -> Result<V
             }
             PieceSpec::Terms { set, .. } => {
                 if ctx
-                    .bundles
+                    .subtypes
                     .get(&MachineName::new(TERM)?, set)
                     .await
                     .is_err()
@@ -295,9 +295,12 @@ async fn resolve_piece(
                 }
                 Err(error) => return Err(error),
             };
-            let bundle = ctx.bundles.get(&entity.entity_type, &entity.bundle).await?;
+            let subtype = ctx
+                .subtypes
+                .get(&entity.entity_type, &entity.subtype)
+                .await?;
             let presented =
-                crate::presented::present(ctx, principal, &entity, &bundle, corlith_display::FULL)
+                crate::presented::present(ctx, principal, &entity, &subtype, corlith_display::FULL)
                     .await?;
             let fields =
                 std::collections::BTreeMap::from([(entity.id, presented.entity.fields.clone())]);
@@ -321,7 +324,7 @@ async fn resolve_piece(
         }
         PieceSpec::Terms { set, limit } => {
             let query = EntityQuery::new(MachineName::new(TERM)?)
-                .bundle(set.clone())
+                .subtype(set.clone())
                 .status(true)
                 .sort(SortKey::Title, Direction::Asc)
                 .limit(u32::from(*limit));
@@ -442,7 +445,7 @@ async fn listing_piece(
         .items
         .iter()
         .map(|item| {
-            json!({ "id": item.id, "title": item.title, "bundle": item.bundle, "langcode": item.langcode })
+            json!({ "id": item.id, "title": item.title, "subtype": item.subtype, "langcode": item.langcode })
         })
         .collect();
     Ok(Some(Resolved {
@@ -516,7 +519,7 @@ pub async fn pieces(ctx: &AppContext, principal: &Principal, page: &PageContext<
         let key = format!(
             "pieces:anonymous:e{epoch}:{}:{}:{}:{}",
             page.kind.name(),
-            page.bundle.unwrap_or_default(),
+            page.subtype.unwrap_or_default(),
             page.language,
             page.path
         );
@@ -557,17 +560,17 @@ pub async fn pieces(ctx: &AppContext, principal: &Principal, page: &PageContext<
 }
 
 /// A page context for `kind` at `path` (lower case, without query and without the language's
-/// URL prefix) showing an item of `bundle`, in `language`.
+/// URL prefix) showing an item of `subtype`, in `language`.
 pub fn page_context<'a>(
     path: &'a str,
     kind: PageKind,
-    bundle: Option<&'a str>,
+    subtype: Option<&'a str>,
     language: &'a str,
 ) -> PageContext<'a> {
     PageContext {
         path,
         kind,
-        bundle,
+        subtype,
         language,
     }
 }
@@ -619,7 +622,7 @@ pub(crate) async fn for_layout(
             .await
         }
         LayoutPage::Entity { entity } => {
-            let bundle = entity.get("bundle").and_then(Value::as_str);
+            let subtype = entity.get("subtype").and_then(Value::as_str);
             let id = entity
                 .get("id")
                 .and_then(Value::as_str)
@@ -634,7 +637,7 @@ pub(crate) async fn for_layout(
             pieces(
                 ctx,
                 principal,
-                &page_context(&path, PageKind::Item, bundle, code),
+                &page_context(&path, PageKind::Item, subtype, code),
             )
             .await
         }

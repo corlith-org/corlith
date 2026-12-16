@@ -1,4 +1,4 @@
-import { confirm, createBundle, expect, login, submit, test, unique } from "./support";
+import { confirm, createSubtype, expect, login, submit, test, unique } from "./support";
 
 test.describe("structure and content", () => {
   test.beforeEach(async ({ page }) => {
@@ -7,7 +7,7 @@ test.describe("structure and content", () => {
 
   test("create a content type with fields", async ({ page }) => {
     const label = unique("Type");
-    const machineName = await createBundle(page, label);
+    const machineName = await createSubtype(page, label);
     await page.getByRole("link", { name: label, exact: true }).click();
     await expect(page.getByRole("heading", { level: 1, name: `Edit ${label}` })).toBeVisible();
     await expect(page.locator("#name")).toHaveValue(machineName);
@@ -17,11 +17,11 @@ test.describe("structure and content", () => {
 
   test("create, edit, revert and delete content", async ({ page }) => {
     const label = unique("Story");
-    const bundle = await createBundle(page, label);
+    const subtype = await createSubtype(page, label);
     const title = unique("Post");
 
     // Create.
-    await page.goto(`/admin/content/content/new/${bundle}`);
+    await page.goto(`/admin/content/content/new/${subtype}`);
     await page.getByLabel("Title", { exact: true }).fill(title);
     await page.getByLabel("Summary").fill("First version");
     await page.getByLabel("Tags item 1", { exact: true }).fill("alpha");
@@ -31,7 +31,7 @@ test.describe("structure and content", () => {
     await submit(page, () => page.getByRole("button", { name: "Save", exact: true }).click());
 
     // Listed.
-    await page.goto(`/admin/content/content?bundle=${bundle}`);
+    await page.goto(`/admin/content/content?subtype=${subtype}`);
     await expect(page.getByRole("link", { name: title, exact: true })).toBeVisible();
 
     // Edit.
@@ -67,8 +67,8 @@ test.describe("structure and content", () => {
   });
 
   test("a required field reports a validation error and keeps input", async ({ page }) => {
-    const bundle = await createBundle(page, unique("Strict"));
-    await page.goto(`/admin/content/content/new/${bundle}`);
+    const subtype = await createSubtype(page, unique("Strict"));
+    await page.goto(`/admin/content/content/new/${subtype}`);
     await page.getByLabel("Summary").fill("Kept text");
     // Title is required: bypass the browser's own check to exercise server validation.
     await page.locator("form").evaluate((form) => {

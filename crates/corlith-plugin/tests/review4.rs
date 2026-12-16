@@ -68,8 +68,8 @@ fn manifest_for(
 fn restrict_payload() -> Value {
     json!({
         "entity_type": "content",
-        "bundle": null,
-        "query": {"bundles": ["article"]},
+        "subtype": null,
+        "query": {"subtypes": ["article"]},
         "context": {"kind": "principal", "account": null, "roles": [], "admin": false, "permissions": []},
     })
 }
@@ -78,7 +78,7 @@ fn access_payload() -> Value {
     json!({
         "operation": "view",
         "entity_type": "content",
-        "bundle": "article",
+        "subtype": "article",
         "entity": {"entity_type": "content", "id": "1", "revision_id": 1},
         "account": null,
         "roles": [],
@@ -303,7 +303,7 @@ on_both_runtimes! {
         }
     }
 
-    /// A narrower scope: the type-wide listing restriction becomes one bundle's.
+    /// A narrower scope: the type-wide listing restriction becomes one subtype's.
     async fn f1_narrowing_a_restrictions_scope_is_staged() {
         let fixture = Fixture::new();
         let manager = manager_with_access(&fixture).await;

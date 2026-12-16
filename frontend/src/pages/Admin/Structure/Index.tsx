@@ -5,7 +5,7 @@ import { ConfirmAction } from "../../../components/Dialog";
 import { PageHeader } from "../../../components/PageHeader";
 import { useT } from "../../../hooks/useMessages";
 import { displayUrl, structureUrl } from "../../../lib/routes";
-import type { Bundle, StructureIndexProps } from "../../../types/contract";
+import type { Subtype, StructureIndexProps } from "../../../types/contract";
 
 export default function StructureIndex({ entity_types }: StructureIndexProps) {
   const t = useT();
@@ -17,11 +17,11 @@ export default function StructureIndex({ entity_types }: StructureIndexProps) {
           <div className="section__header">
             <h2 id={`type-${type.name}`}>{type.label}</h2>
             {/* The visible text is the whole name (WCAG 2.5.3: label in name). */}
-            <ButtonLink href={structureUrl(type.name, "new")}>{t("admin-structure-add-bundle", { type: type.label })}</ButtonLink>
+            <ButtonLink href={structureUrl(type.name, "new")}>{t("admin-structure-add-subtype", { type: type.label })}</ButtonLink>
           </div>
-          <DataTable<Bundle>
+          <DataTable<Subtype>
             caption={t("admin-structure-caption", { type: type.label })}
-            rows={type.bundles}
+            rows={type.subtypes}
             rowKey={(row) => row.name}
             empty={t("admin-structure-empty", { type: type.label })}
             columns={[

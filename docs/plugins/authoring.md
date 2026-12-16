@@ -150,7 +150,7 @@ Entity JSON:
 
 ```
 {
-  "id": "<uuid>", "entity_type": "content", "bundle": "article",
+  "id": "<uuid>", "entity_type": "content", "subtype": "article",
   "title": "...", "status": true, "owner_id": "<uuid>" | null, "langcode": "en",
   "fields": { "<field>": <value or array> }, "revision_id": "<uuid>",
   "created_at": "<RFC 3339>", "updated_at": "<RFC 3339>"
@@ -164,8 +164,8 @@ any other key is refused:
 
 | Key | Type | Meaning |
 | --- | --- | --- |
-| `bundle` | string | One bundle. |
-| `bundles` | array of strings | Several bundles (combined with `bundle`). |
+| `subtype` | string | One subtype. |
+| `subtypes` | array of strings | Several subtypes (combined with `subtype`). |
 | `status` | boolean | Only published (`true`) or unpublished (`false`). |
 | `title_contains` | string | Title substring. |
 | `limit` | integer | Page size, clamped to 1–200; default 50. |
@@ -177,7 +177,7 @@ Result: `{ "items": [entity...], "total": <matches across all pages>, "limit": n
 
 Grants, for exactly entity type `<type>`:
 
-- `entity::save(type, entity)`. Without `"id"` it creates: the object needs `bundle` and
+- `entity::save(type, entity)`. Without `"id"` it creates: the object needs `subtype` and
   `title`, and may set `status` (default `false`), `owner_id`, `langcode` and `fields`;
   `entity_type` is always taken from the argument. With `"id"` it updates that entity:
   only `title`, `status`, `owner_id`, `langcode` and `fields` are changed (other keys are
@@ -222,7 +222,7 @@ Grants: the visitor's identity in hook payloads. Without it, the access, listing
 deletion hooks (`entity.<type>.access`, `restrict_query`, `predelete`) give the plugin
 `authenticated` (whether the visitor is signed in) instead of `account` and `roles`, and a
 principal `context` reduced to `{kind, authenticated, admin, permissions}` (the visitor's
-permissions on that entity type only), and a listing's `query` reduced to the `bundles` it is
+permissions on that entity type only), and a listing's `query` reduced to the `subtypes` it is
 limited to (the owner, title search, conditions and paging are the visitor's own input);
 `page.props` comes without the visitor's `menu`.
 With it, those payloads arrive as the site built them. The reduction is made by the host
@@ -269,7 +269,7 @@ carries and what a handler's reply can do. The rule (enforced in one place,
 
 | Hook class | Needed to receive it | Needed for the reply to count | What the plugin gets |
 | --- | --- | --- | --- |
-| Entity data of type `T` (`entity.T.…`, `bundle.T.…`, `field.T.…`) | `entity:read:T` | `entity:write:T` (to alter, veto or add errors/restrictions) | The payload. Without write the plugin only observes: its reply is ignored and its failure never vetoes. |
+| Entity data of type `T` (`entity.T.…`, `subtype.T.…`, `field.T.…`) | `entity:read:T` | `entity:write:T` (to alter, veto or add errors/restrictions) | The payload. Without write the plugin only observes: its reply is ignored and its failure never vetoes. |
 | Page props (`page.props`) | nothing | nothing | The shared props **without** the visitor's `auth`, `flash`, `errors` and `old`, and without `menu` unless `visitor:read` is granted. The reply may only add new keys; changing or removing an existing key, or setting a visitor key or one it was not shown, is refused. |
 | The plugin's own namespace (`<id>.…`) | nothing | nothing | Calls addressed to this plugin only (not available for core namespaces such as `entity`, `page`, `user`). |
 | Anything else | – | – | Refused: a hook no module classified is never delivered to a plugin. |
@@ -280,12 +280,12 @@ carries and what a handler's reply can do. The rule (enforced in one place,
   the grant). At dispatch the live classification and grant are checked again, so a hook a
   site withdraws stops being delivered at once.
 - Only the scopes that name the entity type are available to plugins:
-  `entity.<type>.<event>`, `entity.<type>.<bundle>.<event>` and
-  `entity.<type>.<bundle>.<field>.normalize_field`. The broad forms (`entity.presave`,
-  `bundle.created`, `field_type.<type>.normalize_field`) are refused: what a plugin can see
+  `entity.<type>.<event>`, `entity.<type>.<subtype>.<event>` and
+  `entity.<type>.<subtype>.<field>.normalize_field`. The broad forms (`entity.presave`,
+  `subtype.created`, `field_type.<type>.normalize_field`) are refused: what a plugin can see
   is then decided entirely by its manifest, and an entity type created later can never
   reach a plugin. A payload about another entity type is never delivered on a type's hook.
-- An altering reply keeps the identity of what it alters: `entity_type`, `bundle`, `id`,
+- An altering reply keeps the identity of what it alters: `entity_type`, `subtype`, `id`,
   `original`, `stage`, `pending` (and for field normalisation `field`, `field_type`,
   `settings`) may not change,
   and `entity.<type>.load` may not add, drop or reorder entities. A reply that tries is
@@ -298,15 +298,15 @@ carries and what a handler's reply can do. The rule (enforced in one place,
   capability is the site's decision); `entity:write:card` lets it change card fields, never
   the account.
 - Displaying and editing items have three entity events of their own (see
-  `docs/ARCHITECTURE.md`, "Display"): `entity.<type>[.<bundle>].view_fields` (*collect*: reply
+  `docs/ARCHITECTURE.md`, "Display"): `entity.<type>[.<subtype>].view_fields` (*collect*: reply
   `{"hidden": ["field", …]}` to hide fields from the viewer; a failure hides every field; for a
   translation the payload carries its `original`, and a field hidden on the original is hidden
   on every translation whatever the reply about the translation; `entity.load` payloads carry
   `originals`, keyed by translation id, which a reply may not change),
-  `entity.<type>[.<bundle>].present` (*alter*: the reply's `items` may be reordered, left out,
+  `entity.<type>[.<subtype>].present` (*alter*: the reply's `items` may be reordered, left out,
   and given a plain-text `label` or `note`, a `label_position` and an `emphasis` from a fixed
   set; any other change — a key not offered, a value list, markup — refuses the reply and the
-  item is shown with no fields) and `entity.<type>[.<bundle>].prepare_form` (*alter*: the
+  item is shown with no fields) and `entity.<type>[.<subtype>].prepare_form` (*alter*: the
   reply's `components` may be reordered, left out when not required, given a plain-text
   `label`, `help` or `placeholder`, and made `required`, never optional; anything else
   refuses the form). Plugins cannot add presenters or inputs.
@@ -380,7 +380,7 @@ epoch it keeps for every instance; `DECISION_INVALIDATING_EVENTS` lists the even
 must move it): only entries of the current epoch answer, and a decision made while the
 epoch moved is not cached.
 Every state change of the plugin clears its decisions. The kernel clears all of them when
-any entity is saved or deleted, when a bundle changes, after every authority change
+any entity is saved or deleted, when a subtype changes, after every authority change
 (roles, grants, accounts, configuration import) and when a plugin's settings are saved
 (`PluginManager::invalidate_decisions`); those changes also move a shared epoch in their
 own transaction, which every server instance checks once per request, so the first request
@@ -414,14 +414,14 @@ manifests and grants show; it cannot see what a handler does. It does not catch:
   more): by its manifest it restricts exactly as much, so it is not a removal;
 - the plugin's own settings or key/value data switching its enforcement off (an
   `enforce = false` setting, a flag it reads from its store): no version changes at all;
-- site structure the hook names: a hook scoped to a bundle binds to the bundle's name
-  (`entity.content.secret.access`), so renaming or deleting the bundle unbinds it. The site
+- site structure the hook names: a hook scoped to a subtype binds to the subtype's name
+  (`entity.content.secret.access`), so renaming or deleting the subtype unbinds it. The site
   asks the plugin manager which enabled or held plugins would lose hooks that way
-  (`PluginManager::bundle_subscribers`) before such a change. A type-level restriction
-  hook (`entity.content.access`) sees every bundle and may branch on the bundle name in its
+  (`PluginManager::subtype_subscribers`) before such a change. A type-level restriction
+  hook (`entity.content.access`) sees every subtype and may branch on the subtype name in its
   payload, so a rename can lift it too: `PluginManager::type_restrictors` lists the enabled
-  or held plugins with one for an entity type. `PluginManager::bundle_bindings` also lists
-  disabled plugins and staged candidates that bind to the bundle, flagged as such, so the
+  or held plugins with one for an entity type. `PluginManager::subtype_bindings` also lists
+  disabled plugins and staged candidates that bind to the subtype, flagged as such, so the
   site can warn that enabling or approving them later would bind to nothing.
 
 That is why upgrades of security-critical packages are staged for an administrator's
@@ -435,7 +435,7 @@ is removed, and why their settings deserve the same care as role permissions.
   logged.
 
 Hooks the core fires that plugins can subscribe to (`<type>` is an entity type such as
-`content`; every entity hook also exists per bundle, `entity.<type>.<bundle>.<event>`):
+`content`; every entity hook also exists per subtype, `entity.<type>.<subtype>.<event>`):
 
 | Hook | Kind | Payload | What a handler may do (with `entity:write:<type>` where it changes anything) |
 | --- | --- | --- | --- |
@@ -445,8 +445,8 @@ Hooks the core fires that plugins can subscribe to (`<type>` is an entity type s
 | `entity.<type>.load` | filter | `{"entities": [...]}` after a read | Change `title`, `status`, `owner_id`, `langcode`, `fields` of each entity. |
 | `entity.<type>.inserted` / `updated` / `saved` / `deleted` / `revision_created` / `revision_reverted` | event | The entity (and `original` / revision details) | React. |
 | `entity.<type>.predelete` | can veto | The entity about to be deleted | Fail to stop the delete. |
-| `entity.<type>.restrict_query` | collect, can veto | `{entity_type, bundle, query, context}` (without `visitor:read`, `query` is only `{bundles}`) | Return `{"restrictions": [...]}` (only ever ANDed). |
-| `bundle.<type>.created` / `updated` / `deleted` / `renamed`, `field.<type>.created` / `updated` / `deleted` | event | Bundle or field definitions of `<type>` | React. |
+| `entity.<type>.restrict_query` | collect, can veto | `{entity_type, subtype, query, context}` (without `visitor:read`, `query` is only `{subtypes}`) | Return `{"restrictions": [...]}` (only ever ANDed). |
+| `subtype.<type>.created` / `updated` / `deleted` / `renamed`, `field.<type>.created` / `updated` / `deleted` | event | Subtype or field definitions of `<type>` | React. |
 
 The full payload table is the rustdoc of `corlith_entity::hooks`. The kernel's
 `entity.access` filter fires only in the broad form today, so it is not available to
@@ -803,7 +803,7 @@ fn overview(request: &Request) -> Result<Response> {
     let items = page["items"].as_array().cloned().unwrap_or_default();
     let rows = items
         .iter()
-        .map(|item| vec![text(item, "title"), text(item, "bundle"), text(item, "updated_at")])
+        .map(|item| vec![text(item, "title"), text(item, "subtype"), text(item, "updated_at")])
         .collect();
     let links = items
         .iter()
@@ -816,7 +816,7 @@ fn overview(request: &Request) -> Result<Response> {
             ("Saves seen", saves()?.to_string()),
         ]))
         .push(UiNode::table(
-            vec!["Title".into(), "Bundle".into(), "Updated".into()],
+            vec!["Title".into(), "Subtype".into(), "Updated".into()],
             rows,
         ))
         .push(UiNode::section(Some("Open an item".into()), links));
@@ -843,7 +843,7 @@ fn item(id: &str) -> Result<Response> {
         UiDocument::new(text(&entity, "title"))
             .push(UiNode::key_value([
                 ("Title", text(&entity, "title")),
-                ("Bundle", text(&entity, "bundle")),
+                ("Subtype", text(&entity, "subtype")),
                 ("Updated", text(&entity, "updated_at")),
             ]))
             .push(UiNode::link("Back to the digest", "/plugins/digest/")),
@@ -1450,10 +1450,10 @@ then swapped in atomically, so hooks are never absent and never served by two ve
   installed while it is disabled, and whatever retention drops, enabling it — or approving a
   candidate of it — lists every one of those restrictions the version to run lacks, and
   uninstalling it must confirm them. Running it again clears the record.
-- **Structure changes made while a plugin does not run.** Renaming or deleting a bundle,
-  and deleting a field, are refused while a plugin restricting that bundle runs (type-level
-  `entity.<type>.<event>` hooks, which receive every bundle and may branch on its name or
-  fields, or hooks scoped to the bundle by name). For an installed plugin that does not run —
+- **Structure changes made while a plugin does not run.** Renaming or deleting a subtype,
+  and deleting a field, are refused while a plugin restricting that subtype runs (type-level
+  `entity.<type>.<event>` hooks, which receive every subtype and may branch on its name or
+  fields, or hooks scoped to the subtype by name). For an installed plugin that does not run —
   disabled, awaiting review, or a staged candidate — the change goes ahead with a warning and
   is recorded against it (`PluginManager::note_structure_change`,
   `PluginRecord::structure_notes`): its review lists the change among what enabling or

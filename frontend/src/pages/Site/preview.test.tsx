@@ -2,7 +2,7 @@ import { screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { router } from "@inertiajs/react";
 import { describe, expect, it, vi } from "vitest";
-import { bundle, entity, ENTITY_ID, renderTree } from "../../test/fixtures";
+import { subtype, entity, ENTITY_ID, renderTree } from "../../test/fixtures";
 import { renderPage } from "../../test/harness";
 import SitePreview from "./Preview";
 
@@ -18,7 +18,7 @@ describe("Site/Preview", () => {
   it("shows the unsaved draft as the public page would, marked as a preview, and switches presentations", async () => {
     const get = vi.spyOn(router, "get").mockImplementation(() => undefined);
     renderPage(SitePreview, {
-      bundle: bundle(),
+      subtype: subtype(),
       entity: entity({ title: "Draft title" }),
       display: renderTree(),
       markup: {},

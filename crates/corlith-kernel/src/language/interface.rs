@@ -424,15 +424,16 @@ async fn update_overrides(
     let document = overrides_document(code);
     let lock = ctx.governance.lock().await?;
     lock.require(actor, INTERFACE_OVERRIDE).await?;
-    // The languages are read under the lock too: one removed meanwhile gets no overrides.
-    let settings = ctx.languages.settings().await?;
+    // The languages are read under the lock too (from the store, not this process's cache):
+    // one removed meanwhile gets no overrides.
+    let config = ctx.config.on(lock.db());
+    let settings = super::LanguageService::load(&config).await?;
     if settings.language(code).is_none() {
         return Err(Error::invalid(
             "language",
             msg!("interface-unknown-language"),
         ));
     }
-    let config = ctx.config.on(lock.db());
     let before = config.get(&document).await?;
     let mut overrides = match &before {
         Some(value) => serde_json::from_value(value.clone()).map_err(Error::internal)?,
@@ -490,12 +491,12 @@ impl ConfigSchema for OverridesSchema {
         "interface."
     }
 
-    /// Overrides name message ids, never a bundle.
-    fn rename_bundle(
+    /// Overrides name message ids, never a subtype.
+    fn rename_subtype(
         &self,
         _name: &str,
         _data: &Value,
-        _rename: &corlith_entity::BundleRename,
+        _rename: &corlith_entity::SubtypeRename,
     ) -> Option<(String, Value)> {
         None
     }

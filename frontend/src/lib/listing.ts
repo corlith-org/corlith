@@ -47,15 +47,15 @@ export function criterionKey(path: CriterionPath): string {
   return `criteria.items.${path.join(".items.")}`;
 }
 
-/** The fields of the chosen bundles of `entity_type`, each once (first definition wins). */
-export function fieldsOf(options: ListingOptions, entityType: string, bundles: readonly string[]): ListingFieldOption[] {
+/** The fields of the chosen subtypes of `entity_type`, each once (first definition wins). */
+export function fieldsOf(options: ListingOptions, entityType: string, subtypes: readonly string[]): ListingFieldOption[] {
   const type = options.entity_types.find((candidate) => candidate.name === entityType);
   const seen = new Map<string, ListingFieldOption>();
-  for (const bundle of type?.bundles ?? []) {
-    if (!bundles.includes(bundle.name)) {
+  for (const subtype of type?.subtypes ?? []) {
+    if (!subtypes.includes(subtype.name)) {
       continue;
     }
-    for (const field of bundle.fields) {
+    for (const field of subtype.fields) {
       if (!seen.has(field.name)) {
         seen.set(field.name, field);
       }
@@ -64,15 +64,15 @@ export function fieldsOf(options: ListingOptions, entityType: string, bundles: r
   return [...seen.values()];
 }
 
-/** The presentations every chosen bundle has (`summary` and `full` always). */
-export function presentationsOf(options: ListingOptions, entityType: string, bundles: readonly string[]): string[] {
+/** The presentations every chosen subtype has (`summary` and `full` always). */
+export function presentationsOf(options: ListingOptions, entityType: string, subtypes: readonly string[]): string[] {
   const type = options.entity_types.find((candidate) => candidate.name === entityType);
-  const chosen = (type?.bundles ?? []).filter((bundle) => bundles.includes(bundle.name));
+  const chosen = (type?.subtypes ?? []).filter((subtype) => subtypes.includes(subtype.name));
   if (chosen.length === 0) {
     return ["summary", "full"];
   }
   const [first, ...others] = chosen;
-  return (first?.presentations ?? []).filter((name) => others.every((bundle) => bundle.presentations.includes(name)));
+  return (first?.presentations ?? []).filter((name) => others.every((subtype) => subtype.presentations.includes(name)));
 }
 
 /** The operators a condition on `on` (and, for a field, its kind) takes. */
@@ -217,7 +217,7 @@ export function emptyListing(options: ListingOptions): ListingDefinition {
     label: "",
     description: "",
     entity_type: options.entity_types[0]?.name ?? "content",
-    bundles: [],
+    subtypes: [],
     criteria: { match: "all", items: [{ kind: "condition", on: "published", op: "eq", value: true }] },
     sort: [],
     page_size: 10,

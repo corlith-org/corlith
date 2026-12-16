@@ -2,7 +2,7 @@
 //! finding it proves).
 //!
 //! * **V5** — entity writes never wait for the authority gate; work that can happen before
-//!   the lock does (hashing, compiling, token checks); a bundle rename never deadlocks with
+//!   the lock does (hashing, compiling, token checks); a subtype rename never deadlocks with
 //!   entity saves.
 //! * **V7** — page caching is bypassed for any non-kernel read hook at any scope.
 //! * **V8** — page-cache keys and entries are bounded and superseded entries are evicted.
@@ -16,7 +16,7 @@ use corlith_auth::{AccountNotice, AccountNotifier, SelfServiceConfig};
 use corlith_core::{Error, MachineName};
 use corlith_db::sea_query::{Asterisk, Expr, ExprTrait, Func, Query};
 use corlith_db::{Backend, Db};
-use corlith_entity::{Bundle, EntityData, NewEntity, RevisionMeta};
+use corlith_entity::{EntityData, NewEntity, RevisionMeta, Subtype};
 use corlith_kernel::governance::{self, Actor};
 use corlith_kernel::pages::{CacheMetadata, Context, PageRequest};
 use corlith_kernel::{App, AppBuilder, AppContext, Module, Registrar};
@@ -293,21 +293,21 @@ async fn v5_a_plugin_is_compiled_before_the_gate_is_taken(db: Db) {
     installed.expect("installed");
 }
 
-/// V5 exploit: a bundle rename (a gate operation that writes entities) running beside entity
+/// V5 exploit: a subtype rename (a gate operation that writes entities) running beside entity
 /// saves never deadlocks: no operation fails with a storage error (a deadlock abort), and
 /// everything finishes.
 #[corlith_db::test]
-async fn v5_a_bundle_rename_beside_entity_saves_never_deadlocks(db: Db) {
+async fn v5_a_subtype_rename_beside_entity_saves_never_deadlocks(db: Db) {
     let app = app(db).await;
     let ctx = app.context().clone();
     let content = name("content");
     ctx.entity_access
-        .create_bundle(
+        .create_subtype(
             &Actor::system(),
-            Bundle::new(content.clone(), name("alpha"), "Alpha"),
+            Subtype::new(content.clone(), name("alpha"), "Alpha"),
         )
         .await
-        .expect("bundle");
+        .expect("subtype");
     let mut ids = Vec::new();
     for n in 0..6 {
         let entity = ctx
@@ -332,7 +332,7 @@ async fn v5_a_bundle_rename_beside_entity_saves_never_deadlocks(db: Db) {
             let mut current = name("alpha");
             for round in 0..12 {
                 let next = name(if round % 2 == 0 { "beta" } else { "alpha" });
-                match corlith_kernel::bundle_rename::rename_bundle(
+                match corlith_kernel::subtype_rename::rename_subtype(
                     &ctx,
                     &Actor::operator(),
                     &content,
@@ -370,7 +370,7 @@ async fn v5_a_bundle_rename_beside_entity_saves_never_deadlocks(db: Db) {
                 if let Err(error) = outcome {
                     failures.push(error);
                 }
-                // Also a save in another bundle: it must never wait on the rename.
+                // Also a save in another subtype: it must never wait on the rename.
                 if let Err(error) = ctx
                     .entities
                     .create(article("beside"), RevisionMeta::default())
@@ -392,7 +392,7 @@ async fn v5_a_bundle_rename_beside_entity_saves_never_deadlocks(db: Db) {
     let failures = tokio::time::timeout(Duration::from_secs(120), everything)
         .await
         .expect("V5: the rename and the saves never finished (deadlock)");
-    // A save that loses the race to the rename may be told the entity or bundle changed
+    // A save that loses the race to the rename may be told the entity or subtype changed
     // (a conflict or not found); a storage error is a database deadlock abort or a timeout.
     let storage: Vec<&Error> = failures
         .iter()
@@ -407,7 +407,7 @@ async fn v5_a_bundle_rename_beside_entity_saves_never_deadlocks(db: Db) {
 // ---------------------------------------------------------------------------------------
 // V7
 
-/// A module on a non-content entity type that hides entities by a bundle-scoped hook.
+/// A module on a non-content entity type that hides entities by a subtype-scoped hook.
 struct Memos;
 
 impl Module for Memos {
@@ -437,7 +437,7 @@ impl Module for Memos {
 /// V7 exploit: any non-kernel provider of an `access`, `load` or `restrict_query` hook, at
 /// any scope for any entity type, turns page caching off.
 #[corlith_db::test]
-async fn v7_a_bundle_scoped_read_hook_on_any_type_bypasses_the_page_cache(db: Db) {
+async fn v7_a_subtype_scoped_read_hook_on_any_type_bypasses_the_page_cache(db: Db) {
     let app = AppBuilder::testing(db)
         .module(Memos)
         .build()
@@ -450,7 +450,7 @@ async fn v7_a_bundle_scoped_read_hook_on_any_type_bypasses_the_page_cache(db: Db
         reason
             .as_deref()
             .is_some_and(|reason| reason.contains("memos")),
-        "V7: a bundle-scoped access hook of a module on another entity type did not bypass the page cache: {reason:?}"
+        "V7: a subtype-scoped access hook of a module on another entity type did not bypass the page cache: {reason:?}"
     );
     // The rule holds for the other two hooks and every scope, per request.
     for hook in [

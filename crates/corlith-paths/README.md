@@ -15,7 +15,7 @@ the admin. *Written, awaiting independent verification.*
 | `redirect` | statuses (301, 302, 307, 308) and the loop and chain walk (`MAX_HOPS`) |
 | `menu` | menu documents (bounded depth and size, checked targets, cleaned titles) and the active trail |
 | `sitemap`, `robots` | the sitemaps protocol with escaping (50 000 URLs a page); `robots.txt` checks and a safe default |
-| `config` | what is configuration (`paths.settings`, `paths.pattern.<type>.<bundle>`, `menu.<name>`: exported and imported) and what is content (aliases, redirects, per-item metadata: never exported) |
+| `config` | what is configuration (`paths.settings`, `paths.pattern.<type>.<subtype>`, `menu.<name>`: exported and imported) and what is content (aliases, redirects, per-item metadata: never exported) |
 | `schema`, `store` | the `path_aliases`, `path_redirects` and `page_metadata` tables (schema DSL, all four databases) and the rules every write keeps: one alias per item and language slot (`und` until translations exist), suffixes on collision, a redirect left behind when an alias changes (to the item, so no chains), no redirect on an alias's path, loops and long chains refused |
 
 Writes take the caller's transaction, so the kernel records the cache invalidation (and,

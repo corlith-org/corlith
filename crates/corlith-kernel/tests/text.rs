@@ -11,7 +11,7 @@ use corlith_auth::{NewRole, NewUser, Principal, User};
 use corlith_core::{Error, HookBus, MachineName, handler_fn};
 use corlith_db::Db;
 use corlith_entity::{
-    Bundle, Cardinality, EntityData, FieldDefinition, FormattedText, NewEntity, RevisionMeta,
+    Cardinality, EntityData, FieldDefinition, FormattedText, NewEntity, RevisionMeta, Subtype,
 };
 use corlith_kernel::config_transfer::Documents;
 use corlith_kernel::governance::{self, Actor, AuditQuery, audit_log};
@@ -89,9 +89,9 @@ async fn principal(ctx: &AppContext, user: &User) -> Principal {
         .expect("principal")
 }
 
-/// A `note` bundle with a single `body` and a multi-valued `extra` formatted-text field.
+/// A `note` subtype with a single `body` and a multi-valued `extra` formatted-text field.
 async fn notes(ctx: &AppContext) {
-    let bundle = Bundle::new(name("content"), name("note"), "Note")
+    let subtype = Subtype::new(name("content"), name("note"), "Note")
         .with_field(FieldDefinition::new(
             name("body"),
             "Body",
@@ -102,9 +102,9 @@ async fn notes(ctx: &AppContext) {
                 .cardinality(Cardinality::Unlimited),
         );
     ctx.entity_access
-        .create_bundle(&Actor::operator(), bundle)
+        .create_subtype(&Actor::operator(), subtype)
         .await
-        .expect("bundle");
+        .expect("subtype");
 }
 
 const NOTE_PERMISSIONS: [&str; 2] = ["content.note.create", "content.note.edit_any"];

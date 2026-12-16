@@ -17,7 +17,7 @@
 //!   front of the database) and [`NullBackend`]. [`CacheSettings`] builds one.
 //! * [`CacheMetadata`] bubbles tags, [`Context`]s and max-age up through rendered
 //!   fragments and derives cache keys and HTTP headers from them.
-//! * [`invalidation`] maps entity and bundle hooks to tag invalidations.
+//! * [`invalidation`] maps entity and subtype hooks to tag invalidations.
 //!
 //! # Invalidation across instances
 //!

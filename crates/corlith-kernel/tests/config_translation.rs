@@ -11,7 +11,7 @@ use corlith_core::{Error, MachineName, ValidationErrors};
 use corlith_db::Db;
 use corlith_entity::config_translation::pointer;
 use corlith_entity::{
-    Bundle, ConfigSchema, FieldDefinition, FormattedText, Members, TranslatableText,
+    ConfigSchema, FieldDefinition, FormattedText, Members, Subtype, TranslatableText,
     overlay_document,
 };
 use corlith_kernel::config_transfer::{Documents, export_documents};
@@ -152,14 +152,14 @@ async fn site(ctx: &AppContext) {
         .expect("languages");
     ctx.save_site(corlith_kernel::SiteConfig {
         name: "Harbour News".into(),
-        front_page_bundle: String::new(),
+        front_page_subtype: String::new(),
     })
     .await
     .expect("site");
     ctx.entity_access
-        .create_bundle(
+        .create_subtype(
             &Actor::operator(),
-            Bundle::new(name("content"), name("report"), "Article")
+            Subtype::new(name("content"), name("report"), "Article")
                 .with_field(
                     FieldDefinition::new(name("body"), "Body", name("long_text"))
                         .description("What the article says"),
@@ -167,7 +167,7 @@ async fn site(ctx: &AppContext) {
                 .with_field(FieldDefinition::new(name("teaser"), "Teaser", name("text"))),
         )
         .await
-        .expect("bundle");
+        .expect("subtype");
     corlith_kernel::paths::create_menu(ctx, &Actor::operator(), "nav", "Navigation")
         .await
         .expect("menu");
@@ -201,7 +201,7 @@ async fn site(ctx: &AppContext) {
         &Actor::operator(),
         serde_json::from_value(json!({
                 "name": "news", "label": "News", "description": "Every article",
-                "entity_type": "content", "bundles": ["report"],
+                "entity_type": "content", "subtypes": ["report"],
                 "criteria": { "match": "all", "items": [
                     { "kind": "condition", "on": "title", "op": "contains", "value": "harbour" }
                 ] },
@@ -228,7 +228,7 @@ async fn site(ctx: &AppContext) {
                 ],
                 "start": "draft",
                 "moves": [ { "name": "publish", "label": "Publish", "from": ["draft"], "to": "live" } ],
-                "bundles": []
+                "subtypes": []
             }),
         )
         .await
@@ -286,9 +286,9 @@ async fn with_changes(ctx: &AppContext, changes: &[(&str, Option<Value>)]) -> Do
 fn structural_keys() -> Vec<(&'static str, &'static str, &'static str)> {
     vec![
         // A field type, a required flag, an entity type: structure.
-        ("bundle.content.report", "fields.body.field_type", "json"),
-        ("bundle.content.report", "fields.body.required", "true"),
-        ("bundle.content.report", "entity_type", "user"),
+        ("subtype.content.report", "fields.body.field_type", "json"),
+        ("subtype.content.report", "fields.body.required", "true"),
+        ("subtype.content.report", "entity_type", "user"),
         // A path, a URL, a link target: where visitors go.
         ("menu.nav", "links.home.target.path", "/admin"),
         ("menu.nav", "links.docs.target.url", "https://evil.example"),
@@ -410,7 +410,7 @@ async fn a_stage_set_overlay_changes_labels_only_and_no_moves_meaning(db: Db) {
         "stages.live.live",
         "stages.live.name",
         "start",
-        "bundles",
+        "subtypes",
     ] {
         let errors = refused_as_invalid(
             configuration::save(
@@ -568,7 +568,7 @@ async fn an_overlay_stored_directly_changes_only_text_when_read(db: Db) {
         .or_default()
         .insert("links.home.title".into(), json!("Acc\u{202e}ueil"));
     hostile
-        .entry("bundle.content.report")
+        .entry("subtype.content.report")
         .or_default()
         .insert("label".into(), json!("Two\nlines"));
     for (document, map) in &hostile {
@@ -757,11 +757,11 @@ impl ConfigSchema for NoticeSchema {
         ValidationErrors::new()
     }
 
-    fn rename_bundle(
+    fn rename_subtype(
         &self,
         _name: &str,
         _data: &Value,
-        _rename: &corlith_entity::BundleRename,
+        _rename: &corlith_entity::SubtypeRename,
     ) -> Option<(String, Value)> {
         None
     }
@@ -875,7 +875,7 @@ async fn overlays_are_saved_through_the_gate_and_audited(db: Db) {
         ctx,
         &claire,
         "fr",
-        "bundle.content.report",
+        "subtype.content.report",
         texts(&[
             ("label", " Article (fr) "),
             ("fields.body.label", "Corps"),
@@ -885,7 +885,7 @@ async fn overlays_are_saved_through_the_gate_and_audited(db: Db) {
     .await
     .expect("saved");
     assert_eq!(
-        stored(ctx, "fr", "bundle.content.report").await,
+        stored(ctx, "fr", "subtype.content.report").await,
         // Each text with the original it translates (seventeenth review H7).
         Some(json!({
             "texts": { "fields.body.label": "Corps", "label": "Article (fr)" },
@@ -904,10 +904,16 @@ async fn overlays_are_saved_through_the_gate_and_audited(db: Db) {
     .expect("audit");
     assert_eq!(records.total, 1);
     // No text left: the overlay is removed.
-    configuration::save(ctx, &claire, "fr", "bundle.content.report", BTreeMap::new())
-        .await
-        .expect("removed");
-    assert_eq!(stored(ctx, "fr", "bundle.content.report").await, None);
+    configuration::save(
+        ctx,
+        &claire,
+        "fr",
+        "subtype.content.report",
+        BTreeMap::new(),
+    )
+    .await
+    .expect("removed");
+    assert_eq!(stored(ctx, "fr", "subtype.content.report").await, None);
     // Not into the site language, nor a language the site does not have.
     for code in ["en", "it"] {
         let errors = refused_as_invalid(
@@ -1000,26 +1006,21 @@ async fn overlays_export_and_import_with_the_configuration(db: Db) {
         }))
     );
     // What was exported imports again (a dry run and the import itself), and an import with a
-    // new text stores it.
+    // new text stores it. Every imported text names the original it translates (nineteenth
+    // review K2).
     let documents = with_changes(ctx, &[]).await;
     governance::import_config(ctx, &Actor::operator(), documents, true)
         .await
         .expect("dry run");
-    let documents = with_changes(
-        ctx,
-        &[(
-            overlay.as_str(),
-            Some(json!({ "texts": { "label": "Menu", "links.home.title": "Accueil" } })),
-        )],
-    )
-    .await;
+    let imported = json!({
+        "texts": { "label": "Menu", "links.home.title": "Accueil" },
+        "of": { "label": { "text": "Navigation" }, "links.home.title": { "text": "Home" } }
+    });
+    let documents = with_changes(ctx, &[(overlay.as_str(), Some(imported.clone()))]).await;
     governance::import_config(ctx, &Actor::operator(), documents, false)
         .await
         .expect("imported");
-    assert_eq!(
-        stored(ctx, "fr", "menu.nav").await,
-        Some(json!({ "texts": { "label": "Menu", "links.home.title": "Accueil" } }))
-    );
+    assert_eq!(stored(ctx, "fr", "menu.nav").await, Some(imported));
     // An import that leaves the overlay out deletes it (the operator administers it).
     let documents = with_changes(ctx, &[(overlay.as_str(), None)]).await;
     governance::import_config(ctx, &Actor::operator(), documents, false)
@@ -1051,7 +1052,7 @@ async fn every_family_is_shown_in_the_request_language(db: Db) {
         ctx,
         &op,
         "fr",
-        "bundle.content.report",
+        "subtype.content.report",
         texts(&[
             ("label", "Article (fr)"),
             ("fields.teaser.label", "Accroche"),
@@ -1059,7 +1060,7 @@ async fn every_family_is_shown_in_the_request_language(db: Db) {
         ]),
     )
     .await
-    .expect("bundle");
+    .expect("subtype");
     configuration::save(
         ctx,
         &op,
@@ -1104,10 +1105,10 @@ async fn every_family_is_shown_in_the_request_language(db: Db) {
     );
     // The content type, as shown and as stored.
     let article = ctx
-        .bundles
+        .subtypes
         .get_in(&name("content"), &name("report"), Some("fr"))
         .await
-        .expect("bundle");
+        .expect("subtype");
     assert_eq!(article.label, "Article (fr)");
     assert_eq!(article.field("teaser").expect("teaser").label, "Accroche");
     assert_eq!(article.field("body").expect("body").label, "Body");
@@ -1115,12 +1116,12 @@ async fn every_family_is_shown_in_the_request_language(db: Db) {
         article.field("body").expect("body").description,
         "Ce que dit l'article"
     );
-    let stored_bundle = ctx
-        .bundles
+    let stored_subtype = ctx
+        .subtypes
         .get(&name("content"), &name("report"))
         .await
-        .expect("bundle");
-    assert_eq!(stored_bundle.label, "Article");
+        .expect("subtype");
+    assert_eq!(stored_subtype.label, "Article");
     // A listing's text, and the shown fields' labels, through its description.
     let listing = corlith_kernel::listings::get(ctx, "news")
         .await
@@ -1171,7 +1172,7 @@ async fn labels_reach_render_trees_and_entry_forms(db: Db) {
         ctx,
         &Actor::operator(),
         "fr",
-        "bundle.content.report",
+        "subtype.content.report",
         texts(&[
             ("fields.teaser.label", "Accroche"),
             ("fields.body.description", "Le corps"),
@@ -1179,11 +1180,11 @@ async fn labels_reach_render_trees_and_entry_forms(db: Db) {
     )
     .await
     .expect("saved");
-    let bundle = ctx
-        .bundles
+    let subtype = ctx
+        .subtypes
         .get(&name("content"), &name("report"))
         .await
-        .expect("bundle");
+        .expect("subtype");
     let admin = ctx
         .access
         .principal_for(Some(user(ctx, "root", &[]).await.id))
@@ -1191,7 +1192,7 @@ async fn labels_reach_render_trees_and_entry_forms(db: Db) {
         .expect("principal");
     let mut root = admin.clone();
     root.is_admin = true;
-    let offer = in_language("fr", ctx.display.offer(&root, &bundle, None, "default"))
+    let offer = in_language("fr", ctx.display.offer(&root, &subtype, None, "default"))
         .await
         .expect("offer");
     let offered = serde_json::to_value(offer.items()).expect("json");
@@ -1202,13 +1203,13 @@ async fn labels_reach_render_trees_and_entry_forms(db: Db) {
         .find(|item| item["key"] == "field:teaser")
         .expect("teaser");
     assert_eq!(teaser["label"], "Accroche");
-    let english = in_language("en", ctx.display.offer(&root, &bundle, None, "default"))
+    let english = in_language("en", ctx.display.offer(&root, &subtype, None, "default"))
         .await
         .expect("offer");
     let english = serde_json::to_value(english.items()).expect("json");
     assert!(english.to_string().contains("\"Teaser\""), "{english}");
-    // The bundle handed to the form is unchanged: nothing localized is saved.
-    assert_eq!(bundle.field("teaser").expect("teaser").label, "Teaser");
+    // The subtype handed to the form is unchanged: nothing localized is saved.
+    assert_eq!(subtype.field("teaser").expect("teaser").label, "Teaser");
 }
 
 // ---------------------------------------------------------------------------------------
@@ -1320,4 +1321,166 @@ async fn cached_text_varies_by_language_and_follows_changes(db: Db) {
         .await
         .expect("removed");
     assert_eq!(link(&menus_in("fr").await, "home")["title"], "Home");
+}
+
+// ---------------------------------------------------------------------------------------
+// Nineteenth review K2 (and the seventeenth's H7 and H12, untested until now)
+// ---------------------------------------------------------------------------------------
+
+/// `notice.basic`, a document with a formatted body in `basic`, and its French translation
+/// saved by a translator who may use `basic`.
+async fn translated_notice(ctx: &AppContext) -> Actor {
+    site(ctx).await;
+    let claire = french_translator(ctx).await;
+    ctx.config.register_schema(Arc::new(NoticeSchema));
+    ctx.config
+        .set(
+            "notice.basic",
+            &json!({ "title": "Notice", "body": { "value": "<p>Hello</p>", "format": "basic" } }),
+        )
+        .await
+        .expect("original");
+    configuration::save(
+        ctx,
+        &claire,
+        "fr",
+        "notice.basic",
+        texts(&[("body", "<p>Bonjour</p>")]),
+    )
+    .await
+    .expect("translated");
+    claire
+}
+
+async fn french_body(ctx: &AppContext) -> String {
+    let shown = ctx
+        .config
+        .get_in("notice.basic", Some("fr"))
+        .await
+        .expect("read")
+        .expect("shown");
+    shown["body"]["value"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned()
+}
+
+/// H12: a translation made under one format applied unfiltered once an administrator moved
+/// its original to a wider one. It translates the original as it was, format included.
+#[corlith_db::test]
+async fn h12_a_translation_does_not_follow_its_original_into_a_wider_format(db: Db) {
+    let app = app(db).await;
+    let ctx = app.context();
+    translated_notice(ctx).await;
+    assert_eq!(french_body(ctx).await, "<p>Bonjour</p>");
+    ctx.config
+        .set(
+            "notice.basic",
+            &json!({ "title": "Notice", "body": { "value": "<p>Hello</p>", "format": "rich" } }),
+        )
+        .await
+        .expect("the original moves to a wider format");
+    assert_eq!(french_body(ctx).await, "<p>Hello</p>");
+}
+
+/// K2 (latent H12). Exploit: a translator imports a translation recorded against a future,
+/// wider format of the original; it is inert until an administrator moves the original to that
+/// format, then applies unfiltered. A text whose recorded original is not the original the
+/// store holds is left out of the import.
+#[corlith_db::test]
+async fn an_imported_overlay_is_recorded_against_the_original_it_was_imported_for(db: Db) {
+    let app = app(db).await;
+    let ctx = app.context();
+    translated_notice(ctx).await;
+    let overlay = overlay_document("fr", "notice.basic");
+    let forged = json!({
+        "texts": { "title": "Avis", "body": "<p>Plus tard</p><script>alert(1)</script>" },
+        "of": {
+            "title": { "text": "Notice" },
+            "body": { "text": "<p>Hello</p>", "format": "rich" }
+        }
+    });
+    let documents = with_changes(ctx, &[(overlay.as_str(), Some(forged))]).await;
+    governance::import_config(ctx, &Actor::operator(), documents, false)
+        .await
+        .expect("imported");
+    assert_eq!(
+        stored(ctx, "fr", "notice.basic").await,
+        Some(json!({ "texts": { "title": "Avis" }, "of": { "title": { "text": "Notice" } } })),
+        "only the text recorded against the original the store holds is kept"
+    );
+    ctx.config
+        .set(
+            "notice.basic",
+            &json!({ "title": "Notice", "body": { "value": "<p>Hello</p>", "format": "rich" } }),
+        )
+        .await
+        .expect("the original moves to the forged format");
+    assert_eq!(french_body(ctx).await, "<p>Hello</p>");
+}
+
+/// K2. Exploit: a translator imports a translation with no record of its original; it applies
+/// whatever the original later becomes (a menu link's new title and target included). An
+/// import must say which original every text translates.
+#[corlith_db::test]
+async fn an_imported_translation_without_its_record_is_refused(db: Db) {
+    let app = app(db).await;
+    let ctx = app.context();
+    translated_notice(ctx).await;
+    let overlay = overlay_document("fr", "notice.basic");
+    let documents = with_changes(
+        ctx,
+        &[(
+            overlay.as_str(),
+            Some(json!({ "texts": { "title": "Avis pour toujours" } })),
+        )],
+    )
+    .await;
+    let refused = governance::import_config(ctx, &Actor::operator(), documents, false).await;
+    match refused {
+        Err(Error::Validation(errors)) => {
+            assert!(errors.to_string().contains("title"), "{errors}");
+        }
+        other => panic!("refused: {other:?}"),
+    }
+    assert_eq!(
+        stored(ctx, "fr", "notice.basic").await,
+        Some(json!({
+            "texts": { "body": "<p>Bonjour</p>" },
+            "of": { "body": { "text": "<p>Hello</p>", "format": "basic" } }
+        })),
+        "nothing was imported"
+    );
+}
+
+/// H7, K2. Exploit: a translation its original left behind (written before translations went
+/// with their originals) is adopted by the document a subtype rename moves onto its name. It is
+/// deleted instead.
+#[corlith_db::test]
+async fn a_rename_does_not_adopt_an_orphaned_translation(db: Db) {
+    let app = app(db).await;
+    let ctx = app.context();
+    site(ctx).await;
+    let orphan = overlay_document("fr", "subtype.content.news");
+    ctx.config
+        .set(&orphan, &json!({ "texts": { "label": "Rumeurs" } }))
+        .await
+        .expect("an orphan from before");
+    corlith_kernel::subtype_rename::rename_subtype(
+        ctx,
+        &Actor::operator(),
+        &name("content"),
+        &name("report"),
+        name("news"),
+    )
+    .await
+    .expect("renamed");
+    assert_eq!(stored(ctx, "fr", "subtype.content.news").await, None);
+    let shown = ctx
+        .config
+        .get_in("subtype.content.news", Some("fr"))
+        .await
+        .expect("read")
+        .expect("the renamed subtype");
+    assert_eq!(shown["label"], "Article");
 }

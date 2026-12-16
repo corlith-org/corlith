@@ -1,6 +1,6 @@
 import AxeBuilder from "@axe-core/playwright";
 import type { Browser, Page, TestInfo } from "@playwright/test";
-import { createBundle, expect, login, logout, submit, test, unique } from "./support";
+import { createSubtype, expect, login, logout, submit, test, unique } from "./support";
 
 /**
  * Review stages: an administrator defines a stage set (draft, in review, published — live —
@@ -13,11 +13,11 @@ import { createBundle, expect, login, logout, submit, test, unique } from "./sup
 const token = unique("s").slice(2).replace(/[^a-z0-9]/g, "");
 const setName = `review_${token}`;
 const setLabel = `Review ${token}`;
-const bundleLabel = `Reviewed ${token}`;
+const subtypeLabel = `Reviewed ${token}`;
 const title = `Staged ${token}`;
 const reviewer = `reviewer_${token}`;
 const PASSWORD = "e2e-password-0123456789";
-let bundle = "";
+let subtype = "";
 let id = "";
 
 const editUrl = () => `/admin/content/content/${id}/edit`;
@@ -42,7 +42,7 @@ async function save(page: Page): Promise<void> {
 test.describe.serial("review stages", () => {
   test("an administrator defines a stage set for a content type", async ({ page }) => {
     await login(page);
-    bundle = await createBundle(page, bundleLabel);
+    subtype = await createSubtype(page, subtypeLabel);
 
     // A second account to review (the own-work rule keeps the author from publishing).
     await page.goto("/admin/people/new");
@@ -85,7 +85,7 @@ test.describe.serial("review stages", () => {
     await submitMove.getByRole("group", { name: "From" }).getByRole("checkbox", { name: "Draft" }).check();
     await submitMove.getByRole("combobox", { name: "To" }).selectOption("in_review");
 
-    await page.getByRole("group", { name: "Content types" }).getByRole("checkbox", { name: bundleLabel, exact: true }).check();
+    await page.getByRole("group", { name: "Content types" }).getByRole("checkbox", { name: subtypeLabel, exact: true }).check();
 
     const results = await new AxeBuilder({ page }).analyze();
     expect(results.violations).toEqual([]);
@@ -104,14 +104,14 @@ test.describe.serial("review stages", () => {
 
   test("the author submits an item: it stays unpublished, and they may not publish it themselves", async ({ page, browser }, testInfo) => {
     await login(page);
-    await page.goto(`/admin/content/content/new/${bundle}`);
+    await page.goto(`/admin/content/content/new/${subtype}`);
     // The stage decides whether the item is published: no Published checkbox.
     await expect(page.getByRole("checkbox", { name: "Published" })).toHaveCount(0);
     await expect(page.getByRole("region", { name: "Review stage" })).toContainText("A new item begins in Draft");
     await page.getByLabel("Title", { exact: true }).fill(title);
     await save(page);
 
-    await page.goto(`/admin/content/content?bundle=${bundle}`);
+    await page.goto(`/admin/content/content?subtype=${subtype}`);
     await page.getByRole("link", { name: title, exact: true }).click();
     await page.waitForURL(/\/admin\/content\/content\/[^/]+\/edit$/);
     id = /\/admin\/content\/content\/([^/]+)\/edit/.exec(page.url())?.[1] ?? "";
@@ -134,10 +134,10 @@ test.describe.serial("review stages", () => {
     expect(await visitorStatus(browser, testInfo)).toBe(404);
 
     // The content list filters by stage.
-    await page.goto(`/admin/content/content?bundle=${bundle}&stage=in_review`);
+    await page.goto(`/admin/content/content?subtype=${subtype}&stage=in_review`);
     await expect(page.getByRole("combobox", { name: "Stage" })).toHaveValue("in_review");
     await expect(page.getByRole("link", { name: title, exact: true })).toBeVisible();
-    await page.goto(`/admin/content/content?bundle=${bundle}&stage=draft`);
+    await page.goto(`/admin/content/content?subtype=${subtype}&stage=draft`);
     await expect(page.getByRole("link", { name: title, exact: true })).toHaveCount(0);
     await logout(page);
   });

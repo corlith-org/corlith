@@ -10,8 +10,8 @@
 //! * Reads outside a transaction see committed data.
 //! * A transaction's locks last until [`EntityTransaction::commit`] or until it is dropped,
 //!   which rolls back.
-//! * `lock_bundle` and `lock_targets` take shared locks (concurrent savers do not block each
-//!   other, deleters and bundle changes wait); `lock_for_delete` takes exclusive locks in
+//! * `lock_subtype` and `lock_targets` take shared locks (concurrent savers do not block each
+//!   other, deleters and subtype changes wait); `lock_for_delete` takes exclusive locks in
 //!   ascending id order so concurrent deletes cannot deadlock each other.
 //! * Deleting an entity removes its revisions and the index rows it is the source of.
 
@@ -47,7 +47,7 @@ pub trait EntityStorage: Send + Sync + Debug {
     async fn revision(&self, revision_id: Uuid) -> Result<Option<Revision>>;
     /// Run a query exactly as given (restrictions included).
     async fn query(&self, query: &EntityQuery) -> Result<Page<Entity>>;
-    /// Type and bundle of those of `ids` that exist.
+    /// Type and subtype of those of `ids` that exist.
     async fn kinds(&self, ids: &[Uuid]) -> Result<BTreeMap<Uuid, EntityKind>>;
     /// Index rows pointing at any of `ids`, ordered by target, source, field and delta.
     async fn references_to(&self, ids: &[Uuid]) -> Result<Vec<Referrer>>;
@@ -59,11 +59,11 @@ pub trait EntityStorage: Send + Sync + Debug {
 /// One write transaction. Dropping it without committing rolls it back.
 #[async_trait]
 pub trait EntityTransaction: Send {
-    /// Share-lock the stored document of a bundle and return it (`None` if absent).
-    async fn lock_bundle(
+    /// Share-lock the stored document of a subtype and return it (`None` if absent).
+    async fn lock_subtype(
         &mut self,
         entity_type: &MachineName,
-        bundle: &MachineName,
+        subtype: &MachineName,
     ) -> Result<Option<Value>>;
     /// Share-lock those of `ids` that exist and return their kinds.
     async fn lock_targets(&mut self, ids: &[Uuid]) -> Result<BTreeMap<Uuid, EntityKind>>;
@@ -136,6 +136,24 @@ const INSERT_CHUNK: usize = 500;
 pub struct DbEntityStorage {
     db: Db,
     marker: Option<Arc<UpdateStatement>>,
+    before_commit: Option<Arc<dyn BeforeCommit>>,
+}
+
+/// An entity a write transaction wrote: its id and the revision it now shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Written {
+    pub entity_id: Uuid,
+    pub revision_id: Uuid,
+}
+
+/// Work of the module that owns the entities a storage writes, run in each of its write
+/// transactions after the entity writes and before the commit marker
+/// ([`DbEntityStorage::with_before_commit`]): what it records commits with the entities, or
+/// not at all.
+#[async_trait]
+pub trait BeforeCommit: Send + Sync + Debug {
+    /// Run in `tx`, which wrote `written` (in order). An error rolls everything back.
+    async fn run(&self, tx: &mut Tx, written: &[Written]) -> Result<()>;
 }
 
 impl DbEntityStorage {
@@ -144,7 +162,16 @@ impl DbEntityStorage {
         Self {
             db: db.into(),
             marker: None,
+            before_commit: None,
         }
+    }
+
+    /// Run `work` in every write transaction that wrote an entity, after the writes and before
+    /// the commit marker.
+    #[must_use]
+    pub fn with_before_commit(mut self, work: Arc<dyn BeforeCommit>) -> Self {
+        self.before_commit = Some(work);
+        self
     }
 
     /// Run `statement` in every write transaction, just before it commits: whatever it
@@ -162,12 +189,12 @@ type KindRow = (Uuid, String, String);
 
 fn kinds_from_rows(rows: Vec<KindRow>) -> Result<BTreeMap<Uuid, EntityKind>> {
     rows.into_iter()
-        .map(|(id, entity_type, bundle)| {
+        .map(|(id, entity_type, subtype)| {
             Ok((
                 id,
                 EntityKind {
                     entity_type: stored_name(entity_type, "entity_type")?,
-                    bundle: stored_name(bundle, "bundle")?,
+                    subtype: stored_name(subtype, "subtype")?,
                 },
             ))
         })
@@ -176,7 +203,7 @@ fn kinds_from_rows(rows: Vec<KindRow>) -> Result<BTreeMap<Uuid, EntityKind>> {
 
 fn kinds_statement(ids: &[Uuid]) -> SelectStatement {
     Query::select()
-        .columns(["id", "entity_type", "bundle"])
+        .columns(["id", "entity_type", "subtype"])
         .from("entities")
         .and_where(Expr::col("id").is_in(ids.iter().copied()))
         .order_by("id", Order::Asc)
@@ -200,7 +227,7 @@ fn references_statement(table: &'static str, ids: &[Uuid]) -> SelectStatement {
             ("r", "delta"),
             ("r", "target_id"),
         ])
-        .columns([(E, "entity_type"), (E, "bundle")])
+        .columns([(E, "entity_type"), (E, "subtype")])
         .from_as(table, "r")
         .join_as(
             JoinType::InnerJoin,
@@ -219,11 +246,11 @@ fn references_statement(table: &'static str, ids: &[Uuid]) -> SelectStatement {
 fn referrers_from_rows(rows: Vec<ReferrerRow>, pending: bool) -> Result<Vec<Referrer>> {
     rows.into_iter()
         .map(
-            |(source_id, field, delta, target_id, entity_type, bundle)| {
+            |(source_id, field, delta, target_id, entity_type, subtype)| {
                 Ok(Referrer {
                     source_id,
                     entity_type: stored_name(entity_type, "entity_type")?,
-                    bundle: stored_name(bundle, "bundle")?,
+                    subtype: stored_name(subtype, "subtype")?,
                     field: stored_name(field, "field_name")?,
                     delta: u32::try_from(delta)
                         .map_err(|_| Error::storage("corrupt `delta` in entity_references"))?,
@@ -314,6 +341,8 @@ impl EntityStorage for DbEntityStorage {
         Ok(Box::new(DbEntityTransaction {
             tx: self.db.begin_write().await?,
             marker: self.marker.clone(),
+            before_commit: self.before_commit.clone(),
+            written: Vec::new(),
         }))
     }
 }
@@ -321,6 +350,8 @@ impl EntityStorage for DbEntityStorage {
 struct DbEntityTransaction {
     tx: Tx,
     marker: Option<Arc<UpdateStatement>>,
+    before_commit: Option<Arc<dyn BeforeCommit>>,
+    written: Vec<Written>,
 }
 
 impl DbEntityTransaction {
@@ -376,14 +407,15 @@ impl DbEntityTransaction {
 
 #[async_trait]
 impl EntityTransaction for DbEntityTransaction {
-    async fn lock_bundle(
+    async fn lock_subtype(
         &mut self,
         entity_type: &MachineName,
-        bundle: &MachineName,
+        subtype: &MachineName,
     ) -> Result<Option<Value>> {
-        let statement = crate::config::select_one(&crate::Bundle::config_name(entity_type, bundle))
-            .lock_shared()
-            .to_owned();
+        let statement =
+            crate::config::select_one(&crate::Subtype::config_name(entity_type, subtype))
+                .lock_shared()
+                .to_owned();
         Ok(self
             .tx
             .fetch_optional::<(Json<Value>,)>(&statement)
@@ -417,6 +449,10 @@ impl EntityTransaction for DbEntityTransaction {
         self.tx
             .execute(&entity::insert_revision(entity, meta, None)?)
             .await?;
+        self.written.push(Written {
+            entity_id: entity.id,
+            revision_id: entity.revision_id,
+        });
         self.insert_in("entity_references", entity.id, references)
             .await
     }
@@ -444,6 +480,10 @@ impl EntityTransaction for DbEntityTransaction {
                 Some(expected_revision),
             )?)
             .await?;
+        self.written.push(Written {
+            entity_id: entity.id,
+            revision_id: entity.revision_id,
+        });
         self.replace_references(entity.id, references).await?;
         Ok(true)
     }
@@ -466,6 +506,10 @@ impl EntityTransaction for DbEntityTransaction {
         self.tx
             .execute(&entity::insert_revision(entity, meta, Some(pending))?)
             .await?;
+        self.written.push(Written {
+            entity_id: entity.id,
+            revision_id: entity.revision_id,
+        });
         self.replace_references(entity.id, references).await?;
         self.replace_in("entity_pending_references", entity.id, &[])
             .await?;
@@ -547,6 +591,13 @@ impl EntityTransaction for DbEntityTransaction {
     }
 
     async fn commit(mut self: Box<Self>) -> Result<()> {
+        if let Some(work) = &self.before_commit
+            && !self.written.is_empty()
+        {
+            let work = Arc::clone(work);
+            let written = std::mem::take(&mut self.written);
+            work.run(&mut self.tx, &written).await?;
+        }
         // A transaction nested in an enclosing one (a `Scope`: the authority gate's) leaves the
         // marker to the enclosing transaction's owner, who runs it as the last write before
         // its own commit. Running it here would hold the marker's row from the middle of that

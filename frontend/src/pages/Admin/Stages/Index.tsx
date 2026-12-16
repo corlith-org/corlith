@@ -62,7 +62,7 @@ export default function StagesIndex({ sets, max_sets }: StagesIndexProps) {
               </ol>
             ),
           },
-          { key: "bundles", header: t("admin-stages-bundles"), render: (row) => (row.bundles.length === 0 ? STAGES_TEXT.none : row.bundles.join(", ")) },
+          { key: "subtypes", header: t("admin-stages-subtypes"), render: (row) => (row.subtypes.length === 0 ? STAGES_TEXT.none : row.subtypes.join(", ")) },
           { key: "moves", header: t("admin-stages-moves"), render: (row) => STAGES_TEXT.moves(row.moves.length) },
           {
             key: "actions",

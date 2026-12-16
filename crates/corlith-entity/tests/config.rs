@@ -129,7 +129,7 @@ async fn yaml_export_import_round_trip_with_dry_run(db: Db) {
         .await
         .expect("set");
     config
-        .set("bundle.content.page", &json!({ "label": "Page" }))
+        .set("subtype.content.page", &json!({ "label": "Page" }))
         .await
         .expect("set");
 
@@ -157,9 +157,9 @@ async fn yaml_export_import_round_trip_with_dry_run(db: Db) {
         .await
         .expect("set");
     config.set("system.extra", &json!(1)).await.expect("set");
-    config.delete("bundle.content.page").await.expect("delete");
+    config.delete("subtype.content.page").await.expect("delete");
     let expected = ImportSummary {
-        created: vec!["bundle.content.page".into()],
+        created: vec!["subtype.content.page".into()],
         updated: vec!["system.site".into()],
         deleted: vec!["system.extra".into()],
         ..ImportSummary::default()
@@ -234,7 +234,7 @@ fn write_yaml(dir: &std::path::Path, name: &str, value: &serde_json::Value) {
 }
 
 #[corlith_db::test]
-async fn import_validates_bundles_like_the_bundle_store(db: Db) {
+async fn import_validates_subtypes_like_the_subtype_store(db: Db) {
     let f = common::fixture(db).await;
     let dir = TempDir::new();
     f.config.export_to_dir(&dir.0).await.expect("export");
@@ -242,20 +242,20 @@ async fn import_validates_bundles_like_the_bundle_store(db: Db) {
     // Several bad documents: every one is reported, keyed by file.
     write_yaml(
         &dir.0,
-        "bundle.content.broken",
+        "subtype.content.broken",
         &json!({ "entity_type": "content", "name": "broken", "label": "", "fields": [
             { "name": "x", "label": "X", "field_type": "hologram" }
         ]}),
     );
     write_yaml(
         &dir.0,
-        "bundle.content.misfiled",
+        "subtype.content.misfiled",
         &json!({ "entity_type": "content", "name": "elsewhere", "label": "M" }),
     );
-    write_yaml(&dir.0, "bundle.content.junk", &json!({ "label": 5 }));
+    write_yaml(&dir.0, "subtype.content.junk", &json!({ "label": 5 }));
     let mut article = serde_json::to_value(common::article()).expect("json");
     article["fields"][2]["field_type"] = json!("text"); // rating: integer -> text
-    write_yaml(&dir.0, "bundle.content.article", &article);
+    write_yaml(&dir.0, "subtype.content.article", &article);
     std::fs::write(dir.0.join("system.bad.yml"), "a: [unclosed").expect("write");
 
     let before = f.config.list("").await.expect("list");
@@ -266,7 +266,7 @@ async fn import_validates_bundles_like_the_bundle_store(db: Db) {
         let Err(Error::Validation(errors)) = result else {
             panic!("expected validation errors, got {result:?}");
         };
-        let broken = errors.get("bundle.content.broken");
+        let broken = errors.get("subtype.content.broken");
         assert!(broken.iter().any(|m| m == "label: is required"), "{errors}");
         assert!(
             broken
@@ -275,15 +275,15 @@ async fn import_validates_bundles_like_the_bundle_store(db: Db) {
             "{errors}"
         );
         assert!(
-            errors.get("bundle.content.misfiled")[0].starts_with("name: "),
+            errors.get("subtype.content.misfiled")[0].starts_with("name: "),
             "{errors}"
         );
         assert!(
-            errors.get("bundle.content.junk")[0].contains("is not a bundle"),
+            errors.get("subtype.content.junk")[0].contains("is not a subtype"),
             "{errors}"
         );
         assert!(
-            errors.get("bundle.content.article")[0].contains("cannot change"),
+            errors.get("subtype.content.article")[0].contains("cannot change"),
             "{errors}"
         );
         assert!(
@@ -300,8 +300,8 @@ async fn import_validates_bundles_like_the_bundle_store(db: Db) {
 }
 
 #[corlith_db::test]
-async fn import_applies_bundle_side_effects_and_events(db: Db) {
-    use corlith_entity::{BundleHook, FieldHook};
+async fn import_applies_subtype_side_effects_and_events(db: Db) {
+    use corlith_entity::{FieldHook, SubtypeHook};
 
     let f = common::fixture(db).await;
     let entity = f
@@ -310,38 +310,38 @@ async fn import_applies_bundle_side_effects_and_events(db: Db) {
     let dir = TempDir::new();
     f.config.export_to_dir(&dir.0).await.expect("export");
 
-    // Deleting a bundle that still has entities is refused, in the dry run too.
-    std::fs::remove_file(dir.0.join("bundle.content.page.yml")).expect("rm");
+    // Deleting a subtype that still has entities is refused, in the dry run too.
+    std::fs::remove_file(dir.0.join("subtype.content.page.yml")).expect("rm");
     for result in [
         f.config.diff_dir(&dir.0).await,
         f.config.import_from_dir(&dir.0).await,
     ] {
         assert!(matches!(
             result,
-            Err(Error::Validation(errors)) if errors.get("bundle.content.page")[0].contains("still has entities")
+            Err(Error::Validation(errors)) if errors.get("subtype.content.page")[0].contains("still has entities")
         ));
     }
 
-    // Dropping a field strips its values; new bundles are created; events fire after commit.
-    let created = f.record(BundleHook::Created.name());
-    let updated = f.record(BundleHook::Updated.name());
-    let deleted = f.record(BundleHook::Deleted.name());
+    // Dropping a field strips its values; new subtypes are created; events fire after commit.
+    let created = f.record(SubtypeHook::Created.name());
+    let updated = f.record(SubtypeHook::Updated.name());
+    let deleted = f.record(SubtypeHook::Deleted.name());
     let field_deleted = f.record(FieldHook::Deleted.name());
     write_yaml(
         &dir.0,
-        "bundle.content.page",
+        "subtype.content.page",
         &json!({ "entity_type": "content", "name": "page", "label": "Page" }),
     );
     write_yaml(
         &dir.0,
-        "bundle.content.event",
+        "subtype.content.event",
         &json!({ "entity_type": "content", "name": "event", "label": "Event" }),
     );
-    std::fs::remove_file(dir.0.join("bundle.term.tags.yml")).expect("rm");
+    std::fs::remove_file(dir.0.join("subtype.term.tags.yml")).expect("rm");
     let summary = f.config.import_from_dir(&dir.0).await.expect("import");
-    assert_eq!(summary.created, ["bundle.content.event"]);
-    assert_eq!(summary.updated, ["bundle.content.page"]);
-    assert_eq!(summary.deleted, ["bundle.term.tags"]);
+    assert_eq!(summary.created, ["subtype.content.event"]);
+    assert_eq!(summary.updated, ["subtype.content.page"]);
+    assert_eq!(summary.deleted, ["subtype.term.tags"]);
     assert!(
         f.entities
             .get(entity.id)
@@ -351,7 +351,7 @@ async fn import_applies_bundle_side_effects_and_events(db: Db) {
             .is_empty()
     );
     assert_eq!(
-        created.lock().expect("lock")[0]["bundle"]["name"],
+        created.lock().expect("lock")[0]["subtype"]["name"],
         json!("event")
     );
     assert_eq!(
@@ -359,7 +359,7 @@ async fn import_applies_bundle_side_effects_and_events(db: Db) {
         json!("body")
     );
     assert_eq!(
-        deleted.lock().expect("lock")[0]["bundle"]["name"],
+        deleted.lock().expect("lock")[0]["subtype"]["name"],
         json!("tags")
     );
     assert_eq!(
@@ -394,11 +394,11 @@ async fn custom_schemas_validate_their_documents(db: Db) {
             }
             errors
         }
-        fn rename_bundle(
+        fn rename_subtype(
             &self,
             _name: &str,
             _data: &serde_json::Value,
-            _rename: &corlith_entity::BundleRename,
+            _rename: &corlith_entity::SubtypeRename,
         ) -> Option<(String, serde_json::Value)> {
             None
         }

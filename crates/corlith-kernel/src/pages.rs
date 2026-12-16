@@ -6,11 +6,11 @@
 //! * **Only the closure-style writes are used** (`get_or_compute_json`, `get_or_render`): the
 //!   cache takes its invalidation snapshot itself, before the closure reads any data. The
 //!   `testing` feature (raw writes) is never enabled.
-//! * **Invalidation.** [`corlith_cache::invalidation::register`] puts the entity and bundle
+//! * **Invalidation.** [`corlith_cache::invalidation::register`] puts the entity and subtype
 //!   handlers on the hook bus (after-commit, cross-instance through the database). Changes
 //!   that must never leave a stale page record their invalidation *inside the committing
 //!   transaction* ([`corlith_cache::Cache::invalidate_in`]): every change that passes the
-//!   authority gate (accounts, roles, grants, bundles, plugins, configuration import) tags
+//!   authority gate (accounts, roles, grants, subtypes, plugins, configuration import) tags
 //!   [`AUTHORITY_TAG`] in [`crate::governance::GovernanceLock::release`], and
 //!   [`AppContext::save_site`](crate::AppContext::save_site) tags the site document.
 //!   Entity writes run in `corlith-entity`'s own transaction, which only accepts a fixed
@@ -29,7 +29,7 @@
 //! * **HTTP headers** come from the page's [`CacheMetadata`], merged with the envelope's
 //!   (which varies by user and session): never `public`, `Vary: cookie`, and `max-age`
 //!   capped by `cache.page_http_max_age_secs` (0: no HTTP cache may reuse it).
-//! * **Not cached, on purpose:** principal resolution (role grants) and bundle definitions
+//! * **Not cached, on purpose:** principal resolution (role grants) and subtype definitions
 //!   live in `corlith-auth` and `corlith-entity`, which cannot take an invalidation inside
 //!   their transactions; a stale grant is a stale revocation, so they are read every time.
 
@@ -53,7 +53,7 @@ pub use corlith_cache::{CacheMetadata, Computed, Context, Tag};
 use crate::module::Module;
 use crate::plugins::Plugins;
 
-/// The tag every cached entry depending on authority (accounts, roles, grants, bundles,
+/// The tag every cached entry depending on authority (accounts, roles, grants, subtypes,
 /// plugins, imported configuration) carries; the authority gate invalidates it inside every
 /// change's transaction.
 pub const AUTHORITY_TAG: &str = "kernel:authority";
@@ -116,7 +116,7 @@ pub fn uses_database(settings: &CacheSettings) -> bool {
     )
 }
 
-/// The cache of an application: built from `[cache]`, with the entity and bundle
+/// The cache of an application: built from `[cache]`, with the entity and subtype
 /// invalidation handlers registered on `hooks`.
 pub(crate) fn build(
     settings: &CacheSettings,
@@ -128,7 +128,7 @@ pub(crate) fn build(
     let settling = Settling::default();
     // The crate's own handlers, one per hook it listens to (`invalidation::register`).
     for (hook, handler) in corlith_cache::invalidation::hook_handlers(&cache) {
-        let handler = if hook.starts_with("bundle.") {
+        let handler = if hook.starts_with("subtype.") {
             Arc::new(Deferred {
                 handler,
                 tasks: settling.clone(),
@@ -180,7 +180,7 @@ impl Settling {
     }
 }
 
-/// Runs a handler on a task of its own. Bundle events fire inside the authority gate's
+/// Runs a handler on a task of its own. Subtype events fire inside the authority gate's
 /// transaction (its one connection is held until the change commits), where a handler that
 /// needs a connection would wait for the very transaction that is waiting for it: with a
 /// small pool, forever. The invalidation therefore runs once a connection is free; the
@@ -198,7 +198,7 @@ impl HookHandler for Deferred {
         let hook = hook.to_owned();
         self.tasks.track(tokio::spawn(async move {
             if let Err(error) = handler.call(&hook, payload).await {
-                tracing::warn!(%error, hook, "cache invalidation after a bundle change failed");
+                tracing::warn!(%error, hook, "cache invalidation after a subtype change failed");
             }
         }));
         Ok(Value::Null)
@@ -216,7 +216,7 @@ const READ_EVENTS: [&str; 5] = [
 ];
 
 /// Whether `hook` is one of those at any scope (fifth review V7): `entity.<event>`,
-/// `entity.<type>.<event>` or `entity.<type>.<bundle>.<event>`, for any entity type.
+/// `entity.<type>.<event>` or `entity.<type>.<subtype>.<event>`, for any entity type.
 fn is_read_hook(hook: &str) -> bool {
     let mut parts = hook.split('.');
     if parts.next() != Some("entity") {
@@ -373,7 +373,7 @@ impl PageCache {
         })
     }
 
-    /// Wait until the invalidations that bundle events started (on tasks of their own) have
+    /// Wait until the invalidations that subtype events started (on tasks of their own) have
     /// landed.
     pub async fn settle(&self) {
         self.settling.settle().await;

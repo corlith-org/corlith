@@ -12,7 +12,7 @@ const FRENCH = { code: "fr", name: "Français", dir: "ltr" } as const;
 const ARABIC = { code: "ar", name: "العربية", dir: "rtl" } as const;
 const ENGLISH = { code: "en", name: "English", dir: "ltr" } as const;
 
-const FAMILIES = ["bundle", "menu", "listing", "theme", "stage_set", "presentation", "entry_form", "system", "other"];
+const FAMILIES = ["subtype", "menu", "listing", "theme", "stage_set", "presentation", "entry_form", "system", "other"];
 
 const INDEX: ConfigTranslationIndexProps = {
   target: FRENCH,
@@ -22,8 +22,8 @@ const INDEX: ConfigTranslationIndexProps = {
 };
 
 const EDIT: ConfigTranslationEditProps = {
-  document: "bundle.content.article",
-  family: "bundle",
+  document: "subtype.content.article",
+  family: "subtype",
   title: "Article",
   target: FRENCH,
   languages: [FRENCH, ARABIC],
@@ -57,7 +57,7 @@ describe("Admin/ConfigTranslation/Index", () => {
     const first = rows[1] as HTMLElement;
     expect(within(first).getByText("Doc 0")).toHaveAttribute("lang", "en");
     expect(within(first).getByText("1 of 3 translated")).toBeInTheDocument();
-    expect(within(first).getByRole("link", { name: "Translate “Doc 0” into Français" })).toHaveAttribute("href", "/admin/config-translation?language=fr&document=bundle.doc0");
+    expect(within(first).getByRole("link", { name: "Translate “Doc 0” into Français" })).toHaveAttribute("href", "/admin/config-translation?language=fr&document=subtype.doc0");
   });
 
   it("chooses another language with the keyboard", async () => {
@@ -102,7 +102,7 @@ describe("Admin/ConfigTranslation/Edit", () => {
     await userEvent.click(screen.getByRole("button", { name: "Save translation" }));
     expect(put).toHaveBeenCalledWith(
       "/admin/config-translation",
-      expect.objectContaining({ language: "fr", document: "bundle.content.article", texts: { label: "Article (fr)", "fields.body.description": "Le corps", intro: "" } }),
+      expect.objectContaining({ language: "fr", document: "subtype.content.article", texts: { label: "Article (fr)", "fields.body.description": "Le corps", intro: "" } }),
       expect.anything(),
     );
   });
@@ -125,7 +125,7 @@ describe("Admin/ConfigTranslation/Edit", () => {
     render(<ConfigTranslationEdit {...EDIT} />);
     await userEvent.selectOptions(screen.getByLabelText("Language"), "ar");
     await userEvent.click(screen.getByRole("button", { name: "Show" }));
-    expect(get).toHaveBeenCalledWith("/admin/config-translation?language=ar&document=bundle.content.article");
+    expect(get).toHaveBeenCalledWith("/admin/config-translation?language=ar&document=subtype.content.article");
   });
 });
 

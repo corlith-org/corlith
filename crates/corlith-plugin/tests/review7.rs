@@ -515,8 +515,8 @@ on_both_runtimes! {
 // ---------------------------------------------------------------------------------------
 
 on_both_runtimes! {
-    /// A bundle is renamed while a disabled tenancy plugin (type-level restriction hooks), a
-    /// never-enabled plugin bound to the bundle by name, and a staged candidate that would
+    /// A subtype is renamed while a disabled tenancy plugin (type-level restriction hooks), a
+    /// never-enabled plugin bound to the subtype by name, and a staged candidate that would
     /// add a type-level hook are installed: each is noted, and enabling or approving it lists
     /// the change among what it removes; running it clears the note. A plugin that does not
     /// restrict the type is not noted, and one in force is the kernel's to refuse for.
@@ -538,15 +538,15 @@ on_both_runtimes! {
         install_enabled_by(&fixture, &manager, &spy("e", "1.0.0", &WRITE, &[ACCESS]), &fixture.key, &WRITE).await;
         install_enabled_by(&fixture, &manager, &spy("p", "1.0.0", &["kv"], &["page.props"]), &fixture.key, &["kv"]).await;
 
-        let change = "the bundle `content.secret` was renamed to `content.open`";
+        let change = "the subtype `content.secret` was renamed to `content.open`";
         let noted = manager.note_structure_change("content", "secret", change).await.expect("notes");
         let ids: Vec<String> = noted.iter().map(|binding| binding.id.to_string()).collect();
         assert_eq!(ids, ["s", "t", "u"], "{noted:?}");
         let state = |name: &str| noted.iter().find(|binding| binding.id == id(name)).map(|binding| binding.state);
         assert_eq!(state("u"), Some(corlith_plugin::BindingState::Staged));
         assert_eq!(state("t"), Some(corlith_plugin::BindingState::Disabled));
-        // Another bundle's change concerns only the type-level hooks.
-        let other = manager.note_structure_change("content", "page", "the bundle `content.page` was deleted").await.expect("notes");
+        // Another subtype's change concerns only the type-level hooks.
+        let other = manager.note_structure_change("content", "page", "the subtype `content.page` was deleted").await.expect("notes");
         let ids: Vec<String> = other.iter().map(|binding| binding.id.to_string()).collect();
         assert_eq!(ids, ["t", "u"], "{other:?}");
 

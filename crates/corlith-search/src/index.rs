@@ -39,7 +39,7 @@ pub const MAX_PAIRS: usize = 1000;
 const TERM_BATCH: usize = 200;
 
 /// What one query looks in: the rows of one entity type, in some languages (every language
-/// when `None`), of `open` bundles (matched on title and body) and `title_only` bundles.
+/// when `None`), of `open` subtypes (matched on title and body) and `title_only` subtypes.
 #[derive(Debug, Clone, Copy)]
 pub struct Scope<'a> {
     pub entity_type: &'a str,
@@ -216,15 +216,15 @@ pub async fn count(db: &Db) -> Result<u64> {
     Ok(u64::try_from(count).unwrap_or_default())
 }
 
-/// Inside a bundle rename (on its transaction's handle): the documents of `entity_type`'s
-/// bundle `from` belong to bundle `to` from now on, like the rows they index.
-pub async fn rename_bundle(db: &Db, entity_type: &str, from: &str, to: &str) -> Result<()> {
+/// Inside a subtype rename (on its transaction's handle): the documents of `entity_type`'s
+/// subtype `from` belong to subtype `to` from now on, like the rows they index.
+pub async fn rename_subtype(db: &Db, entity_type: &str, from: &str, to: &str) -> Result<()> {
     db.execute(
         &Query::update()
             .table(DOCUMENTS)
-            .value("bundle", to)
+            .value("subtype", to)
             .and_where(Expr::col("entity_type").eq(entity_type))
-            .and_where(Expr::col("bundle").eq(from))
+            .and_where(Expr::col("subtype").eq(from))
             .to_owned(),
     )
     .await
@@ -312,7 +312,7 @@ async fn write_document(tx: &mut Tx, document: &Document, seq: Option<i64>) -> R
         "entity_id",
         "item_id",
         "entity_type",
-        "bundle",
+        "subtype",
         "langcode",
         "revision_id",
         "source_revision",
@@ -332,7 +332,7 @@ async fn write_document(tx: &mut Tx, document: &Document, seq: Option<i64>) -> R
                 document.entity_id.into(),
                 document.item_id.into(),
                 document.entity_type.as_str().into(),
-                document.bundle.as_str().into(),
+                document.subtype.as_str().into(),
                 document.langcode.as_str().into(),
                 document.revision_id.into(),
                 document.source_revision.into(),
@@ -366,7 +366,7 @@ fn all_terms(terms: &Terms, each: impl Fn(&str) -> Result<Expr>) -> Result<Expr>
 }
 
 /// The statement selecting `(entity_id, revision_id)` of `scope`'s documents for which
-/// `open` (on open bundles) or `title` (on title-only bundles) holds.
+/// `open` (on open subtypes) or `title` (on title-only subtypes) holds.
 fn select_documents(scope: &Scope<'_>, open: Expr, title: Expr) -> SelectStatement {
     let mut select = Query::select()
         .columns(["entity_id", "revision_id"])
@@ -376,17 +376,17 @@ fn select_documents(scope: &Scope<'_>, open: Expr, title: Expr) -> SelectStateme
     if let Some(langcodes) = scope.langcodes {
         select.and_where(Expr::col("langcode").is_in(langcodes.iter().map(String::as_str)));
     }
-    let bundles = |names: &[String]| -> Expr {
+    let subtypes = |names: &[String]| -> Expr {
         if names.is_empty() {
             Expr::val(false)
         } else {
-            Expr::col("bundle").is_in(names.iter().map(String::as_str))
+            Expr::col("subtype").is_in(names.iter().map(String::as_str))
         }
     };
     select.and_where(
-        bundles(scope.open)
+        subtypes(scope.open)
             .and(open)
-            .or(bundles(scope.title_only).and(title)),
+            .or(subtypes(scope.title_only).and(title)),
     );
     select
 }
@@ -614,7 +614,7 @@ impl SearchIndex for TermIndex {
 
 impl TermIndex {
     /// The statement of [`Candidates::Rows`] for `terms` in `scope`: a document holds a word
-    /// starting with each term (in its title, for title-only bundles).
+    /// starting with each term (in its title, for title-only subtypes).
     pub fn statement(&self, terms: &Terms, scope: &Scope<'_>) -> Result<SelectStatement> {
         let test = |title_only: bool| {
             all_terms(terms, |term| {

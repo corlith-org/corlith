@@ -3,8 +3,8 @@ import { buildUrl, pathOf, resolvePluginHref, safeExternalUrl } from "./url";
 
 describe("buildUrl", () => {
   it("appends only non-empty values", () => {
-    expect(buildUrl("/admin/content/content", { bundle: "article", status: "", q: null, offset: undefined })).toBe(
-      "/admin/content/content?bundle=article",
+    expect(buildUrl("/admin/content/content", { subtype: "article", status: "", q: null, offset: undefined })).toBe(
+      "/admin/content/content?subtype=article",
     );
   });
 

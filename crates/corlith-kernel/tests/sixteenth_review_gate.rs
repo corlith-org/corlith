@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use corlith_auth::{NewRole, NewUser, User};
 use corlith_core::{Error, MachineName};
 use corlith_db::Db;
-use corlith_entity::{Bundle, FieldDefinition};
+use corlith_entity::{FieldDefinition, Subtype};
 use corlith_kernel::governance::{self, Actor, REVOKE_NOT_HELD};
 use corlith_kernel::language::{Language, LanguageSettings};
 use corlith_kernel::stages::{self, StageSet};
@@ -83,7 +83,7 @@ fn news() -> StageSet {
         "moves": [
             { "name": "publish", "label": "Publish", "from": ["draft"], "to": "published" }
         ],
-        "bundles": ["report"]
+        "subtypes": ["report"]
     }))
     .expect("set")
 }
@@ -103,13 +103,13 @@ async fn moves_made_on_a(db: &Db) -> (App, App, User) {
     let a = instance(db).await;
     let ctx = a.context();
     ctx.entity_access
-        .create_bundle(
+        .create_subtype(
             &Actor::operator(),
-            Bundle::new(name("content"), name("report"), "Report")
+            Subtype::new(name("content"), name("report"), "Report")
                 .with_field(FieldDefinition::new(name("body"), "Body", name("text"))),
         )
         .await
-        .expect("bundle");
+        .expect("subtype");
     stages::config::save(ctx, &Actor::operator(), news(), true)
         .await
         .expect("set");

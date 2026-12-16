@@ -783,7 +783,7 @@ fn access_payload() -> Value {
     json!({
         "operation": "view",
         "entity_type": "content",
-        "bundle": "article",
+        "subtype": "article",
         "entity": {"entity_type": "content", "id": "1"},
         "account": ACCOUNT,
         "roles": ["authenticated", "editor"],
@@ -794,7 +794,7 @@ fn access_payload() -> Value {
 fn restrict_payload() -> Value {
     json!({
         "entity_type": "content",
-        "bundle": null,
+        "subtype": null,
         "query": {"filters": []},
         "context": {
             "kind": "principal",

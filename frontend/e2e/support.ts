@@ -111,8 +111,8 @@ export async function confirm(page: Page, buttonName: string | RegExp, confirmNa
   await submit(page, () => dialog.getByRole("button", { name: confirmName }).click());
 }
 
-/** Create a content bundle (on entity type `content`) with a text and a multi-value field. */
-export async function createBundle(page: Page, label: string): Promise<string> {
+/** Create a content subtype (on entity type `content`) with a text and a multi-value field. */
+export async function createSubtype(page: Page, label: string): Promise<string> {
   await page.goto("/admin/structure/content/new");
   await page.locator("#label").fill(label);
   const machineName = await page.locator("#name").inputValue();
@@ -122,7 +122,7 @@ export async function createBundle(page: Page, label: string): Promise<string> {
   await page.getByRole("button", { name: "Add field" }).click();
   await page.locator("#def-1-label").fill("Tags");
   await page.locator("#def-1-cardinality").selectOption("unlimited");
-  await page.getByRole("button", { name: "Save bundle" }).click();
+  await page.getByRole("button", { name: "Save subtype" }).click();
   await expect(page.getByRole("link", { name: label, exact: true })).toBeVisible();
   return machineName;
 }

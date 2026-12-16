@@ -80,8 +80,8 @@ async fn load_filters_single_batched_and_query_reads(db: Db) {
     for hook in [
         EntityHook::Load.name().to_owned(),
         EntityHook::Load.for_type(&name("content")),
-        EntityHook::Load.for_bundle(&name("content"), &name("article")),
-        EntityHook::Load.for_bundle(&name("content"), &name("page")),
+        EntityHook::Load.for_subtype(&name("content"), &name("article")),
+        EntityHook::Load.for_subtype(&name("content"), &name("page")),
     ] {
         let rounds = Arc::clone(&rounds);
         let label = hook.clone();
@@ -104,7 +104,7 @@ async fn load_filters_single_batched_and_query_reads(db: Db) {
         );
     }
     let loaded = f.entities.get(a.id).await.expect("get");
-    assert_eq!(loaded.title, "a+++", "general, type and bundle rounds");
+    assert_eq!(loaded.title, "a+++", "general, type and subtype rounds");
     rounds.lock().expect("lock").clear();
 
     let many = f
@@ -129,7 +129,7 @@ async fn load_filters_single_batched_and_query_reads(db: Db) {
 
     let listed = f
         .entities
-        .query(&corlith_entity::EntityQuery::new(name("content")).bundle(name("article")))
+        .query(&corlith_entity::EntityQuery::new(name("content")).subtype(name("article")))
         .await
         .expect("query");
     assert!(listed.items.iter().all(|e| e.title.ends_with("+++")));
@@ -201,7 +201,7 @@ async fn load_failures_veto_and_malformed_batches_are_discarded(db: Db) {
 async fn presave_sees_the_original_and_runs_before_the_transaction(db: Db) {
     let f = fixture(db).await;
     let seen = record_visibility(&f, EntityHook::Presave.name());
-    let scoped = f.record(&EntityHook::Presave.for_bundle(&name("content"), &name("article")));
+    let scoped = f.record(&EntityHook::Presave.for_subtype(&name("content"), &name("article")));
     let entity = f.article("one").await;
     let updated = f
         .entities
@@ -226,7 +226,7 @@ async fn presave_sees_the_original_and_runs_before_the_transaction(db: Db) {
     assert_eq!(scoped.lock().expect("lock").len(), 2);
     assert_eq!(updated.title, "two");
 
-    // The scoped presave also vetoes, and only for its bundle.
+    // The scoped presave also vetoes, and only for its subtype.
     f.hooks.register(
         EntityHook::Presave.for_type(&name("term")),
         "no_terms",
@@ -250,7 +250,7 @@ async fn normalize_field_runs_per_scope_in_order_and_a_failure_vetoes(db: Db) {
         hook.name().to_owned(),
         hook.for_field_type(&name("text")),
         hook.for_type(&t),
-        hook.for_bundle(&t, &b),
+        hook.for_subtype(&t, &b),
         hook.for_field(&t, &b, &name("subtitle")),
     ];
     for (index, hook_name) in names.iter().enumerate() {
@@ -355,7 +355,7 @@ async fn validate_adds_errors_but_never_removes_core_ones(db: Db) {
     let f = fixture(db).await;
     let payloads = f.record(EntityHook::Validate.name());
     f.hooks.register(
-        EntityHook::Validate.for_bundle(&name("content"), &name("article")),
+        EntityHook::Validate.for_subtype(&name("content"), &name("article")),
         "house_style",
         0,
         handler_fn(|payload: Value| async move {
@@ -474,8 +474,9 @@ async fn save_notifications_carry_payloads_after_commit_and_are_isolated(db: Db)
     let saved = record_visibility(&f, EntityHook::Saved.name());
     let revisions = record_visibility(&f, EntityHook::RevisionCreated.name());
     let reverted = record_visibility(&f, EntityHook::RevisionReverted.name());
-    let scoped = f.record(&EntityHook::Inserted.for_bundle(&name("content"), &name("article")));
-    let other_bundle = f.record(&EntityHook::Inserted.for_bundle(&name("content"), &name("page")));
+    let scoped = f.record(&EntityHook::Inserted.for_subtype(&name("content"), &name("article")));
+    let other_subtype =
+        f.record(&EntityHook::Inserted.for_subtype(&name("content"), &name("page")));
 
     let author = Uuid::now_v7();
     let first = f
@@ -510,7 +511,7 @@ async fn save_notifications_carry_payloads_after_commit_and_are_isolated(db: Db)
     let inserted = inserted.lock().expect("lock").clone();
     assert_eq!(inserted, [(json(&first), true)]);
     assert_eq!(scoped.lock().expect("lock").len(), 1);
-    assert!(other_bundle.lock().expect("lock").is_empty());
+    assert!(other_subtype.lock().expect("lock").is_empty());
 
     let updated = updated.lock().expect("lock").clone();
     assert_eq!(updated.len(), 2);
@@ -554,7 +555,7 @@ async fn predelete_vetoes_before_and_deleted_notifies_after_commit(db: Db) {
     let go = f.article("go").await;
     let before = record_visibility(&f, EntityHook::Predelete.name());
     f.hooks.register(
-        EntityHook::Predelete.for_bundle(&name("content"), &name("article")),
+        EntityHook::Predelete.for_subtype(&name("content"), &name("article")),
         "guard",
         0,
         handler_fn(|payload: Value| async move {
@@ -601,7 +602,7 @@ async fn handlers_may_save_entities_and_recursion_is_bounded(db: Db) {
     // so the nested save completes.
     let nested = f.entities.clone();
     f.hooks.register(
-        EntityHook::Presave.for_bundle(&name("content"), &name("article")),
+        EntityHook::Presave.for_subtype(&name("content"), &name("article")),
         "companion",
         0,
         handler_fn(move |payload: Value| {
@@ -627,7 +628,7 @@ async fn handlers_may_save_entities_and_recursion_is_bounded(db: Db) {
     let calls = Arc::new(AtomicU32::new(0));
     let (again, counter) = (f.entities.clone(), Arc::clone(&calls));
     f.hooks.register(
-        EntityHook::Saved.for_bundle(&name("content"), &name("page")),
+        EntityHook::Saved.for_subtype(&name("content"), &name("page")),
         "echo",
         0,
         handler_fn(move |payload: Value| {
@@ -710,7 +711,7 @@ async fn load_handlers_cannot_change_identity_ownership_or_status(db: Db) {
             for entity in payload["entities"].as_array_mut().expect("batch") {
                 entity["status"] = json!(true);
                 entity["owner_id"] = json!(thief);
-                entity["bundle"] = json!("page");
+                entity["subtype"] = json!("page");
                 entity["entity_type"] = json!("term");
                 entity["revision_id"] = json!(Uuid::now_v7());
                 entity["created_at"] = json!("2000-01-01T00:00:00Z");
@@ -742,7 +743,7 @@ async fn load_handlers_cannot_change_identity_ownership_or_status(db: Db) {
         assert_eq!(loaded.owner_id, Some(owner));
         assert_eq!(loaded.id, draft.id);
         assert_eq!(
-            (loaded.entity_type.as_str(), loaded.bundle.as_str()),
+            (loaded.entity_type.as_str(), loaded.subtype.as_str()),
             ("content", "article")
         );
         assert_eq!(loaded.revision_id, draft.revision_id);

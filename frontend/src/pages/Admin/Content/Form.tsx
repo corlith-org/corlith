@@ -33,7 +33,7 @@ interface ContentFormData {
 }
 
 export default function ContentForm({
-  bundle,
+  subtype,
   entity,
   entry_form,
   terms,
@@ -57,7 +57,7 @@ export default function ContentForm({
   const form = useAppForm<ContentFormData>({
     title: entity?.title ?? "",
     published: entity?.published ?? false,
-    fields: initialValues(bundle, entity),
+    fields: initialValues(subtype, entity),
     extras: initialExtras({ path, meta, menus, menu_link }),
     keep_outdated: false,
     move: "",
@@ -69,7 +69,7 @@ export default function ContentForm({
   form.transform(({ extras, keep_outdated, move, note, ...data }): ContentPayload => {
     const fields: Record<string, JsonValue> = {};
     for (const component of offered) {
-      const definition = bundle.fields.find((field) => field.name === component.field);
+      const definition = subtype.fields.find((field) => field.name === component.field);
       if (definition !== undefined) {
         fields[definition.name] = submitValue(definition, Object.hasOwn(data.fields, definition.name) ? (data.fields[definition.name] ?? null) : null);
       }
@@ -84,13 +84,13 @@ export default function ContentForm({
     };
   });
   const conflict = form.error("revision_id");
-  const subject: EditSubject = entity ? { entityType: entity.entity_type, id: entity.id } : { entityType: bundle.entity_type, bundle: bundle.name };
+  const subject: EditSubject = entity ? { entityType: entity.entity_type, id: entity.id } : { entityType: subtype.entity_type, subtype: subtype.name };
   // A stored working copy waits for the user's decision before autosave may replace it.
   const [pendingCopy, setPendingCopy] = useState(working_copy);
   const draftPayload = (): ContentPayload => {
     const fields: Record<string, JsonValue> = {};
     for (const component of offered) {
-      const definition = bundle.fields.find((field) => field.name === component.field);
+      const definition = subtype.fields.find((field) => field.name === component.field);
       if (definition !== undefined) {
         fields[definition.name] = submitValue(definition, Object.hasOwn(form.data.fields, definition.name) ? (form.data.fields[definition.name] ?? null) : null);
       }
@@ -134,12 +134,12 @@ export default function ContentForm({
     } else if (entity) {
       form.submit("put", contentUrl(entity.entity_type, entity.id));
     } else {
-      form.submit("post", newContentUrl(bundle.entity_type, bundle.name));
+      form.submit("post", newContentUrl(subtype.entity_type, subtype.name));
     }
   };
   const sectionLabel = (name: string) => entry_form.sections.find((section) => section.name === name)?.label ?? humanize(name);
   const input = (component: OfferedComponent) => {
-    const definition = bundle.fields.find((field) => field.name === component.field);
+    const definition = subtype.fields.find((field) => field.name === component.field);
     if (definition === undefined) {
       return null;
     }
@@ -165,19 +165,19 @@ export default function ContentForm({
     ? `${translation.overview}/${translation.language.code}/new`
     : entity
       ? contentUrl(entity.entity_type, entity.id, "edit")
-      : newContentUrl(bundle.entity_type, bundle.name);
+      : newContentUrl(subtype.entity_type, subtype.name);
   const heading = translation
     ? adding
       ? t("admin-content-translate-heading", { title: translation.original.title, language: translation.language.name })
       : t("admin-content-edit-translation-heading", { title: translation.original.title, language: translation.language.name })
     : entity
       ? t("admin-content-edit-heading", { title: entity.title })
-      : t("admin-content-create-heading", { type: bundle.label });
+      : t("admin-content-create-heading", { type: subtype.label });
   return (
     <>
       <PageHeader
         title={heading}
-        description={bundle.description || undefined}
+        description={subtype.description || undefined}
         actions={
           translation ? (
             <>
@@ -329,7 +329,7 @@ export default function ContentForm({
               {t("common-preview")}
             </Button>
           )}
-          <Link href={contentUrl(bundle.entity_type)}>{t("common-cancel")}</Link>
+          <Link href={contentUrl(subtype.entity_type)}>{t("common-cancel")}</Link>
           <span className="form__status" role="status" aria-live="polite">
             {autosave.status === "saving" && t("admin-content-draft-saving")}
             {autosave.status === "saved" && autosave.savedAt !== null && (

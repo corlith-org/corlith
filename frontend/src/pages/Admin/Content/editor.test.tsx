@@ -1,19 +1,19 @@
 import { act, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { bundle, entity, ENTITY_ID, entryForm, uploadRules } from "../../../test/fixtures";
+import { subtype, entity, ENTITY_ID, entryForm, uploadRules } from "../../../test/fixtures";
 import { renderPage, spyVisits, visit } from "../../../test/harness";
 import type { ContentFormProps, Part, WorkingCopy } from "../../../types/contract";
 import ContentForm from "./Form";
 import Scheduled from "./Scheduled";
 
-const composed = bundle({
+const composed = subtype({
   fields: [{ name: "story", label: "Story", description: "", field_type: "composition", required: false, cardinality: 1, settings: {} }],
 });
 
 function props(overrides: Partial<ContentFormProps> = {}): ContentFormProps {
   return {
-    bundle: composed,
+    subtype: composed,
     entity: entity({ fields: { story: { parts: [{ kind: "paragraph", id: "a", text: [{ text: "Stored" }] }] } } }),
     entry_form: entryForm(composed, {
       components: [
@@ -51,7 +51,7 @@ function copy(overrides: Partial<WorkingCopy> = {}): WorkingCopy {
   return {
     id: "0190a000-0000-7000-8000-0000000000cc",
     entity_type: "content",
-    bundle: "article",
+    subtype: "article",
     entity_id: ENTITY_ID,
     base_revision: entity().revision_id,
     entry_form: "default",

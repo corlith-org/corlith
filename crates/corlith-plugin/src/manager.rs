@@ -332,24 +332,24 @@ pub struct RecoverableVersion {
     pub removes: Vec<String>,
 }
 
-/// A plugin, enabled or held, subscribed to hooks scoped to one bundle
-/// ([`PluginManager::bundle_subscribers`]): renaming or deleting that bundle silently
-/// unbinds them (hooks bind to the literal bundle name), so the kernel refuses the change
+/// A plugin, enabled or held, subscribed to hooks scoped to one subtype
+/// ([`PluginManager::subtype_subscribers`]): renaming or deleting that subtype silently
+/// unbinds them (hooks bind to the literal subtype name), so the kernel refuses the change
 /// or lists exactly this for an itemised confirmation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct BundleSubscriber {
+pub struct SubtypeSubscriber {
     pub id: MachineName,
     pub version: semver::Version,
     /// The plugin is held (not running; its restrictions answered by denying stubs).
     pub held: bool,
-    /// The bundle-scoped hooks it subscribes to (`entity.<type>.<bundle>.…`), sorted.
+    /// The subtype-scoped hooks it subscribes to (`entity.<type>.<subtype>.…`), sorted.
     pub hooks: Vec<String>,
-    /// Those of its restrictions (hook names) that are scoped to the bundle: what the
+    /// Those of its restrictions (hook names) that are scoped to the subtype: what the
     /// change would lift.
     pub restrictions: Vec<String>,
 }
 
-/// Where a plugin that binds to a bundle by name stands ([`BundleBinding::state`]).
+/// Where a plugin that binds to a subtype by name stands ([`SubtypeBinding::state`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BindingState {
@@ -358,25 +358,25 @@ pub enum BindingState {
     /// Meant to be enabled but held: its restrictions are answered by denying stubs.
     Held,
     /// Installed but not meant to run (disabled, or awaiting review): enabling it after the
-    /// bundle changed would acknowledge restrictions that bind to nothing.
+    /// subtype changed would acknowledge restrictions that bind to nothing.
     Disabled,
     /// A staged candidate (an upgrade awaiting review or its soak) that would subscribe;
-    /// [`BundleBinding::version`] is the candidate's.
+    /// [`SubtypeBinding::version`] is the candidate's.
     Staged,
 }
 
-/// A plugin bound to one bundle by name in any state ([`PluginManager::bundle_bindings`]):
-/// what the kernel warns about before renaming or deleting the bundle (it refuses the
+/// A plugin bound to one subtype by name in any state ([`PluginManager::subtype_bindings`]):
+/// what the kernel warns about before renaming or deleting the subtype (it refuses the
 /// change only for [`BindingState::Enabled`] and [`BindingState::Held`], as
-/// [`PluginManager::bundle_subscribers`] lists them).
+/// [`PluginManager::subtype_subscribers`] lists them).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct BundleBinding {
+pub struct SubtypeBinding {
     pub id: MachineName,
     pub version: semver::Version,
     pub state: BindingState,
-    /// The bundle-scoped hooks it subscribes (or would subscribe) to, sorted.
+    /// The subtype-scoped hooks it subscribes (or would subscribe) to, sorted.
     pub hooks: Vec<String>,
-    /// Those of its restrictions that are scoped to the bundle, sorted: for a disabled
+    /// Those of its restrictions that are scoped to the subtype, sorted: for a disabled
     /// plugin or a candidate, what it would restrict with everything it requests granted.
     pub restrictions: Vec<String>,
 }
@@ -429,17 +429,17 @@ pub struct FailedProbation {
 
 /// The kernel events after which the kernel must move the shared decision epoch (inside
 /// the same transaction, so every instance's next request observes it with
-/// [`PluginManager::observe_decision_epoch`]): any entity, bundle or field change may be
+/// [`PluginManager::observe_decision_epoch`]): any entity, subtype or field change may be
 /// what some plugin's restriction decision depends on (a membership, say). Authority
 /// changes, configuration imports and plugin settings move it too.
 pub const DECISION_INVALIDATING_EVENTS: &[&str] = &[
     "entity.saved",
     "entity.deleted",
     "entity.revision_reverted",
-    "bundle.created",
-    "bundle.updated",
-    "bundle.deleted",
-    "bundle.renamed",
+    "subtype.created",
+    "subtype.updated",
+    "subtype.deleted",
+    "subtype.renamed",
     "field.created",
     "field.updated",
     "field.deleted",
@@ -1581,7 +1581,7 @@ impl PluginManager {
 
     /// Adopt the shared decision epoch the kernel keeps for every instance (moved inside
     /// the transaction of every change a restriction decision may depend on: an entity,
-    /// bundle or field change ([`DECISION_INVALIDATING_EVENTS`]), an authority change, a
+    /// subtype or field change ([`DECISION_INVALIDATING_EVENTS`]), an authority change, a
     /// configuration import, a plugin's settings). When it differs from the epoch this
     /// process last observed, every cached decision is forgotten, and a decision that was
     /// being made meanwhile is not cached. Call it once per request before any plugin
@@ -3517,26 +3517,26 @@ impl PluginManager {
         Ok(promoted)
     }
 
-    /// Every plugin that is enabled or held and subscribed to hooks scoped to bundle
-    /// `bundle` of entity type `entity_type` (`entity.<type>.<bundle>.…`), with those hooks
+    /// Every plugin that is enabled or held and subscribed to hooks scoped to subtype
+    /// `subtype` of entity type `entity_type` (`entity.<type>.<subtype>.…`), with those hooks
     /// and the restrictions among them, ordered by id. Plugin hooks bind to the literal
-    /// bundle name, so renaming (or deleting) the bundle silently unbinds every one of
+    /// subtype name, so renaming (or deleting) the subtype silently unbinds every one of
     /// them, and with them the restrictions listed: the kernel refuses such a change while
     /// this is non-empty, or lists it for an itemised confirmation. For a held plugin the
     /// restrictions are its denying stubs' (its active and recent versions'). See
-    /// [`bundle_bindings`](Self::bundle_bindings) for disabled plugins and candidates, and
+    /// [`subtype_bindings`](Self::subtype_bindings) for disabled plugins and candidates, and
     /// [`type_restrictors`](Self::type_restrictors) for type-level restriction hooks.
-    pub async fn bundle_subscribers(
+    pub async fn subtype_subscribers(
         &self,
         entity_type: &str,
-        bundle: &str,
-    ) -> Result<Vec<BundleSubscriber>> {
+        subtype: &str,
+    ) -> Result<Vec<SubtypeSubscriber>> {
         Ok(self
-            .bundle_bindings(entity_type, bundle)
+            .subtype_bindings(entity_type, subtype)
             .await?
             .into_iter()
             .filter(|binding| matches!(binding.state, BindingState::Enabled | BindingState::Held))
-            .map(|binding| BundleSubscriber {
+            .map(|binding| SubtypeSubscriber {
                 id: binding.id,
                 version: binding.version,
                 held: binding.state == BindingState::Held,
@@ -3546,25 +3546,25 @@ impl PluginManager {
             .collect())
     }
 
-    /// Every plugin bound by name to bundle `bundle` of entity type `entity_type`
-    /// (`entity.<type>.<bundle>.…` hooks), in any state, ordered by id: enabled, held,
+    /// Every plugin bound by name to subtype `subtype` of entity type `entity_type`
+    /// (`entity.<type>.<subtype>.…` hooks), in any state, ordered by id: enabled, held,
     /// installed but disabled (or awaiting review), and staged candidates that would
     /// subscribe (listed separately from the plugin's active version, with the candidate's
     /// version), each flagged ([`BindingState`]). The kernel refuses renaming or deleting
-    /// the bundle for the enabled and held ones ([`bundle_subscribers`](Self::bundle_subscribers))
+    /// the subtype for the enabled and held ones ([`subtype_subscribers`](Self::subtype_subscribers))
     /// and warns about the others: enabling or approving them after the change would bind
     /// to nothing.
-    pub async fn bundle_bindings(
+    pub async fn subtype_bindings(
         &self,
         entity_type: &str,
-        bundle: &str,
-    ) -> Result<Vec<BundleBinding>> {
+        subtype: &str,
+    ) -> Result<Vec<SubtypeBinding>> {
         let scoped = |hook: &str| {
             let segments: Vec<&str> = hook.split('.').collect();
             segments.len() >= 4
                 && segments[0] == "entity"
                 && segments[1] == entity_type
-                && segments[2] == bundle
+                && segments[2] == subtype
         };
         let state = self.state.lock().await;
         let mut found = Vec::new();
@@ -3615,12 +3615,12 @@ impl PluginManager {
     /// Every plugin, enabled or held, with a restriction hook at type level for
     /// `entity_type` (`entity.<type>.<event>`, such as `entity.content.access`), with its
     /// type-level hooks of that type and the restrictions among them, ordered by id. Such a
-    /// hook receives every bundle of the type and may branch on the bundle name in its
-    /// payload, so renaming a bundle can lift what it restricts as surely as unbinding a
-    /// bundle-scoped hook: the kernel refuses a bundle rename (or deletion) while this is
-    /// non-empty, as it does for [`bundle_subscribers`](Self::bundle_subscribers). For a
+    /// hook receives every subtype of the type and may branch on the subtype name in its
+    /// payload, so renaming a subtype can lift what it restricts as surely as unbinding a
+    /// subtype-scoped hook: the kernel refuses a subtype rename (or deletion) while this is
+    /// non-empty, as it does for [`subtype_subscribers`](Self::subtype_subscribers). For a
     /// held plugin the restrictions are its denying stubs'.
-    pub async fn type_restrictors(&self, entity_type: &str) -> Result<Vec<BundleSubscriber>> {
+    pub async fn type_restrictors(&self, entity_type: &str) -> Result<Vec<SubtypeSubscriber>> {
         let type_level = |hook: &str| {
             let segments: Vec<&str> = hook.split('.').collect();
             segments.len() == 3 && segments[0] == "entity" && segments[1] == entity_type
@@ -3653,7 +3653,7 @@ impl PluginManager {
             )
             .filter(|binding| !binding.restrictions.is_empty())
             {
-                found.push(BundleSubscriber {
+                found.push(SubtypeSubscriber {
                     id: binding.id,
                     version: binding.version,
                     held,
@@ -4297,26 +4297,26 @@ impl PluginManager {
         removed
     }
 
-    /// Record a change to the content structure of `entity_type` — to its bundle `bundle`
+    /// Record a change to the content structure of `entity_type` — to its subtype `subtype`
     /// (renamed, deleted, or a field of it deleted), described by `change` — against every
-    /// installed plugin whose restrictions are not in force now but would restrict that bundle
-    /// once it runs: at type level (`entity.<type>.<event>`, which receives every bundle and may
-    /// branch on its name or fields) or scoped to the bundle by name. That is a disabled plugin
+    /// installed plugin whose restrictions are not in force now but would restrict that subtype
+    /// once it runs: at type level (`entity.<type>.<event>`, which receives every subtype and may
+    /// branch on its name or fields) or scoped to the subtype by name. That is a disabled plugin
     /// (what it last enforced, or what its version restricts with what it requests) or a staged
     /// candidate. Enabling or approving it then lists the change among what it removes
     /// ([`PluginReview::removed_restrictions`]), for an administrator to acknowledge (sixth
     /// review W7). Plugins whose restrictions are in force are the kernel's to refuse the change
     /// for ([`type_restrictors`](Self::type_restrictors),
-    /// [`bundle_subscribers`](Self::bundle_subscribers)). Returns each plugin noted, with the
+    /// [`subtype_subscribers`](Self::subtype_subscribers)). Returns each plugin noted, with the
     /// restriction hooks concerned.
     pub async fn note_structure_change(
         &self,
         entity_type: &str,
-        bundle: &str,
+        subtype: &str,
         change: &str,
-    ) -> Result<Vec<BundleBinding>> {
+    ) -> Result<Vec<SubtypeBinding>> {
         let mut state = self.state.lock().await;
-        let concerned = self.dormant_concerns(&state, entity_type, bundle);
+        let concerned = self.dormant_concerns(&state, entity_type, subtype);
         let mut next = state.clone();
         for binding in &concerned {
             let note = format!(
@@ -4337,31 +4337,31 @@ impl PluginManager {
         Ok(concerned)
     }
 
-    /// The installed plugins whose restrictions are not in force now but would restrict bundle
-    /// `bundle` of `entity_type` once they run (at type level, or scoped to the bundle by
+    /// The installed plugins whose restrictions are not in force now but would restrict subtype
+    /// `subtype` of `entity_type` once they run (at type level, or scoped to the subtype by
     /// name): what [`note_structure_change`](Self::note_structure_change) records a change
     /// against, without recording anything (for a warning, or a dry run).
     pub async fn dormant_restrictors(
         &self,
         entity_type: &str,
-        bundle: &str,
-    ) -> Result<Vec<BundleBinding>> {
+        subtype: &str,
+    ) -> Result<Vec<SubtypeBinding>> {
         let state = self.state.lock().await;
-        Ok(self.dormant_concerns(&state, entity_type, bundle))
+        Ok(self.dormant_concerns(&state, entity_type, subtype))
     }
 
     fn dormant_concerns(
         &self,
         state: &PluginState,
         entity_type: &str,
-        bundle: &str,
-    ) -> Vec<BundleBinding> {
+        subtype: &str,
+    ) -> Vec<SubtypeBinding> {
         let relevant = |hook: &str| {
             let segments: Vec<&str> = hook.split('.').collect();
             segments.len() >= 3
                 && segments[0] == "entity"
                 && segments[1] == entity_type
-                && (segments.len() == 3 || segments[2] == bundle)
+                && (segments.len() == 3 || segments[2] == subtype)
         };
         let mut concerned = Vec::new();
         for record in state.plugins.values() {
@@ -4392,7 +4392,7 @@ impl PluginManager {
             if hooks.is_empty() {
                 continue;
             }
-            concerned.push(BundleBinding {
+            concerned.push(SubtypeBinding {
                 id: record.id.clone(),
                 version: record.version.clone(),
                 state: state_of,
@@ -5352,7 +5352,7 @@ fn bound(
     manifest: Option<&Manifest>,
     restrictions: &[RestrictionHook],
     selected: &dyn Fn(&str) -> bool,
-) -> Option<BundleBinding> {
+) -> Option<SubtypeBinding> {
     let restrictions: BTreeSet<String> = restriction::names(restrictions)
         .into_iter()
         .filter(|hook| selected(hook))
@@ -5365,7 +5365,7 @@ fn bound(
             .map(|hook| hook.name.clone())
             .filter(|hook| selected(hook)),
     );
-    (!hooks.is_empty()).then(|| BundleBinding {
+    (!hooks.is_empty()).then(|| SubtypeBinding {
         id: record.id.clone(),
         version: version.clone(),
         state,

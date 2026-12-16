@@ -8,15 +8,15 @@ use axum::http::Method;
 use common::*;
 use corlith_core::handler_fn;
 use corlith_db::Db;
-use corlith_entity::{Bundle, Entity, EntityData, FieldDefinition, NewEntity, RevisionMeta};
+use corlith_entity::{Entity, EntityData, FieldDefinition, NewEntity, RevisionMeta, Subtype};
 use corlith_kernel::AppContext;
 use corlith_kernel::governance::Actor;
 use serde_json::{Value, json};
 
-/// Field access: `fields` of `bundle` are hidden from everyone but administrators.
-fn hide_from_all_but_admins(ctx: &AppContext, bundle: &str, fields: &'static [&'static str]) {
+/// Field access: `fields` of `subtype` are hidden from everyone but administrators.
+fn hide_from_all_but_admins(ctx: &AppContext, subtype: &str, fields: &'static [&'static str]) {
     ctx.hooks.register(
-        format!("entity.content.{bundle}.view_fields"),
+        format!("entity.content.{subtype}.view_fields"),
         "probe",
         0,
         handler_fn(move |payload: Value| async move {
@@ -29,10 +29,10 @@ fn hide_from_all_but_admins(ctx: &AppContext, bundle: &str, fields: &'static [&'
     );
 }
 
-async fn create(ctx: &AppContext, entity_type: &str, bundle: &str, data: EntityData) -> Entity {
+async fn create(ctx: &AppContext, entity_type: &str, subtype: &str, data: EntityData) -> Entity {
     ctx.entities
         .create(
-            NewEntity::new(name(entity_type), name(bundle), data),
+            NewEntity::new(name(entity_type), name(subtype), data),
             RevisionMeta::default(),
         )
         .await
@@ -52,16 +52,16 @@ async fn b3_listings_do_not_select_or_count_on_hidden_fields(db: Db) {
         .await
         .expect("set");
     ctx.entity_access
-        .create_bundle(
+        .create_subtype(
             &Actor::operator(),
-            Bundle::new(name("content"), name("story"), "Story").with_field(
+            Subtype::new(name("content"), name("story"), "Story").with_field(
                 FieldDefinition::new(name("internal_tags"), "Flags", name("entity_reference"))
                     .cardinality(corlith_entity::Cardinality::Unlimited)
-                    .settings(json!({ "target_type": "term", "target_bundles": ["flags"] })),
+                    .settings(json!({ "target_type": "term", "target_subtypes": ["flags"] })),
             ),
         )
         .await
-        .expect("bundle");
+        .expect("subtype");
     hide_from_all_but_admins(ctx, "story", &["internal_tags"]);
     let hold = create(
         ctx,
@@ -123,9 +123,9 @@ async fn b5_the_edit_form_neither_shows_nor_overwrites_a_hidden_field(db: Db) {
     let app = app(db).await;
     let ctx = app.context();
     ctx.entity_access
-        .create_bundle(
+        .create_subtype(
             &Actor::operator(),
-            Bundle::new(name("content"), name("dossier"), "Dossier")
+            Subtype::new(name("content"), name("dossier"), "Dossier")
                 .with_field(FieldDefinition::new(
                     name("summary"),
                     "Summary",
@@ -138,7 +138,7 @@ async fn b5_the_edit_form_neither_shows_nor_overwrites_a_hidden_field(db: Db) {
                 )),
         )
         .await
-        .expect("bundle");
+        .expect("subtype");
     hide_from_all_but_admins(ctx, "dossier", &["salary_band"]);
     role(
         ctx,
@@ -214,9 +214,9 @@ async fn b6_a_field_hidden_in_a_presentation_is_in_no_page_prop(db: Db) {
     let app = app(db).await;
     let ctx = app.context();
     ctx.entity_access
-        .create_bundle(
+        .create_subtype(
             &Actor::operator(),
-            Bundle::new(name("content"), name("report"), "Report")
+            Subtype::new(name("content"), name("report"), "Report")
                 .with_field(FieldDefinition::new(
                     name("summary"),
                     "Summary",
@@ -229,13 +229,13 @@ async fn b6_a_field_hidden_in_a_presentation_is_in_no_page_prop(db: Db) {
                 )),
         )
         .await
-        .expect("bundle");
+        .expect("subtype");
     for presentation in ["full", "summary"] {
         ctx.config
             .set(
                 &format!("presentation.content.report.{presentation}"),
                 &json!({
-                    "entity_type": "content", "bundle": "report", "name": presentation,
+                    "entity_type": "content", "subtype": "report", "name": presentation,
                     "label": presentation, "hidden": ["editor_notes"],
                 }),
             )

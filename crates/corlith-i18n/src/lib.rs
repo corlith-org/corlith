@@ -448,6 +448,32 @@ mod tests {
         assert!(!public.json.contains("pkg-acme-hello"));
     }
 
+    /// Nineteenth review K9: a line break in an override of a mail subject stopped
+    /// password-reset mail from being built. Subjects are single lines, in overrides and in
+    /// package catalogues.
+    #[test]
+    fn k9_a_subject_cannot_break_lines() {
+        let known = overridable(&[]);
+        let refused = check_override("mail-reset-subject", "Reset\nyour password", &known)
+            .expect_err("refused");
+        assert!(
+            refused
+                .iter()
+                .any(|problem| problem.id == "catalogue-single-line"),
+            "{refused:?}"
+        );
+        assert!(check_override("mail-reset-subject", "Reset your password", &known).is_ok());
+        let refused = check_package("acme", "pkg-acme-subject =\n    Hello\n    there\n")
+            .expect_err("refused");
+        assert!(
+            refused
+                .iter()
+                .any(|problem| problem.id == "catalogue-single-line"),
+            "{refused:?}"
+        );
+        assert!(check_package("acme", "pkg-acme-body =\n    Hello\n    there\n").is_ok());
+    }
+
     #[test]
     fn hostile_overrides_are_refused() {
         let package = check_package("acme", "pkg-acme-hello = Hello { $name }\n").expect("package");

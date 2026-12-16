@@ -13,7 +13,7 @@ function nth<T>(list: readonly T[], index: number): T {
   return item;
 }
 
-const NONE = { paths: [], exclude_paths: false, page_kinds: [], bundles: [], roles: [], languages: [] };
+const NONE = { paths: [], exclude_paths: false, page_kinds: [], subtypes: [], roles: [], languages: [] };
 
 function placement(id: string, zone: ZoneName, piece: PlacementInput["piece"], extra: Partial<PlacementInput> = {}): PlacementInput {
   return { id, zone, title: "", piece, enabled: true, conditions: NONE, ...extra };
@@ -96,7 +96,7 @@ describe("Admin/Placements/Index", () => {
       title: "Hello",
       enabled: false,
       piece: { kind: "text", text: "Welcome" },
-      conditions: { paths: ["/blog/*", "/about"], exclude_paths: true, page_kinds: ["item"], bundles: ["article"], roles: ["editor"], languages: ["en", "fr"] },
+      conditions: { paths: ["/blog/*", "/about"], exclude_paths: true, page_kinds: ["item"], subtypes: ["article"], roles: ["editor"], languages: ["en", "fr"] },
     });
   }, 20_000);
 

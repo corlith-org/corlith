@@ -1,5 +1,5 @@
 ### Status: unreviewed machine translation.
-### Structure : les bundles et les définitions de leurs champs.
+### Structure : les sous-types et les définitions de leurs champs.
 
 admin-structure-ondelete-restrict = Refuser de supprimer l'élément référencé
 admin-structure-ondelete-set-null = Supprimer la référence
@@ -20,11 +20,11 @@ admin-structure-max-width = Largeur maximale (pixels)
 admin-structure-max-height = Hauteur maximale (pixels)
 admin-structure-alt-required = Le texte alternatif est obligatoire
 admin-structure-target-type = Type d'entité cible
-admin-structure-target-bundles = Bundles cibles
-admin-structure-target-bundles-help = Séparés par des virgules ; laissez vide pour tous.
+admin-structure-target-subtypes = Sous-types cibles
+admin-structure-target-subtypes-help = Séparés par des virgules ; laissez vide pour tous.
 admin-structure-on-delete = Quand l'élément référencé est supprimé
 admin-structure-on-delete-help = La suppression est refusée, la référence est retirée (nouvelle révision), ou cet élément est supprimé avec lui.
-admin-structure-no-fields = Ce bundle n'a pas encore de champs.
+admin-structure-no-fields = Ce sous-type n'a pas encore de champs.
 admin-structure-field-item = champ { $name }
 admin-structure-new-field = Nouveau champ
 admin-structure-label = Libellé
@@ -37,32 +37,32 @@ admin-structure-help-text = Texte d'aide
 admin-structure-per-language = Traduit par langue
 admin-structure-per-language-help = Chaque traduction a sa propre valeur. Sinon une seule valeur est partagée par toutes les langues et modifiée sur l'original uniquement.
 admin-structure-remove-title = Retirer le champ { $label } ?
-admin-structure-remove-message = À l'enregistrement, ses valeurs sont supprimées de chaque élément de ce bundle.
+admin-structure-remove-message = À l'enregistrement, ses valeurs sont supprimées de chaque élément de ce sous-type.
 admin-structure-add-field = Ajouter un champ
 admin-structure-reorder-group = Organiser { $item }
 admin-structure-reorder-up = Monter { $item }
 admin-structure-reorder-down = Descendre { $item }
 admin-structure-reorder-remove = Retirer { $item }
 
-## Formulaire et liste des bundles.
+## Formulaire et liste des sous-types.
 admin-structure-edit = Modifier { $label }
-admin-structure-add = Ajouter un bundle { $type }
+admin-structure-add = Ajouter un sous-type { $type }
 admin-structure-name = Nom
 admin-structure-machine-name-rename = Modifiez-le avec Renommer ci-dessous.
 admin-structure-description = Description
 admin-structure-fields = Champs
-admin-structure-save = Enregistrer le bundle
+admin-structure-save = Enregistrer le sous-type
 admin-structure-rename = Renommer
 admin-structure-rename-before = Donne à
 admin-structure-rename-after = un nouveau nom machine. Son contenu, ses permissions et les droits accordés à chaque rôle le suivent ; les champs de référence qui le ciblent sont mis à jour.
 admin-structure-new-name = Nouveau nom machine
-admin-structure-rename-button = Renommer le bundle
+admin-structure-rename-button = Renommer le sous-type
 admin-structure-title = Structure
-admin-structure-description-page = Types d'entités, leurs bundles et leurs champs.
-admin-structure-add-bundle = Ajouter un bundle { $type }
-admin-structure-caption = Bundles { $type }
-admin-structure-empty = Aucun bundle { $type } pour l'instant.
+admin-structure-description-page = Types d'entités, leurs sous-types et leurs champs.
+admin-structure-add-subtype = Ajouter un sous-type { $type }
+admin-structure-caption = Sous-types { $type }
+admin-structure-empty = Aucun sous-type { $type } pour l'instant.
 admin-structure-display-of = Affichage de { $label }
 admin-structure-delete = Supprimer { $label }
-admin-structure-delete-title = Supprimer le bundle { $label } ?
-admin-structure-delete-message = Le bundle et les définitions de ses champs seront supprimés. Cette action est irréversible.
+admin-structure-delete-title = Supprimer le sous-type { $label } ?
+admin-structure-delete-message = Le sous-type et les définitions de ses champs seront supprimés. Cette action est irréversible.

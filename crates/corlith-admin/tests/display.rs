@@ -9,7 +9,7 @@ use axum::http::{Method, StatusCode};
 use common::*;
 use corlith_core::handler_fn;
 use corlith_db::Db;
-use corlith_entity::{Bundle, Entity, EntityData, FieldDefinition, NewEntity, RevisionMeta};
+use corlith_entity::{Entity, EntityData, FieldDefinition, NewEntity, RevisionMeta, Subtype};
 use corlith_kernel::AppContext;
 use corlith_kernel::governance::Actor;
 use serde_json::{Value, json};
@@ -20,9 +20,9 @@ fn stats(ctx: &AppContext) -> (u64, u64, u64) {
     (stats.hits, stats.misses, stats.bypassed)
 }
 
-/// A `report` bundle (`summary`, `secret`, a reference) and an editor role that may see more.
+/// A `report` subtype (`summary`, `secret`, a reference) and an editor role that may see more.
 async fn reports(ctx: &AppContext) {
-    let bundle = Bundle::new(name("content"), name("report"), "Report")
+    let subtype = Subtype::new(name("content"), name("report"), "Report")
         .with_field(FieldDefinition::new(name("summary"), "Summary", name("text")).required(true))
         .with_field(FieldDefinition::new(name("secret"), "Secret", name("text")))
         .with_field(FieldDefinition::new(name("note"), "Note", name("text")))
@@ -31,9 +31,9 @@ async fn reports(ctx: &AppContext) {
                 .settings(json!({ "target_type": "content", "on_delete": "set_null" })),
         );
     ctx.entity_access
-        .create_bundle(&Actor::operator(), bundle)
+        .create_subtype(&Actor::operator(), subtype)
         .await
-        .expect("bundle");
+        .expect("subtype");
     role(
         ctx,
         "reporter",
@@ -107,7 +107,7 @@ async fn hidden_fields_reach_no_prop_of_the_public_page(db: Db) {
     assert_props(
         &shown,
         &[
-            "bundle", "entity", "layout", "media", "display", "markup", "urls",
+            "subtype", "entity", "layout", "media", "display", "markup", "urls",
         ],
     );
     assert_eq!(field_names(&shown.props["display"]), ["summary", "note"]);
@@ -244,7 +244,7 @@ async fn display_admin_pages_list_edit_check_and_reset(db: Db) {
     .await;
     assert_props(
         &index,
-        &["bundle", "presentations", "entry_forms", "max_documents"],
+        &["subtype", "presentations", "entry_forms", "max_documents"],
     );
     assert_eq!(index.props["presentations"][0]["name"], "full");
     assert_eq!(index.props["presentations"][1]["name"], "summary");
@@ -254,7 +254,7 @@ async fn display_admin_pages_list_edit_check_and_reset(db: Db) {
     assert_props(
         &shown,
         &[
-            "bundle",
+            "subtype",
             "document",
             "customised",
             "built_in",

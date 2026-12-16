@@ -34,7 +34,7 @@ use corlith_auth::{Principal, UserQuery};
 use corlith_core::{Error, MachineName, msg};
 use corlith_db::Timestamp;
 use corlith_db::sea_query::{Expr, ExprTrait, Query as Sql};
-use corlith_entity::{Bundle, Entity};
+use corlith_entity::{Entity, Subtype};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
@@ -42,7 +42,7 @@ use uuid::Uuid;
 use super::auth::{Caller, Credential};
 use super::{ApiState, error_response, framework_error};
 use crate::access::{
-    BUNDLE_ACTIONS, Operation as Access, Target, bundle_permission, view_permission,
+    Operation as Access, SUBTYPE_ACTIONS, Target, subtype_permission, view_permission,
 };
 use crate::context::AppContext;
 use crate::governance::api_tokens::{self, IDEMPOTENCY_TABLE};
@@ -449,10 +449,10 @@ async fn get_card(call: &Call) -> Outcome {
         .await
         .map_err(framework_error)?
         .ok_or_else(ApiError::not_found)?;
-    let bundle = crate::cards::bundle(ctx).await.map_err(framework_error)?;
+    let subtype = crate::cards::subtype(ctx).await.map_err(framework_error)?;
     let rendered = ctx
         .text
-        .rendered_fields(&bundle, &seen.card.fields)
+        .rendered_fields(&subtype, &seen.card.fields)
         .await
         .map_err(framework_error)?;
     let editable = seen.reach == crate::cards::Audience::Own;
@@ -463,7 +463,7 @@ async fn get_card(call: &Call) -> Outcome {
             "name": seen.card.title,
             "public": seen.public,
             "url": seen.public.then(|| crate::cards::page_path(seen.card.id)),
-            "fields": shape::fields(&bundle, &seen.card.fields, &rendered, editable, None),
+            "fields": shape::fields(&subtype, &seen.card.fields, &rendered, editable, None),
         }),
     ))
 }
@@ -476,34 +476,34 @@ fn content_type_name() -> std::result::Result<MachineName, ApiError> {
     MachineName::new(crate::CONTENT).map_err(framework_error)
 }
 
-/// Whether the principal may read or write items of `bundle` at all (otherwise the type is
-/// not found): a view permission of the entity type, a permission of the bundle, or
+/// Whether the principal may read or write items of `subtype` at all (otherwise the type is
+/// not found): a view permission of the entity type, a permission of the subtype, or
 /// structure administration.
-fn type_visible(principal: &Principal, bundle: &Bundle) -> bool {
-    let entity_type = bundle.entity_type.as_str();
+fn type_visible(principal: &Principal, subtype: &Subtype) -> bool {
+    let entity_type = subtype.entity_type.as_str();
     principal.can(&view_permission(entity_type, true))
         || principal.can(&view_permission(entity_type, false))
         || principal.can(STRUCTURE_ADMINISTER)
-        || BUNDLE_ACTIONS.iter().any(|action| {
-            principal.can(&bundle_permission(
+        || SUBTYPE_ACTIONS.iter().any(|action| {
+            principal.can(&subtype_permission(
                 entity_type,
-                bundle.name.as_str(),
+                subtype.name.as_str(),
                 action,
             ))
         })
 }
 
 /// The content type in the path, if the caller may see it.
-async fn visible_type(call: &Call) -> std::result::Result<Bundle, ApiError> {
+async fn visible_type(call: &Call) -> std::result::Result<Subtype, ApiError> {
     let name = MachineName::new(call.param("type")).map_err(|_| ApiError::not_found())?;
-    let bundle = call
+    let subtype = call
         .ctx()
-        .bundles
+        .subtypes
         .get(&content_type_name()?, &name)
         .await
         .map_err(framework_error)?;
-    if type_visible(call.principal(), &bundle) {
-        Ok(bundle)
+    if type_visible(call.principal(), &subtype) {
+        Ok(subtype)
     } else {
         Err(ApiError::not_found())
     }
@@ -511,15 +511,15 @@ async fn visible_type(call: &Call) -> std::result::Result<Bundle, ApiError> {
 
 async fn list_types(call: &Call) -> Outcome {
     call.no_query()?;
-    let bundles = call
+    let subtypes = call
         .ctx()
-        .bundles
+        .subtypes
         .list(&content_type_name()?)
         .await
         .map_err(framework_error)?;
-    let items: Vec<Value> = bundles
+    let items: Vec<Value> = subtypes
         .iter()
-        .filter(|bundle| type_visible(call.principal(), bundle))
+        .filter(|subtype| type_visible(call.principal(), subtype))
         .map(shape::content_type)
         .collect();
     Ok(json(StatusCode::OK, &json!({ "items": items })))
@@ -527,8 +527,8 @@ async fn list_types(call: &Call) -> Outcome {
 
 async fn get_type(call: &Call) -> Outcome {
     call.no_query()?;
-    let bundle = visible_type(call).await?;
-    Ok(json(StatusCode::OK, &shape::content_type(&bundle)))
+    let subtype = visible_type(call).await?;
+    Ok(json(StatusCode::OK, &shape::content_type(&subtype)))
 }
 
 // ---------------------------------------------------------------------------------------
@@ -545,11 +545,11 @@ fn hidden(error: Error) -> ApiError {
     }
 }
 
-/// The item `id` of `bundle` as the principal may view it (load hooks applied), or not found.
+/// The item `id` of `subtype` as the principal may view it (load hooks applied), or not found.
 async fn viewable(
     ctx: &AppContext,
     principal: &Principal,
-    bundle: &Bundle,
+    subtype: &Subtype,
     id: Uuid,
 ) -> std::result::Result<Entity, ApiError> {
     let entity = ctx
@@ -557,7 +557,7 @@ async fn viewable(
         .load(principal, id, Access::View)
         .await
         .map_err(hidden)?;
-    if entity.entity_type != bundle.entity_type || entity.bundle != bundle.name {
+    if entity.entity_type != subtype.entity_type || entity.subtype != subtype.name {
         return Err(ApiError::not_found());
     }
     Ok(entity)
@@ -568,11 +568,11 @@ async fn viewable(
 async fn changeable(
     ctx: &AppContext,
     principal: &Principal,
-    bundle: &Bundle,
+    subtype: &Subtype,
     id: Uuid,
     operation: Access,
 ) -> std::result::Result<Entity, ApiError> {
-    viewable(ctx, principal, bundle, id).await?;
+    viewable(ctx, principal, subtype, id).await?;
     ctx.entity_access
         .load(principal, id, operation)
         .await
@@ -591,7 +591,7 @@ async fn changeable(
 async fn present(
     ctx: &AppContext,
     principal: &Principal,
-    bundles: &BTreeMap<(String, String), Bundle>,
+    subtypes: &BTreeMap<(String, String), Subtype>,
     items: &[Entity],
     select: Option<&Selection>,
 ) -> std::result::Result<(Vec<Value>, Vec<Entity>), ApiError> {
@@ -629,8 +629,8 @@ async fn present(
     let mut out = Vec::with_capacity(items.len());
     let mut shown = Vec::with_capacity(items.len());
     for item in items {
-        let key = (item.entity_type.to_string(), item.bundle.to_string());
-        let Some(bundle) = bundles.get(&key) else {
+        let key = (item.entity_type.to_string(), item.subtype.to_string());
+        let Some(subtype) = subtypes.get(&key) else {
             continue;
         };
         let Some(raw) = stored.iter().find(|raw| raw.id == item.id) else {
@@ -644,20 +644,20 @@ async fn present(
         // Hidden fields are in nothing the answer is built from (rendered text included).
         let mut item = ctx
             .display
-            .restrict(principal, item, raw, bundle)
+            .restrict(principal, item, raw, subtype)
             .await
             .map_err(framework_error)?;
         // A caller who may not edit the item reads a composition's embeds of items it may
         // view only (an editor gets the value as stored, to write it back unchanged).
         if !editable {
-            crate::composition::viewable_embeds(ctx, principal, bundle, &mut item.fields)
+            crate::composition::viewable_embeds(ctx, principal, subtype, &mut item.fields)
                 .await
                 .map_err(framework_error)?;
         }
         let item = &item;
         let rendered = ctx
             .text
-            .rendered_fields(bundle, &item.fields)
+            .rendered_fields(subtype, &item.fields)
             .await
             .map_err(framework_error)?;
         let owner = item
@@ -667,7 +667,7 @@ async fn present(
         out.push(shape::item(
             item,
             &ItemView {
-                bundle,
+                subtype,
                 owner,
                 editable,
                 rendered: &rendered,
@@ -679,10 +679,10 @@ async fn present(
     Ok((out, shown))
 }
 
-fn one_bundle(bundle: &Bundle) -> BTreeMap<(String, String), Bundle> {
+fn one_subtype(subtype: &Subtype) -> BTreeMap<(String, String), Subtype> {
     BTreeMap::from([(
-        (bundle.entity_type.to_string(), bundle.name.to_string()),
-        bundle.clone(),
+        (subtype.entity_type.to_string(), subtype.name.to_string()),
+        subtype.clone(),
     )])
 }
 
@@ -741,20 +741,20 @@ async fn expanded(
         .get_many(&visible)
         .await
         .map_err(framework_error)?;
-    let mut bundles = BTreeMap::new();
+    let mut subtypes = BTreeMap::new();
     for item in &shown {
-        let key = (item.entity_type.to_string(), item.bundle.to_string());
-        if let std::collections::btree_map::Entry::Vacant(slot) = bundles.entry(key) {
-            match ctx.bundles.get(&item.entity_type, &item.bundle).await {
-                Ok(bundle) => {
-                    slot.insert(bundle);
+        let key = (item.entity_type.to_string(), item.subtype.to_string());
+        if let std::collections::btree_map::Entry::Vacant(slot) = subtypes.entry(key) {
+            match ctx.subtypes.get(&item.entity_type, &item.subtype).await {
+                Ok(subtype) => {
+                    slot.insert(subtype);
                 }
                 Err(Error::NotFound(_)) => {}
                 Err(error) => return Err(framework_error(error)),
             }
         }
     }
-    for value in present(ctx, principal, &bundles, &shown, None).await?.0 {
+    for value in present(ctx, principal, &subtypes, &shown, None).await?.0 {
         if let Some(id) = value.get("id").and_then(Value::as_str) {
             out.insert(id.to_owned(), value);
         }
@@ -768,14 +768,14 @@ async fn expanded(
 async fn offered_fields(
     ctx: &AppContext,
     principal: &Principal,
-    bundle: &Bundle,
+    subtype: &Subtype,
     stored: Option<&Entity>,
     named: impl Iterator<Item = &String>,
     submitted: Map<String, Value>,
 ) -> std::result::Result<Map<String, Value>, ApiError> {
     let offer = ctx
         .display
-        .offer(principal, bundle, stored, corlith_display::DEFAULT_FORM)
+        .offer(principal, subtype, stored, corlith_display::DEFAULT_FORM)
         .await
         .map_err(framework_error)?;
     let offered = offer.fields();
@@ -801,21 +801,21 @@ async fn offered_fields(
 async fn list_items(call: &Call) -> Outcome {
     let ctx = call.ctx();
     let principal = call.principal();
-    let bundle = visible_type(call).await?;
-    let request = ListRequest::parse(&bundle, &call.query)?;
-    if request.uses_fields() && ctx.display.field_access_hooked(&bundle) {
+    let subtype = visible_type(call).await?;
+    let request = ListRequest::parse(&subtype, &call.query)?;
+    if request.uses_fields() && ctx.display.field_access_hooked(&subtype) {
         return Err(ApiError::query(msg!("kernel-api-fields-hidden")));
     }
     // Restricted in the database to what the principal may view: the total counts only those.
     let page = ctx
         .entity_access
-        .query(principal, request.to_query(&bundle, principal.user_id()))
+        .query(principal, request.to_query(&subtype, principal.user_id()))
         .await
         .map_err(framework_error)?;
     let (items, shown) = present(
         ctx,
         principal,
-        &one_bundle(&bundle),
+        &one_subtype(&subtype),
         &page.items,
         request.select.as_ref(),
     )
@@ -930,17 +930,17 @@ async fn list_listing_items(call: &Call) -> Outcome {
     let results = crate::listings::run(ctx, principal, &prepared, &request)
         .await
         .map_err(framework_error)?;
-    let bundles: BTreeMap<(String, String), Bundle> = prepared
-        .bundles
+    let subtypes: BTreeMap<(String, String), Subtype> = prepared
+        .subtypes
         .iter()
-        .map(|bundle| {
+        .map(|subtype| {
             (
-                (bundle.entity_type.to_string(), bundle.name.to_string()),
-                bundle.clone(),
+                (subtype.entity_type.to_string(), subtype.name.to_string()),
+                subtype.clone(),
             )
         })
         .collect();
-    let (items, _) = present(ctx, principal, &bundles, &results.items, None).await?;
+    let (items, _) = present(ctx, principal, &subtypes, &results.items, None).await?;
     let next_cursor = match results.next {
         Some(next) => Some(
             crate::listings::seal(ctx, principal, &prepared, &request, &fingerprint, next)
@@ -989,7 +989,8 @@ async fn search(call: &Call) -> Outcome {
     }
     let q = q.ok_or_else(|| ApiError::query(msg!("kernel-api-q-required")))?;
     if let Some(wanted) = entity_type
-        && !corlith_search::settings::SEARCHED_TYPES.contains(&wanted)
+        && (corlith_core::is_closed_entity_type(wanted)
+            || !corlith_search::settings::SEARCHED_TYPES.contains(&wanted))
     {
         return Err(ApiError::query(msg!("kernel-api-type-values")));
     }
@@ -1019,7 +1020,7 @@ async fn search(call: &Call) -> Outcome {
             page_size: None,
             languages: crate::search::Languages::One(&code),
             entity_type,
-            bundle: None,
+            subtype: None,
             status: None,
         },
     )
@@ -1045,7 +1046,7 @@ async fn search(call: &Call) -> Outcome {
 async fn item_response(
     ctx: &AppContext,
     principal: &Principal,
-    bundle: &Bundle,
+    subtype: &Subtype,
     entity: &Entity,
     select: Option<&Selection>,
     expand: &[MachineName],
@@ -1054,7 +1055,7 @@ async fn item_response(
     let (mut items, shown) = present(
         ctx,
         principal,
-        &one_bundle(bundle),
+        &one_subtype(subtype),
         std::slice::from_ref(entity),
         select,
     )
@@ -1088,14 +1089,14 @@ async fn item_response(
 
 async fn get_item(call: &Call) -> Outcome {
     let ctx = call.ctx();
-    let bundle = visible_type(call).await?;
-    let (select, expand) = query::read_options(&bundle, &call.query)?;
+    let subtype = visible_type(call).await?;
+    let (select, expand) = query::read_options(&subtype, &call.query)?;
     let id = call.id("id")?;
-    let entity = viewable(ctx, call.principal(), &bundle, id).await?;
+    let entity = viewable(ctx, call.principal(), &subtype, id).await?;
     item_response(
         ctx,
         call.principal(),
-        &bundle,
+        &subtype,
         &entity,
         select.as_ref(),
         &expand,
@@ -1261,22 +1262,22 @@ async fn create_item(call: &Call) -> Outcome {
     let ctx = call.ctx();
     let principal = call.principal();
     let user = principal.user_id().ok_or(Code::Unauthenticated)?;
-    let bundle = visible_type(call).await?;
+    let subtype = visible_type(call).await?;
     may_write(principal)?;
     let input: NewItem = body::decode(&call.body)?;
-    known_fields(&bundle, &input.fields)?;
+    known_fields(&subtype, &input.fields)?;
     let named: Vec<String> = input.fields.keys().cloned().collect();
-    let fields = offered_fields(ctx, principal, &bundle, None, named.iter(), input.fields).await?;
+    let fields = offered_fields(ctx, principal, &subtype, None, named.iter(), input.fields).await?;
     let claim = match idempotency_key(&call.headers)? {
         Some(key) => {
             let mut hasher = Sha256::new();
-            hasher.update(bundle.name.as_str().as_bytes());
+            hasher.update(subtype.name.as_str().as_bytes());
             hasher.update(b"\0");
             hasher.update(&call.body);
             let digest = hex::encode(hasher.finalize());
             let key = credential_key(&call.caller.credential, &key);
             match claim(ctx, user, &key, &digest).await? {
-                Claim::Replay(id) => return replay(call, &bundle, id).await,
+                Claim::Replay(id) => return replay(call, &subtype, id).await,
                 Claim::Run(id) => Some(id),
             }
         }
@@ -1287,8 +1288,8 @@ async fn create_item(call: &Call) -> Outcome {
         .entity_access
         .create_moving(
             principal,
-            bundle.entity_type.clone(),
-            bundle.name.clone(),
+            subtype.entity_type.clone(),
+            subtype.name.clone(),
             crate::EntityEdit {
                 title: input.title,
                 published: input.published,
@@ -1309,7 +1310,7 @@ async fn create_item(call: &Call) -> Outcome {
     let response = item_response(
         ctx,
         principal,
-        &bundle,
+        &subtype,
         &entity,
         None,
         &[],
@@ -1325,7 +1326,7 @@ async fn create_item(call: &Call) -> Outcome {
             return Err(error);
         }
     };
-    with_location(&mut response, &bundle, entity.id);
+    with_location(&mut response, &subtype, entity.id);
     if let Some(id) = claim {
         // Only the created item's id is kept: a replay reads it afresh for its caller.
         settle(
@@ -1338,8 +1339,8 @@ async fn create_item(call: &Call) -> Outcome {
     Ok(response)
 }
 
-fn with_location(response: &mut Response, bundle: &Bundle, id: Uuid) {
-    let location = format!("{}/types/{}/items/{id}", corlith_api::BASE, bundle.name);
+fn with_location(response: &mut Response, subtype: &Subtype, id: Uuid) {
+    let location = format!("{}/types/{}/items/{id}", corlith_api::BASE, subtype.name);
     if let Ok(value) = HeaderValue::from_str(&location) {
         response.headers_mut().insert(LOCATION, value);
     }
@@ -1348,20 +1349,20 @@ fn with_location(response: &mut Response, bundle: &Bundle, id: Uuid) {
 /// The answer to a repeated create: the item it made, read now as the caller may see it
 /// (not found when they may not), never a stored response — a replay discloses nothing a
 /// fresh read would not (eleventh review B11).
-async fn replay(call: &Call, bundle: &Bundle, id: Uuid) -> Outcome {
+async fn replay(call: &Call, subtype: &Subtype, id: Uuid) -> Outcome {
     let ctx = call.ctx();
-    let entity = viewable(ctx, call.principal(), bundle, id).await?;
+    let entity = viewable(ctx, call.principal(), subtype, id).await?;
     let mut response = item_response(
         ctx,
         call.principal(),
-        bundle,
+        subtype,
         &entity,
         None,
         &[],
         StatusCode::CREATED,
     )
     .await?;
-    with_location(&mut response, bundle, id);
+    with_location(&mut response, subtype, id);
     response
         .headers_mut()
         .insert("idempotent-replayed", HeaderValue::from_static("true"));
@@ -1407,14 +1408,14 @@ async fn update_item(call: &Call) -> Outcome {
     call.no_query()?;
     let ctx = call.ctx();
     let principal = call.principal();
-    let bundle = visible_type(call).await?;
+    let subtype = visible_type(call).await?;
     let id = call.id("id")?;
-    let stored = changeable(ctx, principal, &bundle, id, Access::Update).await?;
+    let stored = changeable(ctx, principal, &subtype, id, Access::Update).await?;
     may_write(principal)?;
     let expected = if_match(&call.headers, true)?.ok_or(Code::PreconditionRequired)?;
     let changes: ItemChanges = body::decode(&call.body)?;
     if let Some(fields) = &changes.fields {
-        known_fields(&bundle, fields)?;
+        known_fields(&subtype, fields)?;
     }
     // An item with review stages is changed in its latest version (the pending one when the
     // caller may see it), whose revision `If-Match` names; its stage decides whether it is
@@ -1450,7 +1451,8 @@ async fn update_item(call: &Call) -> Outcome {
     let changed = changes.fields.unwrap_or_default();
     let named: Vec<String> = changed.keys().cloned().collect();
     let merged = merge(&base.fields, changed);
-    let fields = offered_fields(ctx, principal, &bundle, Some(&base), named.iter(), merged).await?;
+    let fields =
+        offered_fields(ctx, principal, &subtype, Some(&base), named.iter(), merged).await?;
     let edit = crate::EntityEdit {
         title: changes.title.unwrap_or_else(|| base.title.clone()),
         published: changes.published.unwrap_or(stored.status),
@@ -1464,19 +1466,19 @@ async fn update_item(call: &Call) -> Outcome {
             Error::Conflict(_) => ApiError::new(Code::PreconditionFailed),
             other => framework_error(other),
         })?;
-    let shown = viewable(ctx, principal, &bundle, saved.id)
+    let shown = viewable(ctx, principal, &subtype, saved.id)
         .await
         .unwrap_or(saved);
-    item_response(ctx, principal, &bundle, &shown, None, &[], StatusCode::OK).await
+    item_response(ctx, principal, &subtype, &shown, None, &[], StatusCode::OK).await
 }
 
 async fn delete_item(call: &Call) -> Outcome {
     call.no_query()?;
     let ctx = call.ctx();
     let principal = call.principal();
-    let bundle = visible_type(call).await?;
+    let subtype = visible_type(call).await?;
     let id = call.id("id")?;
-    let stored = changeable(ctx, principal, &bundle, id, Access::Delete).await?;
+    let stored = changeable(ctx, principal, &subtype, id, Access::Delete).await?;
     may_write(principal)?;
     if let Some(expected) = if_match(&call.headers, false)?
         && expected != stored.revision_id
@@ -1523,11 +1525,11 @@ async fn usernames(
 async fn list_revisions(call: &Call) -> Outcome {
     call.no_query()?;
     let ctx = call.ctx();
-    let bundle = visible_type(call).await?;
+    let subtype = visible_type(call).await?;
     let id = call.id("id")?;
     // As in the admin: an item's history is for those who may edit it, and its pending
     // version's revisions for those who may view it unpublished.
-    let stored = changeable(ctx, call.principal(), &bundle, id, Access::Update).await?;
+    let stored = changeable(ctx, call.principal(), &subtype, id, Access::Update).await?;
     let mut revisions = ctx.entities.revisions(id).await.map_err(framework_error)?;
     let hidden = ctx
         .entity_access
@@ -1558,9 +1560,9 @@ async fn list_revisions(call: &Call) -> Outcome {
 async fn get_revision(call: &Call) -> Outcome {
     call.no_query()?;
     let ctx = call.ctx();
-    let bundle = visible_type(call).await?;
+    let subtype = visible_type(call).await?;
     let id = call.id("id")?;
-    let stored = changeable(ctx, call.principal(), &bundle, id, Access::Update).await?;
+    let stored = changeable(ctx, call.principal(), &subtype, id, Access::Update).await?;
     let revision_id = call.id("revision")?;
     let revision = ctx
         .entities
@@ -1583,21 +1585,21 @@ async fn get_revision(call: &Call) -> Outcome {
     let authors = usernames(ctx, [revision.author_id]).await?;
     let visible = ctx
         .display
-        .visible_fields(call.principal(), &stored, &bundle)
+        .visible_fields(call.principal(), &stored, &subtype)
         .await
         .map_err(framework_error)?;
     let mut revision = revision;
     revision.fields.retain(|field, _| visible.contains(field));
     let rendered = ctx
         .text
-        .rendered_fields(&bundle, &revision.fields)
+        .rendered_fields(&subtype, &revision.fields)
         .await
         .map_err(framework_error)?;
     Ok(json(
         StatusCode::OK,
         &shape::revision(
             &revision,
-            &bundle,
+            &subtype,
             revision
                 .author_id
                 .and_then(|a| authors.get(&a))
@@ -1625,9 +1627,9 @@ async fn move_item(call: &Call) -> Outcome {
     call.no_query()?;
     let ctx = call.ctx();
     let principal = call.principal();
-    let bundle = visible_type(call).await?;
+    let subtype = visible_type(call).await?;
     let id = call.id("id")?;
-    changeable(ctx, principal, &bundle, id, Access::Update).await?;
+    changeable(ctx, principal, &subtype, id, Access::Update).await?;
     may_write(principal)?;
     let expected = if_match(&call.headers, true)?.ok_or(Code::PreconditionRequired)?;
     let body: MoveBody = body::decode(&call.body)?;
@@ -1645,10 +1647,10 @@ async fn move_item(call: &Call) -> Outcome {
             Error::Conflict(_) => ApiError::new(Code::PreconditionFailed),
             other => framework_error(other),
         })?;
-    let shown = viewable(ctx, principal, &bundle, moved.id)
+    let shown = viewable(ctx, principal, &subtype, moved.id)
         .await
         .unwrap_or(moved);
-    item_response(ctx, principal, &bundle, &shown, None, &[], StatusCode::OK).await
+    item_response(ctx, principal, &subtype, &shown, None, &[], StatusCode::OK).await
 }
 
 // ---------------------------------------------------------------------------------------
@@ -1746,7 +1748,7 @@ async fn resolve_path(call: &Call) -> Outcome {
                 "kind": "item",
                 "path": alias.path,
                 "item": entity.id,
-                "type": entity.bundle,
+                "type": entity.subtype,
             }),
         ));
     }

@@ -109,15 +109,15 @@ pub async fn aliases(
             }
         })
         .collect();
-    let mut bundles = Vec::new();
-    for bundle in ctx.bundles.list(&MachineName::new(CONTENT)?).await? {
+    let mut subtypes = Vec::new();
+    for subtype in ctx.subtypes.list(&MachineName::new(CONTENT)?).await? {
         let has_pattern = ctx
             .paths
-            .patterns(CONTENT, bundle.name.as_str())
+            .patterns(CONTENT, subtype.name.as_str())
             .await?
             .is_some_and(|patterns| !patterns.alias.is_empty());
-        bundles.push(
-            json!({ "name": bundle.name, "label": bundle.label, "has_pattern": has_pattern }),
+        subtypes.push(
+            json!({ "name": subtype.name, "label": subtype.label, "has_pattern": has_pattern }),
         );
     }
     inertia
@@ -129,7 +129,7 @@ pub async fn aliases(
                     Paginated::new(rows, listing.total, u64::from(PAGE_SIZE), offset),
                 )
                 .value("filters", json!({ "q": q }))
-                .value("bundles", bundles)
+                .value("subtypes", subtypes)
                 .value("regenerate", paths::regenerate_status(&ctx).await?),
         )
         .await
@@ -178,7 +178,7 @@ pub async fn delete_alias(
 #[derive(Debug, Default, Deserialize)]
 struct RegenerateInput {
     #[serde(default)]
-    bundle: String,
+    subtype: String,
 }
 
 pub async fn regenerate(
@@ -190,7 +190,7 @@ pub async fn regenerate(
 ) -> Result<Response, HttpError> {
     admin(&principal, PATHS_ADMINISTER)?;
     let input: RegenerateInput = input.parse_or_default()?;
-    paths::enqueue_regenerate(&ctx, &principal.actor(), &input.bundle).await?;
+    paths::enqueue_regenerate(&ctx, &principal.actor(), &input.subtype).await?;
     done(&inertia, &session, msg!("admin-paths-regenerating"), INDEX).await
 }
 
@@ -200,18 +200,18 @@ pub async fn patterns(
     inertia: Inertia,
 ) -> Result<Response, HttpError> {
     admin(&principal, PATHS_ADMINISTER)?;
-    let mut bundles = Vec::new();
-    for bundle in ctx.bundles.list(&MachineName::new(CONTENT)?).await? {
-        let patterns = ctx.paths.patterns(CONTENT, bundle.name.as_str()).await?;
-        let source = |pick: fn(&corlith_paths::BundlePatterns) -> &corlith_paths::Pattern| {
+    let mut subtypes = Vec::new();
+    for subtype in ctx.subtypes.list(&MachineName::new(CONTENT)?).await? {
+        let patterns = ctx.paths.patterns(CONTENT, subtype.name.as_str()).await?;
+        let source = |pick: fn(&corlith_paths::SubtypePatterns) -> &corlith_paths::Pattern| {
             patterns
                 .as_ref()
                 .map(|patterns| pick(patterns).as_str().to_owned())
                 .unwrap_or_default()
         };
-        bundles.push(json!({
-            "name": bundle.name,
-            "label": bundle.label,
+        subtypes.push(json!({
+            "name": subtype.name,
+            "label": subtype.label,
             "alias": source(|p| &p.alias),
             "title": source(|p| &p.title),
             "description": source(|p| &p.description),
@@ -225,7 +225,7 @@ pub async fn patterns(
         .render(
             "Admin/Paths/Patterns",
             Props::new()
-                .value("bundles", bundles)
+                .value("subtypes", subtypes)
                 .value("tokens", tokens),
         )
         .await
@@ -244,18 +244,18 @@ struct PatternInput {
 pub async fn save_pattern(
     State(ctx): State<AppContext>,
     principal: Principal,
-    Path(bundle): Path<String>,
+    Path(subtype): Path<String>,
     inertia: Inertia,
     session: Session,
     input: Input,
 ) -> Result<Response, HttpError> {
     admin(&principal, PATHS_ADMINISTER)?;
-    let bundle = parse_name(&bundle)?;
+    let subtype = parse_name(&subtype)?;
     let input: PatternInput = input.parse()?;
     paths::save_pattern(
         &ctx,
         &principal.actor(),
-        bundle.as_str(),
+        subtype.as_str(),
         &input.alias,
         &input.title,
         &input.description,
@@ -264,7 +264,7 @@ pub async fn save_pattern(
     done(
         &inertia,
         &session,
-        msg!("admin-paths-patterns-saved", bundle = bundle.as_str()),
+        msg!("admin-paths-patterns-saved", subtype = subtype.as_str()),
         PATTERNS,
     )
     .await

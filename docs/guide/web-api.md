@@ -313,7 +313,7 @@ curl -H "Authorization: Bearer $T" "https://site.example/api/v1/search?q=garden%
 
 Anything else is refused with `400 invalid_query`. The answer is
 `{"terms", "items", "total", "next_cursor"}`; each item is
-`{"id", "entity_type", "bundle", "langcode", "title", "snippet", "href"}`, where `title` and
+`{"id", "entity_type", "subtype", "langcode", "title", "snippet", "href"}`, where `title` and
 `snippet` are lists of `{"text", "mark"}` pieces (plain text; `mark` where it holds a searched
 word) and `href` is the item's address for you. Every result passes the same decision as
 `GET …/items/{id}`; whether an item matches, its order, its snippet and `total` come only from

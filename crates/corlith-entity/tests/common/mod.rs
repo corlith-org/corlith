@@ -7,8 +7,8 @@ use corlith_core::{HookBus, MachineName, handler_fn};
 use corlith_db::Db;
 use corlith_db::sea_query::{Asterisk, Expr, Func, Query};
 use corlith_entity::{
-    Bundle, BundleStore, Cardinality, ConfigStore, Entity, EntityData, EntityService,
-    EntityTypeRegistry, FieldDefinition, FieldTypeRegistry, NewEntity, RevisionMeta,
+    Cardinality, ConfigStore, Entity, EntityData, EntityService, EntityTypeRegistry,
+    FieldDefinition, FieldTypeRegistry, NewEntity, RevisionMeta, Subtype, SubtypeStore,
 };
 use serde_json::{Value, json};
 
@@ -38,39 +38,39 @@ pub struct Fixture {
     pub db: Db,
     pub hooks: Arc<HookBus>,
     pub config: ConfigStore,
-    pub bundles: BundleStore,
+    pub subtypes: SubtypeStore,
     pub entities: EntityService,
 }
 
-/// Migrated database plus services, without any bundles.
+/// Migrated database plus services, without any subtypes.
 pub async fn bare(db: Db) -> Fixture {
     migrate(&db).await;
     let hooks = Arc::new(HookBus::new());
     let config = ConfigStore::new(db.clone());
-    let bundles = BundleStore::new(
+    let subtypes = SubtypeStore::new(
         config.clone(),
         Arc::new(EntityTypeRegistry::new()),
         Arc::new(FieldTypeRegistry::new()),
     );
-    let entities = EntityService::new(db.clone(), Arc::clone(&hooks), bundles.clone());
+    let entities = EntityService::new(db.clone(), Arc::clone(&hooks), subtypes.clone());
     Fixture {
         db,
         hooks,
         config,
-        bundles,
+        subtypes,
         entities,
     }
 }
 
-/// [`bare`] plus the `article`, `page` and `tags` bundles.
+/// [`bare`] plus the `article`, `page` and `tags` subtypes.
 pub async fn fixture(db: Db) -> Fixture {
     let fixture = bare(db).await;
-    for bundle in [article(), page(), tags()] {
+    for subtype in [article(), page(), tags()] {
         fixture
-            .bundles
-            .create(bundle)
+            .subtypes
+            .create(subtype)
             .await
-            .expect("bundle created");
+            .expect("subtype created");
     }
     fixture
 }
@@ -84,8 +84,8 @@ fn field(field_name: &str, field_type: &str) -> FieldDefinition {
 }
 
 /// `content.article`: one field of every built-in type.
-pub fn article() -> Bundle {
-    Bundle::new(name("content"), name("article"), "Article")
+pub fn article() -> Subtype {
+    Subtype::new(name("content"), name("article"), "Article")
         .with_field(field("body", "long_text").required(true))
         .with_field(field("subtitle", "text").settings(json!({ "max_length": 20 })))
         .with_field(field("rating", "integer").settings(json!({ "min": 0, "max": 10 })))
@@ -101,20 +101,20 @@ pub fn article() -> Bundle {
         .with_field(
             field("related", "entity_reference")
                 .cardinality(Cardinality::Unlimited)
-                .settings(json!({ "target_type": "content", "target_bundles": ["article"] })),
+                .settings(json!({ "target_type": "content", "target_subtypes": ["article"] })),
         )
         .with_field(field("topic", "entity_reference").settings(json!({ "target_type": "term" })))
         .with_field(field("meta", "json"))
 }
 
 /// `content.page`: just an optional body.
-pub fn page() -> Bundle {
-    Bundle::new(name("content"), name("page"), "Page").with_field(field("body", "long_text"))
+pub fn page() -> Subtype {
+    Subtype::new(name("content"), name("page"), "Page").with_field(field("body", "long_text"))
 }
 
 /// `term.tags`: no fields.
-pub fn tags() -> Bundle {
-    Bundle::new(name("term"), name("tags"), "Tags")
+pub fn tags() -> Subtype {
+    Subtype::new(name("term"), name("tags"), "Tags")
 }
 
 impl Fixture {
@@ -122,11 +122,11 @@ impl Fixture {
     pub async fn create(
         &self,
         entity_type: &str,
-        bundle: &str,
+        subtype: &str,
         title: &str,
         fields: Value,
     ) -> Entity {
-        self.try_create(entity_type, bundle, title, fields)
+        self.try_create(entity_type, subtype, title, fields)
             .await
             .expect("entity created")
     }
@@ -134,7 +134,7 @@ impl Fixture {
     pub async fn try_create(
         &self,
         entity_type: &str,
-        bundle: &str,
+        subtype: &str,
         title: &str,
         fields: Value,
     ) -> corlith_core::Result<Entity> {
@@ -147,7 +147,7 @@ impl Fixture {
         };
         self.entities
             .create(
-                NewEntity::new(name(entity_type), name(bundle), data),
+                NewEntity::new(name(entity_type), name(subtype), data),
                 RevisionMeta::default(),
             )
             .await

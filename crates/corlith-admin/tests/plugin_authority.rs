@@ -525,9 +525,9 @@ async fn f2_every_plugin_route_is_audited(db: Db) {
     );
 }
 
-/// F2: content structure (bundle definitions) changes are audited too.
+/// F2: content structure (subtype definitions) changes are audited too.
 #[corlith_db::test]
-async fn f2_bundle_definition_changes_are_audited(db: Db) {
+async fn f2_subtype_definition_changes_are_audited(db: Db) {
     let app = app(db).await;
     let ctx = app.context();
     admin(ctx).await;
@@ -553,7 +553,7 @@ async fn f2_bundle_definition_changes_are_audited(db: Db) {
     let log = governance::audit_log(
         ctx,
         &AuditQuery {
-            action: Some("bundle.".into()),
+            action: Some("subtype.".into()),
             limit: 10,
             ..AuditQuery::default()
         },
@@ -568,8 +568,8 @@ async fn f2_bundle_definition_changes_are_audited(db: Db) {
         .collect();
     assert_eq!(
         actions,
-        ["bundle.update", "bundle.create"],
-        "F2: bundle definition changes are not audited"
+        ["subtype.update", "subtype.create"],
+        "F2: subtype definition changes are not audited"
     );
 }
 

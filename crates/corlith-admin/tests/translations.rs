@@ -8,7 +8,7 @@ use axum::http::{Method, StatusCode};
 use common::*;
 use corlith_auth::Principal;
 use corlith_db::Db;
-use corlith_entity::{Bundle, Entity, FieldDefinition};
+use corlith_entity::{Entity, FieldDefinition, Subtype};
 use corlith_kernel::governance::Actor;
 use corlith_kernel::language::translation;
 use corlith_kernel::language::{self, Direction, Language, LanguageSettings};
@@ -45,9 +45,9 @@ async fn configure(ctx: &AppContext, settings: LanguageSettings) {
 
 async fn stories(ctx: &AppContext) {
     ctx.entity_access
-        .create_bundle(
+        .create_subtype(
             &Actor::operator(),
-            Bundle::new(name("content"), name("story"), "Story")
+            Subtype::new(name("content"), name("story"), "Story")
                 .with_field(
                     FieldDefinition::new(name("summary"), "Summary", name("text"))
                         .per_language(true),
@@ -55,7 +55,7 @@ async fn stories(ctx: &AppContext) {
                 .with_field(FieldDefinition::new(name("code"), "Code", name("text"))),
         )
         .await
-        .expect("bundle");
+        .expect("subtype");
 }
 
 fn edit(title: &str, published: bool, fields: Value) -> EntityEdit {

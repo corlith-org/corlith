@@ -2,21 +2,21 @@
 //!
 //! Every object refuses keys it does not declare. Checks come in two kinds, as for display
 //! documents: those of the definition alone ([`Listing::problems`], run by the configuration
-//! schema on every import), and those against the bundles it covers
+//! schema on every import), and those against the subtypes it covers
 //! ([`Listing::problems_against`], run when saving, on import and at start). What needs the
 //! site — the page path, the presentation names, the term sets — is checked by the kernel.
 
 use std::collections::BTreeSet;
 
 use corlith_core::{MachineName, Text, ValidationErrors, msg};
-use corlith_entity::{Bundle, Quantifier};
+use corlith_entity::{Quantifier, Subtype};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::compile::{self, FieldMap};
 use crate::{
-    MAX_BUNDLES, MAX_CHOICES, MAX_CRITERIA, MAX_DEPTH, MAX_DESCRIPTION_CHARS, MAX_LABEL_CHARS,
-    MAX_PAGE_SIZE, MAX_PATH_CHARS, MAX_SHOWN_FIELDS, MAX_SORTS, MAX_VISITOR_FILTERS,
+    MAX_CHOICES, MAX_CRITERIA, MAX_DEPTH, MAX_DESCRIPTION_CHARS, MAX_LABEL_CHARS, MAX_PAGE_SIZE,
+    MAX_PATH_CHARS, MAX_SHOWN_FIELDS, MAX_SORTS, MAX_SUBTYPES, MAX_VISITOR_FILTERS,
     MAX_VISITOR_SORTS, MAX_VISITOR_VALUE_CHARS, RESERVED_KEYS,
 };
 
@@ -30,8 +30,8 @@ pub struct Listing {
     #[serde(default)]
     pub description: String,
     pub entity_type: MachineName,
-    /// The bundles it covers (at least one).
-    pub bundles: Vec<MachineName>,
+    /// The subtypes it covers (at least one).
+    pub subtypes: Vec<MachineName>,
     #[serde(default)]
     pub criteria: Criteria,
     /// Earlier keys first; none: newest first. Ties always fall back to the item's id.
@@ -274,7 +274,7 @@ pub enum Layout {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "style", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Show {
-    /// Through a presentation of the item's bundle (its render tree); none named: `summary`.
+    /// Through a presentation of the item's subtype (its render tree); none named: `summary`.
     Presentation {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         presentation: Option<MachineName>,
@@ -391,11 +391,14 @@ impl Listing {
         if let Some(problem) = text_problem(&self.empty_text, MAX_DESCRIPTION_CHARS, true) {
             errors.add("empty_text", problem);
         }
-        if self.bundles.is_empty() || self.bundles.len() > MAX_BUNDLES {
-            errors.add("bundles", msg!("listing-bundles-count", max = MAX_BUNDLES));
+        if self.subtypes.is_empty() || self.subtypes.len() > MAX_SUBTYPES {
+            errors.add(
+                "subtypes",
+                msg!("listing-subtypes-count", max = MAX_SUBTYPES),
+            );
         }
-        if self.bundles.iter().collect::<BTreeSet<_>>().len() != self.bundles.len() {
-            errors.add("bundles", msg!("listing-bundles-twice"));
+        if self.subtypes.iter().collect::<BTreeSet<_>>().len() != self.subtypes.len() {
+            errors.add("subtypes", msg!("listing-subtypes-twice"));
         }
         self.criteria_problems(&mut errors);
         sort_problems(&mut errors, "sort", &self.sort);
@@ -526,25 +529,25 @@ impl Listing {
         }
     }
 
-    /// [`problems`](Self::problems) plus those against `bundles` (the stored or imported
-    /// bundles of the listing's entity type): every listed bundle exists, every field named is
-    /// a field of at least one listed bundle with one type in all of them, conditions and
+    /// [`problems`](Self::problems) plus those against `subtypes` (the stored or imported
+    /// subtypes of the listing's entity type): every listed subtype exists, every field named is
+    /// a field of at least one listed subtype with one type in all of them, conditions and
     /// sorts suit its type, the address parameter's field references terms.
-    pub fn problems_against(&self, bundles: &[Bundle]) -> ValidationErrors {
+    pub fn problems_against(&self, subtypes: &[Subtype]) -> ValidationErrors {
         let mut errors = self.problems();
-        let covered: Vec<&Bundle> = self
-            .bundles
+        let covered: Vec<&Subtype> = self
+            .subtypes
             .iter()
             .filter_map(|name| {
-                bundles
-                    .iter()
-                    .find(|bundle| &bundle.name == name && bundle.entity_type == self.entity_type)
+                subtypes.iter().find(|subtype| {
+                    &subtype.name == name && subtype.entity_type == self.entity_type
+                })
             })
             .collect();
-        for name in &self.bundles {
-            if !covered.iter().any(|bundle| &bundle.name == name) {
+        for name in &self.subtypes {
+            if !covered.iter().any(|subtype| &subtype.name == name) {
                 errors.add(
-                    "bundles",
+                    "subtypes",
                     msg!(
                         "listing-not-content-type",
                         name = format!("{}.{name}", self.entity_type)
@@ -552,11 +555,11 @@ impl Listing {
                 );
             }
         }
-        let owned: Vec<Bundle> = covered.into_iter().cloned().collect();
+        let owned: Vec<Subtype> = covered.into_iter().cloned().collect();
         let fields = match FieldMap::of(&owned) {
             Ok(fields) => fields,
             Err(problem) => {
-                errors.add("bundles", problem);
+                errors.add("subtypes", problem);
                 return errors;
             }
         };
@@ -694,7 +697,7 @@ fn criteria_walk(
     }
 }
 
-/// Field problems of criteria (against the bundles).
+/// Field problems of criteria (against the subtypes).
 fn fields_walk(
     errors: &mut ValidationErrors,
     at: &str,

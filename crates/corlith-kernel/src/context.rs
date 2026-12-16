@@ -10,7 +10,7 @@ use corlith_core::{
 };
 use corlith_db::Db;
 use corlith_entity::{
-    BundleStore, ConfigStore, EntityService, EntityTypeRegistry, FieldTypeRegistry, KvStore,
+    ConfigStore, EntityService, EntityTypeRegistry, FieldTypeRegistry, KvStore, SubtypeStore,
 };
 use corlith_plugin::InstallPolicy;
 use serde::{Deserialize, Serialize};
@@ -29,9 +29,9 @@ pub const SITE_NAME_MAX_CHARS: usize = 128;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SiteConfig {
     pub name: String,
-    /// Content bundle listed on the front page; empty for every bundle.
+    /// Content subtype listed on the front page; empty for every subtype.
     #[serde(default)]
-    pub front_page_bundle: String,
+    pub front_page_subtype: String,
 }
 
 /// The services of a running application. Reach them through [`AppContext`].
@@ -45,13 +45,13 @@ pub struct Services {
     pub entity_types: Arc<EntityTypeRegistry>,
     pub config: ConfigStore,
     pub kv: KvStore,
-    pub bundles: BundleStore,
+    pub subtypes: SubtypeStore,
     /// Unchecked entity storage. Request handlers go through [`Services::entity_access`].
     pub entities: EntityService,
     pub users: UserService,
     pub roles: RoleService,
     pub access: AccessService,
-    /// Permission-checked entity operations and bundle lifecycle (the one place entity
+    /// Permission-checked entity operations and subtype lifecycle (the one place entity
     /// access is decided).
     pub entity_access: EntityAccess,
     pub menu: Arc<MenuRegistry>,
@@ -84,7 +84,8 @@ pub struct Services {
     pub paths: crate::paths::PathsService,
     /// Presentations, entry forms and field access ([`crate::display`]).
     pub display: crate::display::DisplayService,
-    /// Account cards: their quiet writes and the own-save limit ([`crate::cards`]).
+    /// Account cards: the one entity service that writes them and the own-save limit
+    /// ([`crate::cards`]).
     pub cards: crate::cards::CardService,
     /// Working copies, live preview and scheduled publishing ([`crate::editorial`]).
     pub editorial: crate::editorial::EditorialService,
@@ -228,7 +229,7 @@ impl AppContext {
     async fn load_site(&self) -> Result<SiteConfig> {
         let defaults = || SiteConfig {
             name: self.settings.app.name.clone(),
-            front_page_bundle: String::new(),
+            front_page_subtype: String::new(),
         };
         Ok(match self.config.get_as::<SiteConfig>(SITE_CONFIG).await {
             Ok(site) => site.unwrap_or_else(defaults),
@@ -241,18 +242,18 @@ impl AppContext {
     }
 
     /// Validate and store the site settings. Errors are keyed `name` and
-    /// `front_page_bundle`.
+    /// `front_page_subtype`.
     pub async fn save_site(&self, site: SiteConfig) -> Result<SiteConfig> {
         let site = SiteConfig {
             name: site.name.trim().to_owned(),
-            front_page_bundle: site.front_page_bundle.trim().to_owned(),
+            front_page_subtype: site.front_page_subtype.trim().to_owned(),
         };
         let mut errors = site_problems(&site);
-        if !site.front_page_bundle.is_empty() && errors.get("front_page_bundle").is_empty() {
-            let known = match MachineName::new(site.front_page_bundle.as_str()) {
-                Ok(bundle) => match self
-                    .bundles
-                    .get(&MachineName::new(crate::CONTENT)?, &bundle)
+        if !site.front_page_subtype.is_empty() && errors.get("front_page_subtype").is_empty() {
+            let known = match MachineName::new(site.front_page_subtype.as_str()) {
+                Ok(subtype) => match self
+                    .subtypes
+                    .get(&MachineName::new(crate::CONTENT)?, &subtype)
                     .await
                 {
                     Ok(_) => true,
@@ -262,7 +263,7 @@ impl AppContext {
                 Err(_) => false,
             };
             if !known {
-                errors.add("front_page_bundle", msg!("kernel-site-front-page-bundle"));
+                errors.add("front_page_subtype", msg!("kernel-site-front-page-subtype"));
             }
         }
         errors.into_result()?;
@@ -286,7 +287,7 @@ impl Deref for AppContext {
 }
 
 /// Problems with site settings `site` (shared by the settings form and imports): errors
-/// keyed `name` and `front_page_bundle` (the bundle's existence is checked by the form).
+/// keyed `name` and `front_page_subtype` (the subtype's existence is checked by the form).
 pub fn site_problems(site: &SiteConfig) -> ValidationErrors {
     let mut errors = ValidationErrors::new();
     let length = site.name.trim().chars().count();
@@ -296,9 +297,9 @@ pub fn site_problems(site: &SiteConfig) -> ValidationErrors {
             msg!("kernel-site-name-length", max = SITE_NAME_MAX_CHARS),
         );
     }
-    let bundle = site.front_page_bundle.trim();
-    if !bundle.is_empty() && MachineName::new(bundle).is_err() {
-        errors.add("front_page_bundle", msg!("kernel-site-front-page-bundle"));
+    let subtype = site.front_page_subtype.trim();
+    if !subtype.is_empty() && MachineName::new(subtype).is_err() {
+        errors.add("front_page_subtype", msg!("kernel-site-front-page-subtype"));
     }
     errors
 }
@@ -314,20 +315,20 @@ impl corlith_entity::ConfigSchema for SiteSchema {
     }
 
     /// The content type the front page lists.
-    fn rename_bundle(
+    fn rename_subtype(
         &self,
         name: &str,
         data: &serde_json::Value,
-        rename: &corlith_entity::BundleRename,
+        rename: &corlith_entity::SubtypeRename,
     ) -> Option<(String, serde_json::Value)> {
         let named = rename.entity_type.as_str() == crate::CONTENT
             && data
-                .get("front_page_bundle")
+                .get("front_page_subtype")
                 .and_then(serde_json::Value::as_str)
                 == Some(rename.from.as_str());
         named.then(|| {
             let mut data = data.clone();
-            data["front_page_bundle"] = serde_json::Value::String(rename.to.to_string());
+            data["front_page_subtype"] = serde_json::Value::String(rename.to.to_string());
             (name.to_owned(), data)
         })
     }
@@ -346,7 +347,7 @@ impl corlith_entity::ConfigSchema for SiteSchema {
         match serde_json::from_value::<StrictSite>(data.clone()) {
             Ok(site) => site_problems(&SiteConfig {
                 name: site.name,
-                front_page_bundle: site.front_page_bundle,
+                front_page_subtype: site.front_page_subtype,
             }),
             Err(error) => {
                 errors.add(
@@ -380,5 +381,5 @@ impl corlith_entity::ConfigSchema for SiteSchema {
 struct StrictSite {
     name: String,
     #[serde(default)]
-    front_page_bundle: String,
+    front_page_subtype: String,
 }

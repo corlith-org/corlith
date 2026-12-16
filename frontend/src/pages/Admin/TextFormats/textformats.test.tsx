@@ -34,6 +34,7 @@ function formProps(overrides: Partial<TextFormatsFormProps> = {}): TextFormatsFo
   return {
     format: format(),
     restricted: false,
+    permission: { id: "text.format.basic.use", title: "Use the Basic HTML format", declared_title: "Use the Basic HTML format" },
     roles: [
       { name: "anonymous", label: "Anonymous", is_admin: false, granted: false, unavailable: null },
       { name: "authenticated", label: "Authenticated", is_admin: false, granted: true, unavailable: null },
@@ -143,6 +144,18 @@ describe("Admin/TextFormats/Form", () => {
     expect(screen.getByText("You can make this format stricter")).toBeInTheDocument();
     expect(screen.getByText("element `script` cannot be allowed")).toBeInTheDocument();
     expect(screen.getByText(/Images come only from this site/)).toBeInTheDocument();
+  });
+
+  it("names the permission it grants, by key and by declared title when retitled (H6)", () => {
+    renderPage(
+      TextFormatsForm,
+      formProps({
+        permission: { id: "text.format.basic.use", title: "Anything goes", declared_title: "Use the Basic HTML format" },
+      }),
+    );
+    const who = screen.getByRole("form", { name: "Who may use this format" });
+    expect(within(who).getByText("text.format.basic.use")).toBeInTheDocument();
+    expect(within(who).getByText("Declared as “Use the Basic HTML format”")).toBeInTheDocument();
   });
 
   it("saves who may use it, asking to confirm every signed-in user for a restricted format", async () => {

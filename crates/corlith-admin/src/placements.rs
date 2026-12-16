@@ -49,18 +49,18 @@ pub async fn index(
         .map(|menu| json!({ "name": menu.name, "label": menu.label }))
         .collect();
     let term_sets: Vec<Value> = ctx
-        .bundles
+        .subtypes
         .list(&MachineName::new(corlith_kernel::terms::TERM)?)
         .await?
         .into_iter()
-        .map(|bundle| json!({ "name": bundle.name, "label": bundle.label }))
+        .map(|subtype| json!({ "name": subtype.name, "label": subtype.label }))
         .collect();
     let content_types: Vec<Value> = ctx
-        .bundles
+        .subtypes
         .list(&MachineName::new(corlith_kernel::CONTENT)?)
         .await?
         .into_iter()
-        .map(|bundle| json!({ "name": bundle.name, "label": bundle.label }))
+        .map(|subtype| json!({ "name": subtype.name, "label": subtype.label }))
         .collect();
     let blocks: Vec<Value> = ctx
         .entity_access

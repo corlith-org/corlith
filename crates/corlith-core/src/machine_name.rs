@@ -9,7 +9,7 @@ use crate::{Error, msg};
 /// at most 64 characters.
 ///
 /// Used for everything that ends up in a URL, a config key, a SQL JSON path or a plugin
-/// namespace — entity types, bundles, field names, plugin ids. Validating once at the
+/// namespace — entity types, subtypes, field names, plugin ids. Validating once at the
 /// boundary means downstream code can interpolate these safely.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]

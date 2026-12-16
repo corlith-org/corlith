@@ -6,9 +6,9 @@
 //!   "page_size": 10 }
 //! ```
 //!
-//! Every bundle of a searched entity type ([`SEARCHED_TYPES`]) is found by its title; the
+//! Every subtype of a searched entity type ([`SEARCHED_TYPES`]) is found by its title; the
 //! fields named for it (of a text-bearing type, [`TEXT_TYPES`]) add their text; an excluded
-//! bundle is not searched at all. Without a document every bundle is searched by title.
+//! subtype is not searched at all. Without a document every subtype is searched by title.
 
 use std::collections::BTreeMap;
 
@@ -21,10 +21,10 @@ pub const DOCUMENT: &str = "search.settings";
 pub const SEARCHED_TYPES: [&str; 2] = ["content", "term"];
 /// The field types whose text can be indexed.
 pub const TEXT_TYPES: [&str; 4] = ["text", "long_text", "formatted_text", "composition"];
-/// Most fields indexed per bundle.
+/// Most fields indexed per subtype.
 pub const MAX_FIELDS: usize = 10;
-/// Most bundles named in the settings.
-pub const MAX_BUNDLES: usize = 200;
+/// Most subtypes named in the settings.
+pub const MAX_SUBTYPES: usize = 200;
 /// Results per page, at most.
 pub const MAX_PAGE_SIZE: u32 = 50;
 /// Results per page when not set.
@@ -38,10 +38,10 @@ fn default_page_size() -> u32 {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SearchSettings {
-    /// `<entity type>.<bundle>` → the fields whose text is indexed beside the title.
+    /// `<entity type>.<subtype>` → the fields whose text is indexed beside the title.
     #[serde(default)]
     pub fields: BTreeMap<String, Vec<MachineName>>,
-    /// `<entity type>.<bundle>` not searched at all.
+    /// `<entity type>.<subtype>` not searched at all.
     #[serde(default)]
     pub excluded: Vec<String>,
     #[serde(default = "default_page_size")]
@@ -58,44 +58,44 @@ impl Default for SearchSettings {
     }
 }
 
-/// The settings key of a bundle: `<entity type>.<bundle>`.
-pub fn bundle_key(entity_type: &str, bundle: &str) -> String {
-    format!("{entity_type}.{bundle}")
+/// The settings key of a subtype: `<entity type>.<subtype>`.
+pub fn subtype_key(entity_type: &str, subtype: &str) -> String {
+    format!("{entity_type}.{subtype}")
 }
 
-/// The entity type and bundle of a settings key, if it is well-formed and names a searched
+/// The entity type and subtype of a settings key, if it is well-formed and names a searched
 /// type.
 pub fn parse_key(key: &str) -> Option<(MachineName, MachineName)> {
-    let (entity_type, bundle) = key.split_once('.')?;
+    let (entity_type, subtype) = key.split_once('.')?;
     if !SEARCHED_TYPES.contains(&entity_type) {
         return None;
     }
     Some((
         MachineName::new(entity_type).ok()?,
-        MachineName::new(bundle).ok()?,
+        MachineName::new(subtype).ok()?,
     ))
 }
 
-/// A bundle as the checks need it: its fields with their types.
+/// A subtype as the checks need it: its fields with their types.
 #[derive(Debug, Clone)]
-pub struct BundleFields {
+pub struct SubtypeFields {
     pub entity_type: String,
-    pub bundle: String,
+    pub subtype: String,
     /// `(name, field type)`.
     pub fields: Vec<(String, String)>,
 }
 
 impl SearchSettings {
-    /// Whether bundle `bundle` of `entity_type` is searched.
-    pub fn searches(&self, entity_type: &str, bundle: &str) -> bool {
+    /// Whether subtype `subtype` of `entity_type` is searched.
+    pub fn searches(&self, entity_type: &str, subtype: &str) -> bool {
         SEARCHED_TYPES.contains(&entity_type)
-            && !self.excluded.contains(&bundle_key(entity_type, bundle))
+            && !self.excluded.contains(&subtype_key(entity_type, subtype))
     }
 
-    /// The fields indexed for bundle `bundle` of `entity_type` (beside the title).
-    pub fn fields_of(&self, entity_type: &str, bundle: &str) -> &[MachineName] {
+    /// The fields indexed for subtype `subtype` of `entity_type` (beside the title).
+    pub fn fields_of(&self, entity_type: &str, subtype: &str) -> &[MachineName] {
         self.fields
-            .get(&bundle_key(entity_type, bundle))
+            .get(&subtype_key(entity_type, subtype))
             .map_or(&[], Vec::as_slice)
     }
 
@@ -105,11 +105,11 @@ impl SearchSettings {
         if !(1..=MAX_PAGE_SIZE).contains(&self.page_size) {
             errors.add("page_size", msg!("search-page-size", max = MAX_PAGE_SIZE));
         }
-        if self.fields.len() > MAX_BUNDLES {
-            errors.add("fields", msg!("search-types-count", max = MAX_BUNDLES));
+        if self.fields.len() > MAX_SUBTYPES {
+            errors.add("fields", msg!("search-types-count", max = MAX_SUBTYPES));
         }
-        if self.excluded.len() > MAX_BUNDLES {
-            errors.add("excluded", msg!("search-types-count", max = MAX_BUNDLES));
+        if self.excluded.len() > MAX_SUBTYPES {
+            errors.add("excluded", msg!("search-types-count", max = MAX_SUBTYPES));
         }
         for (key, fields) in &self.fields {
             let at = format!("fields.{key}");
@@ -118,7 +118,7 @@ impl SearchSettings {
                     at.clone(),
                     msg!(
                         "search-key-form",
-                        pattern = format!("<{}>.<bundle>", SEARCHED_TYPES.join(" or "))
+                        pattern = format!("<{}>.<subtype>", SEARCHED_TYPES.join(" or "))
                     ),
                 );
             }
@@ -140,32 +140,32 @@ impl SearchSettings {
             if parse_key(key).is_none() {
                 errors.add(
                     format!("excluded.{index}"),
-                    msg!("search-key-form", pattern = "<type>.<bundle>"),
+                    msg!("search-key-form", pattern = "<type>.<subtype>"),
                 );
             }
         }
         errors
     }
 
-    /// The problems against the site's bundles: every field named exists in its bundle and
-    /// has a text-bearing type; every bundle named exists.
-    pub fn problems_against(&self, bundles: &[BundleFields]) -> ValidationErrors {
+    /// The problems against the site's subtypes: every field named exists in its subtype and
+    /// has a text-bearing type; every subtype named exists.
+    pub fn problems_against(&self, subtypes: &[SubtypeFields]) -> ValidationErrors {
         let mut errors = self.problems();
         let find = |key: &str| {
-            bundles
+            subtypes
                 .iter()
-                .find(|bundle| bundle_key(&bundle.entity_type, &bundle.bundle) == key)
+                .find(|subtype| subtype_key(&subtype.entity_type, &subtype.subtype) == key)
         };
         for (key, fields) in &self.fields {
             let at = format!("fields.{key}");
-            let Some(bundle) = find(key) else {
+            let Some(subtype) = find(key) else {
                 if parse_key(key).is_some() {
                     errors.add(at, msg!("search-no-such-type"));
                 }
                 continue;
             };
             for field in fields {
-                match bundle
+                match subtype
                     .fields
                     .iter()
                     .find(|(name, _)| name == field.as_str())
@@ -206,10 +206,10 @@ mod tests {
 
     use super::*;
 
-    fn site() -> Vec<BundleFields> {
-        vec![BundleFields {
+    fn site() -> Vec<SubtypeFields> {
+        vec![SubtypeFields {
             entity_type: "content".into(),
-            bundle: "article".into(),
+            subtype: "article".into(),
             fields: vec![
                 ("body".into(), "formatted_text".into()),
                 ("count".into(), "integer".into()),
@@ -265,7 +265,7 @@ mod tests {
         ] {
             assert!(text.contains(expected), "{expected} in\n{text}");
         }
-        let many: BTreeMap<String, Vec<MachineName>> = (0..=MAX_BUNDLES)
+        let many: BTreeMap<String, Vec<MachineName>> = (0..=MAX_SUBTYPES)
             .map(|i| (format!("content.b{i}"), Vec::new()))
             .collect();
         let big = SearchSettings {
@@ -282,7 +282,7 @@ mod tests {
             ..SearchSettings::default()
         };
         assert!(!wide.problems().get("fields.content.article").is_empty());
-        assert_eq!(bundle_key("term", "tags"), "term.tags");
+        assert_eq!(subtype_key("term", "tags"), "term.tags");
         assert!(parse_key("term.tags").is_some());
         assert!(parse_key("term").is_none());
     }

@@ -10,7 +10,7 @@ use corlith_core::{Error, MachineName, handler_fn};
 use corlith_db::Db;
 use corlith_display::tree::Node;
 use corlith_display::{Component, EntryForm, FormComponent, LabelPlacement, Presentation};
-use corlith_entity::{Bundle, Entity, EntityData, FieldDefinition, NewEntity, RevisionMeta};
+use corlith_entity::{Entity, EntityData, FieldDefinition, NewEntity, RevisionMeta, Subtype};
 use corlith_kernel::config_transfer::Documents;
 use corlith_kernel::display::{self, ENTRY_FORM_UPDATE, PRESENTATION_UPDATE, apply_offer};
 use corlith_kernel::governance::{self, Actor, AuditQuery, audit_log};
@@ -77,9 +77,9 @@ async fn principal(ctx: &AppContext, user: Option<&User>) -> Principal {
         .expect("principal")
 }
 
-/// A `report` bundle: a required `summary`, an optional `note`, a `secret` and a reference.
-async fn reports(ctx: &AppContext) -> Bundle {
-    let bundle = Bundle::new(name("content"), name("report"), "Report")
+/// A `report` subtype: a required `summary`, an optional `note`, a `secret` and a reference.
+async fn reports(ctx: &AppContext) -> Subtype {
+    let subtype = Subtype::new(name("content"), name("report"), "Report")
         .with_field(FieldDefinition::new(name("summary"), "Summary", name("text")).required(true))
         .with_field(FieldDefinition::new(
             name("note"),
@@ -97,9 +97,9 @@ async fn reports(ctx: &AppContext) -> Bundle {
                 .settings(json!({ "target_type": "content", "on_delete": "set_null" })),
         );
     ctx.entity_access
-        .create_bundle(&Actor::operator(), bundle)
+        .create_subtype(&Actor::operator(), subtype)
         .await
-        .expect("bundle")
+        .expect("subtype")
 }
 
 async fn report(ctx: &AppContext, title: &str, published: bool, fields: Value) -> Entity {
@@ -149,7 +149,7 @@ fn json_of(tree: &impl serde::Serialize) -> String {
 async fn a_present_reply_cannot_inject_markup_or_reveal_a_hidden_field(db: Db) {
     let app = app(db).await;
     let ctx = app.context();
-    let bundle = reports(ctx).await;
+    let subtype = reports(ctx).await;
     hide_secret_from_readers(ctx);
     let item = report(
         ctx,
@@ -161,7 +161,7 @@ async fn a_present_reply_cannot_inject_markup_or_reveal_a_hidden_field(db: Db) {
     let anonymous = principal(ctx, None).await;
     let visible = ctx
         .display
-        .visible_fields(&anonymous, &item, &bundle)
+        .visible_fields(&anonymous, &item, &subtype)
         .await
         .expect("visible");
     assert!(!visible.contains("secret"));
@@ -192,7 +192,7 @@ async fn a_present_reply_cannot_inject_markup_or_reveal_a_hidden_field(db: Db) {
         );
         let tree = ctx
             .display
-            .render(ctx, &anonymous, &item, &bundle, "full", &visible)
+            .render(ctx, &anonymous, &item, &subtype, "full", &visible)
             .await
             .expect("renders");
         let shown = json_of(&tree);
@@ -222,7 +222,7 @@ async fn a_present_reply_cannot_inject_markup_or_reveal_a_hidden_field(db: Db) {
     );
     let tree = ctx
         .display
-        .render(ctx, &anonymous, &item, &bundle, "full", &visible)
+        .render(ctx, &anonymous, &item, &subtype, "full", &visible)
         .await
         .expect("renders");
     assert_eq!(tree.field_names(), ["note", "summary"]);
@@ -236,7 +236,7 @@ async fn a_present_reply_cannot_inject_markup_or_reveal_a_hidden_field(db: Db) {
     let editor = principal(ctx, Some(&user(ctx, "edgar", &[editor_role]).await)).await;
     let for_editor = ctx
         .display
-        .visible_fields(&editor, &item, &bundle)
+        .visible_fields(&editor, &item, &subtype)
         .await
         .expect("visible");
     assert!(for_editor.contains("secret"));
@@ -246,7 +246,7 @@ async fn a_present_reply_cannot_inject_markup_or_reveal_a_hidden_field(db: Db) {
 async fn a_failing_or_malformed_field_access_handler_hides_every_field(db: Db) {
     let app = app(db).await;
     let ctx = app.context();
-    let bundle = reports(ctx).await;
+    let subtype = reports(ctx).await;
     let item = report(ctx, "R", true, json!({ "summary": "S", "secret": "x" })).await;
     let anonymous = principal(ctx, None).await;
     for reply in [
@@ -266,7 +266,7 @@ async fn a_failing_or_malformed_field_access_handler_hides_every_field(db: Db) {
         );
         let visible = ctx
             .display
-            .visible_fields(&anonymous, &item, &bundle)
+            .visible_fields(&anonymous, &item, &subtype)
             .await
             .expect("decided");
         assert!(visible.is_empty(), "fail closed: {visible:?}");
@@ -281,7 +281,7 @@ async fn a_failing_or_malformed_field_access_handler_hides_every_field(db: Db) {
 async fn a_prepare_form_reply_cannot_drop_validation_or_add_fields(db: Db) {
     let app = app(db).await;
     let ctx = app.context();
-    let bundle = reports(ctx).await;
+    let subtype = reports(ctx).await;
     let admin = principal(ctx, Some(&user(ctx, "root", &["administrator"]).await)).await;
     for (why, change) in [
         (
@@ -332,7 +332,7 @@ async fn a_prepare_form_reply_cannot_drop_validation_or_add_fields(db: Db) {
         );
         assert!(
             ctx.display
-                .offer(&admin, &bundle, None, "default")
+                .offer(&admin, &subtype, None, "default")
                 .await
                 .is_err(),
             "{why}: the form is refused"
@@ -356,7 +356,7 @@ async fn a_prepare_form_reply_cannot_drop_validation_or_add_fields(db: Db) {
     );
     let offer = ctx
         .display
-        .offer(&admin, &bundle, None, "default")
+        .offer(&admin, &subtype, None, "default")
         .await
         .expect("offered");
     assert!(offer.requires("note"));
@@ -377,7 +377,7 @@ async fn a_prepare_form_reply_cannot_drop_validation_or_add_fields(db: Db) {
     );
     assert!(
         ctx.display
-            .offer(&admin, &bundle, None, "default")
+            .offer(&admin, &subtype, None, "default")
             .await
             .is_err()
     );
@@ -387,10 +387,10 @@ async fn a_prepare_form_reply_cannot_drop_validation_or_add_fields(db: Db) {
 async fn a_form_that_hides_a_required_field_lets_no_invalid_data_through(db: Db) {
     let app = app(db).await;
     let ctx = app.context();
-    let bundle = reports(ctx).await;
+    let subtype = reports(ctx).await;
     let hiding = EntryForm {
         entity_type: name("content"),
-        bundle: name("report"),
+        subtype: name("report"),
         name: name("quick"),
         label: "Quick".into(),
         components: vec![FormComponent {
@@ -423,7 +423,7 @@ async fn a_form_that_hides_a_required_field_lets_no_invalid_data_through(db: Db)
     let admin = principal(ctx, Some(&user(ctx, "root", &["administrator"]).await)).await;
     let offer = ctx
         .display
-        .offer(&admin, &bundle, None, "quick")
+        .offer(&admin, &subtype, None, "quick")
         .await
         .expect("offered");
     assert!(offer.fields().contains("summary") && offer.requires("summary"));
@@ -491,7 +491,7 @@ async fn with_changes(ctx: &AppContext, changes: &[(&str, Option<Value>)]) -> Do
 
 fn presentation(components: Value) -> Value {
     json!({
-        "entity_type": "content", "bundle": "report", "name": "card", "label": "Card",
+        "entity_type": "content", "subtype": "report", "name": "card", "label": "Card",
         "components": components,
     })
 }
@@ -529,11 +529,11 @@ async fn display_imports_with_unknown_presenters_settings_or_fields_are_refused(
         ),
         (
             "an unknown key",
-            json!({ "entity_type": "content", "bundle": "report", "name": "card", "label": "Card", "html": "<b>" }),
+            json!({ "entity_type": "content", "subtype": "report", "name": "card", "label": "Card", "html": "<b>" }),
         ),
         (
             "another document's name",
-            json!({ "entity_type": "content", "bundle": "report", "name": "full", "label": "Card" }),
+            json!({ "entity_type": "content", "subtype": "report", "name": "full", "label": "Card" }),
         ),
     ] {
         let error = governance::import_config(
@@ -548,7 +548,7 @@ async fn display_imports_with_unknown_presenters_settings_or_fields_are_refused(
     }
     // A form that hides a required field, and a document for a content type that does not
     // exist, are refused too.
-    let form = json!({ "entity_type": "content", "bundle": "report", "name": "quick", "label": "Q", "hidden": ["summary"] });
+    let form = json!({ "entity_type": "content", "subtype": "report", "name": "quick", "label": "Q", "hidden": ["summary"] });
     assert!(
         governance::import_config(
             ctx,
@@ -560,7 +560,7 @@ async fn display_imports_with_unknown_presenters_settings_or_fields_are_refused(
         .is_err()
     );
     let orphan =
-        json!({ "entity_type": "content", "bundle": "ghost", "name": "full", "label": "F" });
+        json!({ "entity_type": "content", "subtype": "ghost", "name": "full", "label": "F" });
     assert!(
         governance::import_config(
             ctx,
@@ -571,7 +571,7 @@ async fn display_imports_with_unknown_presenters_settings_or_fields_are_refused(
         .await
         .is_err()
     );
-    // A valid one is imported (with a bundle from the same import), and exported again.
+    // A valid one is imported (with a subtype from the same import), and exported again.
     let valid = presentation(
         json!([{ "field": "summary", "presenter": "plain", "settings": { "max_chars": 40 }, "label": "none" }]),
     );
@@ -597,7 +597,7 @@ async fn a_stored_document_that_is_not_valid_stops_the_start(db: Db) {
         .expect("first start");
     let ctx = app.context();
     reports(ctx).await;
-    // Fine: a document that no longer fits its bundle (a removed field) only logs.
+    // Fine: a document that no longer fits its subtype (a removed field) only logs.
     ctx.config
         .set(
             "presentation.content.report.card",
@@ -609,7 +609,7 @@ async fn a_stored_document_that_is_not_valid_stops_the_start(db: Db) {
     let app = AppBuilder::testing(db.clone())
         .build()
         .await
-        .expect("a document out of step with its bundle does not stop the start");
+        .expect("a document out of step with its subtype does not stop the start");
     // Fine too: a presenter that does not exist (a module removed it; here stored behind the
     // gate's back) only logs, and the field is not shown (eleventh review B13).
     app.context()
@@ -626,17 +626,17 @@ async fn a_stored_document_that_is_not_valid_stops_the_start(db: Db) {
         .await
         .expect("an unknown presenter does not stop the start");
     let ctx = app.context();
-    let bundle = ctx
-        .bundles
+    let subtype = ctx
+        .subtypes
         .get(&name("content"), &name("report"))
         .await
-        .expect("bundle");
+        .expect("subtype");
     let item = report(ctx, "Raw", true, json!({ "summary": "<b>s</b>" })).await;
     let anonymous = principal(ctx, None).await;
-    let visible: BTreeSet<String> = bundle.fields.iter().map(|f| f.name.to_string()).collect();
+    let visible: BTreeSet<String> = subtype.fields.iter().map(|f| f.name.to_string()).collect();
     let tree = ctx
         .display
-        .render(ctx, &anonymous, &item, &bundle, "card", &visible)
+        .render(ctx, &anonymous, &item, &subtype, "card", &visible)
         .await
         .expect("renders");
     assert!(tree.items.is_empty(), "{tree:?}");
@@ -644,7 +644,7 @@ async fn a_stored_document_that_is_not_valid_stops_the_start(db: Db) {
     ctx.config
         .set(
             "presentation.content.report.card",
-            &json!({ "entity_type": "content", "bundle": "report", "name": "card", "label": "Card", "html": "<b>" }),
+            &json!({ "entity_type": "content", "subtype": "report", "name": "card", "label": "Card", "html": "<b>" }),
         )
         .await
         .expect("stored");
@@ -664,13 +664,13 @@ async fn a_stored_document_that_is_not_valid_stops_the_start(db: Db) {
 async fn display_changes_go_through_the_gate_and_are_audited(db: Db) {
     let app = app(db).await;
     let ctx = app.context();
-    let bundle = reports(ctx).await;
+    let subtype = reports(ctx).await;
     // `structure.administer` is the admin module's; at the kernel level the operator holds
     // full authority and a writer none of it.
     role(ctx, "writer", &["content.report.create"]).await;
     let writer = Actor::unattended(user(ctx, "wendy", &["writer"]).await.id);
     let builder = Actor::operator();
-    let mut card = Presentation::default_for(&bundle, &name("full"), ctx.display.registry());
+    let mut card = Presentation::default_for(&subtype, &name("full"), ctx.display.registry());
     card.components = vec![Component {
         field: name("summary"),
         presenter: name("plain"),
@@ -685,7 +685,7 @@ async fn display_changes_go_through_the_gate_and_are_audited(db: Db) {
     display::save_presentation(ctx, &builder, card.clone())
         .await
         .expect("saved");
-    let form = EntryForm::default_for(&bundle, &name("default"));
+    let form = EntryForm::default_for(&subtype, &name("default"));
     display::save_entry_form(ctx, &builder, form)
         .await
         .expect("saved");
@@ -711,17 +711,17 @@ async fn display_changes_go_through_the_gate_and_are_audited(db: Db) {
     )
     .await;
     let anonymous = principal(ctx, None).await;
-    let visible: BTreeSet<String> = bundle.fields.iter().map(|f| f.name.to_string()).collect();
+    let visible: BTreeSet<String> = subtype.fields.iter().map(|f| f.name.to_string()).collect();
     let tree = ctx
         .display
-        .render(ctx, &anonymous, &item, &bundle, "full", &visible)
+        .render(ctx, &anonymous, &item, &subtype, "full", &visible)
         .await
         .expect("renders");
     let fields: Vec<_> = tree.items.iter().flat_map(|item| item.fields()).collect();
     assert_eq!(fields[0].field, "summary");
     assert!(matches!(&fields[0].values[0], Node::Text { text, .. } if text.ends_with('\u{2026}')));
     // A rename moves the documents; a delete removes them.
-    corlith_kernel::bundle_rename::rename_bundle(
+    corlith_kernel::subtype_rename::rename_subtype(
         ctx,
         &Actor::operator(),
         &name("content"),
@@ -743,10 +743,10 @@ async fn display_changes_go_through_the_gate_and_are_audited(db: Db) {
         .await
         .expect("read")
         .expect("moved");
-    assert_eq!(moved["bundle"], "dossier");
+    assert_eq!(moved["subtype"], "dossier");
     ctx.entities.delete(item.id).await.expect("emptied");
     ctx.entity_access
-        .delete_bundle(&Actor::operator(), &name("content"), &name("dossier"))
+        .delete_subtype(&Actor::operator(), &name("content"), &name("dossier"))
         .await
         .expect("deleted");
     assert!(
@@ -762,7 +762,7 @@ async fn display_changes_go_through_the_gate_and_are_audited(db: Db) {
 async fn references_show_only_items_the_viewer_may_view(db: Db) {
     let app = app(db).await;
     let ctx = app.context();
-    let bundle = reports(ctx).await;
+    let subtype = reports(ctx).await;
     let draft = report(
         ctx,
         "Unpublished draft title",
@@ -786,17 +786,17 @@ async fn references_show_only_items_the_viewer_may_view(db: Db) {
     )
     .await;
     let anonymous = principal(ctx, None).await;
-    let all: BTreeSet<String> = bundle.fields.iter().map(|f| f.name.to_string()).collect();
+    let all: BTreeSet<String> = subtype.fields.iter().map(|f| f.name.to_string()).collect();
     let hidden = ctx
         .display
-        .render(ctx, &anonymous, &item, &bundle, "full", &all)
+        .render(ctx, &anonymous, &item, &subtype, "full", &all)
         .await
         .expect("renders");
     assert!(!json_of(&hidden).contains("Unpublished draft title"));
     assert!(!hidden.field_names().contains(&"related"));
     let shown = ctx
         .display
-        .render(ctx, &anonymous, &other, &bundle, "full", &all)
+        .render(ctx, &anonymous, &other, &subtype, "full", &all)
         .await
         .expect("renders");
     assert!(

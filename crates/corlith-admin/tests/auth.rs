@@ -348,7 +348,7 @@ async fn csrf_failures_render_the_error_page(db: Db) {
     let request = corlith_http::testing::inertia(Method::PUT, "/admin/config", client.version())
         .header("content-type", "application/json")
         .body(axum::body::Body::from(
-            json!({ "name": "Hacked", "front_page_bundle": "" }).to_string(),
+            json!({ "name": "Hacked", "front_page_subtype": "" }).to_string(),
         ))
         .expect("request");
     let response = client.send_without_xsrf(request).await;

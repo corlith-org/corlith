@@ -4,7 +4,7 @@
 //! | Configuration document | Holds |
 //! |---|---|
 //! | `paths.settings` ([`PathSettings`]) | transliteration, the case policy, the sitemap switch, `robots.txt` |
-//! | `paths.pattern.<type>.<bundle>` ([`BundlePatterns`]) | the alias pattern and the default page title and description of one content type |
+//! | `paths.pattern.<type>.<subtype>` ([`SubtypePatterns`]) | the alias pattern and the default page title and description of one content type |
 //! | `menu.<name>` ([`crate::menu::Menu`]) | one menu |
 //!
 //! Per-item aliases, redirects and per-item page metadata are content: they live in the
@@ -26,8 +26,8 @@ pub const MAX_TITLE_CHARS: usize = 255;
 pub const MAX_DESCRIPTION_CHARS: usize = 500;
 
 /// The pattern document of a content type.
-pub fn pattern_document(entity_type: &str, bundle: &str) -> String {
-    format!("{PATTERN_PREFIX}{entity_type}.{bundle}")
+pub fn pattern_document(entity_type: &str, subtype: &str) -> String {
+    format!("{PATTERN_PREFIX}{entity_type}.{subtype}")
 }
 
 /// What a request whose path differs from an alias only in letter case gets.
@@ -98,9 +98,9 @@ impl PathSettings {
 /// The patterns of one content type.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct BundlePatterns {
+pub struct SubtypePatterns {
     pub entity_type: MachineName,
-    pub bundle: MachineName,
+    pub subtype: MachineName,
     /// New items get this alias (each token's value cleaned as one segment); empty: none.
     #[serde(default)]
     pub alias: Pattern,
@@ -151,8 +151,8 @@ mod tests {
         assert_eq!(settings, PathSettings::default());
         assert!(serde_json::from_value::<PathSettings>(serde_json::json!({ "x": 1 })).is_err());
         assert!(
-            serde_json::from_value::<BundlePatterns>(serde_json::json!({
-                "entity_type": "content", "bundle": "page", "alias": "{nope}"
+            serde_json::from_value::<SubtypePatterns>(serde_json::json!({
+                "entity_type": "content", "subtype": "page", "alias": "{nope}"
             }))
             .is_err()
         );

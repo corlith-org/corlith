@@ -23,14 +23,14 @@ function alias(overrides: Partial<AliasRow> = {}): AliasRow {
 }
 
 function status(overrides: Partial<RegenerateStatus> = {}): RegenerateStatus {
-  return { state: "running", bundle: null, total: 10, done: 4, changed: 2, started_at: null, finished_at: null, error: null, ...overrides };
+  return { state: "running", subtype: null, total: 10, done: 4, changed: 2, started_at: null, finished_at: null, error: null, ...overrides };
 }
 
 function aliasProps(overrides: Partial<PathsAliasesProps> = {}): PathsAliasesProps {
   return {
     aliases: { items: [alias(), alias({ id: "a2", path: "/gone", title: null, manual: true, edit_url: null })], total: 2, limit: 50, offset: 0 },
     filters: { q: "" },
-    bundles: [
+    subtypes: [
       { name: "article", label: "Article", has_pattern: true },
       { name: "page", label: "Basic page", has_pattern: false },
     ],
@@ -110,16 +110,16 @@ describe("Admin/Paths/Aliases", () => {
     const select = screen.getByRole("combobox", { name: "Regenerate aliases of" });
     expect(within(select).getAllByRole("option").map((option) => option.textContent)).toEqual(["All content types", "Article", "Basic page"]);
     await userEvent.click(screen.getByRole("button", { name: "Regenerate aliases" }));
-    expect(visit(visits)).toMatchObject({ url: "/admin/paths/regenerate", method: "post", data: { bundle: "" } });
+    expect(visit(visits)).toMatchObject({ url: "/admin/paths/regenerate", method: "post", data: { subtype: "" } });
     await userEvent.selectOptions(select, "article");
     await userEvent.click(screen.getByRole("button", { name: "Regenerate aliases" }));
-    expect(visit(visits)).toMatchObject({ data: { bundle: "article" } });
+    expect(visit(visits)).toMatchObject({ data: { subtype: "article" } });
   });
 
   it("shows progress and polls only while the job is queued or running", () => {
     vi.useFakeTimers();
     const reload = vi.spyOn(router, "reload").mockImplementation(() => undefined);
-    const { unmount } = renderPage(PathsAliases, aliasProps({ regenerate: status({ bundle: "article" }) }));
+    const { unmount } = renderPage(PathsAliases, aliasProps({ regenerate: status({ subtype: "article" }) }));
     expect(screen.getByRole("status")).toHaveTextContent("Running: 4 of 10 items checked, 2 changed.");
     expect(screen.getByRole("heading", { name: "Regeneration of Article" })).toBeInTheDocument();
     const bar = screen.getByLabelText("Regeneration progress");
@@ -154,7 +154,7 @@ describe("Admin/Paths/Aliases", () => {
   });
 
   it("fills the bar when finished", () => {
-    renderPage(PathsAliases, aliasProps({ regenerate: status({ state: "done", done: 10, total: 10, bundle: "gone" }) }));
+    renderPage(PathsAliases, aliasProps({ regenerate: status({ state: "done", done: 10, total: 10, subtype: "gone" }) }));
     expect(screen.getByLabelText("Regeneration progress")).toHaveAttribute("value", "10");
     expect(screen.getByRole("heading", { name: "Regeneration of gone" })).toBeInTheDocument();
   });
@@ -162,7 +162,7 @@ describe("Admin/Paths/Aliases", () => {
 
 describe("Admin/Paths/Patterns", () => {
   const props: PathsPatternsProps = {
-    bundles: [
+    subtypes: [
       { name: "article", label: "Article", alias: "/news/{title}", title: "{title}", description: "" },
       { name: "page", label: "Basic page", alias: "", title: "", description: "" },
     ],
@@ -201,7 +201,7 @@ describe("Admin/Paths/Patterns", () => {
   });
 
   it("copes with no tokens and no content types", () => {
-    renderPage(PathsPatterns, { bundles: [], tokens: [] });
+    renderPage(PathsPatterns, { subtypes: [], tokens: [] });
     expect(screen.getByText("No tokens are available.")).toBeInTheDocument();
     expect(screen.getByText("There are no content types.")).toBeInTheDocument();
   });

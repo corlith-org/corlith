@@ -2,7 +2,7 @@ import { router } from "@inertiajs/react";
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
-import { bundle, entity, ENTITY_ID, fileView, renderTree, summary } from "../test/fixtures";
+import { subtype, entity, ENTITY_ID, fileView, renderTree, summary } from "../test/fixtures";
 import { renderPage, spyVisits, visit } from "../test/harness";
 import Assistant from "./Admin/Assistant";
 import Dashboard from "./Admin/Dashboard";
@@ -183,7 +183,7 @@ const ENTITY_PAGE = { media: {}, markup: {}, urls: {} };
 
 describe("Site/Entity", () => {
   it("renders the entity read-only, as its presentation shows it", () => {
-    renderPage(SiteEntity, { bundle: bundle(), entity: entity(), display: renderTree(), ...ENTITY_PAGE });
+    renderPage(SiteEntity, { subtype: subtype(), entity: entity(), display: renderTree(), ...ENTITY_PAGE });
     expect(document.title).toBe("Hello world");
     expect(screen.getByRole("heading", { level: 1, name: "Hello world" })).toBeInTheDocument();
     expect(screen.getByText(/By admin/)).toBeInTheDocument();
@@ -198,7 +198,7 @@ describe("Site/Entity", () => {
     const body = { name: "story", label: "Story", description: "", field_type: "formatted_text", required: false, cardinality: 1, settings: {} };
     const key = `${ENTITY_ID}:story:0:full`;
     renderPage(SiteEntity, {
-      bundle: bundle({ fields: [body] }),
+      subtype: subtype({ fields: [body] }),
       entity: entity({ fields: { story: { value: "<script>x</script><strong>Bold</strong>", format: "basic" } } }),
       display: renderTree({
         items: [{ kind: "field", key: "field:story", field: "story", label: "Story", label_position: "top", multiple: false, values: [{ kind: "markup", key, field: "story", index: 0 }] }],
@@ -212,7 +212,7 @@ describe("Site/Entity", () => {
   });
 
   it("omits the owner when unknown", () => {
-    renderPage(SiteEntity, { bundle: bundle(), entity: entity({ owner: null }), display: renderTree(), ...ENTITY_PAGE });
+    renderPage(SiteEntity, { subtype: subtype(), entity: entity({ owner: null }), display: renderTree(), ...ENTITY_PAGE });
     expect(screen.queryByText(/By /)).not.toBeInTheDocument();
   });
 });
@@ -354,7 +354,7 @@ describe("Site/Entity files", () => {
       { name: "hero", label: "Hero", description: "", field_type: "image", required: false, cardinality: 1, settings: {} },
     ];
     renderPage(SiteEntity, {
-      bundle: bundle({ fields }),
+      subtype: subtype({ fields }),
       entity: entity({ fields: { hero: { file_id: view.id, alt: "A mountain" } } }),
       display: renderTree({
         items: [{ kind: "field", key: "field:hero", field: "hero", label: "Hero", label_position: "none", multiple: false, values: [{ kind: "image", file: view.id, alt: "A mountain" }] }],

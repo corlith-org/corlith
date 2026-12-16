@@ -3,14 +3,14 @@
 //!
 //! # The boundary
 //!
-//! A card is an entity of type [`CARD`] with one bundle of its own (also [`CARD`]), one per
+//! A card is an entity of type [`CARD`] with one subtype of its own (also [`CARD`]), one per
 //! account: the `account_cards` table links them, and **a card is an account's only through
 //! its link** (a `card` row no link names, or whose `owner_id` is not the linked account, is
-//! nobody's). Its fields are defined, presented and edited with the ordinary bundle,
+//! nobody's). Its fields are defined, presented and edited with the ordinary subtype,
 //! presentation and entry-form machinery. **Nothing of the account's authority is ever in
 //! it**: the username, the email address, the password and its hash, the status, the roles and
 //! grants, the credential epoch, the two-step state and the tokens stay in the authority tables
-//! behind the gate (`crate::governance`). The type's bundle refuses every field named like a
+//! behind the gate (`crate::governance`). The type's subtype refuses every field named like a
 //! column or table of those ([`authority_names`], derived from the auth crate's schema, so a
 //! new column is covered by itself: a naming guard), and no code copies an account's data into
 //! a card. The card is never indexed for search, never listed (listings, the sitemap, feeds,
@@ -48,12 +48,15 @@
 //! author rules of every save (text formats, the media writer rule) for whoever saves. A card
 //! is created when it is first saved (accounts made before cards existed get theirs then:
 //! nothing is migrated). A save of a card public neither before nor after it moves no shared
-//! change counter. Deleting an account removes its link in the same commit, then its card (its
+//! change counter; any other moves it as the last write of the save's one transaction, which
+//! also records the card's link (a first save), its consent and its trimmed revisions, so no
+//! page is rendered under the new counter from what the save is still changing. Deleting an account removes its link in the same commit, then its card (its
 //! files are released under the media rules; the hourly sweep deletes what a failure left);
 //! blocking one hides it at once on every instance (the gate moves the shared change counter
 //! every cached page is keyed by).
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use async_trait::async_trait;
 use corlith_auth::{Principal, User, UserStatus};
@@ -63,8 +66,8 @@ use corlith_db::Timestamp;
 use corlith_db::schema::{Column, Migration, Step, Table, Type, Unique};
 use corlith_db::sea_query::{Expr, ExprTrait, Query};
 use corlith_entity::{
-    Bundle, ConfigSchema, Entity, EntityData, EntityQuery, EntityTypeDef, FieldDefinition,
-    NewEntity, Restriction, RevisionMeta,
+    ConfigSchema, Entity, EntityData, EntityQuery, EntityTypeDef, FieldDefinition, NewEntity,
+    Restriction, RevisionMeta, Subtype,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -77,7 +80,7 @@ use crate::module::{Module, Registrar};
 
 /// The module's name (reserved).
 pub const CARDS_MODULE: &str = "cards";
-/// The entity type of cards, and its one bundle (closed to every generic path:
+/// The entity type of cards, and its one subtype (closed to every generic path:
 /// [`corlith_core::is_closed_entity_type`]).
 pub const CARD: &str = corlith_core::ACCOUNT_CARD;
 /// The site's card settings.
@@ -173,10 +176,10 @@ pub fn authority_names() -> BTreeSet<String> {
     names
 }
 
-/// The entity type of cards: one bundle, no field named after authority data.
+/// The entity type of cards: one subtype, no field named after authority data.
 pub fn entity_type() -> Result<EntityTypeDef> {
     Ok(EntityTypeDef::new(card()?, "Account card")
-        .single_bundle(card()?)
+        .single_subtype(card()?)
         .reserved_fields(authority_names()))
 }
 
@@ -233,12 +236,12 @@ impl Module for CardsModule {
         }
     }
 
-    /// The card bundle with a biography, a portrait and links; every account may change its
+    /// The card subtype with a biography, a portrait and links; every account may change its
     /// own card. Nothing is public until the site says so.
     async fn install(&self, ctx: &AppContext) -> Result<()> {
-        if ctx.bundles.get(&card()?, &card()?).await.is_err() {
+        if ctx.subtypes.get(&card()?, &card()?).await.is_err() {
             ctx.entity_access
-                .create_bundle(&Actor::system(), default_bundle(ctx)?)
+                .create_subtype(&Actor::system(), default_subtype(ctx)?)
                 .await?;
         }
         crate::governance::grant(
@@ -252,27 +255,27 @@ impl Module for CardsModule {
     }
 }
 
-/// The card bundle a new site starts with.
-fn default_bundle(ctx: &AppContext) -> Result<Bundle> {
+/// The card subtype a new site starts with.
+fn default_subtype(ctx: &AppContext) -> Result<Subtype> {
     let name = |text: &str| MachineName::new(text);
-    let mut bundle = Bundle::new(card()?, card()?, "Account card");
-    bundle.description = "What an account says about itself.".to_owned();
-    bundle.fields.push(
+    let mut subtype = Subtype::new(card()?, card()?, "Account card");
+    subtype.description = "What an account says about itself.".to_owned();
+    subtype.fields.push(
         FieldDefinition::new(name("biography")?, "Biography", name("formatted_text")?)
             .description("A few words about the person."),
     );
     if ctx.field_types.get("image").is_some() {
-        bundle.fields.push(
+        subtype.fields.push(
             FieldDefinition::new(name("portrait")?, "Portrait", name("image")?)
                 .description("A picture of the person."),
         );
     }
-    bundle.fields.push(
+    subtype.fields.push(
         FieldDefinition::new(name("links")?, "Links", name("url")?)
             .cardinality(corlith_entity::Cardinality::Unlimited)
             .description("Addresses of the person's own pages elsewhere."),
     );
-    Ok(bundle)
+    Ok(subtype)
 }
 
 /// The module's permissions.
@@ -360,11 +363,11 @@ impl CardSettings {
         errors
     }
 
-    /// Problems against the card bundle (every field named must be one of its fields).
-    pub fn problems_against(&self, bundle: &Bundle) -> ValidationErrors {
+    /// Problems against the card subtype (every field named must be one of its fields).
+    pub fn problems_against(&self, subtype: &Subtype) -> ValidationErrors {
         let mut errors = self.problems();
         for name in self.fields.keys() {
-            if bundle.field(name).is_none() {
+            if subtype.field(name).is_none() {
                 errors.add(format!("fields.{name}"), msg!("kernel-cards-unknown-field"));
             }
         }
@@ -395,12 +398,12 @@ impl ConfigSchema for SettingsSchema {
         }
     }
 
-    /// Cards have one bundle, which cannot be renamed.
-    fn rename_bundle(
+    /// Cards have one subtype, which cannot be renamed.
+    fn rename_subtype(
         &self,
         _name: &str,
         _data: &Value,
-        _rename: &corlith_entity::BundleRename,
+        _rename: &corlith_entity::SubtypeRename,
     ) -> Option<(String, Value)> {
         None
     }
@@ -448,15 +451,15 @@ pub fn tags() -> Result<Vec<Tag>> {
     ])
 }
 
-/// Store `settings` as `actor` (`cards.administer`), checked against the card bundle,
+/// Store `settings` as `actor` (`cards.administer`), checked against the card subtype,
 /// audited [`SETTINGS_UPDATE`] with before and after.
 pub async fn save_settings(
     ctx: &AppContext,
     actor: &Actor,
     settings: CardSettings,
 ) -> Result<CardSettings> {
-    let bundle = ctx.bundles.get(&card()?, &card()?).await?;
-    settings.problems_against(&bundle).into_result()?;
+    let subtype = ctx.subtypes.get(&card()?, &card()?).await?;
+    settings.problems_against(&subtype).into_result()?;
     let lock = ctx.governance.lock().await?;
     lock.require(actor, CARDS_ADMINISTER).await?;
     let config = ctx.config.on(lock.db());
@@ -488,9 +491,9 @@ pub async fn save_settings(
 // Finding cards
 // ---------------------------------------------------------------------------------------
 
-/// The card bundle.
-pub async fn bundle(ctx: &AppContext) -> Result<Bundle> {
-    ctx.bundles.get(&card()?, &card()?).await
+/// The card subtype.
+pub async fn subtype(ctx: &AppContext) -> Result<Subtype> {
+    ctx.subtypes.get(&card()?, &card()?).await
 }
 
 /// The id of `account`'s card, if it has one.
@@ -594,11 +597,11 @@ pub struct Consent {
 }
 
 impl Consent {
-    /// What `settings` offer for `bundle`'s fields: what the account's form shows.
-    pub fn offered(settings: &CardSettings, bundle: &Bundle) -> Self {
+    /// What `settings` offer for `subtype`'s fields: what the account's form shows.
+    pub fn offered(settings: &CardSettings, subtype: &Subtype) -> Self {
         Self {
             pages: settings.pages,
-            fields: bundle
+            fields: subtype
                 .fields
                 .iter()
                 .map(|field| {
@@ -658,8 +661,8 @@ impl Consent {
 
     /// Whether `settings` show more of a card than this consent allows (the widened parts
     /// wait for the account).
-    pub fn behind(&self, settings: &CardSettings, bundle: &Bundle) -> bool {
-        let offered = Self::offered(settings, bundle);
+    pub fn behind(&self, settings: &CardSettings, subtype: &Subtype) -> bool {
+        let offered = Self::offered(settings, subtype);
         self.narrowed(&offered) != offered
     }
 
@@ -780,10 +783,10 @@ async fn seen_card(
     let Some(reach) = reach else {
         return Ok(None);
     };
-    let bundle = bundle(ctx).await?;
+    let subtype = subtype(ctx).await?;
     let visible = ctx
         .display
-        .visible_fields(principal, &card, &bundle)
+        .visible_fields(principal, &card, &subtype)
         .await?;
     let mut shown = card;
     shown
@@ -853,28 +856,91 @@ pub const SAVE_INTERVAL_MS: f64 = 6.0 * 60.0 * 1000.0;
 /// Revisions kept of each card (the current one included): cards have no history page, and
 /// the few kept say who changed a card lately (eighteenth review J4).
 pub const KEPT_REVISIONS: usize = 5;
-/// How old a card row no link names must be before the sweep deletes it (a first save
-/// writes its row, then its link).
+/// How old a card row no link names must be before the sweep deletes it (a first save writes
+/// its row and its link in one transaction; the grace covers rows written before it did).
 pub const ORPHAN_GRACE_MINUTES: i64 = 10;
 
 /// The module's per-process state.
 #[derive(Debug)]
 pub struct CardService {
-    /// Entity writes that do not move the shared change counter, for a card no public page
-    /// shows before or after the save (eighteenth review J4); every other card write goes
-    /// through `AppContext::entities`.
-    quiet: corlith_entity::EntityService,
+    db: corlith_db::Db,
+    hooks: Arc<corlith_core::HookBus>,
+    subtypes: corlith_entity::SubtypeStore,
     /// Own-card saves per account.
     saves: crate::text::PreviewLimiter,
 }
 
 impl CardService {
-    /// The service over `quiet`, an entity service whose storage moves no change counter.
-    pub fn new(quiet: corlith_entity::EntityService) -> Self {
+    /// The service writing cards on `db`, with the entity `hooks` and `subtypes`.
+    pub fn new(
+        db: corlith_db::Db,
+        hooks: Arc<corlith_core::HookBus>,
+        subtypes: corlith_entity::SubtypeStore,
+    ) -> Self {
         Self {
-            quiet,
+            db,
+            hooks,
+            subtypes,
             saves: crate::text::PreviewLimiter::new(SAVE_BURST, SAVE_INTERVAL_MS),
         }
+    }
+
+    /// **The one entity service that writes cards** (the generic one refuses them, nineteenth
+    /// review K3). `public`: the write moves the shared change counter every cached public
+    /// page is keyed by, as its transaction's last write — only when the card is public
+    /// before or after it (eighteenth review J4). `step`: what the save records of the card
+    /// beside the entity (its link, its consent, its trimmed revisions), in the same
+    /// transaction, before the counter moves (nineteenth review K4, K5).
+    fn entities(&self, public: bool, step: Option<Arc<SaveStep>>) -> corlith_entity::EntityService {
+        let mut storage = corlith_entity::DbEntityStorage::new(self.db.clone());
+        if public {
+            storage = storage.with_commit_marker(crate::plugins::decision_epoch_bump());
+        }
+        if let Some(step) = step {
+            storage = storage.with_before_commit(step);
+        }
+        corlith_entity::EntityService::with_storage(
+            Arc::new(storage),
+            Arc::clone(&self.hooks),
+            self.subtypes.clone(),
+        )
+        .owning_closed_types()
+    }
+}
+
+/// What a card save records beside the card, in the card's own transaction.
+#[derive(Debug)]
+struct SaveStep {
+    account: Uuid,
+    /// The consent to record (JSON), when it changes; always on a first save.
+    consent: Option<String>,
+    /// A first save: link the card to the account (refused unless the account is active).
+    link: bool,
+}
+
+#[async_trait]
+impl corlith_entity::BeforeCommit for SaveStep {
+    async fn run(
+        &self,
+        tx: &mut corlith_db::Tx,
+        written: &[corlith_entity::Written],
+    ) -> Result<()> {
+        let Some(card) = written.last() else {
+            return Ok(());
+        };
+        if self.link {
+            link(tx, self.account, card.entity_id, self.consent.as_deref()).await?;
+        } else if let Some(consent) = &self.consent {
+            tx.execute(
+                &Query::update()
+                    .table(LINKS_TABLE)
+                    .value("consent", consent.clone())
+                    .and_where(Expr::col("account_id").eq(self.account))
+                    .to_owned(),
+            )
+            .await?;
+        }
+        prune_revisions(tx, card).await
     }
 }
 
@@ -947,10 +1013,10 @@ async fn write(
     mut edit: EntityEdit,
     writer: Writer,
 ) -> Result<Entity> {
-    let bundle = bundle(ctx).await?;
+    let subtype = subtype(ctx).await?;
     let settings = settings(ctx).await?;
     edit.fields
-        .retain(|name, _| bundle.field(name.as_str()).is_some());
+        .retain(|name, _| subtype.field(name.as_str()).is_some());
     let current = card_with_consent(ctx, account.id).await?;
     let before = current
         .as_ref()
@@ -966,7 +1032,7 @@ async fn write(
                 ));
             }
             match agreed {
-                Some(agreed) => Consent::offered(&settings, &bundle).narrowed(&agreed),
+                Some(agreed) => Consent::offered(&settings, &subtype).narrowed(&agreed),
                 None => before.clone(),
             }
         }
@@ -985,11 +1051,15 @@ async fn write(
         None => false,
     };
     let will_be_public = would_be_public(ctx, &settings, account, edit.published, &consent).await?;
-    let entities = if was_public || will_be_public {
-        &ctx.entities
-    } else {
-        &ctx.cards.quiet
+    let recorded = serde_json::to_string(&consent).map_err(Error::internal)?;
+    let step = SaveStep {
+        account: account.id,
+        consent: (current.is_none() || consent != before).then_some(recorded),
+        link: current.is_none(),
     };
+    let entities = ctx
+        .cards
+        .entities(was_public || will_be_public, Some(Arc::new(step)));
     let saved = match current {
         Some((stored, _)) => {
             let revision = revision.ok_or_else(|| {
@@ -997,9 +1067,9 @@ async fn write(
             })?;
             let hidden = ctx
                 .entity_access
-                .hidden_fields(principal, &stored, &bundle)
+                .hidden_fields(principal, &stored, &subtype)
                 .await?;
-            let saved = crate::text::as_author(
+            crate::text::as_author(
                 principal,
                 entities.edit(
                     stored.id,
@@ -1011,19 +1081,14 @@ async fn write(
                     },
                 ),
             )
-            .await?;
-            if consent != before {
-                record_consent(ctx, account.id, &consent).await?;
-            }
-            prune_revisions(ctx, saved.id).await;
-            saved
+            .await?
         }
         None => {
-            let mut unsaved = crate::display::unsaved_item(&bundle, principal);
+            let mut unsaved = crate::display::unsaved_item(&subtype, principal);
             unsaved.owner_id = Some(account.id);
             let hidden = ctx
                 .entity_access
-                .hidden_fields(principal, &unsaved, &bundle)
+                .hidden_fields(principal, &unsaved, &subtype)
                 .await?;
             let mut fields = edit.fields;
             fields.retain(|name, _| !hidden.contains(name));
@@ -1041,28 +1106,37 @@ async fn write(
                     RevisionMeta::new(principal.user_id(), "Created"),
                 ),
             )
-            .await?;
-            if let Err(error) = link(ctx, account.id, created.id, &consent).await {
-                // Not linked, so nobody's card: removed now, or by the sweep.
-                if let Err(cleanup) = entities.delete(created.id).await {
-                    tracing::warn!(%cleanup, card = %created.id, "an unlinked card could not be removed; the sweep will");
+            .await;
+            match created {
+                Ok(created) => created,
+                // Another save made the account's card first (decided by the link itself, not
+                // by the name a backend gives the violated key): nothing of this one stays.
+                Err(error) if !matches!(error, Error::Validation(_)) => {
+                    if card_id(ctx, account.id).await?.is_some() {
+                        return Err(Error::conflict(
+                            corlith_core::Text::from(msg!("kernel-cards-made-meanwhile")).current(),
+                        ));
+                    }
+                    return Err(error);
                 }
-                return Err(error);
+                Err(error) => return Err(error),
             }
-            created
         }
     };
     forget(ctx, saved.id).await;
     Ok(saved)
 }
 
-/// Link `card` to `account` with `consent`, in one transaction that holds the account's row
-/// (eighteenth review J7): an account deleted or blocked meanwhile gets no card (its deletion
-/// waits for this commit and then removes the link with it), and a second first save finds
-/// the link and loses.
-async fn link(ctx: &AppContext, account: Uuid, card: Uuid, consent: &Consent) -> Result<()> {
-    let consent = serde_json::to_string(consent).map_err(Error::internal)?;
-    let mut tx = ctx.db.begin_write().await?;
+/// Link `card` to `account` with `consent`, in the card's transaction, holding the account's
+/// row (eighteenth review J7): an account deleted or blocked meanwhile gets no card (its
+/// deletion waits for this commit and then removes the link with it), and a second first save
+/// finds the link and loses. The card and its link commit together, or neither does.
+async fn link(
+    tx: &mut corlith_db::Tx,
+    account: Uuid,
+    card: Uuid,
+    consent: Option<&str>,
+) -> Result<()> {
     let active: Option<(String,)> = tx
         .fetch_optional(
             &Query::select()
@@ -1076,90 +1150,56 @@ async fn link(ctx: &AppContext, account: Uuid, card: Uuid, consent: &Consent) ->
     if active.map(|(status,)| status).as_deref() != Some(UserStatus::Active.as_str()) {
         return Err(Error::invalid("title", msg!("kernel-cards-not-active")));
     }
-    let inserted = tx
-        .execute(
-            &Query::insert()
-                .into_table(LINKS_TABLE)
-                .columns(["account_id", "card_id", "created_at", "consent"])
-                .values([
-                    account.into(),
-                    card.into(),
-                    Timestamp::now().into(),
-                    consent.into(),
-                ])
-                .map_err(Error::internal)?
-                .to_owned(),
-        )
-        .await;
-    match inserted {
-        Ok(_) => tx.commit().await,
-        Err(error) => {
-            drop(tx);
-            // Another save made the account's card first (decided by the link itself, not
-            // by the name a backend gives the violated key).
-            if card_id(ctx, account).await?.is_some() {
-                Err(Error::conflict(
-                    corlith_core::Text::from(msg!("kernel-cards-made-meanwhile")).current(),
-                ))
-            } else {
-                Err(error)
-            }
-        }
-    }
-}
-
-/// Record `consent` with `account`'s link.
-async fn record_consent(ctx: &AppContext, account: Uuid, consent: &Consent) -> Result<()> {
-    let consent = serde_json::to_string(consent).map_err(Error::internal)?;
-    ctx.db
-        .execute(
-            &Query::update()
-                .table(LINKS_TABLE)
-                .value("consent", consent)
-                .and_where(Expr::col("account_id").eq(account))
-                .to_owned(),
-        )
-        .await?;
+    tx.execute(
+        &Query::insert()
+            .into_table(LINKS_TABLE)
+            .columns(["account_id", "card_id", "created_at", "consent"])
+            .values([
+                account.into(),
+                card.into(),
+                Timestamp::now().into(),
+                consent.unwrap_or_default().to_owned().into(),
+            ])
+            .map_err(Error::internal)?
+            .to_owned(),
+    )
+    .await?;
     Ok(())
 }
 
-/// Keep only the newest [`KEPT_REVISIONS`] revisions of card `id` (failures are logged: the
-/// next save prunes again).
-async fn prune_revisions(ctx: &AppContext, id: Uuid) {
-    let pruned = async {
-        let rows: Vec<(Uuid,)> = ctx
-            .db
-            .fetch_all(
-                &Query::select()
-                    .column("id")
-                    .from("entity_revisions")
-                    .and_where(Expr::col("entity_id").eq(id))
-                    .order_by("created_at", corlith_db::sea_query::Order::Desc)
-                    .order_by("id", corlith_db::sea_query::Order::Desc)
-                    .to_owned(),
-            )
-            .await?;
-        let old: Vec<Uuid> = rows
-            .into_iter()
-            .skip(KEPT_REVISIONS)
-            .map(|(revision,)| revision)
-            .collect();
-        if !old.is_empty() {
-            ctx.db
-                .execute(
-                    &Query::delete()
-                        .from_table("entity_revisions")
-                        .and_where(Expr::col("entity_id").eq(id))
-                        .and_where(Expr::col("id").is_in(old))
-                        .to_owned(),
-                )
-                .await?;
-        }
-        Ok::<_, Error>(())
-    };
-    if let Err(error) = pruned.await {
-        tracing::warn!(%error, card = %id, "old card revisions could not be pruned");
+/// Keep only the newest [`KEPT_REVISIONS`] revisions of `card`, in its save's transaction
+/// (nineteenth review K5): **never the revision the card shows** (`card.revision_id`), and the
+/// others by revision id (time-ordered ids, made on the instance that saved), never by a
+/// stored clock time.
+async fn prune_revisions(tx: &mut corlith_db::Tx, card: &corlith_entity::Written) -> Result<()> {
+    let others: Vec<(Uuid,)> = tx
+        .fetch_all(
+            &Query::select()
+                .column("id")
+                .from("entity_revisions")
+                .and_where(Expr::col("entity_id").eq(card.entity_id))
+                .and_where(Expr::col("id").ne(card.revision_id))
+                .order_by("id", corlith_db::sea_query::Order::Desc)
+                .to_owned(),
+        )
+        .await?;
+    let old: Vec<Uuid> = others
+        .into_iter()
+        .skip(KEPT_REVISIONS.saturating_sub(1))
+        .map(|(revision,)| revision)
+        .collect();
+    if !old.is_empty() {
+        tx.execute(
+            &Query::delete()
+                .from_table("entity_revisions")
+                .and_where(Expr::col("entity_id").eq(card.entity_id))
+                .and_where(Expr::col("id").ne(card.revision_id))
+                .and_where(Expr::col("id").is_in(old))
+                .to_owned(),
+        )
+        .await?;
     }
+    Ok(())
 }
 
 /// Inside the gate's transaction that deletes `account` (`db` is its handle): remove the
@@ -1182,7 +1222,7 @@ pub(crate) async fn unlink(db: &corlith_db::Db, account: Uuid) -> Result<Option<
 /// sweep ([`sweep`]) deletes it.
 pub async fn account_deleted(ctx: &AppContext, card: Option<Uuid>) {
     let Some(card) = card else { return };
-    match ctx.entities.delete(card).await {
+    match ctx.cards.entities(true, None).delete(card).await {
         Ok(()) | Err(Error::NotFound(_)) => {}
         Err(error) => {
             tracing::warn!(%error, %card, "the card of a deleted account could not be deleted; the sweep will");
@@ -1192,7 +1232,7 @@ pub async fn account_deleted(ctx: &AppContext, card: Option<Uuid>) {
 }
 
 /// Delete every card row no link names (older than [`ORPHAN_GRACE_MINUTES`]): the cards of
-/// deleted accounts whose deletion failed, and lost first saves. Hourly, and returns how
+/// deleted accounts whose deletion failed. Hourly, and returns how
 /// many it deleted.
 pub async fn sweep(ctx: &AppContext) -> Result<u64> {
     let cutoff = Timestamp::from_datetime(
@@ -1219,7 +1259,7 @@ pub async fn sweep(ctx: &AppContext) -> Result<u64> {
         .await?;
     let mut deleted = 0;
     for (id,) in orphans {
-        match ctx.entities.delete(id).await {
+        match ctx.cards.entities(true, None).delete(id).await {
             Ok(()) => deleted += 1,
             Err(Error::NotFound(_)) => {}
             Err(error) => tracing::warn!(%error, card = %id, "an orphan card could not be deleted"),

@@ -1,12 +1,12 @@
 //! Site search (`corlith-search`), wired: what is indexed and when, who sees which result.
 //!
-//! * **Index.** One document per entity row of a searched bundle (originals and translations,
+//! * **Index.** One document per entity row of a searched subtype (originals and translations,
 //!   each in its own language): the title and the text of the fields the settings name
 //!   (`search.settings`), formatted text reduced to plain text by the sanitiser, compositions
 //!   to their words. Written by a background job ([`IndexItem`]) after every save and delete
 //!   of a `content` or `term` item (the `entity.*.saved`/`deleted` notifications enqueue it),
 //!   rebuilt as a whole by [`Rebuild`] (the admin's action, `corlith search rebuild`, and after
-//!   every settings change). A bundle a field access or load handler may hide something of
+//!   every settings change). A subtype a field access or load handler may hide something of
 //!   is indexed by its title only: its fields' text is never stored.
 //! * **Every result passes the item's own view decision** ([`run`]): the index proposes rows
 //!   (`corlith_search::index`), which are joined into an entity query of the searched type
@@ -18,10 +18,10 @@
 //!   searcher is shown in that language (`translation::shown`'s rule).
 //! * **Nothing the searcher cannot see decides anything.** Whether a row is a result, its
 //!   score, its place in the order and its snippet are computed here from text the searcher
-//!   may see (`corlith_search::rank`): for a bundle without field access or load handlers the
+//!   may see (`corlith_search::rank`): for a subtype without field access or load handlers the
 //!   index entry of the row's current revision (every field of it is visible to whoever may
 //!   view the item), else the title and the text of the fields field access leaves the
-//!   searcher, read through the load hooks — and such a bundle is matched on its title alone,
+//!   searcher, read through the load hooks — and such a subtype is matched on its title alone,
 //!   so a hidden field can neither add a result nor move one. The count is the number of
 //!   results so decided; no database count is ever shown.
 //! * **Input** is bounded (`corlith_search::text`): at most 200 characters, 8 terms of letters
@@ -45,8 +45,8 @@ use corlith_core::{
 };
 use corlith_db::{Db, Timestamp};
 use corlith_entity::{
-    Bundle, ConfigSchema, Direction, Entity, EntityHook, EntityQuery, FormattedText, Restriction,
-    SortKey,
+    ConfigSchema, Direction, Entity, EntityHook, EntityQuery, FormattedText, Restriction, SortKey,
+    Subtype,
 };
 use corlith_jobs::{Job, JobContext, JobError, Jobs, NewJob, Producer};
 use corlith_media::ClientKey;
@@ -54,7 +54,7 @@ use corlith_search::document::Source;
 use corlith_search::index::{self, Candidates, Scope, SearchIndex};
 use corlith_search::rank::{self, Reach, Segment};
 use corlith_search::settings::{
-    BundleFields, DOCUMENT as SETTINGS_DOCUMENT, SEARCHED_TYPES, SearchSettings,
+    DOCUMENT as SETTINGS_DOCUMENT, SEARCHED_TYPES, SearchSettings, SubtypeFields,
 };
 use corlith_search::{Document, Terms};
 use serde::{Deserialize, Serialize};
@@ -179,12 +179,16 @@ impl Module for SearchModule {
             return Ok(());
         }
         let mut settings = SearchSettings::default();
-        for bundle in ctx.bundles.list(&MachineName::new(crate::CONTENT)?).await? {
-            if bundle.field("body").is_some_and(|field| {
+        for subtype in ctx
+            .subtypes
+            .list(&MachineName::new(crate::CONTENT)?)
+            .await?
+        {
+            if subtype.field("body").is_some_and(|field| {
                 corlith_search::settings::TEXT_TYPES.contains(&field.field_type.as_str())
             }) {
                 settings.fields.insert(
-                    corlith_search::settings::bundle_key(crate::CONTENT, bundle.name.as_str()),
+                    corlith_search::settings::subtype_key(crate::CONTENT, subtype.name.as_str()),
                     vec![MachineName::new("body")?],
                 );
             }
@@ -369,12 +373,12 @@ impl ConfigSchema for SettingsSchema {
         SETTINGS_DOCUMENT
     }
 
-    /// The searched fields and the excluded bundles, keyed `<entity type>.<bundle>`.
-    fn rename_bundle(
+    /// The searched fields and the excluded subtypes, keyed `<entity type>.<subtype>`.
+    fn rename_subtype(
         &self,
         name: &str,
         data: &Value,
-        rename: &corlith_entity::BundleRename,
+        rename: &corlith_entity::SubtypeRename,
     ) -> Option<(String, Value)> {
         let mut data = data.clone();
         let mut changed = false;
@@ -402,7 +406,7 @@ impl ConfigSchema for SettingsSchema {
         changed.then(|| (name.to_owned(), data))
     }
 
-    /// The search settings name fields and bundles: no text to translate.
+    /// The search settings name fields and subtypes: no text to translate.
     fn translatable(&self, _name: &str, _data: &Value) -> Vec<corlith_entity::TranslatableText> {
         Vec::new()
     }
@@ -457,22 +461,22 @@ pub async fn settings(ctx: &AppContext) -> Result<SearchSettings> {
     }
 }
 
-/// The bundles of the searched types as the checks need them.
-async fn bundle_fields(ctx: &AppContext) -> Result<Vec<BundleFields>> {
+/// The subtypes of the searched types as the checks need them.
+async fn subtype_fields(ctx: &AppContext) -> Result<Vec<SubtypeFields>> {
     let mut out = Vec::new();
     for entity_type in SEARCHED_TYPES {
-        for bundle in ctx.bundles.list(&MachineName::new(entity_type)?).await? {
-            out.push(fields_of(&bundle));
+        for subtype in ctx.subtypes.list(&MachineName::new(entity_type)?).await? {
+            out.push(fields_of(&subtype));
         }
     }
     Ok(out)
 }
 
-fn fields_of(bundle: &Bundle) -> BundleFields {
-    BundleFields {
-        entity_type: bundle.entity_type.to_string(),
-        bundle: bundle.name.to_string(),
-        fields: bundle
+fn fields_of(subtype: &Subtype) -> SubtypeFields {
+    SubtypeFields {
+        entity_type: subtype.entity_type.to_string(),
+        subtype: subtype.name.to_string(),
+        fields: subtype
             .fields
             .iter()
             .map(|field| (field.name.to_string(), field.field_type.to_string()))
@@ -480,7 +484,7 @@ fn fields_of(bundle: &Bundle) -> BundleFields {
     }
 }
 
-/// Store `settings` as `actor` (`search.administer`), checked against the site's bundles,
+/// Store `settings` as `actor` (`search.administer`), checked against the site's subtypes,
 /// audited [`SETTINGS_UPDATE`] with before and after; the index is rebuilt afterwards.
 pub async fn save_settings(
     ctx: &AppContext,
@@ -488,7 +492,7 @@ pub async fn save_settings(
     settings: SearchSettings,
 ) -> Result<SearchSettings> {
     settings
-        .problems_against(&bundle_fields(ctx).await?)
+        .problems_against(&subtype_fields(ctx).await?)
         .into_result()?;
     let lock = ctx.governance.lock().await?;
     lock.require(actor, SEARCH_ADMINISTER).await?;
@@ -518,7 +522,7 @@ pub async fn save_settings(
     Ok(settings)
 }
 
-/// A configuration import's search settings, checked against the bundles they name (the
+/// A configuration import's search settings, checked against the subtypes they name (the
 /// imported version when the import has one, else the stored one); content types the site does
 /// not have are left out of the check (they are not searched).
 pub(crate) fn check_import(
@@ -532,30 +536,30 @@ pub(crate) fn check_import(
     let Ok(settings) = serde_json::from_value::<SearchSettings>(data.clone()) else {
         return Ok(());
     };
-    let mut bundles: BTreeMap<String, BundleFields> = BTreeMap::new();
+    let mut subtypes: BTreeMap<String, SubtypeFields> = BTreeMap::new();
     for (name, data) in stored.iter().chain(documents.iter()) {
-        if !name.starts_with("bundle.") {
+        if !name.starts_with("subtype.") {
             continue;
         }
-        if let Ok(bundle) = serde_json::from_value::<Bundle>(data.clone())
-            && SEARCHED_TYPES.contains(&bundle.entity_type.as_str())
+        if let Ok(subtype) = serde_json::from_value::<Subtype>(data.clone())
+            && SEARCHED_TYPES.contains(&subtype.entity_type.as_str())
         {
-            bundles.insert(name.clone(), fields_of(&bundle));
+            subtypes.insert(name.clone(), fields_of(&subtype));
         }
     }
-    let bundles: Vec<BundleFields> = bundles.into_values().collect();
+    let subtypes: Vec<SubtypeFields> = subtypes.into_values().collect();
     // A content type the settings name but the site does not have (deleted by this import, or
     // renamed) is simply not searched, as at run time; the fields of those it has must hold text.
     let mut settings = settings;
     let known = |key: &String| {
-        bundles.iter().any(|bundle| {
-            corlith_search::settings::bundle_key(&bundle.entity_type, &bundle.bundle) == *key
+        subtypes.iter().any(|subtype| {
+            corlith_search::settings::subtype_key(&subtype.entity_type, &subtype.subtype) == *key
         })
     };
     settings.fields.retain(|key, _| known(key));
     settings.excluded.retain(known);
     let mut errors = ValidationErrors::new();
-    for (key, messages) in settings.problems_against(&bundles).iter() {
+    for (key, messages) in settings.problems_against(&subtypes).iter() {
         for message in messages {
             errors.add(
                 SETTINGS_DOCUMENT,
@@ -572,17 +576,17 @@ pub(crate) fn check_import(
 // Documents
 // ---------------------------------------------------------------------------------------
 
-/// Whether a handler may hide something of `bundle`'s items from some viewer: field access
-/// (`view_fields`) or `load` handlers at any scope (a closed bus counts as yes). Such a bundle
+/// Whether a handler may hide something of `subtype`'s items from some viewer: field access
+/// (`view_fields`) or `load` handlers at any scope (a closed bus counts as yes). Such a subtype
 /// is indexed and matched by its title only.
-pub fn guarded(ctx: &AppContext, bundle: &Bundle) -> bool {
-    if ctx.display.field_access_hooked(bundle) {
+pub fn guarded(ctx: &AppContext, subtype: &Subtype) -> bool {
+    if ctx.display.field_access_hooked(subtype) {
         return true;
     }
     let names = [
         EntityHook::Load.name().to_owned(),
-        EntityHook::Load.for_type(&bundle.entity_type),
-        EntityHook::Load.for_bundle(&bundle.entity_type, &bundle.name),
+        EntityHook::Load.for_type(&subtype.entity_type),
+        EntityHook::Load.for_subtype(&subtype.entity_type, &subtype.name),
     ];
     !matches!(ctx.hooks.idle(names.iter().map(String::as_str)), Ok(true))
 }
@@ -618,19 +622,19 @@ fn composition_text(value: &Value) -> String {
     out.join("\n")
 }
 
-/// The plain text of `values` for `fields` of `bundle` (fields of other types, and missing
+/// The plain text of `values` for `fields` of `subtype` (fields of other types, and missing
 /// values, give nothing): text as written, formatted text rendered by its format and reduced
 /// to plain text, compositions to their words.
 pub async fn text_of(
     ctx: &AppContext,
-    bundle: &Bundle,
+    subtype: &Subtype,
     values: &serde_json::Map<String, Value>,
     fields: &[MachineName],
 ) -> String {
     let mut out: Vec<String> = Vec::new();
     for name in fields {
         let (Some(definition), Some(value)) =
-            (bundle.field(name.as_str()), values.get(name.as_str()))
+            (subtype.field(name.as_str()), values.get(name.as_str()))
         else {
             continue;
         };
@@ -664,17 +668,17 @@ pub async fn text_of(
 }
 
 /// The document of `row` (as stored) under `settings`, as the site sees it: `None` when its
-/// bundle is not searched or gone. A translation takes its original's shared values.
+/// subtype is not searched or gone. A translation takes its original's shared values.
 pub async fn document_for(
     ctx: &AppContext,
     settings: &SearchSettings,
     row: &Entity,
 ) -> Result<Option<Document>> {
-    if !settings.searches(row.entity_type.as_str(), row.bundle.as_str()) {
+    if !settings.searches(row.entity_type.as_str(), row.subtype.as_str()) {
         return Ok(None);
     }
-    let bundle = match ctx.bundles.get(&row.entity_type, &row.bundle).await {
-        Ok(bundle) => bundle,
+    let subtype = match ctx.subtypes.get(&row.entity_type, &row.subtype).await {
+        Ok(subtype) => subtype,
         Err(Error::NotFound(_)) => return Ok(None),
         Err(error) => return Err(error),
     };
@@ -687,7 +691,7 @@ pub async fn document_for(
                 Err(error) => return Err(error),
             };
             let mut values = row.fields.clone();
-            for field in bundle.fields.iter().filter(|field| !field.per_language) {
+            for field in subtype.fields.iter().filter(|field| !field.per_language) {
                 match original.fields.get(field.name.as_str()) {
                     Some(value) => {
                         values.insert(field.name.to_string(), value.clone());
@@ -700,20 +704,20 @@ pub async fn document_for(
             (values, Some(original.revision_id))
         }
     };
-    let fields: Vec<MachineName> = if guarded(ctx, &bundle) {
+    let fields: Vec<MachineName> = if guarded(ctx, &subtype) {
         Vec::new()
     } else {
         settings
-            .fields_of(row.entity_type.as_str(), row.bundle.as_str())
+            .fields_of(row.entity_type.as_str(), row.subtype.as_str())
             .to_vec()
     };
-    let body = text_of(ctx, &bundle, &values, &fields).await;
+    let body = text_of(ctx, &subtype, &values, &fields).await;
     Ok(Some(Document::new(
         Source {
             entity_id: row.id,
             item_id: row.item_id(),
             entity_type: row.entity_type.clone(),
-            bundle: row.bundle.clone(),
+            subtype: row.subtype.clone(),
             langcode: row.langcode.clone(),
             revision_id: row.revision_id,
             source_revision,
@@ -724,7 +728,7 @@ pub async fn document_for(
     )))
 }
 
-/// Write `row`'s document (or forget it when its bundle is not searched).
+/// Write `row`'s document (or forget it when its subtype is not searched).
 async fn index_row(ctx: &AppContext, settings: &SearchSettings, row: &Entity) -> Result<()> {
     let index = ctx.search.index();
     match document_for(ctx, settings, row).await? {
@@ -933,8 +937,8 @@ pub struct Request<'a> {
     pub languages: Languages<'a>,
     /// Only items of this entity type.
     pub entity_type: Option<&'a str>,
-    /// Only items of this bundle.
-    pub bundle: Option<&'a str>,
+    /// Only items of this subtype.
+    pub subtype: Option<&'a str>,
     /// Only published (`true`) or unpublished (`false`) rows.
     pub status: Option<bool>,
 }
@@ -978,12 +982,12 @@ pub fn last_page(total: u64, size: u32) -> u64 {
     (total.saturating_sub(1) / u64::from(size.max(1))).min(MAX_PAGES - 1)
 }
 
-/// The bundles a search covers, per entity type: matched on title and body, or title only.
+/// The subtypes a search covers, per entity type: matched on title and body, or title only.
 #[derive(Debug, Default)]
 struct Plan {
     open: Vec<String>,
     title_only: Vec<String>,
-    bundles: BTreeMap<String, Bundle>,
+    subtypes: BTreeMap<String, Subtype>,
 }
 
 async fn plan(
@@ -993,18 +997,18 @@ async fn plan(
     only: Option<&str>,
 ) -> Result<Plan> {
     let mut plan = Plan::default();
-    for bundle in ctx.bundles.list(&MachineName::new(entity_type)?).await? {
-        if !settings.searches(entity_type, bundle.name.as_str())
-            || only.is_some_and(|only| only != bundle.name.as_str())
+    for subtype in ctx.subtypes.list(&MachineName::new(entity_type)?).await? {
+        if !settings.searches(entity_type, subtype.name.as_str())
+            || only.is_some_and(|only| only != subtype.name.as_str())
         {
             continue;
         }
-        if guarded(ctx, &bundle) {
-            plan.title_only.push(bundle.name.to_string());
+        if guarded(ctx, &subtype) {
+            plan.title_only.push(subtype.name.to_string());
         } else {
-            plan.open.push(bundle.name.to_string());
+            plan.open.push(subtype.name.to_string());
         }
-        plan.bundles.insert(bundle.name.to_string(), bundle);
+        plan.subtypes.insert(subtype.name.to_string(), subtype);
     }
     Ok(plan)
 }
@@ -1061,8 +1065,8 @@ pub async fn run(ctx: &AppContext, principal: &Principal, request: &Request<'_>)
         {
             continue;
         }
-        let plan = plan(ctx, &settings, entity_type, request.bundle).await?;
-        if plan.bundles.is_empty() {
+        let plan = plan(ctx, &settings, entity_type, request.subtype).await?;
+        if plan.subtypes.is_empty() {
             continue;
         }
         let scope = Scope {
@@ -1073,8 +1077,8 @@ pub async fn run(ctx: &AppContext, principal: &Principal, request: &Request<'_>)
         };
         let mut query = EntityQuery::new(MachineName::new(entity_type)?)
             .every_row()
-            .bundles(
-                plan.bundles
+            .subtypes(
+                plan.subtypes
                     .keys()
                     .filter_map(|name| MachineName::new(name.as_str()).ok()),
             )
@@ -1190,7 +1194,7 @@ async fn decide_rows(
         if items.contains(&row.item_id()) {
             continue;
         }
-        let Some(bundle) = plan.bundles.get(row.bundle.as_str()) else {
+        let Some(subtype) = plan.subtypes.get(row.subtype.as_str()) else {
             continue;
         };
         // A translation into a language that is not shown is never the version shown.
@@ -1204,11 +1208,11 @@ async fn decide_rows(
         {
             continue;
         }
-        let open = plan.open.iter().any(|name| name == row.bundle.as_str());
+        let open = plan.open.iter().any(|name| name == row.subtype.as_str());
         let shown = if open {
             open_text(ctx, settings, row, documents.get(&row.id)).await?
         } else {
-            guarded_text(ctx, principal, settings, bundle, row).await?
+            guarded_text(ctx, principal, settings, subtype, row).await?
         };
         let Some((title, body, reach)) = shown else {
             continue;
@@ -1232,7 +1236,7 @@ async fn decide_rows(
     Ok(())
 }
 
-/// The title and body of `row` of an open bundle (every field visible to whoever may view
+/// The title and body of `row` of an open subtype (every field visible to whoever may view
 /// it): its stored document when that was written for its current revision, settings and
 /// (for a translation) its original's current revision; else built now.
 async fn open_text(
@@ -1242,7 +1246,7 @@ async fn open_text(
     stored: Option<&index::Stored>,
 ) -> Result<Option<(String, String, Reach)>> {
     let expected = corlith_search::document::field_list(
-        settings.fields_of(row.entity_type.as_str(), row.bundle.as_str()),
+        settings.fields_of(row.entity_type.as_str(), row.subtype.as_str()),
     );
     let mut fresh = stored
         .filter(|document| document.revision_id == row.revision_id && document.fields == expected);
@@ -1264,14 +1268,14 @@ async fn open_text(
         .map(|document| (document.title, document.body, Reach::TitleAndBody)))
 }
 
-/// The title and body of `row` of a guarded bundle as `principal` sees it: through the load
+/// The title and body of `row` of a guarded subtype as `principal` sees it: through the load
 /// hooks and field access (a translation completed with what they may see of its original),
 /// matched on the title only.
 async fn guarded_text(
     ctx: &AppContext,
     principal: &Principal,
     settings: &SearchSettings,
-    bundle: &Bundle,
+    subtype: &Subtype,
     row: &Entity,
 ) -> Result<Option<(String, String, Reach)>> {
     let loaded = ctx.entities.get(row.id).await?;
@@ -1281,16 +1285,16 @@ async fn guarded_text(
             None => return Ok(None),
         }
     } else {
-        let visible: BTreeSet<String> = ctx.display.visible_fields(principal, row, bundle).await?;
+        let visible: BTreeSet<String> = ctx.display.visible_fields(principal, row, subtype).await?;
         let mut version = loaded;
         version.fields.retain(|name, _| visible.contains(name));
         version
     };
     let body = text_of(
         ctx,
-        bundle,
+        subtype,
         &version.fields,
-        settings.fields_of(row.entity_type.as_str(), row.bundle.as_str()),
+        settings.fields_of(row.entity_type.as_str(), row.subtype.as_str()),
     )
     .await;
     let body = corlith_search::document::Document::new(
@@ -1298,7 +1302,7 @@ async fn guarded_text(
             entity_id: row.id,
             item_id: row.item_id(),
             entity_type: row.entity_type.clone(),
-            bundle: row.bundle.clone(),
+            subtype: row.subtype.clone(),
             langcode: row.langcode.clone(),
             revision_id: row.revision_id,
             source_revision: None,
@@ -1354,7 +1358,7 @@ pub async fn describe(
             json!({
                 "id": hit.item_id,
                 "entity_type": hit.row.entity_type,
-                "bundle": hit.row.bundle,
+                "subtype": hit.row.subtype,
                 "langcode": hit.row.langcode,
                 "title": hit.title,
                 "snippet": hit.snippet,

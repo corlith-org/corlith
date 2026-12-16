@@ -100,21 +100,21 @@ async fn aliases_a_listings_page_shadows_are_reported_from_the_command_line(db: 
     let setup = env.setup().await.expect("setup");
     let ctx = setup.context();
     ctx.entity_access
-        .create_bundle(
+        .create_subtype(
             &corlith_kernel::governance::Actor::operator(),
-            corlith_entity::Bundle::new(
+            corlith_entity::Subtype::new(
                 corlith_core::MachineName::new("content").expect("name"),
                 corlith_core::MachineName::new("story").expect("name"),
                 "Story",
             ),
         )
         .await
-        .expect("bundle");
+        .expect("subtype");
     let listing: corlith_listing::Listing = serde_json::from_value(serde_json::json!({
         "name": "news",
         "label": "News",
         "entity_type": "content",
-        "bundles": ["story"],
+        "subtypes": ["story"],
         "page": { "path": "/news", "title": "News", "feed": "atom" },
     }))
     .expect("a listing");

@@ -6,7 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use corlith_core::MachineName;
-use corlith_entity::{BundleHook, EntityHook, FieldHook, KvLimits};
+use corlith_entity::{EntityHook, FieldHook, KvLimits, SubtypeHook};
 use corlith_plugin::hook_policy::{Classification, Data, HookPolicy};
 use corlith_plugin::manifest::{KV_NAMESPACE_PREFIX, MAX_ID_LEN, kv_namespace};
 use corlith_plugin::{Capability, Limits};
@@ -20,20 +20,20 @@ fn name(text: &str) -> MachineName {
 fn entity_crate_hooks(t: &MachineName, b: &MachineName, f: &MachineName) -> Vec<(String, bool)> {
     let mut names = Vec::new();
     for hook in EntityHook::ALL {
-        let [broad, by_type, by_bundle] = hook.scoped(t, b);
-        names.extend([(broad, false), (by_type, true), (by_bundle, true)]);
+        let [broad, by_type, by_subtype] = hook.scoped(t, b);
+        names.extend([(broad, false), (by_type, true), (by_subtype, true)]);
         if hook == EntityHook::NormalizeField {
             names.push((hook.for_field(t, b, f), true));
             names.push((hook.for_field_type(&name("text")), false));
         }
     }
-    for hook in BundleHook::ALL {
-        let [broad, by_type, by_bundle] = hook.scoped(t, b);
-        names.extend([(broad, false), (by_type, true), (by_bundle, true)]);
+    for hook in SubtypeHook::ALL {
+        let [broad, by_type, by_subtype] = hook.scoped(t, b);
+        names.extend([(broad, false), (by_type, true), (by_subtype, true)]);
     }
     for hook in FieldHook::ALL {
-        let [broad, by_type, by_bundle] = hook.scoped(t, b);
-        names.extend([(broad, false), (by_type, true), (by_bundle, true)]);
+        let [broad, by_type, by_subtype] = hook.scoped(t, b);
+        names.extend([(broad, false), (by_type, true), (by_subtype, true)]);
     }
     names.extend(
         [
@@ -69,7 +69,7 @@ fn every_hook_the_entity_crate_fires_is_classified() {
     }
     // A plugin whose id equals an entity type or a core namespace cannot claim those
     // hooks as its own.
-    for id in ["entity", "bundle", "field", "field_type", "page"] {
+    for id in ["entity", "subtype", "field", "field_type", "page"] {
         for (hook, _) in entity_crate_hooks(&t, &b, &f) {
             assert!(
                 !matches!(

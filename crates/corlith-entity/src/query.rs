@@ -4,7 +4,7 @@
 //!
 //! Statements are sea-query trees; the only custom SQL comes from `corlith_db::json` and
 //! `corlith_db::frag_with`, which accept static text only. Every caller-controlled input —
-//! bundles, owner, title search, field names, condition values, limit and offset — is a
+//! subtypes, owner, title search, field names, condition values, limit and offset — is a
 //! bind parameter. Field names are [`MachineName`]s *and* are bound (as JSON paths or
 //! keys), so not even a validated identifier is written into the SQL text.
 //!
@@ -302,11 +302,11 @@ pub struct FieldRestriction {
 /// return, so access control and multi-tenancy can narrow every list query. A handler never
 /// receives the query itself, only a description of it; whatever it replies, the original
 /// filters, sort, limit and offset are kept, and its restrictions are ANDed with them (and
-/// with every other handler's). Restrictions from a bundle-scoped hook apply only to rows of
-/// that bundle.
+/// with every other handler's). Restrictions from a subtype-scoped hook apply only to rows of
+/// that subtype.
 ///
 /// JSON form (externally tagged): `{"status": true}`, `{"owner": "<uuid>"}`,
-/// `{"bundles": ["article"]}`, `{"ids": ["<uuid>"]}`,
+/// `{"subtypes": ["article"]}`, `{"ids": ["<uuid>"]}`,
 /// `{"field": {"name": "rating", "quantifier": "all", "condition": {"op": "gt", "value": 3}}}`,
 /// `{"langcodes": ["fr"]}` (the row's language), `{"translation": true}` (the row is a
 /// translation of another item; `false`: an original), `{"original": {...}}` (the row is a
@@ -315,7 +315,7 @@ pub struct FieldRestriction {
 /// "<RFC 3339>"}}` and `{"updated": {...}}` (the row's own times, see [`TimeBound`]),
 /// `{"stages": ["draft"]}` (the current revision's stage, see [`Entity`](crate::Entity)'s
 /// "Stages"), `{"pending_stages": ["in_review"]}` (the row has a pending revision in one of
-/// these stages), `{"all_of": [...]}`, `{"any_of": [...]}`, `{"not": {...}}`. Empty `bundles`,
+/// these stages), `{"all_of": [...]}`, `{"any_of": [...]}`, `{"not": {...}}`. Empty `subtypes`,
 /// `ids`, `langcodes`, `stages`, `pending_stages` and `any_of` match nothing; an empty `all_of`
 /// matches everything.
 ///
@@ -335,7 +335,7 @@ pub struct FieldRestriction {
 pub enum Restriction {
     Status(bool),
     Owner(Uuid),
-    Bundles(Vec<MachineName>),
+    Subtypes(Vec<MachineName>),
     Ids(Vec<Uuid>),
     Field(FieldRestriction),
     Langcodes(Vec<String>),
@@ -368,7 +368,7 @@ impl Restriction {
             Self::Langcodes(items) | Self::Stages(items) | Self::PendingStages(items) => {
                 1 + items.len()
             }
-            Self::Bundles(items) => 1 + items.len(),
+            Self::Subtypes(items) => 1 + items.len(),
             Self::Ids(items) => 1 + items.len(),
             Self::Field(field) => match &field.condition {
                 Condition::In(values) => 1 + values.len(),
@@ -429,7 +429,7 @@ pub struct EntityQuery {
     entity_type: MachineName,
     rows: Rows,
     langcodes: Vec<String>,
-    bundles: Vec<MachineName>,
+    subtypes: Vec<MachineName>,
     status: Option<bool>,
     owner: Option<Uuid>,
     title_contains: Option<String>,
@@ -439,8 +439,8 @@ pub struct EntityQuery {
     /// Statements naming `(id, revision_id)` pairs a row must be one of (see
     /// [`rows_at`](Self::rows_at)).
     rows_at: Vec<SelectStatement>,
-    /// ANDed predicates of the `restrict_query` handlers (access); `Some(bundle)` confines
-    /// one to rows of that bundle. A translation row must also have an original that passes
+    /// ANDed predicates of the `restrict_query` handlers (access); `Some(subtype)` confines
+    /// one to rows of that subtype. A translation row must also have an original that passes
     /// them (see [`Restriction`]).
     access: Vec<(Option<MachineName>, Restriction)>,
     context: Value,
@@ -456,7 +456,7 @@ impl EntityQuery {
             entity_type,
             rows: Rows::Originals,
             langcodes: Vec::new(),
-            bundles: Vec::new(),
+            subtypes: Vec::new(),
             status: None,
             owner: None,
             title_contains: None,
@@ -497,16 +497,16 @@ impl EntityQuery {
         &self.rows
     }
 
-    /// Restrict to these bundles (cumulative).
+    /// Restrict to these subtypes (cumulative).
     #[must_use]
-    pub fn bundles(mut self, bundles: impl IntoIterator<Item = MachineName>) -> Self {
-        self.bundles.extend(bundles);
+    pub fn subtypes(mut self, subtypes: impl IntoIterator<Item = MachineName>) -> Self {
+        self.subtypes.extend(subtypes);
         self
     }
 
     #[must_use]
-    pub fn bundle(self, bundle: MachineName) -> Self {
-        self.bundles([bundle])
+    pub fn subtype(self, subtype: MachineName) -> Self {
+        self.subtypes([subtype])
     }
 
     /// Only published (`true`) or unpublished (`false`) entities.
@@ -570,13 +570,13 @@ impl EntityQuery {
     }
 
     /// AND an access restriction (a `restrict_query` handler's), for every row or only for
-    /// rows of `bundle`.
+    /// rows of `subtype`.
     pub(crate) fn restrict_access(
         &mut self,
-        bundle: Option<MachineName>,
+        subtype: Option<MachineName>,
         restriction: Restriction,
     ) {
-        self.access.push((bundle, restriction));
+        self.access.push((subtype, restriction));
     }
 
     /// Who or what is asking, passed to `entity.restrict_query` handlers as `context` (for
@@ -591,9 +591,9 @@ impl EntityQuery {
         &self.context
     }
 
-    /// The bundles the query is limited to (empty: all).
-    pub fn bundle_filter(&self) -> &[MachineName] {
-        &self.bundles
+    /// The subtypes the query is limited to (empty: all).
+    pub fn subtype_filter(&self) -> &[MachineName] {
+        &self.subtypes
     }
 
     /// Total [`Restriction::size`] of the restrictions added so far.
@@ -621,7 +621,7 @@ impl EntityQuery {
                 Rows::TranslationsOf(ids) => json!({ "translations_of": ids }),
             },
             "langcodes": self.langcodes,
-            "bundles": self.bundles,
+            "subtypes": self.subtypes,
             "status": self.status,
             "owner": self.owner,
             "title_contains": self.title_contains,
@@ -737,8 +737,8 @@ impl EntityQuery {
         if !self.langcodes.is_empty() {
             parts.push(col("langcode").is_in(self.langcodes.iter().map(String::as_str)));
         }
-        if !self.bundles.is_empty() {
-            parts.push(col("bundle").is_in(self.bundles.iter().map(MachineName::as_str)));
+        if !self.subtypes.is_empty() {
+            parts.push(col("subtype").is_in(self.subtypes.iter().map(MachineName::as_str)));
         }
         if let Some(status) = self.status {
             parts.push(col("status").eq(status));
@@ -758,7 +758,7 @@ impl EntityQuery {
         for (scope, restriction) in self.restrictions.iter().chain(&self.access) {
             let narrowed = restriction_expr(json, restriction)?;
             parts.push(match scope {
-                Some(bundle) => col("bundle").ne(bundle.as_str()).or(narrowed),
+                Some(subtype) => col("subtype").ne(subtype.as_str()).or(narrowed),
                 None => narrowed,
             });
         }
@@ -769,8 +769,10 @@ impl EntityQuery {
                 self.access
                     .iter()
                     .map(|(scope, restriction)| match scope {
-                        Some(bundle) => Restriction::AnyOf(vec![
-                            Restriction::Not(Box::new(Restriction::Bundles(vec![bundle.clone()]))),
+                        Some(subtype) => Restriction::AnyOf(vec![
+                            Restriction::Not(Box::new(Restriction::Subtypes(vec![
+                                subtype.clone(),
+                            ]))),
                             restriction.clone(),
                         ]),
                         None => restriction.clone(),
@@ -818,9 +820,9 @@ fn restriction_expr(json: &dyn JsonDialect, restriction: &Restriction) -> Result
         Restriction::Owner(owner) => col("owner_id")
             .is_not_null()
             .and(col("owner_id").eq(*owner)),
-        Restriction::Bundles(bundles) if bundles.is_empty() => constant(false),
-        Restriction::Bundles(bundles) => {
-            col("bundle").is_in(bundles.iter().map(MachineName::as_str))
+        Restriction::Subtypes(subtypes) if subtypes.is_empty() => constant(false),
+        Restriction::Subtypes(subtypes) => {
+            col("subtype").is_in(subtypes.iter().map(MachineName::as_str))
         }
         Restriction::Ids(ids) if ids.is_empty() => constant(false),
         Restriction::Ids(ids) => col("id").is_in(ids.iter().copied()),
@@ -1010,7 +1012,7 @@ mod tests {
     fn caller_input_never_reaches_the_sql_text() {
         let evil = "x'); DROP TABLE entities; --";
         let query = EntityQuery::new(name("content"))
-            .bundle(name("article"))
+            .subtype(name("article"))
             .status(true)
             .owner(Uuid::nil())
             .title_contains(evil)
@@ -1119,7 +1121,7 @@ mod tests {
         let evil = "x'); DROP TABLE entities; --";
         let restriction = Restriction::AllOf(vec![
             Restriction::Owner(Uuid::nil()),
-            Restriction::Bundles(vec![name("article"), name("page")]),
+            Restriction::Subtypes(vec![name("article"), name("page")]),
             Restriction::Ids(vec![]),
             Restriction::Not(Box::new(Restriction::Status(true))),
             Restriction::AnyOf(vec![Restriction::Field(FieldRestriction {
@@ -1153,7 +1155,7 @@ mod tests {
             assert!(!sql.contains("DROP"), "{backend:?}: {sql}");
             assert!(!sql.contains("article"), "{sql}");
             assert!(
-                sql.contains("\"bundle\" <> ") || sql.contains("`bundle` <> "),
+                sql.contains("\"subtype\" <> ") || sql.contains("`subtype` <> "),
                 "{sql}"
             );
         }

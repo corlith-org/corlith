@@ -92,7 +92,7 @@ pub async fn overview(
                     json!({
                         "id": original.id,
                         "title": original.title,
-                        "bundle": original.bundle,
+                        "subtype": original.subtype,
                         "language": translation::original_language(&original, &settings),
                     }),
                 )
@@ -109,18 +109,18 @@ async fn unsaved(
     original: &Entity,
     code: &str,
 ) -> corlith_core::Result<Entity> {
-    let bundle = ctx
-        .bundles
-        .get(&original.entity_type, &original.bundle)
+    let subtype = ctx
+        .subtypes
+        .get(&original.entity_type, &original.subtype)
         .await?;
     let visible = ctx
         .display
-        .restrict(principal, original, original, &bundle)
+        .restrict(principal, original, original, &subtype)
         .await?;
     let mut draft = visible;
     draft
         .fields
-        .retain(|name, _| bundle.field(name).is_some_and(|field| field.per_language));
+        .retain(|name, _| subtype.field(name).is_some_and(|field| field.per_language));
     draft.translation_of = Some(original.id);
     draft.langcode = code.to_owned();
     draft.status = false;
@@ -169,15 +169,15 @@ pub async fn new_form(
         .into());
     }
     let draft = unsaved(&ctx, &principal, &original, &code).await?;
-    let bundle = ctx
-        .bundles
-        .get(&original.entity_type, &original.bundle)
+    let subtype = ctx
+        .subtypes
+        .get(&original.entity_type, &original.subtype)
         .await?;
-    let media = ctx.media.page_media(&bundle, &draft.fields).await?;
+    let media = ctx.media.page_media(&subtype, &draft.fields).await?;
     let entry_form = entry_form_prop(
         &ctx,
         &principal,
-        &bundle,
+        &subtype,
         Some(&draft),
         &requested_form(&params),
     )
@@ -187,7 +187,7 @@ pub async fn new_form(
         &ctx,
         &principal,
         inertia,
-        &bundle,
+        &subtype,
         Some(entity_view(&ctx, &draft).await?),
         media.files,
         entry_form,
@@ -211,16 +211,16 @@ pub async fn create(
     let source = input.source();
     let form_name = input.form_name();
     let (mut edit, _) = input.edit();
-    let bundle = ctx
-        .bundles
-        .get(&original.entity_type, &original.bundle)
+    let subtype = ctx
+        .subtypes
+        .get(&original.entity_type, &original.subtype)
         .await?;
     let draft = unsaved(&ctx, &principal, &original, &code).await?;
     // Held to the translation's form: its per-language fields only.
     edit.fields = offered_fields(
         &ctx,
         &principal,
-        &bundle,
+        &subtype,
         Some(&Entity {
             fields: serde_json::Map::new(),
             ..draft

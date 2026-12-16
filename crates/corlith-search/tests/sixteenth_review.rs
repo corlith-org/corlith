@@ -25,7 +25,7 @@ async fn g17_symbol_letters_never_fail_a_query(db: Db) {
             entity_id: id,
             item_id: id,
             entity_type: name("content"),
-            bundle: name("article"),
+            subtype: name("article"),
             langcode: "en".to_owned(),
             revision_id: id,
             source_revision: None,

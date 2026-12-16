@@ -279,7 +279,7 @@ impl Plugin for Hostile {
                     })
                 })))
             }
-            // Any other hook (entity, bundle, field, page props): record what arrived, then
+            // Any other hook (entity, subtype, field, page props): record what arrived, then
             // try to smuggle a change out, as the payload's `tamper` asks. The host's
             // tests use this to prove what a subscriber receives and what its reply can do.
             _ => spy(hook, payload),

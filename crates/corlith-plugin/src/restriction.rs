@@ -6,7 +6,7 @@
 //! mode and is never activated automatically. A restriction is a hook whose class fails
 //! closed when the plugin is absent, delivered with the authority to influence it
 //! ([`crate::hook_policy::HookPolicy::restrictions`]): its hook (and with it its scope:
-//! entity type and bundle) and its delivery strength given the granted capabilities. So a
+//! entity type and subtype) and its delivery strength given the granted capabilities. So a
 //! version change *removes* a restriction when the new set has no restriction covering it:
 //!
 //! * the hook is gone;
@@ -27,11 +27,11 @@
 //!   version restricts exactly as much *by its manifest*, so the change is not a removal;
 //! * the plugin's own settings or key/value data switching enforcement off (a setting such
 //!   as `enforce = false`, a KV flag the plugin consults): no version changes at all;
-//! * site structure outside the plugin, such as renaming the bundle a bundle-scoped hook
-//!   names (`entity.content.secret.access` then never fires), or the bundle name a
+//! * site structure outside the plugin, such as renaming the subtype a subtype-scoped hook
+//!   names (`entity.content.secret.access` then never fires), or the subtype name a
 //!   type-level hook branches on: the kernel must refuse or confirm such changes
-//!   ([`crate::PluginManager::bundle_subscribers`],
-//!   [`crate::PluginManager::type_restrictors`], [`crate::PluginManager::bundle_bindings`]).
+//!   ([`crate::PluginManager::subtype_subscribers`],
+//!   [`crate::PluginManager::type_restrictors`], [`crate::PluginManager::subtype_bindings`]).
 //!
 //! This is why upgrades of security-critical packages are staged for a human's approval
 //! (the default `stage_security_critical` install gate) rather than activated because the
@@ -50,7 +50,7 @@ pub fn covers(new: &RestrictionHook, old: &RestrictionHook) -> bool {
     if new.hook == old.hook {
         return true;
     }
-    // `entity.<type>.<event>` covers `entity.<type>.<bundle>.<event>`.
+    // `entity.<type>.<event>` covers `entity.<type>.<subtype>.<event>`.
     let wide: Vec<&str> = new.hook.split('.').collect();
     let narrow: Vec<&str> = old.hook.split('.').collect();
     matches!(

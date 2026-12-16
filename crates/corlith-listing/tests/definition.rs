@@ -1,11 +1,11 @@
-//! The listing definition: its shape, its checks alone and against bundles, the compiled
+//! The listing definition: its shape, its checks alone and against subtypes, the compiled
 //! restrictions and sorts, and visitor input.
 
 use chrono::{DateTime, Utc};
 use corlith_core::MachineName;
 use corlith_entity::{
-    Bundle, Condition, Direction, FieldDefinition, FieldRestriction, Quantifier, Restriction,
-    SortKey, TimeBound, TimeOp,
+    Condition, Direction, FieldDefinition, FieldRestriction, Quantifier, Restriction, SortKey,
+    Subtype, TimeBound, TimeOp,
 };
 use corlith_listing::{Context, FieldMap, Listing, VisitorInput};
 use serde_json::{Value, json};
@@ -15,8 +15,8 @@ fn name(text: &str) -> MachineName {
     MachineName::new(text).expect("name")
 }
 
-fn bundles() -> Vec<Bundle> {
-    let article = Bundle::new(name("content"), name("article"), "Article")
+fn subtypes() -> Vec<Subtype> {
+    let article = Subtype::new(name("content"), name("article"), "Article")
         .with_field(FieldDefinition::new(
             name("rating"),
             "Rating",
@@ -40,17 +40,15 @@ fn bundles() -> Vec<Bundle> {
         ))
         .with_field(
             FieldDefinition::new(name("tags"), "Tags", name("entity_reference"))
-                .settings(json!({ "target_type": "term", "target_bundles": ["topics"] })),
+                .settings(json!({ "target_type": "term", "target_subtypes": ["topics"] })),
         )
         .with_field(
             FieldDefinition::new(name("related"), "Related", name("entity_reference"))
                 .settings(json!({ "target_type": "content" })),
         );
-    let page = Bundle::new(name("content"), name("page"), "Page").with_field(FieldDefinition::new(
-        name("subtitle"),
-        "Subtitle",
-        name("text"),
-    ));
+    let page = Subtype::new(name("content"), name("page"), "Page").with_field(
+        FieldDefinition::new(name("subtitle"), "Subtitle", name("text")),
+    );
     vec![article, page]
 }
 
@@ -63,7 +61,7 @@ fn base() -> Value {
         "name": "news",
         "label": "News",
         "entity_type": "content",
-        "bundles": ["article", "page"],
+        "subtypes": ["article", "page"],
     })
 }
 
@@ -89,15 +87,15 @@ fn context() -> Context<'static> {
 #[test]
 fn a_minimal_listing_has_defaults_and_round_trips() {
     let listing = listing(base());
-    assert!(listing.problems_against(&bundles()).is_empty());
+    assert!(listing.problems_against(&subtypes()).is_empty());
     assert_eq!(listing.page_size, 10);
     assert_eq!(listing.show.presentation(), Some("summary"));
     assert_eq!(listing.document_name(), "listing.news");
     let back: Listing =
         serde_json::from_value(serde_json::to_value(&listing).expect("ser")).expect("de");
     assert_eq!(back, listing);
-    // With no criteria everything of the bundles matches; newest first.
-    let fields = FieldMap::of(&bundles()).expect("fields");
+    // With no criteria everything of the subtypes matches; newest first.
+    let fields = FieldMap::of(&subtypes()).expect("fields");
     assert_eq!(
         listing.restriction(&fields, &context()),
         Ok(Restriction::AllOf(Vec::new()))
@@ -139,8 +137,8 @@ fn checks_alone_bound_everything() {
     for (extra, key) in [
         (json!({ "label": "" }), "label"),
         (json!({ "label": "a\u{202e}b" }), "label"),
-        (json!({ "bundles": [] }), "bundles"),
-        (json!({ "bundles": ["article", "article"] }), "bundles"),
+        (json!({ "subtypes": [] }), "subtypes"),
+        (json!({ "subtypes": ["article", "article"] }), "subtypes"),
         (json!({ "page_size": 0 }), "page_size"),
         (json!({ "page_size": 51 }), "page_size"),
         (
@@ -232,10 +230,10 @@ fn checks_alone_bound_everything() {
 }
 
 #[test]
-fn checks_against_bundles_type_every_field() {
-    let bundles = bundles();
+fn checks_against_subtypes_type_every_field() {
+    let subtypes = subtypes();
     for (extra, key) in [
-        (json!({ "bundles": ["article", "nope"] }), "bundles"),
+        (json!({ "subtypes": ["article", "nope"] }), "subtypes"),
         (
             json!({ "criteria": { "items": [{ "kind": "condition", "on": "field", "field": "nope", "op": "is_null" }] } }),
             "criteria.items.0.field",
@@ -290,20 +288,17 @@ fn checks_against_bundles_type_every_field() {
             "show.fields",
         ),
     ] {
-        let errors = with(extra.clone()).problems_against(&bundles);
+        let errors = with(extra.clone()).problems_against(&subtypes);
         assert!(!errors.get(key).is_empty(), "{extra}: {errors:?}");
     }
-    // One field name with two types in the listed bundles cannot be compared.
-    let mut clash = bundles.clone();
-    clash[1] = Bundle::new(name("content"), name("page"), "Page").with_field(FieldDefinition::new(
-        name("rating"),
-        "Rating",
-        name("text"),
-    ));
+    // One field name with two types in the listed subtypes cannot be compared.
+    let mut clash = subtypes.clone();
+    clash[1] = Subtype::new(name("content"), name("page"), "Page")
+        .with_field(FieldDefinition::new(name("rating"), "Rating", name("text")));
     assert!(
         !with(json!({}))
             .problems_against(&clash)
-            .get("bundles")
+            .get("subtypes")
             .is_empty()
     );
 }
@@ -328,11 +323,11 @@ fn criteria_compile_to_typed_bound_restrictions() {
         ] }
     }));
     assert!(
-        listing.problems_against(&bundles()).is_empty(),
+        listing.problems_against(&subtypes()).is_empty(),
         "{:?}",
-        listing.problems_against(&bundles())
+        listing.problems_against(&subtypes())
     );
-    let fields = FieldMap::of(&bundles()).expect("fields");
+    let fields = FieldMap::of(&subtypes()).expect("fields");
     let cx = Context {
         viewer: Some(viewer),
         ..context()
@@ -392,7 +387,7 @@ fn the_address_parameter_selects_by_term_or_author() {
         "page": { "path": "/topics", "title": "Topics" },
         "parameter": { "kind": "term", "field": "tags", "required": true },
     }));
-    assert!(listing.problems_against(&bundles()).is_empty());
+    assert!(listing.problems_against(&subtypes()).is_empty());
     assert!(listing.parameter.as_ref().is_some_and(|p| p.required()));
     let id = Uuid::now_v7();
     assert_eq!(
@@ -447,8 +442,8 @@ fn filtered() -> Listing {
 #[test]
 fn visitor_input_is_read_from_the_allow_list_only() {
     let listing = filtered();
-    assert!(listing.problems_against(&bundles()).is_empty());
-    let fields = FieldMap::of(&bundles()).expect("fields");
+    assert!(listing.problems_against(&subtypes()).is_empty());
+    let fields = FieldMap::of(&subtypes()).expect("fields");
     let tag = Uuid::now_v7();
     let input = VisitorInput::parse(
         &listing,
@@ -510,7 +505,7 @@ fn visitor_input_is_read_from_the_allow_list_only() {
 #[test]
 fn visitor_input_is_bounded_typed_and_strict_where_asked() {
     let listing = filtered();
-    let fields = FieldMap::of(&bundles()).expect("fields");
+    let fields = FieldMap::of(&subtypes()).expect("fields");
     let long = "x".repeat(corlith_listing::MAX_VISITOR_VALUE_CHARS + 1);
     let many_tags = (0..=corlith_listing::MAX_VISITOR_VALUES)
         .map(|_| Uuid::now_v7().to_string())

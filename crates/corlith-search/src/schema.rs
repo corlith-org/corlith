@@ -2,7 +2,7 @@
 //! database's own full-text index beside it.
 //!
 //! * `search_documents`: one row per indexed entity row ([`crate::Document`]): its item,
-//!   type, bundle, language and revision, its bounded plain text and the index words of that
+//!   type, subtype, language and revision, its bounded plain text and the index words of that
 //!   text. `seq` is SQLite's link to its full-text table (an explicit number, since `VACUUM`
 //!   may renumber implicit row ids).
 //! * The full-text indexes over the index words: Postgres GIN indexes over `tsvector`
@@ -31,7 +31,7 @@ const DOCUMENTS_TABLE: Table = Table::new(DOCUMENTS)
         Column::new("entity_id", Type::Uuid),
         Column::new("item_id", Type::Uuid),
         Column::new("entity_type", text(64)),
-        Column::new("bundle", text(64)),
+        Column::new("subtype", text(64)),
         Column::new("langcode", text(12)),
         Column::new("revision_id", Type::Uuid),
         Column::new("source_revision", Type::Uuid).nullable(),
@@ -63,7 +63,7 @@ pub const SCHEMA: &[Migration] = &[Migration::new(
         Step::CreateIndex(Index::new(
             "search_documents_scope_idx",
             DOCUMENTS,
-            &["entity_type", "langcode", "bundle"],
+            &["entity_type", "langcode", "subtype"],
         )),
         Step::CreateIndex(Index::new(
             "search_documents_item_idx",

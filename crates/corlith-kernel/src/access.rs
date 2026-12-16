@@ -1,15 +1,15 @@
 //! Entity access: the single place that decides whether a principal may view, create,
-//! update or delete an entity, and that keeps the per-bundle permissions (and the role
-//! grants of them) in step with the bundles that exist.
+//! update or delete an entity, and that keeps the per-subtype permissions (and the role
+//! grants of them) in step with the subtypes that exist.
 //!
 //! # Permissions
 //!
 //! For every entity type: `<type>.view_published`, `<type>.view_unpublished`. For every
-//! bundle: `<type>.<bundle>.create`, `.edit_own`, `.edit_any`, `.delete_own`,
+//! subtype: `<type>.<subtype>.create`, `.edit_own`, `.edit_any`, `.delete_own`,
 //! `.delete_any`, `.translate_own`, `.translate_any`. They are declared by provider
 //! [`PERMISSION_PROVIDER`], at boot and
-//! whenever a bundle is created, renamed or deleted (a deleted bundle's grants are
-//! revoked; a renamed bundle's grants move with it).
+//! whenever a subtype is created, renamed or deleted (a deleted subtype's grants are
+//! revoked; a renamed subtype's grants move with it).
 //!
 //! # One rule, two forms
 //!
@@ -79,8 +79,8 @@ use corlith_core::{
     handler_fn, msg,
 };
 use corlith_entity::{
-    Bundle, BundleStore, Entity, EntityData, EntityHook, EntityQuery, EntityService, EntityTypeDef,
-    NewEntity, Page, Restriction, RevisionMeta,
+    Entity, EntityData, EntityHook, EntityQuery, EntityService, EntityTypeDef, NewEntity, Page,
+    Restriction, RevisionMeta, Subtype, SubtypeStore,
 };
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -88,23 +88,23 @@ use std::sync::{OnceLock, Weak};
 use uuid::Uuid;
 
 /// Broad access hook (compiled-in modules only; plugins subscribe to the typed forms of
-/// [`access_hooks`]). Payload: `{ operation, entity_type, bundle, entity (as stored, or
+/// [`access_hooks`]). Payload: `{ operation, entity_type, subtype, entity (as stored, or
 /// null on create), account (or null), roles, allowed: true }`. Reply `allowed: false`
 /// (or fail) to deny; anything else is ignored.
 pub const HOOK_ENTITY_ACCESS: &str = "entity.access";
-/// The event name of the access hooks (`entity.<type>.access`, `entity.<type>.<bundle>.access`).
+/// The event name of the access hooks (`entity.<type>.access`, `entity.<type>.<subtype>.access`).
 pub const ACCESS_EVENT: &str = "access";
 /// Provider of the dynamic entity permissions.
 pub const PERMISSION_PROVIDER: &str = "entity_access";
 /// Hook provider of the kernel's own entity handlers.
 pub const HOOK_PROVIDER: &str = crate::module::KERNEL_PROVIDER;
 
-/// The access hooks for an entity of `bundle`, broad to narrow.
-pub fn access_hooks(entity_type: &MachineName, bundle: &MachineName) -> [String; 3] {
+/// The access hooks for an entity of `subtype`, broad to narrow.
+pub fn access_hooks(entity_type: &MachineName, subtype: &MachineName) -> [String; 3] {
     [
         HOOK_ENTITY_ACCESS.to_owned(),
         format!("entity.{entity_type}.{ACCESS_EVENT}"),
-        format!("entity.{entity_type}.{bundle}.{ACCESS_EVENT}"),
+        format!("entity.{entity_type}.{subtype}.{ACCESS_EVENT}"),
     ]
 }
 
@@ -118,8 +118,8 @@ pub enum Operation {
     Delete,
 }
 
-/// Per-bundle actions, in declaration order.
-pub const BUNDLE_ACTIONS: [&str; 7] = [
+/// Per-subtype actions, in declaration order.
+pub const SUBTYPE_ACTIONS: [&str; 7] = [
     "create",
     "edit_own",
     "edit_any",
@@ -129,7 +129,7 @@ pub const BUNDLE_ACTIONS: [&str; 7] = [
     "translate_any",
 ];
 
-/// `language.<key>.translate`: translating into the language `langcode` (with a bundle's
+/// `language.<key>.translate`: translating into the language `langcode` (with a subtype's
 /// `translate_own` / `translate_any`). The key is the code with `-` as `_` (codes are lower
 /// case and never contain `_`, so the key names one code).
 pub fn translate_permission(langcode: &str) -> String {
@@ -150,9 +150,9 @@ pub fn translated_language(permission: &str) -> Option<String> {
         .map(|key| key.replace('_', "-"))
 }
 
-/// `<type>.<bundle>.<action>`.
-pub fn bundle_permission(entity_type: &str, bundle: &str, action: &str) -> String {
-    format!("{entity_type}.{bundle}.{action}")
+/// `<type>.<subtype>.<action>`.
+pub fn subtype_permission(entity_type: &str, subtype: &str, action: &str) -> String {
+    format!("{entity_type}.{subtype}.{action}")
 }
 
 /// `<type>.view_published` or `<type>.view_unpublished`.
@@ -192,28 +192,28 @@ pub fn type_permissions(def: &EntityTypeDef) -> Vec<Permission> {
     ]
 }
 
-/// The permissions declared for a bundle (none for the account card's).
-pub fn bundle_permissions(bundle: &Bundle) -> Vec<Permission> {
-    if corlith_core::is_closed_entity_type(bundle.entity_type.as_str()) {
+/// The permissions declared for a subtype (none for the account card's).
+pub fn subtype_permissions(subtype: &Subtype) -> Vec<Permission> {
+    if corlith_core::is_closed_entity_type(subtype.entity_type.as_str()) {
         return Vec::new();
     }
-    let label = bundle.label.as_str();
+    let label = subtype.label.as_str();
     let titles = [
-        msg!("kernel-access-bundle-create", bundle = label),
-        msg!("kernel-access-bundle-edit-own", bundle = label),
-        msg!("kernel-access-bundle-edit-any", bundle = label),
-        msg!("kernel-access-bundle-delete-own", bundle = label),
-        msg!("kernel-access-bundle-delete-any", bundle = label),
-        msg!("kernel-access-bundle-translate-own", bundle = label),
-        msg!("kernel-access-bundle-translate-any", bundle = label),
+        msg!("kernel-access-subtype-create", subtype = label),
+        msg!("kernel-access-subtype-edit-own", subtype = label),
+        msg!("kernel-access-subtype-edit-any", subtype = label),
+        msg!("kernel-access-subtype-delete-own", subtype = label),
+        msg!("kernel-access-subtype-delete-any", subtype = label),
+        msg!("kernel-access-subtype-translate-own", subtype = label),
+        msg!("kernel-access-subtype-translate-any", subtype = label),
     ];
-    BUNDLE_ACTIONS
+    SUBTYPE_ACTIONS
         .iter()
         .zip(titles)
         .map(|(action, title)| {
             Permission::new(
                 PERMISSION_PROVIDER,
-                bundle_permission(bundle.entity_type.as_str(), bundle.name.as_str(), action),
+                subtype_permission(subtype.entity_type.as_str(), subtype.name.as_str(), action),
                 title,
             )
         })
@@ -224,7 +224,7 @@ pub fn bundle_permissions(bundle: &Bundle) -> Vec<Permission> {
 #[derive(Debug, Clone, Copy)]
 pub struct Target<'a> {
     pub entity_type: &'a MachineName,
-    pub bundle: &'a MachineName,
+    pub subtype: &'a MachineName,
     pub owner: Option<Uuid>,
     pub published: bool,
     /// The entity itself, as stored (absent on create).
@@ -235,17 +235,17 @@ impl<'a> Target<'a> {
     pub fn entity(entity: &'a Entity) -> Self {
         Self {
             entity_type: &entity.entity_type,
-            bundle: &entity.bundle,
+            subtype: &entity.subtype,
             owner: entity.owner_id,
             published: entity.status,
             entity: Some(entity),
         }
     }
 
-    pub fn new_entity(entity_type: &'a MachineName, bundle: &'a MachineName) -> Self {
+    pub fn new_entity(entity_type: &'a MachineName, subtype: &'a MachineName) -> Self {
         Self {
             entity_type,
-            bundle,
+            subtype,
             owner: None,
             published: false,
             entity: None,
@@ -331,19 +331,19 @@ impl Grants {
     /// translator of that language ([`can_translate`](Self::can_translate)), who may also see
     /// it. A translator never gains anything on the original.
     pub fn permitted(&self, operation: Operation, target: &Target<'_>) -> bool {
-        let (entity_type, bundle) = (target.entity_type.as_str(), target.bundle.as_str());
+        let (entity_type, subtype) = (target.entity_type.as_str(), target.subtype.as_str());
         // Account cards are read and written by their own module only, by its own rules
         // (`crate::cards`): no grant reaches them, the administrator flag included.
         if corlith_core::is_closed_entity_type(entity_type) {
             return false;
         }
-        let can = |action: &str| self.can(&bundle_permission(entity_type, bundle, action));
+        let can = |action: &str| self.can(&subtype_permission(entity_type, subtype, action));
         let own = self.account.is_some() && self.account == target.owner;
         let translator = target.entity.is_some_and(|entity| {
             entity.is_translation()
                 && self.can_translate(
                     target.entity_type,
-                    target.bundle,
+                    target.subtype,
                     target.owner,
                     &entity.langcode,
                 )
@@ -364,20 +364,20 @@ impl Grants {
         }
     }
 
-    /// Whether these grants translate items of `bundle` owned by `owner` into `langcode`: the
-    /// bundle's `translate_any` (or `translate_own` for one's own items) and the language's
+    /// Whether these grants translate items of `subtype` owned by `owner` into `langcode`: the
+    /// subtype's `translate_any` (or `translate_own` for one's own items) and the language's
     /// [`translate_permission`].
     pub fn can_translate(
         &self,
         entity_type: &MachineName,
-        bundle: &MachineName,
+        subtype: &MachineName,
         owner: Option<Uuid>,
         langcode: &str,
     ) -> bool {
         let can = |action: &str| {
-            self.can(&bundle_permission(
+            self.can(&subtype_permission(
                 entity_type.as_str(),
-                bundle.as_str(),
+                subtype.as_str(),
                 action,
             ))
         };
@@ -395,12 +395,12 @@ impl Grants {
     }
 
     /// The set form of [`permitted`](Self::permitted) for viewing entities of
-    /// `entity_type` in `bundles` (every stored bundle of the type): `None` when every
+    /// `entity_type` in `subtypes` (every stored subtype of the type): `None` when every
     /// entity is visible, otherwise a restriction matching exactly the visible ones.
     pub fn view_restriction(
         &self,
         entity_type: &MachineName,
-        bundles: &[MachineName],
+        subtypes: &[MachineName],
     ) -> Option<Restriction> {
         let entity_type = entity_type.as_str();
         // No principal lists account cards (see `permitted`).
@@ -414,11 +414,11 @@ impl Grants {
         if self.can(&view_permission(entity_type, true)) {
             visible.push(Restriction::Status(true));
         }
-        for bundle in bundles {
+        for subtype in subtypes {
             let can =
-                |action: &str| self.can(&bundle_permission(entity_type, bundle.as_str(), action));
+                |action: &str| self.can(&subtype_permission(entity_type, subtype.as_str(), action));
             if can("edit_any") || can("delete_any") {
-                visible.push(Restriction::Bundles(vec![bundle.clone()]));
+                visible.push(Restriction::Subtypes(vec![subtype.clone()]));
                 continue;
             } else if let Some(account) = self.account
                 && (can("edit_own") || can("delete_own"))
@@ -427,7 +427,7 @@ impl Grants {
                 // original's (its stored owner is the one it was added under; thirteenth review
                 // D23, the list form: fourteenth review E12).
                 visible.push(Restriction::AllOf(vec![
-                    Restriction::Bundles(vec![bundle.clone()]),
+                    Restriction::Subtypes(vec![subtype.clone()]),
                     Restriction::AnyOf(vec![
                         Restriction::AllOf(vec![
                             Restriction::Translation(false),
@@ -444,7 +444,7 @@ impl Grants {
                 continue;
             }
             let translations = vec![
-                Restriction::Bundles(vec![bundle.clone()]),
+                Restriction::Subtypes(vec![subtype.clone()]),
                 Restriction::Translation(true),
                 Restriction::Langcodes(languages),
             ];
@@ -465,7 +465,7 @@ impl Grants {
 }
 
 /// The kernel's `entity.restrict_query` reply for `payload`.
-async fn restrict_reply(bundles: &BundleStore, payload: &Value) -> Result<Value> {
+async fn restrict_reply(subtypes: &SubtypeStore, payload: &Value) -> Result<Value> {
     let nothing = || json!({ "restrictions": [Restriction::AnyOf(Vec::new())] });
     let context = payload.get("context").unwrap_or(&Value::Null);
     if context.get("kind").and_then(Value::as_str) == Some("plugin") {
@@ -481,11 +481,11 @@ async fn restrict_reply(bundles: &BundleStore, payload: &Value) -> Result<Value>
     else {
         return Ok(nothing());
     };
-    let names: Vec<MachineName> = bundles
+    let names: Vec<MachineName> = subtypes
         .list(&entity_type)
         .await?
         .into_iter()
-        .map(|bundle| bundle.name)
+        .map(|subtype| subtype.name)
         .collect();
     let restrictions: Vec<Restriction> = grants
         .view_restriction(&entity_type, &names)
@@ -502,7 +502,7 @@ pub struct EntityEdit {
     pub fields: serde_json::Map<String, Value>,
 }
 
-/// Permission-checked entity operations and the bundle lifecycle.
+/// Permission-checked entity operations and the subtype lifecycle.
 #[derive(Debug, Clone)]
 pub struct EntityAccess {
     inner: Arc<Inner>,
@@ -514,7 +514,7 @@ struct Inner {
     registry: Arc<PermissionRegistry>,
     governance: Governance,
     entities: EntityService,
-    /// Serializes permission (re)declaration so concurrent bundle changes cannot interleave.
+    /// Serializes permission (re)declaration so concurrent subtype changes cannot interleave.
     sync: Arc<tokio::sync::Mutex<()>>,
     /// The plugins whose capabilities authorize plugin deletes ([`Self::attach_plugins`]).
     plugins: OnceLock<Weak<Plugins>>,
@@ -550,15 +550,15 @@ impl EntityAccess {
         }
     }
 
-    fn bundles(&self) -> &BundleStore {
-        self.inner.entities.bundles()
+    fn subtypes(&self) -> &SubtypeStore {
+        self.inner.entities.subtypes()
     }
 
     pub(crate) fn registry(&self) -> &Arc<PermissionRegistry> {
         &self.inner.registry
     }
 
-    /// Serializes permission (re)declaration with bundle changes.
+    /// Serializes permission (re)declaration with subtype changes.
     pub(crate) async fn sync_guard(&self) -> tokio::sync::MutexGuard<'_, ()> {
         self.inner.sync.lock().await
     }
@@ -578,7 +578,7 @@ impl EntityAccess {
             HookBus::DEFAULT_PRIORITY,
             handler_fn(move |payload: Value| {
                 let access = access.clone();
-                async move { restrict_reply(access.bundles(), &payload).await }
+                async move { restrict_reply(access.subtypes(), &payload).await }
             }),
         );
         let access = self.clone();
@@ -636,7 +636,7 @@ impl EntityAccess {
     }
 
     /// Whether a view decision on items of `entity_type` may run access hooks (any handler,
-    /// in process or a plugin's, on the type's broad or per-type access hook; a per-bundle
+    /// in process or a plugin's, on the type's broad or per-type access hook; a per-subtype
     /// handler counts too), or `restrict_query` handlers other than the kernel's own (every
     /// view decision asks them about its one item: seventeenth review H4). Unknown: yes.
     pub fn access_hooked(&self, entity_type: &MachineName) -> bool {
@@ -659,14 +659,14 @@ impl EntityAccess {
             })
     }
 
-    /// The stage set of content type `bundle` of `entity_type`, if it has one.
+    /// The stage set of content type `subtype` of `entity_type`, if it has one.
     async fn staged(
         &self,
         entity_type: &MachineName,
-        bundle: &MachineName,
+        subtype: &MachineName,
     ) -> Result<Option<crate::stages::StageSet>> {
         match self.stages() {
-            Some(stages) => stages.for_bundle(entity_type, bundle).await,
+            Some(stages) => stages.for_subtype(entity_type, subtype).await,
             None => Ok(None),
         }
     }
@@ -678,7 +678,7 @@ impl EntityAccess {
         &self,
         entity: &Entity,
     ) -> Result<Option<crate::stages::StageSet>> {
-        let set = self.staged(&entity.entity_type, &entity.bundle).await?;
+        let set = self.staged(&entity.entity_type, &entity.subtype).await?;
         if set.is_none() && entity.pending.is_some() {
             return Err(Error::conflict(
                 crate::stages::no_set_for_pending().current(),
@@ -785,7 +785,7 @@ impl EntityAccess {
         ))
     }
 
-    /// Re-declare the permissions of every entity type and stored bundle.
+    /// Re-declare the permissions of every entity type and stored subtype.
     pub async fn sync_permissions(&self) -> Result<()> {
         let _guard = self.inner.sync.lock().await;
         self.declare_all().await
@@ -794,17 +794,17 @@ impl EntityAccess {
     /// Re-declare every entity permission (callers hold the [`sync_guard`](Self::sync_guard)).
     pub(crate) async fn declare_all(&self) -> Result<()> {
         let mut permissions = Vec::new();
-        for def in self.bundles().entity_types().all() {
+        for def in self.subtypes().entity_types().all() {
             permissions.extend(type_permissions(&def));
         }
-        for bundle in self.bundles().list_all().await? {
+        for subtype in self.subtypes().list_all().await? {
             if self
-                .bundles()
+                .subtypes()
                 .entity_types()
-                .get(bundle.entity_type.as_str())
+                .get(subtype.entity_type.as_str())
                 .is_some()
             {
-                permissions.extend(bundle_permissions(&bundle));
+                permissions.extend(subtype_permissions(&subtype));
             }
         }
         self.inner.registry.remove_provider(PERMISSION_PROVIDER);
@@ -814,28 +814,28 @@ impl EntityAccess {
         Ok(())
     }
 
-    /// Store a new bundle and declare its permissions: a structure change, under the
+    /// Store a new subtype and declare its permissions: a structure change, under the
     /// authority gate (`actor` needs `structure.administer` or full authority), audited as
-    /// `bundle.create` in the bundle's own transaction.
-    pub async fn create_bundle(&self, actor: &Actor, bundle: Bundle) -> Result<Bundle> {
-        self.change_bundle(actor, "bundle.create", bundle, None)
+    /// `subtype.create` in the subtype's own transaction.
+    pub async fn create_subtype(&self, actor: &Actor, subtype: Subtype) -> Result<Subtype> {
+        self.change_subtype(actor, "subtype.create", subtype, None)
             .await
     }
 
-    /// Replace a bundle's label, description and fields (permission titles follow the
-    /// label), as [`create_bundle`](Self::create_bundle): `bundle.update`.
-    pub async fn update_bundle(&self, actor: &Actor, bundle: Bundle) -> Result<Bundle> {
-        self.change_bundle(actor, "bundle.update", bundle, Some(()))
+    /// Replace a subtype's label, description and fields (permission titles follow the
+    /// label), as [`create_subtype`](Self::create_subtype): `subtype.update`.
+    pub async fn update_subtype(&self, actor: &Actor, subtype: Subtype) -> Result<Subtype> {
+        self.change_subtype(actor, "subtype.update", subtype, Some(()))
             .await
     }
 
-    async fn change_bundle(
+    async fn change_subtype(
         &self,
         actor: &Actor,
         action: &str,
-        bundle: Bundle,
+        subtype: Subtype,
         update: Option<()>,
-    ) -> Result<Bundle> {
+    ) -> Result<Subtype> {
         let _guard = self.inner.sync.lock().await;
         // An update may delete fields plugin restrictions depend on: read under the lock with
         // the plugin state this process holds being the stored one (sixth review W7).
@@ -845,20 +845,20 @@ impl EntityAccess {
         };
         // The gate, the structure store and the audit each run deep chains of database
         // futures; boxed at these seams so this state machine (and every caller's: the system
-        // module's install creates bundles) stays within the compiler's query depth in
+        // module's install creates subtypes) stays within the compiler's query depth in
         // optimised builds, where layouts are computed through every nested future.
         let lock = match &plugins {
             Some(plugins) => Box::pin(plugins.lock_gate(&self.inner.governance)).await?,
             None => Box::pin(self.inner.governance.lock()).await?,
         };
         Box::pin(lock.require(actor, STRUCTURE_ADMINISTER)).await?;
-        let bundles = self.bundles().on(lock.db());
+        let subtypes = self.subtypes().on(lock.db());
         let before = match update {
-            Some(()) => Some(Box::pin(bundles.get(&bundle.entity_type, &bundle.name)).await?),
+            Some(()) => Some(Box::pin(subtypes.get(&subtype.entity_type, &subtype.name)).await?),
             None => None,
         };
         // Deleting a field a plugin's restriction may branch on is refused while a plugin
-        // restricting the bundle (at type level or by name) runs, and recorded against those
+        // restricting the subtype (at type level or by name) runs, and recorded against those
         // installed but not running (sixth review W7).
         let mut warnings = Vec::new();
         let mut noted = None;
@@ -867,25 +867,25 @@ impl EntityAccess {
                 .fields
                 .iter()
                 .map(|field| &field.name)
-                .filter(|name| !bundle.fields.iter().any(|kept| &kept.name == *name))
+                .filter(|name| !subtype.fields.iter().any(|kept| &kept.name == *name))
                 .collect();
             let mut changes = Vec::new();
             for field in deleted {
                 warnings.extend(
                     plugins
                         .refuse_while_bound(
-                            &bundle.entity_type,
-                            &bundle.name,
+                            &subtype.entity_type,
+                            &subtype.name,
                             &format!("deleting the field `{field}` of"),
                         )
                         .await?,
                 );
                 changes.push((
-                    bundle.entity_type.clone(),
-                    bundle.name.clone(),
+                    subtype.entity_type.clone(),
+                    subtype.name.clone(),
                     format!(
-                        "the field `{field}` of the bundle `{}.{}` was deleted",
-                        bundle.entity_type, bundle.name
+                        "the field `{field}` of the subtype `{}.{}` was deleted",
+                        subtype.entity_type, subtype.name
                     ),
                 ));
             }
@@ -894,10 +894,10 @@ impl EntityAccess {
             }
         }
         let stored = match update {
-            Some(()) => Box::pin(bundles.update(bundle)).await?,
-            None => Box::pin(bundles.create(bundle)).await?,
+            Some(()) => Box::pin(subtypes.update(subtype)).await?,
+            None => Box::pin(subtypes.create(subtype)).await?,
         };
-        drop(bundles);
+        drop(subtypes);
         let mut summary = json!({ "before": before, "after": stored });
         if !warnings.is_empty() {
             summary["warnings"] = json!(warnings);
@@ -905,41 +905,41 @@ impl EntityAccess {
         Box::pin(lock.record(
             actor,
             action,
-            AuditTarget::bundle(stored.entity_type.as_str(), stored.name.as_str()),
+            AuditTarget::subtype(stored.entity_type.as_str(), stored.name.as_str()),
             summary,
         ))
         .await?;
         Box::pin(lock.release()).await?;
         drop(noted);
-        for permission in bundle_permissions(&stored) {
+        for permission in subtype_permissions(&stored) {
             self.inner.registry.register(permission)?;
         }
         Ok(stored)
     }
 
-    /// Delete a bundle (refused while it has entities), drop its permissions and revoke
-    /// every role's grants of them — the bundle and the grants in one transaction, under
+    /// Delete a subtype (refused while it has entities), drop its permissions and revoke
+    /// every role's grants of them — the subtype and the grants in one transaction, under
     /// the authority gate (`actor` is audited as having retired the grants).
-    pub async fn delete_bundle(
+    pub async fn delete_subtype(
         &self,
         actor: &Actor,
         entity_type: &MachineName,
         name: &MachineName,
     ) -> Result<()> {
         let _guard = self.inner.sync.lock().await;
-        // Boxed at the same seams as `change_bundle`, for the same reason.
+        // Boxed at the same seams as `change_subtype`, for the same reason.
         let outcome = async {
             // Under the lock with the plugin state this process holds being the stored one
-            // (fifth review V2): plugins bound to the bundle by name are read as they are now.
+            // (fifth review V2): plugins bound to the subtype by name are read as they are now.
             let plugins = self.inner.plugins.get().and_then(Weak::upgrade);
             let lock = match &plugins {
                 Some(plugins) => Box::pin(plugins.lock_gate(&self.inner.governance)).await?,
                 None => Box::pin(self.inner.governance.lock()).await?,
             };
             Box::pin(lock.require(actor, STRUCTURE_ADMINISTER)).await?;
-            let bundles = self.bundles().on(lock.db());
-            let before = Box::pin(bundles.get(entity_type, name)).await?;
-            // Plugin hooks bind to the literal bundle name: deleting the bundle silently lifts
+            let subtypes = self.subtypes().on(lock.db());
+            let before = Box::pin(subtypes.get(entity_type, name)).await?;
+            // Plugin hooks bind to the literal subtype name: deleting the subtype silently lifts
             // every restriction a plugin applies to it. Refused (a conflict naming them).
             let warnings = match &plugins {
                 Some(plugins) => {
@@ -956,37 +956,37 @@ impl EntityAccess {
                         &[(
                             entity_type.clone(),
                             name.clone(),
-                            format!("the bundle `{entity_type}.{name}` was deleted"),
+                            format!("the subtype `{entity_type}.{name}` was deleted"),
                         )],
                     ))
                     .await?,
                 ),
                 None => None,
             };
-            Box::pin(bundles.delete(entity_type, name)).await?;
-            drop(bundles);
+            Box::pin(subtypes.delete(entity_type, name)).await?;
+            drop(subtypes);
             // Its presentations and entry forms go with it, in this transaction.
             Box::pin(crate::display::delete_documents(
-                self.inner.entities.bundles().on(lock.db()).config(),
+                self.inner.entities.subtypes().on(lock.db()).config(),
                 entity_type,
                 name,
             ))
             .await?;
             Box::pin(lock.record(
                 actor,
-                "bundle.delete",
-                AuditTarget::bundle(entity_type.as_str(), name.as_str()),
+                "subtype.delete",
+                AuditTarget::subtype(entity_type.as_str(), name.as_str()),
                 json!({ "before": before, "warnings": warnings }),
             ))
             .await?;
-            let removed: BTreeSet<String> = BUNDLE_ACTIONS
+            let removed: BTreeSet<String> = SUBTYPE_ACTIONS
                 .iter()
-                .map(|action| bundle_permission(entity_type.as_str(), name.as_str(), action))
+                .map(|action| subtype_permission(entity_type.as_str(), name.as_str(), action))
                 .collect();
             Box::pin(lock.revoke_retired(
                 actor,
                 |permission| removed.contains(permission),
-                &format!("bundle {entity_type}.{name} deleted"),
+                &format!("subtype {entity_type}.{name} deleted"),
             ))
             .await?;
             Box::pin(lock.release()).await?;
@@ -1022,7 +1022,7 @@ impl EntityAccess {
         original: Option<&Entity>,
         principal_class: &str,
     ) -> bool {
-        let names = access_hooks(target.entity_type, target.bundle);
+        let names = access_hooks(target.entity_type, target.subtype);
         match self.inner.hooks.idle(names.iter().map(String::as_str)) {
             Ok(true) => return true,
             Ok(false) => {}
@@ -1031,7 +1031,7 @@ impl EntityAccess {
         let payload = json!({
             "operation": operation,
             "entity_type": target.entity_type,
-            "bundle": target.bundle,
+            "subtype": target.subtype,
             "entity": target.entity,
             "original": original,
             // Who asks, as a class only (never an identity): the plugin crate budgets calls
@@ -1191,18 +1191,18 @@ impl EntityAccess {
                     Operation::Create => {
                         msg!(
                             "kernel-access-refused-create",
-                            bundle = target.bundle.as_str()
+                            subtype = target.subtype.as_str()
                         )
                     }
                     Operation::Update => {
                         msg!(
                             "kernel-access-refused-edit",
-                            bundle = target.bundle.as_str()
+                            subtype = target.subtype.as_str()
                         )
                     }
                     _ => msg!(
                         "kernel-access-refused-delete",
-                        bundle = target.bundle.as_str()
+                        subtype = target.subtype.as_str()
                     ),
                 })
                 .current(),
@@ -1265,10 +1265,10 @@ impl EntityAccess {
         &self,
         principal: &Principal,
         entity_type: MachineName,
-        bundle: MachineName,
+        subtype: MachineName,
         edit: EntityEdit,
     ) -> Result<Entity> {
-        self.create_moving(principal, entity_type, bundle, edit, None)
+        self.create_moving(principal, entity_type, subtype, edit, None)
             .await
     }
 
@@ -1277,24 +1277,24 @@ impl EntityAccess {
         &self,
         principal: &Principal,
         entity_type: MachineName,
-        bundle: MachineName,
+        subtype: MachineName,
         edit: EntityEdit,
         request: Option<&crate::stages::items::MoveRequest>,
     ) -> Result<Entity> {
         self.authorize(
             principal,
             Operation::Create,
-            &Target::new_entity(&entity_type, &bundle),
+            &Target::new_entity(&entity_type, &subtype),
         )
         .await?;
         // A field the principal may not see is not theirs to set (field access; eleventh
         // review B5): it is left out, whatever the caller passed.
-        let hidden = match self.bundles().get(&entity_type, &bundle).await {
+        let hidden = match self.subtypes().get(&entity_type, &subtype).await {
             Ok(definition) => {
                 let unsaved = crate::display::unsaved_item(&definition, principal);
                 self.hidden_fields(principal, &unsaved, &definition).await?
             }
-            // The save reports the unknown bundle.
+            // The save reports the unknown subtype.
             Err(Error::NotFound(_)) => std::collections::BTreeSet::new(),
             Err(error) => return Err(error),
         };
@@ -1311,12 +1311,12 @@ impl EntityAccess {
             langcode,
             fields,
         };
-        if let Some(set) = self.staged(&entity_type, &bundle).await? {
+        if let Some(set) = self.staged(&entity_type, &subtype).await? {
             return self
                 .stage_create(
                     principal,
                     &set,
-                    NewEntity::new(entity_type, bundle, data),
+                    NewEntity::new(entity_type, subtype, data),
                     request,
                     "Created",
                 )
@@ -1329,7 +1329,7 @@ impl EntityAccess {
         crate::text::as_author(
             principal,
             self.inner.entities.create(
-                NewEntity::new(entity_type, bundle, data),
+                NewEntity::new(entity_type, subtype, data),
                 RevisionMeta::new(principal.user_id(), "Created"),
             ),
         )
@@ -1339,7 +1339,7 @@ impl EntityAccess {
     /// Add a translation of item `original_id` into `langcode` as `principal`: who may see the
     /// original and either edit it or translate it into that language
     /// ([`Grants::can_translate`]), with the access hooks' consent for a new item of the
-    /// bundle (deny wins). The translation holds the title, published state and the
+    /// subtype (deny wins). The translation holds the title, published state and the
     /// per-language fields of `edit` (a shared field in it is refused by the save: a
     /// translation cannot carry one); fields the principal may not see are left out. Its
     /// owner is the original's, and the principal is the author of its values, held to every
@@ -1361,15 +1361,15 @@ impl EntityAccess {
         let may = grants.permitted(Operation::Update, &target)
             || grants.can_translate(
                 &original.entity_type,
-                &original.bundle,
+                &original.subtype,
                 original.owner_id,
                 langcode,
             );
         let class = principal_class(principal);
         // Adding a version of an item is a change of that item: the original's own `update`
-        // hooks are asked, and the hooks for a new item of the bundle are told which item it
+        // hooks are asked, and the hooks for a new item of the subtype are told which item it
         // is a version of (thirteenth review D5).
-        let mut new = Target::new_entity(&original.entity_type, &original.bundle);
+        let mut new = Target::new_entity(&original.entity_type, &original.subtype);
         new.owner = original.owner_id;
         if !may
             || !self
@@ -1383,7 +1383,7 @@ impl EntityAccess {
                 Error::access_denied(
                     Text::from(msg!(
                         "kernel-access-refused-translate",
-                        bundle = original.bundle.as_str(),
+                        subtype = original.subtype.as_str(),
                         langcode = langcode
                     ))
                     .current(),
@@ -1400,15 +1400,15 @@ impl EntityAccess {
         {
             return Err(Error::access_denied(publish_translation_refused()));
         }
-        let bundle = self
-            .bundles()
-            .get(&original.entity_type, &original.bundle)
+        let subtype = self
+            .subtypes()
+            .get(&original.entity_type, &original.subtype)
             .await?;
-        let mut unsaved = crate::display::unsaved_item(&bundle, principal);
+        let mut unsaved = crate::display::unsaved_item(&subtype, principal);
         unsaved.translation_of = Some(original.id);
         unsaved.langcode = langcode.to_owned();
         unsaved.owner_id = original.owner_id;
-        let hidden = self.hidden_fields(principal, &unsaved, &bundle).await?;
+        let hidden = self.hidden_fields(principal, &unsaved, &subtype).await?;
         let mut fields = edit.fields;
         fields.retain(|name, _| !hidden.contains(name));
         let data = EntityData {
@@ -1424,7 +1424,7 @@ impl EntityAccess {
                 .stage_create(
                     principal,
                     &set,
-                    NewEntity::new(original.entity_type.clone(), original.bundle.clone(), data)
+                    NewEntity::new(original.entity_type.clone(), original.subtype.clone(), data)
                         .translating(original.id),
                     None,
                     &format!("Translated into {langcode}"),
@@ -1434,7 +1434,7 @@ impl EntityAccess {
         crate::text::as_author(
             principal,
             self.inner.entities.create(
-                NewEntity::new(original.entity_type.clone(), original.bundle.clone(), data)
+                NewEntity::new(original.entity_type.clone(), original.subtype.clone(), data)
                     .translating(original.id),
                 RevisionMeta::new(principal.user_id(), format!("Translated into {langcode}")),
             ),
@@ -1516,11 +1516,11 @@ impl EntityAccess {
             .await?;
         // A field the principal may not see keeps its stored value, whatever the caller
         // passed (field access; eleventh review B5).
-        let bundle = self
-            .bundles()
-            .get(&stored.entity_type, &stored.bundle)
+        let subtype = self
+            .subtypes()
+            .get(&stored.entity_type, &stored.subtype)
             .await?;
-        let hidden = self.hidden_fields(principal, &stored, &bundle).await?;
+        let hidden = self.hidden_fields(principal, &stored, &subtype).await?;
         crate::text::as_author(
             principal,
             self.inner.entities.edit(
@@ -1536,22 +1536,22 @@ impl EntityAccess {
         .await
     }
 
-    /// The fields of `bundle` that `principal` may not see on `entity` (as stored).
+    /// The fields of `subtype` that `principal` may not see on `entity` (as stored).
     pub(crate) async fn hidden_fields(
         &self,
         principal: &Principal,
         entity: &Entity,
-        bundle: &corlith_entity::Bundle,
+        subtype: &corlith_entity::Subtype,
     ) -> Result<std::collections::BTreeSet<String>> {
         let visible = crate::display::visible_fields(
             &self.inner.hooks,
             &self.inner.entities,
             principal,
             entity,
-            bundle,
+            subtype,
         )
         .await?;
-        Ok(bundle
+        Ok(subtype
             .fields
             .iter()
             .map(|field| field.name.to_string())
@@ -1600,11 +1600,11 @@ impl EntityAccess {
             self.check_version_publish(principal, &stored, restored.status)
                 .await?;
         }
-        let bundle = self
-            .bundles()
-            .get(&stored.entity_type, &stored.bundle)
+        let subtype = self
+            .subtypes()
+            .get(&stored.entity_type, &stored.subtype)
             .await?;
-        let hidden = self.hidden_fields(principal, &stored, &bundle).await?;
+        let hidden = self.hidden_fields(principal, &stored, &subtype).await?;
         let display = self
             .inner
             .display
@@ -1613,7 +1613,7 @@ impl EntityAccess {
         let offered = display
             .offer(
                 principal,
-                &bundle,
+                &subtype,
                 Some(&stored),
                 corlith_display::DEFAULT_FORM,
             )
@@ -1621,7 +1621,7 @@ impl EntityAccess {
             .fields();
         let mut kept = hidden.clone();
         kept.extend(
-            bundle
+            subtype
                 .fields
                 .iter()
                 .map(|field| field.name.to_string())
@@ -1669,9 +1669,9 @@ impl EntityAccess {
             )));
         }
         let latest = self.inner.entities.latest(&stored).await?;
-        let bundle = self
-            .bundles()
-            .get(&stored.entity_type, &stored.bundle)
+        let subtype = self
+            .subtypes()
+            .get(&stored.entity_type, &stored.subtype)
             .await?;
         let display = self
             .inner
@@ -1681,14 +1681,14 @@ impl EntityAccess {
         let offered = display
             .offer(
                 principal,
-                &bundle,
+                &subtype,
                 Some(&stored),
                 corlith_display::DEFAULT_FORM,
             )
             .await?
             .fields();
         let mut fields = restored.fields.clone();
-        for field in &bundle.fields {
+        for field in &subtype.fields {
             let name = field.name.to_string();
             if offered.contains(&name) {
                 continue;
@@ -1731,11 +1731,11 @@ impl EntityAccess {
             let stored = self.load(principal, id, Operation::Update).await?;
             self.check_version_publish(principal, &stored, edit.published)
                 .await?;
-            let bundle = self
-                .bundles()
-                .get(&stored.entity_type, &stored.bundle)
+            let subtype = self
+                .subtypes()
+                .get(&stored.entity_type, &stored.subtype)
                 .await?;
-            let hidden = self.hidden_fields(principal, &stored, &bundle).await?;
+            let hidden = self.hidden_fields(principal, &stored, &subtype).await?;
             let mut data = stored.data();
             merge_edit(&mut data, edit, &hidden);
             planned.push((id, expected_revision, data));
@@ -1750,7 +1750,7 @@ impl EntityAccess {
     }
 
     /// The problems a save of `draft` (an unsaved edit of `stored`, or of a new item of
-    /// `bundle` when `None`) by `principal` would meet: the same checks as the save, run with
+    /// `subtype` when `None`) by `principal` would meet: the same checks as the save, run with
     /// the principal as the author (formats, files, compositions, references), but without
     /// the `required` rules ([`EntityService::check_draft`]). Hidden fields are kept as stored,
     /// as on save. Nothing is written. What is stored, restored or rendered from unsaved data
@@ -1758,15 +1758,15 @@ impl EntityAccess {
     pub async fn check_draft(
         &self,
         principal: &Principal,
-        bundle: &corlith_entity::Bundle,
+        subtype: &corlith_entity::Subtype,
         stored: Option<&Entity>,
         edit: EntityEdit,
     ) -> Result<ValidationErrors> {
         let mut entity = match stored {
             Some(stored) => stored.clone(),
-            None => crate::display::unsaved_item(bundle, principal),
+            None => crate::display::unsaved_item(subtype, principal),
         };
-        let hidden = self.hidden_fields(principal, &entity, bundle).await?;
+        let hidden = self.hidden_fields(principal, &entity, subtype).await?;
         // The draft's values over the stored ones (`null` empties a field), as the form's
         // save builds them.
         for (name, value) in edit.fields {
@@ -1839,13 +1839,13 @@ mod tests {
     #[test]
     fn permission_ids_and_declarations() {
         assert_eq!(
-            bundle_permission("content", "article", "create"),
+            subtype_permission("content", "article", "create"),
             "content.article.create"
         );
         assert_eq!(view_permission("term", true), "term.view_published");
         assert_eq!(view_permission("term", false), "term.view_unpublished");
-        let bundle = Bundle::new(name("content"), name("article"), "Article");
-        let ids: Vec<String> = bundle_permissions(&bundle)
+        let subtype = Subtype::new(name("content"), name("article"), "Article");
+        let ids: Vec<String> = subtype_permissions(&subtype)
             .into_iter()
             .map(|p| p.id)
             .collect();
@@ -1915,20 +1915,20 @@ mod tests {
     }
 
     /// The restriction is exactly the set form of `permitted(View)`: checked for every
-    /// combination of view and bundle permissions, ownership and status.
+    /// combination of view and subtype permissions, ownership and status.
     #[test]
     fn view_restriction_matches_the_single_entity_rule() {
         let content = name("content");
-        let bundles = [name("article"), name("page")];
+        let subtypes = [name("article"), name("page")];
         let me = Uuid::now_v7();
         let other = Uuid::now_v7();
         let candidates: Vec<String> = ["content.view_published", "content.view_unpublished"]
             .into_iter()
             .map(str::to_owned)
             .chain(
-                BUNDLE_ACTIONS[1..]
+                SUBTYPE_ACTIONS[1..]
                     .iter()
-                    .map(|action| bundle_permission("content", "article", action)),
+                    .map(|action| subtype_permission("content", "article", action)),
             )
             .collect();
         for mask in 0u32..(1 << candidates.len()) {
@@ -1943,13 +1943,13 @@ mod tests {
                         .map(|(_, p)| p.clone())
                         .collect(),
                 };
-                let restriction = grants.view_restriction(&content, &bundles);
-                for bundle in &bundles {
+                let restriction = grants.view_restriction(&content, &subtypes);
+                for subtype in &subtypes {
                     for owner in [None, Some(me), Some(other)] {
                         for published in [true, false] {
                             let target = Target {
                                 entity_type: &content,
-                                bundle,
+                                subtype,
                                 owner,
                                 published,
                                 entity: None,
@@ -1957,10 +1957,10 @@ mod tests {
                             let expected = grants.permitted(Operation::View, &target);
                             let matched = restriction
                                 .as_ref()
-                                .is_none_or(|r| matches(r, bundle, owner, published));
+                                .is_none_or(|r| matches(r, subtype, owner, published));
                             assert_eq!(
                                 matched, expected,
-                                "{grants:?} {bundle} {owner:?} {published}"
+                                "{grants:?} {subtype} {owner:?} {published}"
                             );
                         }
                     }
@@ -1971,10 +1971,10 @@ mod tests {
             admin: true,
             ..Grants::default()
         };
-        assert_eq!(admin.view_restriction(&content, &bundles), None);
+        assert_eq!(admin.view_restriction(&content, &subtypes), None);
     }
 
-    /// A translator's rights reach the translations into their languages, of the bundles they
+    /// A translator's rights reach the translations into their languages, of the subtypes they
     /// translate, and nothing of the originals; the set form agrees with the single rule.
     #[test]
     fn translators_reach_translations_into_their_languages_only() {
@@ -1984,7 +1984,7 @@ mod tests {
         let entity = |langcode: &str, translation: bool, owner: Option<Uuid>| Entity {
             id: Uuid::now_v7(),
             entity_type: content.clone(),
-            bundle: article.clone(),
+            subtype: article.clone(),
             title: "t".into(),
             status: false,
             owner_id: owner,
@@ -2002,7 +2002,7 @@ mod tests {
                 account: Some(me),
                 admin: false,
                 permissions: [
-                    bundle_permission("content", "article", action),
+                    subtype_permission("content", "article", action),
                     translate_permission("fr"),
                 ]
                 .into_iter()
@@ -2031,7 +2031,7 @@ mod tests {
                 panic!("a restriction");
             };
             let mut expected = vec![
-                Restriction::Bundles(vec![article.clone()]),
+                Restriction::Subtypes(vec![article.clone()]),
                 Restriction::Translation(true),
                 Restriction::Langcodes(vec!["fr".into()]),
             ];
@@ -2041,10 +2041,10 @@ mod tests {
             }
             assert_eq!(visible, [Restriction::AllOf(expected)]);
         }
-        // The language permission alone, or the bundle's alone, gives nothing.
+        // The language permission alone, or the subtype's alone, gives nothing.
         for permissions in [
             vec![translate_permission("fr")],
-            vec![bundle_permission("content", "article", "translate_any")],
+            vec![subtype_permission("content", "article", "translate_any")],
         ] {
             let grants = Grants {
                 account: Some(me),
@@ -2058,17 +2058,17 @@ mod tests {
 
     fn matches(
         restriction: &Restriction,
-        bundle: &MachineName,
+        subtype: &MachineName,
         owner: Option<Uuid>,
         published: bool,
     ) -> bool {
         match restriction {
             Restriction::Status(status) => *status == published,
             Restriction::Owner(id) => owner == Some(*id),
-            Restriction::Bundles(list) => list.contains(bundle),
-            Restriction::AllOf(list) => list.iter().all(|r| matches(r, bundle, owner, published)),
-            Restriction::AnyOf(list) => list.iter().any(|r| matches(r, bundle, owner, published)),
-            Restriction::Not(inner) => !matches(inner, bundle, owner, published),
+            Restriction::Subtypes(list) => list.contains(subtype),
+            Restriction::AllOf(list) => list.iter().all(|r| matches(r, subtype, owner, published)),
+            Restriction::AnyOf(list) => list.iter().any(|r| matches(r, subtype, owner, published)),
+            Restriction::Not(inner) => !matches(inner, subtype, owner, published),
             // The rows this decides on are originals (the single-entity rule's targets): not a
             // translation, so no original of theirs matches anything.
             Restriction::Translation(translation) => !*translation,

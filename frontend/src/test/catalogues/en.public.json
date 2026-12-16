@@ -174,7 +174,7 @@
     ],
     "site-entity-description": [
       {
-        "v": "bundle"
+        "v": "subtype"
       },
       " on ",
       {
@@ -187,7 +187,7 @@
     ],
     "site-entity-description-owner": [
       {
-        "v": "bundle"
+        "v": "subtype"
       },
       " by ",
       {

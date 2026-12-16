@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { bundle, field } from "../test/fixtures";
+import { subtype, field } from "../test/fixtures";
 import {
   canAddValue,
   emptyValue,
@@ -77,8 +77,8 @@ describe("initial values", () => {
     expect(initialValue(tags, [])).toEqual([""]);
   });
 
-  it("builds values for a whole bundle", () => {
-    const b = bundle();
+  it("builds values for a whole subtype", () => {
+    const b = subtype();
     expect(initialValues(b, null)).toMatchObject({ body: "", tags: [""], featured: false });
   });
 });
@@ -104,8 +104,8 @@ describe("submit values", () => {
     expect(submitValue(field({ field_type: "json" }), { value: "", other: 1 })).toEqual({ value: "", other: 1 });
   });
 
-  it("submits every bundle field, defaulting missing ones", () => {
-    const b = bundle();
+  it("submits every subtype field, defaulting missing ones", () => {
+    const b = subtype();
     expect(submitValues(b, { body: "Text", tags: ["x", ""] })).toMatchObject({
       body: "Text",
       tags: ["x"],

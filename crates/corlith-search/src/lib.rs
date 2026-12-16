@@ -9,7 +9,7 @@
 //!   rows, never decides.
 //! * [`rank`]: whether a row holds every term, its score and its snippet — computed from the
 //!   text the searcher may see, the same on every database.
-//! * [`settings`]: the search settings document (which bundles, which fields).
+//! * [`settings`]: the search settings document (which subtypes, which fields).
 //! * [`schema`]: the tables and full-text indexes.
 //!
 //! The kernel's `search` module wires this to entities: what is indexed when, who sees which

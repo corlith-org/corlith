@@ -11,7 +11,6 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use crate::bundle::{Bundle, BundleStore};
 use crate::entity::{Entity, EntityData, NewEntity, Pending, Revision, RevisionMeta, now};
 use crate::field_type::{FieldTypeRegistry, ReferenceTarget};
 use crate::hooks::{self, EntityHook};
@@ -20,6 +19,7 @@ use crate::references::{
     self, EntityKind, IndexedReference, MAX_REFERENCE_CASCADE, OnDelete, Referrer,
 };
 use crate::storage::{DbEntityStorage, EntityStorage, EntityTransaction};
+use crate::subtype::{Subtype, SubtypeStore};
 
 /// `entity.presave`; see [`crate::hooks`].
 pub const HOOK_PRESAVE: &str = EntityHook::Presave.name();
@@ -55,7 +55,7 @@ const SCAN_BATCH: u32 = 200;
 /// 1. `presave` filter (veto) → `normalize_field` filters → core normalisation and
 ///    validation (including that referenced entities exist) → `validate` (veto, additive).
 ///    No transaction is open and no lock is held while these run.
-/// 2. One transaction: share-lock the bundle document and the referenced entities, re-check
+/// 2. One transaction: share-lock the subtype document and the referenced entities, re-check
 ///    both, write the row, the revision and the reference index (an update only if the
 ///    revision is still the one edited).
 /// 3. After commit: `inserted` or `updated`, `saved`, `revision_created`
@@ -70,7 +70,11 @@ const SCAN_BATCH: u32 = 200;
 pub struct EntityService {
     storage: Arc<dyn EntityStorage>,
     hooks: Arc<HookBus>,
-    bundles: BundleStore,
+    subtypes: SubtypeStore,
+    /// Whether this service writes entities of the closed types
+    /// ([`corlith_core::CLOSED_ENTITY_TYPES`]): only the service their owning module builds
+    /// ([`owning_closed_types`](Self::owning_closed_types)) does.
+    owns_closed: bool,
 }
 
 /// A save that passed the filters and validation.
@@ -91,27 +95,52 @@ struct DeletePlan {
 
 impl EntityService {
     /// The service over SQL storage on `db`.
-    /// Also attaches `hooks` to `bundles` for bundle and field events.
-    pub fn new(db: impl Into<Db>, hooks: Arc<HookBus>, bundles: BundleStore) -> Self {
-        Self::with_storage(Arc::new(DbEntityStorage::new(db)), hooks, bundles)
+    /// Also attaches `hooks` to `subtypes` for subtype and field events.
+    pub fn new(db: impl Into<Db>, hooks: Arc<HookBus>, subtypes: SubtypeStore) -> Self {
+        Self::with_storage(Arc::new(DbEntityStorage::new(db)), hooks, subtypes)
     }
 
     /// The service over any [`EntityStorage`] backend.
     pub fn with_storage(
         storage: Arc<dyn EntityStorage>,
         hooks: Arc<HookBus>,
-        bundles: BundleStore,
+        subtypes: SubtypeStore,
     ) -> Self {
-        bundles.attach_hooks(Arc::clone(&hooks));
+        subtypes.attach_hooks(Arc::clone(&hooks));
         Self {
             storage,
             hooks,
-            bundles,
+            subtypes,
+            owns_closed: false,
         }
     }
 
-    pub fn bundles(&self) -> &BundleStore {
-        &self.bundles
+    /// The same service, writing the closed entity types too: for the module that owns one
+    /// (the kernel's account cards), never for a generic path. **Every other service refuses
+    /// to create, change or delete an entity of a closed type** (nineteenth review K3), so a
+    /// generic path that forgets to ask [`corlith_core::is_closed_entity_type`] fails closed.
+    #[must_use]
+    pub fn owning_closed_types(mut self) -> Self {
+        self.owns_closed = true;
+        self
+    }
+
+    /// Refuse a write of an entity of a closed type unless this service owns them.
+    fn refuse_closed(&self, entity_type: &MachineName) -> Result<()> {
+        if !self.owns_closed && corlith_core::is_closed_entity_type(entity_type.as_str()) {
+            return Err(Error::access_denied(
+                corlith_core::Text::from(msg!(
+                    "entity-closed-type",
+                    entity_type = entity_type.as_str()
+                ))
+                .current(),
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn subtypes(&self) -> &SubtypeStore {
+        &self.subtypes
     }
 
     pub fn hooks(&self) -> &Arc<HookBus> {
@@ -128,15 +157,15 @@ impl EntityService {
     }
 
     async fn create_inner(&self, new: NewEntity, meta: RevisionMeta) -> Result<Entity> {
-        self.bundles
+        self.subtypes
             .entity_types()
             .require("entity_type", new.entity_type.as_str())?;
-        let bundle = self.bundle_for(&new.entity_type, &new.bundle).await?;
+        let subtype = self.subtype_for(&new.entity_type, &new.subtype).await?;
         let at = now();
         let mut entity = Entity {
             id: Uuid::now_v7(),
             entity_type: new.entity_type,
-            bundle: new.bundle,
+            subtype: new.subtype,
             title: String::new(),
             status: false,
             owner_id: None,
@@ -150,10 +179,10 @@ impl EntityService {
             pending: None,
         };
         entity.apply(new.data);
-        let prepared = self.prepare(entity, None, &bundle).await?;
+        let prepared = self.prepare(entity, None, &subtype).await?;
 
         let mut tx = self.storage.begin().await?;
-        self.recheck(tx.as_mut(), &prepared, &bundle).await?;
+        self.recheck(tx.as_mut(), &prepared, &subtype).await?;
         tx.insert(&prepared.entity, &meta, &prepared.index).await?;
         tx.commit().await?;
         self.after_save(&prepared.entity, None, &meta, None).await;
@@ -243,7 +272,10 @@ impl EntityService {
             if current.latest_revision_id() != expected_latest {
                 return Err(stale(id));
             }
-            let bundle = match self.bundle_for(&current.entity_type, &current.bundle).await {
+            let subtype = match self
+                .subtype_for(&current.entity_type, &current.subtype)
+                .await
+            {
                 Err(Error::Validation(_)) => return Err(stale(id)),
                 other => other?,
             };
@@ -253,12 +285,12 @@ impl EntityService {
             entity.stage = Some(stage);
             entity.revision_id = Uuid::now_v7();
             entity.updated_at = now();
-            let prepared = self.prepare(entity, Some(&base), &bundle).await?;
+            let prepared = self.prepare(entity, Some(&base), &subtype).await?;
             let mut tx = self.storage.begin().await?;
-            self.recheck(tx.as_mut(), &prepared, &bundle)
+            self.recheck(tx.as_mut(), &prepared, &subtype)
                 .await
                 .map_err(|error| match error {
-                    Error::Validation(errors) if !errors.get("bundle").is_empty() => stale(id),
+                    Error::Validation(errors) if !errors.get("subtype").is_empty() => stale(id),
                     other => other,
                 })?;
             let expected_pending = current.pending.as_ref().map(|pending| pending.revision_id);
@@ -323,7 +355,10 @@ impl EntityService {
                     Text::from(pending_base_moved(id)).current(),
                 ));
             }
-            let bundle = match self.bundle_for(&current.entity_type, &current.bundle).await {
+            let subtype = match self
+                .subtype_for(&current.entity_type, &current.subtype)
+                .await
+            {
                 Err(Error::Validation(_)) => return Err(stale(id)),
                 other => other?,
             };
@@ -334,12 +369,12 @@ impl EntityService {
             entity.pending = None;
             entity.revision_id = Uuid::now_v7();
             entity.updated_at = now();
-            let prepared = self.prepare(entity, Some(&base), &bundle).await?;
+            let prepared = self.prepare(entity, Some(&base), &subtype).await?;
             let mut tx = self.storage.begin().await?;
-            self.recheck(tx.as_mut(), &prepared, &bundle)
+            self.recheck(tx.as_mut(), &prepared, &subtype)
                 .await
                 .map_err(|error| match error {
-                    Error::Validation(errors) if !errors.get("bundle").is_empty() => stale(id),
+                    Error::Validation(errors) if !errors.get("subtype").is_empty() => stale(id),
                     other => other,
                 })?;
             if !tx
@@ -449,7 +484,10 @@ impl EntityService {
                 if current.revision_id != expected_revision {
                     return Err(stale(id));
                 }
-                let bundle = match self.bundle_for(&current.entity_type, &current.bundle).await {
+                let subtype = match self
+                    .subtype_for(&current.entity_type, &current.subtype)
+                    .await
+                {
                     Err(Error::Validation(_)) => return Err(stale(id)),
                     other => other?,
                 };
@@ -457,15 +495,15 @@ impl EntityService {
                 entity.apply(data);
                 entity.revision_id = Uuid::now_v7();
                 entity.updated_at = now();
-                let ready = self.prepare(entity, Some(&current), &bundle).await?;
-                prepared.push((current, ready, bundle));
+                let ready = self.prepare(entity, Some(&current), &subtype).await?;
+                prepared.push((current, ready, subtype));
             }
             let mut tx = self.storage.begin().await?;
-            for (current, ready, bundle) in &prepared {
-                self.recheck(tx.as_mut(), ready, bundle)
+            for (current, ready, subtype) in &prepared {
+                self.recheck(tx.as_mut(), ready, subtype)
                     .await
                     .map_err(|error| match error {
-                        Error::Validation(errors) if !errors.get("bundle").is_empty() => {
+                        Error::Validation(errors) if !errors.get("subtype").is_empty() => {
                             stale(current.id)
                         }
                         other => other,
@@ -502,10 +540,13 @@ impl EntityService {
         if current.revision_id != expected_revision {
             return Err(stale(id));
         }
-        // The stored entity's bundle is gone only if it was renamed (moving the entity) or
+        // The stored entity's subtype is gone only if it was renamed (moving the entity) or
         // deleted after the entity was read: a concurrent change, reported as such — never
         // as a problem with the editor's input.
-        let bundle = match self.bundle_for(&current.entity_type, &current.bundle).await {
+        let subtype = match self
+            .subtype_for(&current.entity_type, &current.subtype)
+            .await
+        {
             Err(Error::Validation(_)) => return Err(stale(id)),
             other => other?,
         };
@@ -516,15 +557,15 @@ impl EntityService {
         }
         entity.revision_id = Uuid::now_v7();
         entity.updated_at = now();
-        let prepared = self.prepare(entity, Some(&current), &bundle).await?;
+        let prepared = self.prepare(entity, Some(&current), &subtype).await?;
 
         let mut tx = self.storage.begin().await?;
-        // The bundle existed when the save was prepared: gone now means it was renamed or
+        // The subtype existed when the save was prepared: gone now means it was renamed or
         // deleted meanwhile, a concurrent change (as above).
-        self.recheck(tx.as_mut(), &prepared, &bundle)
+        self.recheck(tx.as_mut(), &prepared, &subtype)
             .await
             .map_err(|error| match error {
-                Error::Validation(errors) if !errors.get("bundle").is_empty() => stale(id),
+                Error::Validation(errors) if !errors.get("subtype").is_empty() => stale(id),
                 other => other,
             })?;
         if !tx
@@ -574,8 +615,15 @@ impl EntityService {
     async fn delete_inner(&self, id: Uuid, context: Value) -> Result<()> {
         let root = self.load_raw(id).await?;
         let plan = self.plan_delete(root).await?;
+        for entity in plan
+            .deletes
+            .iter()
+            .chain(plan.detach.iter().map(|(entity, _)| entity))
+        {
+            self.refuse_closed(&entity.entity_type)?;
+        }
         for entity in &plan.deletes {
-            let names = EntityHook::Predelete.scoped(&entity.entity_type, &entity.bundle);
+            let names = EntityHook::Predelete.scoped(&entity.entity_type, &entity.subtype);
             let deleted_with = if entity.id == id {
                 Value::Null
             } else {
@@ -590,8 +638,8 @@ impl EntityService {
         let deleting: BTreeSet<Uuid> = plan.deletes.iter().map(|entity| entity.id).collect();
         let mut detached = Vec::new();
         for (original, fields) in &plan.detach {
-            let bundle = self
-                .bundle_for(&original.entity_type, &original.bundle)
+            let subtype = self
+                .subtype_for(&original.entity_type, &original.subtype)
                 .await?;
             let mut next = original.clone();
             for field in fields {
@@ -600,7 +648,7 @@ impl EntityService {
             next.revision_id = Uuid::now_v7();
             next.updated_at = now();
             let prepared = match self
-                .prepare_as(next, Some(original), &bundle, Check::Detach)
+                .prepare_as(next, Some(original), &subtype, Check::Detach)
                 .await
             {
                 Err(Error::Validation(errors)) => {
@@ -611,7 +659,7 @@ impl EntityService {
                 }
                 other => other?,
             };
-            detached.push((original, prepared, bundle));
+            detached.push((original, prepared, subtype));
         }
 
         let ids: Vec<Uuid> = plan.deletes.iter().map(|entity| entity.id).collect();
@@ -631,11 +679,11 @@ impl EntityService {
             .iter()
             .flat_map(|(entity, fields)| fields.iter().map(|field| (entity.id, field)))
             .collect();
-        let mut bundles = BTreeMap::new();
+        let mut subtypes = BTreeMap::new();
         for referrer in tx.references_to(&ids).await? {
             if !deleting.contains(&referrer.source_id)
                 && !allowed.contains(&(referrer.source_id, &referrer.field))
-                && self.policy(&mut bundles, &referrer).await?.is_some()
+                && self.policy(&mut subtypes, &referrer).await?.is_some()
             {
                 return Err(Error::conflict(format!(
                     "entity {} gained a reference from entity {} while being deleted; try \
@@ -644,8 +692,8 @@ impl EntityService {
                 )));
             }
         }
-        for (original, prepared, bundle) in &detached {
-            self.recheck(tx.as_mut(), prepared, bundle).await?;
+        for (original, prepared, subtype) in &detached {
+            self.recheck(tx.as_mut(), prepared, subtype).await?;
             if !tx
                 .update(
                     &prepared.entity,
@@ -673,7 +721,7 @@ impl EntityService {
             let entity = locked
                 .remove(&planned.id)
                 .unwrap_or_else(|| planned.clone());
-            let names = EntityHook::Deleted.scoped(&entity.entity_type, &entity.bundle);
+            let names = EntityHook::Deleted.scoped(&entity.entity_type, &entity.subtype);
             hooks::notify(&self.hooks, &names, &to_json(&entity)).await;
         }
         Ok(())
@@ -689,7 +737,7 @@ impl EntityService {
                  entities"
             ))
         };
-        let mut bundles = BTreeMap::new();
+        let mut subtypes = BTreeMap::new();
         let mut deleting = BTreeSet::from([root_id]);
         let mut frontier = vec![root_id];
         // An original goes with its translations: they are its language versions.
@@ -709,7 +757,7 @@ impl EntityService {
                 if !deleting.contains(&referrer.source_id)
                     && !cascade.contains(&referrer.source_id)
                     && !referrer.pending
-                    && self.policy(&mut bundles, referrer).await? == Some(OnDelete::Cascade)
+                    && self.policy(&mut subtypes, referrer).await? == Some(OnDelete::Cascade)
                 {
                     cascade.push(referrer.source_id);
                 }
@@ -751,7 +799,7 @@ impl EntityService {
             if deleting.contains(&referrer.source_id) {
                 continue;
             }
-            match self.policy(&mut bundles, &referrer).await? {
+            match self.policy(&mut subtypes, &referrer).await? {
                 // Held inside a structured value: left dangling (twelfth review C7).
                 None => {}
                 // A pending version is not changed by someone else's delete, and a version
@@ -838,7 +886,7 @@ impl EntityService {
 
     /// The language rules of a translation (a row whose `translation_of` names an original)
     /// and of an original whose language changes: a translation translates an existing
-    /// original of the same type and bundle (never another translation), into a language that
+    /// original of the same type and subtype (never another translation), into a language that
     /// is not the original's and that the item has no other translation in, and keeps its
     /// language; an original cannot take the language of one of its translations. Errors are
     /// keyed `translation_of` and `langcode`.
@@ -862,7 +910,7 @@ impl EntityService {
                 let original = self.storage.load(original_id).await?;
                 let Some(original) = original.filter(|original| {
                     original.entity_type == entity.entity_type
-                        && original.bundle == entity.bundle
+                        && original.subtype == entity.subtype
                         && !original.is_translation()
                         && original.id != entity.id
                 }) else {
@@ -907,7 +955,7 @@ impl EntityService {
         Ok(())
     }
 
-    /// The delete policy of the field a referrer points through (`Restrict` when the bundle
+    /// The delete policy of the field a referrer points through (`Restrict` when the subtype
     /// or field is gone). `None` for a reference held inside a structured value (a
     /// composition's embedded item: [`crate::FieldType::embedded`]): such a reference never
     /// blocks a delete and is not changed by one; it is left pointing at nothing, and the
@@ -915,27 +963,27 @@ impl EntityService {
     /// item could pin it against deletion by its owner).
     async fn policy(
         &self,
-        bundles: &mut BTreeMap<(MachineName, MachineName), Option<Bundle>>,
+        subtypes: &mut BTreeMap<(MachineName, MachineName), Option<Subtype>>,
         referrer: &Referrer,
     ) -> Result<Option<OnDelete>> {
-        let key = (referrer.entity_type.clone(), referrer.bundle.clone());
-        if !bundles.contains_key(&key) {
-            let bundle = match self.bundles.get(&key.0, &key.1).await {
-                Ok(bundle) => Some(bundle),
+        let key = (referrer.entity_type.clone(), referrer.subtype.clone());
+        if !subtypes.contains_key(&key) {
+            let subtype = match self.subtypes.get(&key.0, &key.1).await {
+                Ok(subtype) => Some(subtype),
                 Err(Error::NotFound(_)) => None,
                 Err(error) => return Err(error),
             };
-            bundles.insert(key.clone(), bundle);
+            subtypes.insert(key.clone(), subtype);
         }
-        let Some(field) = bundles
+        let Some(field) = subtypes
             .get(&key)
             .and_then(Option::as_ref)
-            .and_then(|bundle| bundle.field(referrer.field.as_str()))
+            .and_then(|subtype| subtype.field(referrer.field.as_str()))
         else {
             return Ok(Some(OnDelete::Restrict));
         };
         let embedded = self
-            .bundles
+            .subtypes
             .field_types()
             .get(field.field_type.as_str())
             .is_some_and(|field_type| field_type.reference_target(&field.settings).is_none());
@@ -952,7 +1000,7 @@ impl EntityService {
     pub async fn rebuild_reference_index(&self) -> Result<u64> {
         let mut after = Uuid::nil();
         let mut written = 0_u64;
-        let mut bundles: BTreeMap<(MachineName, MachineName), Option<Bundle>> = BTreeMap::new();
+        let mut subtypes: BTreeMap<(MachineName, MachineName), Option<Subtype>> = BTreeMap::new();
         loop {
             let batch = self.storage.scan(after, SCAN_BATCH).await?;
             let Some(last) = batch.last() else {
@@ -961,20 +1009,20 @@ impl EntityService {
             after = last.id;
             let mut tx = self.storage.begin().await?;
             for entity in &batch {
-                let key = (entity.entity_type.clone(), entity.bundle.clone());
-                if !bundles.contains_key(&key) {
-                    let bundle = match self.bundles.get(&key.0, &key.1).await {
-                        Ok(bundle) => Some(bundle),
+                let key = (entity.entity_type.clone(), entity.subtype.clone());
+                if !subtypes.contains_key(&key) {
+                    let subtype = match self.subtypes.get(&key.0, &key.1).await {
+                        Ok(subtype) => Some(subtype),
                         Err(Error::NotFound(_)) => None,
                         Err(error) => return Err(error),
                     };
-                    bundles.insert(key.clone(), bundle);
+                    subtypes.insert(key.clone(), subtype);
                 }
-                let rows = bundles
+                let rows = subtypes
                     .get(&key)
                     .and_then(Option::as_ref)
-                    .map(|bundle| {
-                        references::index_rows(entity, bundle, self.bundles.field_types())
+                    .map(|subtype| {
+                        references::index_rows(entity, subtype, self.subtypes.field_types())
                     })
                     .unwrap_or_default();
                 written += u64::try_from(rows.len()).unwrap_or(u64::MAX);
@@ -1041,7 +1089,7 @@ impl EntityService {
     /// Restore the title, status and fields of an earlier revision as a new revision.
     ///
     /// Runs the full save pipeline, so the old values must still be valid for the current
-    /// bundle. An empty `meta.log` becomes "Reverted to revision <id>". Fires
+    /// subtype. An empty `meta.log` becomes "Reverted to revision <id>". Fires
     /// `revision_reverted` after the usual save events.
     pub async fn revert_to_revision(
         &self,
@@ -1120,24 +1168,24 @@ impl EntityService {
                 restricted.restrict_access(None, restriction);
             }
         }
-        let bundles = if query.bundle_filter().is_empty() {
-            self.bundles.names(&entity_type).await?
+        let subtypes = if query.subtype_filter().is_empty() {
+            self.subtypes.names(&entity_type).await?
         } else {
-            query.bundle_filter().to_vec()
+            query.subtype_filter().to_vec()
         };
-        for bundle in bundles {
-            let name = hook.for_bundle(&entity_type, &bundle);
+        for subtype in subtypes {
+            let name = hook.for_subtype(&entity_type, &subtype);
             for restriction in self
                 .restrictions(
                     &name,
                     &entity_type,
-                    Some(&bundle),
+                    Some(&subtype),
                     &description,
                     query.context(),
                 )
                 .await?
             {
-                restricted.restrict_access(Some(bundle.clone()), restriction);
+                restricted.restrict_access(Some(subtype.clone()), restriction);
             }
         }
         if restricted.restriction_size() > MAX_RESTRICTION_SIZE {
@@ -1155,7 +1203,7 @@ impl EntityService {
         &self,
         name: &str,
         entity_type: &MachineName,
-        bundle: Option<&MachineName>,
+        subtype: Option<&MachineName>,
         description: &Value,
         context: &Value,
     ) -> Result<Vec<Restriction>> {
@@ -1165,7 +1213,7 @@ impl EntityService {
         }
         let payload = json!({
             "entity_type": entity_type,
-            "bundle": bundle,
+            "subtype": subtype,
             "query": description,
             "context": context,
         });
@@ -1193,7 +1241,7 @@ impl EntityService {
     }
 
     /// Pass loaded entities through the `load` filters: the general hook with the whole
-    /// batch, then each entity type's and each bundle's with their part of it. A failing
+    /// batch, then each entity type's and each subtype's with their part of it. A failing
     /// handler fails the load (fail closed: a plugin's `load` hook may hide or redact
     /// fields; the plugin host answers failures of hooks whose class may be skipped with
     /// the unchanged payload instead).
@@ -1203,21 +1251,21 @@ impl EntityService {
         }
         let hook = EntityHook::Load;
         let mut by_type: BTreeMap<String, Vec<usize>> = BTreeMap::new();
-        let mut by_bundle: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+        let mut by_subtype: BTreeMap<String, Vec<usize>> = BTreeMap::new();
         for (index, entity) in entities.iter().enumerate() {
             by_type
                 .entry(hook.for_type(&entity.entity_type))
                 .or_default()
                 .push(index);
-            by_bundle
-                .entry(hook.for_bundle(&entity.entity_type, &entity.bundle))
+            by_subtype
+                .entry(hook.for_subtype(&entity.entity_type, &entity.subtype))
                 .or_default()
                 .push(index);
         }
         let everything: Vec<usize> = (0..entities.len()).collect();
         self.load_round(hook.name(), &mut entities, &everything)
             .await?;
-        for (name, indices) in by_type.iter().chain(&by_bundle) {
+        for (name, indices) in by_type.iter().chain(&by_subtype) {
             self.load_round(name, &mut entities, indices).await?;
         }
         Ok(entities)
@@ -1274,21 +1322,21 @@ impl EntityService {
             tracing::warn!(hook, "load handlers returned a malformed batch; discarded");
             return Ok(());
         };
-        let mut bundles: BTreeMap<(MachineName, MachineName), Option<Bundle>> = BTreeMap::new();
+        let mut subtypes: BTreeMap<(MachineName, MachineName), Option<Subtype>> = BTreeMap::new();
         for (new, &i) in altered.into_iter().zip(indices) {
             let Some(entity) = entities.get_mut(i) else {
                 continue;
             };
-            let key = (entity.entity_type.clone(), entity.bundle.clone());
-            if !bundles.contains_key(&key) {
-                let bundle = match self.bundles.get(&key.0, &key.1).await {
-                    Ok(bundle) => Some(bundle),
+            let key = (entity.entity_type.clone(), entity.subtype.clone());
+            if !subtypes.contains_key(&key) {
+                let subtype = match self.subtypes.get(&key.0, &key.1).await {
+                    Ok(subtype) => Some(subtype),
                     Err(Error::NotFound(_)) => None,
                     Err(error) => return Err(error),
                 };
-                bundles.insert(key.clone(), bundle);
+                subtypes.insert(key.clone(), subtype);
             }
-            let bundle = bundles.get(&key).and_then(Option::as_ref);
+            let subtype = subtypes.get(&key).and_then(Option::as_ref);
             // Presentation only: identity, ownership, status, revision and timestamps
             // stay as stored whatever a handler returns, and the fields stay values of
             // their field types (ninth review Z1).
@@ -1297,16 +1345,20 @@ impl EntityService {
             entity.fields = typed_load_fields(
                 new.fields,
                 &entity.fields,
-                bundle,
-                self.bundles.field_types(),
+                subtype,
+                self.subtypes.field_types(),
             );
         }
         Ok(())
     }
 
-    async fn bundle_for(&self, entity_type: &MachineName, bundle: &MachineName) -> Result<Bundle> {
-        match self.bundles.get(entity_type, bundle).await {
-            Err(Error::NotFound(_)) => Err(unknown_bundle(entity_type, bundle)),
+    async fn subtype_for(
+        &self,
+        entity_type: &MachineName,
+        subtype: &MachineName,
+    ) -> Result<Subtype> {
+        match self.subtypes.get(entity_type, subtype).await {
+            Err(Error::NotFound(_)) => Err(unknown_subtype(entity_type, subtype)),
             other => other,
         }
     }
@@ -1316,9 +1368,10 @@ impl EntityService {
         &self,
         entity: Entity,
         original: Option<&Entity>,
-        bundle: &Bundle,
+        subtype: &Subtype,
     ) -> Result<Prepared> {
-        self.prepare_as(entity, original, bundle, Check::Save).await
+        self.prepare_as(entity, original, subtype, Check::Save)
+            .await
     }
 
     /// [`prepare`](Self::prepare), checked as `check` ([`Check::Save`] or [`Check::Detach`]).
@@ -1326,12 +1379,13 @@ impl EntityService {
         &self,
         mut entity: Entity,
         original: Option<&Entity>,
-        bundle: &Bundle,
+        subtype: &Subtype,
         check: Check,
     ) -> Result<Prepared> {
+        self.refuse_closed(&entity.entity_type)?;
         // What the writer submitted, before any handler altered it (eleventh review B1).
         let submitted = entity.fields.clone();
-        let names = EntityHook::Presave.scoped(&entity.entity_type, &entity.bundle);
+        let names = EntityHook::Presave.scoped(&entity.entity_type, &entity.subtype);
         let payload = with_keys(to_json(&entity), [("original", to_json(&original))]);
         let altered = hooks::filter_veto(&self.hooks, &names, payload).await?;
         let altered: Entity = serde_json::from_value(altered).map_err(|error| {
@@ -1340,20 +1394,20 @@ impl EntityService {
             ))
         })?;
         entity.apply(altered.data());
-        self.normalize_fields(&mut entity, bundle).await?;
+        self.normalize_fields(&mut entity, subtype).await?;
         let introduced = hook_introduced(
             &entity.fields,
             &submitted,
             original.map(|original| &original.fields),
-            bundle,
-            self.bundles.field_types(),
+            subtype,
+            self.subtypes.field_types(),
         );
 
         let (errors, references) = self
-            .validate_values(&mut entity, original, bundle, check, &introduced)
+            .validate_values(&mut entity, original, subtype, check, &introduced)
             .await?;
         errors.into_result()?;
-        let index = references::index_rows(&entity, bundle, self.bundles.field_types());
+        let index = references::index_rows(&entity, subtype, self.subtypes.field_types());
         Ok(Prepared {
             entity,
             references,
@@ -1374,12 +1428,12 @@ impl EntityService {
         &self,
         entity: &mut Entity,
         original: Option<&Entity>,
-        bundle: &Bundle,
+        subtype: &Subtype,
         check: Check,
         introduced: &[MachineName],
     ) -> Result<(ValidationErrors, Vec<Reference>)> {
-        let field_types = self.bundles.field_types();
-        let (mut errors, mut references) = check_entity(entity, bundle, field_types, check);
+        let field_types = self.subtypes.field_types();
+        let (mut errors, mut references) = check_entity(entity, subtype, field_types, check);
         self.language_errors(entity, original, &mut errors).await?;
         for field in introduced {
             errors.add(
@@ -1394,7 +1448,7 @@ impl EntityService {
             self.storage.kinds(&ids).await?
         };
         let held = original
-            .map(|original| held_embeds(original, bundle, field_types))
+            .map(|original| held_embeds(original, subtype, field_types))
             .unwrap_or_default();
         references.retain(|reference| {
             !(reference.embedded
@@ -1419,10 +1473,12 @@ impl EntityService {
         original: Option<&Entity>,
     ) -> Result<ValidationErrors> {
         hooks::nested(async move {
-            let bundle = self.bundle_for(&entity.entity_type, &entity.bundle).await?;
+            let subtype = self
+                .subtype_for(&entity.entity_type, &entity.subtype)
+                .await?;
             let mut entity = entity;
             let (errors, _) = self
-                .validate_values(&mut entity, original, &bundle, Check::Draft, &[])
+                .validate_values(&mut entity, original, &subtype, Check::Draft, &[])
                 .await?;
             Ok(errors)
         })
@@ -1431,10 +1487,10 @@ impl EntityService {
 
     /// Run the `normalize_field` filters over each non-empty field value.
     /// A failing handler fails the save (fail closed), as for `presave`.
-    async fn normalize_fields(&self, entity: &mut Entity, bundle: &Bundle) -> Result<()> {
+    async fn normalize_fields(&self, entity: &mut Entity, subtype: &Subtype) -> Result<()> {
         let hook = EntityHook::NormalizeField;
-        let (entity_type, bundle_name) = (entity.entity_type.clone(), entity.bundle.clone());
-        for definition in &bundle.fields {
+        let (entity_type, subtype_name) = (entity.entity_type.clone(), entity.subtype.clone());
+        for definition in &subtype.fields {
             let Some(value) = entity
                 .fields
                 .get(definition.name.as_str())
@@ -1446,15 +1502,15 @@ impl EntityService {
                 hook.name().to_owned(),
                 hook.for_field_type(&definition.field_type),
                 hook.for_type(&entity_type),
-                hook.for_bundle(&entity_type, &bundle_name),
-                hook.for_field(&entity_type, &bundle_name, &definition.name),
+                hook.for_subtype(&entity_type, &subtype_name),
+                hook.for_field(&entity_type, &subtype_name, &definition.name),
             ];
             if self.hooks.idle(names.iter().map(String::as_str))? {
                 continue;
             }
             let payload = json!({
                 "entity_type": entity_type,
-                "bundle": bundle_name,
+                "subtype": subtype_name,
                 "field": definition.name,
                 "field_type": definition.field_type,
                 "settings": definition.settings,
@@ -1484,7 +1540,7 @@ impl EntityService {
         check: Check,
         errors: &mut ValidationErrors,
     ) -> Result<()> {
-        let names = EntityHook::Validate.scoped(&entity.entity_type, &entity.bundle);
+        let names = EntityHook::Validate.scoped(&entity.entity_type, &entity.subtype);
         if self.hooks.idle(names.iter().map(String::as_str))? {
             return Ok(());
         }
@@ -1511,22 +1567,22 @@ impl EntityService {
         &self,
         tx: &mut dyn EntityTransaction,
         prepared: &Prepared,
-        bundle: &Bundle,
+        subtype: &Subtype,
     ) -> Result<()> {
         let entity = &prepared.entity;
-        let (entity_type, name) = (&entity.entity_type, &entity.bundle);
-        let Some(stored) = tx.lock_bundle(entity_type, name).await? else {
-            return Err(unknown_bundle(entity_type, name));
+        let (entity_type, name) = (&entity.entity_type, &entity.subtype);
+        let Some(stored) = tx.lock_subtype(entity_type, name).await? else {
+            return Err(unknown_subtype(entity_type, name));
         };
-        let stored: Bundle = serde_json::from_value(stored).map_err(|error| {
+        let stored: Subtype = serde_json::from_value(stored).map_err(|error| {
             Error::config(format!(
                 "config `{}` is malformed: {error}",
-                Bundle::config_name(entity_type, name)
+                Subtype::config_name(entity_type, name)
             ))
         })?;
-        if &stored != bundle {
+        if &stored != subtype {
             return Err(Error::conflict(format!(
-                "bundle `{entity_type}.{name}` changed while entity {} was being saved; try \
+                "subtype `{entity_type}.{name}` changed while entity {} was being saved; try \
                  again",
                 entity.id
             )));
@@ -1553,20 +1609,20 @@ impl EntityService {
         meta: &RevisionMeta,
         reverted_from: Option<&Revision>,
     ) {
-        let (entity_type, bundle) = (&entity.entity_type, &entity.bundle);
+        let (entity_type, subtype) = (&entity.entity_type, &entity.subtype);
         let plain = to_json(entity);
         match original {
             None => {
-                let names = EntityHook::Inserted.scoped(entity_type, bundle);
+                let names = EntityHook::Inserted.scoped(entity_type, subtype);
                 hooks::notify(&self.hooks, &names, &plain).await;
             }
             Some(original) => {
-                let names = EntityHook::Updated.scoped(entity_type, bundle);
+                let names = EntityHook::Updated.scoped(entity_type, subtype);
                 let payload = with_keys(plain.clone(), [("original", to_json(original))]);
                 hooks::notify(&self.hooks, &names, &payload).await;
             }
         }
-        let names = EntityHook::Saved.scoped(entity_type, bundle);
+        let names = EntityHook::Saved.scoped(entity_type, subtype);
         hooks::notify(&self.hooks, &names, &plain).await;
         if entity.pending.is_some() {
             match self.latest(entity).await {
@@ -1590,11 +1646,11 @@ impl EntityService {
             parent_id: original.map(|original| original.revision_id),
         };
         let payload = with_keys(plain, [("revision", to_json(&revision))]);
-        let names = EntityHook::RevisionCreated.scoped(entity_type, bundle);
+        let names = EntityHook::RevisionCreated.scoped(entity_type, subtype);
         hooks::notify(&self.hooks, &names, &payload).await;
         if let Some(restored) = reverted_from {
             let payload = with_keys(payload, [("reverted_from", to_json(restored))]);
-            let names = EntityHook::RevisionReverted.scoped(entity_type, bundle);
+            let names = EntityHook::RevisionReverted.scoped(entity_type, subtype);
             hooks::notify(&self.hooks, &names, &payload).await;
         }
     }
@@ -1654,8 +1710,8 @@ fn merge_errors(errors: &mut ValidationErrors, reply: &Value) -> Result<()> {
 /// Check references against the stored kinds of their targets.
 ///
 /// Every way a reference can be wrong — no such entity, another entity type, another
-/// bundle — gets **the same message**, stated from the field's own settings: telling
-/// them apart would reveal the existence, type and bundle of entities the editor may not
+/// subtype — gets **the same message**, stated from the field's own settings: telling
+/// them apart would reveal the existence, type and subtype of entities the editor may not
 /// be allowed to see (second review L10). The message never echoes the id.
 fn reference_errors(
     references: &[Reference],
@@ -1664,9 +1720,12 @@ fn reference_errors(
 ) {
     for reference in references {
         let target = &reference.target;
+        // A closed type is never a reference's target, whoever writes it (nineteenth review
+        // K3): the same message as any other misfit.
         let fits = kinds.get(&reference.id).is_some_and(|kind| {
-            kind.entity_type == target.entity_type
-                && (target.bundles.is_empty() || target.bundles.contains(&kind.bundle))
+            !corlith_core::is_closed_entity_type(kind.entity_type.as_str())
+                && kind.entity_type == target.entity_type
+                && (target.subtypes.is_empty() || target.subtypes.contains(&kind.subtype))
         });
         if !fits {
             errors.add(
@@ -1679,27 +1738,27 @@ fn reference_errors(
 
 /// What a reference field accepts, as its one error message.
 fn reference_message(target: &ReferenceTarget) -> Message {
-    if target.bundles.is_empty() {
+    if target.subtypes.is_empty() {
         return msg!(
             "entity-reference-must-exist",
             entity_type = target.entity_type.as_str()
         );
     }
-    let allowed: Vec<&str> = target.bundles.iter().map(MachineName::as_str).collect();
+    let allowed: Vec<&str> = target.subtypes.iter().map(MachineName::as_str).collect();
     msg!(
-        "entity-reference-must-exist-bundles",
+        "entity-reference-must-exist-subtypes",
         entity_type = target.entity_type.as_str(),
-        bundles = allowed.join(", ")
+        subtypes = allowed.join(", ")
     )
 }
 
-fn unknown_bundle(entity_type: &MachineName, bundle: &MachineName) -> Error {
+fn unknown_subtype(entity_type: &MachineName, subtype: &MachineName) -> Error {
     Error::invalid(
-        "bundle",
+        "subtype",
         msg!(
-            "entity-unknown-bundle",
+            "entity-unknown-subtype",
             entity_type = entity_type.as_str(),
-            bundle = bundle.as_str()
+            subtype = subtype.as_str()
         ),
     )
 }
@@ -1738,11 +1797,11 @@ struct Reference {
 /// The references held inside structured values of `entity` (field, item), as stored.
 fn held_embeds(
     entity: &Entity,
-    bundle: &Bundle,
+    subtype: &Subtype,
     field_types: &FieldTypeRegistry,
 ) -> BTreeSet<(MachineName, Uuid)> {
     let mut held = BTreeSet::new();
-    for definition in &bundle.fields {
+    for definition in &subtype.fields {
         let (Some(value), Some(field_type)) = (
             entity.fields.get(definition.name.as_str()),
             field_types.get(definition.field_type.as_str()),
@@ -1870,10 +1929,10 @@ fn check_field(
     }
 }
 
-/// The fields a `load` handler returned, held to the bundle's field types as a save is
+/// The fields a `load` handler returned, held to the subtype's field types as a save is
 /// (ninth review Z1): a value the handler changed is kept only if it is a valid value of its
 /// field (normalised as a save would); a changed value that is not, or a key that is no
-/// field of the bundle, is dropped — never replaced by the stored value, which the handler
+/// field of the subtype, is dropped — never replaced by the stored value, which the handler
 /// may have meant to hide. Values the handler left as stored are kept as they are.
 ///
 /// Fields whose values carry authority when shown (formatted text, files, references: see
@@ -1885,7 +1944,7 @@ fn check_field(
 fn typed_load_fields(
     returned: serde_json::Map<String, Value>,
     stored: &serde_json::Map<String, Value>,
-    bundle: Option<&Bundle>,
+    subtype: Option<&Subtype>,
     field_types: &crate::FieldTypeRegistry,
 ) -> serde_json::Map<String, Value> {
     let mut kept = serde_json::Map::new();
@@ -1895,7 +1954,7 @@ fn typed_load_fields(
             continue;
         }
         let definition =
-            bundle.and_then(|bundle| bundle.fields.iter().find(|f| f.name.as_str() == name));
+            subtype.and_then(|subtype| subtype.fields.iter().find(|f| f.name.as_str() == name));
         let Some(definition) = definition else {
             tracing::warn!(field = %name, "a load handler returned a value for no field; dropped");
             continue;
@@ -1973,11 +2032,11 @@ fn hook_introduced(
     after: &serde_json::Map<String, Value>,
     submitted: &serde_json::Map<String, Value>,
     stored: Option<&serde_json::Map<String, Value>>,
-    bundle: &Bundle,
+    subtype: &Subtype,
     field_types: &FieldTypeRegistry,
 ) -> Vec<MachineName> {
     let mut introduced = Vec::new();
-    for definition in &bundle.fields {
+    for definition in &subtype.fields {
         let name = definition.name.as_str();
         let Some(value) = after.get(name).filter(|value| !is_empty_value(value)) else {
             continue;
@@ -2021,7 +2080,7 @@ fn hook_introduced(
 /// references still to be checked against storage.
 fn check_entity(
     entity: &mut Entity,
-    bundle: &Bundle,
+    subtype: &Subtype,
     field_types: &FieldTypeRegistry,
     check: Check,
 ) -> (ValidationErrors, Vec<Reference>) {
@@ -2051,7 +2110,7 @@ fn check_entity(
     // so a translation can never carry or change them (nor is it asked for them).
     let translation = entity.is_translation();
     let mut incoming = std::mem::take(&mut entity.fields);
-    for definition in &bundle.fields {
+    for definition in &subtype.fields {
         let key = format!("fields.{}", definition.name);
         let value = incoming
             .remove(definition.name.as_str())
@@ -2101,14 +2160,14 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::bundle::{Cardinality, FieldDefinition};
+    use crate::subtype::{Cardinality, FieldDefinition};
 
     fn name(s: &str) -> MachineName {
         MachineName::new(s).expect("valid")
     }
 
-    fn bundle() -> Bundle {
-        Bundle::new(name("content"), name("article"), "Article")
+    fn subtype() -> Subtype {
+        Subtype::new(name("content"), name("article"), "Article")
             .with_field(
                 FieldDefinition::new(name("body"), "Body", name("long_text")).required(true),
             )
@@ -2132,7 +2191,7 @@ mod tests {
         Entity {
             id: Uuid::now_v7(),
             entity_type: name("content"),
-            bundle: name("article"),
+            subtype: name("article"),
             title: title.into(),
             status: false,
             owner_id: None,
@@ -2148,7 +2207,7 @@ mod tests {
     }
 
     fn check(entity: &mut Entity) -> (ValidationErrors, Vec<Reference>) {
-        check_entity(entity, &bundle(), &FieldTypeRegistry::new(), Check::Save)
+        check_entity(entity, &subtype(), &FieldTypeRegistry::new(), Check::Save)
     }
 
     #[test]
@@ -2208,7 +2267,7 @@ mod tests {
         );
         assert_eq!(
             errors.get("fields.extra"),
-            ["is not a field of this bundle"]
+            ["is not a field of this subtype"]
         );
     }
 
@@ -2243,23 +2302,26 @@ mod tests {
                 "related": [],
             }),
         );
-        let (errors, _) = check_entity(&mut draft, &bundle(), &types, Check::Draft);
+        let (errors, _) = check_entity(&mut draft, &subtype(), &types, Check::Draft);
         assert!(!errors.get("fields.tags").is_empty());
         assert!(!errors.get("fields.when").is_empty());
-        assert_eq!(errors.get("fields.nope"), ["is not a field of this bundle"]);
+        assert_eq!(
+            errors.get("fields.nope"),
+            ["is not a field of this subtype"]
+        );
         // Required fields (and the title) may still be missing; empty values are fine.
         assert!(errors.get("title").is_empty());
         assert!(errors.get("fields.body").is_empty());
         assert!(errors.get("fields.related").is_empty());
         let mut good = entity("", json!({ "tags": ["a"] }));
         assert!(
-            check_entity(&mut good, &bundle(), &types, Check::Draft)
+            check_entity(&mut good, &subtype(), &types, Check::Draft)
                 .0
                 .is_empty()
         );
         // A save of the same values is held to the required rules.
         let mut saved = entity("", json!({ "tags": ["a"] }));
-        let (errors, _) = check_entity(&mut saved, &bundle(), &types, Check::Save);
+        let (errors, _) = check_entity(&mut saved, &subtype(), &types, Check::Save);
         assert!(!errors.get("title").is_empty() && !errors.get("fields.body").is_empty());
     }
 }

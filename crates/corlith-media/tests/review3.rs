@@ -17,8 +17,8 @@ use common::*;
 use corlith_core::{Error, HookBus, MachineName, handler_fn};
 use corlith_db::Db;
 use corlith_entity::{
-    Bundle, BundleStore, ConfigStore, EntityData, EntityService, EntityTypeRegistry,
-    FieldDefinition, FieldTypeRegistry, NewEntity, RevisionMeta,
+    ConfigStore, EntityData, EntityService, EntityTypeRegistry, FieldDefinition, FieldTypeRegistry,
+    NewEntity, RevisionMeta, Subtype, SubtypeStore,
 };
 use corlith_media::{
     DuplicatePolicy, FileField, FileServer, FileStatus, ImageLimits, ServeOptions, Signature,
@@ -343,12 +343,12 @@ async fn garbage_collection_never_deletes_a_file_a_save_validated(db: Db) {
             .expect("registered");
     }
     let hooks = Arc::new(HookBus::new());
-    let bundles = BundleStore::new(
+    let subtypes = SubtypeStore::new(
         ConfigStore::new(db.clone()),
         Arc::new(EntityTypeRegistry::new()),
         Arc::new(field_types),
     );
-    corlith_media::hooks::register(&hooks, &env.files, &bundles);
+    corlith_media::hooks::register(&hooks, &env.files, &subtypes);
     let grace = Duration::from_secs(3600);
     // Collection runs right after validation passed, before the save commits.
     let (files, storages) = (env.files.clone(), env.storages.clone());
@@ -367,16 +367,16 @@ async fn garbage_collection_never_deletes_a_file_a_save_validated(db: Db) {
             }
         }),
     );
-    let entities = EntityService::new(db, Arc::clone(&hooks), bundles.clone());
-    bundles
+    let entities = EntityService::new(db, Arc::clone(&hooks), subtypes.clone());
+    subtypes
         .create(
-            Bundle::new(name("media"), name("gallery"), "Gallery").with_field(
+            Subtype::new(name("media"), name("gallery"), "Gallery").with_field(
                 FieldDefinition::new(name("cover"), "Cover", name("image"))
                     .settings(json!({"alt_required": false})),
             ),
         )
         .await
-        .expect("bundle");
+        .expect("subtype");
     let owner = Some(Uuid::now_v7());
     let file = env
         .media

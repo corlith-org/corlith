@@ -7,8 +7,8 @@ export function contentUrl(entityType: string, id?: string, ...rest: string[]): 
   return ["/admin/content", seg(entityType), ...(id === undefined ? [] : [seg(id)]), ...rest.map(seg)].join("/");
 }
 
-export function newContentUrl(entityType: string, bundle: string): string {
-  return `/admin/content/${seg(entityType)}/new/${seg(bundle)}`;
+export function newContentUrl(entityType: string, subtype: string): string {
+  return `/admin/content/${seg(entityType)}/new/${seg(subtype)}`;
 }
 
 export function structureUrl(entityType?: string, ...rest: string[]): string {
@@ -88,8 +88,8 @@ export function pathAliasUrl(id: string): string {
   return `${PATHS_URL}/${seg(id)}`;
 }
 
-export function pathPatternUrl(bundle: string): string {
-  return `${PATHS_PATTERNS_URL}/${seg(bundle)}`;
+export function pathPatternUrl(subtype: string): string {
+  return `${PATHS_PATTERNS_URL}/${seg(subtype)}`;
 }
 
 export const REDIRECTS_URL = "/admin/redirects";
@@ -112,16 +112,16 @@ export function mediaUrl(id: string): string {
 }
 
 /** A content type's presentations and entry forms. */
-export function displayUrl(entityType: string, bundle: string): string {
-  return structureUrl(entityType, bundle, "display");
+export function displayUrl(entityType: string, subtype: string): string {
+  return structureUrl(entityType, subtype, "display");
 }
 
-export function presentationUrl(entityType: string, bundle: string, name: string): string {
-  return structureUrl(entityType, bundle, "presentations", name);
+export function presentationUrl(entityType: string, subtype: string, name: string): string {
+  return structureUrl(entityType, subtype, "presentations", name);
 }
 
-export function entryFormUrl(entityType: string, bundle: string, name: string): string {
-  return structureUrl(entityType, bundle, "entry-forms", name);
+export function entryFormUrl(entityType: string, subtype: string, name: string): string {
+  return structureUrl(entityType, subtype, "entry-forms", name);
 }
 
 export const TERMS_URL = "/admin/terms";
@@ -140,10 +140,10 @@ export function apiTokenUrl(id: string): string {
 }
 
 /** What a working copy, a preview or a schedule belongs to: an item, or a new item of a content type. */
-export type EditSubject = { entityType: string; id: string } | { entityType: string; bundle: string };
+export type EditSubject = { entityType: string; id: string } | { entityType: string; subtype: string };
 
 function subjectBase(subject: EditSubject): string {
-  return "id" in subject ? contentUrl(subject.entityType, subject.id) : newContentUrl(subject.entityType, subject.bundle);
+  return "id" in subject ? contentUrl(subject.entityType, subject.id) : newContentUrl(subject.entityType, subject.subtype);
 }
 
 /** The user's working copy (autosave): `POST` to save, `…/discard` to delete. */

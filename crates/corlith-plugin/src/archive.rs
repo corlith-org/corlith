@@ -384,7 +384,7 @@ mod tests {
 
     #[test]
     fn directories_are_recorded_when_allowed() {
-        let policy = ArchivePolicy::new("bundle", ArchiveLimits::default());
+        let policy = ArchivePolicy::new("archive", ArchiveLimits::default());
         let contents = read_tar_gz(
             &craft(&[
                 ("docs/", tar::EntryType::Directory, b""),

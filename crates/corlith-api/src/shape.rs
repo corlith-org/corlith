@@ -10,7 +10,7 @@
 //! the item. Writes take formatted text as `{"value", "format"}`.
 
 use chrono::{DateTime, Utc};
-use corlith_entity::{Bundle, Cardinality, Entity, FieldDefinition, Revision};
+use corlith_entity::{Cardinality, Entity, FieldDefinition, Revision, Subtype};
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
@@ -19,7 +19,7 @@ use crate::query::Selection;
 /// How to show one item to one caller.
 #[derive(Debug, Clone, Copy)]
 pub struct ItemView<'a> {
-    pub bundle: &'a Bundle,
+    pub subtype: &'a Subtype,
     /// The owner's username, if the item has an owner who still exists.
     pub owner: Option<&'a str>,
     /// Whether the caller may update the item (and so sees formatted-text sources).
@@ -54,17 +54,17 @@ fn formatted(value: &Value, rendered: Option<&Value>, editable: bool) -> Value {
     Value::Object(out)
 }
 
-/// `fields` of `bundle` as the caller sees them (formatted text per the module rules; any
-/// key that is not one of the bundle's fields left out).
+/// `fields` of `subtype` as the caller sees them (formatted text per the module rules; any
+/// key that is not one of the subtype's fields left out).
 pub fn fields(
-    bundle: &Bundle,
+    subtype: &Subtype,
     stored: &Map<String, Value>,
     rendered: &Map<String, Value>,
     editable: bool,
     select: Option<&Selection>,
 ) -> Map<String, Value> {
     let mut out = Map::new();
-    for field in &bundle.fields {
+    for field in &subtype.fields {
         let name = field.name.as_str();
         if select.is_some_and(|select| !select.keeps_field(name)) {
             continue;
@@ -102,7 +102,7 @@ pub fn item(entity: &Entity, view: &ItemView<'_>) -> Value {
     };
     let mut out = Map::new();
     out.insert("id".to_owned(), json!(entity.id));
-    out.insert("type".to_owned(), json!(entity.bundle));
+    out.insert("type".to_owned(), json!(entity.subtype));
     out.insert("revision".to_owned(), json!(entity.revision_id));
     out.insert("editable".to_owned(), json!(view.editable));
     if keep("title") {
@@ -125,7 +125,7 @@ pub fn item(entity: &Entity, view: &ItemView<'_>) -> Value {
         out.insert(
             "fields".to_owned(),
             Value::Object(fields(
-                view.bundle,
+                view.subtype,
                 &entity.fields,
                 view.rendered,
                 view.editable,
@@ -156,12 +156,12 @@ pub fn field_definition(field: &FieldDefinition) -> Value {
 }
 
 /// A content type with its fields.
-pub fn content_type(bundle: &Bundle) -> Value {
+pub fn content_type(subtype: &Subtype) -> Value {
     json!({
-        "name": bundle.name,
-        "label": bundle.label,
-        "description": bundle.description,
-        "fields": bundle.fields.iter().map(field_definition).collect::<Vec<_>>(),
+        "name": subtype.name,
+        "label": subtype.label,
+        "description": subtype.description,
+        "fields": subtype.fields.iter().map(field_definition).collect::<Vec<_>>(),
     })
 }
 
@@ -184,13 +184,13 @@ pub fn revision_summary(revision: &Revision, author: Option<&str>, current: bool
 /// formatted text carries its source).
 pub fn revision(
     revision: &Revision,
-    bundle: &Bundle,
+    subtype: &Subtype,
     author: Option<&str>,
     current: bool,
     rendered: &Map<String, Value>,
 ) -> Value {
     let mut out = revision_summary(revision, author, current);
-    out["fields"] = Value::Object(fields(bundle, &revision.fields, rendered, true, None));
+    out["fields"] = Value::Object(fields(subtype, &revision.fields, rendered, true, None));
     out
 }
 
@@ -274,8 +274,8 @@ mod tests {
         MachineName::new(value).expect("valid")
     }
 
-    fn bundle() -> Bundle {
-        Bundle::new(name("content"), name("article"), "Article")
+    fn subtype() -> Subtype {
+        Subtype::new(name("content"), name("article"), "Article")
             .with_field(FieldDefinition::new(
                 name("body"),
                 "Body",
@@ -307,7 +307,7 @@ mod tests {
         Entity {
             id: Uuid::now_v7(),
             entity_type: name("content"),
-            bundle: name("article"),
+            subtype: name("article"),
             title: "Hello".into(),
             status: true,
             owner_id: None,
@@ -334,13 +334,13 @@ mod tests {
 
     #[test]
     fn formatted_source_only_for_editors() {
-        let bundle = bundle();
+        let subtype = subtype();
         let rendered = rendered();
         let entity = entity();
         let reader = item(
             &entity,
             &ItemView {
-                bundle: &bundle,
+                subtype: &subtype,
                 owner: Some("alice"),
                 editable: false,
                 rendered: &rendered,
@@ -358,7 +358,7 @@ mod tests {
         let editor = item(
             &entity,
             &ItemView {
-                bundle: &bundle,
+                subtype: &subtype,
                 owner: None,
                 editable: true,
                 rendered: &rendered,
@@ -374,7 +374,7 @@ mod tests {
 
     #[test]
     fn select_keeps_what_it_names_and_the_identity() {
-        let bundle = bundle();
+        let subtype = subtype();
         let rendered = rendered();
         let entity = entity();
         let select = Selection {
@@ -384,7 +384,7 @@ mod tests {
         let shown = item(
             &entity,
             &ItemView {
-                bundle: &bundle,
+                subtype: &subtype,
                 owner: None,
                 editable: false,
                 rendered: &rendered,
@@ -404,7 +404,7 @@ mod tests {
         let shown = item(
             &entity,
             &ItemView {
-                bundle: &bundle,
+                subtype: &subtype,
                 owner: None,
                 editable: false,
                 rendered: &rendered,
@@ -416,7 +416,7 @@ mod tests {
 
     #[test]
     fn types_tokens_and_pages() {
-        let shown = content_type(&bundle());
+        let shown = content_type(&subtype());
         assert_eq!(shown["fields"][1]["cardinality"], Value::Null);
         assert_eq!(shown["fields"][0]["settings"], json!({}));
         let now = Utc::now();

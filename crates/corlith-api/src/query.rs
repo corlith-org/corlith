@@ -29,7 +29,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::{DateTime, Utc};
 use corlith_core::{MachineName, msg};
-use corlith_entity::{Bundle, Comparable, Condition, Direction, EntityQuery, Restriction, SortKey};
+use corlith_entity::{
+    Comparable, Condition, Direction, EntityQuery, Restriction, SortKey, Subtype,
+};
 use serde_json::{Number, Value};
 use uuid::Uuid;
 
@@ -141,9 +143,9 @@ fn too_long(value: &str) -> bool {
     value.chars().count() > MAX_VALUE_CHARS
 }
 
-/// The field `name` of `bundle`, if it has one.
-fn field_kind(bundle: &Bundle, name: &str) -> Option<(MachineName, Kind)> {
-    bundle
+/// The field `name` of `subtype`, if it has one.
+fn field_kind(subtype: &Subtype, name: &str) -> Option<(MachineName, Kind)> {
+    subtype
         .fields
         .iter()
         .find(|field| field.name.as_str() == name)
@@ -242,8 +244,8 @@ fn condition(kind: Kind, op: &str, value: &str, key: &str) -> Result<Condition, 
     })
 }
 
-/// The condition `where.<name>.<op>=<value>` on `bundle`.
-fn filter(bundle: &Bundle, rest: &str, value: &str) -> Result<Filter, ApiError> {
+/// The condition `where.<name>.<op>=<value>` on `subtype`.
+fn filter(subtype: &Subtype, rest: &str, value: &str) -> Result<Filter, ApiError> {
     let key = format!("where.{rest}");
     if too_long(value) {
         return Err(ApiError::query(msg!(
@@ -286,7 +288,7 @@ fn filter(bundle: &Bundle, rest: &str, value: &str) -> Result<Filter, ApiError> 
         }
         _ => {}
     }
-    let (name, kind) = field_kind(bundle, name).ok_or_else(|| {
+    let (name, kind) = field_kind(subtype, name).ok_or_else(|| {
         ApiError::query(msg!("api-query-no-field", key = key.as_str(), name = name))
     })?;
     Ok(Filter::Field {
@@ -295,7 +297,7 @@ fn filter(bundle: &Bundle, rest: &str, value: &str) -> Result<Filter, ApiError> 
     })
 }
 
-fn order(bundle: &Bundle, value: &str) -> Result<Vec<(OrderKey, Direction)>, ApiError> {
+fn order(subtype: &Subtype, value: &str) -> Result<Vec<(OrderKey, Direction)>, ApiError> {
     let keys = list(value);
     if keys.is_empty() || keys.len() > MAX_ORDER {
         return Err(ApiError::query(msg!(
@@ -324,7 +326,7 @@ fn order(bundle: &Bundle, value: &str) -> Result<Vec<(OrderKey, Direction)>, Api
             "title" => OrderKey::Title,
             "created_at" => OrderKey::CreatedAt,
             "updated_at" => OrderKey::UpdatedAt,
-            _ => match field_kind(bundle, name) {
+            _ => match field_kind(subtype, name) {
                 Some((name, kind)) if kind.sortable() => OrderKey::Field(name),
                 Some(_) => {
                     return Err(ApiError::query(msg!(
@@ -345,7 +347,7 @@ fn order(bundle: &Bundle, value: &str) -> Result<Vec<(OrderKey, Direction)>, Api
     Ok(out)
 }
 
-fn selection(bundle: &Bundle, value: &str) -> Result<Selection, ApiError> {
+fn selection(subtype: &Subtype, value: &str) -> Result<Selection, ApiError> {
     let names = list(value);
     if names.is_empty() || names.len() > MAX_SELECT {
         return Err(ApiError::query(msg!(
@@ -360,7 +362,7 @@ fn selection(bundle: &Bundle, value: &str) -> Result<Selection, ApiError> {
         }
         if PROPERTIES.contains(&name) {
             selection.properties.insert(name.to_owned());
-        } else if bundle
+        } else if subtype
             .fields
             .iter()
             .any(|field| field.name.as_str() == name)
@@ -376,7 +378,7 @@ fn selection(bundle: &Bundle, value: &str) -> Result<Selection, ApiError> {
     Ok(selection)
 }
 
-fn expand(bundle: &Bundle, value: &str) -> Result<Vec<MachineName>, ApiError> {
+fn expand(subtype: &Subtype, value: &str) -> Result<Vec<MachineName>, ApiError> {
     let names = list(value);
     if names.is_empty() || names.len() > MAX_EXPAND {
         return Err(ApiError::query(msg!(
@@ -386,7 +388,7 @@ fn expand(bundle: &Bundle, value: &str) -> Result<Vec<MachineName>, ApiError> {
     }
     let mut out: Vec<MachineName> = Vec::new();
     for name in names {
-        match field_kind(bundle, name) {
+        match field_kind(subtype, name) {
             Some((name, Kind::Reference)) => {
                 if !out.contains(&name) {
                     out.push(name);
@@ -411,7 +413,7 @@ fn expand(bundle: &Bundle, value: &str) -> Result<Vec<MachineName>, ApiError> {
 
 /// `select` and `expand` of a single-item read (`GET …/items/{id}`): no other parameter.
 pub fn read_options(
-    bundle: &Bundle,
+    subtype: &Subtype,
     pairs: &[(String, String)],
 ) -> Result<(Option<Selection>, Vec<MachineName>), ApiError> {
     let params = group(pairs)?;
@@ -421,10 +423,10 @@ pub fn read_options(
         }
     }
     let select = single(&params, "select")?
-        .map(|value| selection(bundle, value))
+        .map(|value| selection(subtype, value))
         .transpose()?;
     let expand = single(&params, "expand")?
-        .map(|value| expand(bundle, value))
+        .map(|value| expand(subtype, value))
         .transpose()?
         .unwrap_or_default();
     Ok((select, expand))
@@ -472,8 +474,8 @@ fn limit(params: &BTreeMap<&str, Vec<&str>>) -> Result<u32, ApiError> {
 }
 
 impl ListRequest {
-    /// Check `pairs` (the query string, in order) against `bundle`.
-    pub fn parse(bundle: &Bundle, pairs: &[(String, String)]) -> Result<Self, ApiError> {
+    /// Check `pairs` (the query string, in order) against `subtype`.
+    pub fn parse(subtype: &Subtype, pairs: &[(String, String)]) -> Result<Self, ApiError> {
         let params = group(pairs)?;
         let mut filters = Vec::new();
         for (key, values) in &params {
@@ -486,7 +488,7 @@ impl ListRequest {
                     let [value] = values.as_slice() else {
                         return Err(ApiError::query(msg!("api-query-once", key = *key)));
                     };
-                    filters.push(filter(bundle, rest, value)?);
+                    filters.push(filter(subtype, rest, value)?);
                 }
             }
         }
@@ -506,25 +508,25 @@ impl ListRequest {
             offset,
             filters,
             order: single(&params, "order")?
-                .map(|value| order(bundle, value))
+                .map(|value| order(subtype, value))
                 .transpose()?
                 .unwrap_or_default(),
             select: single(&params, "select")?
-                .map(|value| selection(bundle, value))
+                .map(|value| selection(subtype, value))
                 .transpose()?,
             expand: single(&params, "expand")?
-                .map(|value| expand(bundle, value))
+                .map(|value| expand(subtype, value))
                 .transpose()?
                 .unwrap_or_default(),
             fingerprint,
         })
     }
 
-    /// The query of this request over `bundle`'s items. `caller` is the account asking
+    /// The query of this request over `subtype`'s items. `caller` is the account asking
     /// (`owner.eq=me` matches nothing without one). The kernel adds the caller's access
     /// restriction before running it.
-    pub fn to_query(&self, bundle: &Bundle, caller: Option<Uuid>) -> EntityQuery {
-        let mut query = EntityQuery::new(bundle.entity_type.clone()).bundle(bundle.name.clone());
+    pub fn to_query(&self, subtype: &Subtype, caller: Option<Uuid>) -> EntityQuery {
+        let mut query = EntityQuery::new(subtype.entity_type.clone()).subtype(subtype.name.clone());
         for filter in &self.filters {
             query = match filter {
                 Filter::TitleContains(text) => query.title_contains(text.clone()),
@@ -589,8 +591,8 @@ mod tests {
         MachineName::new(value).expect("valid")
     }
 
-    fn bundle() -> Bundle {
-        let mut bundle = Bundle::new(name("content"), name("article"), "Article");
+    fn subtype() -> Subtype {
+        let mut subtype = Subtype::new(name("content"), name("article"), "Article");
         for (field, kind) in [
             ("subtitle", "text"),
             ("rating", "integer"),
@@ -602,9 +604,9 @@ mod tests {
             ("meta", "json"),
             ("photo", "image"),
         ] {
-            bundle = bundle.with_field(FieldDefinition::new(name(field), field, name(kind)));
+            subtype = subtype.with_field(FieldDefinition::new(name(field), field, name(kind)));
         }
-        bundle
+        subtype
     }
 
     fn pairs(items: &[(&str, &str)]) -> Vec<(String, String)> {
@@ -615,7 +617,7 @@ mod tests {
     }
 
     fn parse(items: &[(&str, &str)]) -> Result<ListRequest, ApiError> {
-        ListRequest::parse(&bundle(), &pairs(items))
+        ListRequest::parse(&subtype(), &pairs(items))
     }
 
     #[test]
@@ -729,7 +731,7 @@ mod tests {
                 )
             })
             .collect();
-        assert!(ListRequest::parse(&bundle(), &many).is_err());
+        assert!(ListRequest::parse(&subtype(), &many).is_err());
         let too_many_in = vec![(
             "where.rating.in".to_owned(),
             (0..=MAX_IN_VALUES)
@@ -737,11 +739,11 @@ mod tests {
                 .collect::<Vec<_>>()
                 .join(","),
         )];
-        assert!(ListRequest::parse(&bundle(), &too_many_in).is_err());
+        assert!(ListRequest::parse(&subtype(), &too_many_in).is_err());
         let flood: Vec<(String, String)> = (0..=MAX_PARAMS)
             .map(|i| (format!("x{i}"), String::new()))
             .collect();
-        assert!(ListRequest::parse(&bundle(), &flood).is_err());
+        assert!(ListRequest::parse(&subtype(), &flood).is_err());
     }
 
     #[test]
@@ -784,13 +786,13 @@ mod tests {
     #[test]
     fn read_options_take_select_and_expand_only() {
         let (select, expand) = read_options(
-            &bundle(),
+            &subtype(),
             &pairs(&[("select", "title"), ("expand", "related")]),
         )
         .expect("valid");
         assert!(select.is_some());
         assert_eq!(expand.len(), 1);
-        assert!(read_options(&bundle(), &pairs(&[("limit", "5")])).is_err());
+        assert!(read_options(&subtype(), &pairs(&[("limit", "5")])).is_err());
         assert_eq!(page(&pairs(&[("limit", "5")]), &[]).expect("page"), (5, 0));
         assert!(page(&pairs(&[("where.x.eq", "5")]), &[]).is_err());
         assert!(page(&pairs(&[("q", "a")]), &["q"]).is_ok());
@@ -799,10 +801,10 @@ mod tests {
     #[test]
     fn the_query_carries_every_condition() {
         let request = parse(&[("where.owner.eq", "me"), ("where.rating.gt", "2")]).expect("valid");
-        let without_caller = request.to_query(&bundle(), None);
+        let without_caller = request.to_query(&subtype(), None);
         assert!(without_caller.restriction_size() > 0, "matches nothing");
-        let with_caller = request.to_query(&bundle(), Some(Uuid::now_v7()));
+        let with_caller = request.to_query(&subtype(), Some(Uuid::now_v7()));
         assert_eq!(with_caller.restriction_size(), 0);
-        assert_eq!(with_caller.bundle_filter(), &[name("article")]);
+        assert_eq!(with_caller.subtype_filter(), &[name("article")]);
     }
 }

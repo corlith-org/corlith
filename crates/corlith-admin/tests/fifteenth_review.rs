@@ -623,26 +623,26 @@ async fn stories(ctx: &AppContext) {
         .await
         .expect("set");
     ctx.entity_access
-        .create_bundle(
+        .create_subtype(
             &Actor::operator(),
-            corlith_entity::Bundle::new(name("content"), name("story"), "Story").with_field(
+            corlith_entity::Subtype::new(name("content"), name("story"), "Story").with_field(
                 corlith_entity::FieldDefinition::new(
                     name("topic"),
                     "Topic",
                     name("entity_reference"),
                 )
                 .cardinality(corlith_entity::Cardinality::Unlimited)
-                .settings(json!({ "target_type": "term", "target_bundles": ["topics"] })),
+                .settings(json!({ "target_type": "term", "target_subtypes": ["topics"] })),
             ),
         )
         .await
-        .expect("bundle");
+        .expect("subtype");
 }
 
 async fn item(
     ctx: &AppContext,
     entity_type: &str,
-    bundle: &str,
+    subtype: &str,
     title: &str,
     published: bool,
     fields: Value,
@@ -651,7 +651,7 @@ async fn item(
     data.fields = fields.as_object().cloned().unwrap_or_default();
     ctx.entities
         .create(
-            corlith_entity::NewEntity::new(name(entity_type), name(bundle), data),
+            corlith_entity::NewEntity::new(name(entity_type), name(subtype), data),
             corlith_entity::RevisionMeta::default(),
         )
         .await
@@ -715,7 +715,7 @@ async fn attack_a_deep_page_cannot_make_a_request_scan_the_listing(db: Db) {
     define(
         ctx,
         json!({
-            "name": "news", "label": "News", "entity_type": "content", "bundles": ["story"],
+            "name": "news", "label": "News", "entity_type": "content", "subtypes": ["story"],
             "page_size": 10, "sort": [{ "by": "title" }], "api": true,
             "page": { "path": "/news", "title": "News" },
         }),
@@ -813,7 +813,7 @@ async fn attack_a_listing_cannot_take_over_the_paths_below_it(db: Db) {
     );
     let listing = |path: &str, extra: Value| {
         let mut listing = json!({
-            "name": "blog", "label": "Blog", "entity_type": "content", "bundles": ["story"],
+            "name": "blog", "label": "Blog", "entity_type": "content", "subtypes": ["story"],
             "page": { "path": path, "title": "Blog" },
         });
         if let (Value::Object(target), Value::Object(extra)) = (&mut listing, extra) {
@@ -882,7 +882,7 @@ async fn attack_a_listing_cannot_take_over_the_paths_below_it(db: Db) {
     let nested = define(
         ctx,
         json!({
-            "name": "sports", "label": "Sports", "entity_type": "content", "bundles": ["story"],
+            "name": "sports", "label": "Sports", "entity_type": "content", "subtypes": ["story"],
             "page": { "path": "/topics/sports", "title": "Sports" },
         }),
     )
@@ -917,7 +917,7 @@ async fn a_listing_segment_that_is_no_address_is_not_found(db: Db) {
     define(
         ctx,
         json!({
-            "name": "people", "label": "People", "entity_type": "content", "bundles": ["story"],
+            "name": "people", "label": "People", "entity_type": "content", "subtypes": ["story"],
             "parameter": { "kind": "author" },
             "page": { "path": "/people", "title": "People" },
         }),
@@ -967,7 +967,7 @@ async fn attack_a_reference_filter_cannot_confirm_a_hidden_items_links(db: Db) {
     define(
         ctx,
         json!({
-            "name": "news", "label": "News", "entity_type": "content", "bundles": ["story"],
+            "name": "news", "label": "News", "entity_type": "content", "subtypes": ["story"],
             "sort": [{ "by": "title" }], "api": true,
             "visitor_filters": [
                 { "key": "topic", "label": "Topic", "on": "field", "field": "topic", "op": "eq" },
@@ -1058,7 +1058,7 @@ async fn an_import_is_checked_against_the_listings_it_keeps(db: Db) {
     define(
         ctx,
         json!({
-            "name": "news", "label": "News", "entity_type": "content", "bundles": ["story"],
+            "name": "news", "label": "News", "entity_type": "content", "subtypes": ["story"],
             "criteria": { "items": [{ "kind": "condition", "on": "field", "field": "topic", "op": "is_not_null" }] },
             "page": { "path": "/news", "title": "News" },
         }),
@@ -1067,17 +1067,17 @@ async fn an_import_is_checked_against_the_listings_it_keeps(db: Db) {
     .expect("saved");
     role(ctx, "builder", &["admin.access", "structure.administer"]).await;
     let builder = user(ctx, "bea", &["builder"]).await;
-    let mut bundle = ctx
+    let mut subtype = ctx
         .config
-        .get("bundle.content.story")
+        .get("subtype.content.story")
         .await
         .expect("read")
-        .expect("the bundle");
-    bundle["fields"] = json!([]);
+        .expect("the subtype");
+    subtype["fields"] = json!([]);
     let dir = tempfile::tempdir().expect("dir");
     std::fs::write(
-        dir.path().join("bundle.content.story.yml"),
-        bundle.to_string(),
+        dir.path().join("subtype.content.story.yml"),
+        subtype.to_string(),
     )
     .expect("written");
     let documents =

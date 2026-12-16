@@ -13,8 +13,8 @@ use corlith_db::Db;
 use corlith_db::Timestamp;
 use corlith_db::sea_query::{Expr, ExprTrait, Query};
 use corlith_entity::{
-    Bundle, Condition, Entity, EntityQuery, FieldDefinition, FieldRestriction, Quantifier,
-    Restriction, RevisionMeta,
+    Condition, Entity, EntityQuery, FieldDefinition, FieldRestriction, Quantifier, Restriction,
+    RevisionMeta, Subtype,
 };
 use corlith_kernel::editorial::schedule::{self, Action};
 use corlith_kernel::editorial::{PUBLISHING_SCHEDULE, SCHEDULES};
@@ -178,11 +178,11 @@ async fn anonymous(ctx: &AppContext) -> Principal {
 }
 
 /// `story`: per-language `summary`; shared `code`, `image`, `scan` and `seo`.
-async fn stories(ctx: &AppContext) -> Bundle {
+async fn stories(ctx: &AppContext) -> Subtype {
     ctx.entity_access
-        .create_bundle(
+        .create_subtype(
             &Actor::operator(),
-            Bundle::new(name("content"), name("story"), "Story")
+            Subtype::new(name("content"), name("story"), "Story")
                 .with_field(
                     FieldDefinition::new(name("summary"), "Summary", name("text"))
                         .per_language(true),
@@ -193,7 +193,7 @@ async fn stories(ctx: &AppContext) -> Bundle {
                 .with_field(FieldDefinition::new(name("seo"), "SEO notes", name("text"))),
         )
         .await
-        .expect("bundle")
+        .expect("subtype")
 }
 
 /// Edits any story, sees everything, uploads, schedules.

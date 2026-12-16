@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 fn articles() -> EntityQuery {
-    EntityQuery::new(name("content")).bundle(name("article"))
+    EntityQuery::new(name("content")).subtype(name("article"))
 }
 
 async fn titles(f: &Fixture, query: EntityQuery) -> Vec<String> {
@@ -168,14 +168,14 @@ async fn title_and_time_restrictions_compose(db: Db) {
 }
 
 #[corlith_db::test]
-async fn filters_by_type_bundle_status_owner_and_title(db: Db) {
+async fn filters_by_type_subtype_status_owner_and_title(db: Db) {
     let f = seeded(db).await;
     assert_eq!(titles(&f, EntityQuery::new(name("content"))).await.len(), 5);
     assert_eq!(titles(&f, EntityQuery::new(name("term"))).await, ["A term"]);
     assert_eq!(
         titles(
             &f,
-            EntityQuery::new(name("content")).bundles([name("page")])
+            EntityQuery::new(name("content")).subtypes([name("page")])
         )
         .await,
         ["A page"]
@@ -534,7 +534,7 @@ async fn injection_attempts_through_every_input_are_inert(db: Db) {
                 .await,
             Err(corlith_core::Error::Validation(_))
         ));
-        // Identifiers cannot carry it: bundles, field names and sort fields are MachineNames.
+        // Identifiers cannot carry it: subtypes, field names and sort fields are MachineNames.
         assert!(MachineName::new(payload).is_err());
     }
     // A stored payload is data too: create an entity whose values are payloads and find it.
@@ -698,8 +698,8 @@ async fn restrictions_only_ever_narrow(db: Db) {
             Restriction::Status(false),
             vec!["A page", "Alpha 100%", "Delta", "Gamma", "beta_test"],
         ),
-        (Restriction::Bundles(vec![name("page")]), vec!["A page"]),
-        (Restriction::Bundles(vec![]), vec![]),
+        (Restriction::Subtypes(vec![name("page")]), vec!["A page"]),
+        (Restriction::Subtypes(vec![]), vec![]),
         (Restriction::Ids(vec![alpha.id]), vec!["Alpha 100%"]),
         (Restriction::Ids(vec![]), vec![]),
         (Restriction::Owner(Uuid::now_v7()), vec![]),
@@ -730,14 +730,14 @@ async fn restrictions_only_ever_narrow(db: Db) {
         ),
         (
             Restriction::AnyOf(vec![
-                Restriction::Bundles(vec![name("page")]),
+                Restriction::Subtypes(vec![name("page")]),
                 Restriction::Ids(vec![alpha.id]),
             ]),
             vec!["A page", "Alpha 100%"],
         ),
         (
             Restriction::AllOf(vec![
-                Restriction::Bundles(vec![name("article")]),
+                Restriction::Subtypes(vec![name("article")]),
                 Restriction::Not(Box::new(Restriction::Ids(vec![alpha.id]))),
             ]),
             vec!["Delta", "Gamma", "beta_test"],
@@ -755,7 +755,7 @@ async fn restrictions_only_ever_narrow(db: Db) {
     }
     // A restriction never undoes the query's own filters.
     let wide = articles().restrict(Restriction::AnyOf(vec![
-        Restriction::Bundles(vec![name("page")]),
+        Restriction::Subtypes(vec![name("page")]),
         Restriction::AllOf(vec![]),
     ]));
     assert_eq!(titles(&f, wide).await.len(), 4);
@@ -791,7 +791,7 @@ async fn restrict_query_hooks_cannot_widen_a_query(db: Db) {
         "tamperer",
         0,
         handler_fn(|mut payload: Value| async move {
-            payload["query"]["bundles"] = json!([]);
+            payload["query"]["subtypes"] = json!([]);
             payload["query"]["limit"] = json!(100_000);
             payload["entity_type"] = json!("term");
             Ok(payload)
@@ -818,7 +818,7 @@ async fn restrict_query_hooks_cannot_widen_a_query(db: Db) {
         hook.name().to_owned(),
         "widener",
         json!({ "restrictions": [
-            { "any_of": [ { "all_of": [] }, { "bundles": ["page", "article"] } ] },
+            { "any_of": [ { "all_of": [] }, { "subtypes": ["page", "article"] } ] },
             { "not": { "any_of": [] } }
         ]}),
     );
@@ -832,16 +832,16 @@ async fn restrict_query_hooks_cannot_widen_a_query(db: Db) {
 
     let seen_payload = seen.lock().expect("lock")[0].clone();
     assert_eq!(seen_payload["entity_type"], json!("content"));
-    assert_eq!(seen_payload["bundle"], Value::Null);
+    assert_eq!(seen_payload["subtype"], Value::Null);
     assert_eq!(seen_payload["context"], json!({ "account": "editor" }));
-    assert_eq!(seen_payload["query"]["bundles"], json!(["article"]));
+    assert_eq!(seen_payload["query"]["subtypes"], json!(["article"]));
     assert_eq!(seen_payload["query"]["limit"], json!(1));
 
-    // Bundle-scoped handlers restrict only their bundle's rows, even in wider queries.
+    // Subtype-scoped handlers restrict only their subtype's rows, even in wider queries.
     f.hooks.remove_provider("tenant");
     restrict_with(
         &f,
-        hook.for_bundle(&content, &name("article")),
+        hook.for_subtype(&content, &name("article")),
         "hide_articles",
         json!({ "restrictions": [{ "status": true }] }),
     );
@@ -849,10 +849,10 @@ async fn restrict_query_hooks_cannot_widen_a_query(db: Db) {
         titles(&f, EntityQuery::new(content.clone())).await,
         ["A page"]
     );
-    let bundle_payloads = f.record(&hook.for_bundle(&content, &name("page")));
+    let subtype_payloads = f.record(&hook.for_subtype(&content, &name("page")));
     titles(&f, EntityQuery::new(content.clone())).await;
     assert_eq!(
-        bundle_payloads.lock().expect("lock")[0]["bundle"],
+        subtype_payloads.lock().expect("lock")[0]["subtype"],
         json!("page")
     );
     // Other entity types' hooks do not apply.

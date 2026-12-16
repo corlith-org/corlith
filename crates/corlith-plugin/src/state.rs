@@ -100,7 +100,7 @@ pub struct PluginRecord {
     /// uninstalling it confirms it (seventh review X15).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub last_enforced: Vec<RestrictionHook>,
-    /// Changes to the content structure its restriction hooks bind to (a bundle renamed or
+    /// Changes to the content structure its restriction hooks bind to (a subtype renamed or
     /// deleted, a field deleted) made while the plugin was installed but not running, one line
     /// each ([`crate::PluginManager::note_structure_change`]): its restrictions may no longer
     /// apply as reviewed, so enabling or approving it lists them among what it removes, for an

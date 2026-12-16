@@ -1,263 +1,1194 @@
-//! Every gate entry point that takes an acting account (`&Actor`) is either held to a step-up
-//! or listed here as exempt, with why (seventeenth review H3). A new entry point fails this
-//! test until someone classifies it, so the next privileged change cannot be forgotten.
+//! Every function of the server crates that takes an acting account (an `Actor`, by reference
+//! or by value, at any visibility, synchronous or not, free or a method) is either held to a
+//! step-up or listed here as exempt, with why (seventeenth review H3, nineteenth review K1). A
+//! new one fails this test until someone classifies it, so the next privileged change cannot
+//! be forgotten.
+//!
+//! "Held" is checked on the syntax tree (`syn`), not on text: the body must call a gate (or a
+//! function this table holds) as a statement of its own block — not inside a condition, a
+//! loop, a closure or a comment — with its refusal propagated (`?`, `return`, or the body's
+//! value), and no statement before that call may write anything.
 
 use std::path::{Path, PathBuf};
 
-/// How a listed entry point is held.
+use syn::visit::{self, Visit};
+
+/// How a listed function is held.
 enum Rule {
-    /// It calls one of [`GATES`]: the session's step-up window, or the password (and the code
-    /// while the account has an authenticator) in the request itself.
-    Gated,
+    /// It is a gate: it refuses unless the actor proves itself, as the reason says.
+    Gate(&'static str),
+    /// Before it writes anything, and whatever path it takes, it calls a gate or a function
+    /// listed as held.
+    Held,
+    /// Held as [`Held`] when the condition (the text of an `if` with no `else`, spaces
+    /// removed) holds; the reason says why nothing needs it otherwise.
+    HeldWhen(&'static str, &'static str),
+    /// A private helper: called only by the functions named (by key), each held, and only
+    /// after its gate.
+    After(&'static [&'static str]),
     /// It needs none, for the reason given.
     Exempt(&'static str),
 }
 
-use Rule::{Exempt, Gated};
-
-/// What counts as a step-up in an entry point's body.
-const GATES: [&str; 6] = [
-    "require_step_up(",
-    "require_second_factor(",
-    "removal_authority(",
-    "run_account_action(",
-    "step_up(ctx, actor",
-    "update_overrides(ctx, actor",
-];
+use Rule::{After, Exempt, Gate, Held, HeldWhen};
 
 const CONTENT: &str = "content or site configuration: the session's permission is the design \
                        (seventeenth review, part 3)";
 const REDUCES: &str = "only takes something away (a revocation, a cancellation)";
 const READ: &str = "reads; changes nothing";
+const AUDIT: &str = "records who acted (audit, notice or event); changes no authority";
+const CHECK: &str = "an authority check other functions call; changes nothing";
 
-/// Every `pub async fn` under `src/` with an `&Actor` parameter, by file and name.
+/// Every function with an `Actor` parameter, by file (crate directory without `corlith-`,
+/// then the path under `src/`) and name (`Type::name` for a method).
 const ENTRY_POINTS: &[(&str, &str, Rule)] = &[
-    ("bundle_rename.rs", "rename_bundle", Exempt(CONTENT)),
-    ("cards.rs", "save_settings", Exempt(CONTENT)),
-    ("cards.rs", "save", Gated),
-    ("config_transfer.rs", "export_documents", Exempt(READ)),
-    ("config_transfer.rs", "export_archive", Exempt(READ)),
-    ("config_transfer.rs", "export_to_dir", Exempt(READ)),
-    ("display.rs", "save_presentation", Exempt(CONTENT)),
-    ("display.rs", "save_entry_form", Exempt(CONTENT)),
-    ("display.rs", "reset_document", Exempt(CONTENT)),
-    ("listings.rs", "save", Exempt(CONTENT)),
-    ("listings.rs", "delete", Exempt(CONTENT)),
-    ("search.rs", "save_settings", Exempt(CONTENT)),
-    ("search.rs", "enqueue_rebuild", Exempt(CONTENT)),
-    ("search.rs", "rebuild_as", Exempt(CONTENT)),
-    ("terms.rs", "create_set", Exempt(CONTENT)),
-    ("text.rs", "save_format", Exempt(CONTENT)),
+    // Structure.
     (
-        "two_step.rs",
-        "begin",
-        Exempt("the sign-in itself: the password and the code are what it takes"),
+        "kernel/access.rs",
+        "EntityAccess::create_subtype",
+        Exempt(CONTENT),
     ),
     (
-        "two_step.rs",
-        "confirm",
-        Exempt("the sign-in itself: the password and the code are what it takes"),
-    ),
-    ("two_step.rs", "cancel", Exempt(REDUCES)),
-    (
-        "two_step.rs",
-        "replace_recovery_codes",
-        Exempt("the sign-in's enrolment, before any session exists: its own proof is the input"),
+        "kernel/access.rs",
+        "EntityAccess::update_subtype",
+        Exempt(CONTENT),
     ),
     (
-        "two_step.rs",
-        "remove",
-        Exempt("the sign-in's enrolment, before any session exists: its own proof is the input"),
+        "kernel/access.rs",
+        "EntityAccess::change_subtype",
+        Exempt(CONTENT),
     ),
-    ("editorial/mod.rs", "save_settings", Exempt(CONTENT)),
-    ("editorial/schedule.rs", "set", Exempt(CONTENT)),
-    ("governance/api_tokens.rs", "create", Gated),
-    ("governance/api_tokens.rs", "revoke", Exempt(REDUCES)),
-    ("governance/api_tokens.rs", "administers", Exempt(READ)),
-    ("governance/mod.rs", "reset_site_key", Gated),
     (
-        "governance/mod.rs",
+        "kernel/access.rs",
+        "EntityAccess::delete_subtype",
+        Exempt(CONTENT),
+    ),
+    (
+        "kernel/subtype_rename.rs",
+        "rename_subtype",
+        Exempt(CONTENT),
+    ),
+    ("kernel/subtype_rename.rs", "rename_locked", Exempt(CONTENT)),
+    ("kernel/display.rs", "write", Exempt(CONTENT)),
+    ("kernel/display.rs", "save_presentation", Exempt(CONTENT)),
+    ("kernel/display.rs", "save_entry_form", Exempt(CONTENT)),
+    ("kernel/display.rs", "reset_document", Exempt(CONTENT)),
+    ("kernel/terms.rs", "create_set", Exempt(CONTENT)),
+    // A format that allowed active markup would be authority over every page; formats
+    // cannot (seventeenth review, part 3), so a format is content.
+    ("kernel/text.rs", "save_format", Exempt(CONTENT)),
+    // Account cards.
+    ("kernel/cards.rs", "save_settings", Exempt(CONTENT)),
+    // Someone else's card is a people change, through `run_account_action`; one's own is
+    // the session's own content.
+    ("kernel/cards.rs", "save", Exempt(CONTENT)),
+    // Configuration transfer.
+    (
+        "kernel/config_transfer.rs",
+        "export_documents",
+        Exempt(READ),
+    ),
+    ("kernel/config_transfer.rs", "export_files", Exempt(READ)),
+    ("kernel/config_transfer.rs", "export_archive", Exempt(READ)),
+    ("kernel/config_transfer.rs", "export_to_dir", Exempt(READ)),
+    // Editorial.
+    ("kernel/editorial/mod.rs", "save_settings", Exempt(CONTENT)),
+    ("kernel/editorial/schedule.rs", "set", Exempt(CONTENT)),
+    ("kernel/editorial/schedule.rs", "record", Exempt(AUDIT)),
+    ("kernel/editorial/schedule.rs", "record_with", Exempt(AUDIT)),
+    // API tokens.
+    ("kernel/governance/api_tokens.rs", "create", Held),
+    ("kernel/governance/api_tokens.rs", "revoke", Exempt(REDUCES)),
+    (
+        "kernel/governance/api_tokens.rs",
+        "administers",
+        Exempt(READ),
+    ),
+    // The gate.
+    (
+        "kernel/governance/audit.rs",
+        "GovernanceLock::record",
+        Exempt(AUDIT),
+    ),
+    (
+        "kernel/governance/mod.rs",
+        "require_step_up",
+        Gate("the session's step-up window; refuses an unstated origin and a token"),
+    ),
+    (
+        "kernel/governance/mod.rs",
+        "GovernanceLock::require",
+        Exempt(CHECK),
+    ),
+    ("kernel/governance/mod.rs", "authority", Exempt(CHECK)),
+    ("kernel/governance/mod.rs", "authority_now", Exempt(READ)),
+    ("kernel/governance/mod.rs", "guard_account", Exempt(CHECK)),
+    (
+        "kernel/governance/mod.rs",
+        "prepare_password",
+        Exempt("hashes a password before the lock; writes nothing"),
+    ),
+    (
+        "kernel/governance/mod.rs",
+        "run_action",
+        Exempt("the shared runner of job, cache, mail, user and media actions, each listed"),
+    ),
+    ("kernel/governance/mod.rs", "reset_site_key", Held),
+    (
+        "kernel/governance/mod.rs",
         "run_job_action",
         Exempt("job operations (retry, cancel, purge) change no authority or credential"),
     ),
-    ("governance/mod.rs", "run_cache_action", Exempt(CONTENT)),
     (
-        "governance/mod.rs",
+        "kernel/governance/mod.rs",
+        "run_cache_action",
+        Exempt(CONTENT),
+    ),
+    (
+        "kernel/governance/mod.rs",
         "run_mail_action",
         Exempt("mail suppression changes no authority or credential"),
     ),
     (
-        "governance/mod.rs",
+        "kernel/governance/mod.rs",
         "run_user_action",
         Exempt("resends a link to the account's own address; changes no authority or credential"),
     ),
-    ("governance/mod.rs", "run_account_action", Gated),
-    ("governance/mod.rs", "run_media_action", Exempt(CONTENT)),
-    ("governance/mod.rs", "create_user", Gated),
-    ("governance/mod.rs", "update_user", Gated),
-    ("governance/mod.rs", "set_user_status", Gated),
-    ("governance/mod.rs", "set_password", Gated),
-    ("governance/mod.rs", "delete_user", Gated),
-    ("governance/mod.rs", "save_grants", Gated),
-    ("governance/mod.rs", "grant", Gated),
+    ("kernel/governance/mod.rs", "run_account_action", Held),
     (
-        "governance/mod.rs",
+        "kernel/governance/mod.rs",
+        "run_media_action",
+        Exempt(CONTENT),
+    ),
+    ("kernel/governance/mod.rs", "create_user", Held),
+    ("kernel/governance/mod.rs", "update_user", Held),
+    ("kernel/governance/mod.rs", "set_user_status", Held),
+    ("kernel/governance/mod.rs", "set_password", Held),
+    ("kernel/governance/mod.rs", "delete_user", Held),
+    ("kernel/governance/mod.rs", "save_grants", Held),
+    ("kernel/governance/mod.rs", "grant", Held),
+    (
+        "kernel/governance/mod.rs",
+        "apply_grants",
+        After(&[
+            "kernel/governance/mod.rs::save_grants",
+            "kernel/governance/mod.rs::grant",
+            "kernel/governance/mod.rs::create_role_with_grants",
+        ]),
+    ),
+    (
+        "kernel/governance/mod.rs",
         "revoke_forbidden_grants",
         Exempt(REDUCES),
     ),
-    ("governance/mod.rs", "create_role", Gated),
-    ("governance/mod.rs", "create_role_with_grants", Gated),
-    ("governance/mod.rs", "update_role", Gated),
-    ("governance/mod.rs", "update_role_with", Gated),
-    ("governance/mod.rs", "delete_role", Gated),
-    ("governance/mod.rs", "authority_now", Exempt(READ)),
-    ("governance/mod.rs", "import_config", Gated),
-    ("governance/plugins.rs", "install", Gated),
-    ("governance/plugins.rs", "enable", Gated),
-    ("governance/plugins.rs", "approve", Gated),
-    ("governance/plugins.rs", "reject", Gated),
-    ("governance/plugins.rs", "disable", Gated),
-    ("governance/plugins.rs", "uninstall", Gated),
-    ("governance/plugins.rs", "recover_version", Gated),
-    ("governance/plugins.rs", "activate", Gated),
-    ("governance/plugins.rs", "rollback", Gated),
-    ("governance/plugins.rs", "save_settings", Gated),
-    ("governance/plugins.rs", "revoke_publisher_key", Gated),
-    ("governance/plugins.rs", "adopt_ledger", Gated),
     (
-        "governance/two_step.rs",
-        "require_second_factor",
-        Exempt("a check other entry points call, not a change"),
+        "kernel/governance/mod.rs",
+        "revoke_forbidden_locked",
+        Exempt(REDUCES),
     ),
-    ("governance/two_step.rs", "step_up", Gated),
-    ("governance/two_step.rs", "start", Gated),
-    ("governance/two_step.rs", "confirm", Gated),
-    ("governance/two_step.rs", "cancel", Exempt(REDUCES)),
-    ("governance/two_step.rs", "replace_recovery_codes", Gated),
-    ("governance/two_step.rs", "remove", Gated),
-    ("governance/two_step.rs", "reset", Gated),
-    ("governance/two_step.rs", "issue_enrolment_code", Gated),
     (
-        "governance/two_step.rs",
+        "kernel/governance/mod.rs",
+        "GovernanceLock::revoke_retired",
+        Exempt(REDUCES),
+    ),
+    (
+        "kernel/governance/mod.rs",
+        "GovernanceLock::move_grants",
+        Exempt("a subtype rename: the same grants under the subtype's new name, nothing more"),
+    ),
+    (
+        "kernel/governance/mod.rs",
+        "create_role_locked",
+        After(&[
+            "kernel/governance/mod.rs::create_role",
+            "kernel/governance/mod.rs::create_role_with_grants",
+        ]),
+    ),
+    ("kernel/governance/mod.rs", "create_role", Held),
+    ("kernel/governance/mod.rs", "create_role_with_grants", Held),
+    ("kernel/governance/mod.rs", "update_role", Held),
+    ("kernel/governance/mod.rs", "update_role_with", Held),
+    ("kernel/governance/mod.rs", "delete_role", Held),
+    (
+        "kernel/governance/mod.rs",
+        "import_config",
+        HeldWhen(
+            "!dry_run",
+            "a dry run writes nothing. The second factor is held here; the password is taken \
+             by the admin's import page before it calls this (the command line needs neither)",
+        ),
+    ),
+    // Plugins.
+    (
+        "kernel/governance/plugins.rs",
+        "step_up",
+        Gate("the password re-entered in the request (an account's actor only)"),
+    ),
+    (
+        "kernel/governance/plugins.rs",
+        "plugin_authority",
+        Exempt(CHECK),
+    ),
+    (
+        "kernel/governance/plugins.rs",
+        "is_plugin_administrator",
+        Exempt(READ),
+    ),
+    (
+        "kernel/governance/plugins.rs",
+        "authority_to_run",
+        Exempt(CHECK),
+    ),
+    (
+        "kernel/governance/plugins.rs",
+        "removal_authority",
+        Gate(
+            "the password and code, but only for a plugin that restricts access: disabling, \
+             uninstalling or reconfiguring any other plugin removes no restriction",
+        ),
+    ),
+    (
+        "kernel/governance/plugins.rs",
+        "removal_recheck",
+        Exempt(CHECK),
+    ),
+    ("kernel/governance/plugins.rs", "install", Held),
+    ("kernel/governance/plugins.rs", "enable", Held),
+    ("kernel/governance/plugins.rs", "approve", Held),
+    ("kernel/governance/plugins.rs", "reject", Held),
+    ("kernel/governance/plugins.rs", "disable", Held),
+    ("kernel/governance/plugins.rs", "uninstall", Held),
+    ("kernel/governance/plugins.rs", "recover_version", Held),
+    ("kernel/governance/plugins.rs", "activate", Held),
+    ("kernel/governance/plugins.rs", "rollback", Held),
+    ("kernel/governance/plugins.rs", "save_settings", Held),
+    ("kernel/governance/plugins.rs", "revoke_publisher_key", Held),
+    ("kernel/governance/plugins.rs", "adopt_ledger", Held),
+    // Two-step sign-in.
+    (
+        "kernel/governance/two_step.rs",
+        "require_second_factor",
+        Gate("the session's step-up took a code while the account has an authenticator"),
+    ),
+    (
+        "kernel/governance/two_step.rs",
+        "step_up",
+        Gate("the password and, while the account has an authenticator, a code of it"),
+    ),
+    (
+        "kernel/governance/two_step.rs",
+        "start_at_sign_in",
+        Gate("a pending sign-in: its password and enrolment code are proved, no session yet"),
+    ),
+    (
+        "kernel/governance/two_step.rs",
+        "confirm_at_sign_in",
+        Gate("a pending sign-in: its password and enrolment code are proved, no session yet"),
+    ),
+    (
+        "kernel/governance/two_step.rs",
+        "record_recovery_code_used",
+        Gate("a pending sign-in that has just used a recovery code"),
+    ),
+    ("kernel/governance/two_step.rs", "client_ip", Exempt(READ)),
+    (
+        "kernel/governance/two_step.rs",
+        "own_account",
+        Exempt(CHECK),
+    ),
+    (
+        "kernel/governance/two_step.rs",
+        "may_act_for_others",
+        Exempt(CHECK),
+    ),
+    (
+        "kernel/governance/two_step.rs",
+        "other_account",
+        Exempt(CHECK),
+    ),
+    ("kernel/governance/two_step.rs", "notify", Exempt(AUDIT)),
+    ("kernel/governance/two_step.rs", "start", Held),
+    (
+        "kernel/governance/two_step.rs",
+        "start_locked",
+        After(&[
+            "kernel/governance/two_step.rs::start",
+            "kernel/governance/two_step.rs::start_at_sign_in",
+        ]),
+    ),
+    ("kernel/governance/two_step.rs", "confirm", Held),
+    (
+        "kernel/governance/two_step.rs",
+        "confirm_locked",
+        After(&[
+            "kernel/governance/two_step.rs::confirm",
+            "kernel/governance/two_step.rs::confirm_at_sign_in",
+        ]),
+    ),
+    ("kernel/governance/two_step.rs", "cancel", Exempt(REDUCES)),
+    (
+        "kernel/governance/two_step.rs",
+        "replace_recovery_codes",
+        Held,
+    ),
+    ("kernel/governance/two_step.rs", "remove", Held),
+    ("kernel/governance/two_step.rs", "reset", Held),
+    (
+        "kernel/governance/two_step.rs",
+        "issue_enrolment_code",
+        Held,
+    ),
+    (
+        "kernel/governance/two_step.rs",
+        "recovery_code_used",
+        After(&[
+            "kernel/governance/two_step.rs::step_up",
+            "kernel/governance/two_step.rs::record_recovery_code_used",
+        ]),
+    ),
+    (
+        "kernel/governance/two_step.rs",
         "second_step_failed",
         Exempt("records a failed second step; changes nothing"),
     ),
     (
-        "language/configuration.rs",
+        "kernel/governance/two_step.rs",
+        "set_role_requirement",
+        After(&["kernel/governance/mod.rs::update_role_with"]),
+    ),
+    // Languages and the interface.
+    (
+        "kernel/language/configuration.rs",
         "save",
         Exempt("configuration translation: the same class as menus and placements"),
     ),
-    ("language/interface.rs", "save_overrides", Gated),
-    ("language/interface.rs", "change_override", Gated),
-    ("language/mod.rs", "save_settings", Exempt(CONTENT)),
-    ("paths/changes.rs", "set_alias", Exempt(CONTENT)),
-    ("paths/changes.rs", "delete_alias", Exempt(CONTENT)),
-    ("paths/changes.rs", "save_redirect", Exempt(CONTENT)),
-    ("paths/changes.rs", "delete_redirect", Exempt(CONTENT)),
-    ("paths/changes.rs", "prune_redirects", Exempt(CONTENT)),
-    ("paths/changes.rs", "save_pattern", Exempt(CONTENT)),
-    ("paths/changes.rs", "save_settings", Exempt(CONTENT)),
-    ("paths/changes.rs", "create_menu", Exempt(CONTENT)),
-    ("paths/changes.rs", "save_menu", Exempt(CONTENT)),
-    ("paths/changes.rs", "delete_menu", Exempt(CONTENT)),
-    ("paths/changes.rs", "enqueue_regenerate", Exempt(CONTENT)),
-    ("stages/config.rs", "save", Exempt(CONTENT)),
-    ("stages/config.rs", "delete", Exempt(CONTENT)),
-    ("themes/changes.rs", "use_theme", Exempt(CONTENT)),
-    ("themes/changes.rs", "save_settings", Exempt(CONTENT)),
-    ("themes/placements.rs", "save", Exempt(CONTENT)),
+    ("kernel/language/interface.rs", "save_overrides", Held),
+    ("kernel/language/interface.rs", "change_override", Held),
+    ("kernel/language/interface.rs", "update_overrides", Held),
+    // Removing a language that has configuration translations deletes them for good
+    // (nineteenth review K6).
+    (
+        "kernel/language/mod.rs",
+        "save_settings",
+        HeldWhen(
+            "removes_translations",
+            "otherwise site configuration: nothing irreversible is deleted",
+        ),
+    ),
+    // Listings, media, paths, search, stages, themes.
+    ("kernel/listings.rs", "save", Exempt(CONTENT)),
+    ("kernel/listings.rs", "delete", Exempt(CONTENT)),
+    ("kernel/media.rs", "MediaService::upload", Exempt(CONTENT)),
+    ("kernel/media.rs", "MediaService::delete", Exempt(CONTENT)),
+    ("kernel/paths/changes.rs", "finish", Exempt(CONTENT)),
+    (
+        "kernel/paths/changes.rs",
+        "write_documents",
+        Exempt(CONTENT),
+    ),
+    ("kernel/paths/changes.rs", "place_item", Exempt(CONTENT)),
+    ("kernel/paths/changes.rs", "set_alias", Exempt(CONTENT)),
+    ("kernel/paths/changes.rs", "delete_alias", Exempt(CONTENT)),
+    ("kernel/paths/changes.rs", "save_redirect", Exempt(CONTENT)),
+    (
+        "kernel/paths/changes.rs",
+        "delete_redirect",
+        Exempt(CONTENT),
+    ),
+    (
+        "kernel/paths/changes.rs",
+        "prune_redirects",
+        Exempt(CONTENT),
+    ),
+    ("kernel/paths/changes.rs", "save_pattern", Exempt(CONTENT)),
+    ("kernel/paths/changes.rs", "save_settings", Exempt(CONTENT)),
+    ("kernel/paths/changes.rs", "create_menu", Exempt(CONTENT)),
+    ("kernel/paths/changes.rs", "save_menu", Exempt(CONTENT)),
+    ("kernel/paths/changes.rs", "delete_menu", Exempt(CONTENT)),
+    (
+        "kernel/paths/changes.rs",
+        "enqueue_regenerate",
+        Exempt(CONTENT),
+    ),
+    ("kernel/search.rs", "save_settings", Exempt(CONTENT)),
+    ("kernel/search.rs", "enqueue_rebuild", Exempt(CONTENT)),
+    ("kernel/search.rs", "rebuild_as", Exempt(CONTENT)),
+    ("kernel/stages/config.rs", "save", Exempt(CONTENT)),
+    ("kernel/stages/config.rs", "delete", Exempt(CONTENT)),
+    ("kernel/stages/config.rs", "after_import", Exempt(CONTENT)),
+    ("kernel/themes/changes.rs", "use_theme", Exempt(CONTENT)),
+    ("kernel/themes/changes.rs", "save_settings", Exempt(CONTENT)),
+    ("kernel/themes/placements.rs", "save", Exempt(CONTENT)),
+    // The signed-in account's own two-step sign-in: held by the password and code that the
+    // governance functions they call take (nineteenth review K1).
+    ("kernel/two_step.rs", "begin", Held),
+    ("kernel/two_step.rs", "confirm", Held),
+    ("kernel/two_step.rs", "cancel", Exempt(REDUCES)),
+    ("kernel/two_step.rs", "replace_recovery_codes", Held),
+    ("kernel/two_step.rs", "remove", Held),
 ];
 
-/// The Rust files under `dir`, by path relative to `root` with `/` separators.
-fn sources(root: &Path, dir: &Path, found: &mut Vec<(String, PathBuf)>) {
-    for entry in std::fs::read_dir(dir).expect("reads the source directory") {
-        let path = entry.expect("reads an entry").path();
+/// Calls that write, by method or function name (or prefix, ending in `_`): none may come
+/// before a held function's gate.
+const WRITES: &[&str] = &[
+    "insert", "update", "delete", "save", "create", "remove", "write", "record", "set_", "grant",
+    "revoke", "execute", "commit", "replace", "enqueue", "publish", "send", "lock", "begin",
+    "purge", "import", "apply", "install",
+];
+
+fn workspace() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .ancestors()
+        .nth(2)
+        .expect("the workspace root")
+        .to_path_buf()
+}
+
+/// The Rust files under `dir` compiled into a running application (not `tests/`, not the
+/// `testing` fixtures).
+fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().into_owned();
         if path.is_dir() {
-            sources(root, &path, found);
-        } else if path.extension().is_some_and(|extension| extension == "rs") {
-            let relative = path
-                .strip_prefix(root)
-                .expect("under the root")
-                .components()
-                .map(|part| part.as_os_str().to_string_lossy().into_owned())
-                .collect::<Vec<_>>()
-                .join("/");
-            found.push((relative, path));
+            if !matches!(name.as_str(), "tests" | "target") {
+                rust_files(&path, out);
+            }
+        } else if name.ends_with(".rs") && name != "testing.rs" && name != "step_up_coverage.rs" {
+            out.push(path);
         }
     }
 }
 
-/// Every `pub async fn` at the start of a line whose signature takes an `&Actor`: its name and
-/// body (to the next closing brace at the margin).
-fn entry_points(source: &str) -> Vec<(String, String)> {
-    let mut found = Vec::new();
-    let mut rest = source;
-    while let Some(at) = rest.find("\npub async fn ") {
-        let after = &rest[at + "\npub async fn ".len()..];
-        let name: String = after
-            .chars()
-            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
-            .collect();
-        // The body opens at the first brace ending a line (after a `where` clause, at the
-        // margin) and closes at the next brace at the margin.
-        let signature_end = after.find("{\n").unwrap_or(after.len());
-        let signature = &after[..signature_end];
-        let body_end = after
-            .find("\n}\n")
-            .unwrap_or(after.len())
-            .max(signature_end);
-        if signature.contains("&Actor") {
-            found.push((name, after[signature_end..body_end].to_owned()));
+/// Whether `attrs` make an item test-only.
+fn test_only(attrs: &[syn::Attribute]) -> bool {
+    attrs.iter().any(|attr| {
+        if attr.path().is_ident("test") {
+            return true;
         }
-        rest = after;
+        if !attr.path().is_ident("cfg") {
+            return false;
+        }
+        let tokens = attr
+            .meta
+            .require_list()
+            .map(|list| list.tokens.to_string())
+            .unwrap_or_default();
+        tokens == "test" || (tokens.contains("test") && !tokens.contains("not"))
+    })
+}
+
+/// A call in a function body: the callee's path segments (one segment, the method name, for
+/// a method call) and whether it is a method call.
+#[derive(Debug, Clone)]
+struct Call {
+    path: Vec<String>,
+    method: bool,
+}
+
+impl Call {
+    fn name(&self) -> &str {
+        self.path.last().map_or("", String::as_str)
+    }
+}
+
+/// A function found in the sources.
+struct Found {
+    /// The crate directory without `corlith-` and the path under `src/`.
+    file: String,
+    /// The crate directory.
+    krate: String,
+    /// The module path within the crate (`["governance", "two_step"]`).
+    module: Vec<String>,
+    /// `name`, or `Type::name` for a method.
+    name: String,
+    /// The bare function name.
+    bare: String,
+    /// The implementing type, for a method.
+    owner: Option<String>,
+    /// Whether it is plain `pub` (reachable from anywhere).
+    public: bool,
+    takes_actor: bool,
+    /// Per top-level statement of the body: the calls it makes anywhere inside it.
+    statements: Vec<Vec<Call>>,
+    /// Per top-level statement: the calls it makes unconditionally, with the refusal
+    /// propagated.
+    held_calls: Vec<Vec<Call>>,
+    /// Per top-level statement that is an `if` with no `else`: its condition's text (spaces
+    /// removed) and the calls its block makes unconditionally, with the refusal propagated.
+    guarded: Vec<Option<(String, Vec<Call>)>>,
+}
+
+/// All calls anywhere inside a syntax node.
+#[derive(Default)]
+struct Calls(Vec<Call>);
+
+impl<'ast> Visit<'ast> for Calls {
+    fn visit_expr_call(&mut self, call: &'ast syn::ExprCall) {
+        if let syn::Expr::Path(path) = &*call.func {
+            self.0.push(Call {
+                path: path
+                    .path
+                    .segments
+                    .iter()
+                    .map(|s| s.ident.to_string())
+                    .collect(),
+                method: false,
+            });
+        }
+        visit::visit_expr_call(self, call);
+    }
+
+    fn visit_expr_method_call(&mut self, call: &'ast syn::ExprMethodCall) {
+        self.0.push(Call {
+            path: vec![call.method.to_string()],
+            method: true,
+        });
+        visit::visit_expr_method_call(self, call);
+    }
+
+    fn visit_macro(&mut self, mac: &'ast syn::Macro) {
+        use syn::parse::Parser;
+        let parser = syn::punctuated::Punctuated::<syn::Expr, syn::Token![,]>::parse_terminated;
+        if let Ok(exprs) = parser.parse2(mac.tokens.clone()) {
+            for expr in &exprs {
+                self.visit_expr(expr);
+            }
+        }
+    }
+
+    // Items nested in a body are functions of their own.
+    fn visit_item(&mut self, _item: &'ast syn::Item) {}
+}
+
+fn calls_in(stmt: &syn::Stmt) -> Vec<Call> {
+    let mut calls = Calls::default();
+    calls.visit_stmt(stmt);
+    calls.0
+}
+
+fn call_of(expr: &syn::Expr) -> Option<Call> {
+    match expr {
+        syn::Expr::Call(call) => match &*call.func {
+            syn::Expr::Path(path) => Some(Call {
+                path: path
+                    .path
+                    .segments
+                    .iter()
+                    .map(|s| s.ident.to_string())
+                    .collect(),
+                method: false,
+            }),
+            _ => None,
+        },
+        syn::Expr::MethodCall(call) => Some(Call {
+            path: vec![call.method.to_string()],
+            method: true,
+        }),
+        _ => None,
+    }
+}
+
+/// The calls `expr` makes whatever path it takes, whose refusal it propagates when
+/// `propagated` (inside `?`, after `return`, or as the body's value).
+fn unconditional(expr: &syn::Expr, propagated: bool, out: &mut Vec<Call>) {
+    use syn::Expr;
+    match expr {
+        Expr::Try(t) => unconditional(&t.expr, true, out),
+        Expr::Await(a) => unconditional(&a.base, propagated, out),
+        Expr::Paren(p) => unconditional(&p.expr, propagated, out),
+        Expr::Group(g) => unconditional(&g.expr, propagated, out),
+        Expr::Return(r) => {
+            if let Some(e) = &r.expr {
+                unconditional(e, true, out);
+            }
+        }
+        Expr::Call(c) => {
+            if propagated && let Some(call) = call_of(expr) {
+                out.push(call);
+            }
+            for arg in &c.args {
+                unconditional(arg, false, out);
+            }
+        }
+        Expr::MethodCall(m) => {
+            if propagated && let Some(call) = call_of(expr) {
+                out.push(call);
+            }
+            unconditional(&m.receiver, false, out);
+            for arg in &m.args {
+                unconditional(arg, false, out);
+            }
+        }
+        Expr::Assign(a) => unconditional(&a.right, false, out),
+        Expr::Reference(r) => unconditional(&r.expr, false, out),
+        Expr::Unary(u) => unconditional(&u.expr, false, out),
+        Expr::Cast(c) => unconditional(&c.expr, false, out),
+        Expr::Field(f) => unconditional(&f.base, false, out),
+        // The right side of `&&` and `||` may not run.
+        Expr::Binary(b) => unconditional(&b.left, false, out),
+        Expr::If(i) => unconditional(&i.cond, false, out),
+        Expr::Match(m) => unconditional(&m.expr, false, out),
+        Expr::Let(l) => unconditional(&l.expr, false, out),
+        Expr::Tuple(t) => t.elems.iter().for_each(|e| unconditional(e, false, out)),
+        Expr::Array(a) => a.elems.iter().for_each(|e| unconditional(e, false, out)),
+        Expr::Struct(s) => s
+            .fields
+            .iter()
+            .for_each(|f| unconditional(&f.expr, false, out)),
+        Expr::Block(b) if b.label.is_none() => {
+            for (at, stmt) in b.block.stmts.iter().enumerate() {
+                let tail = at + 1 == b.block.stmts.len();
+                unconditional_stmt(stmt, tail && propagated, out);
+            }
+        }
+        // Closures, async blocks, loops and the branches of `if` and `match` may not run.
+        _ => {}
+    }
+}
+
+fn unconditional_stmt(stmt: &syn::Stmt, tail: bool, out: &mut Vec<Call>) {
+    match stmt {
+        syn::Stmt::Local(local) => {
+            if let Some(init) = &local.init {
+                unconditional(&init.expr, false, out);
+            }
+        }
+        syn::Stmt::Expr(expr, semi) => unconditional(expr, tail && semi.is_none(), out),
+        syn::Stmt::Item(_) | syn::Stmt::Macro(_) => {}
+    }
+}
+
+/// Whether the type mentions `Actor`.
+fn mentions_actor(ty: &syn::Type) -> bool {
+    struct Finder(bool);
+    impl<'ast> Visit<'ast> for Finder {
+        fn visit_path_segment(&mut self, segment: &'ast syn::PathSegment) {
+            if segment.ident == "Actor" {
+                self.0 = true;
+            }
+            visit::visit_path_segment(self, segment);
+        }
+    }
+    let mut finder = Finder(false);
+    finder.visit_type(ty);
+    finder.0
+}
+
+struct Collector<'a> {
+    file: String,
+    krate: String,
+    module: Vec<String>,
+    owner: Option<String>,
+    found: &'a mut Vec<Found>,
+}
+
+impl Collector<'_> {
+    fn function(&mut self, vis: &syn::Visibility, sig: &syn::Signature, block: &syn::Block) {
+        let takes_actor = sig.inputs.iter().any(|input| match input {
+            syn::FnArg::Typed(typed) => mentions_actor(&typed.ty),
+            syn::FnArg::Receiver(_) => false,
+        });
+        let bare = sig.ident.to_string();
+        let name = match &self.owner {
+            Some(owner) => format!("{owner}::{bare}"),
+            None => bare.clone(),
+        };
+        let statements = block.stmts.iter().map(calls_in).collect();
+        let held_calls = block
+            .stmts
+            .iter()
+            .enumerate()
+            .map(|(at, stmt)| {
+                let mut out = Vec::new();
+                unconditional_stmt(stmt, at + 1 == block.stmts.len(), &mut out);
+                out
+            })
+            .collect();
+        let guarded = block
+            .stmts
+            .iter()
+            .map(|stmt| match stmt {
+                syn::Stmt::Expr(syn::Expr::If(branch), _) if branch.else_branch.is_none() => {
+                    let mut out = Vec::new();
+                    for inner in &branch.then_branch.stmts {
+                        unconditional_stmt(inner, false, &mut out);
+                    }
+                    let condition = quote::ToTokens::to_token_stream(&*branch.cond)
+                        .to_string()
+                        .replace(' ', "");
+                    Some((condition, out))
+                }
+                _ => None,
+            })
+            .collect();
+        self.found.push(Found {
+            file: self.file.clone(),
+            krate: self.krate.clone(),
+            module: self.module.clone(),
+            name,
+            bare,
+            owner: self.owner.clone(),
+            public: matches!(vis, syn::Visibility::Public(_)),
+            takes_actor,
+            statements,
+            held_calls,
+            guarded,
+        });
+    }
+
+    fn items(&mut self, items: &[syn::Item]) {
+        for item in items {
+            match item {
+                syn::Item::Fn(f) if !test_only(&f.attrs) => {
+                    self.function(&f.vis, &f.sig, &f.block);
+                }
+                syn::Item::Impl(i) if !test_only(&i.attrs) => {
+                    let owner = match &*i.self_ty {
+                        syn::Type::Path(path) => {
+                            path.path.segments.last().map(|s| s.ident.to_string())
+                        }
+                        _ => None,
+                    };
+                    let saved = std::mem::replace(&mut self.owner, owner);
+                    for item in &i.items {
+                        if let syn::ImplItem::Fn(f) = item
+                            && !test_only(&f.attrs)
+                        {
+                            // A trait's method is as public as the trait.
+                            let vis = if i.trait_.is_some() {
+                                syn::Visibility::Public(syn::token::Pub::default())
+                            } else {
+                                f.vis.clone()
+                            };
+                            self.function(&vis, &f.sig, &f.block);
+                        }
+                    }
+                    self.owner = saved;
+                }
+                syn::Item::Trait(t) if !test_only(&t.attrs) => {
+                    let saved = self.owner.replace(t.ident.to_string());
+                    for item in &t.items {
+                        if let syn::TraitItem::Fn(f) = item
+                            && let Some(block) = &f.default
+                        {
+                            self.function(&t.vis, &f.sig, block);
+                        }
+                    }
+                    self.owner = saved;
+                }
+                syn::Item::Mod(m) if !test_only(&m.attrs) => {
+                    if let Some((_, items)) = &m.content {
+                        self.module.push(m.ident.to_string());
+                        self.items(items);
+                        self.module.pop();
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+/// Every function in the server crates.
+fn functions() -> Vec<Found> {
+    let root = workspace();
+    let mut found = Vec::new();
+    let Ok(crates) = std::fs::read_dir(root.join("crates")) else {
+        panic!("reads the crates directory");
+    };
+    let mut crates: Vec<PathBuf> = crates.flatten().map(|entry| entry.path()).collect();
+    crates.sort();
+    for krate in crates {
+        let src = krate.join("src");
+        let mut files = Vec::new();
+        rust_files(&src, &mut files);
+        files.sort();
+        let krate_name = krate
+            .file_name()
+            .expect("a crate directory")
+            .to_string_lossy()
+            .into_owned();
+        for path in files {
+            let relative: Vec<String> = path
+                .strip_prefix(&src)
+                .expect("under src")
+                .components()
+                .map(|part| part.as_os_str().to_string_lossy().into_owned())
+                .collect();
+            let mut module: Vec<String> = relative.clone();
+            let last = module.pop().unwrap_or_default();
+            let stem = last.trim_end_matches(".rs");
+            if !matches!(stem, "mod" | "lib" | "main") {
+                module.push(stem.to_owned());
+            }
+            let source = std::fs::read_to_string(&path).expect("reads a source file");
+            let parsed = syn::parse_file(&source)
+                .unwrap_or_else(|error| panic!("parses {}: {error}", path.display()));
+            let mut collector = Collector {
+                file: format!(
+                    "{}/{}",
+                    krate_name.trim_start_matches("corlith-"),
+                    relative.join("/")
+                ),
+                krate: krate_name.clone(),
+                module,
+                owner: None,
+                found: &mut found,
+            };
+            collector.items(&parsed.items);
+        }
     }
     found
 }
 
-#[test]
-fn every_privileged_entry_point_is_held_to_a_step_up_or_listed_as_exempt() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let mut files = Vec::new();
-    sources(&root, &root, &mut files);
-    let mut seen = Vec::new();
-    let mut problems = Vec::new();
-    for (file, path) in files {
-        let source = std::fs::read_to_string(&path).expect("reads a source file");
-        for (name, body) in entry_points(&source) {
-            seen.push((file.clone(), name.clone()));
-            match ENTRY_POINTS
-                .iter()
-                .find(|(listed, function, _)| *listed == file && *function == name)
-            {
-                None => problems.push(format!(
-                    "{file}: `{name}` takes an actor but is not classified here: gate it \
-                     (`require_step_up`) or list it as exempt with the reason"
-                )),
-                Some((_, _, Gated)) if !GATES.iter().any(|gate| body.contains(gate)) => {
-                    problems.push(format!(
-                        "{file}: `{name}` is listed as gated but calls no step-up"
-                    ));
-                }
-                Some((_, _, Exempt(reason))) if reason.trim().is_empty() => {
-                    problems.push(format!("{file}: `{name}` is exempt without a reason"));
-                }
-                Some(_) => {}
+/// The functions `call`, made in `from`, may be: every candidate, so an ambiguous name is
+/// resolved against all of them.
+fn candidates<'a>(all: &'a [Found], from: &Found, call: &Call) -> Vec<&'a Found> {
+    let name = call.name();
+    let same_name = all.iter().filter(|f| f.bare == name);
+    if call.method {
+        return same_name.filter(|f| f.owner.is_some()).collect();
+    }
+    let mut segments: Vec<&str> = call.path.iter().map(String::as_str).collect();
+    segments.pop();
+    if segments.len() == 1 && segments[0].chars().next().is_some_and(char::is_uppercase) {
+        let owner = if segments[0] == "Self" {
+            from.owner.as_deref().unwrap_or("Self")
+        } else {
+            segments[0]
+        };
+        return same_name
+            .filter(|f| f.owner.as_deref() == Some(owner))
+            .collect();
+    }
+    // Resolve `crate`, `self` and `super` against the caller's module; what is left must end
+    // the candidate's module path.
+    let mut base = from.module.clone();
+    let mut krate = Some(from.krate.as_str());
+    let mut rest = segments.as_slice();
+    while let Some((first, tail)) = rest.split_first() {
+        match *first {
+            "crate" => base.clear(),
+            "self" => {}
+            "super" => {
+                base.pop();
+            }
+            _ => break,
+        }
+        rest = tail;
+    }
+    if let Some(first) = rest.first()
+        && first.starts_with("corlith_")
+    {
+        krate = None;
+        base.clear();
+        rest = &rest[1..];
+    }
+    let free: Vec<&Found> = same_name
+        .filter(|f| f.owner.is_none())
+        .filter(|f| krate.is_none_or(|k| f.krate == k))
+        .collect();
+    if rest.is_empty() && segments.is_empty() {
+        // A bare name: this module's own function, or one imported into it.
+        let own: Vec<&Found> = free
+            .iter()
+            .copied()
+            .filter(|f| f.module == from.module)
+            .collect();
+        return if own.is_empty() { free } else { own };
+    }
+    if rest.is_empty() {
+        return free.into_iter().filter(|f| f.module == base).collect();
+    }
+    free.into_iter()
+        .filter(|f| {
+            f.module
+                .ends_with(&rest.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>())
+        })
+        .collect()
+}
+
+fn key(found: &Found) -> (String, String) {
+    (found.file.clone(), found.name.clone())
+}
+
+fn rule_of<'a>(found: &Found) -> Option<&'a Rule> {
+    ENTRY_POINTS
+        .iter()
+        .find(|(file, name, _)| *file == found.file && *name == found.name)
+        .map(|(_, _, rule)| rule)
+}
+
+/// The statement holding `found`'s gate and the gate it calls (file and name), if it is held.
+fn gate_of(all: &[Found], found: &Found) -> Option<(usize, (String, String))> {
+    let when = match rule_of(found) {
+        Some(HeldWhen(condition, _)) => Some(condition.replace(' ', "")),
+        _ => None,
+    };
+    for (at, calls) in found.held_calls.iter().enumerate() {
+        let guarded = match (&when, &found.guarded[at]) {
+            (Some(when), Some((condition, calls))) if condition == when => calls.as_slice(),
+            _ => &[],
+        };
+        for call in calls.iter().chain(guarded) {
+            let targets = candidates(all, found, call);
+            let held = !targets.is_empty()
+                && targets.iter().all(|target| {
+                    target.takes_actor && matches!(rule_of(target), Some(Gate(_) | Held))
+                });
+            if held {
+                return Some((at, key(targets[0])));
             }
         }
     }
+    None
+}
+
+fn writes(call: &Call) -> bool {
+    let name = call.name();
+    WRITES.iter().any(|write| {
+        if write.ends_with('_') {
+            name.starts_with(write)
+        } else {
+            name == *write || name.starts_with(&format!("{write}_"))
+        }
+    })
+}
+
+/// What is wrong with `found` under its rule.
+fn problems_of(all: &[Found], found: &Found, problems: &mut Vec<String>) {
+    let (file, name) = key(found);
+    let Some(rule) = rule_of(found) else {
+        problems.push(format!(
+            "{file}: `{name}` takes an actor but is not classified here: gate it \
+             (`require_step_up`) or list it as exempt with the reason"
+        ));
+        return;
+    };
+    match rule {
+        Gate(reason) | Exempt(reason) | HeldWhen(_, reason) if reason.trim().is_empty() => {
+            problems.push(format!("{file}: `{name}` is listed without a reason"));
+        }
+        Gate(_) | Exempt(_) => {}
+        Held | HeldWhen(..) => match gate_of(all, found) {
+            None => problems.push(format!(
+                "{file}: `{name}` is listed as held but calls no gate on every path with its \
+                 refusal propagated"
+            )),
+            Some((at, _)) => {
+                for calls in &found.statements[..at] {
+                    if let Some(write) = calls.iter().find(|call| writes(call)) {
+                        problems.push(format!(
+                            "{file}: `{name}` calls `{}` before its gate",
+                            write.path.join("::")
+                        ));
+                    }
+                }
+            }
+        },
+        After(callers) => {
+            if found.public {
+                problems.push(format!(
+                    "{file}: `{name}` is a helper but public: anyone may call it"
+                ));
+            }
+            for caller in all {
+                for (at, calls) in caller.statements.iter().enumerate() {
+                    let calls_it = calls.iter().any(|call| {
+                        candidates(all, caller, call)
+                            .iter()
+                            .any(|target| key(target) == key(found))
+                    });
+                    if !calls_it {
+                        continue;
+                    }
+                    let listed = callers
+                        .iter()
+                        .any(|c| format!("{}::{}", caller.file, caller.name) == *c);
+                    let after_gate = match rule_of(caller) {
+                        Some(Held | HeldWhen(..)) => {
+                            gate_of(all, caller).is_some_and(|(gate, _)| gate < at)
+                        }
+                        Some(After(_) | Gate(_)) => true,
+                        _ => false,
+                    };
+                    if !listed || !after_gate {
+                        problems.push(format!(
+                            "{file}: `{name}` is called by `{}::{}` before a gate, or by a \
+                             caller not listed",
+                            caller.file, caller.name
+                        ));
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn every_function_taking_an_actor_is_held_to_a_step_up_or_listed_as_exempt() {
+    let all = functions();
+    let mut problems = Vec::new();
+    for found in all.iter().filter(|f| f.takes_actor) {
+        problems_of(&all, found, &mut problems);
+    }
     for (file, name, _) in ENTRY_POINTS {
-        if !seen.iter().any(|(f, n)| f == file && n == name) {
+        if !all.iter().any(|f| f.file == *file && f.name == *name) {
             problems.push(format!("{file}: `{name}` is listed but no longer exists"));
         }
     }
     assert!(problems.is_empty(), "{}", problems.join("\n"));
 }
 
+/// Functions of `source`, read as if it were the gate's own module (where `require_step_up`
+/// is listed as a gate).
+fn synthetic(source: &str) -> Vec<Found> {
+    let parsed = syn::parse_file(source).expect("parses");
+    let mut found = Vec::new();
+    Collector {
+        file: "kernel/governance/mod.rs".to_owned(),
+        krate: "corlith-kernel".to_owned(),
+        module: vec!["governance".to_owned()],
+        owner: None,
+        found: &mut found,
+    }
+    .items(&parsed.items);
+    found
+}
+
+/// The problems the check finds with function `name` of `source`, were it listed as held.
+fn held_problems(source: &str, name: &str) -> Vec<String> {
+    let all = synthetic(source);
+    let found = all.iter().find(|f| f.bare == name).expect("the function");
+    let mut problems = Vec::new();
+    match gate_of(&all, found) {
+        None => problems.push("no gate".to_owned()),
+        Some((at, _)) => {
+            for calls in &found.statements[..at] {
+                if let Some(write) = calls.iter().find(|call| writes(call)) {
+                    problems.push(format!("writes `{}` first", write.name()));
+                }
+            }
+        }
+    }
+    problems
+}
+
+const GATE_SOURCE: &str = "pub fn require_step_up(actor: &Actor) -> Result<()> { Ok(()) }\n";
+
+/// Nineteenth review K1: "held" is proven on the syntax tree. A gate named in a comment or a
+/// string, called in a branch, a loop or a closure, called without propagating its refusal, or
+/// called after a write, does not hold a function.
 #[test]
-fn the_reader_finds_entry_points_and_their_bodies() {
-    let source = "\npub async fn gated(ctx: &AppContext, actor: &Actor) -> Result<()> {\n    require_step_up(actor)?;\n}\n\npub async fn other(ctx: &AppContext) -> Result<()> {\n    x\n}\n";
-    let found = entry_points(source);
-    assert_eq!(found.len(), 1);
-    assert_eq!(found[0].0, "gated");
-    assert!(found[0].1.contains("require_step_up("));
+fn a_gate_holds_only_when_it_runs_first_on_every_path() {
+    let held = |body: &str| {
+        held_problems(
+            &format!(
+                "{GATE_SOURCE}async fn f(ctx: &C, actor: &Actor, x: bool) -> Result<()> {{\n{body}\n}}\n"
+            ),
+            "f",
+        )
+    };
+    assert!(held("require_step_up(actor)?;\nctx.save().await?;\nOk(())").is_empty());
+    assert!(held("let checked = require_step_up(actor)?;\nctx.save().await").is_empty());
+    assert!(held("if actor.user_id().is_none() { return Err(no()); }\nrequire_step_up(actor)?;\nctx.save().await").is_empty());
+    assert!(
+        held("require_step_up(actor)").is_empty(),
+        "the body's value is propagated"
+    );
+    for unheld in [
+        "// require_step_up(actor)?;\nctx.save().await",
+        "let text = \"require_step_up(actor)?\";\nctx.save().await",
+        "if x { require_step_up(actor)?; }\nctx.save().await",
+        "if x { ctx.save().await?; } else { require_step_up(actor)?; }\nOk(())",
+        "for _ in 0..1 { require_step_up(actor)?; }\nctx.save().await",
+        "let check = || require_step_up(actor);\nctx.save().await",
+        "let _ = require_step_up(actor);\nctx.save().await",
+        "require_step_up(actor).ok();\nctx.save().await",
+        "x && require_step_up(actor).is_ok();\nctx.save().await",
+    ] {
+        assert_eq!(held(unheld), ["no gate"], "{unheld}");
+    }
+    assert_eq!(
+        held("ctx.save().await?;\nrequire_step_up(actor)?;\nOk(())"),
+        ["writes `save` first"]
+    );
+    assert_eq!(
+        held("let lock = ctx.governance.lock().await?;\nrequire_step_up(actor)?;\nOk(())"),
+        ["writes `lock` first"]
+    );
+}
+
+/// Nineteenth review K1: a function another one delegates its gate to holds it only if that
+/// one is itself listed as a gate or as held; a name shared with an unlisted function does not.
+#[test]
+fn a_delegated_gate_holds_only_through_a_listed_function() {
+    let source = format!(
+        "{GATE_SOURCE}async fn create_user(actor: &Actor) -> Result<()> {{ require_step_up(actor)?; Ok(()) }}\n\
+         async fn f(actor: &Actor) -> Result<()> {{ create_user(actor).await?; write() }}\n\
+         async fn unlisted(actor: &Actor) -> Result<()> {{ Ok(()) }}\n\
+         async fn g(actor: &Actor) -> Result<()> {{ unlisted(actor).await?; write() }}\n"
+    );
+    assert!(held_problems(&source, "f").is_empty());
+    assert_eq!(held_problems(&source, "g"), ["no gate"]);
+}
+
+/// Nineteenth review K1: the account's own two-step changes (the kernel's `two_step`) are held
+/// by the governance functions they call, which take the password and a code: the exemptions
+/// that called them "the sign-in itself" were false.
+#[test]
+fn the_accounts_own_two_step_changes_are_held_by_the_governance_password_and_code() {
+    let all = functions();
+    let gate = |name: &str| {
+        let found = all
+            .iter()
+            .find(|f| f.file == "kernel/two_step.rs" && f.name == name)
+            .expect("the function");
+        assert!(
+            matches!(rule_of(found), Some(Held)),
+            "{name} is listed as held"
+        );
+        gate_of(&all, found).map(|(_, gate)| gate)
+    };
+    for (name, delegate) in [
+        ("begin", "start"),
+        ("confirm", "confirm"),
+        ("replace_recovery_codes", "replace_recovery_codes"),
+        ("remove", "remove"),
+    ] {
+        assert_eq!(
+            gate(name),
+            Some((
+                "kernel/governance/two_step.rs".to_owned(),
+                delegate.to_owned()
+            )),
+            "{name}"
+        );
+    }
+    // And those take the password and code: `start`, `replace_recovery_codes` and `remove`
+    // through the step-up, `confirm` through the password check (its code is the new
+    // authenticator's own).
+    for (name, step_up) in [
+        ("start", ("kernel/governance/two_step.rs", "step_up")),
+        ("confirm", ("kernel/governance/plugins.rs", "step_up")),
+        (
+            "replace_recovery_codes",
+            ("kernel/governance/two_step.rs", "step_up"),
+        ),
+        ("remove", ("kernel/governance/two_step.rs", "step_up")),
+    ] {
+        let found = all
+            .iter()
+            .find(|f| f.file == "kernel/governance/two_step.rs" && f.name == name)
+            .expect("the function");
+        assert_eq!(
+            gate_of(&all, found).map(|(_, gate)| gate),
+            Some((step_up.0.to_owned(), step_up.1.to_owned())),
+            "{name}"
+        );
+    }
 }

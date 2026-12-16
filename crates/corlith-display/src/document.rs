@@ -1,17 +1,17 @@
 //! Presentation and entry form documents: configuration, stored as
-//! `presentation.<entity type>.<bundle>.<name>` and `entry_form.<entity type>.<bundle>.<name>`.
+//! `presentation.<entity type>.<subtype>.<name>` and `entry_form.<entity type>.<subtype>.<name>`.
 //!
 //! A document lists `components` (shown, in this order) and `hidden` fields. A field of the
-//! bundle that is in neither — one added after the document was saved — is shown after the
+//! subtype that is in neither — one added after the document was saved — is shown after the
 //! listed ones with its type's default presenter or input, so a new field is never silently
 //! missing. Checks come in two kinds: those of the document alone ([`Presentation::problems`],
 //! [`EntryForm::problems`], run by the configuration schema on every import), and those
-//! against the bundle (`*_against`, run when saving, on import and at start).
+//! against the subtype (`*_against`, run when saving, on import and at start).
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use corlith_core::{MachineName, Text, ValidationErrors, msg};
-use corlith_entity::{Bundle, FieldDefinition};
+use corlith_entity::{FieldDefinition, Subtype};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -68,12 +68,12 @@ pub struct Component {
     pub section: Option<MachineName>,
 }
 
-/// A named way of showing items of one bundle.
+/// A named way of showing items of one subtype.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Presentation {
     pub entity_type: MachineName,
-    pub bundle: MachineName,
+    pub subtype: MachineName,
     pub name: MachineName,
     pub label: String,
     #[serde(default)]
@@ -103,12 +103,12 @@ pub struct FormComponent {
     pub section: Option<MachineName>,
 }
 
-/// A named way of editing items of one bundle.
+/// A named way of editing items of one subtype.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct EntryForm {
     pub entity_type: MachineName,
-    pub bundle: MachineName,
+    pub subtype: MachineName,
     pub name: MachineName,
     pub label: String,
     #[serde(default)]
@@ -123,22 +123,22 @@ fn empty_object() -> Value {
     Value::Object(Map::new())
 }
 
-/// `<prefix><entity type>.<bundle>.<name>`.
-fn document(prefix: &str, entity_type: &str, bundle: &str, name: &str) -> String {
-    format!("{prefix}{entity_type}.{bundle}.{name}")
+/// `<prefix><entity type>.<subtype>.<name>`.
+fn document(prefix: &str, entity_type: &str, subtype: &str, name: &str) -> String {
+    format!("{prefix}{entity_type}.{subtype}.{name}")
 }
 
-/// `(entity type, bundle, name)` of a document name with `prefix`.
+/// `(entity type, subtype, name)` of a document name with `prefix`.
 pub fn parse_name(prefix: &str, document: &str) -> Option<(MachineName, MachineName, MachineName)> {
     let rest = document.strip_prefix(prefix)?;
     let mut parts = rest.split('.');
-    let (entity_type, bundle, name) = (parts.next()?, parts.next()?, parts.next()?);
+    let (entity_type, subtype, name) = (parts.next()?, parts.next()?, parts.next()?);
     if parts.next().is_some() {
         return None;
     }
     Some((
         MachineName::new(entity_type).ok()?,
-        MachineName::new(bundle).ok()?,
+        MachineName::new(subtype).ok()?,
         MachineName::new(name).ok()?,
     ))
 }
@@ -219,16 +219,16 @@ fn settings_problems(errors: &mut ValidationErrors, field: &MachineName, found: 
 }
 
 impl Presentation {
-    /// The document name: `presentation.<entity type>.<bundle>.<name>`.
-    pub fn document(entity_type: &str, bundle: &str, name: &str) -> String {
-        document(PRESENTATION_PREFIX, entity_type, bundle, name)
+    /// The document name: `presentation.<entity type>.<subtype>.<name>`.
+    pub fn document(entity_type: &str, subtype: &str, name: &str) -> String {
+        document(PRESENTATION_PREFIX, entity_type, subtype, name)
     }
 
     /// This presentation's document name.
     pub fn document_name(&self) -> String {
         Self::document(
             self.entity_type.as_str(),
-            self.bundle.as_str(),
+            self.subtype.as_str(),
             self.name.as_str(),
         )
     }
@@ -273,27 +273,27 @@ impl Presentation {
         errors
     }
 
-    /// [`problems`](Self::problems) plus those against `bundle`: every listed field is a
+    /// [`problems`](Self::problems) plus those against `subtype`: every listed field is a
     /// field of it, and each presenter can show its field's type.
     pub fn problems_against(
         &self,
-        bundle: &Bundle,
+        subtype: &Subtype,
         registry: &Registry,
         context: &SettingsContext,
     ) -> ValidationErrors {
         let mut errors = self.problems(registry, context);
-        if bundle.entity_type != self.entity_type || bundle.name != self.bundle {
-            errors.add("bundle", msg!("display-other-content-type"));
+        if subtype.entity_type != self.entity_type || subtype.name != self.subtype {
+            errors.add("subtype", msg!("display-other-content-type"));
             return errors;
         }
         for field in self.hidden.iter() {
-            if bundle.field(field.as_str()).is_none() {
+            if subtype.field(field.as_str()).is_none() {
                 errors.add(format!("hidden.{field}"), msg!("display-not-a-field"));
             }
         }
         for component in &self.components {
             let key = format!("components.{}", component.field);
-            let Some(definition) = bundle.field(component.field.as_str()) else {
+            let Some(definition) = subtype.field(component.field.as_str()) else {
                 errors.add(key, msg!("display-not-a-field"));
                 continue;
             };
@@ -313,15 +313,15 @@ impl Presentation {
         errors
     }
 
-    /// What is shown of `bundle`: the listed components whose field still exists with a
+    /// What is shown of `subtype`: the listed components whose field still exists with a
     /// type the presenter shows, then every field neither listed nor hidden with its type's
     /// default presenter (fields with no presenter at all are left out).
-    pub fn effective(&self, bundle: &Bundle, registry: &Registry) -> Vec<Component> {
+    pub fn effective(&self, subtype: &Subtype, registry: &Registry) -> Vec<Component> {
         let mut out: Vec<Component> = self
             .components
             .iter()
             .filter(|component| {
-                bundle
+                subtype
                     .field(component.field.as_str())
                     .zip(registry.presenter(component.presenter.as_str()))
                     .is_some_and(|(definition, presenter)| presenter.applies_to(definition))
@@ -334,7 +334,7 @@ impl Presentation {
             .map(|c| &c.field)
             .chain(&self.hidden)
             .collect();
-        for field in &bundle.fields {
+        for field in &subtype.fields {
             if listed.contains(&field.name) {
                 continue;
             }
@@ -352,13 +352,13 @@ impl Presentation {
         out
     }
 
-    /// The built-in presentations of `bundle` when none is stored: `full` shows every field
+    /// The built-in presentations of `subtype` when none is stored: `full` shows every field
     /// with its default presenter; `summary` shows the first formatted or long text as a
     /// teaser and the first image, without labels; any other name is `full`'s choice.
-    pub fn default_for(bundle: &Bundle, name: &MachineName, registry: &Registry) -> Self {
+    pub fn default_for(subtype: &Subtype, name: &MachineName, registry: &Registry) -> Self {
         let mut presentation = Self {
-            entity_type: bundle.entity_type.clone(),
-            bundle: bundle.name.clone(),
+            entity_type: subtype.entity_type.clone(),
+            subtype: subtype.name.clone(),
             name: name.clone(),
             label: default_label(name.as_str()),
             components: Vec::new(),
@@ -369,7 +369,7 @@ impl Presentation {
             return presentation;
         }
         let first = |types: &[&str]| {
-            bundle
+            subtype
                 .fields
                 .iter()
                 .find(|field| types.contains(&field.field_type.as_str()))
@@ -407,7 +407,7 @@ impl Presentation {
         }
         let shown: BTreeSet<&MachineName> =
             presentation.components.iter().map(|c| &c.field).collect();
-        presentation.hidden = bundle
+        presentation.hidden = subtype
             .fields
             .iter()
             .map(|field| field.name.clone())
@@ -448,16 +448,16 @@ pub struct EffectiveComponent {
 }
 
 impl EntryForm {
-    /// The document name: `entry_form.<entity type>.<bundle>.<name>`.
-    pub fn document(entity_type: &str, bundle: &str, name: &str) -> String {
-        document(ENTRY_FORM_PREFIX, entity_type, bundle, name)
+    /// The document name: `entry_form.<entity type>.<subtype>.<name>`.
+    pub fn document(entity_type: &str, subtype: &str, name: &str) -> String {
+        document(ENTRY_FORM_PREFIX, entity_type, subtype, name)
     }
 
     /// This form's document name.
     pub fn document_name(&self) -> String {
         Self::document(
             self.entity_type.as_str(),
-            self.bundle.as_str(),
+            self.subtype.as_str(),
             self.name.as_str(),
         )
     }
@@ -501,22 +501,22 @@ impl EntryForm {
         errors
     }
 
-    /// [`problems`](Self::problems) plus those against `bundle`: fields exist, inputs can
+    /// [`problems`](Self::problems) plus those against `subtype`: fields exist, inputs can
     /// edit their types, and no field the definition requires is hidden (a form can only
     /// make validation stricter, never let a required value be left out).
     pub fn problems_against(
         &self,
-        bundle: &Bundle,
+        subtype: &Subtype,
         registry: &Registry,
         context: &SettingsContext,
     ) -> ValidationErrors {
         let mut errors = self.problems(registry, context);
-        if bundle.entity_type != self.entity_type || bundle.name != self.bundle {
-            errors.add("bundle", msg!("display-other-content-type"));
+        if subtype.entity_type != self.entity_type || subtype.name != self.subtype {
+            errors.add("subtype", msg!("display-other-content-type"));
             return errors;
         }
         for field in &self.hidden {
-            match bundle.field(field.as_str()) {
+            match subtype.field(field.as_str()) {
                 None => {
                     errors.add(format!("hidden.{field}"), msg!("display-not-a-field"));
                 }
@@ -531,7 +531,7 @@ impl EntryForm {
         }
         for component in &self.components {
             let key = format!("components.{}", component.field);
-            let Some(definition) = bundle.field(component.field.as_str()) else {
+            let Some(definition) = subtype.field(component.field.as_str()) else {
                 errors.add(key, msg!("display-not-a-field"));
                 continue;
             };
@@ -551,11 +551,11 @@ impl EntryForm {
         errors
     }
 
-    /// The built-in form of `bundle`: every field with its type's default input.
-    pub fn default_for(bundle: &Bundle, name: &MachineName) -> Self {
+    /// The built-in form of `subtype`: every field with its type's default input.
+    pub fn default_for(subtype: &Subtype, name: &MachineName) -> Self {
         Self {
-            entity_type: bundle.entity_type.clone(),
-            bundle: bundle.name.clone(),
+            entity_type: subtype.entity_type.clone(),
+            subtype: subtype.name.clone(),
             name: name.clone(),
             label: default_label(name.as_str()),
             components: Vec::new(),
@@ -564,12 +564,12 @@ impl EntryForm {
         }
     }
 
-    /// What the form offers for `bundle` now. A listed component whose field is gone, or
+    /// What the form offers for `subtype` now. A listed component whose field is gone, or
     /// whose input can no longer edit it, falls back to the field's default input; fields
     /// neither listed nor hidden follow with their default input; a hidden field the
     /// definition now requires is offered anyway (never hidden: the save needs it).
     /// Fields no input can edit are left out (their stored values are kept on save).
-    pub fn effective(&self, bundle: &Bundle, registry: &Registry) -> Vec<EffectiveComponent> {
+    pub fn effective(&self, subtype: &Subtype, registry: &Registry) -> Vec<EffectiveComponent> {
         let defaults = |definition: &FieldDefinition| {
             registry
                 .default_input(definition)
@@ -587,7 +587,7 @@ impl EntryForm {
         let mut out = Vec::new();
         let mut placed: BTreeSet<MachineName> = BTreeSet::new();
         for component in &self.components {
-            let Some(definition) = bundle.field(component.field.as_str()) else {
+            let Some(definition) = subtype.field(component.field.as_str()) else {
                 continue;
             };
             if !placed.insert(definition.name.clone()) {
@@ -619,7 +619,7 @@ impl EntryForm {
             out.extend(effective);
         }
         let hidden: BTreeSet<&MachineName> = self.hidden.iter().collect();
-        for definition in &bundle.fields {
+        for definition in &subtype.fields {
             if placed.contains(&definition.name)
                 || (hidden.contains(&definition.name) && !definition.required)
             {
@@ -650,8 +650,8 @@ mod tests {
         MachineName::new(text).expect("name")
     }
 
-    pub(crate) fn bundle() -> Bundle {
-        Bundle::new(name("content"), name("article"), "Article")
+    pub(crate) fn subtype() -> Subtype {
+        Subtype::new(name("content"), name("article"), "Article")
             .with_field(
                 FieldDefinition::new(name("body"), "Body", name("formatted_text")).required(true),
             )
@@ -701,9 +701,9 @@ mod tests {
     }
 
     #[test]
-    fn presentations_are_checked_alone_and_against_the_bundle() {
+    fn presentations_are_checked_alone_and_against_the_subtype() {
         let doc: Presentation = serde_json::from_value(json!({
-            "entity_type": "content", "bundle": "article", "name": "full", "label": "Full",
+            "entity_type": "content", "subtype": "article", "name": "full", "label": "Full",
             "components": [
                 { "field": "body", "presenter": "formatted" },
                 { "field": "subtitle", "presenter": "plain", "settings": { "max_chars": 20 }, "label": "beside", "section": "meta" }
@@ -714,15 +714,15 @@ mod tests {
         .expect("parses");
         assert!(doc.problems(&registry(), &context()).is_empty());
         assert!(
-            doc.problems_against(&bundle(), &registry(), &context())
+            doc.problems_against(&subtype(), &registry(), &context())
                 .is_empty()
         );
         // Unknown keys anywhere are refused by the parser.
         for bad in [
-            json!({ "entity_type": "content", "bundle": "article", "name": "full", "label": "F", "template": "<b>{{x}}</b>" }),
-            json!({ "entity_type": "content", "bundle": "article", "name": "full", "label": "F",
+            json!({ "entity_type": "content", "subtype": "article", "name": "full", "label": "F", "template": "<b>{{x}}</b>" }),
+            json!({ "entity_type": "content", "subtype": "article", "name": "full", "label": "F",
                     "components": [{ "field": "body", "presenter": "formatted", "html": "<i>" }] }),
-            json!({ "entity_type": "content", "bundle": "article", "name": "full", "label": "F",
+            json!({ "entity_type": "content", "subtype": "article", "name": "full", "label": "F",
                     "components": [{ "field": "body", "presenter": "formatted", "label": "around" }] }),
         ] {
             assert!(
@@ -755,7 +755,7 @@ mod tests {
             label: LabelPlacement::Top,
             section: None,
         });
-        let errors = mismatched.problems_against(&bundle(), &registry(), &context());
+        let errors = mismatched.problems_against(&subtype(), &registry(), &context());
         assert!(
             !errors.get("components.body.presenter").is_empty(),
             "{errors}"
@@ -767,7 +767,7 @@ mod tests {
     fn unlisted_fields_follow_with_their_defaults() {
         let doc = Presentation {
             entity_type: name("content"),
-            bundle: name("article"),
+            subtype: name("article"),
             name: name("full"),
             label: "Full".into(),
             components: vec![Component {
@@ -781,20 +781,20 @@ mod tests {
             sections: Vec::new(),
         };
         let shown: Vec<String> = doc
-            .effective(&bundle(), &registry())
+            .effective(&subtype(), &registry())
             .iter()
             .map(|c| format!("{}:{}", c.field, c.presenter))
             .collect();
         assert_eq!(shown, ["subtitle:plain", "body:formatted", "hero:image"]);
-        let summary = Presentation::default_for(&bundle(), &name("summary"), &registry());
+        let summary = Presentation::default_for(&subtype(), &name("summary"), &registry());
         let shown: Vec<String> = summary
-            .effective(&bundle(), &registry())
+            .effective(&subtype(), &registry())
             .iter()
             .map(|c| format!("{}:{}", c.field, c.presenter))
             .collect();
         assert_eq!(shown, ["body:formatted_summary", "hero:image"]);
         assert_eq!(
-            Presentation::default_for(&bundle(), &name("full"), &registry()).label,
+            Presentation::default_for(&subtype(), &name("full"), &registry()).label,
             "Full page"
         );
         assert_eq!(default_label("card_view"), "Card view");
@@ -803,19 +803,19 @@ mod tests {
     #[test]
     fn forms_never_hide_or_loosen_a_required_field() {
         let doc: EntryForm = serde_json::from_value(json!({
-            "entity_type": "content", "bundle": "article", "name": "quick", "label": "Quick",
+            "entity_type": "content", "subtype": "article", "name": "quick", "label": "Quick",
             "components": [{ "field": "subtitle", "input": "text_line", "required": true, "help": "A short line" }],
             "hidden": ["body", "tags"]
         }))
         .expect("parses");
-        let errors = doc.problems_against(&bundle(), &registry(), &context());
+        let errors = doc.problems_against(&subtype(), &registry(), &context());
         assert_eq!(
             errors.get("hidden.body"),
             ["is required and cannot be hidden from a form"]
         );
         // Even when a stored form hides it (the definition became required later), the
         // effective form offers it, required.
-        let effective = doc.effective(&bundle(), &registry());
+        let effective = doc.effective(&subtype(), &registry());
         let fields: Vec<(&str, bool)> = effective
             .iter()
             .map(|c| (c.field.as_str(), c.required))
@@ -827,13 +827,13 @@ mod tests {
         assert_eq!(effective[0].help, "A short line");
         let mut wrong_input = doc.clone();
         wrong_input.components[0].input = name("checkbox");
-        let effective = wrong_input.effective(&bundle(), &registry());
+        let effective = wrong_input.effective(&subtype(), &registry());
         assert_eq!(effective[0].input.as_str(), "text_line");
         assert!(
             effective[0].required,
             "the form's tightening survives a fallback"
         );
-        let errors = wrong_input.problems_against(&bundle(), &registry(), &context());
+        let errors = wrong_input.problems_against(&subtype(), &registry(), &context());
         assert!(!errors.get("components.subtitle.input").is_empty());
         let mut bad_help = doc;
         bad_help.components[0].help = "x\u{0007}".into();

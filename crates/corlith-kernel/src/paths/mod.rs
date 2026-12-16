@@ -17,7 +17,7 @@
 //!   through the authority gate ([`changes`]): under its lock, with an audit record in the same
 //!   transaction. An item's alias and metadata are content: written with the item, from the
 //!   content form or (generated from the content type's pattern) after any save.
-//! * **Configuration and content.** `paths.settings`, `paths.pattern.<type>.<bundle>` and
+//! * **Configuration and content.** `paths.settings`, `paths.pattern.<type>.<subtype>` and
 //!   `menu.<name>` are configuration (exported and imported, owned by `paths.administer` and
 //!   `menus.administer`); aliases, redirects and page metadata are content (never exported).
 //! * **Hooks** ([`HOOK_ALIAS_GENERATE`], [`HOOK_PATH_RESOLVED`], [`HOOK_MENU_LINKS`]): see each
@@ -39,10 +39,10 @@ use corlith_core::{
     Error, HookBus, MachineName, Permission, Result, ValidationErrors, handler_fn, msg,
 };
 use corlith_db::{Db, Tx};
-use corlith_entity::{BundleStore, ConfigSchema, ConfigStore, Entity, EntityHook, hook_depth};
+use corlith_entity::{ConfigSchema, ConfigStore, Entity, EntityHook, SubtypeStore, hook_depth};
 use corlith_jobs::Producer;
 use corlith_paths::config::{
-    BundlePatterns, ItemMeta, PATTERN_PREFIX, PathSettings, SETTINGS_DOCUMENT, pattern_document,
+    ItemMeta, PATTERN_PREFIX, PathSettings, SETTINGS_DOCUMENT, SubtypePatterns, pattern_document,
 };
 use corlith_paths::menu::{MENU_PREFIX, Menu};
 use corlith_paths::pattern::TokenValues;
@@ -79,7 +79,7 @@ pub const REDIRECTS_EXTERNAL: &str = "redirects.external";
 /// Who administers menus (and the "add to menu" control of the content form).
 pub const MENUS_ADMINISTER: &str = "menus.administer";
 
-/// Filter, **alter** (`Data::Entity(content)`): `{entity_type, bundle, id, title, pattern,
+/// Filter, **alter** (`Data::Entity(content)`): `{entity_type, subtype, id, title, pattern,
 /// alias}` → the same with `alias` changed; any other change is refused. Fired when an alias
 /// is generated from a pattern. The reply is cleaned and checked like any alias (reserved
 /// prefixes refused). Fails closed: if a handler fails, or its alias is refused, no alias is
@@ -321,7 +321,7 @@ pub struct PathsService {
 struct Inner {
     store: PathStore,
     config: ConfigStore,
-    bundles: BundleStore,
+    subtypes: SubtypeStore,
     hooks: Arc<HookBus>,
     cache: Cache,
     bin: CacheBin,
@@ -338,7 +338,7 @@ struct Inner {
 pub(crate) struct PathsWiring {
     pub db: Db,
     pub config: ConfigStore,
-    pub bundles: BundleStore,
+    pub subtypes: SubtypeStore,
     pub hooks: Arc<HookBus>,
     pub cache: Cache,
     pub reserved: Reserved,
@@ -361,7 +361,7 @@ impl PathsService {
             inner: Arc::new(Inner {
                 store: PathStore::new(wiring.db),
                 config: wiring.config,
-                bundles: wiring.bundles,
+                subtypes: wiring.subtypes,
                 hooks: wiring.hooks,
                 bin: wiring.cache.bin(MachineName::new(BIN)?),
                 cache: wiring.cache,
@@ -517,9 +517,9 @@ impl PathsService {
     pub async fn patterns(
         &self,
         entity_type: &str,
-        bundle: &str,
-    ) -> Result<Option<BundlePatterns>> {
-        self.document(&pattern_document(entity_type, bundle)).await
+        subtype: &str,
+    ) -> Result<Option<SubtypePatterns>> {
+        self.document(&pattern_document(entity_type, subtype)).await
     }
 
     /// Every menu, by name.
@@ -806,17 +806,17 @@ impl PathsService {
     pub(crate) async fn token_values(&self, entity: &Entity) -> TokenValues {
         let label = match self
             .inner
-            .bundles
-            .get(&entity.entity_type, &entity.bundle)
+            .subtypes
+            .get(&entity.entity_type, &entity.subtype)
             .await
         {
-            Ok(bundle) => bundle.label,
-            Err(_) => entity.bundle.to_string(),
+            Ok(subtype) => subtype.label,
+            Err(_) => entity.subtype.to_string(),
         };
         TokenValues {
             title: entity.title.clone(),
-            bundle: entity.bundle.to_string(),
-            bundle_label: label,
+            subtype: entity.subtype.to_string(),
+            subtype_label: label,
             id: entity.id.hyphenated().to_string(),
             created: entity.created_at,
             site: self.site_name().await,
@@ -828,7 +828,7 @@ impl PathsService {
     /// usable (see the hook's failure semantics).
     pub async fn generate(&self, entity: &Entity) -> Result<Option<String>> {
         let Some(patterns) = self
-            .patterns(entity.entity_type.as_str(), entity.bundle.as_str())
+            .patterns(entity.entity_type.as_str(), entity.subtype.as_str())
             .await?
         else {
             return Ok(None);
@@ -852,7 +852,7 @@ impl PathsService {
         {
             let payload = json!({
                 "entity_type": entity.entity_type,
-                "bundle": entity.bundle,
+                "subtype": entity.subtype,
                 "id": entity.id,
                 "title": entity.title,
                 "pattern": patterns.alias,
@@ -1067,7 +1067,7 @@ impl PathsService {
 }
 
 /// The documents of `paths.*`, checked on import: settings ([`PathSettings`]) and patterns
-/// ([`BundlePatterns`], named like their document; alias patterns whose literal start is a
+/// ([`SubtypePatterns`], named like their document; alias patterns whose literal start is a
 /// reserved prefix are refused).
 #[derive(Debug)]
 struct PathsSchema {
@@ -1079,18 +1079,18 @@ impl ConfigSchema for PathsSchema {
         "paths."
     }
 
-    /// A bundle's patterns: named like the bundle, which they also hold.
-    fn rename_bundle(
+    /// A subtype's patterns: named like the subtype, which they also hold.
+    fn rename_subtype(
         &self,
         name: &str,
         data: &Value,
-        rename: &corlith_entity::BundleRename,
+        rename: &corlith_entity::SubtypeRename,
     ) -> Option<(String, Value)> {
         let old = pattern_document(rename.entity_type.as_str(), rename.from.as_str());
         (name == old).then(|| {
             let mut data = data.clone();
-            if data.get("bundle").is_some() {
-                data["bundle"] = Value::String(rename.to.to_string());
+            if data.get("subtype").is_some() {
+                data["subtype"] = Value::String(rename.to.to_string());
             }
             (
                 pattern_document(rename.entity_type.as_str(), rename.to.as_str()),
@@ -1125,9 +1125,9 @@ impl ConfigSchema for PathsSchema {
                 }
             }
         } else if name.starts_with(PATTERN_PREFIX) {
-            match serde_json::from_value::<BundlePatterns>(data.clone()) {
+            match serde_json::from_value::<SubtypePatterns>(data.clone()) {
                 Ok(patterns) => {
-                    if pattern_document(patterns.entity_type.as_str(), patterns.bundle.as_str())
+                    if pattern_document(patterns.entity_type.as_str(), patterns.subtype.as_str())
                         != name
                     {
                         errors.add("", msg!("kernel-paths-other-type"));
@@ -1197,12 +1197,12 @@ impl ConfigSchema for MenuSchema {
         MENU_PREFIX
     }
 
-    /// Menus link items by id and paths by address: they name no bundle.
-    fn rename_bundle(
+    /// Menus link items by id and paths by address: they name no subtype.
+    fn rename_subtype(
         &self,
         _name: &str,
         _data: &Value,
-        _rename: &corlith_entity::BundleRename,
+        _rename: &corlith_entity::SubtypeRename,
     ) -> Option<(String, Value)> {
         None
     }
@@ -1244,7 +1244,7 @@ impl Job for RegenerateAliases {
     const TYPE: &'static str = "paths.regenerate";
 
     fn summary(&self) -> Value {
-        json!({ "bundle": self.bundle })
+        json!({ "subtype": self.subtype })
     }
 }
 

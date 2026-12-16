@@ -208,7 +208,7 @@ pub fn builtin_tasks() -> Vec<QualificationTask> {
                 "save_logger",
                 "Write a plugin with id `save_logger` that subscribes to the \
                  `entity.content.saved` hook and writes one log line per saved content item \
-                 naming its bundle and id. It needs only the `log` capability and read \
+                 naming its subtype and id. It needs only the `log` capability and read \
                  access to content (`entity:read:content`).",
             ),
             plugin_id: "save_logger".into(),

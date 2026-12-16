@@ -7,7 +7,7 @@ use axum::http::StatusCode;
 use common::*;
 use corlith_auth::Principal;
 use corlith_db::Db;
-use corlith_entity::{Bundle, FieldDefinition};
+use corlith_entity::{FieldDefinition, Subtype};
 use corlith_kernel::governance::Actor;
 use corlith_kernel::language::translation;
 use corlith_kernel::language::{self, Direction, Language, LanguageSettings};
@@ -51,14 +51,14 @@ async fn french(ctx: &AppContext) {
 
 async fn stories(ctx: &AppContext) {
     ctx.entity_access
-        .create_bundle(
+        .create_subtype(
             &Actor::operator(),
-            Bundle::new(name("content"), name("story"), "Story").with_field(
+            Subtype::new(name("content"), name("story"), "Story").with_field(
                 FieldDefinition::new(name("summary"), "Summary", name("text")).per_language(true),
             ),
         )
         .await
-        .expect("bundle");
+        .expect("subtype");
 }
 
 // -- E3 -------------------------------------------------------------------------------------

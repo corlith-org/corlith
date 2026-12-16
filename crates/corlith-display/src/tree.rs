@@ -22,7 +22,7 @@ pub const MAX_NOTE_CHARS: usize = 280;
 #[serde(deny_unknown_fields)]
 pub struct RenderTree {
     pub entity_type: String,
-    pub bundle: String,
+    pub subtype: String,
     pub id: Uuid,
     /// The presentation's name.
     pub presentation: String,
@@ -450,7 +450,7 @@ mod tests {
         }
         let mut tree = RenderTree {
             entity_type: "content".into(),
-            bundle: "page".into(),
+            subtype: "page".into(),
             id: Uuid::now_v7(),
             presentation: "full".into(),
             items: vec![Item::Field(FieldItem {
@@ -500,7 +500,7 @@ mod tests {
         };
         let mut tree = RenderTree {
             entity_type: "content".into(),
-            bundle: "article".into(),
+            subtype: "article".into(),
             id: Uuid::now_v7(),
             presentation: "full".into(),
             items: vec![

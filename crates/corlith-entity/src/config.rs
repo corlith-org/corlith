@@ -86,15 +86,15 @@ pub(crate) async fn write(tx: &mut Tx, name: &str, data: &Value) -> Result<()> {
     tx.execute(&upsert_statement(name, data)?).await.map(drop)
 }
 
-/// Remove one document and, in the same transaction, its configuration-translation overlays in
-/// every language: an overlay never outlives its original to attach to a successor of the same
-/// name (seventeenth review H7).
 /// Remove one document only, its overlays left for the caller: a move to another name, whose
-/// overlays the bundle rename carries ([`ConfigStore::rename_bundle`]).
+/// overlays the subtype rename carries ([`ConfigStore::rename_subtype`]).
 pub(crate) async fn remove_moved(tx: &mut Tx, name: &str) -> Result<bool> {
     Ok(tx.execute(&delete_statement(name)).await? > 0)
 }
 
+/// Remove one document and, in the same transaction, its configuration-translation overlays in
+/// every language: an overlay never outlives its original to attach to a successor of the same
+/// name (seventeenth review H7).
 pub(crate) async fn remove(tx: &mut Tx, name: &str) -> Result<bool> {
     let removed = tx.execute(&delete_statement(name)).await? > 0;
     let overlays: Vec<(String,)> = tx
@@ -138,7 +138,7 @@ pub const REDACTED: &str = "[secret: kept as stored]";
 /// File extension used by [`ConfigStore::export_to_dir`].
 const EXTENSION: &str = "yml";
 
-/// Check a config name: dot-separated [`MachineName`] segments, e.g. `bundle.content.article`.
+/// Check a config name: dot-separated [`MachineName`] segments, e.g. `subtype.content.article`.
 ///
 /// Because every segment is a machine name, config names are also safe file names.
 pub fn validate_config_name(name: &str) -> Result<()> {
@@ -162,7 +162,7 @@ pub struct ImportSummary {
     pub updated: Vec<String>,
     pub deleted: Vec<String>,
     /// Things worth knowing that do not stop the import (set by the kernel, for example
-    /// installed but disabled plugins bound to a bundle the import deletes).
+    /// installed but disabled plugins bound to a subtype the import deletes).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
 }
@@ -176,27 +176,27 @@ impl ImportSummary {
 /// The shape of a family of configuration documents, checked on import.
 ///
 /// A schema governs every document whose name starts with its [`prefix`](Self::prefix).
-/// [`BundleStore::new`](crate::BundleStore::new) registers the schema for `bundle.*`
-/// documents, so imported bundles go through exactly the checks the bundle store applies.
+/// [`SubtypeStore::new`](crate::SubtypeStore::new) registers the schema for `subtype.*`
+/// documents, so imported subtypes go through exactly the checks the subtype store applies.
 pub trait ConfigSchema: Send + Sync + Debug {
-    /// Names this schema governs start with this, e.g. `bundle.`.
+    /// Names this schema governs start with this, e.g. `subtype.`.
     fn prefix(&self) -> &str;
 
     /// Problems with `data` as the document `name`, keyed by path within the document.
     /// `current` is the stored document it would replace.
     fn validate(&self, name: &str, data: &Value, current: Option<&Value>) -> ValidationErrors;
 
-    /// What renaming a bundle does to document `name` (`data` its value): its new name and
-    /// value when it names the renamed bundle, `None` when it does not. Every schema answers
-    /// (there is no default), so configuration that names a bundle by name — and decides
+    /// What renaming a subtype does to document `name` (`data` its value): its new name and
+    /// value when it names the renamed subtype, `None` when it does not. Every schema answers
+    /// (there is no default), so configuration that names a subtype by name — and decides
     /// something by it, such as which review stages a content type goes through — cannot be
-    /// left behind by a rename ([`ConfigStore::rename_bundle`]; sixteenth review G1). The
+    /// left behind by a rename ([`ConfigStore::rename_subtype`]; sixteenth review G1). The
     /// overlays translating a document move with it (the store's, not the schema's, concern).
-    fn rename_bundle(
+    fn rename_subtype(
         &self,
         name: &str,
         data: &Value,
-        rename: &BundleRename,
+        rename: &SubtypeRename,
     ) -> Option<(String, Value)>;
 
     /// The translatable text members of `data` as the document `name`
@@ -206,7 +206,7 @@ pub trait ConfigSchema: Send + Sync + Debug {
     /// human-readable text answers with none.
     fn translatable(&self, name: &str, data: &Value) -> Vec<crate::TranslatableText>;
 
-    /// Whether the stored document `name` is never deleted (a type's one fixed bundle):
+    /// Whether the stored document `name` is never deleted (a type's one fixed subtype):
     /// [`ConfigStore::delete`] refuses it, and an import whose documents lack it keeps it
     /// (an export taken before the document existed imports cleanly; eighteenth review J6).
     fn kept(&self, _name: &str) -> bool {
@@ -214,15 +214,15 @@ pub trait ConfigSchema: Send + Sync + Debug {
     }
 }
 
-/// A bundle being renamed: `entity_type`'s bundle `from` becomes `to`.
+/// A subtype being renamed: `entity_type`'s subtype `from` becomes `to`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BundleRename {
+pub struct SubtypeRename {
     pub entity_type: MachineName,
     pub from: MachineName,
     pub to: MachineName,
 }
 
-impl BundleRename {
+impl SubtypeRename {
     /// `names` with `from` replaced by `to`, if it held `from` (a JSON list of names).
     pub fn in_list(&self, names: &Value) -> Option<Value> {
         let list = names.as_array()?;
@@ -253,8 +253,8 @@ impl BundleRename {
         Some(data)
     }
 
-    /// `key` (`<entity type>.<bundle>` followed by nothing or a `.`) naming the renamed
-    /// bundle, renamed; `None` when it names another.
+    /// `key` (`<entity type>.<subtype>` followed by nothing or a `.`) naming the renamed
+    /// subtype, renamed; `None` when it names another.
     pub fn in_key(&self, key: &str) -> Option<String> {
         let old = format!("{}.{}", self.entity_type, self.from);
         let rest = key.strip_prefix(&old)?;
@@ -262,8 +262,17 @@ impl BundleRename {
             .then(|| format!("{}.{}{rest}", self.entity_type, self.to))
     }
 
-    /// Document name `name` with the dotted segments `<entity type>.<bundle>` naming the
-    /// renamed bundle (anywhere, as whole segments) renamed; `None` when it names it nowhere.
+    /// Whether document `name` names the subtype under its new name (`<entity_type>.<to>`
+    /// among its dot-separated segments).
+    pub fn names_new(&self, name: &str) -> bool {
+        let segments: Vec<&str> = name.split('.').collect();
+        segments
+            .windows(2)
+            .any(|pair| pair == [self.entity_type.as_str(), self.to.as_str()])
+    }
+
+    /// Document name `name` with the dotted segments `<entity type>.<subtype>` naming the
+    /// renamed subtype (anywhere, as whole segments) renamed; `None` when it names it nowhere.
     pub fn in_name(&self, name: &str) -> Option<String> {
         let segments: Vec<&str> = name.split('.').collect();
         let mut renamed = segments.clone();
@@ -398,7 +407,7 @@ impl ConfigStore {
         errors
     }
 
-    /// The hook bus bundle and field events go to, once one is attached.
+    /// The hook bus subtype and field events go to, once one is attached.
     pub(crate) fn hooks(&self) -> Option<&Arc<HookBus>> {
         self.shared.hooks.get()
     }
@@ -446,11 +455,11 @@ impl ConfigStore {
         Ok(removed)
     }
 
-    /// Inside a bundle rename (on its transaction's handle): rewrite every document a
-    /// registered schema says names the renamed bundle ([`ConfigSchema::rename_bundle`]), and
-    /// the configuration-translation overlays of every document that moved or names the bundle
+    /// Inside a subtype rename (on its transaction's handle): rewrite every document a
+    /// registered schema says names the renamed subtype ([`ConfigSchema::rename_subtype`]), and
+    /// the configuration-translation overlays of every document that moved or names the subtype
     /// with them ([`crate::config_translation`]). Returns the names of the documents written.
-    pub async fn rename_bundle(&self, rename: &BundleRename) -> Result<Vec<String>> {
+    pub async fn rename_subtype(&self, rename: &SubtypeRename) -> Result<Vec<String>> {
         let schemas: Vec<Arc<dyn ConfigSchema>> = self
             .shared
             .schemas
@@ -461,7 +470,7 @@ impl ConfigStore {
         let mut rewritten = BTreeMap::new();
         for schema in schemas {
             for (name, data) in self.list(schema.prefix()).await? {
-                let Some((renamed, new_data)) = schema.rename_bundle(&name, &data, rename) else {
+                let Some((renamed, new_data)) = schema.rename_subtype(&name, &data, rename) else {
                     continue;
                 };
                 self.set(&renamed, &new_data).await?;
@@ -546,8 +555,8 @@ impl ConfigStore {
     /// fails the whole import with validation errors keyed by config name (one entry per
     /// bad file, messages prefixed with the path inside the document), before anything
     /// changes. The changes are then written in one transaction, with the side effects the
-    /// bundle store would apply (values of removed fields are stripped from entities;
-    /// deleting a bundle that still has entities is refused). Bundle and field events fire
+    /// subtype store would apply (values of removed fields are stripped from entities;
+    /// deleting a subtype that still has entities is refused). Subtype and field events fire
     /// after commit.
     pub async fn import_from_dir(&self, dir: &Path) -> Result<ImportSummary> {
         let (summary, events) = self.import_from_dir_deferred(dir).await?;
@@ -555,7 +564,7 @@ impl ConfigStore {
         Ok(summary)
     }
 
-    /// [`import_from_dir`](Self::import_from_dir) without firing the bundle and field
+    /// [`import_from_dir`](Self::import_from_dir) without firing the subtype and field
     /// events: they are returned, to be fired once the enclosing transaction (when this
     /// store runs in a [`corlith_db::Scope`]) has committed.
     pub async fn import_from_dir_deferred(
@@ -564,7 +573,7 @@ impl ConfigStore {
     ) -> Result<(ImportSummary, ImportEvents)> {
         let plan = self.plan(dir).await?;
         let mut tx = self.db.begin_write().await?;
-        crate::bundle::apply_import(&mut tx, &plan).await?;
+        crate::subtype::apply_import(&mut tx, &plan).await?;
         for name in plan.summary.created.iter().chain(&plan.summary.updated) {
             if let Some(data) = plan.incoming.get(name) {
                 write(&mut tx, name, data).await?;
@@ -632,13 +641,13 @@ impl ConfigStore {
             incoming,
             existing,
         };
-        crate::bundle::import_problems(&self.db, &plan, &mut errors).await?;
+        crate::subtype::import_problems(&self.db, &plan, &mut errors).await?;
         errors.into_result()?;
         Ok(plan)
     }
 }
 
-/// The bundle and field events of an applied import, not yet fired
+/// The subtype and field events of an applied import, not yet fired
 /// ([`ConfigStore::import_from_dir_deferred`]).
 #[derive(Debug)]
 #[must_use = "fire the events once the import has committed"]
@@ -651,7 +660,7 @@ impl ImportEvents {
     /// Fire the events.
     pub async fn fire(self) {
         if let Some(hooks) = &self.hooks {
-            crate::bundle::import_events(hooks, &self.plan).await;
+            crate::subtype::import_events(hooks, &self.plan).await;
         }
     }
 }
@@ -709,7 +718,7 @@ mod tests {
 
     #[test]
     fn config_names_are_dotted_machine_names() {
-        for name in ["system", "bundle.content.article", "a.b_2.c"] {
+        for name in ["system", "subtype.content.article", "a.b_2.c"] {
             assert!(validate_config_name(name).is_ok(), "{name}");
         }
         for name in [

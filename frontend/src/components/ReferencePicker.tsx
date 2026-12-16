@@ -10,9 +10,9 @@ export const REFERENCE_SEARCH_URL = "/admin/references";
 export const SEARCH_DELAY = 250;
 
 export interface ReferencePickerProps {
-  /** Target entity type and allowed bundles (from the field settings). */
+  /** Target entity type and allowed subtypes (from the field settings). */
   targetType: string;
-  targetBundles: readonly string[];
+  targetSubtypes: readonly string[];
   /** The referenced entity id, or "" for none. */
   value: string;
   onChange: (value: string) => void;
@@ -20,10 +20,10 @@ export interface ReferencePickerProps {
 }
 
 /** `/admin/references?…` for a title search, or to label known ids. */
-export function referenceSearchUrl(targetType: string, bundles: readonly string[], query: { q?: string; ids?: string[] }) {
+export function referenceSearchUrl(targetType: string, subtypes: readonly string[], query: { q?: string; ids?: string[] }) {
   const params = new URLSearchParams({ type: targetType });
-  if (bundles.length > 0) {
-    params.set("bundles", bundles.join(","));
+  if (subtypes.length > 0) {
+    params.set("subtypes", subtypes.join(","));
   }
   if (query.ids !== undefined) {
     params.set("ids", query.ids.join(","));
@@ -50,18 +50,18 @@ export async function fetchCandidates(url: string, signal?: AbortSignal): Promis
 type Status = "idle" | "searching" | "done" | "failed";
 
 /**
- * Pick the referenced entity by searching titles within the allowed type and bundles.
+ * Pick the referenced entity by searching titles within the allowed type and subtypes.
  * Only entities the user may view are offered (the server restricts the search like
  * every list). The current value is shown by title once resolved.
  */
-export function ReferencePicker({ targetType, targetBundles, value, onChange, control }: ReferencePickerProps) {
+export function ReferencePicker({ targetType, targetSubtypes, value, onChange, control }: ReferencePickerProps) {
   const t = useT();
   const [query, setQuery] = useState("");
   const [results, setResults] = useState<ReferenceCandidate[]>([]);
   const [status, setStatus] = useState<Status>("idle");
   const [selected, setSelected] = useState<ReferenceCandidate | null>(null);
-  const bundlesKey = targetBundles.join(",");
-  const bundles = useMemo(() => (bundlesKey === "" ? [] : bundlesKey.split(",")), [bundlesKey]);
+  const subtypesKey = targetSubtypes.join(",");
+  const subtypes = useMemo(() => (subtypesKey === "" ? [] : subtypesKey.split(",")), [subtypesKey]);
   const term = query.trim();
 
   // Label the current value.
@@ -70,7 +70,7 @@ export function ReferencePicker({ targetType, targetBundles, value, onChange, co
       return;
     }
     const controller = new AbortController();
-    void fetchCandidates(referenceSearchUrl(targetType, bundles, { ids: [value] }), controller.signal).then(
+    void fetchCandidates(referenceSearchUrl(targetType, subtypes, { ids: [value] }), controller.signal).then(
       (found) => {
         if (!controller.signal.aborted) {
           setSelected(found?.find((candidate) => candidate.id === value) ?? null);
@@ -80,7 +80,7 @@ export function ReferencePicker({ targetType, targetBundles, value, onChange, co
     return () => {
       controller.abort();
     };
-  }, [value, selected, targetType, bundles]);
+  }, [value, selected, targetType, subtypes]);
 
   // Search after a pause in typing; a newer search cancels the older one.
   useEffect(() => {
@@ -90,7 +90,7 @@ export function ReferencePicker({ targetType, targetBundles, value, onChange, co
     const controller = new AbortController();
     const timer = setTimeout(() => {
       setStatus("searching");
-      void fetchCandidates(referenceSearchUrl(targetType, bundles, { q: term }), controller.signal).then(
+      void fetchCandidates(referenceSearchUrl(targetType, subtypes, { q: term }), controller.signal).then(
         (found) => {
           if (controller.signal.aborted) {
             return;
@@ -104,7 +104,7 @@ export function ReferencePicker({ targetType, targetBundles, value, onChange, co
       clearTimeout(timer);
       controller.abort();
     };
-  }, [term, targetType, bundles]);
+  }, [term, targetType, subtypes]);
 
   // `required` stays off the search box: the value, not the search text, is required.
   const searchControl = {
@@ -175,7 +175,7 @@ export function ReferencePicker({ targetType, targetBundles, value, onChange, co
               {candidate.title}
             </Button>{" "}
             <span className="reference-picker__meta">
-              {candidate.bundle}
+              {candidate.subtype}
               {candidate.published ? "" : ` · ${t("admin-editor-reference-unpublished")}`}
             </span>
           </li>

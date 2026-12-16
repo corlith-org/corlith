@@ -15,7 +15,7 @@
 //!   scheduler, the producers minted per module, and the kernel's own schedules.
 //! * [`pages`]: the application's cache (`corlith-cache`): tag invalidation, the cache of the
 //!   public site's pages and the HTTP policy derived from it.
-//! * [`bundle_rename`]: renaming a bundle with its permissions and role grants.
+//! * [`subtype_rename`]: renaming a subtype with its permissions and role grants.
 //! * [`KernelHost`]: plugins' bridge to entities, config, key/value and HTTP.
 //! * [`Plugins`]: the plugin manager, rebuilt when another process changes plugin state.
 //! * [`governance`]: user, role and grant changes under a site-wide lock, with the
@@ -59,7 +59,6 @@ pub mod api;
 mod app;
 pub mod assistant;
 pub mod body_limit;
-pub mod bundle_rename;
 pub mod cards;
 pub mod client;
 pub mod composition;
@@ -91,6 +90,7 @@ pub mod shared;
 pub mod ssr;
 pub mod stages;
 pub mod step_up;
+pub mod subtype_rename;
 pub mod system;
 pub mod terms;
 pub mod text;

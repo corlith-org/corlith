@@ -23,7 +23,7 @@ pub const MAX_TOKENS: usize = 32;
 pub enum Token {
     /// The item's title.
     Title,
-    /// The machine name of its content type (bundle).
+    /// The machine name of its content type (subtype).
     Type,
     /// The label of its content type.
     TypeLabel,
@@ -144,8 +144,8 @@ pub struct Pattern {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TokenValues {
     pub title: String,
-    pub bundle: String,
-    pub bundle_label: String,
+    pub subtype: String,
+    pub subtype_label: String,
     pub id: String,
     pub created: DateTime<Utc>,
     pub site: String,
@@ -155,8 +155,8 @@ impl TokenValues {
     fn get(&self, token: Token) -> String {
         match token {
             Token::Title => self.title.clone(),
-            Token::Type => self.bundle.clone(),
-            Token::TypeLabel => self.bundle_label.clone(),
+            Token::Type => self.subtype.clone(),
+            Token::TypeLabel => self.subtype_label.clone(),
             Token::Id => self.id.clone(),
             Token::CreatedDate => self.created.format("%Y-%m-%d").to_string(),
             Token::CreatedYear => self.created.format("%Y").to_string(),
@@ -282,8 +282,8 @@ mod tests {
     fn values() -> TokenValues {
         TokenValues {
             title: "Hello {id} World".into(),
-            bundle: "article".into(),
-            bundle_label: "Article".into(),
+            subtype: "article".into(),
+            subtype_label: "Article".into(),
             id: "0193".into(),
             created: DateTime::parse_from_rfc3339("2026-03-04T05:06:07Z")
                 .expect("date")

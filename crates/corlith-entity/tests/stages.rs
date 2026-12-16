@@ -7,23 +7,23 @@ use common::{bare, name};
 use corlith_core::{Error, handler_fn};
 use corlith_db::Db;
 use corlith_entity::{
-    Bundle, EntityData, EntityQuery, FieldDefinition, NewEntity, Restriction, RevisionMeta,
+    EntityData, EntityQuery, FieldDefinition, NewEntity, Restriction, RevisionMeta, Subtype,
 };
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
 
 async fn fixture(db: Db) -> common::Fixture {
     let f = bare(db).await;
-    f.bundles
+    f.subtypes
         .create(
-            Bundle::new(name("content"), name("page"), "Page").with_field(FieldDefinition::new(
+            Subtype::new(name("content"), name("page"), "Page").with_field(FieldDefinition::new(
                 name("body"),
                 "Body",
                 name("text"),
             )),
         )
         .await
-        .expect("bundle");
+        .expect("subtype");
     f
 }
 

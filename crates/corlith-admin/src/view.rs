@@ -7,7 +7,7 @@ use std::num::NonZeroU32;
 use chrono::{DateTime, Utc};
 use corlith_auth::User;
 use corlith_core::{Error, MachineName, Result, ValidationErrors, msg};
-use corlith_entity::{Bundle, Cardinality, Entity, FieldDefinition, Page};
+use corlith_entity::{Cardinality, Entity, FieldDefinition, Page, Subtype};
 use corlith_kernel::AppContext;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -61,9 +61,9 @@ fn single() -> Option<u32> {
     Some(1)
 }
 
-/// `Bundle`.
+/// `Subtype`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct BundleView {
+pub struct SubtypeView {
     #[serde(default)]
     pub entity_type: String,
     #[serde(default)]
@@ -97,26 +97,26 @@ impl From<&FieldDefinition> for FieldView {
     }
 }
 
-impl From<&Bundle> for BundleView {
-    fn from(bundle: &Bundle) -> Self {
+impl From<&Subtype> for SubtypeView {
+    fn from(subtype: &Subtype) -> Self {
         Self {
-            entity_type: bundle.entity_type.to_string(),
-            name: bundle.name.to_string(),
-            label: bundle.label.clone(),
-            description: bundle.description.clone(),
-            fields: bundle.fields.iter().map(FieldView::from).collect(),
+            entity_type: subtype.entity_type.to_string(),
+            name: subtype.name.to_string(),
+            label: subtype.label.clone(),
+            description: subtype.description.clone(),
+            fields: subtype.fields.iter().map(FieldView::from).collect(),
         }
     }
 }
 
-pub fn bundle_views(bundles: &[Bundle]) -> Vec<BundleView> {
-    bundles.iter().map(BundleView::from).collect()
+pub fn subtype_views(subtypes: &[Subtype]) -> Vec<SubtypeView> {
+    subtypes.iter().map(SubtypeView::from).collect()
 }
 
-impl BundleView {
-    /// The bundle this form input describes, for `entity_type` and `name` (taken from the
+impl SubtypeView {
+    /// The subtype this form input describes, for `entity_type` and `name` (taken from the
     /// route, not the body). Field problems are keyed `fields.<index>.<prop>`.
-    pub fn into_bundle(self, entity_type: MachineName, name: &str) -> Result<Bundle> {
+    pub fn into_subtype(self, entity_type: MachineName, name: &str) -> Result<Subtype> {
         let mut errors = ValidationErrors::new();
         let name = MachineName::new(name.trim()).map_err(|_| {
             errors.add("name", msg!("admin-display-name-invalid"));
@@ -163,10 +163,10 @@ impl BundleView {
         }
         match (name, errors.is_empty()) {
             (Ok(name), true) => {
-                let mut bundle = Bundle::new(entity_type, name, self.label);
-                bundle.description = self.description;
-                bundle.fields = fields;
-                Ok(bundle)
+                let mut subtype = Subtype::new(entity_type, name, self.label);
+                subtype.description = self.description;
+                subtype.fields = fields;
+                Ok(subtype)
             }
             _ => Err(errors.into()),
         }
@@ -195,15 +195,15 @@ pub fn rekey(error: Error, map: impl Fn(&str, &str) -> (String, String)) -> Erro
     }
 }
 
-/// Bundle store errors are keyed by field name (`fields.body.label`); the form keys
+/// Subtype store errors are keyed by field name (`fields.body.label`); the form keys
 /// fields by position (`fields.0.label`, and a duplicate name as `fields.<i>.name`).
-pub fn bundle_errors(error: Error, bundle: &Bundle) -> Error {
+pub fn subtype_errors(error: Error, subtype: &Subtype) -> Error {
     rekey(error, |field, message| {
         let Some(rest) = field.strip_prefix("fields.") else {
             return (field.to_owned(), message.to_owned());
         };
         let (name, prop) = rest.split_once('.').unwrap_or((rest, "name"));
-        match bundle.fields.iter().rposition(|f| f.name.as_str() == name) {
+        match subtype.fields.iter().rposition(|f| f.name.as_str() == name) {
             Some(index) => (format!("fields.{index}.{prop}"), message.to_owned()),
             None => (field.to_owned(), message.to_owned()),
         }
@@ -231,7 +231,7 @@ pub fn entity_errors(error: Error) -> Error {
 pub struct EntitySummary {
     pub id: Uuid,
     pub entity_type: String,
-    pub bundle: String,
+    pub subtype: String,
     pub title: String,
     pub published: bool,
     /// Owner username (admin pages); on public pages the author's byline name or nothing
@@ -277,7 +277,7 @@ fn summary(entity: &Entity, owners: &BTreeMap<Uuid, String>) -> EntitySummary {
     EntitySummary {
         id: entity.id,
         entity_type: entity.entity_type.to_string(),
-        bundle: entity.bundle.to_string(),
+        subtype: entity.subtype.to_string(),
         title: entity.title.clone(),
         published: entity.status,
         owner: entity.owner_id.and_then(|id| owners.get(&id).cloned()),
@@ -388,8 +388,8 @@ mod tests {
     }
 
     #[test]
-    fn bundle_round_trips_through_the_view() {
-        let bundle = Bundle::new(name("content"), name("article"), "Article")
+    fn subtype_round_trips_through_the_view() {
+        let subtype = Subtype::new(name("content"), name("article"), "Article")
             .with_field(
                 FieldDefinition::new(name("tags"), "Tags", name("text"))
                     .cardinality(Cardinality::Unlimited)
@@ -400,19 +400,21 @@ mod tests {
                 "Body",
                 name("long_text"),
             ));
-        let view = BundleView::from(&bundle);
+        let view = SubtypeView::from(&subtype);
         let json = serde_json::to_value(&view).expect("json");
         assert_eq!(json["fields"][0]["cardinality"], Value::Null);
         assert_eq!(json["fields"][1]["cardinality"], json!(1));
         assert_eq!(json["fields"][1]["settings"], json!({}));
         assert_eq!(json["fields"][1]["description"], json!(""));
-        let back = view.into_bundle(name("content"), "article").expect("valid");
-        assert_eq!(back, bundle);
+        let back = view
+            .into_subtype(name("content"), "article")
+            .expect("valid");
+        assert_eq!(back, subtype);
     }
 
     #[test]
     fn invalid_input_is_keyed_by_index() {
-        let view: BundleView = serde_json::from_value(json!({
+        let view: SubtypeView = serde_json::from_value(json!({
             "label": "X",
             "fields": [
                 { "name": "Bad", "label": "B", "field_type": "text" },
@@ -421,7 +423,7 @@ mod tests {
         }))
         .expect("de");
         let Error::Validation(errors) = view
-            .into_bundle(name("content"), "Bad Name")
+            .into_subtype(name("content"), "Bad Name")
             .expect_err("invalid")
         else {
             panic!("validation expected")
@@ -439,7 +441,7 @@ mod tests {
 
     #[test]
     fn leaf_errors_are_rekeyed() {
-        let bundle = Bundle::new(name("content"), name("a"), "A")
+        let subtype = Subtype::new(name("content"), name("a"), "A")
             .with_field(FieldDefinition::new(name("x"), "", name("text")))
             .with_field(FieldDefinition::new(name("x"), "X", name("text")));
         let mut errors = ValidationErrors::new();
@@ -448,7 +450,7 @@ mod tests {
             .add("fields.x", "duplicate field name")
             .add("label", "is required")
             .add("fields.gone", "?");
-        let Error::Validation(rekeyed) = bundle_errors(errors.into(), &bundle) else {
+        let Error::Validation(rekeyed) = subtype_errors(errors.into(), &subtype) else {
             panic!("validation expected")
         };
         assert_eq!(rekeyed.get("fields.1.label"), ["is required"]);

@@ -6,17 +6,17 @@ use common::{Fixture, bare, name};
 use corlith_core::handler_fn;
 use corlith_db::Db;
 use corlith_entity::{
-    Bundle, Condition, Entity, EntityData, EntityQuery, FieldDefinition, FieldRestriction,
-    NewEntity, Quantifier, Restriction, RevisionMeta,
+    Condition, Entity, EntityData, EntityQuery, FieldDefinition, FieldRestriction, NewEntity,
+    Quantifier, Restriction, RevisionMeta, Subtype,
 };
 use serde_json::{Value, json};
 
 /// `content.story`: per-language `summary`, shared `audience`.
 async fn stories(db: Db) -> Fixture {
     let f = bare(db).await;
-    f.bundles
+    f.subtypes
         .create(
-            Bundle::new(name("content"), name("story"), "Story")
+            Subtype::new(name("content"), name("story"), "Story")
                 .with_field(
                     FieldDefinition::new(name("summary"), "Summary", name("text"))
                         .per_language(true),
@@ -28,7 +28,7 @@ async fn stories(db: Db) -> Fixture {
                 )),
         )
         .await
-        .expect("bundle");
+        .expect("subtype");
     f
 }
 
@@ -54,7 +54,7 @@ async fn translate(f: &Fixture, of: &Entity) -> Entity {
         .create(
             NewEntity::new(
                 of.entity_type.clone(),
-                of.bundle.clone(),
+                of.subtype.clone(),
                 EntityData::new("Bonjour").published(true).langcode("fr"),
             )
             .translating(of.id),

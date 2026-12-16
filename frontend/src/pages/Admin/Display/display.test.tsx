@@ -1,14 +1,14 @@
 import { screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
-import { bundle, field } from "../../../test/fixtures";
+import { subtype, field } from "../../../test/fixtures";
 import { renderPage, spyVisits, visit } from "../../../test/harness";
 import type { DisplayEntryFormProps, DisplayIndexProps, DisplayPresentationProps } from "../../../types/contract";
 import DisplayEntryForm from "./EntryForm";
 import DisplayIndex from "./Index";
 import DisplayPresentation from "./Presentation";
 
-const BUNDLE = bundle({
+const SUBTYPE = subtype({
   fields: [
     field({ name: "body", label: "Body", field_type: "long_text" }),
     field({ name: "rating", label: "Rating", field_type: "integer" }),
@@ -18,7 +18,7 @@ const BUNDLE = bundle({
 
 function presentationProps(overrides: Partial<DisplayPresentationProps> = {}): DisplayPresentationProps {
   return {
-    bundle: BUNDLE,
+    subtype: SUBTYPE,
     document: {
       name: "full",
       label: "Full page",
@@ -43,7 +43,7 @@ function presentationProps(overrides: Partial<DisplayPresentationProps> = {}): D
 
 describe("Admin/Display/Index", () => {
   const props: DisplayIndexProps = {
-    bundle: BUNDLE,
+    subtype: SUBTYPE,
     presentations: [
       { name: "full", customised: true },
       { name: "summary", customised: false },
@@ -104,7 +104,7 @@ describe("Admin/Display/Presentation", () => {
 
 describe("Admin/Display/EntryForm", () => {
   const props: DisplayEntryFormProps = {
-    bundle: BUNDLE,
+    subtype: SUBTYPE,
     document: {
       name: "default",
       label: "Default",

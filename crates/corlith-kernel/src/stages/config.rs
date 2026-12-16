@@ -23,7 +23,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use corlith_core::{Error, MachineName, Result, Text, ValidationErrors, msg};
 use corlith_db::Db;
 use corlith_db::sea_query::{Expr, ExprTrait, Query};
-use corlith_entity::Bundle;
+use corlith_entity::Subtype;
 use serde_json::{Value, json};
 
 use super::{
@@ -33,16 +33,16 @@ use super::{
 use crate::context::AppContext;
 use crate::governance::{Actor, GovernanceLock, Target as AuditTarget};
 
-/// Whether an item of `bundles` is in stage `stage` (current or pending).
-async fn stage_in_use(db: &Db, bundles: &[MachineName], stage: &str) -> Result<bool> {
-    if bundles.is_empty() {
+/// Whether an item of `subtypes` is in stage `stage` (current or pending).
+async fn stage_in_use(db: &Db, subtypes: &[MachineName], stage: &str) -> Result<bool> {
+    if subtypes.is_empty() {
         return Ok(false);
     }
     let select = Query::select()
         .expr(Expr::val(1))
         .from("entities")
         .and_where(Expr::col("entity_type").eq(STAGED_TYPE))
-        .and_where(Expr::col("bundle").is_in(bundles.iter().map(MachineName::as_str)))
+        .and_where(Expr::col("subtype").is_in(subtypes.iter().map(MachineName::as_str)))
         .and_where(
             Expr::col("stage")
                 .eq(stage)
@@ -53,13 +53,13 @@ async fn stage_in_use(db: &Db, bundles: &[MachineName], stage: &str) -> Result<b
     Ok(db.fetch_optional::<(i32,)>(&select).await?.is_some())
 }
 
-/// Whether an item of `bundle` has a pending version.
-async fn has_pending(db: &Db, bundle: &MachineName) -> Result<bool> {
+/// Whether an item of `subtype` has a pending version.
+async fn has_pending(db: &Db, subtype: &MachineName) -> Result<bool> {
     let select = Query::select()
         .expr(Expr::val(1))
         .from("entities")
         .and_where(Expr::col("entity_type").eq(STAGED_TYPE))
-        .and_where(Expr::col("bundle").eq(bundle.as_str()))
+        .and_where(Expr::col("subtype").eq(subtype.as_str()))
         .and_where(Expr::col("pending_revision_id").is_not_null())
         .limit(1)
         .to_owned();
@@ -84,7 +84,7 @@ async fn change_problems(
             Some(kept) if kept.live != stage.live => msg!("kernel-stages-in-use-live-changed"),
             Some(_) => continue,
         };
-        if stage_in_use(db, &before.bundles, stage.name.as_str()).await? {
+        if stage_in_use(db, &before.subtypes, stage.name.as_str()).await? {
             errors.add(
                 "stages",
                 msg!(
@@ -95,42 +95,45 @@ async fn change_problems(
             );
         }
     }
-    for bundle in &before.bundles {
-        let kept = after.is_some_and(|after| after.bundles.contains(bundle));
-        if !kept && has_pending(db, bundle).await? {
+    for subtype in &before.subtypes {
+        let kept = after.is_some_and(|after| after.subtypes.contains(subtype));
+        if !kept && has_pending(db, subtype).await? {
             errors.add(
-                "bundles",
-                msg!("kernel-stages-pending-items", bundle = bundle.as_str()),
+                "subtypes",
+                msg!("kernel-stages-pending-items", subtype = subtype.as_str()),
             );
         }
     }
     Ok(errors)
 }
 
-/// The problems of `set` against the site: its content types exist (`bundle_exists`) and no
+/// The problems of `set` against the site: its content types exist (`subtype_exists`) and no
 /// other of `sets` covers one of them.
 fn site_problems(
     set: &StageSet,
     sets: &[StageSet],
-    bundle_exists: impl Fn(&MachineName) -> bool,
+    subtype_exists: impl Fn(&MachineName) -> bool,
 ) -> ValidationErrors {
     let mut errors = set.problems();
-    for bundle in &set.bundles {
-        if !bundle_exists(bundle) {
+    for subtype in &set.subtypes {
+        if !subtype_exists(subtype) {
             errors.add(
-                "bundles",
-                msg!("kernel-stages-not-a-content-type", bundle = bundle.as_str()),
+                "subtypes",
+                msg!(
+                    "kernel-stages-not-a-content-type",
+                    subtype = subtype.as_str()
+                ),
             );
         }
         if let Some(other) = sets
             .iter()
-            .find(|other| other.name != set.name && other.bundles.contains(bundle))
+            .find(|other| other.name != set.name && other.subtypes.contains(subtype))
         {
             errors.add(
-                "bundles",
+                "subtypes",
                 msg!(
-                    "kernel-stages-bundle-taken",
-                    bundle = bundle.as_str(),
+                    "kernel-stages-subtype-taken",
+                    subtype = subtype.as_str(),
                     set = other.name.as_str()
                 ),
             );
@@ -142,7 +145,7 @@ fn site_problems(
 /// Settle the stages of the items of `set`'s content types (see the module documentation), on
 /// `db` (the gate's transaction).
 async fn settle(db: &Db, set: &StageSet) -> Result<()> {
-    if set.bundles.is_empty() {
+    if set.subtypes.is_empty() {
         return Ok(());
     }
     for published in [true, false] {
@@ -160,7 +163,7 @@ async fn settle(db: &Db, set: &StageSet) -> Result<()> {
                 .table("entities")
                 .value("stage", target.name.as_str())
                 .and_where(Expr::col("entity_type").eq(STAGED_TYPE))
-                .and_where(Expr::col("bundle").is_in(set.bundles.iter().map(MachineName::as_str)))
+                .and_where(Expr::col("subtype").is_in(set.subtypes.iter().map(MachineName::as_str)))
                 .and_where(Expr::col("status").eq(published))
                 .and_where(
                     Expr::col("stage")
@@ -250,16 +253,16 @@ pub async fn save(
             msg!("kernel-stages-too-many-sets", max = MAX_SETS),
         ));
     }
-    let bundles: BTreeSet<MachineName> = ctx
-        .bundles
+    let subtypes: BTreeSet<MachineName> = ctx
+        .subtypes
         .on(lock.db())
         .list(&MachineName::new(STAGED_TYPE)?)
         .await?
         .into_iter()
-        .map(|bundle| bundle.name)
+        .map(|subtype| subtype.name)
         .collect();
     let others: Vec<StageSet> = sets.into_values().collect();
-    let mut errors = site_problems(&set, &others, |bundle| bundles.contains(bundle));
+    let mut errors = site_problems(&set, &others, |subtype| subtypes.contains(subtype));
     merge(
         &mut errors,
         change_problems(&lock.db(), before.as_ref(), Some(&set)).await?,
@@ -350,8 +353,8 @@ pub(crate) async fn check_import(
     let (before, now) = (sets_in(stored), sets_in(after));
     let all: Vec<StageSet> = now.values().cloned().collect();
     let content = MachineName::new(STAGED_TYPE)?;
-    let bundle_exists =
-        |bundle: &MachineName| after.contains_key(&Bundle::config_name(&content, bundle));
+    let subtype_exists =
+        |subtype: &MachineName| after.contains_key(&Subtype::config_name(&content, subtype));
     if now.len() > MAX_SETS {
         errors.add(
             DOCUMENT_PREFIX.trim_end_matches('.'),
@@ -362,7 +365,7 @@ pub(crate) async fn check_import(
     for name in names {
         let (old, new) = (before.get(name), now.get(name));
         let mut problems = match new {
-            Some(set) => site_problems(set, &all, bundle_exists),
+            Some(set) => site_problems(set, &all, subtype_exists),
             None => ValidationErrors::new(),
         };
         merge(&mut problems, change_problems(db, old, new).await?);

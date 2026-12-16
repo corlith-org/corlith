@@ -11,9 +11,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 
-use crate::bundle::Bundle;
 use crate::entity::Entity;
 use crate::field_type::FieldTypeRegistry;
+use crate::subtype::Subtype;
 
 /// Most entities one delete may remove or change through `cascade` and `set_null`
 /// policies (the entity itself included). Larger graphs are refused with a conflict.
@@ -57,7 +57,7 @@ pub struct IndexedReference {
 pub struct Referrer {
     pub source_id: Uuid,
     pub entity_type: MachineName,
-    pub bundle: MachineName,
+    pub subtype: MachineName,
     pub field: MachineName,
     pub delta: u32,
     pub target_id: Uuid,
@@ -66,21 +66,21 @@ pub struct Referrer {
     pub pending: bool,
 }
 
-/// The type and bundle of a stored entity.
+/// The type and subtype of a stored entity.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EntityKind {
     pub entity_type: MachineName,
-    pub bundle: MachineName,
+    pub subtype: MachineName,
 }
 
 /// The index rows for `entity`'s current reference values.
 pub(crate) fn index_rows(
     entity: &Entity,
-    bundle: &Bundle,
+    subtype: &Subtype,
     field_types: &FieldTypeRegistry,
 ) -> Vec<IndexedReference> {
     let mut rows = Vec::new();
-    for definition in &bundle.fields {
+    for definition in &subtype.fields {
         let field_type = field_types.get(definition.field_type.as_str());
         let is_reference = field_type
             .as_ref()
@@ -163,8 +163,8 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::bundle::{Cardinality, FieldDefinition};
     use crate::entity::now;
+    use crate::subtype::{Cardinality, FieldDefinition};
 
     fn name(s: &str) -> MachineName {
         MachineName::new(s).expect("valid")
@@ -190,7 +190,7 @@ mod tests {
     #[test]
     fn index_rows_and_detach() {
         let (a, b) = (Uuid::now_v7(), Uuid::now_v7());
-        let bundle = Bundle::new(name("content"), name("article"), "Article")
+        let subtype = Subtype::new(name("content"), name("article"), "Article")
             .with_field(
                 FieldDefinition::new(name("many"), "Many", name("entity_reference"))
                     .cardinality(Cardinality::Unlimited)
@@ -216,7 +216,7 @@ mod tests {
         let mut entity = Entity {
             id: Uuid::now_v7(),
             entity_type: name("content"),
-            bundle: name("article"),
+            subtype: name("article"),
             title: "t".into(),
             status: false,
             owner_id: None,
@@ -229,7 +229,7 @@ mod tests {
             stage: None,
             pending: None,
         };
-        let rows = index_rows(&entity, &bundle, &FieldTypeRegistry::new());
+        let rows = index_rows(&entity, &subtype, &FieldTypeRegistry::new());
         let summary: Vec<(&str, u32, Uuid)> = rows
             .iter()
             .map(|row| (row.field.as_str(), row.delta, row.target_id))
@@ -282,7 +282,7 @@ mod tests {
                             id,
                             crate::ReferenceTarget {
                                 entity_type: name("content"),
-                                bundles: Vec::new(),
+                                subtypes: Vec::new(),
                             },
                         )
                     })
@@ -299,7 +299,7 @@ mod tests {
         types
             .register("test", std::sync::Arc::new(Holder))
             .expect("registers");
-        let bundle = Bundle::new(name("content"), name("page"), "Page")
+        let subtype = Subtype::new(name("content"), name("page"), "Page")
             .with_field(FieldDefinition::new(name("body"), "Body", name("holder")));
         let Value::Object(fields) =
             json!({ "body": { "refs": [a.to_string(), "junk", b.to_string(), a.to_string()] } })
@@ -309,7 +309,7 @@ mod tests {
         let entity = Entity {
             id: Uuid::now_v7(),
             entity_type: name("content"),
-            bundle: name("page"),
+            subtype: name("page"),
             title: "t".into(),
             status: false,
             owner_id: None,
@@ -322,14 +322,14 @@ mod tests {
             stage: None,
             pending: None,
         };
-        let rows: Vec<(u32, Uuid)> = index_rows(&entity, &bundle, &types)
+        let rows: Vec<(u32, Uuid)> = index_rows(&entity, &subtype, &types)
             .iter()
             .map(|row| (row.delta, row.target_id))
             .collect();
         assert_eq!(rows, [(0, a), (1, b), (2, a)]);
         // A structured type's own settings never carry a delete policy: restrict.
         assert_eq!(
-            OnDelete::from_settings(&bundle.fields[0].settings),
+            OnDelete::from_settings(&subtype.fields[0].settings),
             OnDelete::Restrict
         );
     }

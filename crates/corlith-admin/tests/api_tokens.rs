@@ -6,7 +6,7 @@ mod common;
 
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
-use common::{PASSWORD, app_with, login, page, role, send, user};
+use common::{PASSWORD, app_with, assert_keys, login, page, role, send, user};
 use corlith_http::testing::{TestClient, TestResponse};
 use corlith_kernel::App;
 use corlith_kernel::governance::{AuditQuery, audit_log};
@@ -188,6 +188,11 @@ async fn the_token_page_needs_the_password_shows_the_token_once_and_revokes(db: 
     assert!(
         !scopes.contains(&"content.view_unpublished"),
         "only what she holds"
+    );
+    // Each named as on the permissions page: key, title and declared title (H6).
+    assert_keys(
+        &index.props["scopes"][0],
+        &["id", "title", "declared_title"],
     );
 
     // Without the password, or with a wrong one: no token.

@@ -28,7 +28,7 @@ const OPTIONS: ListingOptions = {
     {
       name: "content",
       label: "Content",
-      bundles: [
+      subtypes: [
         {
           name: "article",
           label: "Article",
@@ -45,7 +45,7 @@ const OPTIONS: ListingOptions = {
         { name: "page", label: "Page", presentations: ["full", "summary"], fields: [] },
       ],
     },
-    { name: "term", label: "Terms", bundles: [{ name: "topics", label: "Topics", presentations: ["full", "summary"], fields: [] }] },
+    { name: "term", label: "Terms", subtypes: [{ name: "topics", label: "Topics", presentations: ["full", "summary"], fields: [] }] },
   ],
   languages: [
     { code: "en", name: "English" },
@@ -60,7 +60,7 @@ const OPTIONS: ListingOptions = {
     { name: "language", operators: ["eq", "in"] },
   ],
   limits: {
-    max_bundles: 10,
+    max_subtypes: 10,
     max_criteria: 30,
     max_depth: 3,
     max_sorts: 3,
@@ -123,7 +123,7 @@ describe("listing helpers", () => {
     expect(listToText("a")).toBe("");
   });
 
-  it("offer fields, presentations and visitor operators of the chosen bundles", () => {
+  it("offer fields, presentations and visitor operators of the chosen subtypes", () => {
     expect(fieldsOf(OPTIONS, "content", ["article", "page"]).map((field) => field.name)).toContain("rating");
     expect(fieldsOf(OPTIONS, "nope", ["article"])).toEqual([]);
     expect(presentationsOf(OPTIONS, "content", ["article", "page"])).toEqual(["full", "summary"]);
@@ -156,9 +156,9 @@ describe("listing helpers", () => {
 describe("Admin/Listings/Index", () => {
   const props: ListingsIndexProps = {
     listings: [
-      { name: "news", label: "News", entity_type: "content", bundles: ["article"], path: "/news", feed: "atom", api: true },
-      { name: "hidden", label: "Hidden", entity_type: "content", bundles: ["page"], path: null, feed: "none", api: false },
-      { name: "rss", label: "Feeds", entity_type: "content", bundles: ["page"], path: "/feeds", feed: "rss", api: false },
+      { name: "news", label: "News", entity_type: "content", subtypes: ["article"], path: "/news", feed: "atom", api: true },
+      { name: "hidden", label: "Hidden", entity_type: "content", subtypes: ["page"], path: null, feed: "none", api: false },
+      { name: "rss", label: "Feeds", entity_type: "content", subtypes: ["page"], path: "/feeds", feed: "rss", api: false },
     ],
     max_listings: 200,
   };
@@ -190,7 +190,7 @@ function sent(visits: ReturnType<typeof spyVisits>): ListingDefinition {
 }
 
 describe("Admin/Listings/Form", () => {
-  it("builds a new listing: bundles, criteria, groups, sorts, visitors, show and page", { timeout: 30_000 }, async () => {
+  it("builds a new listing: subtypes, criteria, groups, sorts, visitors, show and page", { timeout: 30_000 }, async () => {
     vi.spyOn(globalThis, "fetch").mockResolvedValue(json(EMPTY_PREVIEW));
     const visits = spyVisits();
     renderPage(ListingForm, { listing: null, options: OPTIONS });
@@ -298,7 +298,7 @@ describe("Admin/Listings/Form", () => {
       label: "News",
       description: "All the news",
       entity_type: "content",
-      bundles: ["article"],
+      subtypes: ["article"],
       sort: [{ by: "field", field: "rating", descending: true }],
       page_size: 5,
       paging: "pages",
@@ -327,7 +327,7 @@ describe("Admin/Listings/Form", () => {
       ...emptyListing(OPTIONS),
       name: "news",
       label: "News",
-      bundles: ["article"],
+      subtypes: ["article"],
       criteria: {
         match: "any",
         items: [
@@ -372,7 +372,7 @@ describe("Admin/Listings/Form", () => {
     expect(saved.page).toBeUndefined();
     expect(saved.parameter).toBeUndefined();
     expect(saved.entity_type).toBe("term");
-    expect(saved.bundles).toEqual([]);
+    expect(saved.subtypes).toEqual([]);
     expect(saved.show).toEqual({ style: "presentation" });
     expect(saved.criteria.items).toEqual([
       { kind: "condition", on: "title", op: "contains", value: "go" },
@@ -413,8 +413,8 @@ describe("the live preview", () => {
         unavailable: null,
         results: {
           items: [
-            { id: "1", title: "Hello", bundle: "article", published: true, langcode: "en", created_at: "2026-01-01T00:00:00Z", href: "/hello" },
-            { id: "2", title: "Draft", bundle: "article", published: false, langcode: "en", created_at: "2026-01-01T00:00:00Z", href: null },
+            { id: "1", title: "Hello", subtype: "article", published: true, langcode: "en", created_at: "2026-01-01T00:00:00Z", href: "/hello" },
+            { id: "2", title: "Draft", subtype: "article", published: false, langcode: "en", created_at: "2026-01-01T00:00:00Z", href: null },
           ],
           total: 2,
           more: true,
@@ -442,7 +442,7 @@ describe("the live preview", () => {
     vi.useFakeTimers();
     const fetch = vi
       .spyOn(globalThis, "fetch")
-      .mockResolvedValueOnce(json({ problems: { bundles: "name 1 to 10 content types" }, unavailable: null, results: null }))
+      .mockResolvedValueOnce(json({ problems: { subtypes: "name 1 to 10 content types" }, unavailable: null, results: null }))
       .mockResolvedValueOnce(json({ problems: {}, unavailable: "its content types no longer exist", results: null }))
       .mockResolvedValueOnce(json({ problems: {}, unavailable: null, results: { items: [], total: null, more: false, checked: false } }));
     editor();

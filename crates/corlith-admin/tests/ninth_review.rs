@@ -7,21 +7,21 @@ use axum::http::{Method, StatusCode};
 use common::*;
 use corlith_core::handler_fn;
 use corlith_db::Db;
-use corlith_entity::{Bundle, Cardinality, FieldDefinition};
+use corlith_entity::{Cardinality, FieldDefinition, Subtype};
 use corlith_http::testing::TestClient;
 use corlith_kernel::governance::Actor;
 use corlith_kernel::ssr::testing::FakeRenderService;
 use corlith_kernel::{App, AppContext};
 use serde_json::{Value, json};
 
-/// A `note` bundle with a single-valued formatted-text `body` and a multi-valued `extra`.
+/// A `note` subtype with a single-valued formatted-text `body` and a multi-valued `extra`.
 async fn notes(ctx: &AppContext) {
     let extra = FieldDefinition::new(name("extra"), "Extra", name("formatted_text"))
         .cardinality(Cardinality::Unlimited);
     ctx.entity_access
-        .create_bundle(
+        .create_subtype(
             &Actor::operator(),
-            Bundle::new(name("content"), name("note"), "Note")
+            Subtype::new(name("content"), name("note"), "Note")
                 .with_field(FieldDefinition::new(
                     name("body"),
                     "Body",
@@ -30,7 +30,7 @@ async fn notes(ctx: &AppContext) {
                 .with_field(extra),
         )
         .await
-        .expect("bundle");
+        .expect("subtype");
 }
 
 async fn create_note(client: &mut TestClient, title: &str) {

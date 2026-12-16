@@ -13,7 +13,7 @@ use axum::http::{Method, StatusCode};
 use common::*;
 use corlith_auth::{Secret, time_step};
 use corlith_db::Db;
-use corlith_entity::{Bundle, Entity, FieldDefinition};
+use corlith_entity::{Entity, FieldDefinition, Subtype};
 use corlith_http::testing::{TestClient, TestResponse};
 use corlith_jobs::testing::InlineRunner;
 use corlith_kernel::governance::{self, Actor};
@@ -46,7 +46,7 @@ fn editorial() -> Value {
             { "name": "retire", "label": "Retire", "from": ["published"], "to": "retired",
               "note_required": true }
         ],
-        "bundles": ["report"]
+        "subtypes": ["report"]
     })
 }
 
@@ -64,14 +64,14 @@ async fn site(ctx: &AppContext) {
         .await
         .expect("languages");
     ctx.entity_access
-        .create_bundle(
+        .create_subtype(
             &Actor::operator(),
-            Bundle::new(name("content"), name("report"), "Report").with_field(
+            Subtype::new(name("content"), name("report"), "Report").with_field(
                 FieldDefinition::new(name("body"), "Body", name("text")).per_language(true),
             ),
         )
         .await
-        .expect("bundle");
+        .expect("subtype");
     let set: StageSet = serde_json::from_value(editorial()).expect("set");
     stages::config::save(ctx, &Actor::operator(), set, true)
         .await
@@ -547,7 +547,7 @@ async fn the_search_page_keeps_its_address(db: Db) {
     site(ctx).await;
     for path in ["/search", "/search/more"] {
         let listing: corlith_listing::Listing = serde_json::from_value(json!({
-            "name": "found", "label": "Found", "entity_type": "content", "bundles": ["report"],
+            "name": "found", "label": "Found", "entity_type": "content", "subtypes": ["report"],
             "page": { "path": path, "title": "Found" },
         }))
         .expect("a listing");
@@ -697,7 +697,7 @@ async fn stored_events_hold_no_second_step_codes_or_continuations(db: Db) {
         corlith_core::handler_fn(|_payload: Value| async move { Ok(json!({ "allowed": true })) }),
     );
     let listing: corlith_listing::Listing = serde_json::from_value(json!({
-        "name": "items", "label": "Items", "entity_type": "content", "bundles": ["report"],
+        "name": "items", "label": "Items", "entity_type": "content", "subtypes": ["report"],
         "page_size": 10, "sort": [{ "by": "title" }], "api": true,
         "page": { "path": "/items", "title": "Items" },
     }))

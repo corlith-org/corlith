@@ -15,13 +15,13 @@ fn name(value: &str) -> MachineName {
     MachineName::new(value).expect("name")
 }
 
-fn document(id: Uuid, bundle: &str, langcode: &str, title: &str, body: &str) -> Document {
+fn document(id: Uuid, subtype: &str, langcode: &str, title: &str, body: &str) -> Document {
     Document::new(
         Source {
             entity_id: id,
             item_id: id,
             entity_type: name("content"),
-            bundle: name(bundle),
+            subtype: name(subtype),
             langcode: langcode.to_owned(),
             revision_id: id,
             source_revision: None,
@@ -103,7 +103,7 @@ async fn semantics(db: &Db, index: &dyn SearchIndex) {
     }
     let en = vec!["en".to_owned()];
     let set = |ids: &[Uuid]| ids.iter().copied().collect::<BTreeSet<_>>();
-    // Every term must start a word; anywhere in title or body for open bundles.
+    // Every term must start a word; anywhere in title or body for open subtypes.
     assert_eq!(
         proposed(db, index, "garden", Some(&en), &["article", "page"], &[]).await,
         set(&[a, b, c])
@@ -130,7 +130,7 @@ async fn semantics(db: &Db, index: &dyn SearchIndex) {
             .await
             .is_empty()
     );
-    // Title-only bundles are matched on their title alone.
+    // Title-only subtypes are matched on their title alone.
     assert!(
         proposed(db, index, "orchids", Some(&en), &["article"], &["page"])
             .await
@@ -140,7 +140,7 @@ async fn semantics(db: &Db, index: &dyn SearchIndex) {
         proposed(db, index, "secret", Some(&en), &["article"], &["page"]).await,
         set(&[c])
     );
-    // Bundles outside the scope and other languages are not proposed.
+    // Subtypes outside the scope and other languages are not proposed.
     assert_eq!(
         proposed(db, index, "garden", Some(&en), &["article"], &[]).await,
         set(&[a, b])

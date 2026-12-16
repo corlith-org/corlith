@@ -25,7 +25,7 @@ Dependencies point downward only.
 |---|---|
 | `corlith-core` | `Error`/`Result`, `Settings`, `MachineName`, `ValidationErrors`, `HookBus`, `PermissionRegistry`, brand constants. No I/O. |
 | `corlith-db` | `Db`/`Tx` over Postgres, MySQL/MariaDB and SQLite, `sqlx` → `Error` mapping (`.storage()`), the schema DSL and migrator, per-provider `Migration`s. |
-| `corlith-entity` | Entity types, bundles, field types and definitions, validation, revisions, storage, queries, key/value config store. |
+| `corlith-entity` | Entity types, subtypes, field types and definitions, validation, revisions, storage, queries, key/value config store. |
 | `corlith-auth` | Users, roles, role↔permission grants, password hashing, `Principal`, access checks. |
 | `corlith-http` | axum glue: Inertia protocol adapter, Vite asset tags, sessions, CSRF, flash messages, `Error` → response. |
 | `corlith-plugin` | Plugin manifest, package format + signature verification, wasmtime sandbox, capability broker. Talks to the rest of the system only through the `Host` trait. |
@@ -38,7 +38,7 @@ Dependencies point downward only.
 | `corlith-display` | Presentations and entry forms: the presenter and input registry with typed settings, the documents and their checks, render trees, and the strict checks of `present` / `prepare_form` hook replies (wired by the kernel's `display` module; term sets by its `terms` module). |
 | `corlith-composition` | Compositions: the `composition` field type (a bounded, typed tree of parts stored as data, never markup), the part kind registry with typed settings, the strict checks, and the `composition` presenter and `composer` input (wired by the kernel's `composition` module; working copies, preview and scheduling by its `editorial` module). |
 | `corlith-theme` | Themes: the declarative `[theme]` section of a theme package's manifest, the allow-list CSS filter (parse, check, scope, re-serialise), the checks of a theme's files, typed theme settings with WCAG contrast checks, placements (pieces in zones, visibility conditions, plugin piece replies) and the fixed zone, arrangement and page-kind vocabulary. Pure (wired by the kernel's `themes` module). |
-| `corlith-listing` | Listings: the definition (`listing.<name>`) with its checks alone and against bundles, criteria and sorts compiled into `corlith_entity` restrictions and sort keys, visitor input read from an allow-list, the address parameter, Atom and RSS feeds. Pure (wired by the kernel's `listings` module). |
+| `corlith-listing` | Listings: the definition (`listing.<name>`) with its checks alone and against subtypes, criteria and sorts compiled into `corlith_entity` restrictions and sort keys, visitor input read from an allow-list, the address parameter, Atom and RSS feeds. Pure (wired by the kernel's `listings` module). |
 | `corlith-search` | Site search: folding text into words and a query into terms (bounded, letters and digits only), bounded index documents, the `SearchIndex` trait with each database's own full-text facility and a bounded term table of its own, the check, score and snippet of a result from visible text, the search settings and the schema (wired by the kernel's `search` module). |
 | `corlith-api` | The web API's logic: the operation table (routes and the OpenAPI document are both built from it), the error envelope, strict bodies, list queries and cursors, resource shapes, API token text, digests and scope narrowing, CORS and rate-limit rules (wired by the kernel's `api` module). |
 | `corlith` (bin, `crates/corlith-cli`) | `serve`, `healthcheck`, `migrate`, `user`, `role`, `plugin`, `config`, `ai`, `audit`, `db`, `jobs`, `cache`, `mail`, `api`, `theme`, `search` commands (the `Command` enum in `crates/corlith-cli/src/lib.rs` is the list). |
@@ -70,15 +70,16 @@ Outside the Cargo workspace: `sdk/` (guest-side plugin SDK, targets `wasm32-wasi
 
 | Term | Meaning |
 |---|---|
-| **entity type**, **bundle** | A kind of item (`content`, `term`, …) and its subtypes, each with its fields. |
-| **presentation** | A named way of showing the items of one bundle: which fields, in what order, through which presenter, where labels go, in which sections. `full` (an item's own page) and `summary` (listings) always exist. |
+| **entity type**, **subtype** | A kind of item (`content`, `term`, …) and its subtypes, each with its fields. |
+| *bundle* (former name) | Security reviews written before 2026-12-16 (`docs/security/reviews/`) call a subtype a "bundle"; the term was renamed and the reviews are kept as written. |
+| **presentation** | A named way of showing the items of one subtype: which fields, in what order, through which presenter, where labels go, in which sections. `full` (an item's own page) and `summary` (listings) always exist. |
 | **presenter** | What turns one field value into render tree nodes (`plain`, `formatted`, `formatted_summary`, `number`, `yes_no`, `date_time`, `link`, `email_link`, `reference_label`, `image`, `file_link`, `code`), with typed settings. |
-| **entry form** | A named way of editing the items of one bundle: which fields are offered, in what order, through which input; it can only make validation stricter. `default` always exists. |
+| **entry form** | A named way of editing the items of one subtype: which fields are offered, in what order, through which input; it can only make validation stricter. `default` always exists. |
 | **input** | The control that edits one field (`text_line`, `text_area`, `formatted_editor`, `number`, `checkbox`, `date_time`, `select`, `radios`, `reference_search`, `term_select`, `term_autocomplete`, `upload`, `json`), with typed settings. |
 | **section** | A labelled group of fields within a presentation or entry form. |
 | **render tree** | What a presentation yields for one item and viewer: fields and sections of a fixed set of node kinds, no markup. |
 | **field access** | Which fields of an item a viewer may see (`view_fields` hooks); applied before anything is built from the item. |
-| **term set**, **term** | A bundle of the `term` entity type, and its items: classification ("topics", "regions"), a bounded tree. |
+| **term set**, **term** | A subtype of the `term` entity type, and its items: classification ("topics", "regions"), a bounded tree. |
 | **composition** | The value of a `composition` field: an ordered, bounded tree of parts, stored as structured data (never markup). |
 | **part**, **part kind** | One unit of a composition (`paragraph`, `heading`, `list`, `quote`, `code`, `separator`, `image`, `file`, `embed`, `table`, and the containers `columns` and `group`), and the registered kinds with their typed settings. |
 | **run** | A span of inline text in a part: plain text with marks (`strong`, `emphasis`, `code`) and an optional checked link. |
@@ -110,7 +111,7 @@ Outside the Cargo workspace: `sdk/` (guest-side plugin SDK, targets `wasm32-wasi
 | **search**, **search term** | Finding items by the words of their text: a visitor's query is cut into **terms** (words of three or more letters or digits, folded: case and accents do not matter), and a result holds every term as the start of one of its words. |
 | **search index**, **index document** | What is kept to find items quickly: per entity row (an original or a translation) the bounded plain text of its title and of the fields the **search settings** name, and its words. It only proposes rows; a result is decided on what the searcher may see. |
 | **snippet** | A short quote of a result's visible text around its first hit, the words holding a term marked; plain text, never markup. |
-| **title-only bundle** | A content type with field access or load handlers: it is indexed and matched by its title alone, so a field some viewer may not see never decides a result. |
+| **title-only subtype** | A content type with field access or load handlers: it is indexed and matched by its title alone, so a field some viewer may not see never decides a result. |
 | **operational event** | A record of something operators should know — a warning, an error, a failed job or mail, a plugin fault, a throttled sign-in — kept redacted and bounded for the **events page**. Not an authority change: those are the **audit log**'s. |
 | **two-step sign-in** | Signing in with a password and then a code: from an **authenticator** (an app holding a per-account secret, RFC 6238 codes) or a **recovery code** (one of ten one-time codes shown when the authenticator is set up). A role can **require** it of its members. |
 | **stage set**, **stage** | Configuration (`stage_set.<name>`) for content types: the stages an item passes through before and after it is public, each **live** (its items are published) or not. |
@@ -122,7 +123,7 @@ Outside the Cargo workspace: `sdk/` (guest-side plugin SDK, targets `wasm32-wasi
 | **catalogue**, **message** | A Project Fluent file of the interface's wording for one language and scope (`server`, `public`, `admin`), and one entry of it: an id (`admin-content-saved`) and its text with placeholders (`{ $title }`). Packages ship catalogues of their own (`pkg-<id>-…`). |
 | **override** | A site's own wording of one message in one language (configuration `interface.overrides.<language>`). |
 | **overlay** | The translation of one configuration document's text members into one language (configuration `config_translation.<language>.<document>`), applied when the document is read for display. |
-| **account card** | The site-defined fields of one account — a display name (its title), a biography, a portrait, links, whatever the site adds — as an entity of type `card` with one bundle of its own, one per account. Never holds anything of the account's authority. |
+| **account card** | The site-defined fields of one account — a display name (its title), a biography, a portrait, links, whatever the site adds — as an entity of type `card` with one subtype of its own, one per account. Never holds anything of the account's authority. |
 | **audience** | Who may see one field of an account card: `own` (the account and people administrators), `administrators` (also people viewers) or `public` (also everyone the card is public to). |
 | **card page** | The public page of an account card (`/cards/<card id>`), only for cards the site made public. |
 | **byline** | How a public page names an item's author: a public account card's display name, linked to its card page, while the site turns bylines on. Never the username. |
@@ -157,7 +158,7 @@ is built from modules. They implement `corlith_kernel::Module`.
   sees and grants them at install time; the host checks them on every import call. Consent
   is bound to the reviewed manifest (`enable_reviewed` checks its digest).
 - **Hooks are gated too** (`corlith_plugin::hook_policy`): every hook has a class. Entity,
-  bundle and field hooks of type `T` need `entity:read:T` to be received and
+  subtype and field hooks of type `T` need `entity:read:T` to be received and
   `entity:write:T` for the reply to alter or veto anything (otherwise the plugin only
   observes); only the scopes naming the type are available to plugins, never the broad
   `entity.<event>` forms. `page.props` is delivered without the visitor's `auth`, `flash`,
@@ -237,7 +238,7 @@ is built from modules. They implement `corlith_kernel::Module`.
 Every change of who may do what — accounts, roles, grants, authority-bearing configuration,
 plugin trust and capability consent (install, stage, approve, reject, enable, disable,
 uninstall, activate, rollback, settings, publisher key revocation) and content structure
-(bundle create, update, rename, delete) — goes through one gate
+(subtype create, update, rename, delete) — goes through one gate
 (`corlith_kernel::governance`): under one site-wide lock, in one transaction with its audit
 record. Granting a plugin a capability confers authority: a non-administrator grants only
 capabilities whose permissions it holds (`governance::plugins::capability_permissions`),
@@ -345,8 +346,8 @@ tables (`two_step_methods`, `two_step_recovery_codes`, `two_step_enrolment_codes
 ## Content model
 
 - An **entity type** (`content`, `term`, `media`, `menu_link`, `block`, and `card` from the
-  kernel's `cards` module: see "Account cards") has **bundles**
-  (`article`, `page`). A bundle has ordered **field definitions**, each of a **field type**
+  kernel's `cards` module: see "Account cards") has **subtypes**
+  (`article`, `page`). A subtype has ordered **field definitions**, each of a **field type**
   (`text`, `long_text`, `formatted_text`, `integer`, `decimal`, `boolean`, `datetime`,
   `email`, `url`, `list`, `entity_reference`, `json`, `file`/`image` from the media
   module and `composition` from the composition module) with settings, `required` and
@@ -358,15 +359,15 @@ tables (`two_step_methods`, `two_step_recovery_codes`, `two_step_enrolment_codes
   `EntityStorage` / `EntityTransaction` traits (`PgEntityStorage` today), so another
   database or a column-per-field backend plugs in without touching the pipeline
   (`EntityService::with_storage`).
-- Bundles and field definitions are configuration: stored in the `config` table and
+- Subtypes and field definitions are configuration: stored in the `config` table and
   exportable to / importable from YAML for deployment between environments. Imports check
-  every document against its registered `ConfigSchema` (bundles get exactly the
-  `BundleStore` checks) and fail as a whole with per-file errors, dry run included. Bundles
-  can be renamed (`BundleStore::rename` moves the config key, the entities and other
-  bundles' `target_bundles` in one transaction).
+  every document against its registered `ConfigSchema` (subtypes get exactly the
+  `SubtypeStore` checks) and fail as a whole with per-file errors, dry run included. Subtypes
+  can be renamed (`SubtypeStore::rename` moves the config key, the entities and other
+  subtypes' `target_subtypes` in one transaction).
 - Save pipeline: `entity.presave` filter → `entity.normalize_field` filters → core
   validation → `entity.validate` (additive) — all before the write transaction, holding no
-  locks — then one transaction that share-locks the bundle document and referenced entities,
+  locks — then one transaction that share-locks the subtype document and referenced entities,
   re-checks them and writes row, revision and reference index — then, after commit,
   `entity.inserted`/`entity.updated`, `entity.saved`, `entity.revision_created`
   (`entity.revision_reverted`). Delete: plan reference policies → `entity.predelete` (veto)
@@ -391,8 +392,8 @@ tables (`two_step_methods`, `two_step_recovery_codes`, `two_step_enrolment_codes
   alterable. A compiled-in module that must introduce such a value writes it itself
   (`text::as_site`), not through an alter of someone else's save.
 - **Hook scopes.** Every entity hook fires as `entity.<event>`, `entity.<type>.<event>` and
-  `entity.<type>.<bundle>.<event>` (broad to narrow); bundle and field definition events as
-  `bundle.…` / `field.…` with the same scopes. Filters run before the transaction (a
+  `entity.<type>.<subtype>.<event>` (broad to narrow); subtype and field definition events as
+  `subtype.…` / `field.…` with the same scopes. Filters run before the transaction (a
   handler error vetoes `presave`, `validate`, `predelete`, `restrict_query`; it is skipped
   for `load`, `normalize_field`); notifications run after commit and are isolated. Nested
   entity operations from handlers are limited to `MAX_HOOK_DEPTH` (8) levels. The full
@@ -422,14 +423,14 @@ Accounts have site-defined fields without the entity layer ever reaching their a
   status, roles and grants, credential epoch, two-step state, tokens — lives in the auth
   tables behind the authority gate, and nowhere else. Its site-defined fields live in its
   **account card**: an entity of type `card` (registered by the kernel's `cards` module) with
-  one bundle, `card.card`, linked one-to-one to the account by the `account_cards` table. **A
+  one subtype, `card.card`, linked one-to-one to the account by the `account_cards` table. **A
   card is an account's only through that link**: a `card` row no link names, or whose
   `owner_id` is not the linked account, is nobody's (never shown, never a byline). The type is
-  fixed through `EntityTypeDef`: a second bundle and renaming the bundle are refused, the
-  bundle is never deleted (`ConfigSchema::kept`: the bundle store, a document delete and an
-  import all ask it; an import whose documents lack the bundle keeps it), and so is any card
+  fixed through `EntityTypeDef`: a second subtype and renaming the subtype are refused, the
+  subtype is never deleted (`ConfigSchema::kept`: the subtype store, a document delete and an
+  import all ask it; an import whose documents lack the subtype keeps it), and so is any card
   field named like a table or column of the auth schema (`cards::authority_names`, derived
-  from `corlith_auth::SCHEMA`, so a new column is covered by itself) — in the shared bundle
+  from `corlith_auth::SCHEMA`, so a new column is covered by itself) — in the shared subtype
   check, so the structure pages, the gate and configuration imports all refuse it. That is a
   naming guard, not a semantic one: a field may still hold what an account types about
   itself. No code copies account data into a card: card hook payloads (`entity.card.*`, in
@@ -537,8 +538,8 @@ REST layer for the UI.
   read misses; too many pending tags collapse into `invalidate_all`. For durability across
   a crash, `Cache::invalidate_in(tx, tags)` records the invalidation inside the change's
   own transaction (database and chain backends).
-- **Tags.** `entity:<type>:<id>`, `entity_list:<type>[:<bundle>]`, `config:<name>`.
-  `corlith_cache::invalidation` maps `entity.saved`/`deleted` and `bundle.*` (after
+- **Tags.** `entity:<type>:<id>`, `entity_list:<type>[:<subtype>]`, `config:<name>`.
+  `corlith_cache::invalidation` maps `entity.saved`/`deleted` and `subtype.*` (after
   commit) to invalidations; the kernel registers it.
 - **Invalidation across instances.** One sequence number and a version per tag live in the
   database. Invalidating increments the sequence once and stamps each tag with it: O(tags).
@@ -572,11 +573,11 @@ REST layer for the UI.
   authority tables; the cache schema is applied through the normal module-migration path
   (`CacheModule`) on all four databases. Only the closure-style writes are used, and the
   `testing` feature is never enabled. The crate's hook handlers are registered on the bus
-  (provider `cache`); the `bundle.*` ones run on a task of their own, because bundle events
+  (provider `cache`); the `subtype.*` ones run on a task of their own, because subtype events
   fire inside the authority gate's transaction, where a handler needing a connection would
   wait for the transaction that waits for it (a pool of one deadlocks; a test pins it).
   - *Inside the committing transaction.* Every change that passes the authority gate
-    (accounts, roles, grants, bundles, plugins, configuration import, the site settings)
+    (accounts, roles, grants, subtypes, plugins, configuration import, the site settings)
     ends in `GovernanceLock::release`, which tags `kernel:authority` with
     `Cache::invalidate_in` last in the transaction: the change and the invalidation commit
     together or not at all, on every instance, even if the process dies right after the
@@ -599,7 +600,7 @@ REST layer for the UI.
     plugin is installed, and pages while a module outside the kernel subscribes to the
     entity read hooks are rendered without the cache. The site settings (`AppContext::site`)
     are cached too, tagged with their document and `kernel:authority`. Principal resolution
-    and bundle definitions are not (see the open items).
+    and subtype definitions are not (see the open items).
   - *Headers.* `Cache-Control` and `Vary` come from `CacheMetadata::http_policy` of the
     page merged with the envelope's metadata (`user`, `session`): never `public`, `Vary:
     Cookie`, and `max-age` capped by `cache.page_http_max_age_secs` (default 0: `no-store`).
@@ -1068,7 +1069,7 @@ SQLite or several instances against one server behave the same.
   `entity.content.saved` handler; a manual alias is kept when the title changes). A changed
   alias leaves an automatic 301 to the item; redirect uses are counted in memory and written
   in batches (every 30 s per process, or when the redirects list is shown).
-- **Configuration and content.** `paths.settings`, `paths.pattern.<type>.<bundle>` (owner
+- **Configuration and content.** `paths.settings`, `paths.pattern.<type>.<subtype>` (owner
   `paths.administer`) and `menu.<name>` (owner `menus.administer`) are configuration: exported,
   imported, checked by their schemas. Aliases, redirects and per-item metadata are content.
 - **Permissions.** `paths.administer`, `redirects.administer`, `menus.administer`, and the
@@ -1086,20 +1087,20 @@ SQLite or several instances against one server behave the same.
 checks (pure); `corlith_kernel::display` (module `display`, a reserved name) stores, caches and
 applies them; `corlith_kernel::terms` (module `terms`) builds classification on top.
 
-- **Documents** are configuration: `presentation.<type>.<bundle>.<name>` and
-  `entry_form.<type>.<bundle>.<name>`, owned by `structure.administer` like the bundles they
+- **Documents** are configuration: `presentation.<type>.<subtype>.<name>` and
+  `entry_form.<type>.<subtype>.<name>`, owned by `structure.administer` like the subtypes they
   describe (exported, imported, changed only through the authority gate, audited
   `display.presentation.update|reset`, `display.entry_form.update|reset`). A document lists its
   `components` (in order) and `hidden` fields; a field in neither (added later) follows with its
   type's default, so a new field is never silently missing. Unknown keys are refused everywhere.
   Checked alone by their configuration schema (presenters and inputs exist, settings valid,
-  labels plain text) on every import, and against their bundle (fields exist, types fit, no
-  required field hidden from a form) when saved and on import (the bundle from the same import
+  labels plain text) on every import, and against their subtype (fields exist, types fit, no
+  required field hidden from a form) when saved and on import (the subtype from the same import
   or the stored one). At start a document that does not parse stops the start; one that names
   a presenter, input or image style that is gone (a module removed, a style dropped from
-  `[media] styles`), or is out of step with its bundle (a field removed since), is logged and
-  applied as far as it fits, the defaults standing in (eleventh review B13). A bundle
-  rename moves its documents and a bundle deletion removes them, in the gate's transaction.
+  `[media] styles`), or is out of step with its subtype (a field removed since), is logged and
+  applied as far as it fits, the defaults standing in (eleventh review B13). A subtype
+  rename moves its documents and a subtype deletion removes them, in the gate's transaction.
 - **Registry** (`corlith_display::Registry`): presenters and inputs per field type, every field
   type with a default (and `code` / `json` for any type, custom ones included). Settings are
   structs that refuse unknown keys and check ranges and plain text: no template, markup, class,
@@ -1107,7 +1108,7 @@ applies them; `corlith_kernel::terms` (module `terms`) builds classification on 
   yields only render tree nodes and an input names one of the frontend's fixed controls.
   Plugins contribute none (see the open items).
 - **Field access**: `entity.view_fields`, `entity.<type>.view_fields`,
-  `entity.<type>.<bundle>.view_fields` — *collect*, hide wins: payload `{entity_type, bundle, id,
+  `entity.<type>.<subtype>.view_fields` — *collect*, hide wins: payload `{entity_type, subtype, id,
   entity (as stored), original (for a translation, the item it is a version of, as stored;
   else `null`), fields, context (the viewer, as list queries carry it), principal_class}`,
   reply `{"hidden": [field…]}`; a failing handler, a closed bus or a malformed reply hides every
@@ -1124,9 +1125,9 @@ applies them; `corlith_kernel::terms` (module `terms`) builds classification on 
   revisions) or any file description and signed URL is built; entry forms do not offer it (so
   the edit form neither shows it nor takes a value for it, and the API answers 422 for one);
   `EntityAccess::create` / `update` keep it out of every save whatever the caller passes (the
-  stored value stays); and no listing of a bundle with `view_fields` subscribers selects,
+  stored value stays); and no listing of a subtype with `view_fields` subscribers selects,
   sorts or counts on its fields (`display::field_access_hooked`: the API refuses field
-  filters, term pages leave such bundles' term fields out, the references page only counts a
+  filters, term pages leave such subtypes' term fields out, the references page only counts a
   referrer through a hidden field).
 - **Hidden in a presentation** is not access control: a presentation decides what a page shows.
   Pages send only what their trees show — the item's values are cut down to the fields of the
@@ -1137,15 +1138,15 @@ applies them; `corlith_kernel::terms` (module `terms`) builds classification on 
 - **Rendering** (`DisplayService::render`): the tree of the visible fields; reference titles only
   for items the viewer may view (restricted listing, then the full access decision; others
   removed; at most `MAX_REFERENCES` per tree); then `entity.present` /
-  `entity.<type>.present` / `entity.<type>.<bundle>.present` (*alter*): payload `{entity_type,
-  bundle, id, presentation, entity (visible fields only), items}`, of which only `items` is taken
+  `entity.<type>.present` / `entity.<type>.<subtype>.present` (*alter*): payload `{entity_type,
+  subtype, id, presentation, entity (visible fields only), items}`, of which only `items` is taken
   back and checked by `corlith_display::replies::apply_present` — keys offered at their level,
   each once, plain-text `label` and `note` (bounded, no invisible characters), a fixed
   `label_position` and `emphasis`; leaving an item out hides it. Any other key, a key not
   offered (a hidden field, a new one), a value list, markup in any form: the reply is refused
   and the tree loses every field (fail closed, logged). Values are never taken from a reply.
 - **Entry forms** (`DisplayService::offer`): the components the form offers (a hidden field the
-  definition now requires is offered anyway), then `entity.<type>[.<bundle>].prepare_form`
+  definition now requires is offered anyway), then `entity.<type>[.<subtype>].prepare_form`
   (*alter*): components may be reordered, left out when not required, get plain-text `label`,
   `help`, `placeholder`, and `required` turned on — never off; leaving out a required one,
   changing the input or section, an unknown key: refused, and the form is refused (neither shown
@@ -1168,11 +1169,11 @@ applies them; `corlith_kernel::terms` (module `terms`) builds classification on 
 *Written, awaiting independent verification* (`corlith_kernel::terms`, admin `Admin/Terms/*`,
 `Site/Term`).
 
-- **Terms are ordinary entities** of the `term` type; a **term set** is a bundle of it, so terms
+- **Terms are ordinary entities** of the `term` type; a **term set** is a subtype of it, so terms
   reuse the entity pipeline: fields, revisions, hooks, access (`term.view_published`, granted to
   `anonymous` and `authenticated` when the module installs; per set `term.<set>.create`,
   `edit_own`, `edit_any`, `delete_own`, `delete_any`), reference integrity and configuration
-  export (term sets are `bundle.term.*`; terms are content).
+  export (term sets are `subtype.term.*`; terms are content).
 - **Hierarchy** is two fields every set made by `terms::create_set` has: `parent` (a reference to
   a term of the same set, `on_delete = set_null`: deleting a term moves its children to the top
   level; a term content references is protected by that reference's own policy) and `weight`.
@@ -1182,11 +1183,11 @@ applies them; `corlith_kernel::terms` (module `terms`) builds classification on 
   Readers never trust the stored hierarchy to be acyclic (`terms::forest`): a term whose
   ancestry loops or leaves the visible terms is shown at the top level.
 - **Referencing terms**: an `entity_reference` field with `target_type = "term"` (and the set in
-  `target_bundles`), edited through `term_select` or `term_autocomplete`; with `create_new`, an
+  `target_subtypes`), edited through `term_select` or `term_autocomplete`; with `create_new`, an
   editor holding `term.<set>.create` adds a term by typing its name (an existing visible term of
   that name is reused; at most `MAX_NEW_TERMS` per save).
 - **Term pages** (`/term/<id>`): the term in `full`, the child terms the visitor may view, and the
-  published content referencing it through a term reference field of any content bundle, the
+  published content referencing it through a term reference field of any content subtype, the
   query restricted to what the visitor may view (totals count only those), paginated, cached
   for visitors like every public page.
 
@@ -1305,23 +1306,23 @@ frontend's `Composer` are the editor.
   have to learn which revision is public).
 - **Stage sets** (`stage_set.<name>`, [`StageSet`]): stages (2–20, at least one live and one not),
   a starting stage that is not live, moves (≤ 60; from stages to one stage; a move may stay in a
-  live stage — republishing changes — never in one that is not), the `content` bundles covered
+  live stage — republishing changes — never in one that is not), the `content` subtypes covered
   (each by one set), the moves schedules make (`scheduled_publish` into a live stage,
   `scheduled_unpublish` out of it). Owned by the restricted `stages.administer`; checked alone
   ([`StageSetSchema`]) and against the site and the items on save, delete and import
   (`stages::config`): no stage in use (current or pending) removed or made live or not live, no
-  bundle with pending versions unassigned, no set in use deleted, bundles that exist and are
+  subtype with pending versions unassigned, no set in use deleted, subtypes that exist and are
   covered once. Changes go through the authority gate (audited `stage_set.update|delete`); a
-  newly covered bundle's items are **settled** into the set in the change's transaction
+  newly covered subtype's items are **settled** into the set in the change's transaction
   (published ones into the first live stage, others into the starting stage; no published state
   changes); a removed move's grants are retired, and so are those of a move whose meaning
   changed (the stages it starts from, its target or the target's liveness, the own-work rule,
   the note requirement: new semantics need a new grant; sixteenth review G14). A move into a
-  live stage is publishing authority: its permission is restricted. A bundle rename carries the
+  live stage is publishing authority: its permission is restricted. A subtype rename carries the
   sets that cover it — every configuration schema says what its documents name
-  (`ConfigSchema::rename_bundle`, required), and the rename rewrites them in its transaction
+  (`ConfigSchema::rename_subtype`, required), and the rename rewrites them in its transaction
   (sixteenth review G1), carrying the configuration-translation overlays of every document it
-  moves or that names the bundle (renamed with it, their texts keyed as the rewritten document
+  moves or that names the subtype (renamed with it, their texts keyed as the rewritten document
   keys the same locations); a stage set's overlay holds labels only, so it never changes what a
   move means (G14 sees the stored set); an item with a pending version whose type no set covers is never saved
   as unstaged (fail closed). Move permissions (`stage_move.<set>.<move>`,
@@ -1331,7 +1332,7 @@ frontend's `Composer` are the editor.
 - **The effective stage** of an item is its stored stage when that is a stage of the set agreeing
   with its published state, else the first live stage (published) or the starting stage: a
   stage never contradicts the published state.
-- **The save guard** (`entity.validate`, every save of an item of a staged bundle, drafts
+- **The save guard** (`entity.validate`, every save of an item of a staged subtype, drafts
   excepted): without a **ticket** a save keeps the effective stage and the published state (a
   new item: the starting stage, unpublished); with one, it writes exactly the stage and published
   state the ticket names. Tickets are task-local, issued only by the stages module after it
@@ -1419,7 +1420,7 @@ reserved name; `corlith-entity`'s `translation_of`; admin `Admin/Languages/Index
   puts `lang` and `dir` on the HTML root.
 - **Storage: a translation is a row.** `corlith-entity` migration `0002_translations` adds
   `entities.translation_of` (unique with `langcode`). A translation has the original's type,
-  bundle and owner, its own title, published state and **per-language** field values
+  subtype and owner, its own title, published state and **per-language** field values
   (`FieldDefinition::per_language`); the entity service refuses a shared value in a translation
   (submitted or introduced by a hook), skips `required` for shared fields there, refuses a
   translation of a translation, into the original's language, a second one per language, and any
@@ -1438,12 +1439,12 @@ reserved name; `corlith-entity`'s `translation_of`; admin `Admin/Languages/Index
   original, where those are.
 - **Access: a translation is visible, editable, listable and completed only where its original
   is, for the same principal** (thirteenth review D1, D2, D3, D5, D23; decided once, in
-  `EntityAccess::allows`, so no reader can forget it). Bundles have two more actions,
+  `EntityAccess::allows`, so no reader can forget it). Subtypes have two more actions,
   `translate_own` and `translate_any`; each language a permission `language.<key>.translate`
   (declared from the settings, re-declared under the gate's lock on every instance). A
   translation row is updated, deleted and viewed by whoever may do so to the item, and by a
-  translator holding the bundle's translate permission and the language's
-  (`Grants::can_translate`; the list form adds `AllOf[bundle, Translation(true), Langcodes]`).
+  translator holding the subtype's translate permission and the language's
+  (`Grants::can_translate`; the list form adds `AllOf[subtype, Translation(true), Langcodes]`).
   On top of that, every decision on a translation is made on its original as well, deny wins:
   the principal must be able to **view the original** (role permissions, `restrict_query` and
   the access hooks, as for the original itself); changing, adding or deleting a translation is a
@@ -1538,7 +1539,7 @@ translated per language without copying the configuration.
   a one-line member. An overlay for the site language is refused.
 - **Applied at read time by one function** (`config_translation::apply`), behind
   `ConfigStore::get_in`/`get_as_in`/`list_in` (one query reads the original and its overlay),
-  `BundleStore::get_in` and the kernel's `ConfigTranslations` (`ctx.config_translations`: cached
+  `SubtypeStore::get_in` and the kernel's `ConfigTranslations` (`ctx.config_translations`: cached
   per overlay, tagged with it; `shown` follows the request's language). It writes only at marked
   locations, only over a string (or a formatted member's `value`), never adds or removes, and
   checks each text again (a stored overlay that fails is ignored). Readers that **display**
@@ -1596,7 +1597,7 @@ message of a [Project Fluent](https://projectfluent.org) catalogue.
   (`corlith_i18n::compile`: patterns as text and a few expression kinds) that
   `frontend/src/lib/messages.ts` evaluates — selectors and plurals with `Intl.PluralRules`,
   `NUMBER`/`DATETIME` with `Intl` — instead of shipping a Fluent parser and runtime (a few hundred
-  bytes against several KB of `@fluent/bundle`). Components use `useT()`; ids are literals in
+  bytes against several KB of `@fluent/subtype`). Components use `useT()`; ids are literals in
   `t("…")` or `messageId("…")`. The catalogue is a content-addressed asset,
   `/interface/<language>/<public|admin>.<hash>.json`, served outside the session (cached for a
   year when the hash is current, `no-store` otherwise), named by the page head
@@ -1883,14 +1884,14 @@ web API's `/api/v1/listings/{name}/items` are their outputs. Guide: [guide/site-
   what is published together), changed only through the authority gate in one transaction with
   the audit record (`listing.update` with before and after, `listing.delete`), exported and
   imported. Every object refuses unknown keys. Checked alone by `ListingSchema` on every import
-  (bounds: 1–10 bundles, 30 criteria, groups 3 deep, 50 values in an `in`, 256 characters a text,
+  (bounds: 1–10 subtypes, 30 criteria, groups 3 deep, 50 values in an `in`, 256 characters a text,
   3 sort keys, pages of 1–50, at most 50 pages, 8 visitor filters with 50 choices, 6 visitor
   sorts, 12 shown fields; plain-text labels; types `content` and `term` only), and against its
-  bundles — the import's or the stored ones — on save and import (every field named exists with
-  one type in all the listed bundles; a condition's operator and value suit the field's kind,
+  subtypes — the import's or the stored ones — on save and import (every field named exists with
+  one type in all the listed subtypes; a condition's operator and value suit the field's kind,
   `corlith_entity::FieldKind`, the one classification the web API's filters share: formatted
   text, JSON, files and images are never selected or sorted on; a term parameter names a term
-  reference field; the presentation exists for every bundle). The page path is held to the alias
+  reference field; the presentation exists for every subtype). The page path is held to the alias
   rules (cleaned, canonical, no reserved prefix — `/listing` included). Every path the page
   answers — the path, one segment below it when the listing takes an address parameter,
   `<path>/feed` when it has a feed — is **claimed** in the paths store
@@ -1902,14 +1903,14 @@ web API's `/api/v1/listings/{name}/items` are their outputs. Guide: [guide/site-
   review F7). An import re-claims every stored listing's paths, checked, in its transaction;
   the start adopts the claims of listings stored before claims existed (what they shadow, `db
   check-paths` reports). An import checks every listing the store will hold against the
-  bundles it will hold (F14).
+  subtypes it will hold (F14).
 - **Criteria compile to restrictions, never to SQL text** (`corlith_listing::compile`): properties
   to `Status`, `Owner`, `TitleContains`, `Created`/`Updated` (`TimeBound`, compared as the
   backend's timestamps, clamped to what a column holds) and `Langcodes` (the original's language;
   `page` is the request's, and the site language includes items written before languages,
   `und`); fields to `Field` restrictions with typed values (numbers as numbers, ids as lower-case
   hyphenated ids, times as RFC 3339) under their quantifier; groups to `AllOf`/`AnyOf`. The query
-  builder binds every value and every field name. The listing's bundles limit the query; the
+  builder binds every value and every field name. The listing's subtypes limit the query; the
   criteria, the visitor's filters and the parameter are ANDed onto it with `restrict`.
 - **Visitor input** (`corlith_listing::input`): only the keys the definition declares (each a
   machine name, never `page` or `sort`), each at most 100 characters (20 values for an `in`),
@@ -1923,7 +1924,7 @@ web API's `/api/v1/listings/{name}/items` are their outputs. Guide: [guide/site-
   `translation::shown`: `EntityAccess::allows` (the access hooks, deny wins; a translation only
   where its original is visible) and the version the viewer sees in the page's language, with
   the original's shared values only where the viewer may see them. Rows it refuses are left
-  out. While no `entity.access` handler is subscribed at any scope of the listing's bundles, the
+  out. While no `entity.access` handler is subscribed at any scope of the listing's subtypes, the
   database restriction *is* the decision and `total` counts exactly the visible rows; while one
   is, rows are read in batches and checked one by one and no total is given (`null`: the
   database's count could include rows a hook denies). **The cost of a request is bounded**
@@ -1937,7 +1938,7 @@ web API's `/api/v1/listings/{name}/items` are their outputs. Guide: [guide/site-
   "more" marker. Pages then offer the first page and the next one. Visitor filters on a
   reference hold only ids of items the viewer may view (a hidden item's id matches nothing, F13).
 - **Field access** (the eleventh review's B3 rule, applied): `listings::prepare` refuses to run a
-  listing whose own criteria, sort or parameter use a field of a bundle with `view_fields`
+  listing whose own criteria, sort or parameter use a field of a subtype with `view_fields`
   handlers (it shows nothing; the preview says why), and withdraws visitor filters and sorts on
   such fields (not offered; the web API refuses them). Each result is presented with the
   viewer's field access like every item (`presented::present`, or `present_through` an ad-hoc
@@ -1950,7 +1951,7 @@ web API's `/api/v1/listings/{name}/items` are their outputs. Guide: [guide/site-
   parameter must name a term of the field's sets the visitor may view (anything else 404, as its
   page); an author parameter is any id (an unknown one lists nothing: whether an account exists is
   not revealed). `Site/Listing` is built through `PageCache::render` (anonymous visitors only;
-  keyed by the path, the canonical input and the language; tagged with the listing, its bundles,
+  keyed by the path, the canonical input and the language; tagged with the listing, its subtypes,
   their lists, its items and the authority tag; the decision epoch moved by every entity write and
   gate change keys it), with the layout of page kind `listing` (`LayoutPage::Listing`: the page's
   title, description and `noindex`). Past the last page is the last page. The piece
@@ -1965,7 +1966,7 @@ web API's `/api/v1/listings/{name}/items` are their outputs. Guide: [guide/site-
   sorts or shown fields of the items a reference names, across entity types: a condition compares
   a reference's ids only), map and calendar outputs, "available in
   this language" criteria, listings of entity types other than content and terms, keyset paging,
-  batched access decisions, bundle renames carried into listings, configuration translation of a
+  batched access decisions, subtype renames carried into listings, configuration translation of a
   listing's labels.
 
 ## Search (`corlith-search`)
@@ -1984,13 +1985,13 @@ Guides: [guide/site-builders.md](guide/site-builders.md#search),
   same words. Words of fewer than three or more than 64 characters and InnoDB's default stopwords
   are not index words. A query is read up to 200 characters; its index words, distinct, at most
   8, are its terms; a result must hold every term as the start of a word.
-- **Index documents.** One per entity row of a searched bundle of `content` or `term` (originals
+- **Index documents.** One per entity row of a searched subtype of `content` or `term` (originals
   and translations, each in its language): the title (512 characters) and the plain text of the
   fields `search.settings` names (32 KiB, words only until 4096 distinct ones) — text as written,
   formatted text rendered by its format and reduced to plain text by the sanitiser
   (`SafeHtml::plain_text`), compositions to their words —, a translation completed with its
   original's shared values, and the row's revision (and its original's). A **title-only
-  bundle** (field access or `load` handlers at any scope) stores no field text at all.
+  subtype** (field access or `load` handlers at any scope) stores no field text at all.
 - **The index behind one trait** (`SearchIndex`: store, remove, candidates). `NativeIndex` uses
   each database's own facility over the folded words: Postgres GIN indexes over
   `to_tsvector('simple', …)` with `to_tsquery` prefix terms (`term:*`), MySQL/MariaDB InnoDB
@@ -2020,7 +2021,7 @@ Guides: [guide/site-builders.md](guide/site-builders.md#search),
 - **Nothing the searcher cannot see decides anything.** Whether a row is a result, its score
   (title hits weigh more, repeats bounded), its order (score, then last change, then id) and its
   snippet are computed in Rust from the text the searcher may see: the stored document of the
-  row's current revision (and settings, and original revision) for an open bundle — every field
+  row's current revision (and settings, and original revision) for an open subtype — every field
   of it is visible to whoever may view the item —, else the title and the fields field access
   leaves the searcher, read through the load hooks, matched on the title only. The total is the
   number of results so decided; no database count, relevance or highlight is ever shown. There
@@ -2041,7 +2042,7 @@ Guides: [guide/site-builders.md](guide/site-builders.md#search),
 - **Configuration**: `search.settings` (`SearchSettings`), owned by the restricted
   `search.administer`, changed through the authority gate (audited `search.settings.update`;
   `search.rebuild` audits rebuilds), exported and imported (checked alone by `SettingsSchema` and
-  against the imported or stored bundles: `search::check_import`). Installing the module searches
+  against the imported or stored subtypes: `search::check_import`). Installing the module searches
   the `body` of content types that have a text one.
 
 ## Operational events
@@ -2295,7 +2296,7 @@ per-database findings: [design/multi-database.md](design/multi-database.md).
   sqlx-based libraries such as the session store).
 - **Shared transactions.** `Scope` is one open transaction that services built on a `Db`
   join (`UserService::on`, `RoleService::on`, `ConfigStore::on`, …): their own
-  transactions become savepoints. Administration changes and bundle renames run this way,
+  transactions become savepoints. Administration changes and subtype renames run this way,
   on one connection, committing as a whole.
 - **Locks.** The migrator uses `pg_advisory_xact_lock`, `GET_LOCK` (MySQL/MariaDB) and
   `BEGIN IMMEDIATE` (SQLite); administration changes lock the `governance_lock` row inside

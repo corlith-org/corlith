@@ -89,7 +89,7 @@ pub async fn page(
                         page_size: None,
                         languages: Languages::One(&code),
                         entity_type: None,
-                        bundle: None,
+                        subtype: None,
                         status: None,
                     },
                 )
@@ -108,7 +108,7 @@ pub async fn page(
                         "items": found.hits.iter().map(|hit| json!({
                             "id": hit.item_id,
                             "entity_type": hit.row.entity_type,
-                            "bundle": hit.row.bundle,
+                            "subtype": hit.row.subtype,
                             "langcode": hit.row.langcode,
                             "title": hit.title,
                             "snippet": hit.snippet,
@@ -203,33 +203,33 @@ pub async fn page(
 // Admin
 // ---------------------------------------------------------------------------------------
 
-/// What the settings form offers: the bundles of the searched types with their text fields.
+/// What the settings form offers: the subtypes of the searched types with their text fields.
 async fn options(ctx: &AppContext) -> corlith_core::Result<Value> {
-    let mut bundles = Vec::new();
+    let mut subtypes = Vec::new();
     for entity_type in SEARCHED_TYPES {
-        for bundle in ctx
-            .bundles
+        for subtype in ctx
+            .subtypes
             .list(&corlith_core::MachineName::new(entity_type)?)
             .await?
         {
-            let fields: Vec<Value> = bundle
+            let fields: Vec<Value> = subtype
                 .fields
                 .iter()
                 .filter(|field| TEXT_TYPES.contains(&field.field_type.as_str()))
                 .map(|field| json!({ "name": field.name, "label": field.label, "field_type": field.field_type }))
                 .collect();
-            bundles.push(json!({
-                "key": corlith_search::settings::bundle_key(entity_type, bundle.name.as_str()),
+            subtypes.push(json!({
+                "key": corlith_search::settings::subtype_key(entity_type, subtype.name.as_str()),
                 "entity_type": entity_type,
-                "bundle": bundle.name,
-                "label": bundle.label,
+                "subtype": subtype.name,
+                "label": subtype.label,
                 "fields": fields,
-                "title_only": search::guarded(ctx, &bundle),
+                "title_only": search::guarded(ctx, &subtype),
             }));
         }
     }
     Ok(json!({
-        "bundles": bundles,
+        "subtypes": subtypes,
         "limits": {
             "max_fields": corlith_search::settings::MAX_FIELDS,
             "max_page_size": corlith_search::settings::MAX_PAGE_SIZE,

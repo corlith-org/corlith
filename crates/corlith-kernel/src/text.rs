@@ -1,7 +1,7 @@
 //! Text formats, wired from `corlith-text`: formatted text as a field type, end to end.
 //!
 //! * **Formats are configuration** (`text.format.<name>` documents, exported and imported
-//!   like bundles, owned by the restricted `text.administer`). The built-in formats
+//!   like subtypes, owned by the restricted `text.administer`). The built-in formats
 //!   (`plain`, `basic`, `rich`, `markdown`) are installed once by the [`TextModule`]. Every
 //!   stored format is compiled with [`TextFormat::compile`] when the application starts: a
 //!   format that does not compile stops the start (no looser format is ever used instead),
@@ -50,8 +50,8 @@ use corlith_core::{
     ValidationErrors, handler_fn, msg,
 };
 use corlith_entity::{
-    Bundle, BundleStore, Cardinality, ConfigSchema, ConfigStore, EntityHook, FORMATTED_TEXT,
-    FormattedText, hook_depth,
+    Cardinality, ConfigSchema, ConfigStore, EntityHook, FORMATTED_TEXT, FormattedText, Subtype,
+    SubtypeStore, hook_depth,
 };
 use corlith_text::policy::is_image_host;
 use corlith_text::{CompiledFormat, FilterRegistry, SafeHtml, TextError, TextFormat};
@@ -406,7 +406,7 @@ struct Inner {
     settings: TextSettings,
     filters: FilterRegistry,
     config: ConfigStore,
-    bundles: BundleStore,
+    subtypes: SubtypeStore,
     permissions: Arc<PermissionRegistry>,
     /// The stored documents, cached until an authority change (every format change is one).
     documents: CacheBin,
@@ -426,7 +426,7 @@ struct Inner {
 pub(crate) struct TextWiring {
     pub settings: TextSettings,
     pub config: ConfigStore,
-    pub bundles: BundleStore,
+    pub subtypes: SubtypeStore,
     pub permissions: Arc<PermissionRegistry>,
     pub documents: CacheBin,
     pub cache: corlith_cache::Cache,
@@ -439,7 +439,7 @@ impl TextService {
                 settings: wiring.settings,
                 filters: FilterRegistry::new(),
                 config: wiring.config,
-                bundles: wiring.bundles,
+                subtypes: wiring.subtypes,
                 permissions: wiring.permissions,
                 documents: wiring.documents,
                 rendered: wiring.cache.bin(MachineName::new(RENDER_BIN)?),
@@ -802,18 +802,18 @@ impl TextService {
         }
     }
 
-    /// The rendered values of `bundle`'s formatted-text fields in `fields`, as page props:
+    /// The rendered values of `subtype`'s formatted-text fields in `fields`, as page props:
     /// field name → list of `{"safe_html": …}` (one item for a single-valued field). Every
     /// formatted-text field that has a value gets an entry (ninth review Z1): items that are
     /// not formatted text are left out of it rather than passed on, so the page never needs
     /// to fall back to a field value for markup.
     pub async fn rendered_fields(
         &self,
-        bundle: &Bundle,
+        subtype: &Subtype,
         fields: &Map<String, Value>,
     ) -> Result<Map<String, Value>> {
         let mut out = Map::new();
-        for field in formatted_fields(bundle) {
+        for field in formatted_fields(subtype) {
             let Some(value) = fields.get(field.as_str()).filter(|value| !value.is_null()) else {
                 continue;
             };
@@ -827,14 +827,14 @@ impl TextService {
         Ok(out)
     }
 
-    /// A teaser of the first formatted-text value of `bundle` in `fields`, as a page prop
+    /// A teaser of the first formatted-text value of `subtype` in `fields`, as a page prop
     /// (`{"safe_html": …}`), if there is one.
     pub async fn teaser(
         &self,
-        bundle: &Bundle,
+        subtype: &Subtype,
         fields: &Map<String, Value>,
     ) -> Result<Option<Value>> {
-        for field in formatted_fields(bundle) {
+        for field in formatted_fields(subtype) {
             if let Some(text) = values(fields.get(field.as_str())).into_iter().next() {
                 let teaser = self.summary(&text, TEASER_CHARS).await;
                 return Ok(Some(serde_json::to_value(teaser).map_err(Error::internal)?));
@@ -884,14 +884,14 @@ impl TextService {
 
     /// The `entity.validate` handler: errors for formatted text that may not be saved.
     async fn validate_payload(&self, payload: &Value) -> Result<Value> {
-        let (Some(entity_type), Some(bundle)) = (
+        let (Some(entity_type), Some(subtype)) = (
             payload.get("entity_type").and_then(Value::as_str),
-            payload.get("bundle").and_then(Value::as_str),
+            payload.get("subtype").and_then(Value::as_str),
         ) else {
             return Ok(json!({ "errors": {} }));
         };
         // Every formatted-text value has this shape (the field type refuses any other), so
-        // a save without one has nothing to check here (and needs no bundle read).
+        // a save without one has nothing to check here (and needs no subtype read).
         let any = payload
             .get("fields")
             .and_then(Value::as_object)
@@ -899,12 +899,12 @@ impl TextService {
         if !any {
             return Ok(json!({ "errors": {} }));
         }
-        let bundle = self
+        let subtype = self
             .inner
-            .bundles
-            .get(&MachineName::new(entity_type)?, &MachineName::new(bundle)?)
+            .subtypes
+            .get(&MachineName::new(entity_type)?, &MachineName::new(subtype)?)
             .await?;
-        let fields = formatted_fields(&bundle);
+        let fields = formatted_fields(&subtype);
         if fields.is_empty() {
             return Ok(json!({ "errors": {} }));
         }
@@ -923,7 +923,7 @@ impl TextService {
         let mut errors = ValidationErrors::new();
         for field in fields {
             let key = format!("fields.{field}");
-            let multiple = bundle.fields.iter().any(|f| {
+            let multiple = subtype.fields.iter().any(|f| {
                 f.name == field && !matches!(f.cardinality, Cardinality::Limited(n) if n.get() == 1)
             });
             let stored = values(old_fields.get(field.as_str()));
@@ -1000,9 +1000,9 @@ enum Pass {
     Summary(SafeHtml, usize),
 }
 
-/// The `formatted_text` fields of `bundle`.
-fn formatted_fields(bundle: &Bundle) -> Vec<MachineName> {
-    bundle
+/// The `formatted_text` fields of `subtype`.
+fn formatted_fields(subtype: &Subtype) -> Vec<MachineName> {
+    subtype
         .fields
         .iter()
         .filter(|field| field.field_type.as_str() == FORMATTED_TEXT)
@@ -1067,12 +1067,12 @@ impl ConfigSchema for FormatSchema {
         FORMAT_PREFIX
     }
 
-    /// Formats are offered by role, not by bundle: they name none.
-    fn rename_bundle(
+    /// Formats are offered by role, not by subtype: they name none.
+    fn rename_subtype(
         &self,
         _name: &str,
         _data: &Value,
-        _rename: &corlith_entity::BundleRename,
+        _rename: &corlith_entity::SubtypeRename,
     ) -> Option<(String, Value)> {
         None
     }

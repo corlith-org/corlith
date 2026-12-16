@@ -14,8 +14,8 @@
 //!
 //! Anything else is refused: a hook nobody classified is never delivered to a plugin.
 //!
-//! **Scopes.** Entity, bundle and field hooks fire as `<kind>.<event>`,
-//! `<kind>.<type>.<event>` and `<kind>.<type>.<bundle>.<event>` (plus per field and per
+//! **Scopes.** Entity, subtype and field hooks fire as `<kind>.<event>`,
+//! `<kind>.<type>.<event>` and `<kind>.<type>.<subtype>.<event>` (plus per field and per
 //! field type for `normalize_field`). Plugins may subscribe only to the forms that name
 //! the entity type (`entity.content.presave`, `entity.content.article.presave`,
 //! `entity.content.article.body.normalize_field`); the broad forms (`entity.presave`,
@@ -70,7 +70,7 @@
 //! absent is never more permissive than a plugin failing.
 //!
 //! **Listings.** Without `visitor:read`, a `restrict_query` payload's `query` is reduced to
-//! the `bundles` it is limited to; the owner, title search, conditions and paging are the
+//! the `subtypes` it is limited to; the owner, title search, conditions and paging are the
 //! visitor's own input.
 //!
 //! **Checks.** Subscriptions are checked against the manifest's requested capabilities at
@@ -95,7 +95,7 @@ use crate::capability::Capability;
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize)]
 #[serde(tag = "kind", content = "entity_type", rename_all = "snake_case")]
 pub enum Data {
-    /// Entities (or bundle and field definitions) of exactly this entity type.
+    /// Entities (or subtype and field definitions) of exactly this entity type.
     Entity(MachineName),
     /// The shared props of the page being rendered; visitor data is removed first.
     Page,
@@ -277,7 +277,7 @@ fn rule(class: &str) -> &'static FailureRule {
 /// altering reply may not change them.
 const FROZEN_KEYS: &[&str] = &[
     "entity_type",
-    "bundle",
+    "subtype",
     "id",
     "original",
     // `load`: the originals of the translations in the batch (fourteenth review E1); a later
@@ -302,7 +302,7 @@ const FROZEN_KEYS: &[&str] = &[
 /// may write the type changes them through a save, with its validation and revision).
 const FROZEN_ENTITY_KEYS: &[&str] = &[
     "entity_type",
-    "bundle",
+    "subtype",
     "id",
     "revision_id",
     "status",
@@ -520,7 +520,7 @@ impl HookClass {
 
 /// An entity hook payload with the visitor reduced to what every subscriber may know:
 /// the principal as described in the module documentation, the explicit principal class
-/// removed, and a listing's `query` reduced to the `bundles` it is limited to (the rest —
+/// removed, and a listing's `query` reduced to the `subtypes` it is limited to (the rest —
 /// owner, title search, conditions, paging — is the visitor's own input, delivered only
 /// with `visitor:read`).
 fn minimise_principal(payload: &Value) -> Value {
@@ -532,8 +532,8 @@ fn minimise_principal(payload: &Value) -> Value {
     if let Some(Value::Object(query)) = map.get("query") {
         let mut reduced = serde_json::Map::new();
         reduced.insert(
-            "bundles".to_owned(),
-            query.get("bundles").cloned().unwrap_or(Value::Null),
+            "subtypes".to_owned(),
+            query.get("subtypes").cloned().unwrap_or(Value::Null),
         );
         out.insert("query".to_owned(), Value::Object(reduced));
     }
@@ -649,7 +649,7 @@ fn check_identity(input: &Value, reply: &Value) -> std::result::Result<(), Strin
 /// Every `entity_type` a payload names about itself.
 pub(crate) fn payload_entity_types(payload: &Value) -> BTreeSet<&str> {
     let mut candidates: Vec<Option<&Value>> = vec![payload.get("entity_type")];
-    for key in ["bundle", "original", "entity"] {
+    for key in ["subtype", "original", "entity"] {
         candidates.push(
             payload
                 .get(key)
@@ -720,7 +720,7 @@ pub struct HookReview {
 struct Rules {
     exact: BTreeMap<String, Classification>,
     entity_events: BTreeMap<String, Effect>,
-    bundle_events: BTreeSet<String>,
+    subtype_events: BTreeSet<String>,
     field_events: BTreeSet<String>,
     reserved: BTreeSet<String>,
 }
@@ -747,13 +747,13 @@ pub const ENTITY_EVENTS: &[(&str, Effect)] = &[
     ("deleted", Effect::Notify),
     ("restrict_query", Effect::Collect),
 ];
-/// Bundle and field definition events (notifications).
-pub const BUNDLE_EVENTS: &[&str] = &["created", "updated", "deleted", "renamed"];
+/// Subtype and field definition events (notifications).
+pub const SUBTYPE_EVENTS: &[&str] = &["created", "updated", "deleted", "renamed"];
 pub const FIELD_EVENTS: &[&str] = &["created", "updated", "deleted"];
 /// Namespaces no plugin id may use for its own hooks.
 pub const RESERVED_NAMESPACES: &[&str] = &[
     "entity",
-    "bundle",
+    "subtype",
     "field",
     "field_type",
     "page",
@@ -796,7 +796,7 @@ impl Default for HookPolicy {
 }
 
 impl HookPolicy {
-    /// The policy for the hooks the core fires: entity, bundle and field hooks (typed
+    /// The policy for the hooks the core fires: entity, subtype and field hooks (typed
     /// scopes) and `page.props`.
     pub fn new() -> Self {
         let mut exact = BTreeMap::new();
@@ -811,7 +811,7 @@ impl HookPolicy {
                     .iter()
                     .map(|(event, effect)| ((*event).to_owned(), *effect))
                     .collect(),
-                bundle_events: BUNDLE_EVENTS.iter().map(|e| (*e).to_owned()).collect(),
+                subtype_events: SUBTYPE_EVENTS.iter().map(|e| (*e).to_owned()).collect(),
                 field_events: FIELD_EVENTS.iter().map(|e| (*e).to_owned()).collect(),
                 reserved: RESERVED_NAMESPACES
                     .iter()
@@ -848,7 +848,7 @@ impl HookPolicy {
     }
 
     /// A further entity event fired with the usual typed scopes
-    /// (`entity.<type>.<event>`, `entity.<type>.<bundle>.<event>`).
+    /// (`entity.<type>.<event>`, `entity.<type>.<subtype>.<event>`).
     pub fn register_entity_event(&self, event: impl Into<String>, effect: Effect) {
         self.write().entity_events.insert(event.into(), effect);
     }
@@ -901,9 +901,9 @@ impl HookPolicy {
                      to `entity.<entity type>.{event}` instead"
                 ))
             }
-            [kind @ ("bundle" | "field"), event] => {
-                let known = if *kind == "bundle" {
-                    &rules.bundle_events
+            [kind @ ("subtype" | "field"), event] => {
+                let known = if *kind == "subtype" {
+                    &rules.subtype_events
                 } else {
                     &rules.field_events
                 };
@@ -913,10 +913,10 @@ impl HookPolicy {
                     Classification::Unclassified
                 }
             }
-            [kind @ ("bundle" | "field"), entity_type, event]
-            | [kind @ ("bundle" | "field"), entity_type, _, event] => {
-                let known = if *kind == "bundle" {
-                    &rules.bundle_events
+            [kind @ ("subtype" | "field"), entity_type, event]
+            | [kind @ ("subtype" | "field"), entity_type, _, event] => {
+                let known = if *kind == "subtype" {
+                    &rules.subtype_events
                 } else {
                     &rules.field_events
                 };
@@ -1135,7 +1135,7 @@ mod tests {
             ("entity.content.article.body.normalize_field", Effect::Alter),
             ("entity.content.predelete", Effect::Veto),
             ("entity.content.validate", Effect::Collect),
-            ("bundle.content.renamed", Effect::Notify),
+            ("subtype.content.renamed", Effect::Notify),
             ("field.content.article.created", Effect::Notify),
         ] {
             assert_eq!(
@@ -1146,7 +1146,7 @@ mod tests {
         for hook in [
             "entity.presave",
             "entity.load",
-            "bundle.created",
+            "subtype.created",
             "field.deleted",
             "field_type.text.normalize_field",
         ] {
@@ -1162,7 +1162,7 @@ mod tests {
             "entity.access",
             "entity.content.unknown",
             "entity.Content.saved",
-            "bundle.content.article.x.created",
+            "subtype.content.article.x.created",
             "user.login",
             "other.thing",
             "spy",

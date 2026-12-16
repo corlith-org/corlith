@@ -15,7 +15,7 @@ use corlith_core::{Error, MachineName, handler_fn};
 use corlith_db::Db;
 use corlith_db::Timestamp;
 use corlith_db::sea_query::{Expr, ExprTrait, Query};
-use corlith_entity::{Bundle, Entity, EntityData, FieldDefinition, Restriction};
+use corlith_entity::{Entity, EntityData, FieldDefinition, Restriction, Subtype};
 use corlith_kernel::config_transfer::Documents;
 use corlith_kernel::editorial::schedule::{self, Action};
 use corlith_kernel::editorial::{PUBLISHING_SCHEDULE, SCHEDULES};
@@ -107,7 +107,7 @@ fn editorial() -> StageSet {
             { "name": "restore", "label": "Back to draft", "from": ["retired", "in_review"],
               "to": "draft" }
         ],
-        "bundles": ["report"],
+        "subtypes": ["report"],
         "scheduled_publish": "publish",
         "scheduled_unpublish": "retire"
     }))
@@ -137,9 +137,9 @@ struct Site {
 impl Site {
     async fn new(ctx: AppContext) -> Self {
         ctx.entity_access
-            .create_bundle(
+            .create_subtype(
                 &Actor::operator(),
-                Bundle::new(name("content"), name("report"), "Report")
+                Subtype::new(name("content"), name("report"), "Report")
                     .with_field(FieldDefinition::new(name("body"), "Body", name("text")))
                     .with_field(
                         FieldDefinition::new(name("summary"), "Summary", name("text"))
@@ -147,7 +147,7 @@ impl Site {
                     ),
             )
             .await
-            .expect("bundle");
+            .expect("subtype");
         stages::config::save(&ctx, &Actor::operator(), editorial(), true)
             .await
             .expect("stage set");
@@ -1371,7 +1371,7 @@ async fn stage_sets_are_checked_and_need_their_permission(db: Db) {
     // Defining stages is restricted.
     let mut other = editorial();
     other.name = name("other");
-    other.bundles.clear();
+    other.subtypes.clear();
     let denied = stages::config::save(
         ctx,
         &Actor::unattended(site.publisher.id),
@@ -1382,9 +1382,9 @@ async fn stage_sets_are_checked_and_need_their_permission(db: Db) {
     .expect_err("not theirs");
     assert!(matches!(denied, Error::AccessDenied(_)), "{denied:?}");
     // A content type in two sets, or one that does not exist.
-    for bundles in [vec![name("report")], vec![name("ghost")]] {
+    for subtypes in [vec![name("report")], vec![name("ghost")]] {
         let mut set = other.clone();
-        set.bundles = bundles;
+        set.subtypes = subtypes;
         assert!(matches!(
             stages::config::save(ctx, &Actor::operator(), set, true).await,
             Err(Error::Validation(_))
@@ -1460,7 +1460,7 @@ async fn a_stage_set_change_never_contradicts_the_items_in_its_stages(db: Db) {
     }
     made_live.moves.retain(|mv| mv.name.as_str() != "submit");
     let mut unassigned = editorial();
-    unassigned.bundles.clear();
+    unassigned.subtypes.clear();
     for (why, set) in [
         ("a stage in use removed", removed),
         ("a stage in use made live", made_live),
@@ -1515,16 +1515,16 @@ async fn assigning_a_set_settles_existing_items_without_publishing_any(db: Db) {
     let app = app(db).await;
     let ctx = app.context();
     ctx.entity_access
-        .create_bundle(
+        .create_subtype(
             &Actor::operator(),
-            Bundle::new(name("content"), name("memo"), "Memo").with_field(FieldDefinition::new(
+            Subtype::new(name("content"), name("memo"), "Memo").with_field(FieldDefinition::new(
                 name("body"),
                 "Body",
                 name("text"),
             )),
         )
         .await
-        .expect("bundle");
+        .expect("subtype");
     role(
         ctx,
         "editor",
@@ -1558,7 +1558,7 @@ async fn assigning_a_set_settles_existing_items_without_publishing_any(db: Db) {
         .await
         .expect("draft before stages");
     let mut set = editorial();
-    set.bundles = vec![name("memo")];
+    set.subtypes = vec![name("memo")];
     // Through an import, as a deployment would.
     governance::import_config(
         ctx,

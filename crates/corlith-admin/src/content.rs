@@ -5,7 +5,7 @@ use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::response::Response;
 use corlith_core::{Error, MachineName, Text, msg};
-use corlith_entity::{Bundle, Entity, EntityQuery, Restriction};
+use corlith_entity::{Entity, EntityQuery, Restriction, Subtype};
 use corlith_http::session::{self, Flash, Session};
 use corlith_http::{HttpError, Inertia, Props};
 use corlith_kernel::access::Target;
@@ -18,9 +18,9 @@ use uuid::Uuid;
 use corlith_kernel::stages::items::MoveRequest;
 
 use crate::permissions::ADMIN_ACCESS;
-use crate::support::{Params, bundle, done, entity_type, offset, parse_id, text};
+use crate::support::{Params, done, entity_type, offset, parse_id, subtype, text};
 use crate::view::{
-    BundleView, Paginated, bundle_views, entity_errors, entity_summaries, entity_view, usernames,
+    Paginated, SubtypeView, entity_errors, entity_summaries, entity_view, subtype_views, usernames,
 };
 
 /// Items per page of the content list.
@@ -110,12 +110,12 @@ pub(crate) fn requested_form(params: &Params) -> String {
 pub(crate) async fn entry_form_prop(
     ctx: &AppContext,
     principal: &Principal,
-    bundle: &Bundle,
+    subtype: &Subtype,
     entity: Option<&Entity>,
     name: &str,
 ) -> Result<Value, HttpError> {
-    let form = ctx.display.entry_form(bundle, name).await?;
-    let offer = ctx.display.offer(principal, bundle, entity, name).await?;
+    let form = ctx.display.entry_form(subtype, name).await?;
+    let offer = ctx.display.offer(principal, subtype, entity, name).await?;
     let registry = ctx.display.registry();
     let components: Vec<Value> = offer
         .components
@@ -137,7 +137,7 @@ pub(crate) async fn entry_form_prop(
         .collect();
     let choices: Vec<Value> = ctx
         .display
-        .names(corlith_kernel::display::Kind::EntryForm, bundle)
+        .names(corlith_kernel::display::Kind::EntryForm, subtype)
         .await?
         .into_iter()
         .map(|(name, _)| json!({ "name": name }))
@@ -157,22 +157,22 @@ pub(crate) async fn entry_form_prop(
 pub(crate) async fn offered_fields(
     ctx: &AppContext,
     principal: &Principal,
-    bundle: &Bundle,
+    subtype: &Subtype,
     stored: Option<&Entity>,
     name: &str,
     submitted: Map<String, Value>,
 ) -> corlith_core::Result<Map<String, Value>> {
-    let offer = ctx.display.offer(principal, bundle, stored, name).await?;
-    // A key that is no field of the bundle at all stays, so the save reports it ("is not a
-    // field of this bundle"); fields the form does not offer are held to their stored values.
+    let offer = ctx.display.offer(principal, subtype, stored, name).await?;
+    // A key that is no field of the subtype at all stays, so the save reports it ("is not a
+    // field of this subtype"); fields the form does not offer are held to their stored values.
     let unknown: Vec<(String, Value)> = submitted
         .iter()
-        .filter(|(key, _)| bundle.field(key).is_none())
+        .filter(|(key, _)| subtype.field(key).is_none())
         .map(|(key, value)| (key.clone(), value.clone()))
         .collect();
     let mut fields = apply_offer(&offer, submitted, stored.map(|entity| &entity.fields))?;
     fields.extend(unknown);
-    corlith_kernel::terms::create_typed_terms(ctx, principal, bundle, &offer, fields).await
+    corlith_kernel::terms::create_typed_terms(ctx, principal, subtype, &offer, fields).await
 }
 
 fn index_path(entity_type: &MachineName) -> String {
@@ -207,14 +207,14 @@ pub async fn index(
 ) -> Result<Response, HttpError> {
     principal.require(ADMIN_ACCESS)?;
     let entity_type = entity_type(&ctx, &kind)?;
-    let bundles = ctx.bundles.list(&entity_type).await?;
+    let subtypes = ctx.subtypes.list(&entity_type).await?;
     let mut filters =
-        json!({ "bundle": "", "status": "", "stage": "", "q": text(&params, "q"), "text": "" });
+        json!({ "subtype": "", "status": "", "stage": "", "q": text(&params, "q"), "text": "" });
     let mut query = EntityQuery::new(entity_type.clone());
-    let bundle = text(&params, "bundle");
-    if let Some(found) = bundles.iter().find(|b| b.name.as_str() == bundle) {
-        query = query.bundle(found.name.clone());
-        filters["bundle"] = json!(bundle);
+    let subtype = text(&params, "subtype");
+    if let Some(found) = subtypes.iter().find(|b| b.name.as_str() == subtype) {
+        query = query.subtype(found.name.clone());
+        filters["subtype"] = json!(subtype);
     }
     let status = text(&params, "status");
     let published = match status.as_str() {
@@ -229,7 +229,7 @@ pub async fn index(
     if !q.is_empty() {
         query = query.title_contains(q);
     }
-    // Review stages: the stages of the sets covering this type's bundles. An item matches by
+    // Review stages: the stages of the sets covering this type's subtypes. An item matches by
     // its current stage, or — for those who may view every unpublished item of the type — by
     // its pending version's stage too (whether a published item has one is not shown to
     // anyone else).
@@ -238,9 +238,9 @@ pub async fn index(
     for set in sets.iter().filter(|set| {
         entity_type.as_str() == corlith_kernel::stages::STAGED_TYPE
             && set
-                .bundles
+                .subtypes
                 .iter()
-                .any(|b| bundles.iter().any(|bundle| &bundle.name == b))
+                .any(|b| subtypes.iter().any(|subtype| &subtype.name == b))
     }) {
         for stage in &set.stages {
             if !stage_filters
@@ -300,7 +300,7 @@ pub async fn index(
                 page_size: Some(PAGE_SIZE),
                 languages: corlith_kernel::search::Languages::Every,
                 entity_type: Some(entity_type.as_str()),
-                bundle: filters["bundle"].as_str().filter(|b| !b.is_empty()),
+                subtype: filters["subtype"].as_str().filter(|b| !b.is_empty()),
                 status: published,
             },
         )
@@ -319,7 +319,7 @@ pub async fn index(
                 "Admin/Content/Index",
                 Props::new()
                     .value("entity_type", &entity_type)
-                    .value("bundles", bundle_views(&bundles))
+                    .value("subtypes", subtype_views(&subtypes))
                     .value("items", items)
                     .value("stages", stage_filters)
                     .value("filters", filters),
@@ -337,7 +337,7 @@ pub async fn index(
             "Admin/Content/Index",
             Props::new()
                 .value("entity_type", &entity_type)
-                .value("bundles", bundle_views(&bundles))
+                .value("subtypes", subtype_views(&subtypes))
                 .value("items", items)
                 .value("stages", stage_filters)
                 .value("filters", filters),
@@ -354,21 +354,21 @@ pub async fn create_form(
 ) -> Result<Response, HttpError> {
     principal.require(ADMIN_ACCESS)?;
     let entity_type = entity_type(&ctx, &kind)?;
-    let bundle = bundle(&ctx, &entity_type, &name).await?;
+    let subtype = subtype(&ctx, &entity_type, &name).await?;
     ctx.entity_access
         .authorize(
             &principal,
             Operation::Create,
-            &Target::new_entity(&entity_type, &bundle.name),
+            &Target::new_entity(&entity_type, &subtype.name),
         )
         .await?;
     let entry_form =
-        entry_form_prop(&ctx, &principal, &bundle, None, &requested_form(&params)).await?;
+        entry_form_prop(&ctx, &principal, &subtype, None, &requested_form(&params)).await?;
     form(
         &ctx,
         &principal,
         inertia,
-        &bundle,
+        &subtype,
         None,
         Map::new(),
         entry_form,
@@ -377,7 +377,7 @@ pub async fn create_form(
     .await
 }
 
-/// `Admin/Content/Form`: the bundle, the entity (when editing), the entry form it is edited
+/// `Admin/Content/Form`: the subtype, the entity (when editing), the entry form it is edited
 /// in (`entry_form`), the text formats the principal may pick for formatted text (every
 /// format, each marked `permitted`), the files its file and image fields reference (`media`,
 /// by id), what the upload controls offer (`upload`) and, for term inputs, the term sets
@@ -387,16 +387,16 @@ pub(crate) async fn form(
     ctx: &AppContext,
     principal: &Principal,
     inertia: Inertia,
-    bundle: &Bundle,
+    subtype: &Subtype,
     entity: Option<crate::view::EntityView>,
     media: Map<String, Value>,
     entry_form: Value,
     translation: Value,
 ) -> Result<Response, HttpError> {
     let formats = ctx.text.choices(principal).await?;
-    let terms = crate::terms::form_terms(ctx, principal, bundle, &entry_form).await?;
-    let bundle_definition = bundle;
-    let bundle = BundleView::from(bundle);
+    let terms = crate::terms::form_terms(ctx, principal, subtype, &entry_form).await?;
+    let subtype_definition = subtype;
+    let subtype = SubtypeView::from(subtype);
     // The item's alias, page metadata and menu link (`content_paths`); a translation being
     // added starts without an alias of its own.
     let adding_translation = translation.get("mode").and_then(Value::as_str) == Some("add");
@@ -406,8 +406,8 @@ pub(crate) async fn form(
         crate::content_paths::props(
             ctx,
             principal,
-            &bundle.entity_type,
-            &bundle.name,
+            &subtype.entity_type,
+            &subtype.name,
             entity.as_ref().map(|entity| entity.summary.id),
         )
         .await?
@@ -420,12 +420,12 @@ pub(crate) async fn form(
         .filter_map(|component| component["field"].as_str().map(str::to_owned))
         .collect();
     let editor = if adding_translation {
-        crate::editor::translation_form_props(ctx, principal, bundle_definition, &offered).await?
+        crate::editor::translation_form_props(ctx, principal, subtype_definition, &offered).await?
     } else {
         crate::editor::form_props(
             ctx,
             principal,
-            bundle_definition,
+            subtype_definition,
             entity.as_ref().map(|entity| entity.summary.id),
             &offered,
         )
@@ -436,16 +436,16 @@ pub(crate) async fn form(
     let mut stages = match (&entity, adding_translation) {
         (Some(entity), false) => {
             let stored = ctx.entities.get_raw(entity.summary.id).await?;
-            crate::stages::form_prop(ctx, principal, bundle_definition, Some(&stored)).await?
+            crate::stages::form_prop(ctx, principal, subtype_definition, Some(&stored)).await?
         }
-        _ => crate::stages::form_prop(ctx, principal, bundle_definition, None).await?,
+        _ => crate::stages::form_prop(ctx, principal, subtype_definition, None).await?,
     };
     if adding_translation && let Value::Object(stages) = &mut stages {
         stages.insert("moves".to_owned(), json!([]));
     }
     let mut props = Props::new()
         .value("stages", stages)
-        .value("bundle", bundle)
+        .value("subtype", subtype)
         .value("entity", entity)
         .value("entry_form", entry_form)
         .value("terms", terms)
@@ -471,12 +471,12 @@ pub async fn create(
     let paths = crate::content_paths::check(&ctx, &principal, &kind, &input).await?;
     let input: EntityInput = input.parse()?;
     let entity_type = entity_type(&ctx, &kind)?;
-    let bundle = bundle(&ctx, &entity_type, &name).await?;
+    let subtype = subtype(&ctx, &entity_type, &name).await?;
     ctx.entity_access
         .authorize(
             &principal,
             Operation::Create,
-            &Target::new_entity(&entity_type, &bundle.name),
+            &Target::new_entity(&entity_type, &subtype.name),
         )
         .await?;
     let form_name = input.form_name();
@@ -485,7 +485,7 @@ pub async fn create(
     edit.fields = offered_fields(
         &ctx,
         &principal,
-        &bundle,
+        &subtype,
         None,
         &form_name,
         std::mem::take(&mut edit.fields),
@@ -496,14 +496,14 @@ pub async fn create(
     let entity = corlith_kernel::paths::by_form(ctx.entity_access.create_moving(
         &principal,
         entity_type.clone(),
-        bundle.name,
+        subtype.name,
         edit,
         request.as_ref(),
     ))
     .await
     .map_err(entity_errors)?;
     let address = crate::content_paths::apply(&ctx, &principal, &entity, paths).await?;
-    crate::editor::after_save(&ctx, &principal, &entity.entity_type, &entity.bundle, None).await;
+    crate::editor::after_save(&ctx, &principal, &entity.entity_type, &entity.subtype, None).await;
     done(
         &inertia,
         &session,
@@ -528,18 +528,21 @@ pub async fn edit_form(
     // An item with review stages is edited in its latest version (its pending one, for those
     // who may view the item unpublished).
     let (stored, latest) = ctx.entity_access.load_latest(&principal, stored.id).await?;
-    let bundle = ctx.bundles.get(&stored.entity_type, &stored.bundle).await?;
+    let subtype = ctx
+        .subtypes
+        .get(&stored.entity_type, &stored.subtype)
+        .await?;
     // Only the fields the principal may see: a field they cannot see is neither shown nor
     // offered (field access; eleventh review B5), its files neither described nor signed.
     let entity = ctx
         .display
-        .restrict(&principal, &latest, &stored, &bundle)
+        .restrict(&principal, &latest, &stored, &subtype)
         .await?;
-    let media = ctx.media.page_media(&bundle, &entity.fields).await?;
+    let media = ctx.media.page_media(&subtype, &entity.fields).await?;
     let entry_form = entry_form_prop(
         &ctx,
         &principal,
-        &bundle,
+        &subtype,
         Some(&stored),
         &requested_form(&params),
     )
@@ -549,7 +552,7 @@ pub async fn edit_form(
         &ctx,
         &principal,
         inertia,
-        &bundle,
+        &subtype,
         Some(entity_view(&ctx, &entity).await?),
         media.files,
         entry_form,
@@ -580,11 +583,14 @@ pub async fn update(
     // Held to the form: what it does not offer keeps the stored value (`entity` is the latest
     // version as stored: the pending one of an item in review stages).
     let (_, entity) = ctx.entity_access.load_latest(&principal, entity.id).await?;
-    let bundle = ctx.bundles.get(&entity.entity_type, &entity.bundle).await?;
+    let subtype = ctx
+        .subtypes
+        .get(&entity.entity_type, &entity.subtype)
+        .await?;
     edit.fields = offered_fields(
         &ctx,
         &principal,
-        &bundle,
+        &subtype,
         Some(&entity),
         &form_name,
         std::mem::take(&mut edit.fields),
@@ -627,7 +633,7 @@ pub async fn update(
         &ctx,
         &principal,
         &saved.entity_type,
-        &saved.bundle,
+        &saved.subtype,
         Some(saved.id),
     )
     .await;
@@ -700,18 +706,21 @@ pub async fn show(
 ) -> Result<Response, HttpError> {
     let entity_type = entity_type(&ctx, &kind)?;
     let entity = load(&ctx, &principal, &entity_type, &id, Operation::View).await?;
-    let bundle = ctx.bundles.get(&entity.entity_type, &entity.bundle).await?;
+    let subtype = ctx
+        .subtypes
+        .get(&entity.entity_type, &entity.subtype)
+        .await?;
     let name = match text(&params, "presentation") {
         name if name.is_empty() => corlith_display::FULL.to_owned(),
         name => name,
     };
-    let presented = crate::presented::present(&ctx, &principal, &entity, &bundle, &name).await?;
+    let presented = crate::presented::present(&ctx, &principal, &entity, &subtype, &name).await?;
     let fields = std::collections::BTreeMap::from([(entity.id, presented.entity.fields.clone())]);
     let (markup, urls) =
         crate::presented::finish(&ctx, std::slice::from_ref(&presented.tree), &fields).await?;
     let presentations: Vec<Value> = ctx
         .display
-        .names(Kind::Presentation, &bundle)
+        .names(Kind::Presentation, &subtype)
         .await?
         .into_iter()
         .map(|(name, _)| json!({ "name": name }))
@@ -730,7 +739,7 @@ pub async fn show(
             "Admin/Content/Show",
             Props::new()
                 .value("entity", summary.first())
-                .value("bundle", BundleView::from(&bundle))
+                .value("subtype", SubtypeView::from(&subtype))
                 .value("presentation", &name)
                 .value("presentations", presentations)
                 .value("display", &presented.tree)
@@ -829,7 +838,7 @@ pub const REFERRERS_SHOWN: usize = 100;
 struct ReferrerView {
     id: Uuid,
     entity_type: MachineName,
-    bundle: MachineName,
+    subtype: MachineName,
     title: String,
     /// The referencing field.
     field: MachineName,
@@ -882,7 +891,7 @@ pub async fn references(
         shown.push(ReferrerView {
             id: source.id,
             entity_type: source.entity_type.clone(),
-            bundle: source.bundle.clone(),
+            subtype: source.subtype.clone(),
             title: source.title.clone(),
             field: referrer.field.clone(),
             edit_url: editable
@@ -909,14 +918,14 @@ async fn field_visible(
     source: &Entity,
     field: &MachineName,
 ) -> corlith_core::Result<bool> {
-    let bundle = match ctx.bundles.get(&source.entity_type, &source.bundle).await {
-        Ok(bundle) => bundle,
+    let subtype = match ctx.subtypes.get(&source.entity_type, &source.subtype).await {
+        Ok(subtype) => subtype,
         Err(Error::NotFound(_)) => return Ok(false),
         Err(error) => return Err(error),
     };
     Ok(ctx
         .display
-        .visible_fields(principal, source, &bundle)
+        .visible_fields(principal, source, &subtype)
         .await?
         .contains(field.as_str()))
 }
@@ -929,12 +938,12 @@ pub const REFERENCE_SEARCH_LIMIT: u32 = 20;
 struct Candidate {
     id: Uuid,
     title: String,
-    bundle: MachineName,
+    subtype: MachineName,
     published: bool,
 }
 
-/// `GET /admin/references?type=&bundles=a,b&q=&ids=` (JSON, for the reference picker):
-/// entities of `type` (in `bundles`, if given) whose title contains `q`, or the entities
+/// `GET /admin/references?type=&subtypes=a,b&q=&ids=` (JSON, for the reference picker):
+/// entities of `type` (in `subtypes`, if given) whose title contains `q`, or the entities
 /// `ids` (to label current values), restricted like every list to what the principal may
 /// view.
 pub async fn reference_search(
@@ -952,11 +961,11 @@ pub async fn reference_search(
             .map(str::to_owned)
             .collect()
     };
-    let bundles = list("bundles")
+    let subtypes = list("subtypes")
         .into_iter()
         .map(|name| {
             MachineName::new(name)
-                .map_err(|_| Error::invalid("bundles", msg!("admin-not-a-list-of-bundles")))
+                .map_err(|_| Error::invalid("subtypes", msg!("admin-not-a-list-of-subtypes")))
         })
         .collect::<Result<Vec<_>, _>>()?;
     let ids = list("ids")
@@ -967,7 +976,7 @@ pub async fn reference_search(
         })
         .collect::<Result<Vec<_>, _>>()?;
     let mut query = EntityQuery::new(entity_type)
-        .bundles(bundles)
+        .subtypes(subtypes)
         .limit(REFERENCE_SEARCH_LIMIT);
     if params.contains_key("ids") {
         query = query.restrict(Restriction::Ids(ids));
@@ -984,7 +993,7 @@ pub async fn reference_search(
         .map(|entity| Candidate {
             id: entity.id,
             title: entity.title,
-            bundle: entity.bundle,
+            subtype: entity.subtype,
             published: entity.status,
         })
         .collect();

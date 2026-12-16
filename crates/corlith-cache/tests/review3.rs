@@ -392,7 +392,7 @@ async fn own_pass_a_failed_invalidation_never_leaves_stale_entries_served() {
     let outcomes = bus
         .dispatch(
             "entity.saved",
-            &serde_json::json!({"id": id, "entity_type": "content", "bundle": "page"}),
+            &serde_json::json!({"id": id, "entity_type": "content", "subtype": "page"}),
         )
         .await;
     assert!(outcomes.iter().any(|outcome| outcome.result.is_err()));

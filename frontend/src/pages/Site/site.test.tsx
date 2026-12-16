@@ -1,6 +1,6 @@
 import { screen, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
-import { bundle, entity, ENTITY_ID, renderTree } from "../../test/fixtures";
+import { subtype, entity, ENTITY_ID, renderTree } from "../../test/fixtures";
 import { renderPage } from "../../test/harness";
 import type { Layout } from "../../types/contract";
 import SiteEntity from "./Entity";
@@ -42,7 +42,7 @@ describe("Site/Home with a layout", () => {
 
 describe("Site/Entity with a layout", () => {
   it("writes the head and shows the breadcrumbs", () => {
-    renderPage(SiteEntity, { bundle: bundle(), entity: entity(), display: renderTree(), markup: {}, urls: {}, media: {}, layout });
+    renderPage(SiteEntity, { subtype: subtype(), entity: entity(), display: renderTree(), markup: {}, urls: {}, media: {}, layout });
     expect(document.title).toBe("Custom title");
     expect(document.querySelector('meta[property="og:description"]')).toHaveAttribute("content", "Custom og description");
     const crumbs = screen.getByRole("navigation", { name: "Breadcrumb" });
@@ -51,7 +51,7 @@ describe("Site/Entity with a layout", () => {
   });
 
   it("has no breadcrumbs without a layout", () => {
-    renderPage(SiteEntity, { bundle: bundle(), entity: entity(), display: renderTree(), markup: {}, urls: {}, media: {} });
+    renderPage(SiteEntity, { subtype: subtype(), entity: entity(), display: renderTree(), markup: {}, urls: {}, media: {} });
     expect(screen.queryByRole("navigation", { name: "Breadcrumb" })).not.toBeInTheDocument();
     expect(document.title).toBe("Hello world");
   });

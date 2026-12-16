@@ -20,7 +20,7 @@ use axum::http::HeaderValue;
 use axum::http::header::CACHE_CONTROL;
 use axum::response::Response;
 use corlith_core::{Error, MachineName, msg};
-use corlith_entity::Bundle;
+use corlith_entity::Subtype;
 use corlith_http::session::Session;
 use corlith_http::{HttpError, Inertia, Props};
 use corlith_kernel::display::Kind;
@@ -35,7 +35,7 @@ use uuid::Uuid;
 
 use crate::permissions::ADMIN_ACCESS;
 use crate::support::{Params, done, entity_type, parse_id, text};
-use crate::view::{BundleView, entity_view};
+use crate::view::{SubtypeView, entity_view};
 
 /// The page listing scheduled changes.
 pub const SCHEDULED_URL: &str = "/admin/scheduled";
@@ -63,10 +63,10 @@ fn item_subject(ctx: &AppContext, kind: &str, id: &str) -> Result<Subject, HttpE
     })
 }
 
-fn new_subject(ctx: &AppContext, kind: &str, bundle: &str) -> Result<Subject, HttpError> {
+fn new_subject(ctx: &AppContext, kind: &str, subtype: &str) -> Result<Subject, HttpError> {
     Ok(Subject::New {
         entity_type: entity_type(ctx, kind)?,
-        bundle: MachineName::new(bundle).map_err(|_| Error::not_found("page"))?,
+        subtype: MachineName::new(subtype).map_err(|_| Error::not_found("page"))?,
     })
 }
 
@@ -118,10 +118,10 @@ pub async fn save_item(
 pub async fn save_new(
     State(ctx): State<AppContext>,
     principal: Principal,
-    Path((kind, bundle)): Path<(String, String)>,
+    Path((kind, subtype)): Path<(String, String)>,
     input: Input,
 ) -> Result<Json<Value>, HttpError> {
-    let subject = new_subject(&ctx, &kind, &bundle)?;
+    let subject = new_subject(&ctx, &kind, &subtype)?;
     save(&ctx, &principal, subject, input).await
 }
 
@@ -139,10 +139,10 @@ pub async fn discard_item(
 pub async fn discard_new(
     State(ctx): State<AppContext>,
     principal: Principal,
-    Path((kind, bundle)): Path<(String, String)>,
+    Path((kind, subtype)): Path<(String, String)>,
 ) -> Result<Json<Value>, HttpError> {
     principal.require(ADMIN_ACCESS)?;
-    let subject = new_subject(&ctx, &kind, &bundle)?;
+    let subject = new_subject(&ctx, &kind, &subtype)?;
     let discarded = working::discard(&ctx, &principal, &subject).await?;
     Ok(Json(json!({ "discarded": discarded })))
 }
@@ -162,12 +162,12 @@ pub async fn preview_item(
 pub async fn preview_new(
     State(ctx): State<AppContext>,
     principal: Principal,
-    Path((kind, bundle)): Path<(String, String)>,
+    Path((kind, subtype)): Path<(String, String)>,
     Query(params): Query<Params>,
     inertia: Inertia,
 ) -> Result<Response, HttpError> {
     principal.require(ADMIN_ACCESS)?;
-    let subject = new_subject(&ctx, &kind, &bundle)?;
+    let subject = new_subject(&ctx, &kind, &subtype)?;
     preview(&ctx, &principal, subject, &params, inertia).await
 }
 
@@ -192,7 +192,7 @@ async fn render_preview(
     params: &Params,
     inertia: Inertia,
 ) -> Result<Response, HttpError> {
-    let (item, bundle) = working::preview_item(ctx, principal, &subject).await?;
+    let (item, subtype) = working::preview_item(ctx, principal, &subject).await?;
     let new = matches!(subject, Subject::New { .. });
     let name = match text(params, "presentation") {
         name if name.is_empty() => corlith_display::FULL.to_owned(),
@@ -200,7 +200,7 @@ async fn render_preview(
     };
     // Field access is decided on the item as stored (or, for a new one, an unsaved one).
     let decided_on = if new {
-        corlith_kernel::display::unsaved_item(&bundle, principal)
+        corlith_kernel::display::unsaved_item(&subtype, principal)
     } else {
         ctx.entities.get_raw(item.id).await?
     };
@@ -215,14 +215,14 @@ async fn render_preview(
         item
     };
     let presented =
-        crate::presented::present_as(ctx, principal, &item, &decided_on, &bundle, &name).await?;
+        crate::presented::present_as(ctx, principal, &item, &decided_on, &subtype, &name).await?;
     // Only files the stored item already shows them, or that they may view (twelfth review C1).
     let media = ctx
         .media
         .previewable(
             ctx,
             principal,
-            &bundle,
+            &subtype,
             (!new).then_some(&decided_on),
             presented.media.files.clone(),
         )
@@ -250,7 +250,7 @@ async fn render_preview(
     }
     let presentations: Vec<Value> = ctx
         .display
-        .names(Kind::Presentation, &bundle)
+        .names(Kind::Presentation, &subtype)
         .await?
         .into_iter()
         .map(|(name, _)| json!({ "name": name }))
@@ -259,14 +259,14 @@ async fn render_preview(
         Subject::Item { entity_type, id } => format!("/admin/content/{entity_type}/{id}/edit"),
         Subject::New {
             entity_type,
-            bundle,
-        } => format!("/admin/content/{entity_type}/new/{bundle}"),
+            subtype,
+        } => format!("/admin/content/{entity_type}/new/{subtype}"),
     };
     let mut response = inertia
         .render(
             "Site/Preview",
             Props::new()
-                .value("bundle", BundleView::from(&bundle))
+                .value("subtype", SubtypeView::from(&subtype))
                 .value("entity", entity)
                 .value("display", &presented.tree)
                 .value("media", Value::Object(media))
@@ -302,23 +302,23 @@ async fn render_preview(
 pub async fn form_props(
     ctx: &AppContext,
     principal: &Principal,
-    bundle: &Bundle,
+    subtype: &Subtype,
     item: Option<Uuid>,
     offered: &BTreeSet<String>,
 ) -> corlith_core::Result<Vec<(&'static str, Value)>> {
     let subject = match item {
         Some(id) => Subject::Item {
-            entity_type: bundle.entity_type.clone(),
+            entity_type: subtype.entity_type.clone(),
             id,
         },
         None => Subject::New {
-            entity_type: bundle.entity_type.clone(),
-            bundle: bundle.name.clone(),
+            entity_type: subtype.entity_type.clone(),
+            subtype: subtype.name.clone(),
         },
     };
     let copy = working::find(ctx, principal, &subject).await?;
     // Only the fields the form offers (a field hidden by field access is not even named).
-    let mut composition = corlith_kernel::composition::form_props(ctx, principal, bundle).await?;
+    let mut composition = corlith_kernel::composition::form_props(ctx, principal, subtype).await?;
     if let Value::Object(map) = &mut composition {
         map.retain(|field, _| offered.contains(field));
     }
@@ -341,10 +341,10 @@ pub async fn form_props(
 pub async fn translation_form_props(
     ctx: &AppContext,
     principal: &Principal,
-    bundle: &Bundle,
+    subtype: &Subtype,
     offered: &BTreeSet<String>,
 ) -> corlith_core::Result<Vec<(&'static str, Value)>> {
-    let mut composition = corlith_kernel::composition::form_props(ctx, principal, bundle).await?;
+    let mut composition = corlith_kernel::composition::form_props(ctx, principal, subtype).await?;
     if let Value::Object(map) = &mut composition {
         map.retain(|field, _| offered.contains(field));
     }
@@ -387,23 +387,23 @@ async fn schedule_props(
     }))
 }
 
-/// After the content form saved `bundle`'s item `item` (or created one): the account's working
+/// After the content form saved `subtype`'s item `item` (or created one): the account's working
 /// copy of it is done with.
 pub async fn after_save(
     ctx: &AppContext,
     principal: &Principal,
-    bundle_entity_type: &MachineName,
-    bundle: &MachineName,
+    subtype_entity_type: &MachineName,
+    subtype: &MachineName,
     item: Option<Uuid>,
 ) {
     let subject = match item {
         Some(id) => Subject::Item {
-            entity_type: bundle_entity_type.clone(),
+            entity_type: subtype_entity_type.clone(),
             id,
         },
         None => Subject::New {
-            entity_type: bundle_entity_type.clone(),
-            bundle: bundle.clone(),
+            entity_type: subtype_entity_type.clone(),
+            subtype: subtype.clone(),
         },
     };
     if let Err(error) = working::discard(ctx, principal, &subject).await {

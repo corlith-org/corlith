@@ -220,24 +220,24 @@ async fn h9_site(
     ctx: &corlith_kernel::AppContext,
     target: uuid::Uuid,
 ) -> (corlith_entity::Entity, uuid::Uuid) {
-    use corlith_entity::{Bundle, FieldDefinition};
+    use corlith_entity::{FieldDefinition, Subtype};
     use corlith_kernel::governance::Actor;
     use corlith_kernel::stages::items::{MoveRequest, Version};
     use corlith_kernel::stages::{self, StageSet};
     ctx.entity_access
-        .create_bundle(
+        .create_subtype(
             &Actor::operator(),
-            Bundle::new(name("content"), name("report"), "Report")
+            Subtype::new(name("content"), name("report"), "Report")
                 .with_field(
                     FieldDefinition::new(name("about"), "About", name("entity_reference"))
                         .settings(
-                            json!({ "target_type": "content", "target_bundles": ["article"] }),
+                            json!({ "target_type": "content", "target_subtypes": ["article"] }),
                         ),
                 )
                 .with_field(FieldDefinition::new(name("cover"), "Cover", name("image"))),
         )
         .await
-        .expect("bundle");
+        .expect("subtype");
     let set: StageSet = serde_json::from_value(json!({
         "name": "editorial",
         "label": "Editorial review",
@@ -252,7 +252,7 @@ async fn h9_site(
             { "name": "publish", "label": "Publish", "from": ["in_review"], "to": "published",
               "not_by_author": true }
         ],
-        "bundles": ["report"]
+        "subtypes": ["report"]
     }))
     .expect("set");
     stages::config::save(ctx, &Actor::operator(), set, true)

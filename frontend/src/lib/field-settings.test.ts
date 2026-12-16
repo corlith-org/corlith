@@ -62,19 +62,19 @@ describe("cleanSettings", () => {
   });
 
   it("cleans reference targets", () => {
-    expect(cleanSettings(editable("entity_reference", { target_type: " content ", target_bundles: ["article", " ", " page"] }))).toEqual({
+    expect(cleanSettings(editable("entity_reference", { target_type: " content ", target_subtypes: ["article", " ", " page"] }))).toEqual({
       target_type: "content",
-      target_bundles: ["article", "page"],
+      target_subtypes: ["article", "page"],
       on_delete: "restrict",
     });
     expect(cleanSettings(editable("entity_reference", { target_type: "" }))).toEqual({
-      target_bundles: [],
+      target_subtypes: [],
       on_delete: "restrict",
     });
     // The delete policy is kept when known, and an unknown one falls back to the default.
     expect(cleanSettings(editable("entity_reference", { target_type: "term", on_delete: "cascade" }))).toEqual({
       target_type: "term",
-      target_bundles: [],
+      target_subtypes: [],
       on_delete: "cascade",
     });
     expect(cleanSettings(editable("entity_reference", { on_delete: "explode" }))).toMatchObject({ on_delete: "restrict" });

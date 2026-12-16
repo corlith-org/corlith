@@ -7,7 +7,7 @@ import { useShared } from "../../hooks/useShared";
 import { contentLanguageAttributes } from "../../lib/language";
 import type { SiteEntityProps } from "../../types/contract";
 
-export default function SiteEntity({ bundle, entity, display, markup, urls, media, layout }: SiteEntityProps) {
+export default function SiteEntity({ subtype, entity, display, markup, urls, media, layout }: SiteEntityProps) {
   const t = useT();
   const { site, language } = useShared();
   // A version in another language than the page's (a fallback) says which it is.
@@ -19,8 +19,8 @@ export default function SiteEntity({ bundle, entity, display, markup, urls, medi
           title: entity.title,
           description:
             entity.owner === null
-              ? t("site-entity-description", { bundle: bundle.label, site: site.name, title: entity.title })
-              : t("site-entity-description-owner", { bundle: bundle.label, owner: entity.owner, site: site.name, title: entity.title }),
+              ? t("site-entity-description", { subtype: subtype.label, site: site.name, title: entity.title })
+              : t("site-entity-description-owner", { subtype: subtype.label, owner: entity.owner, site: site.name, title: entity.title }),
           ogTitle: entity.title,
           ogType: "article",
         }}
@@ -29,7 +29,7 @@ export default function SiteEntity({ bundle, entity, display, markup, urls, medi
       <header className="entity__header">
         <h1>{entity.title}</h1>
         <p className="teaser__meta">
-          {bundle.label}
+          {subtype.label}
           {entity.owner !== null && <> · {entity.owner_url === undefined ? t("site-by", { owner: entity.owner }) : <a href={entity.owner_url}>{t("site-by", { owner: entity.owner })}</a>}</>} · <Time value={entity.created_at} />
         </p>
       </header>

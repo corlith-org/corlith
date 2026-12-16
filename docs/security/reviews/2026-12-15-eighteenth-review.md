@@ -470,18 +470,18 @@ The seventeenth review's H-findings are not reported again. Where account cards 
 
 | ID | Title | Severity | Status |
 |---|---|---|---|
-| J1 | Plugin host reads/writes cards; `owner_id` trusted | Low-Medium | open |
-| J2 | Others turn an account's card public | Low-Medium | open |
-| J3 | Retroactive exposure on settings change; no opt-out in `authors` | Low-Medium | open (needs owner decision) |
-| J4 | Any account flushes the anonymous cache; unbounded revisions | Low-Medium | open |
-| J5 | Self-published pages, display-name impersonation, `owner` ambiguity | Low | open |
-| J6 | Import deletes the fixed card bundle | Low | open |
-| J7 | Orphan cards outlive accounts | Low | open |
-| J8 | Write after lock release; test uses step-up-exempt actor | Low | open |
-| J9 | Token scope does not narrow "own" reach | Low | open |
-| J10 | Stale and pre-seeded audiences | Low | open |
-| J11 | Entry forms are not access controls for cards | Low | open |
-| J12 | Per-author byline cost, uncounted plugin calls | Low | open |
+| J1 | Plugin host reads/writes cards; `owner_id` trusted | Low-Medium | fix written (`a76cb69`; nineteenth review: fixed for every reported path; K3 follow-up written: no reference field targets a card, and the generic entity service refuses card writes), awaiting independent verification |
+| J2 | Others turn an account's card public | Low-Medium | fix written, awaiting independent verification (nineteenth review: fixed; K11 owner decision) |
+| J3 | Retroactive exposure on settings change; no opt-out in `authors` | Low-Medium | fix written for audiences and pages, awaiting independent verification; rest open (ROADMAP; K7 owner decision) |
+| J4 | Any account flushes the anonymous cache; unbounded revisions | Low-Medium | fix written, awaiting independent verification; K4 and K5 follow-ups written (consent, link and trimming in the save's transaction; trimming never deletes the current revision) |
+| J5 | Self-published pages, display-name impersonation, `owner` ambiguity | Low | fix written for publication, awaiting independent verification; display names open (ROADMAP) |
+| J6 | Import deletes the fixed card bundle | Low | fix written, awaiting independent verification |
+| J7 | Orphan cards outlive accounts | Low | fix written, awaiting independent verification (a first save now writes its card and link in one transaction) |
+| J8 | Write after lock release; test uses step-up-exempt actor | Low | partly fixed (test steps up for real; authority re-checked after the write); the write after the lock remains (ROADMAP) |
+| J9 | Token scope does not narrow "own" reach | Low | fix written, awaiting independent verification |
+| J10 | Stale and pre-seeded audiences | Low | open (ROADMAP) |
+| J11 | Entry forms are not access controls for cards | Low | fix written, awaiting independent verification |
+| J12 | Per-author byline cost, uncounted plugin calls | Low | open (ROADMAP) |
 | J13 | Info items, terminology | Info | recorded / owner decision on terminology |
 
 ## To run when the machine allows

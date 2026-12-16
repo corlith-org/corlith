@@ -30,7 +30,7 @@ pub struct Document {
     /// The item: the original's id.
     pub item_id: Uuid,
     pub entity_type: MachineName,
-    pub bundle: MachineName,
+    pub subtype: MachineName,
     pub langcode: String,
     /// The row's revision the text was taken from: an entry of another revision matches
     /// nothing (`EntityQuery::rows_at` names both).
@@ -106,7 +106,7 @@ pub struct Source {
     pub entity_id: Uuid,
     pub item_id: Uuid,
     pub entity_type: MachineName,
-    pub bundle: MachineName,
+    pub subtype: MachineName,
     pub langcode: String,
     pub revision_id: Uuid,
     pub source_revision: Option<Uuid>,
@@ -123,7 +123,7 @@ impl Document {
             entity_id: source.entity_id,
             item_id: source.item_id,
             entity_type: source.entity_type,
-            bundle: source.bundle,
+            subtype: source.subtype,
             langcode: source.langcode,
             revision_id: source.revision_id,
             source_revision: source.source_revision,
@@ -160,7 +160,7 @@ mod tests {
             entity_id: Uuid::nil(),
             item_id: Uuid::nil(),
             entity_type: MachineName::new("content").expect("name"),
-            bundle: MachineName::new("article").expect("name"),
+            subtype: MachineName::new("article").expect("name"),
             langcode: "en".into(),
             revision_id: Uuid::nil(),
             source_revision: None,

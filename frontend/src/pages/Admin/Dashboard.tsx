@@ -53,7 +53,7 @@ export default function Dashboard({ stats, recent, warnings }: DashboardProps) {
               rowHeader: true,
               render: (row) => <Link href={contentUrl(row.entity_type, row.id, "edit")}>{row.title}</Link>,
             },
-            { key: "bundle", header: t("common-type"), render: (row) => row.bundle },
+            { key: "subtype", header: t("common-type"), render: (row) => row.subtype },
             { key: "status", header: t("common-status"), render: (row) => <PublishedBadge published={row.published} /> },
             { key: "updated", header: t("admin-dashboard-updated"), render: (row) => <Time value={row.updated_at} /> },
           ]}

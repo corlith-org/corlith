@@ -478,7 +478,7 @@ export function Composer({ id, label, value, onChange, rules: given, media, uplo
             )}
             <ReferencePicker
               targetType={part.entity_type}
-              targetBundles={[]}
+              targetSubtypes={[]}
               value={part.item}
               control={{ id: control, "aria-label": t("admin-editor-item-shown", { name }) }}
               onChange={(item) => {

@@ -9,7 +9,7 @@ use axum::http::{Method, Request, StatusCode};
 use corlith_auth::{NewRole, NewUser, Principal, User};
 use corlith_core::{MachineName, Settings, handler_fn};
 use corlith_db::Db;
-use corlith_entity::{Bundle, Entity, FieldDefinition};
+use corlith_entity::{Entity, FieldDefinition, Subtype};
 use corlith_http::testing::{TestClient, TestResponse};
 use corlith_kernel::governance::{self, Actor};
 use corlith_kernel::language::translation;
@@ -163,11 +163,11 @@ async fn principal(ctx: &AppContext, user: Option<&User>) -> Principal {
 }
 
 /// `story`: per-language `summary` and `poster`; shared `audience`.
-async fn stories(ctx: &AppContext) -> Bundle {
+async fn stories(ctx: &AppContext) -> Subtype {
     ctx.entity_access
-        .create_bundle(
+        .create_subtype(
             &Actor::operator(),
-            Bundle::new(name("content"), name("story"), "Story")
+            Subtype::new(name("content"), name("story"), "Story")
                 .with_field(
                     FieldDefinition::new(name("summary"), "Summary", name("text"))
                         .per_language(true),
@@ -183,7 +183,7 @@ async fn stories(ctx: &AppContext) -> Bundle {
                 )),
         )
         .await
-        .expect("bundle")
+        .expect("subtype")
 }
 
 /// Edits any story, sees everything, uploads.
@@ -288,7 +288,7 @@ async fn e1_field_access_on_the_original_hides_per_language_fields_of_its_transl
     let app = app(db).await;
     let ctx = app.context();
     configure(ctx).await;
-    let bundle = stories(ctx).await;
+    let subtype = stories(ctx).await;
     let ed = editor(ctx, "eddie").await;
     let anon = principal(ctx, None).await;
     let hidden_ids = Arc::new(Mutex::new(Vec::new()));
@@ -353,7 +353,7 @@ async fn e1_field_access_on_the_original_hides_per_language_fields_of_its_transl
     );
     let visible = ctx
         .display
-        .visible_fields(&anon, &fr, &bundle)
+        .visible_fields(&anon, &fr, &subtype)
         .await
         .expect("decided");
     assert!(

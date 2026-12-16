@@ -1,5 +1,5 @@
 //! Reference fields in the admin: the references page shown when a delete is refused, the
-//! reference picker's search endpoint (restricted like every list), and the bundle rename
+//! reference picker's search endpoint (restricted like every list), and the subtype rename
 //! action.
 
 mod common;
@@ -7,7 +7,7 @@ mod common;
 use axum::http::{Method, StatusCode};
 use common::*;
 use corlith_db::Db;
-use corlith_entity::{Bundle, EntityData, FieldDefinition, NewEntity, RevisionMeta};
+use corlith_entity::{EntityData, FieldDefinition, NewEntity, RevisionMeta, Subtype};
 use corlith_http::testing::{TestClient, TestResponse};
 use corlith_kernel::AppContext;
 use serde_json::{Value, json};
@@ -20,17 +20,17 @@ async fn delete(client: &mut TestClient, path: &str) -> TestResponse {
     client.send(request).await
 }
 
-/// A `note` bundle whose `about` field references content with `policy`.
-async fn note_bundle(ctx: &AppContext, policy: &str) {
+/// A `note` subtype whose `about` field references content with `policy`.
+async fn note_subtype(ctx: &AppContext, policy: &str) {
     ctx.entity_access
-        .create_bundle(&corlith_kernel::governance::Actor::system(), Bundle::new(name("content"), name("note"), "Note").with_field(
+        .create_subtype(&corlith_kernel::governance::Actor::system(), Subtype::new(name("content"), name("note"), "Note").with_field(
                 FieldDefinition::new(name("about"), "About", name("entity_reference")).settings(
-                    json!({ "target_type": "content", "target_bundles": ["article"], "on_delete": policy }),
+                    json!({ "target_type": "content", "target_subtypes": ["article"], "on_delete": policy }),
                 ),
             ),
         )
         .await
-        .expect("bundle");
+        .expect("subtype");
 }
 
 async fn note(ctx: &AppContext, title: &str, owner: Uuid, target: Uuid, published: bool) -> Uuid {
@@ -55,7 +55,7 @@ async fn note(ctx: &AppContext, title: &str, owner: Uuid, target: Uuid, publishe
 async fn refused_deletes_show_what_references_the_item(db: Db) {
     let app = app(db).await;
     let ctx = app.context();
-    note_bundle(ctx, "restrict").await;
+    note_subtype(ctx, "restrict").await;
     role(
         ctx,
         "editor",
@@ -94,7 +94,7 @@ async fn refused_deletes_show_what_references_the_item(db: Db) {
     assert_eq!(
         page.props["referrers"],
         json!([{
-            "id": visible, "entity_type": "content", "bundle": "note", "title": "Editor note",
+            "id": visible, "entity_type": "content", "subtype": "note", "title": "Editor note",
             "field": "about",
             "edit_url": format!("/admin/content/content/{visible}/edit"),
         }])
@@ -161,7 +161,7 @@ async fn the_reference_picker_only_offers_what_may_be_seen(db: Db) {
         Some(4),
         "{body}"
     );
-    let (_, body) = search(&mut client, "type=content&bundles=article&q=apple").await;
+    let (_, body) = search(&mut client, "type=content&subtypes=article&q=apple").await;
     assert_eq!(titles(&body), ["Apple pie"]);
     // Labelling known ids reveals nothing hidden.
     let (_, body) = search(
@@ -185,7 +185,7 @@ async fn the_reference_picker_only_offers_what_may_be_seen(db: Db) {
 }
 
 #[corlith_db::test]
-async fn bundles_are_renamed_from_the_admin(db: Db) {
+async fn subtypes_are_renamed_from_the_admin(db: Db) {
     let app = app(db).await;
     let ctx = app.context();
     admin(ctx).await;
@@ -237,7 +237,7 @@ async fn bundles_are_renamed_from_the_admin(db: Db) {
         ["admin.access", "content.story.edit_own"]
     );
     assert_eq!(
-        ctx.entities.get_raw(item.id).await.expect("item").bundle,
+        ctx.entities.get_raw(item.id).await.expect("item").subtype,
         name("story")
     );
     let mut writing = login(&app, "writer").await;
@@ -286,20 +286,20 @@ async fn on_delete_policies_are_saved(db: Db) {
             "fields": [{
                 "name": "about", "label": "About", "description": "", "field_type": "entity_reference",
                 "required": false, "cardinality": 1,
-                "settings": { "target_type": "content", "target_bundles": [], "on_delete": "cascade" },
+                "settings": { "target_type": "content", "target_subtypes": [], "on_delete": "cascade" },
             }],
         }),
         "/admin/structure/content/new",
     )
     .await;
     assert_redirect(&response, 302, "/admin/structure");
-    let bundle = ctx
-        .bundles
+    let subtype = ctx
+        .subtypes
         .get(&name("content"), &name("note"))
         .await
-        .expect("bundle");
+        .expect("subtype");
     assert_eq!(
-        bundle.field("about").expect("field").settings["on_delete"],
+        subtype.field("about").expect("field").settings["on_delete"],
         json!("cascade")
     );
     let response = send(

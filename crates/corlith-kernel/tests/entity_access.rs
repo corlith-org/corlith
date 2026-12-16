@@ -1,7 +1,7 @@
 //! Entity access end to end: every list is restricted in the database by the same rule
 //! that decides single entities (`entity.restrict_query`), access is decided on stored
 //! entities (never on what a `load` handler shows), access hooks are deny-wins, a
-//! principal's delete is authorized for every cascaded entity, and bundle renames move
+//! principal's delete is authorized for every cascaded entity, and subtype renames move
 //! permissions and grants with no window.
 
 use corlith_kernel::governance::Actor;
@@ -15,12 +15,12 @@ use corlith_db::Db;
 use corlith_db::schema::{Migration, Sql, Step};
 use corlith_db::sea_query::{Expr, ExprTrait, JoinType, Query};
 use corlith_entity::{
-    Bundle, Direction, Entity, EntityData, EntityQuery, FieldDefinition, NewEntity, RevisionMeta,
-    SortKey,
+    Direction, Entity, EntityData, EntityQuery, FieldDefinition, NewEntity, RevisionMeta, SortKey,
+    Subtype,
 };
 use corlith_kernel::access::{Grants, query_context};
 use corlith_kernel::host::KernelHost;
-use corlith_kernel::{App, AppBuilder, AppContext, EntityEdit, Operation, Target, bundle_rename};
+use corlith_kernel::{App, AppBuilder, AppContext, EntityEdit, Operation, Target, subtype_rename};
 use corlith_plugin::host::Host;
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -85,7 +85,7 @@ async fn principal(ctx: &AppContext, id: Option<Uuid>) -> Principal {
 
 async fn entity(
     ctx: &AppContext,
-    bundle: &str,
+    subtype: &str,
     title: &str,
     published: bool,
     owner: Option<Uuid>,
@@ -94,7 +94,7 @@ async fn entity(
         .create(
             NewEntity::new(
                 name("content"),
-                name(bundle),
+                name(subtype),
                 EntityData::new(title).published(published).owner(owner),
             ),
             RevisionMeta::default(),
@@ -125,7 +125,7 @@ async fn no_query_shape_surfaces_an_invisible_entity(db: Db) {
     // `authenticated` and `anonymous` hold `content.view_published` by default; a
     // principal without it is built by hand below.
     let mut stored = Vec::new();
-    for (i, (bundle, published, owner)) in [
+    for (i, (subtype, published, owner)) in [
         ("article", true, Some(writer)),
         ("article", false, Some(writer)),
         ("article", false, Some(other)),
@@ -140,7 +140,7 @@ async fn no_query_shape_surfaces_an_invisible_entity(db: Db) {
     .enumerate()
     {
         let title = format!("item {i} {}", if i % 2 == 0 { "alpha" } else { "beta" });
-        stored.push(entity(ctx, bundle, &title, published, owner).await);
+        stored.push(entity(ctx, subtype, &title, published, owner).await);
     }
     let mut principals = vec![
         ("anonymous", principal(ctx, None).await),
@@ -158,16 +158,16 @@ async fn no_query_shape_surfaces_an_invisible_entity(db: Db) {
         principals.push((label, principal(ctx, Some(id)).await));
     }
     let content = name("content");
-    let bundle_filters: [&[&str]; 4] = [&[], &["article"], &["page"], &["article", "page"]];
+    let subtype_filters: [&[&str]; 4] = [&[], &["article"], &["page"], &["article", "page"]];
     let mut checked = 0;
     for (label, who) in &principals {
         let grants = Grants::of(who);
-        for bundles in bundle_filters {
+        for subtypes in subtype_filters {
             for status in [None, Some(true), Some(false)] {
                 for needle in [None, Some("alpha"), Some("zzz")] {
                     let expected: BTreeSet<Uuid> = stored
                         .iter()
-                        .filter(|e| bundles.is_empty() || bundles.contains(&e.bundle.as_str()))
+                        .filter(|e| subtypes.is_empty() || subtypes.contains(&e.subtype.as_str()))
                         .filter(|e| status.is_none_or(|s| e.status == s))
                         .filter(|e| needle.is_none_or(|n| e.title.contains(n)))
                         .filter(|e| grants.permitted(Operation::View, &Target::entity(e)))
@@ -182,7 +182,7 @@ async fn no_query_shape_surfaces_an_invisible_entity(db: Db) {
                             let mut offset = 0u64;
                             loop {
                                 let mut query = EntityQuery::new(content.clone())
-                                    .bundles(bundles.iter().map(|b| name(b)))
+                                    .subtypes(subtypes.iter().map(|b| name(b)))
                                     .sort(sort.clone(), direction)
                                     .offset(offset)
                                     .limit(limit);
@@ -198,12 +198,12 @@ async fn no_query_shape_surfaces_an_invisible_entity(db: Db) {
                                 assert_eq!(
                                     page.total,
                                     expected.len() as u64,
-                                    "{label}: total for {bundles:?} {status:?} {needle:?}"
+                                    "{label}: total for {subtypes:?} {status:?} {needle:?}"
                                 );
                                 for item in &page.items {
                                     assert!(
                                         expected.contains(&item.id),
-                                        "{label} sees {} through {bundles:?} {status:?} {needle:?}",
+                                        "{label} sees {} through {subtypes:?} {status:?} {needle:?}",
                                         item.title
                                     );
                                     assert!(seen.insert(item.id), "duplicate across pages");
@@ -446,7 +446,7 @@ async fn access_hooks_are_deny_wins(db: Db) {
     for (hook, provider) in [
         ("entity.access", "broad"),
         ("entity.content.access", "typed"),
-        ("entity.content.article.access", "bundle"),
+        ("entity.content.article.access", "subtype"),
     ] {
         ctx.hooks.register(hook, provider, -10, deny());
         // Registered on every scope, before and after: none can turn the deny around.
@@ -493,33 +493,33 @@ fn reference_field(policy: &str) -> FieldDefinition {
 async fn cascaded_deletes_are_authorized_as_the_deleter(db: Db) {
     let app = app(db).await;
     let ctx = app.context();
-    for (bundle, policy) in [
+    for (subtype, policy) in [
         ("note", "cascade"),
         ("memo", "set_null"),
         ("pin", "restrict"),
     ] {
         ctx.entity_access
-            .create_bundle(
+            .create_subtype(
                 &corlith_kernel::governance::Actor::system(),
-                Bundle::new(name("content"), name(bundle), bundle)
+                Subtype::new(name("content"), name(subtype), subtype)
                     .with_field(reference_field(policy)),
             )
             .await
-            .expect("bundle");
+            .expect("subtype");
     }
     role(ctx, "writer", &["content.article.delete_own"]).await;
     let writer = user(ctx, "writer", &["writer"]).await;
     let other = user(ctx, "other", &[]).await;
     let as_writer = principal(ctx, Some(writer)).await;
-    let refer = |bundle: &'static str, target: Uuid| {
+    let refer = |subtype: &'static str, target: Uuid| {
         let ctx = ctx.clone();
         async move {
             ctx.entities
                 .create(
                     NewEntity::new(
                         name("content"),
-                        name(bundle),
-                        EntityData::new(format!("{bundle} of other"))
+                        name(subtype),
+                        EntityData::new(format!("{subtype} of other"))
                             .owner(Some(other))
                             .field("about", json!(target)),
                     ),
@@ -580,9 +580,9 @@ async fn grants_of(ctx: &AppContext, role: &str) -> BTreeSet<String> {
         .collect()
 }
 
-/// Item 2: renaming a bundle moves its entities, permissions and every role's grants.
+/// Item 2: renaming a subtype moves its entities, permissions and every role's grants.
 #[corlith_db::test]
-async fn bundle_rename_moves_permissions_and_grants(db: Db) {
+async fn subtype_rename_moves_permissions_and_grants(db: Db) {
     let app = app(db).await;
     let ctx = app.context();
     role(
@@ -599,7 +599,7 @@ async fn bundle_rename_moves_permissions_and_grants(db: Db) {
     let writer = user(ctx, "writer", &["writer"]).await;
     let mine = entity(ctx, "article", "mine", false, Some(writer)).await;
 
-    let renamed = bundle_rename::rename_bundle(
+    let renamed = subtype_rename::rename_subtype(
         ctx,
         &Actor::operator(),
         &name("content"),
@@ -624,7 +624,7 @@ async fn bundle_rename_moves_permissions_and_grants(db: Db) {
     assert!(ctx.permissions.contains("content.story.create"));
     assert!(!ctx.permissions.contains("content.article.create"));
     let moved = ctx.entities.get_raw(mine.id).await.expect("moved");
-    assert_eq!(moved.bundle, name("story"));
+    assert_eq!(moved.subtype, name("story"));
     let as_writer = principal(ctx, Some(writer)).await;
     ctx.entity_access
         .load(&as_writer, mine.id, Operation::Update)
@@ -634,7 +634,7 @@ async fn bundle_rename_moves_permissions_and_grants(db: Db) {
     // Refusals change nothing.
     for (from, to) in [("story", "page"), ("story", "story"), ("missing", "other")] {
         assert!(
-            bundle_rename::rename_bundle(
+            subtype_rename::rename_subtype(
                 ctx,
                 &Actor::operator(),
                 &name("content"),
@@ -654,7 +654,7 @@ async fn bundle_rename_moves_permissions_and_grants(db: Db) {
     assert_eq!(
         ctx.kv
             .namespace(name("kernel"))
-            .get("bundle_rename")
+            .get("subtype_rename")
             .await
             .expect("journal"),
         None
@@ -662,10 +662,10 @@ async fn bundle_rename_moves_permissions_and_grants(db: Db) {
 }
 
 /// No window: while a rename runs (with saves in flight), every consistent snapshot of
-/// the database grants the role `edit_own` on whichever bundle the item is in at that
-/// instant, and afterwards nothing is left in the old bundle.
+/// the database grants the role `edit_own` on whichever subtype the item is in at that
+/// instant, and afterwards nothing is left in the old subtype.
 #[corlith_db::test]
-async fn bundle_rename_has_no_window_under_concurrency(db: Db) {
+async fn subtype_rename_has_no_window_under_concurrency(db: Db) {
     let app = app(db).await;
     let ctx = app.context().clone();
     role(&ctx, "writer", &["content.article.edit_own"]).await;
@@ -682,13 +682,13 @@ async fn bundle_rename_has_no_window_under_concurrency(db: Db) {
         tokio::spawn(async move {
             let mut checks = 0;
             while !done.load(Ordering::SeqCst) || checks < 5 {
-                // One snapshot (one statement, on every backend): the item's bundle and the
+                // One snapshot (one statement, on every backend): the item's subtype and the
                 // role's grants at the same instant.
                 let rows: Vec<(String, Option<String>)> = ctx
                     .db
                     .fetch_all(
                         &Query::select()
-                            .column(("e", "bundle"))
+                            .column(("e", "subtype"))
                             .column(("rp", "permission"))
                             .from_as("entities", "e")
                             .join_as(
@@ -702,12 +702,12 @@ async fn bundle_rename_has_no_window_under_concurrency(db: Db) {
                     )
                     .await
                     .expect("snapshot");
-                let bundle = rows.first().expect("the item").0.clone();
+                let subtype = rows.first().expect("the item").0.clone();
                 let grants: Vec<String> = rows.into_iter().filter_map(|(_, grant)| grant).collect();
-                let needed = format!("content.{bundle}.edit_own");
+                let needed = format!("content.{subtype}.edit_own");
                 assert!(
                     grants.iter().any(|grant| grant == &needed),
-                    "no `{needed}` while the item is in `{bundle}`: {grants:?}"
+                    "no `{needed}` while the item is in `{subtype}`: {grants:?}"
                 );
                 checks += 1;
                 tokio::task::yield_now().await;
@@ -741,7 +741,7 @@ async fn bundle_rename_has_no_window_under_concurrency(db: Db) {
             })
         })
         .collect();
-    bundle_rename::rename_bundle(
+    subtype_rename::rename_subtype(
         &ctx,
         &Actor::operator(),
         &name("content"),
@@ -753,8 +753,8 @@ async fn bundle_rename_has_no_window_under_concurrency(db: Db) {
     done.store(true, Ordering::SeqCst);
     for save in saves {
         match save.await.expect("task") {
-            // Saved before or after the move (moved with the bundle either way).
-            Ok(saved) => assert!(["article", "story"].contains(&saved.bundle.as_str())),
+            // Saved before or after the move (moved with the subtype either way).
+            Ok(saved) => assert!(["article", "story"].contains(&saved.subtype.as_str())),
             // Raced the move: refused cleanly, never half applied.
             Err(Error::Conflict(_) | Error::NotFound(_) | Error::AccessDenied(_)) => {}
             Err(other) => panic!("unexpected error {other:?}"),
@@ -765,7 +765,7 @@ async fn bundle_rename_has_no_window_under_concurrency(db: Db) {
         .entity_access
         .query(
             &principal(&ctx, Some(writer)).await,
-            EntityQuery::new(name("content")).bundle(name("article")),
+            EntityQuery::new(name("content")).subtype(name("article")),
         )
         .await
         .expect("query");
@@ -775,7 +775,7 @@ async fn bundle_rename_has_no_window_under_concurrency(db: Db) {
         .entity_access
         .query(
             &principal(&ctx, Some(root)).await,
-            EntityQuery::new(name("content")).bundle(name("story")),
+            EntityQuery::new(name("content")).subtype(name("story")),
         )
         .await
         .expect("query");
@@ -787,7 +787,7 @@ async fn bundle_rename_has_no_window_under_concurrency(db: Db) {
 }
 
 /// A rename that fails half way — after the grants moved, when the entities are moved —
-/// changes nothing: grants, bundle and entities move in one transaction.
+/// changes nothing: grants, subtype and entities move in one transaction.
 #[corlith_db::test]
 async fn a_rename_that_fails_half_way_changes_nothing(db: Db) {
     let app = app(db.clone()).await;
@@ -795,26 +795,26 @@ async fn a_rename_that_fails_half_way_changes_nothing(db: Db) {
     role(ctx, "writer", &["content.article.edit_own"]).await;
     let writer = user(ctx, "writer", &["writer"]).await;
     let mine = entity(ctx, "article", "mine", false, Some(writer)).await;
-    // A tripwire: moving entities into the bundle `tripwire` fails in the database.
+    // A tripwire: moving entities into the subtype `tripwire` fails in the database.
     const TRIPWIRE: Migration = Migration::new(
         "test",
         "0001_tripwire",
         &[Step::Raw {
             postgres: Sql::Run(
-                "ALTER TABLE entities ADD CONSTRAINT tripwire CHECK (bundle <> 'tripwire')",
+                "ALTER TABLE entities ADD CONSTRAINT tripwire CHECK (subtype <> 'tripwire')",
             ),
             mysql: Sql::Run(
-                "ALTER TABLE entities ADD CONSTRAINT tripwire CHECK (bundle <> 'tripwire')",
+                "ALTER TABLE entities ADD CONSTRAINT tripwire CHECK (subtype <> 'tripwire')",
             ),
             sqlite: Sql::Run(
                 "CREATE TRIGGER tripwire BEFORE UPDATE ON entities \
-                 WHEN NEW.bundle = 'tripwire' BEGIN SELECT RAISE(ABORT, 'tripwire'); END",
+                 WHEN NEW.subtype = 'tripwire' BEGIN SELECT RAISE(ABORT, 'tripwire'); END",
             ),
         }],
     );
     db.migrate(&[TRIPWIRE]).await.expect("tripwire");
     let before = grants_of(ctx, "writer").await;
-    bundle_rename::rename_bundle(
+    subtype_rename::rename_subtype(
         ctx,
         &Actor::operator(),
         &name("content"),
@@ -825,25 +825,25 @@ async fn a_rename_that_fails_half_way_changes_nothing(db: Db) {
     .expect_err("the entity move fails");
     assert_eq!(grants_of(ctx, "writer").await, before, "grants unchanged");
     assert!(
-        ctx.bundles
+        ctx.subtypes
             .get(&name("content"), &name("article"))
             .await
             .is_ok()
     );
     assert!(
-        ctx.bundles
+        ctx.subtypes
             .get(&name("content"), &name("tripwire"))
             .await
             .is_err()
     );
     assert_eq!(
-        ctx.entities.get_raw(mine.id).await.expect("entity").bundle,
+        ctx.entities.get_raw(mine.id).await.expect("entity").subtype,
         name("article")
     );
     assert!(ctx.permissions.contains("content.article.edit_own"));
     assert!(!ctx.permissions.contains("content.tripwire.edit_own"));
     // The same rename to a good name still works afterwards.
-    bundle_rename::rename_bundle(
+    subtype_rename::rename_subtype(
         ctx,
         &Actor::operator(),
         &name("content"),

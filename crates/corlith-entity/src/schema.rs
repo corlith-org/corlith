@@ -8,12 +8,12 @@ use corlith_db::schema::{
 
 use crate::PROVIDER;
 
-/// Longest machine name (entity type, bundle, field, namespace).
+/// Longest machine name (entity type, subtype, field, namespace).
 const NAME: Type = Type::Text { max: Some(64) };
 
 const CONFIG: Table = Table::new("config")
     .columns(&[
-        // Dotted machine names: `bundle.<type>.<bundle>` is at most 136 characters.
+        // Dotted machine names: `subtype.<type>.<subtype>` is at most 136 characters.
         Column::new("name", Type::Text { max: Some(255) }),
         Column::new("data", Type::Json),
         Column::new("updated_at", Type::Timestamp),
@@ -44,7 +44,7 @@ const ENTITIES: Table = Table::new("entities")
     .columns(&[
         Column::new("id", Type::Uuid),
         Column::new("entity_type", NAME),
-        Column::new("bundle", NAME),
+        Column::new("subtype", NAME),
         Column::new("title", Type::Text { max: Some(255) }),
         // `title` folded in Rust (lower case can grow a character into three).
         Column::new("title_folded", Type::Text { max: Some(1024) }),
@@ -133,9 +133,9 @@ pub const SCHEMA: &[Migration] = &[
             Step::CreateTable(KV_NAMESPACES),
             Step::CreateTable(ENTITIES),
             Step::CreateIndex(Index::new(
-                "entities_type_bundle",
+                "entities_type_subtype",
                 "entities",
-                &["entity_type", "bundle"],
+                &["entity_type", "subtype"],
             )),
             Step::CreateIndex(Index::new(
                 "entities_type_status",

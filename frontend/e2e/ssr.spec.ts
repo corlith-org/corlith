@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import path from "node:path";
 import type { Page } from "@playwright/test";
-import { createBundle, expect, login, submit, test, unique } from "./support";
+import { createSubtype, expect, login, submit, test, unique } from "./support";
 
 /**
  * Server-side rendering of public pages (the `ssr` service of compose.e2e.yaml): the HTML
@@ -40,9 +40,9 @@ test.describe.serial("server-rendered public pages", () => {
   test.beforeAll(async ({ browser }) => {
     const page = await browser.newPage();
     await login(page);
-    const bundle = await createBundle(page, unique("Ssr"));
+    const subtype = await createSubtype(page, unique("Ssr"));
     title = unique("Rendered <story>");
-    await page.goto(`/admin/content/content/new/${bundle}`);
+    await page.goto(`/admin/content/content/new/${subtype}`);
     await page.getByLabel("Title", { exact: true }).fill(title);
     await page.getByLabel("Summary").fill("Visible without JavaScript");
     await page.getByRole("checkbox", { name: "Published" }).check();

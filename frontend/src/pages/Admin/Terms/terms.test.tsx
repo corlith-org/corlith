@@ -2,7 +2,7 @@ import { fireEvent, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import { TermAutocomplete, termOptions, TermSelect } from "../../../components/TermInputs";
-import { bundle, entity, renderTree } from "../../../test/fixtures";
+import { subtype, entity, renderTree } from "../../../test/fixtures";
 import { renderPage, renderWithPage, spyVisits, visit } from "../../../test/harness";
 import type { SiteTermProps, TermNode, TermsTreeProps } from "../../../types/contract";
 import SiteTerm from "../../Site/Term";
@@ -15,7 +15,7 @@ const TREE = [node("a", "Alpha", [node("b", "Beta")]), node("c", "Gamma", [], fa
 
 function treeProps(overrides: Partial<TermsTreeProps> = {}): TermsTreeProps {
   return {
-    term_set: bundle({ entity_type: "term", name: "topics", label: "Topics", description: "" }),
+    term_set: subtype({ entity_type: "term", name: "topics", label: "Topics", description: "" }),
     tree: TREE,
     hierarchical: true,
     max_depth: 8,
@@ -147,8 +147,8 @@ describe("term inputs", () => {
 describe("Site/Term", () => {
   it("shows the term, its children and the items filed under it", () => {
     const props: SiteTermProps = {
-      term_set: bundle({ entity_type: "term", name: "topics", label: "Topics" }),
-      term: entity({ entity_type: "term", bundle: "topics", title: "Rust" }),
+      term_set: subtype({ entity_type: "term", name: "topics", label: "Topics" }),
+      term: entity({ entity_type: "term", subtype: "topics", title: "Rust" }),
       display: renderTree({ items: [] }),
       children: [node("k1", "Async")],
       items: { items: [entity({ id: "s1", title: "A story" })], total: 1, limit: 20, offset: 0 },
@@ -166,8 +166,8 @@ describe("Site/Term", () => {
 
   it("says when nothing is filed under the term", () => {
     renderPage(SiteTerm, {
-      term_set: bundle({ entity_type: "term", name: "topics", label: "Topics" }),
-      term: entity({ entity_type: "term", bundle: "topics", title: "Empty" }),
+      term_set: subtype({ entity_type: "term", name: "topics", label: "Topics" }),
+      term: entity({ entity_type: "term", subtype: "topics", title: "Empty" }),
       display: renderTree({ items: [] }),
       children: [],
       items: { items: [], total: 0, limit: 20, offset: 0 },

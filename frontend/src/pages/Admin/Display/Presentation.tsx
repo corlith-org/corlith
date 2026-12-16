@@ -43,16 +43,16 @@ interface Data {
 }
 
 /** One presentation of a content type: which fields it shows, in what order and how. */
-export default function DisplayPresentation({ bundle, document, built_in, presenters, image_styles }: DisplayPresentationProps) {
+export default function DisplayPresentation({ subtype, document, built_in, presenters, image_styles }: DisplayPresentationProps) {
   const t = useT();
   const form = useAppForm<Data>({ label: document.label, components: document.components, hidden: document.hidden, sections: document.sections });
   const [announcement, setAnnouncement] = useState("");
   form.transform((data): PresentationPayload => data);
   const onSubmit = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
-    form.submit("put", presentationUrl(bundle.entity_type, bundle.name, document.name));
+    form.submit("put", presentationUrl(subtype.entity_type, subtype.name, document.name));
   };
-  const labelOf = (name: string) => bundle.fields.find((field) => field.name === name)?.label ?? name;
+  const labelOf = (name: string) => subtype.fields.find((field) => field.name === name)?.label ?? name;
   const hint = (presenter: string) => (Object.hasOwn(SETTINGS_HINTS, presenter) ? t(SETTINGS_HINTS[presenter] ?? "") : undefined);
   const choices = (field: string) => (Object.hasOwn(presenters, field) ? (presenters[field] ?? []) : []);
   return (
@@ -62,11 +62,11 @@ export default function DisplayPresentation({ bundle, document, built_in, presen
         description={
           built_in
             ? document.name === "full"
-              ? t("admin-display-presentation-description-full", { label: bundle.label, name: document.name })
-              : t("admin-display-presentation-description-listings", { label: bundle.label, name: document.name })
-            : t("admin-display-presentation-description", { label: bundle.label, name: document.name })
+              ? t("admin-display-presentation-description-full", { label: subtype.label, name: document.name })
+              : t("admin-display-presentation-description-listings", { label: subtype.label, name: document.name })
+            : t("admin-display-presentation-description", { label: subtype.label, name: document.name })
         }
-        actions={<Link href={displayUrl(bundle.entity_type, bundle.name)}>{t("admin-display-all")}</Link>}
+        actions={<Link href={displayUrl(subtype.entity_type, subtype.name)}>{t("admin-display-all")}</Link>}
       />
       <p className="visually-hidden" aria-live="polite">
         {announcement}
@@ -183,7 +183,7 @@ export default function DisplayPresentation({ bundle, document, built_in, presen
           <Button type="submit" variant="primary" disabled={form.processing}>
             {t("common-save")}
           </Button>
-          <Link href={displayUrl(bundle.entity_type, bundle.name)}>{t("common-cancel")}</Link>
+          <Link href={displayUrl(subtype.entity_type, subtype.name)}>{t("common-cancel")}</Link>
         </div>
       </form>
     </>

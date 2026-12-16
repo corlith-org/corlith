@@ -27,8 +27,14 @@ pub const ACCOUNT_CARD: &str = "card";
 
 /// **Entity types closed to every generic path**: only the module that owns one reads and
 /// writes it, by its own rules. No grant reaches one (the administrator flag included), no
-/// plugin capability names one, no typed plugin hook fires for one and no plugin host call
-/// touches one. Every generic path asks [`is_closed_entity_type`]; nothing else decides it.
+/// plugin capability names one, no typed plugin hook fires for one, no plugin host call
+/// touches one and no reference field targets one. The generic entity service refuses to
+/// create, change or delete one unless it is the owning module's (`corlith_entity`'s
+/// `EntityService::owning_closed_types`), so a generic write path that forgets to ask fails
+/// closed. Entity access, the plugin host and capabilities, typed hooks, reference fields
+/// and values, listings, the search interface and rendered references ask
+/// [`is_closed_entity_type`]; the paths that serve only named types of their own (path
+/// aliases, stages and menus: content only) never reach one.
 pub const CLOSED_ENTITY_TYPES: &[&str] = &[ACCOUNT_CARD];
 
 /// Whether `entity_type` is closed to every generic path ([`CLOSED_ENTITY_TYPES`]).

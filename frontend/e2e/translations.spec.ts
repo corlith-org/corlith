@@ -15,7 +15,7 @@ const token = unique("t").slice(2);
 const title = `Greeting ${token}`;
 
 test.describe.serial("translations", () => {
-  let bundle = "";
+  let subtype = "";
   let itemUrl = "";
 
   test.beforeAll(async ({ browser }) => {
@@ -29,13 +29,13 @@ test.describe.serial("translations", () => {
     // A content type with a per-language summary and a shared code.
     await page.goto("/admin/structure/content/new");
     await page.locator("#label").fill(unique("Translated"));
-    bundle = await page.locator("#name").inputValue();
+    subtype = await page.locator("#name").inputValue();
     await page.getByRole("button", { name: "Add field" }).click();
     await page.locator("#def-0-label").fill("Summary");
     await page.getByRole("checkbox", { name: "Translated per language" }).first().check();
     await page.getByRole("button", { name: "Add field" }).click();
     await page.locator("#def-1-label").fill("Code");
-    await submit(page, () => page.getByRole("button", { name: "Save bundle" }).click());
+    await submit(page, () => page.getByRole("button", { name: "Save subtype" }).click());
     await page.close();
   });
 
@@ -44,7 +44,7 @@ test.describe.serial("translations", () => {
   });
 
   test("an item is translated through its overview, shared fields stay on the original", async ({ page }) => {
-    await page.goto(`/admin/content/content/new/${bundle}`);
+    await page.goto(`/admin/content/content/new/${subtype}`);
     await page.getByLabel("Title", { exact: true }).fill(title);
     await page.getByLabel("Summary").fill("Hello");
     await page.getByLabel("Code").fill(`C-${token}`);

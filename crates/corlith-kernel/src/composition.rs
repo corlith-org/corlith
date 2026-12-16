@@ -33,7 +33,7 @@ use corlith_composition::{
 use corlith_core::{Error, HookBus, MachineName, Result, Text, ValidationErrors, handler_fn, msg};
 use corlith_display::Registry;
 use corlith_entity::hooks::EntityHook;
-use corlith_entity::{Bundle, BundleStore, EntityService};
+use corlith_entity::{EntityService, Subtype, SubtypeStore};
 use corlith_text::Policy;
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
@@ -119,7 +119,7 @@ pub(crate) struct Checks {
     pub text: TextService,
     pub access: EntityAccess,
     pub entities: EntityService,
-    pub bundles: BundleStore,
+    pub subtypes: SubtypeStore,
 }
 
 /// Register the `entity.validate` handler.
@@ -135,9 +135,9 @@ pub(crate) fn register_hooks(hooks: &HookBus, checks: Checks) {
     );
 }
 
-/// The `composition` fields of `bundle`.
-fn composition_fields(bundle: &Bundle) -> impl Iterator<Item = &corlith_entity::FieldDefinition> {
-    bundle
+/// The `composition` fields of `subtype`.
+fn composition_fields(subtype: &Subtype) -> impl Iterator<Item = &corlith_entity::FieldDefinition> {
+    subtype
         .fields
         .iter()
         .filter(|field| field.field_type.as_str() == COMPOSITION)
@@ -168,18 +168,18 @@ impl Checks {
             .get("fields")
             .and_then(Value::as_object)
             .is_some_and(|fields| fields.values().any(has_parts));
-        let (Some(entity_type), Some(bundle)) = (
+        let (Some(entity_type), Some(subtype)) = (
             payload.get("entity_type").and_then(Value::as_str),
-            payload.get("bundle").and_then(Value::as_str),
+            payload.get("subtype").and_then(Value::as_str),
         ) else {
             return Ok(json!({ "errors": {} }));
         };
         if !any {
             return Ok(json!({ "errors": {} }));
         }
-        let bundle = self
-            .bundles
-            .get(&MachineName::new(entity_type)?, &MachineName::new(bundle)?)
+        let subtype = self
+            .subtypes
+            .get(&MachineName::new(entity_type)?, &MachineName::new(subtype)?)
             .await?;
         let empty = Map::new();
         let fields = payload
@@ -193,7 +193,7 @@ impl Checks {
             .unwrap_or(&empty);
         let author = current_author();
         let mut errors = ValidationErrors::new();
-        for field in composition_fields(&bundle) {
+        for field in composition_fields(&subtype) {
             let name = field.name.as_str();
             let Some(value) = fields.get(name).filter(|value| !value.is_null()) else {
                 continue;
@@ -314,10 +314,10 @@ impl Checks {
     }
 }
 
-/// `fields` (of `bundle`) with the embeds of every composition (every item of a list
+/// `fields` (of `subtype`) with the embeds of every composition (every item of a list
 /// included) cut down to the items in `shown` (those a page's render tree shows: the viewer
 /// may view them).
-pub fn keep_embeds(bundle: &Bundle, shown: &BTreeSet<Uuid>, fields: &mut Map<String, Value>) {
+pub fn keep_embeds(subtype: &Subtype, shown: &BTreeSet<Uuid>, fields: &mut Map<String, Value>) {
     let keep = |item: &mut Value| {
         let Some(mut composition) = Composition::from_value(item) else {
             return;
@@ -332,7 +332,7 @@ pub fn keep_embeds(bundle: &Bundle, shown: &BTreeSet<Uuid>, fields: &mut Map<Str
         composition.retain_embeds(&|id| shown.contains(&id));
         *item = serde_json::to_value(&composition).unwrap_or(Value::Null);
     };
-    for field in composition_fields(bundle) {
+    for field in composition_fields(subtype) {
         let name = field.name.as_str();
         match fields.get_mut(name) {
             Some(Value::Array(items)) => {
@@ -353,16 +353,16 @@ pub fn keep_embeds(bundle: &Bundle, shown: &BTreeSet<Uuid>, fields: &mut Map<Str
     }
 }
 
-/// `fields` (of `bundle`) with the embeds of every composition cut down to the items
+/// `fields` (of `subtype`) with the embeds of every composition cut down to the items
 /// `principal` may view (decided as an item's own page decides).
 pub async fn viewable_embeds(
     ctx: &AppContext,
     principal: &Principal,
-    bundle: &Bundle,
+    subtype: &Subtype,
     fields: &mut Map<String, Value>,
 ) -> Result<()> {
     let mut wanted: BTreeMap<String, BTreeSet<Uuid>> = BTreeMap::new();
-    for field in composition_fields(bundle) {
+    for field in composition_fields(subtype) {
         let Some(value) = fields.get(field.name.as_str()) else {
             continue;
         };
@@ -382,17 +382,21 @@ pub async fn viewable_embeds(
         .await?
         .into_keys()
         .collect();
-    keep_embeds(bundle, &viewable, fields);
+    keep_embeds(subtype, &viewable, fields);
     Ok(())
 }
 
-/// What the composer needs for each `composition` field of `bundle` (`composition` prop of
+/// What the composer needs for each `composition` field of `subtype` (`composition` prop of
 /// the content form): the kinds the field offers (name, label, container, inline, settings),
 /// the text format, whether `principal` may write in it, and the marks and links runs may
 /// carry under it.
-pub async fn form_props(ctx: &AppContext, principal: &Principal, bundle: &Bundle) -> Result<Value> {
+pub async fn form_props(
+    ctx: &AppContext,
+    principal: &Principal,
+    subtype: &Subtype,
+) -> Result<Value> {
     let mut out = Map::new();
-    for field in composition_fields(bundle) {
+    for field in composition_fields(subtype) {
         let Ok(settings) = CompositionSettings::parse(&field.settings) else {
             continue;
         };

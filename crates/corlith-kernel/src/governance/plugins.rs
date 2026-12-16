@@ -56,7 +56,7 @@ use super::{
     Actor, Authority, GovernanceLock, PLUGIN_ADMINISTER, Plan, Target, authority, named_reason,
     no_authority, said,
 };
-use crate::access::{bundle_permission, view_permission};
+use crate::access::{subtype_permission, view_permission};
 use crate::context::AppContext;
 use crate::host::{config_prefix, kv_namespace};
 use crate::plugins::{
@@ -123,36 +123,36 @@ pub fn ledger_adopt_admin_only() -> Message {
 }
 
 /// The permissions a capability confers in effect, for the rule "grant only what you
-/// hold" (`None`: it has no clean mapping, so only administrators grant it). `bundles`
-/// are the stored bundles of the capability's entity type (`None`: the type is unknown).
+/// hold" (`None`: it has no clean mapping, so only administrators grant it). `subtypes`
+/// are the stored subtypes of the capability's entity type (`None`: the type is unknown).
 ///
 /// | Capability | Held when the actor holds |
 /// |---|---|
 /// | `log`, `kv` | nothing: they reach only the plugin's own log lines and data |
 /// | `entity:read:<type>` | `<type>.view_published` and `<type>.view_unpublished` |
-/// | `entity:write:<type>` | `<type>.<bundle>.create`, `.edit_any` and `.delete_any` of every bundle of the type (a type without bundles: administrators only) |
+/// | `entity:write:<type>` | `<type>.<subtype>.create`, `.edit_any` and `.delete_any` of every subtype of the type (a type without subtypes: administrators only) |
 /// | `config:read`, `http:fetch:<host>`, `visitor:read` | administrators only |
 pub fn capability_permissions(
     capability: &Capability,
-    bundles: Option<&[MachineName]>,
+    subtypes: Option<&[MachineName]>,
 ) -> Option<Vec<String>> {
     match capability {
         Capability::Log | Capability::Kv => Some(Vec::new()),
         Capability::EntityRead(entity_type) => {
-            bundles?;
+            subtypes?;
             Some(vec![
                 view_permission(entity_type.as_str(), true),
                 view_permission(entity_type.as_str(), false),
             ])
         }
         Capability::EntityWrite(entity_type) => {
-            let bundles = bundles.filter(|bundles| !bundles.is_empty())?;
+            let subtypes = subtypes.filter(|subtypes| !subtypes.is_empty())?;
             Some(
-                bundles
+                subtypes
                     .iter()
-                    .flat_map(|bundle| {
+                    .flat_map(|subtype| {
                         ["create", "edit_any", "delete_any"].map(|action| {
-                            bundle_permission(entity_type.as_str(), bundle.as_str(), action)
+                            subtype_permission(entity_type.as_str(), subtype.as_str(), action)
                         })
                     })
                     .collect(),
@@ -249,7 +249,7 @@ async fn check_grant(
     let Authority::Limited(held) = authority else {
         return Ok(());
     };
-    let bundles = ctx.bundles.on(g.db());
+    let subtypes = ctx.subtypes.on(g.db());
     let mut errors = ValidationErrors::new();
     for capability in granted {
         let entity_type = match capability {
@@ -260,11 +260,11 @@ async fn check_grant(
         };
         let names = match entity_type {
             Some(entity_type) if ctx.entity_types.get(entity_type.as_str()).is_some() => Some(
-                bundles
+                subtypes
                     .list(entity_type)
                     .await?
                     .into_iter()
-                    .map(|bundle| bundle.name)
+                    .map(|subtype| subtype.name)
                     .collect::<Vec<_>>(),
             ),
             _ => None,
@@ -1630,27 +1630,27 @@ pub async fn adopt_ledger(
 /// Why adopting a ledger is refused to a non-administrator.
 pub const LEDGER_ADOPT_ADMIN_ONLY: &str = "Only administrators can adopt the publisher ledger.";
 
-/// The bundle changes a configuration import makes that plugin restrictions may depend on
-/// (sixth review W7): each `bundle.<type>.<bundle>` document in `deleted`, and each field an
+/// The subtype changes a configuration import makes that plugin restrictions may depend on
+/// (sixth review W7): each `subtype.<type>.<subtype>` document in `deleted`, and each field an
 /// updated one loses (`before`: the stored documents, `after`: the imported ones). Refused
-/// (a conflict naming them) while a plugin restricting the bundle runs
+/// (a conflict naming them) while a plugin restricting the subtype runs
 /// ([`crate::Plugins::refuse_while_bound`]); returns the warnings about plugins installed but not
 /// running, and the changes to record against those
 /// ([`crate::Plugins::note_while_dormant`]).
-pub(crate) async fn bundle_changes(
+pub(crate) async fn subtype_changes(
     ctx: &AppContext,
     deleted: &[String],
     updated: &[String],
     before: &BTreeMap<String, Value>,
     after: &BTreeMap<String, Value>,
 ) -> Result<(Vec<String>, Vec<(MachineName, MachineName, String)>)> {
-    let bundle_of = |name: &str| {
+    let subtype_of = |name: &str| {
         let mut parts = name.split('.');
         match (parts.next(), parts.next(), parts.next(), parts.next()) {
-            (Some("bundle"), Some(entity_type), Some(bundle), None) => {
+            (Some("subtype"), Some(entity_type), Some(subtype), None) => {
                 MachineName::new(entity_type)
                     .ok()
-                    .zip(MachineName::new(bundle).ok())
+                    .zip(MachineName::new(subtype).ok())
             }
             _ => None,
         }
@@ -1671,23 +1671,23 @@ pub(crate) async fn bundle_changes(
     let mut warnings = Vec::new();
     let mut changes = Vec::new();
     for name in deleted {
-        if let Some((entity_type, bundle)) = bundle_of(name) {
+        if let Some((entity_type, subtype)) = subtype_of(name) {
             warnings.extend(
                 ctx.plugins
-                    .refuse_while_bound(&entity_type, &bundle, "deleting")
+                    .refuse_while_bound(&entity_type, &subtype, "deleting")
                     .await?,
             );
             changes.push((
                 entity_type.clone(),
-                bundle.clone(),
+                subtype.clone(),
                 format!(
-                    "the bundle `{entity_type}.{bundle}` was deleted by a configuration import"
+                    "the subtype `{entity_type}.{subtype}` was deleted by a configuration import"
                 ),
             ));
         }
     }
     for name in updated {
-        let Some((entity_type, bundle)) = bundle_of(name) else {
+        let Some((entity_type, subtype)) = subtype_of(name) else {
             continue;
         };
         let kept = field_names(after.get(name));
@@ -1696,16 +1696,16 @@ pub(crate) async fn bundle_changes(
                 ctx.plugins
                     .refuse_while_bound(
                         &entity_type,
-                        &bundle,
+                        &subtype,
                         &format!("deleting the field `{field}` of"),
                     )
                     .await?,
             );
             changes.push((
                 entity_type.clone(),
-                bundle.clone(),
+                subtype.clone(),
                 format!(
-                    "the field `{field}` of the bundle `{entity_type}.{bundle}` was deleted by a \
+                    "the field `{field}` of the subtype `{entity_type}.{subtype}` was deleted by a \
                      configuration import"
                 ),
             ));
@@ -1725,11 +1725,11 @@ mod tests {
     #[test]
     fn capabilities_map_to_the_permissions_they_confer() {
         let content = name("content");
-        let bundles = [name("article"), name("page")];
+        let subtypes = [name("article"), name("page")];
         assert_eq!(capability_permissions(&Capability::Log, None), Some(vec![]));
         assert_eq!(capability_permissions(&Capability::Kv, None), Some(vec![]));
         assert_eq!(
-            capability_permissions(&Capability::EntityRead(content.clone()), Some(&bundles)),
+            capability_permissions(&Capability::EntityRead(content.clone()), Some(&subtypes)),
             Some(vec![
                 "content.view_published".to_owned(),
                 "content.view_unpublished".to_owned()
@@ -1741,18 +1741,18 @@ mod tests {
             "an unknown type: administrators only"
         );
         let write =
-            capability_permissions(&Capability::EntityWrite(content.clone()), Some(&bundles))
+            capability_permissions(&Capability::EntityWrite(content.clone()), Some(&subtypes))
                 .expect("mapped");
         assert_eq!(write.len(), 6);
         assert!(write.contains(&"content.page.delete_any".to_owned()));
         assert_eq!(
             capability_permissions(&Capability::EntityWrite(content), Some(&[])),
             None,
-            "a type without bundles: administrators only"
+            "a type without subtypes: administrators only"
         );
         for admin_only in ["config:read", "visitor:read", "http:fetch:api.example.com"] {
             let capability: Capability = admin_only.parse().expect("capability");
-            assert_eq!(capability_permissions(&capability, Some(&bundles)), None);
+            assert_eq!(capability_permissions(&capability, Some(&subtypes)), None);
         }
         let set: BTreeSet<Capability> = ["log", "kv"]
             .iter()

@@ -8,7 +8,7 @@ mod common;
 use axum::http::{Method, StatusCode};
 use common::*;
 use corlith_db::Db;
-use corlith_entity::{Bundle, Entity, EntityData, FieldDefinition, NewEntity, RevisionMeta};
+use corlith_entity::{Entity, EntityData, FieldDefinition, NewEntity, RevisionMeta, Subtype};
 use corlith_kernel::AppContext;
 use corlith_kernel::governance::Actor;
 use corlith_kernel::terms::PARENT_FIELD;
@@ -41,15 +41,15 @@ async fn term(ctx: &AppContext, title: &str, published: bool) -> Entity {
 
 /// A `story` content type filed under `topics`, edited with typed terms.
 async fn stories(ctx: &AppContext) {
-    let bundle = Bundle::new(name("content"), name("story"), "Story").with_field(
+    let subtype = Subtype::new(name("content"), name("story"), "Story").with_field(
         FieldDefinition::new(name("topic"), "Topic", name("entity_reference"))
             .cardinality(corlith_entity::Cardinality::Unlimited)
-            .settings(json!({ "target_type": "term", "target_bundles": ["topics"] })),
+            .settings(json!({ "target_type": "term", "target_subtypes": ["topics"] })),
     );
     ctx.entity_access
-        .create_bundle(&Actor::operator(), bundle)
+        .create_subtype(&Actor::operator(), subtype)
         .await
-        .expect("bundle");
+        .expect("subtype");
 }
 
 async fn story(ctx: &AppContext, title: &str, published: bool, topic: &Entity) -> Entity {

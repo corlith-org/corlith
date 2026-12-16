@@ -12,7 +12,7 @@ use chrono::{TimeDelta, Utc};
 use corlith_core::{Error, MachineName, Result, Text, msg};
 use corlith_entity::{Direction, Entity, EntityQuery, SortKey};
 use corlith_paths::config::{
-    BundlePatterns, ItemMeta, PathSettings, SETTINGS_DOCUMENT, pattern_document,
+    ItemMeta, PathSettings, SETTINGS_DOCUMENT, SubtypePatterns, pattern_document,
 };
 use corlith_paths::menu::{
     self as menus, BUILT_IN, LinkTarget, MAX_DEPTH, MAX_MENUS, Menu, MenuLink,
@@ -305,14 +305,14 @@ async fn write_documents(
 
 /// Why `patterns` cannot be used: an alias pattern whose output (with any values) starts
 /// with a reserved prefix.
-pub(crate) fn pattern_problem(reserved: &Reserved, patterns: &BundlePatterns) -> Option<Text> {
+pub(crate) fn pattern_problem(reserved: &Reserved, patterns: &SubtypePatterns) -> Option<Text> {
     if patterns.alias.is_empty() {
         return None;
     }
     let sample = TokenValues {
         title: "x".into(),
-        bundle: patterns.bundle.to_string(),
-        bundle_label: "x".into(),
+        subtype: patterns.subtype.to_string(),
+        subtype_label: "x".into(),
         id: "x".into(),
         created: Utc::now(),
         site: "x".into(),
@@ -332,19 +332,19 @@ fn pattern(field: &str, source: &str) -> Result<Pattern> {
     Pattern::parse(source.trim()).map_err(|error| Error::invalid(field, error.message()))
 }
 
-/// Save the patterns of content type `bundle` as `actor` (`paths.administer`). Errors keyed
+/// Save the patterns of content type `subtype` as `actor` (`paths.administer`). Errors keyed
 /// `alias`, `title`, `description`. Audited `paths.pattern.update`.
 pub async fn save_pattern(
     ctx: &AppContext,
     actor: &Actor,
-    bundle: &str,
+    subtype: &str,
     alias: &str,
     title: &str,
     description: &str,
-) -> Result<BundlePatterns> {
+) -> Result<SubtypePatterns> {
     let content = content()?;
-    let bundle = MachineName::new(bundle).map_err(|_| Error::not_found("content type"))?;
-    ctx.bundles.get(&content, &bundle).await?;
+    let subtype = MachineName::new(subtype).map_err(|_| Error::not_found("content type"))?;
+    ctx.subtypes.get(&content, &subtype).await?;
     let mut errors = corlith_core::ValidationErrors::new();
     let mut parse = |field: &str, source: &str| match pattern(field, source) {
         Ok(pattern) => pattern,
@@ -356,9 +356,9 @@ pub async fn save_pattern(
         }
         Err(_) => Pattern::default(),
     };
-    let patterns = BundlePatterns {
+    let patterns = SubtypePatterns {
         entity_type: content.clone(),
-        bundle: bundle.clone(),
+        subtype: subtype.clone(),
         alias: parse("alias", alias),
         title: parse("title", title),
         description: parse("description", description),
@@ -367,7 +367,7 @@ pub async fn save_pattern(
         errors.add("alias", problem);
     }
     errors.into_result()?;
-    let document = pattern_document(content.as_str(), bundle.as_str());
+    let document = pattern_document(content.as_str(), subtype.as_str());
     let before = ctx.config.get(&document).await?;
     let empty =
         patterns.alias.is_empty() && patterns.title.is_empty() && patterns.description.is_empty();
@@ -971,11 +971,11 @@ pub async fn apply_form(
 // ---------------------------------------------------------------------------------------
 
 /// The background job that brings every generated alias in line with its pattern (and gives
-/// items without an alias one): `bundle` limits it to one content type.
+/// items without an alias one): `subtype` limits it to one content type.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct RegenerateAliases {
     #[serde(default)]
-    pub bundle: Option<String>,
+    pub subtype: Option<String>,
 }
 
 /// The key/value namespace and key of the regeneration's progress.
@@ -1004,18 +1004,18 @@ fn menus_need_permission() -> Error {
     Error::access_denied(Text::from(msg!("kernel-paths-menus-need-permission")).current())
 }
 
-/// Queue the regeneration as `actor` (`paths.administer`; `bundle` empty: every content type).
+/// Queue the regeneration as `actor` (`paths.administer`; `subtype` empty: every content type).
 /// Audited `paths.alias.regenerate`. Only one runs at a time.
-pub async fn enqueue_regenerate(ctx: &AppContext, actor: &Actor, bundle: &str) -> Result<()> {
-    let bundle = match bundle.trim() {
+pub async fn enqueue_regenerate(ctx: &AppContext, actor: &Actor, subtype: &str) -> Result<()> {
+    let subtype = match subtype.trim() {
         "" => None,
         name => {
             let name = MachineName::new(name)
-                .map_err(|_| Error::invalid("bundle", msg!("kernel-paths-not-a-content-type")))?;
-            ctx.bundles
+                .map_err(|_| Error::invalid("subtype", msg!("kernel-paths-not-a-content-type")))?;
+            ctx.subtypes
                 .get(&content()?, &name)
                 .await
-                .map_err(|_| Error::invalid("bundle", msg!("kernel-paths-not-a-content-type")))?;
+                .map_err(|_| Error::invalid("subtype", msg!("kernel-paths-not-a-content-type")))?;
             Some(name.to_string())
         }
     };
@@ -1029,13 +1029,13 @@ pub async fn enqueue_regenerate(ctx: &AppContext, actor: &Actor, bundle: &str) -
     lock.record(
         actor,
         ALIAS_REGENERATE,
-        Target::of("alias", bundle.clone().unwrap_or_else(|| "*".to_owned())),
-        json!({ "bundle": bundle }),
+        Target::of("alias", subtype.clone().unwrap_or_else(|| "*".to_owned())),
+        json!({ "subtype": subtype }),
     )
     .await?;
     lock.release().await?;
     let job = RegenerateAliases {
-        bundle: bundle.clone(),
+        subtype: subtype.clone(),
     };
     ctx.jobs
         .jobs()
@@ -1044,7 +1044,7 @@ pub async fn enqueue_regenerate(ctx: &AppContext, actor: &Actor, bundle: &str) -
     set_progress(
         ctx,
         &json!({
-            "state": "queued", "bundle": bundle, "total": 0, "done": 0, "changed": 0,
+            "state": "queued", "subtype": subtype, "total": 0, "done": 0, "changed": 0,
             "started_at": null, "finished_at": null, "error": null,
         }),
     )
@@ -1062,7 +1062,7 @@ pub async fn regenerate(
     let started = Utc::now();
     let progress = |state: &str, total: u64, done: u64, changed: u64, error: Option<&str>| {
         json!({
-            "state": state, "bundle": job.bundle, "total": total, "done": done,
+            "state": state, "subtype": job.subtype, "total": total, "done": done,
             "changed": changed, "started_at": started,
             "finished_at": (state == "done" || state == "failed").then(Utc::now),
             "error": error,
@@ -1072,8 +1072,8 @@ pub async fn regenerate(
         let mut query = EntityQuery::new(content()?)
             .sort(SortKey::CreatedAt, Direction::Asc)
             .limit(corlith_entity::MAX_LIMIT);
-        if let Some(bundle) = &job.bundle {
-            query = query.bundle(MachineName::new(bundle.as_str())?);
+        if let Some(subtype) = &job.subtype {
+            query = query.subtype(MachineName::new(subtype.as_str())?);
         }
         let query = query.with_context(site_context());
         let (mut offset, mut done, mut changed) = (0_u64, 0_u64, 0_u64);

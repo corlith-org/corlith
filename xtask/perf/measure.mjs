@@ -84,7 +84,7 @@ function entity(index) {
   return {
     id,
     entity_type: "content",
-    bundle: "article",
+    subtype: "article",
     title: `Article ${index}`,
     published: true,
     owner: "editor",
@@ -98,7 +98,7 @@ function entity(index) {
 function tree(id, presentation, paragraphs) {
   return {
     entity_type: "content",
-    bundle: "article",
+    subtype: "article",
     id,
     presentation,
     items: [
@@ -143,7 +143,7 @@ const article = entity(1);
 const ITEM = page(
   "Site/Entity",
   {
-    bundle: { entity_type: "content", name: "article", label: "Article", description: "", fields: [] },
+    subtype: { entity_type: "content", name: "article", label: "Article", description: "", fields: [] },
     entity: article,
     display: tree(article.id, "full", 12),
     markup: {},
