@@ -11,14 +11,15 @@
 //!   feature is off), so a template cannot reach another template or a file.
 //!
 //! [`Templates::with_defaults`] holds the account templates the auth notifier uses
-//! ([`ACCOUNT_TEMPLATES`]); a site replaces any of them with [`Templates::set`] (later, from
-//! configuration).
+//! ([`ACCOUNT_TEMPLATES`]), written in the interface catalogue and rendered in the language of
+//! the request that sends the mail; a site replaces any of them with [`Templates::set`]
+//! (later, from configuration), and its template then wins in every language.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::{Arc, PoisonError, RwLock};
 
-use corlith_core::{Error, Result};
+use corlith_core::{Error, Message, Result, Text, msg};
 use minijinja::{AutoEscape, Environment, UndefinedBehavior};
 use serde::Serialize;
 
@@ -101,6 +102,9 @@ pub struct Templates {
 struct Inner {
     env: Environment<'static>,
     names: BTreeMap<String, bool>,
+    /// The built-in templates nobody replaced: rendered from the catalogue, in the language
+    /// of the request (the registered source is their English form).
+    localized: BTreeSet<String>,
 }
 
 impl fmt::Debug for Templates {
@@ -162,6 +166,7 @@ impl Templates {
             inner: Arc::new(RwLock::new(Inner {
                 env: environment(),
                 names: BTreeMap::new(),
+                localized: BTreeSet::new(),
             })),
         }
     }
@@ -169,10 +174,22 @@ impl Templates {
     /// The built-in account templates.
     pub fn with_defaults() -> Self {
         let templates = Self::new();
-        for (name, template) in defaults() {
+        for name in ACCOUNT_TEMPLATES {
+            let Some(template) = default_template(name) else {
+                continue;
+            };
             // The built-ins are tested to compile; a failure would be a bug caught by tests.
-            if let Err(error) = templates.set(name, template) {
-                tracing::error!(%error, "a built-in mail template does not compile");
+            match templates.set(name, template) {
+                Ok(()) => {
+                    let mut inner = templates
+                        .inner
+                        .write()
+                        .unwrap_or_else(PoisonError::into_inner);
+                    inner.localized.insert(name.to_owned());
+                }
+                Err(error) => {
+                    tracing::error!(%error, "a built-in mail template does not compile");
+                }
             }
         }
         templates
@@ -209,6 +226,7 @@ impl Templates {
             }
         }
         inner.names.insert(name.to_owned(), has_html);
+        inner.localized.remove(name);
         Ok(())
     }
 
@@ -231,10 +249,21 @@ impl Templates {
             return Err(Error::not_found(format!("mail template `{name}`")));
         };
         let context = minijinja::Value::from(minijinja::value::Serde(context));
+        // A built-in nobody replaced is made from the catalogue now, in the request's
+        // language; anything else renders from its registered source.
+        let own;
+        let env = match inner.localized.contains(name) {
+            true => match localized_environment(name) {
+                Some(env) => {
+                    own = env;
+                    &own
+                }
+                None => &inner.env,
+            },
+            false => &inner.env,
+        };
         let render = |part: &str| -> Result<String> {
-            inner
-                .env
-                .get_template(&format!("{name}.{part}"))
+            env.get_template(&format!("{name}.{part}"))
                 .and_then(|template| template.render(&context))
                 .map_err(|error| template_error(name, &error))
         };
@@ -250,107 +279,262 @@ impl Templates {
     }
 }
 
-fn defaults() -> Vec<(&'static str, MailTemplate)> {
-    vec![
-        (
-            VERIFY_EMAIL,
+/// An environment holding built-in template `name` in the current language (`None` when it
+/// cannot be made: the registered English source is used).
+fn localized_environment(name: &str) -> Option<Environment<'static>> {
+    let template = default_template(name)?;
+    let mut env = environment();
+    env.add_template_owned(format!("{name}.subject"), template.subject)
+        .ok()?;
+    env.add_template_owned(format!("{name}.txt"), template.text)
+        .ok()?;
+    if let Some(html) = template.html {
+        env.add_template_owned(format!("{name}.html"), html).ok()?;
+    }
+    Some(env)
+}
+
+/// The default templates are written in the interface catalogue (server scope, ids
+/// `mail-…`): each part is made of catalogue messages in the language of the request that
+/// renders it, and the result is template source like any site's own, so the placeholders
+/// are still filled and (in the HTML part) escaped by the template engine.
+///
+/// A message is formatted with its placeholders as private-use markers ([`var`]); [`piece`]
+/// turns the formatted text into template source: its own braces are written as template
+/// text (a catalogue text can never be template code) and, for HTML, its `& < > "` escaped.
+const OPEN: char = '\u{E000}';
+const CLOSE: char = '\u{E001}';
+const SLOT_OPEN: char = '\u{E002}';
+const SLOT_CLOSE: char = '\u{E003}';
+
+/// The marker of template variable `name` inside a message argument.
+fn var(name: &str) -> String {
+    format!("{OPEN}{name}{CLOSE}")
+}
+
+/// The marker of anchor number `index` inside a message argument (HTML only).
+fn slot(index: usize) -> String {
+    format!("{SLOT_OPEN}{index}{SLOT_CLOSE}")
+}
+
+/// A link in an HTML sentence: `label` linked to the template variable `href`.
+struct Anchor {
+    href: &'static str,
+    label: Message,
+}
+
+/// `message` in the current language as template source (`html`: for the HTML part, with
+/// `anchors` filling the message's [`slot`]s).
+fn piece(message: Message, html: bool, anchors: &[Anchor]) -> String {
+    let text = Text::from(message).current();
+    let mut source = String::with_capacity(text.len());
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            OPEN => {
+                let name: String = chars.by_ref().take_while(|c| *c != CLOSE).collect();
+                source.push_str(&format!("{{{{ {name} }}}}"));
+            }
+            SLOT_OPEN => {
+                let index: String = chars.by_ref().take_while(|c| *c != SLOT_CLOSE).collect();
+                if let Some(anchor) = index.parse::<usize>().ok().and_then(|i| anchors.get(i)) {
+                    source.push_str(&link(anchor.href, anchor.label.clone()));
+                }
+            }
+            '{' => source.push_str("{{ '{' }}"),
+            '&' if html => source.push_str("&amp;"),
+            '<' if html => source.push_str("&lt;"),
+            '>' if html => source.push_str("&gt;"),
+            '"' if html => source.push_str("&quot;"),
+            other => source.push(other),
+        }
+    }
+    source
+}
+
+/// Paragraphs of a text body: separated by a blank line, ending with a line break.
+fn text_body(paragraphs: &[String]) -> String {
+    format!("{}\n", paragraphs.join("\n\n"))
+}
+
+/// Paragraphs of an HTML body, each in `<p>…</p>`.
+fn html_body(paragraphs: &[String]) -> String {
+    paragraphs
+        .iter()
+        .map(|paragraph| format!("<p>{paragraph}</p>\n"))
+        .collect()
+}
+
+/// A link to the template variable `href`, labelled `label`.
+fn link(href: &str, label: Message) -> String {
+    format!(
+        "<a href=\"{{{{ {href} }}}}\">{}</a>",
+        piece(label, true, &[])
+    )
+}
+
+/// The built-in template `name`, in the current language.
+fn default_template(name: &str) -> Option<MailTemplate> {
+    let site = || var("site_name");
+    let text = |message: Message| piece(message, false, &[]);
+    let html = |message: Message| piece(message, true, &[]);
+    let hello = || (text(msg!("mail-greeting")), html(msg!("mail-greeting")));
+    let (hello_text, hello_html) = hello();
+    Some(match name {
+        VERIFY_EMAIL => {
+            let intro = || msg!("mail-verify-intro", site_name = site());
+            let outro = || msg!("mail-verify-outro", expires_at = var("expires_at"));
             MailTemplate::new(
-                "Confirm your email address for {{ site_name }}",
-                "Hello,\n\nPlease confirm this email address to finish signing up for \
-                 {{ site_name }} (you choose your username and password there):\n\n\
-                 {{ link }}\n\nThe link works once and expires at \
-                 {{ expires_at }}. If you did not sign up, ignore this message; no account \
-                 is created without confirmation.\n",
+                text(msg!("mail-verify-subject", site_name = site())),
+                text_body(&[
+                    hello_text,
+                    text(intro()),
+                    "{{ link }}".to_owned(),
+                    text(outro()),
+                ]),
             )
-            .html(
-                "<p>Hello,</p>\n<p>Please confirm this email address to finish signing up \
-                 for {{ site_name }} (you choose your username and password there):</p>\n\
-                 <p><a href=\"{{ link }}\">Confirm my address</a></p>\n\
-                 <p>The link works once and expires at {{ expires_at }}. If you did not sign \
-                 up, ignore this message; no account is created without confirmation.</p>\n",
-            ),
-        ),
-        (
-            ALREADY_REGISTERED,
+            .html(html_body(&[
+                hello_html,
+                html(intro()),
+                link("link", msg!("mail-verify-link-label")),
+                html(outro()),
+            ]))
+        }
+        ALREADY_REGISTERED => {
+            let intro = || msg!("mail-already-intro", site_name = site());
+            let anchors = [
+                Anchor {
+                    href: "login_link",
+                    label: msg!("mail-already-sign-in-label"),
+                },
+                Anchor {
+                    href: "reset_link",
+                    label: msg!("mail-already-reset-label"),
+                },
+            ];
             MailTemplate::new(
-                "Sign-up attempt on {{ site_name }}",
-                "Hello,\n\nSomeone tried to sign up for {{ site_name }} with this email \
-                 address, which already has an account.\n\nIf it was you, sign in here:\n\
-                 {{ login_link }}\n\nForgot your password? Choose a new one here:\n\
-                 {{ reset_link }}\n\nIf it was not you, you can ignore this message.\n",
+                text(msg!("mail-already-subject", site_name = site())),
+                text_body(&[
+                    hello_text,
+                    text(intro()),
+                    format!(
+                        "{}\n{{{{ login_link }}}}",
+                        text(msg!("mail-already-text-sign-in"))
+                    ),
+                    format!(
+                        "{}\n{{{{ reset_link }}}}",
+                        text(msg!("mail-already-text-reset"))
+                    ),
+                    text(msg!("mail-already-ignore")),
+                ]),
             )
-            .html(
-                "<p>Hello,</p>\n<p>Someone tried to sign up for {{ site_name }} with this \
-                 email address, which already has an account.</p>\n<p>If it was you, \
-                 <a href=\"{{ login_link }}\">sign in</a>, or \
-                 <a href=\"{{ reset_link }}\">choose a new password</a>.</p>\n<p>If it was \
-                 not you, you can ignore this message.</p>\n",
-            ),
-        ),
-        (
-            PASSWORD_RESET,
+            .html(html_body(&[
+                hello_html,
+                html(intro()),
+                piece(
+                    msg!(
+                        "mail-already-html-choice",
+                        sign_in = slot(0),
+                        reset = slot(1)
+                    ),
+                    true,
+                    &anchors,
+                ),
+                html(msg!("mail-already-ignore")),
+            ]))
+        }
+        PASSWORD_RESET => {
+            let outro = || msg!("mail-reset-outro", expires_at = var("expires_at"));
             MailTemplate::new(
-                "Reset your {{ site_name }} password",
-                "Hello,\n\nA new password was requested for your {{ site_name }} account. \
-                 Choose one here:\n\n{{ link }}\n\nThe link works once and expires at \
-                 {{ expires_at }}. If you did not ask for this, ignore this message; your \
-                 password stays the same.\n",
+                text(msg!("mail-reset-subject", site_name = site())),
+                text_body(&[
+                    hello_text,
+                    text(msg!("mail-reset-text-intro", site_name = site())),
+                    "{{ link }}".to_owned(),
+                    text(outro()),
+                ]),
             )
-            .html(
-                "<p>Hello,</p>\n<p>A new password was requested for your {{ site_name }} \
-                 account.</p>\n<p><a href=\"{{ link }}\">Choose a new password</a></p>\n\
-                 <p>The link works once and expires at {{ expires_at }}. If you did not ask \
-                 for this, ignore this message; your password stays the same.</p>\n",
-            ),
-        ),
-        (
-            PASSWORD_CHANGED,
+            .html(html_body(&[
+                hello_html,
+                html(msg!("mail-reset-html-intro", site_name = site())),
+                link("link", msg!("mail-reset-link-label")),
+                html(outro()),
+            ]))
+        }
+        PASSWORD_CHANGED => {
+            let intro = || msg!("mail-changed-intro", site_name = site());
+            let anchors = [Anchor {
+                href: "reset_link",
+                label: msg!("mail-changed-reset-label"),
+            }];
             MailTemplate::new(
-                "Your {{ site_name }} password was changed",
-                "Hello,\n\nThe password of your {{ site_name }} account was just changed.\n\n\
-                 If this was not you, reset your password now and review your account:\n\
-                 {{ reset_link }}\n",
+                text(msg!("mail-changed-subject", site_name = site())),
+                text_body(&[
+                    hello_text,
+                    text(intro()),
+                    format!(
+                        "{}\n{{{{ reset_link }}}}",
+                        text(msg!("mail-changed-text-warning"))
+                    ),
+                ]),
             )
-            .html(
-                "<p>Hello,</p>\n<p>The password of your {{ site_name }} account was just \
-                 changed.</p>\n<p>If this was not you, \
-                 <a href=\"{{ reset_link }}\">reset your password now</a> and review your \
-                 account.</p>\n",
-            ),
-        ),
-        (
-            TWO_STEP_ENROLMENT,
+            .html(html_body(&[
+                hello_html,
+                html(intro()),
+                piece(
+                    msg!("mail-changed-html-warning", reset = slot(0)),
+                    true,
+                    &anchors,
+                ),
+            ]))
+        }
+        TWO_STEP_ENROLMENT => {
+            let intro = || msg!("mail-enrol-intro", site_name = site());
+            let outro = || msg!("mail-enrol-outro", expires_at = var("expires_at"));
             MailTemplate::new(
-                "Your {{ site_name }} sign-in code",
-                "Hello,\n\nYour password was just used to sign in to {{ site_name }}, and \
-                 your account must set up two-step sign-in. To confirm it is you, enter this \
-                 code on the sign-in page:\n\n{{ code }}\n\nIt works once and expires at \
-                 {{ expires_at }}. If you did not just sign in, someone knows your password: \
-                 do not share this code, and change your password.\n",
+                text(msg!("mail-enrol-subject", site_name = site())),
+                text_body(&[
+                    hello_text,
+                    text(intro()),
+                    "{{ code }}".to_owned(),
+                    text(outro()),
+                ]),
             )
-            .html(
-                "<p>Hello,</p>\n<p>Your password was just used to sign in to \
-                 {{ site_name }}, and your account must set up two-step sign-in. To confirm it \
-                 is you, enter this code on the sign-in page:</p>\n\
-                 <p><strong>{{ code }}</strong></p>\n<p>It works once and expires at \
-                 {{ expires_at }}. If you did not just sign in, someone knows your password: \
-                 do not share this code, and change your password.</p>\n",
-            ),
-        ),
-        (
-            TWO_STEP_CHANGED,
+            .html(html_body(&[
+                hello_html,
+                html(intro()),
+                "<strong>{{ code }}</strong>".to_owned(),
+                html(outro()),
+            ]))
+        }
+        TWO_STEP_CHANGED => {
+            let anchors = [Anchor {
+                href: "reset_link",
+                label: msg!("mail-two-step-reset-label"),
+            }];
             MailTemplate::new(
-                "Two-step sign-in on {{ site_name }}",
-                "Hello,\n\n{{ change }}\n\nIf this was not you, someone may know your \
-                 password: reset it now and review your account:\n{{ reset_link }}\n",
+                text(msg!("mail-two-step-subject", site_name = site())),
+                text_body(&[
+                    hello_text,
+                    "{{ change }}".to_owned(),
+                    format!(
+                        "{}\n{{{{ reset_link }}}}",
+                        text(msg!("mail-two-step-text-warning"))
+                    ),
+                ]),
             )
-            .html(
-                "<p>Hello,</p>\n<p>{{ change }}</p>\n<p>If this was not you, someone may \
-                 know your password: <a href=\"{{ reset_link }}\">reset it now</a> and review \
-                 your account.</p>\n",
-            ),
-        ),
-    ]
+            .html(html_body(&[
+                hello_html,
+                "{{ change }}".to_owned(),
+                piece(
+                    msg!("mail-two-step-html-warning", reset = slot(0)),
+                    true,
+                    &anchors,
+                ),
+            ]))
+        }
+        _ => return None,
+    })
 }
 
 #[cfg(test)]
@@ -471,5 +655,35 @@ mod tests {
         assert_eq!(custom.html, None, "the override has no HTML part");
         assert!(format!("{templates:?}").contains(VERIFY_EMAIL));
         assert_eq!(Templates::default().names().len(), 0);
+    }
+
+    #[test]
+    fn default_wording_and_escaping_are_those_of_the_catalogue() {
+        let templates = Templates::with_defaults();
+        let rendered = templates
+            .render(
+                PASSWORD_CHANGED,
+                &json!({ "site_name": "A <b> & \"B\" {{ x }}", "reset_link": "https://e.com/?a=1&b=2" }),
+            )
+            .expect("renders");
+        assert_eq!(
+            rendered.subject,
+            "Your A <b> & \"B\" {{ x }} password was changed"
+        );
+        assert_eq!(
+            rendered.text,
+            "Hello,\n\nThe password of your A <b> & \"B\" {{ x }} account was just changed.\n\n\
+             If this was not you, reset your password now and review your account:\n\
+             https://e.com/?a=1&b=2"
+        );
+        assert_eq!(
+            rendered.html.as_deref(),
+            Some(
+                "<p>Hello,</p>\n<p>The password of your A &lt;b&gt; &amp; &quot;B&quot; {{ x }} \
+                 account was just changed.</p>\n<p>If this was not you, \
+                 <a href=\"https:&#x2f;&#x2f;e.com&#x2f;?a=1&amp;b=2\">reset your password now</a> and \
+                 review your account.</p>"
+            )
+        );
     }
 }

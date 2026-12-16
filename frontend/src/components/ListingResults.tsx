@@ -1,22 +1,9 @@
 import { Link } from "@inertiajs/react";
 import type { ReactNode } from "react";
+import { useT } from "../hooks/useMessages";
 import { buildUrl, type QueryValue } from "../lib/url";
 import type { ListingDescription, RenderContext, RenderField, RenderTree } from "../types/contract";
 import { RenderTreeView, RenderedNode } from "./RenderTree";
-
-/** User-visible text of listings, in one place. */
-export const LISTING_TEXT = {
-  empty: "Nothing to show here yet.",
-  title: "Title",
-  previous: "Previous",
-  first: "First page",
-  next: "Next",
-  pages: (page: number, pages: number) => `Page ${String(page)} of ${String(pages)}`,
-  page: (page: number) => `Page ${String(page)}`,
-  count: (total: number) => (total === 1 ? "1 result" : `${String(total)} results`),
-  more: "More",
-  feed: "Feed",
-};
 
 function own<T>(record: Readonly<Record<string, T>>, key: string): T | undefined {
   return Object.hasOwn(record, key) ? record[key] : undefined;
@@ -83,8 +70,9 @@ export function ListingResults({
   /** The heading level of each item's title. */
   level?: 2 | 3;
 }): ReactNode {
+  const t = useT();
   if (items.length === 0) {
-    return <p className="empty-state">{listing.empty_text === "" ? LISTING_TEXT.empty : listing.empty_text}</p>;
+    return <p className="empty-state">{listing.empty_text === "" ? t("ui-listing-empty") : listing.empty_text}</p>;
   }
   const Heading = level === 2 ? "h2" : "h3";
   const show = listing.show;
@@ -114,7 +102,7 @@ export function ListingResults({
           <caption className="visually-hidden">{listing.title}</caption>
           <thead>
             <tr>
-              <th scope="col">{LISTING_TEXT.title}</th>
+              <th scope="col">{t("common-title")}</th>
               {show.fields.map((field) => (
                 <th key={field.name} scope="col">
                   {field.label}
@@ -197,38 +185,39 @@ export function ListingPager({
    */
   after?: string | null;
 }) {
+  const t = useT();
   const sealed = pages === null && after !== null;
   const href = (target: number) =>
     sealed && target > page ? buildUrl(base, { ...query, after }) : buildUrl(base, { ...query, page: target > 1 && !sealed ? target : undefined });
   const previous = page > 1 ? (sealed ? 1 : page - 1) : null;
   const next = more ? page + 1 : null;
   return (
-    <nav className="pagination" aria-label="Pagination">
-      {total !== null && <p className="pagination__summary">{LISTING_TEXT.count(total)}</p>}
+    <nav className="pagination" aria-label={t("ui-pagination")}>
+      {total !== null && <p className="pagination__summary">{t("ui-listing-count", { count: total })}</p>}
       {(previous !== null || next !== null) && (
         <ul className="pagination__links">
           <li>
             {previous === null ? (
               <span className="btn btn--ghost" aria-disabled="true">
-                {LISTING_TEXT.previous}
+                {t("common-previous")}
               </span>
             ) : (
               <Link className="btn btn--ghost" href={href(previous)} rel={sealed ? "first" : "prev"}>
-                {sealed ? LISTING_TEXT.first : LISTING_TEXT.previous}
+                {sealed ? t("ui-listing-first") : t("common-previous")}
               </Link>
             )}
           </li>
           <li aria-current="page" className="pagination__page">
-            {pages === null ? LISTING_TEXT.page(page) : LISTING_TEXT.pages(page, pages)}
+            {pages === null ? t("ui-pagination-page-only", { page }) : t("ui-pagination-page", { page, pages })}
           </li>
           <li>
             {next === null ? (
               <span className="btn btn--ghost" aria-disabled="true">
-                {LISTING_TEXT.next}
+                {t("common-next")}
               </span>
             ) : (
               <Link className="btn btn--ghost" href={href(next)} rel="next">
-                {LISTING_TEXT.next}
+                {t("common-next")}
               </Link>
             )}
           </li>

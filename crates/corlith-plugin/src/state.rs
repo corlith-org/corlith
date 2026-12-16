@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use async_trait::async_trait;
-use corlith_core::{Error, MachineName, Result};
+use corlith_core::{Error, MachineName, Result, msg};
 use serde::{Deserialize, Serialize};
 
 use crate::capability::Capability;
@@ -996,10 +996,7 @@ impl LedgerKey {
         if secret.len() < Self::MIN_BYTES {
             return Err(Error::invalid(
                 "ledger_key",
-                format!(
-                    "the publisher ledger key must be at least {} bytes",
-                    Self::MIN_BYTES
-                ),
+                msg!("plugin-ledger-key-short", min = Self::MIN_BYTES),
             ));
         }
         Ok(Self(secret.to_vec()))
@@ -1008,7 +1005,7 @@ impl LedgerKey {
     /// A key from its hex form (at least 64 hex digits), as a settings file keeps it.
     pub fn from_hex(text: &str) -> Result<Self> {
         let bytes = hex::decode(text.trim())
-            .map_err(|_| Error::invalid("ledger_key", "the publisher ledger key is not hex"))?;
+            .map_err(|_| Error::invalid("ledger_key", msg!("plugin-ledger-key-not-hex")))?;
         Self::new(bytes)
     }
 }

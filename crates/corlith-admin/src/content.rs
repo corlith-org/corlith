@@ -4,7 +4,7 @@
 use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::response::Response;
-use corlith_core::{Error, MachineName};
+use corlith_core::{Error, MachineName, Text, msg};
 use corlith_entity::{Bundle, Entity, EntityQuery, Restriction};
 use corlith_http::session::{self, Flash, Session};
 use corlith_http::{HttpError, Inertia, Props};
@@ -27,7 +27,9 @@ use crate::view::{
 pub const PAGE_SIZE: u32 = 50;
 
 /// The `revision_id` message of a stale edit.
-pub const STALE: &str = "This content was changed by someone else after you opened it. Reload the page and apply your changes again.";
+pub fn stale() -> Text {
+    msg!("admin-content-stale").into()
+}
 
 /// `{ title, published, fields, revision_id?, entry_form? }`.
 #[derive(Debug, Deserialize)]
@@ -279,12 +281,12 @@ pub async fn index(
         let parts = inertia.parts();
         let client =
             corlith_kernel::client::request_client_ip(&ctx, &parts.extensions, &parts.headers);
-        ctx.search.admit(&principal, client).map_err(|wait| {
+        ctx.search.admit(&ctx, &principal, client).map_err(|wait| {
             Error::invalid(
                 "text",
-                format!(
-                    "too many searches; try again in {} seconds",
-                    wait.as_secs().saturating_add(1)
+                msg!(
+                    "admin-search-throttled",
+                    seconds = wait.as_secs().saturating_add(1)
                 ),
             )
         })?;
@@ -505,7 +507,10 @@ pub async fn create(
     done(
         &inertia,
         &session,
-        format!("Created \u{201c}{}\u{201d}.{address}", entity.title),
+        crate::content_paths::with_address(
+            msg!("admin-content-created", title = entity.title),
+            address,
+        ),
         &index_path(&entity_type),
     )
     .await
@@ -568,6 +573,9 @@ pub async fn update(
     let form_name = input.form_name();
     let keep_outdated = input.keep_outdated;
     let request = input.move_request();
+    // A published item in review keeps its address, metadata and menu place until a version is
+    // published (sixteenth review G2).
+    corlith_kernel::paths::check_held(&ctx, entity.id, &paths, request.as_ref()).await?;
     let (mut edit, revision) = input.edit();
     // Held to the form: what it does not offer keeps the stored value (`entity` is the latest
     // version as stored: the pending one of an item in review stages).
@@ -584,9 +592,11 @@ pub async fn update(
     .await
     .map_err(entity_errors)?;
     let revision = match revision.as_deref().map(str::trim) {
-        None | Some("") => return Err(Error::invalid("revision_id", "is required").into()),
+        None | Some("") => {
+            return Err(Error::invalid("revision_id", crate::support::required()).into());
+        }
         Some(revision) => Uuid::parse_str(revision)
-            .map_err(|_| Error::invalid("revision_id", "is not a revision id"))?,
+            .map_err(|_| Error::invalid("revision_id", msg!("admin-not-a-revision-id")))?,
     };
     // A translation's save also records that it is current again (unless kept outdated).
     let saved = corlith_kernel::paths::by_form(async {
@@ -609,7 +619,7 @@ pub async fn update(
     })
     .await
     .map_err(|error| match error {
-        Error::Conflict(_) => Error::invalid("revision_id", STALE),
+        Error::Conflict(_) => Error::invalid("revision_id", stale()),
         other => entity_errors(other),
     })?;
     let address = crate::content_paths::apply(&ctx, &principal, &saved, paths).await?;
@@ -622,14 +632,20 @@ pub async fn update(
     )
     .await;
     // A pending unpublish still runs over this save (thirteenth review D13: said, not silent).
-    let unpublish = corlith_kernel::editorial::schedule::pending_unpublish_notice(&ctx, &saved)
-        .await?
-        .map(|notice| format!(" {notice}"))
-        .unwrap_or_default();
+    let notice =
+        corlith_kernel::editorial::schedule::pending_unpublish_notice(&ctx, &saved).await?;
     done(
         &inertia,
         &session,
-        format!("Saved \u{201c}{}\u{201d}.{address}{unpublish}", saved.title),
+        crate::content_paths::with_address(
+            msg!(
+                "admin-content-saved-notice",
+                title = saved.title,
+                has_notice = u8::from(notice.is_some()),
+                notice = notice.map(|text| text.current()).unwrap_or_default()
+            ),
+            address,
+        ),
         &index_path(&entity_type),
     )
     .await
@@ -652,10 +668,7 @@ pub async fn delete(
         Err(Error::Conflict(_)) if !ctx.entities.references_to(entity.id).await?.is_empty() => {
             session::flash(
                 &session,
-                Flash::error(format!(
-                    "\u{201c}{}\u{201d} was not deleted: something references it.",
-                    entity.title
-                )),
+                Flash::error(msg!("admin-content-referenced", title = entity.title)),
             )
             .await?;
             return Ok(inertia.redirect(&format!(
@@ -669,7 +682,7 @@ pub async fn delete(
     done(
         &inertia,
         &session,
-        format!("Deleted \u{201c}{}\u{201d}.", deleted.title),
+        msg!("admin-content-deleted", title = deleted.title),
         &index_path(&entity_type),
     )
     .await
@@ -802,10 +815,7 @@ pub async fn revert(
     done(
         &inertia,
         &session,
-        format!(
-            "Reverted \u{201c}{}\u{201d} to an earlier revision.",
-            reverted.title
-        ),
+        msg!("admin-content-reverted", title = reverted.title),
         &format!("{}/{}/revisions", index_path(&entity_type), entity.id),
     )
     .await
@@ -939,13 +949,15 @@ pub async fn reference_search(
         .into_iter()
         .map(|name| {
             MachineName::new(name)
-                .map_err(|_| Error::invalid("bundles", "is not a list of bundles"))
+                .map_err(|_| Error::invalid("bundles", msg!("admin-not-a-list-of-bundles")))
         })
         .collect::<Result<Vec<_>, _>>()?;
     let ids = list("ids")
         .into_iter()
         .take(REFERENCE_SEARCH_LIMIT as usize)
-        .map(|id| Uuid::parse_str(&id).map_err(|_| Error::invalid("ids", "is not a list of ids")))
+        .map(|id| {
+            Uuid::parse_str(&id).map_err(|_| Error::invalid("ids", msg!("admin-not-a-list-of-ids")))
+        })
         .collect::<Result<Vec<_>, _>>()?;
     let mut query = EntityQuery::new(entity_type)
         .bundles(bundles)

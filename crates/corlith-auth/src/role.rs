@@ -3,7 +3,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use corlith_core::{Error, MachineName, Permission, PermissionRegistry, Result, ValidationErrors};
+use corlith_core::{
+    Error, MachineName, Permission, PermissionRegistry, Result, ValidationErrors, msg,
+};
 use corlith_db::sea_query::{Expr, ExprTrait, Order, Query, SelectStatement};
 use corlith_db::{Db, insert_ignore};
 use serde::{Deserialize, Serialize};
@@ -137,11 +139,7 @@ impl RoleService {
         let label = new.label.trim();
         let mut errors = ValidationErrors::new();
         if MachineName::new(new.name.as_str()).is_err() {
-            errors.add(
-                "name",
-                "must start with a lowercase letter and contain only lowercase letters, \
-                 digits and underscores",
-            );
+            errors.add("name", msg!("auth-role-name-invalid"));
         }
         check_label(&mut errors, label);
         errors.into_result()?;
@@ -167,7 +165,7 @@ impl RoleService {
                     &[UniqueField {
                         constraint: "roles_name_key",
                         field: "name",
-                        message: "is already in use",
+                        message: msg!("auth-already-in-use"),
                     }],
                 )
             })?;
@@ -194,7 +192,7 @@ impl RoleService {
                 .is_admin
                 .is_some_and(|is_admin| is_admin != role.is_admin)
         {
-            errors.add("is_admin", "cannot be changed on a built-in role");
+            errors.add("is_admin", msg!("auth-role-builtin-admin"));
         }
         errors.into_result()?;
 
@@ -427,7 +425,7 @@ impl RoleService {
             if !self.registry.contains(permission) {
                 errors.add(
                     "permissions",
-                    format!("`{permission}` is not a declared permission"),
+                    msg!("auth-role-unknown-permission", permission = permission),
                 );
             }
         }
@@ -440,7 +438,7 @@ impl RoleService {
         if role.is_admin {
             return Err(Error::invalid(
                 "permissions",
-                "administrator roles hold every permission implicitly",
+                msg!("auth-role-admin-implicit"),
             ));
         }
         Ok(role)
@@ -449,7 +447,7 @@ impl RoleService {
 
 fn check_label(errors: &mut ValidationErrors, label: &str) {
     if label.is_empty() || label.chars().count() > LABEL_MAX_LEN {
-        errors.add("label", format!("must be 1 to {LABEL_MAX_LEN} characters"));
+        errors.add("label", msg!("auth-role-label-length", max = LABEL_MAX_LEN));
     }
 }
 

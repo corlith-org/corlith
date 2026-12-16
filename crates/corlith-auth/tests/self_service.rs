@@ -22,7 +22,9 @@ const NEW_PASSWORD: &str = "a different long passphrase";
 
 fn field_error<T: std::fmt::Debug>(result: Result<T, Error>, field: &str) -> Vec<String> {
     match result {
-        Err(Error::Validation(errors)) => errors.get(field).to_vec(),
+        Err(Error::Validation(errors)) => {
+            errors.get(field).iter().map(ToString::to_string).collect()
+        }
         other => panic!("expected a validation error on {field}, got {other:?}"),
     }
 }

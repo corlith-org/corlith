@@ -1,0 +1,52 @@
+### Status: unreviewed machine translation.
+### La médiathèque et le téléversement de fichiers.
+
+admin-media-title = Médias
+admin-media-all = Tous les fichiers téléversés.
+admin-media-own = Les fichiers que vous avez téléversés.
+admin-media-no-upload = Vous ne pouvez pas téléverser de fichiers ; vous pouvez consulter la médiathèque.
+admin-media-library = Médiathèque
+admin-media-empty = Aucun fichier n'a encore été téléversé.
+admin-media-name = Nom
+admin-media-size = Taille
+admin-media-visibility = Visibilité
+admin-media-public = public
+admin-media-private = privé
+admin-media-used = Utilisé
+admin-media-used-times = { NUMBER($count, useGrouping: "false") } { $count ->
+    [one] fois
+   *[other] fois
+ }
+admin-media-uploaded-at = Téléversé
+
+## Le formulaire de téléversement.
+admin-media-upload-form = Téléverser un fichier
+admin-media-file = Fichier
+admin-media-up-to = Jusqu'à { $size }.
+admin-media-visibility-public = Public : toute personne disposant du lien
+admin-media-visibility-private = Privé : seulement les personnes qui peuvent voir le contenu qui l'utilise
+admin-media-progress = Progression du téléversement
+admin-media-upload = Téléverser
+admin-media-choose-file = Choisissez un fichier à téléverser.
+admin-media-uploading = Téléversement de { $name }.
+admin-media-uploaded = { $name } téléversé.
+admin-media-kind-refused = Les fichiers de ce type ne sont pas acceptés. Types acceptés : { $list }.
+admin-media-upload-failed = Le téléversement a échoué.
+admin-media-upload-unsent = Le téléversement n'a pas pu être envoyé. Vérifiez votre connexion et réessayez.
+
+## Un fichier.
+admin-media-back = Retour à la médiathèque
+admin-media-delete-aria = Supprimer { $name }
+admin-media-delete-title = Supprimer « { $name } » ?
+admin-media-delete-message = Le fichier est supprimé définitivement.
+admin-media-in-use = Ce fichier ne peut pas être supprimé tant qu'un contenu l'utilise. Retirez-le d'abord des éléments listés ci-dessous.
+admin-media-preview-alt = Aperçu de { $name }
+admin-media-dimensions = Dimensions
+admin-media-dimensions-value = { NUMBER($width, useGrouping: "false") } × { NUMBER($height, useGrouping: "false") } pixels
+admin-media-temporary = Temporaire : pas encore utilisé par un contenu
+admin-media-permanent = Permanent
+admin-media-sha = SHA-256
+admin-media-usage = Où il est utilisé
+admin-media-unused = Rien n'utilise ce fichier.
+admin-media-hidden-use = Un élément que vous ne pouvez pas voir ({ $type }, champ { $field })
+admin-media-field-use = (champ { $field })

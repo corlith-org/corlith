@@ -20,6 +20,8 @@
 
 use std::fmt;
 
+use corlith_core::{Message, msg};
+
 use crate::canonical::{self, is_forbidden};
 
 /// Longest target, in bytes.
@@ -70,18 +72,41 @@ pub enum TargetError {
     Host,
 }
 
+impl TargetError {
+    /// What is wrong, as a message (`is too long`).
+    pub fn message(&self) -> Message {
+        match self {
+            Self::Empty => msg!("paths-target-empty"),
+            Self::TooLong => msg!("paths-target-too-long"),
+            Self::Characters => msg!("paths-target-characters"),
+            Self::Path => msg!("paths-target-path"),
+            Self::Scheme => msg!("paths-target-scheme"),
+            Self::Host => msg!("paths-target-host"),
+        }
+    }
+
+    /// What is wrong with the path (`url`: URL) of a menu link, as a sentence.
+    pub(crate) fn of_link(&self, url: bool) -> Message {
+        match (self, url) {
+            (Self::Empty, false) => msg!("paths-link-path-empty"),
+            (Self::TooLong, false) => msg!("paths-link-path-too-long"),
+            (Self::Characters, false) => msg!("paths-link-path-characters"),
+            (Self::Path, false) => msg!("paths-link-path-path"),
+            (Self::Scheme, false) => msg!("paths-link-path-scheme"),
+            (Self::Host, false) => msg!("paths-link-path-host"),
+            (Self::Empty, true) => msg!("paths-link-url-empty"),
+            (Self::TooLong, true) => msg!("paths-link-url-too-long"),
+            (Self::Characters, true) => msg!("paths-link-url-characters"),
+            (Self::Path, true) => msg!("paths-link-url-path"),
+            (Self::Scheme, true) => msg!("paths-link-url-scheme"),
+            (Self::Host, true) => msg!("paths-link-url-host"),
+        }
+    }
+}
+
 impl fmt::Display for TargetError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::Empty => "is empty",
-            Self::TooLong => "is too long",
-            Self::Characters => "contains spaces, control or invisible characters, or a backslash",
-            Self::Path => "is not a valid path on this site",
-            Self::Scheme => {
-                "must be a path on this site (starting with one /) or an http:// or https:// URL"
-            }
-            Self::Host => "has an invalid host (user names, passwords and odd ports are refused)",
-        })
+        write!(f, "{}", corlith_core::Text::from(self.message()))
     }
 }
 

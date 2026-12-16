@@ -1052,7 +1052,10 @@ mod tests {
         };
         assert_eq!(
             errors.iter().collect::<Vec<_>>(),
-            [(FORM_ERROR_FIELD, &["name is required".to_owned()][..])]
+            [(
+                FORM_ERROR_FIELD,
+                &[corlith_core::Text::plain("name is required")][..]
+            )]
         );
         assert!(matches!(
             request_error(true, guest("not_found", "item 7")),

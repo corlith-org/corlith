@@ -5,7 +5,7 @@
 
 use axum::extract::{Path, State};
 use axum::response::Response;
-use corlith_core::{Error, MachineName};
+use corlith_core::{Error, MachineName, msg};
 use corlith_entity::{Bundle, Entity};
 use corlith_http::session::Session;
 use corlith_http::{HttpError, Inertia, Props};
@@ -124,7 +124,7 @@ pub async fn create(
     done(
         &inertia,
         &session,
-        format!("Created the stage set {}.", saved.label.trim()),
+        msg!("admin-stages-created", label = saved.label.trim()),
         &format!("{INDEX}/{}", saved.name),
     )
     .await
@@ -143,13 +143,13 @@ pub async fn update(
     let name = parse_name(&name)?;
     let set: StageSet = input.parse()?;
     if set.name != name {
-        return Err(Error::invalid("name", "cannot be changed").into());
+        return Err(Error::invalid("name", msg!("admin-cannot-be-changed")).into());
     }
     let saved = stages::config::save(&ctx, &principal.actor(), set, false).await?;
     done(
         &inertia,
         &session,
-        format!("Saved the stage set {}.", saved.label.trim()),
+        msg!("admin-stages-saved", label = saved.label.trim()),
         &format!("{INDEX}/{}", saved.name),
     )
     .await
@@ -166,7 +166,7 @@ pub async fn delete(
     admin(&principal, STAGES_ADMINISTER)?;
     let name = parse_name(&name)?;
     stages::config::delete(&ctx, &principal.actor(), name.as_str()).await?;
-    done(&inertia, &session, "Deleted the stage set.", INDEX).await
+    done(&inertia, &session, msg!("admin-stages-deleted"), INDEX).await
 }
 
 /// `Admin/Stages/Queue`: the items awaiting a move the account may make.
@@ -222,9 +222,9 @@ pub async fn make_move(
     let id = parse_id(&id)?;
     let input: MoveInput = input.parse()?;
     let version = Version::parse(input.version.trim())
-        .ok_or_else(|| Error::invalid("version", "is `latest` or `live`"))?;
+        .ok_or_else(|| Error::invalid("version", msg!("admin-stages-version-invalid")))?;
     let revision = Uuid::parse_str(input.revision_id.trim())
-        .map_err(|_| Error::invalid("revision_id", "is not a revision id"))?;
+        .map_err(|_| Error::invalid("revision_id", msg!("admin-not-a-revision-id")))?;
     let stored = ctx.entities.get_raw(id).await?;
     if stored.entity_type != entity_type {
         return Err(Error::not_found("page").into());
@@ -240,7 +240,7 @@ pub async fn make_move(
         )
         .await
         .map_err(|error| match error {
-            Error::Conflict(_) => Error::invalid("revision_id", crate::content::STALE),
+            Error::Conflict(_) => Error::invalid("revision_id", crate::content::stale()),
             other => other,
         })?;
     let stage = ctx
@@ -253,7 +253,7 @@ pub async fn make_move(
     done(
         &inertia,
         &session,
-        format!("Moved \u{201c}{}\u{201d} ({stage}).", moved.title),
+        msg!("admin-stages-moved", title = moved.title, stage = stage),
         &format!("/admin/content/{entity_type}/{id}/edit"),
     )
     .await
@@ -276,6 +276,8 @@ pub(crate) async fn form_prop(
         else {
             return Ok(Value::Null);
         };
+        // Its labels in the request's language (configuration translation).
+        let set = ctx.stages.shown(set).await;
         let Some(start) = set.effective(None, false) else {
             return Ok(Value::Null);
         };

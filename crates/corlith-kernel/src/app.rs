@@ -547,6 +547,11 @@ impl AppBuilder {
             static_assets::service(&ctx.settings.assets.build_dir),
             security.clone(),
         );
+        // The interface's catalogues, outside the session layer like the frontend's own assets.
+        let catalogues = corlith_http::security::apply(
+            crate::language::interface::router(ctx.clone()),
+            security.clone(),
+        );
         // Theme files, outside the session layer like the frontend's own assets.
         let theme_files = corlith_http::security::apply(
             crate::themes::serve::router(ctx.clone()),
@@ -572,6 +577,7 @@ impl AppBuilder {
             .merge(api)
             .nest_service(ASSET_PATH, assets)
             .merge(theme_files)
+            .merge(catalogues)
             .merge(health)
             // Outermost: an oversized body is discarded before the limit would reset the
             // connection, and answered with a readable 413 (see `body_limit`).
@@ -835,10 +841,11 @@ impl AppBuilder {
         let (cache, settling) = pages::build(&settings.cache, &guarded, &hooks)?;
         governance.attach_cache(cache.clone());
 
-        let host: Arc<dyn corlith_plugin::Host> = KernelHost::new(
+        let host: Arc<dyn corlith_plugin::Host> = KernelHost::with_access(
             entities.clone(),
             config.clone(),
             KvStore::with_limits(db.clone(), self.plugin_kv_limits),
+            Some(entity_access.clone()),
         );
         let host = match self.plugin_host {
             Some(wrap) => wrap(host),
@@ -988,6 +995,18 @@ impl AppBuilder {
         // Term hierarchies: no term may become its own ancestor, no set too deep.
         crate::terms::register_hooks(&hooks, entities.clone())?;
         // The site's languages, and the state of translations (outdated, translated from).
+        let interface = crate::language::interface::InterfaceService::new(
+            config.clone(),
+            pages.kernel_bin().clone(),
+        );
+        config.register_schema(Arc::new(crate::language::interface::OverridesSchema::new(
+            &interface,
+        )));
+        // Configuration translation: the overlays of configuration text per language.
+        let config_translations = crate::language::configuration::ConfigTranslations::new(
+            config.clone(),
+            pages.kernel_bin().clone(),
+        );
         let languages = crate::language::LanguageService::new(
             config.clone(),
             pages.kernel_bin().clone(),
@@ -1115,6 +1134,8 @@ impl AppBuilder {
                 display,
                 editorial: crate::editorial::EditorialService::default(),
                 languages,
+                interface,
+                config_translations,
                 stages,
                 themes,
                 search,

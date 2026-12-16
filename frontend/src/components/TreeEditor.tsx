@@ -1,12 +1,14 @@
 import { useEffect, useRef, type ReactNode, type RefObject } from "react";
+import { useT } from "../hooks/useMessages";
+import { messageId } from "../lib/messages";
 import { locateNode, moveNode, possibleMoves, type MoveAction, type TreeNodeLike } from "../lib/tree";
 import { Button } from "./Button";
 
 const MOVES: { action: MoveAction; label: string }[] = [
-  { action: "up", label: "Move up" },
-  { action: "down", label: "Move down" },
-  { action: "indent", label: "Indent" },
-  { action: "outdent", label: "Outdent" },
+  { action: "up", label: messageId("admin-menus-tree-up") },
+  { action: "down", label: messageId("admin-menus-tree-down") },
+  { action: "indent", label: messageId("admin-menus-tree-indent") },
+  { action: "outdent", label: messageId("admin-menus-tree-outdent") },
 ];
 
 /** Enter in a text box of the editor must not submit the form it sits in. */
@@ -69,6 +71,7 @@ export function TreeEditor<T extends TreeNodeLike<T>>({
   announce,
   movable = true,
 }: TreeEditorProps<T>) {
+  const t = useT();
   const root = useRef<HTMLDivElement>(null);
   const refocus = useRef<{ id: string; action: string } | null>(null);
 
@@ -95,11 +98,10 @@ export function TreeEditor<T extends TreeNodeLike<T>>({
     }
     const parent = at.parentId === null ? null : locateNode(next, at.parentId);
     const siblings = parent === null ? next.length : parent.node.children.length;
+    const place = { position: at.index + 1, count: siblings };
     const where =
-      parent === null
-        ? `position ${String(at.index + 1)} of ${String(siblings)} at the top level`
-        : `position ${String(at.index + 1)} of ${String(siblings)} below ${name(parent.node)}`;
-    announce(`${name(at.node)} moved ${action === "up" || action === "down" ? action : action === "indent" ? "in" : "out"}: now ${where}.`);
+      parent === null ? t("admin-menus-tree-where-top", place) : t("admin-menus-tree-where-below", { ...place, parent: name(parent.node) });
+    announce(t("admin-menus-tree-moved", { name: name(at.node), direction: action === "up" || action === "down" ? action : action === "indent" ? "in" : "out", where }));
     refocus.current = { id, action };
     onChange(next);
   };
@@ -124,13 +126,13 @@ export function TreeEditor<T extends TreeNodeLike<T>>({
                       variant="ghost"
                       data-node={node.id}
                       data-action={action}
-                      aria-label={`${verb}: ${label}`}
+                      aria-label={t("admin-menus-tree-move-label", { verb: t(verb), label })}
                       disabled={!moves[action]}
                       onClick={() => {
                         move(node.id, action);
                       }}
                     >
-                      {verb}
+                      {t(verb)}
                     </Button>
                   ))}
                 {actions?.(node)}

@@ -11,14 +11,17 @@ import { formatBytes } from "../../../lib/format";
 import { MEDIA_URL, mediaUrl } from "../../../lib/routes";
 import { acceptAttribute, precheck, uploadFile, uploadMessage, type Visibility } from "../../../lib/upload";
 import type { MediaIndexProps, MediaRow, UploadRules } from "../../../types/contract";
+import { messageId } from "../../../lib/messages";
+import { useT } from "../../../hooks/useMessages";
 
 const VISIBILITIES = [
-  { value: "public", label: "Public: anyone with the link" },
-  { value: "private", label: "Private: only people who may see the content that uses it" },
+  { value: "public", label: messageId("admin-media-visibility-public") },
+  { value: "private", label: messageId("admin-media-visibility-private") },
 ];
 
 /** Upload a file to the library; the page reloads to list it. */
 function UploadForm({ upload }: { upload: UploadRules }) {
+  const t = useT();
   const [file, setFile] = useState<File | null>(null);
   const [visibility, setVisibility] = useState<Visibility>("public");
   const [fraction, setFraction] = useState<number | null>(null);
@@ -30,20 +33,20 @@ function UploadForm({ upload }: { upload: UploadRules }) {
     event.preventDefault();
     const form = event.currentTarget;
     if (file === null) {
-      setError("Choose a file to upload.");
+      setError(t("admin-media-choose-file"));
       return;
     }
-    const refusal = precheck(file, upload);
+    const refusal = precheck(file, upload, t);
     if (refusal !== null) {
       setError(refusal);
       return;
     }
     setError(null);
     setFraction(0);
-    setStatus(`Uploading ${file.name}.`);
+    setStatus(t("admin-media-uploading", { name: file.name }));
     try {
       const stored = await uploadFile(upload, file, { visibility, onProgress: setFraction });
-      setStatus(`Uploaded ${stored.filename}.`);
+      setStatus(t("admin-media-uploaded", { name: stored.filename }));
       setFile(null);
       form.reset();
       router.reload();
@@ -58,15 +61,15 @@ function UploadForm({ upload }: { upload: UploadRules }) {
   return (
     <form
       className="form"
-      aria-label="Upload a file"
+      aria-label={t("admin-media-upload-form")}
       onSubmit={(event) => {
         void onSubmit(event);
       }}
     >
       <Field
         id="media-file"
-        label="File"
-        description={`Up to ${formatBytes(upload.max_bytes)}.`}
+        label={t("admin-media-file")}
+        description={t("admin-media-up-to", { size: formatBytes(upload.max_bytes, t) })}
         errors={error === null ? [] : [error]}
       >
         {(control) => (
@@ -83,12 +86,12 @@ function UploadForm({ upload }: { upload: UploadRules }) {
           />
         )}
       </Field>
-      <Field id="media-visibility" label="Visibility">
+      <Field id="media-visibility" label={t("admin-media-visibility")}>
         {(control) => (
           <Select
             {...control}
             value={visibility}
-            options={VISIBILITIES}
+            options={VISIBILITIES.map((option) => ({ ...option, label: t(option.label) }))}
             disabled={sending}
             onValueChange={(next) => {
               setVisibility(next === "private" ? "private" : "public");
@@ -96,13 +99,13 @@ function UploadForm({ upload }: { upload: UploadRules }) {
           />
         )}
       </Field>
-      {fraction !== null && <progress className="file-input__progress" aria-label="Upload progress" max={1} value={fraction} />}
+      {fraction !== null && <progress className="file-input__progress" aria-label={t("admin-media-progress")} max={1} value={fraction} />}
       <p className="visually-hidden" role="status">
         {status}
       </p>
       <div className="form__actions">
         <Button type="submit" variant="primary" disabled={sending}>
-          Upload
+          {t("admin-media-upload")}
         </Button>
       </div>
     </form>
@@ -111,45 +114,50 @@ function UploadForm({ upload }: { upload: UploadRules }) {
 
 /** The media library: every file the user may see, newest first, and the upload form. */
 export default function MediaIndex({ files, upload, all_files }: MediaIndexProps) {
+  const t = useT();
   return (
     <>
       <PageHeader
-        title="Media"
-        description={all_files ? "Every uploaded file." : "The files you uploaded."}
+        title={t("admin-media-title")}
+        description={all_files ? t("admin-media-all") : t("admin-media-own")}
       />
       {upload.allowed ? (
         <UploadForm upload={upload} />
       ) : (
-        <p className="empty-state">You may not upload files; you can view the library.</p>
+        <p className="empty-state">{t("admin-media-no-upload")}</p>
       )}
       <DataTable<MediaRow>
-        caption="Media library"
+        caption={t("admin-media-library")}
         rows={files.items}
         rowKey={(row) => row.id}
-        empty="No files have been uploaded yet."
+        empty={t("admin-media-empty")}
         columns={[
           {
             key: "preview",
-            header: <span className="visually-hidden">Preview</span>,
+            header: <span className="visually-hidden">{t("common-preview")}</span>,
             render: (row) =>
               row.image ? <img className="file-input__thumb" src={row.url} alt="" loading="lazy" /> : null,
           },
           {
             key: "name",
-            header: "Name",
+            header: t("admin-media-name"),
             rowHeader: true,
             render: (row) => <Link href={mediaUrl(row.id)}>{row.filename}</Link>,
           },
-          { key: "type", header: "Type", render: (row) => row.mime },
-          { key: "size", header: "Size", render: (row) => formatBytes(row.size) },
+          { key: "type", header: t("common-type"), render: (row) => row.mime },
+          { key: "size", header: t("admin-media-size"), render: (row) => formatBytes(row.size, t) },
           {
             key: "visibility",
-            header: "Visibility",
-            render: (row) => <Badge tone={row.visibility === "private" ? "warning" : "neutral"}>{row.visibility}</Badge>,
+            header: t("admin-media-visibility"),
+            render: (row) => (
+              <Badge tone={row.visibility === "private" ? "warning" : "neutral"}>
+                {row.visibility === "private" ? t("admin-media-private") : t("admin-media-public")}
+              </Badge>
+            ),
           },
-          { key: "owner", header: "Owner", render: (row) => row.owner ?? "—" },
-          { key: "usage", header: "Used", render: (row) => `${String(row.usage)} ${row.usage === 1 ? "time" : "times"}` },
-          { key: "created", header: "Uploaded", render: (row) => <Time value={row.created_at} /> },
+          { key: "owner", header: t("common-owner"), render: (row) => row.owner ?? "—" },
+          { key: "usage", header: t("admin-media-used"), render: (row) => t("admin-media-used-times", { count: row.usage }) },
+          { key: "created", header: t("admin-media-uploaded-at"), render: (row) => <Time value={row.created_at} /> },
         ]}
       />
       <Pagination total={files.total} limit={files.limit} offset={files.offset} path={MEDIA_URL} />

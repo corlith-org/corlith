@@ -7,7 +7,7 @@
 
 use axum::extract::{Path, State};
 use axum::response::Response;
-use corlith_core::Error;
+use corlith_core::{Error, msg};
 use corlith_http::session::Session;
 use corlith_http::{HttpError, Inertia, Props};
 use corlith_kernel::governance::api_tokens::{self, API_TOKENS_OWN, NewToken};
@@ -24,7 +24,7 @@ pub const INDEX: &str = "/admin/account/tokens";
 /// active ones; revoked and expired ones follow).
 pub const LISTED: u64 = 200;
 /// The message of a wrong password.
-pub const WRONG_PASSWORD: &str = crate::config::WRONG_PASSWORD;
+pub use crate::config::wrong_password;
 
 /// A permission the token's scope may name: one the account holds.
 #[derive(Debug, Serialize)]
@@ -51,7 +51,7 @@ async fn render(
         .filter(|permission| principal.can(&permission.id))
         .map(|permission| ScopeChoice {
             id: permission.id,
-            title: permission.title,
+            title: permission.title.current(),
         })
         .collect();
     scopes.sort_by(|a, b| a.id.cmp(&b.id));
@@ -123,14 +123,12 @@ pub async fn create(
     let input: NewTokenInput = input.parse()?;
     let user = principal.user_id().ok_or(Error::Unauthenticated)?;
     if input.password.is_empty() {
-        return Err(
-            Error::invalid("password", "Enter your current password to make a token.").into(),
-        );
+        return Err(Error::invalid("password", msg!("admin-token-password-needed")).into());
     }
     // A session alone cannot mint a lasting credential: the password again, under the step-up
     // budget (not the login throttle; see `corlith_kernel::step_up`), and the second factor
     // when the account has one.
-    corlith_kernel::governance::two_step::step_up(
+    let stepped_up = corlith_kernel::governance::two_step::step_up(
         &ctx,
         &principal.actor(),
         Some(&input.password),
@@ -139,7 +137,7 @@ pub async fn create(
     .await?;
     let created = api_tokens::create(
         &ctx,
-        &principal.actor(),
+        &principal.actor().with_step_up(stepped_up),
         NewToken {
             owner: user,
             name: input.name,
@@ -181,7 +179,11 @@ pub async fn revoke(
     done(
         &inertia,
         &session,
-        format!("Revoked the token {} ({}).", revoked.name, revoked.prefix),
+        msg!(
+            "admin-token-revoked",
+            name = revoked.name,
+            prefix = revoked.prefix
+        ),
         INDEX,
     )
     .await

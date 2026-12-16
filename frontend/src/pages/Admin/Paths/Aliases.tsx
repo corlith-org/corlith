@@ -10,6 +10,8 @@ import { PageHeader } from "../../../components/PageHeader";
 import { Pagination } from "../../../components/Pagination";
 import { PathsNav } from "../../../components/PathsNav";
 import { useAppForm } from "../../../hooks/useAppForm";
+import { useT } from "../../../hooks/useMessages";
+import { messageId } from "../../../lib/messages";
 import { PATHS_REGENERATE_URL, PATHS_URL, pathAliasUrl } from "../../../lib/routes";
 import { buildUrl } from "../../../lib/url";
 import type { AliasRow, PathsAliasesProps, RegenerateStatus } from "../../../types/contract";
@@ -18,10 +20,10 @@ import type { AliasRow, PathsAliasesProps, RegenerateStatus } from "../../../typ
 export const POLL_INTERVAL = 2000;
 
 const STATE_LABELS: Record<RegenerateStatus["state"], string> = {
-  queued: "Waiting to start",
-  running: "Running",
-  done: "Finished",
-  failed: "Failed",
+  queued: messageId("admin-paths-state-queued"),
+  running: messageId("admin-paths-state-running"),
+  done: messageId("admin-paths-state-done"),
+  failed: messageId("admin-paths-state-failed"),
 };
 
 function useProgressPolling(regenerate: RegenerateStatus | null) {
@@ -40,32 +42,34 @@ function useProgressPolling(regenerate: RegenerateStatus | null) {
 }
 
 function Progress({ regenerate, bundles }: { regenerate: RegenerateStatus; bundles: PathsAliasesProps["bundles"] }) {
+  const t = useT();
   const scope =
-    regenerate.bundle === null ? "all content types" : (bundles.find((bundle) => bundle.name === regenerate.bundle)?.label ?? regenerate.bundle);
+    regenerate.bundle === null ? t("admin-paths-all-types") : (bundles.find((bundle) => bundle.name === regenerate.bundle)?.label ?? regenerate.bundle);
   return (
     <section className="card" aria-labelledby="regenerate-progress-title">
-      <h3 id="regenerate-progress-title">Regeneration of {scope}</h3>
+      <h3 id="regenerate-progress-title">{t("admin-paths-regeneration", { scope })}</h3>
       <p role="status">
-        {STATE_LABELS[regenerate.state]}: {regenerate.done} of {regenerate.total} items checked, {regenerate.changed} changed.
+        {t("admin-paths-progress", { state: t(STATE_LABELS[regenerate.state]), done: regenerate.done, total: regenerate.total, changed: regenerate.changed })}
       </p>
-      <progress aria-label="Regeneration progress" max={Math.max(regenerate.total, 1)} value={regenerate.state === "done" ? Math.max(regenerate.total, 1) : regenerate.done} />
+      <progress aria-label={t("admin-paths-progress-label")} max={Math.max(regenerate.total, 1)} value={regenerate.state === "done" ? Math.max(regenerate.total, 1) : regenerate.done} />
       {regenerate.error !== null && <p className="field__error">{regenerate.error}</p>}
     </section>
   );
 }
 
 function RegenerateForm({ bundles, busy }: { bundles: PathsAliasesProps["bundles"]; busy: boolean }) {
+  const t = useT();
   const form = useAppForm<{ bundle: string }>({ bundle: "" });
   const onSubmit = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
     form.submit("post", PATHS_REGENERATE_URL);
   };
   return (
-    <form className="filters" aria-label="Regenerate aliases" onSubmit={onSubmit}>
+    <form className="filters" aria-label={t("admin-paths-regenerate")} onSubmit={onSubmit}>
       <Field
         id="regenerate-bundle"
-        label="Regenerate aliases of"
-        description="Rewrites the generated aliases from the patterns. Aliases set by hand are kept; old addresses redirect."
+        label={t("admin-paths-regenerate-of")}
+        description={t("admin-paths-regenerate-help")}
         errors={form.error("bundle")}
       >
         {(control) => (
@@ -75,14 +79,14 @@ function RegenerateForm({ bundles, busy }: { bundles: PathsAliasesProps["bundles
             onValueChange={(bundle) => {
               form.set("bundle", bundle);
             }}
-            placeholder="All content types"
+            placeholder={t("admin-paths-all-types-option")}
             options={bundles.map((bundle) => ({ value: bundle.name, label: bundle.label }))}
           />
         )}
       </Field>
       <div className="filters__actions">
         <Button type="submit" disabled={form.processing || busy}>
-          Regenerate aliases
+          {t("admin-paths-regenerate")}
         </Button>
       </div>
     </form>
@@ -90,14 +94,15 @@ function RegenerateForm({ bundles, busy }: { bundles: PathsAliasesProps["bundles
 }
 
 function PathEditor({ row, onDone }: { row: AliasRow; onDone: () => void }) {
+  const t = useT();
   const form = useAppForm<{ path: string }>({ path: row.path });
   const onSubmit = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
     form.submit("put", pathAliasUrl(row.id), { preserveState: "errors", onSuccess: onDone });
   };
   return (
-    <form className="filters" aria-label={`Edit the address ${row.path}`} onSubmit={onSubmit}>
-      <Field id={`alias-${row.id}`} label="Address" errors={form.error("path")}>
+    <form className="filters" aria-label={t("admin-paths-edit-address", { path: row.path })} onSubmit={onSubmit}>
+      <Field id={`alias-${row.id}`} label={t("admin-paths-address")} errors={form.error("path")}>
         {(control) => (
           <TextInput
             {...control}
@@ -110,9 +115,9 @@ function PathEditor({ row, onDone }: { row: AliasRow; onDone: () => void }) {
       </Field>
       <div className="filters__actions">
         <Button type="submit" variant="primary" disabled={form.processing}>
-          Save
+          {t("common-save")}
         </Button>
-        <Button onClick={onDone}>Cancel</Button>
+        <Button onClick={onDone}>{t("common-cancel")}</Button>
       </div>
     </form>
   );
@@ -120,6 +125,7 @@ function PathEditor({ row, onDone }: { row: AliasRow; onDone: () => void }) {
 
 /** The addresses of content items: search, edit by hand, delete, and regenerate from the patterns. */
 export default function PathsAliases({ aliases, filters, bundles, regenerate }: PathsAliasesProps) {
+  const t = useT();
   const [q, setQ] = useState(filters.q);
   const [editing, setEditing] = useState<string | null>(null);
   useProgressPolling(regenerate);
@@ -130,32 +136,32 @@ export default function PathsAliases({ aliases, filters, bundles, regenerate }: 
   };
   return (
     <>
-      <PageHeader title="Addresses" description="The addresses (aliases) content is reached at, how they are generated and what happens to old ones." />
+      <PageHeader title={t("admin-paths-title")} description={t("admin-paths-description")} />
       <PathsNav current={PATHS_URL} />
       <RegenerateForm bundles={bundles} busy={busy} />
       {regenerate !== null && <Progress regenerate={regenerate} bundles={bundles} />}
-      <form className="filters" role="search" aria-label="Search the addresses" onSubmit={onSearch}>
-        <Field id="aliases-q" label="Search addresses and titles">
+      <form className="filters" role="search" aria-label={t("admin-paths-search")} onSubmit={onSearch}>
+        <Field id="aliases-q" label={t("admin-paths-search-label")}>
           {(control) => <TextInput {...control} type="search" value={q} onValueChange={setQ} />}
         </Field>
         <div className="filters__actions">
-          <Button type="submit">Search</Button>
+          <Button type="submit">{t("common-search")}</Button>
           {filters.q !== "" && (
             <Link href={PATHS_URL} className="btn btn--ghost">
-              Reset
+              {t("admin-paths-reset")}
             </Link>
           )}
         </div>
       </form>
       <DataTable<AliasRow>
-        caption="Addresses"
+        caption={t("admin-paths-title")}
         rows={aliases.items}
         rowKey={(row) => row.id}
-        empty={filters.q === "" ? "No content has an address yet." : "No address matches this search."}
+        empty={filters.q === "" ? t("admin-paths-empty") : t("admin-paths-empty-search")}
         columns={[
           {
             key: "path",
-            header: "Address",
+            header: t("admin-paths-address"),
             rowHeader: true,
             render: (row) =>
               editing === row.id ? (
@@ -171,10 +177,10 @@ export default function PathsAliases({ aliases, filters, bundles, regenerate }: 
           },
           {
             key: "item",
-            header: "Content",
+            header: t("admin-paths-content"),
             render: (row) =>
               row.title === null ? (
-                "(deleted item)"
+                t("admin-paths-deleted-item")
               ) : row.edit_url === null ? (
                 row.title
               ) : (
@@ -183,30 +189,30 @@ export default function PathsAliases({ aliases, filters, bundles, regenerate }: 
           },
           {
             key: "kind",
-            header: "Set",
-            render: (row) => <Badge tone={row.manual ? "info" : "neutral"}>{row.manual ? "Manual" : "Generated"}</Badge>,
+            header: t("admin-paths-set"),
+            render: (row) => <Badge tone={row.manual ? "info" : "neutral"}>{row.manual ? t("admin-paths-manual") : t("admin-paths-generated")}</Badge>,
           },
-          { key: "updated", header: "Changed", render: (row) => <Time value={row.updated_at} /> },
+          { key: "updated", header: t("admin-paths-changed"), render: (row) => <Time value={row.updated_at} /> },
           {
             key: "actions",
-            header: <span className="visually-hidden">Actions</span>,
+            header: <span className="visually-hidden">{t("common-actions")}</span>,
             className: "table__actions",
             render: (row) => (
               <>
                 <Button
-                  aria-label={`Edit the address ${row.path}`}
+                  aria-label={t("admin-paths-edit-address", { path: row.path })}
                   disabled={editing === row.id}
                   onClick={() => {
                     setEditing(row.id);
                   }}
                 >
-                  Edit
+                  {t("common-edit")}
                 </Button>
                 <ConfirmAction
-                  label="Delete"
-                  ariaLabel={`Delete the address ${row.path}`}
-                  title={`Delete the address ${row.path}?`}
-                  message="The address then redirects to the content, so links to it keep working."
+                  label={t("common-delete")}
+                  ariaLabel={t("admin-paths-delete", { path: row.path })}
+                  title={t("admin-paths-delete-title", { path: row.path })}
+                  message={t("admin-paths-delete-message")}
                   onConfirm={() => {
                     router.delete(pathAliasUrl(row.id), { preserveScroll: true });
                   }}

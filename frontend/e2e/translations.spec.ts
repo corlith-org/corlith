@@ -78,7 +78,8 @@ test.describe.serial("translations", () => {
     await expect(page.getByRole("heading", { level: 1 })).toHaveText(`Bonjour ${token}`);
     await expect(page.locator("html")).toHaveAttribute("lang", "fr");
     await expect(page.locator('link[rel="alternate"][hreflang="ar"]')).toHaveCount(1);
-    const switcher = page.getByRole("navigation", { name: "Languages" });
+    // The page is in French, its switcher's name too.
+    const switcher = page.getByRole("navigation", { name: "Langues" });
     await switcher.getByRole("link", { name: "العربية" }).click();
     await expect(page.locator("html")).toHaveAttribute("dir", "rtl");
     await expect(page.locator("html")).toHaveAttribute("lang", "ar");

@@ -33,7 +33,14 @@ pub const STOPWORDS: [&str; 18] = [
 ];
 
 fn word_char(c: char) -> bool {
-    c.is_alphanumeric() || is_combining_mark(c)
+    (c.is_alphanumeric() && !symbol_letter(c)) || is_combining_mark(c)
+}
+
+/// Symbols Unicode counts as alphabetic (enclosed and squared letters with no compatibility
+/// decomposition, such as U+1F150): the databases' full-text parsers read them as separators,
+/// so they are never part of a word (sixteenth review G17).
+fn symbol_letter(c: char) -> bool {
+    matches!(c, '\u{1F100}'..='\u{1F1FF}')
 }
 
 /// `word` folded: compatibility-decomposed, without combining marks, lower case, letters and
@@ -47,7 +54,7 @@ pub fn fold(word: &str) -> String {
         .collect();
     lowered
         .nfkd()
-        .filter(|c| c.is_alphanumeric() && !is_combining_mark(*c))
+        .filter(|c| c.is_alphanumeric() && !is_combining_mark(*c) && !symbol_letter(*c))
         .collect()
 }
 

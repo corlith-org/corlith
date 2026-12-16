@@ -3,22 +3,24 @@ import { Time } from "../../components/display";
 import { PageHead } from "../../components/PageHead";
 import { Pagination } from "../../components/Pagination";
 import { RenderTreeView } from "../../components/RenderTree";
+import { useT } from "../../hooks/useMessages";
 import { useShared } from "../../hooks/useShared";
 import { publicEntityUrl } from "../../lib/routes";
 import type { SiteHomeProps } from "../../types/contract";
 
 export default function Home({ items, displays, markup, media, urls, layout }: SiteHomeProps) {
+  const t = useT();
   const { site } = useShared();
   const context = { markup, media, urls };
   return (
     <>
       <PageHead
         layout={layout}
-        fallback={{ title: "", description: `The latest content from ${site.name}.`, ogTitle: site.name, ogType: "website" }}
+        fallback={{ title: "", description: t("site-home-description", { site: site.name }), ogTitle: site.name, ogType: "website" }}
       />
       <h1>{site.name}</h1>
       {items.items.length === 0 ? (
-        <p className="empty-state">Nothing has been published yet.</p>
+        <p className="empty-state">{t("site-home-empty")}</p>
       ) : (
         <ul className="teasers">
           {items.items.map((entity) => {
@@ -32,7 +34,7 @@ export default function Home({ items, displays, markup, media, urls, layout }: S
                     <Link href={url ?? publicEntityUrl(entity.id)}>{entity.title}</Link>
                   </h2>
                   <p className="teaser__meta">
-                    {entity.owner !== null && <>By {entity.owner} · </>}
+                    {entity.owner !== null && <>{t("site-by", { owner: entity.owner })} · </>}
                     <Time value={entity.created_at} />
                   </p>
                   {display !== undefined && <RenderTreeView className="teaser__summary" tree={display} context={context} />}

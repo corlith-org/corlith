@@ -46,6 +46,7 @@ bytes in total (for example `plugin.reading_list.view` or `page.props`).
 | `config` | table of tables | no | `{}` | `[config.<key>]` entries, at most 64. |
 | `dependencies` | table of strings | no | `{}` | Other packages this one needs, by id, each with a semver range: `dependencies = { other = "^1.2" }`. At most 32; a package cannot depend on itself. It enables only while every dependency is installed, enabled and in range. A dependency grants no authority: packages still talk to each other only through hooks. |
 | `kind` | string | no | `"plugin"` | `"plugin"` or `"theme"`. A theme package has no `plugin.wasm`, a `[theme]` section, and none of `capabilities`, `hooks`, `routes`, `permissions`, `config`, `dependencies` or `security_critical` (all refused). Its `[theme]` section and files are described in [`docs/themes/authoring.md`](../themes/authoring.md). One id is one kind for ever. |
+| `catalogues` | table of strings | no | `{}` | Interface catalogues by language (see [`[catalogues]`](#catalogues)), in plugins and themes. |
 | `theme` | table | for a theme | – | The `[theme]` section of a theme package (stylesheets, zones, arrangements, fonts, tokens, options). Refused in a plugin. |
 | `security_critical` | boolean | no | `false` | Declares the plugin security-critical. A plugin subscribing to `collect`, `veto` or `alter` entity hooks (`access`, `restrict_query`, `validate`, `predelete`, `presave`, `load`, `normalize_field`) with `entity:write:<type>` is security-critical anyway (no opt-out). While a security-critical plugin is meant to be enabled but not running, its restriction hooks deny in its place; the review warns that disabling it removes its restrictions, and an install policy may stage its upgrades. |
 
@@ -229,6 +230,15 @@ What the host does with the schema (`corlith_plugin::config`):
 
 A manifest without any `[config]` table keeps the schemaless behaviour: `config::get`
 returns whatever is stored under the key.
+
+## `[catalogues]`
+
+Interface catalogues by language: `fr = "locales/fr.ftl"` maps a lower-case language code (at
+most 12 characters of letters, digits and `-`) to the path of a `.ftl` file among the
+package's assets (relative to `assets/`; letters, digits, `/`, `.`, `_` and `-`, no empty,
+`.` or `..` segment, at most 256 bytes). At most 32 catalogues. Each file must exist and pass
+the catalogue checks when the package is read (see the authoring guide, "Translating a
+package"); otherwise the package is refused.
 
 ## Minimal manifest
 

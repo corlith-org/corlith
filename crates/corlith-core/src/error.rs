@@ -1,4 +1,4 @@
-use crate::ValidationErrors;
+use crate::{Text, ValidationErrors, msg};
 
 /// Convenience alias used across the framework.
 pub type Result<T, E = Error> = std::result::Result<T, E>;
@@ -60,7 +60,7 @@ impl Error {
     }
 
     /// A single-field validation failure.
-    pub fn invalid(field: impl Into<String>, message: impl Into<String>) -> Self {
+    pub fn invalid(field: impl Into<String>, message: impl Into<corlith_i18n::Text>) -> Self {
         let mut errors = ValidationErrors::new();
         errors.add(field, message);
         Self::Validation(errors)
@@ -104,7 +104,7 @@ impl Error {
         if self.is_public() {
             self.to_string()
         } else {
-            "Something went wrong.".to_owned()
+            Text::from(msg!("core-something-went-wrong")).current()
         }
     }
 }

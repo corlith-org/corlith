@@ -1,5 +1,6 @@
 import type { ReactNode, SubmitEvent } from "react";
 import { useAppForm } from "../hooks/useAppForm";
+import { useT } from "../hooks/useMessages";
 import type { PasswordPayload, TwoStepEnrolment } from "../types/contract";
 import { Button } from "./Button";
 import { Notice } from "./display";
@@ -30,6 +31,7 @@ export function groupSecret(secret: string): string {
  * secret is shown once: later visits only ask for the code (or to start again).
  */
 export function EnrolmentPanel({ enrolment, action, submitLabel, askPassword = false, actions }: EnrolmentPanelProps) {
+  const t = useT();
   const form = useAppForm<Required<PasswordPayload>>({ password: "", otp: "" });
   const onSubmit = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -43,28 +45,26 @@ export function EnrolmentPanel({ enrolment, action, submitLabel, askPassword = f
   };
   const ready = form.data.otp !== "" && (!askPassword || form.data.password !== "");
   return (
-    <section className="enrolment" aria-label="Set up an authenticator">
+    <section className="enrolment" aria-label={t("auth-enrol-label")}>
       {enrolment === null ? (
-        <Notice level="info" title="A new authenticator is being set up">
-          Its key was shown once, when the setup started. If you added it to your app, enter the code the app shows now. Otherwise start again.
+        <Notice level="info" title={t("auth-enrol-pending-title")}>
+          {t("auth-enrol-pending")}
         </Notice>
       ) : (
         <>
-          <p>Open an authenticator app on your phone or computer and add an account by scanning this code.</p>
+          <p>{t("auth-enrol-scan")}</p>
           <QrCode modules={enrolment.qr.modules} />
+          <p>{t("auth-enrol-manual", { issuer: enrolment.issuer, account: enrolment.account })}</p>
           <p>
-            Cannot scan it? Enter this key by hand for {enrolment.issuer} ({enrolment.account}):
-          </p>
-          <p>
-            <code className="enrolment__secret" aria-label="Setup key">
+            <code className="enrolment__secret" aria-label={t("auth-enrol-key")}>
               {groupSecret(enrolment.secret)}
             </code>
           </p>
-          <p>The key is shown only this once.</p>
+          <p>{t("auth-enrol-once")}</p>
         </>
       )}
-      <form className="form" aria-label="Confirm the authenticator" onSubmit={onSubmit}>
-        <Field id="enrol-otp" label="Code" description="Enter the six-digit code the app shows now." errors={form.error("otp")} required>
+      <form className="form" aria-label={t("auth-enrol-confirm")} onSubmit={onSubmit}>
+        <Field id="enrol-otp" label={t("auth-code")} description={t("auth-enrol-code-description")} errors={form.error("otp")} required>
           {(control) => (
             <TextInput
               {...control}
@@ -78,7 +78,7 @@ export function EnrolmentPanel({ enrolment, action, submitLabel, askPassword = f
           )}
         </Field>
         {askPassword && (
-          <Field id="enrol-password" label="Your current password" description="Confirm it is you before the new authenticator is turned on." errors={form.error("password")} required>
+          <Field id="enrol-password" label={t("auth-enrol-password")} description={t("auth-enrol-password-description")} errors={form.error("password")} required>
             {(control) => (
               <TextInput
                 {...control}

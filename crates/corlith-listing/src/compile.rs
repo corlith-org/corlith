@@ -10,7 +10,7 @@
 use std::collections::BTreeMap;
 
 use chrono::{DateTime, TimeDelta, Utc};
-use corlith_core::MachineName;
+use corlith_core::{MachineName, Text, msg};
 use corlith_entity::{
     Bundle, Comparable, Condition, Direction, FieldDefinition, FieldKind, FieldRestriction,
     Quantifier, Restriction, SortKey, TimeBound, TimeOp,
@@ -52,17 +52,18 @@ pub struct FieldMap(BTreeMap<String, (FieldDefinition, Vec<MachineName>)>);
 
 impl FieldMap {
     /// The fields of `bundles`; refused when one field name has two types.
-    pub fn of(bundles: &[Bundle]) -> Result<Self, String> {
+    pub fn of(bundles: &[Bundle]) -> Result<Self, Text> {
         let mut map: BTreeMap<String, (FieldDefinition, Vec<MachineName>)> = BTreeMap::new();
         for bundle in bundles {
             for field in &bundle.fields {
                 match map.get_mut(field.name.as_str()) {
                     Some((known, holders)) => {
                         if known.field_type != field.field_type {
-                            return Err(format!(
-                                "the field `{}` has different types in these content types",
-                                field.name
-                            ));
+                            return Err(msg!(
+                                "listing-field-type-conflict",
+                                field = field.name.as_str()
+                            )
+                            .into());
                         }
                         holders.push(bundle.name.clone());
                     }
@@ -100,63 +101,63 @@ pub fn references_terms(field: &FieldDefinition) -> bool {
     corlith_display::registry::references_terms(field)
 }
 
-fn text(value: &Value) -> Result<String, String> {
+fn text(value: &Value) -> Result<String, Text> {
     match value {
         Value::String(text) if !text.trim().is_empty() => {
             if text.chars().count() > MAX_TEXT_CHARS {
-                Err(format!("must be at most {MAX_TEXT_CHARS} characters"))
+                Err(msg!("listing-text-too-long", max = MAX_TEXT_CHARS).into())
             } else if text.chars().any(char::is_control) {
-                Err("must not contain control characters".to_owned())
+                Err(msg!("listing-control-characters").into())
             } else {
                 Ok(text.clone())
             }
         }
-        _ => Err("must be a text".to_owned()),
+        _ => Err(msg!("listing-must-be-text").into()),
     }
 }
 
-fn boolean(value: &Value) -> Result<bool, String> {
+fn boolean(value: &Value) -> Result<bool, Text> {
     value
         .as_bool()
-        .ok_or_else(|| "must be `true` or `false`".to_owned())
+        .ok_or_else(|| msg!("listing-must-be-boolean").into())
 }
 
-fn id(value: &Value) -> Result<Uuid, String> {
+fn id(value: &Value) -> Result<Uuid, Text> {
     value
         .as_str()
         .and_then(|text| Uuid::try_parse(text).ok())
-        .ok_or_else(|| "must be an id".to_owned())
+        .ok_or_else(|| msg!("listing-must-be-id").into())
 }
 
-fn moment(value: &Value) -> Result<DateTime<Utc>, String> {
+fn moment(value: &Value) -> Result<DateTime<Utc>, Text> {
     value
         .as_str()
         .and_then(|text| DateTime::parse_from_rfc3339(text).ok())
         .map(|at| at.with_timezone(&Utc))
-        .ok_or_else(|| "must be an RFC 3339 date and time".to_owned())
+        .ok_or_else(|| msg!("listing-must-be-moment").into())
 }
 
-fn days_ago(value: &Value, now: DateTime<Utc>) -> Result<DateTime<Utc>, String> {
+fn days_ago(value: &Value, now: DateTime<Utc>) -> Result<DateTime<Utc>, Text> {
     let days = value
         .as_i64()
         .filter(|days| (1..=MAX_WITHIN_DAYS).contains(days))
-        .ok_or_else(|| format!("must be a whole number of days from 1 to {MAX_WITHIN_DAYS}"))?;
+        .ok_or_else(|| Text::from(msg!("listing-days-range", max = MAX_WITHIN_DAYS)))?;
     Ok(now - TimeDelta::days(days))
 }
 
-fn none(value: &Value) -> Result<(), String> {
+fn none(value: &Value) -> Result<(), Text> {
     if value.is_null() {
         Ok(())
     } else {
-        Err("takes no value".to_owned())
+        Err(msg!("listing-takes-no-value").into())
     }
 }
 
 /// The values of an `in`: a list of 1 to [`MAX_IN_VALUES`].
-fn list(value: &Value) -> Result<&Vec<Value>, String> {
+fn list(value: &Value) -> Result<&Vec<Value>, Text> {
     match value {
         Value::Array(items) if !items.is_empty() && items.len() <= MAX_IN_VALUES => Ok(items),
-        _ => Err(format!("must be a list of 1 to {MAX_IN_VALUES} values")),
+        _ => Err(msg!("listing-list-size", max = MAX_IN_VALUES).into()),
     }
 }
 
@@ -170,8 +171,8 @@ fn time_op(op: Op) -> Option<TimeOp> {
     }
 }
 
-fn not_for(on: On, op: Op) -> String {
-    format!("`{}` takes no `{}` condition", on.name(), op.name())
+fn not_for(on: On, op: Op) -> Text {
+    msg!("listing-no-condition", on = on.name(), op = op.name()).into()
 }
 
 /// The restriction of a condition on an item's own property `on` (never `field`).
@@ -180,7 +181,7 @@ pub fn property_restriction(
     op: Op,
     value: &Value,
     cx: &Context<'_>,
-) -> Result<Restriction, String> {
+) -> Result<Restriction, Text> {
     match (on, op) {
         (On::Title, Op::Contains) => Ok(Restriction::TitleContains(text(value)?)),
         (On::Published, Op::Eq) => Ok(Restriction::Status(boolean(value)?)),
@@ -226,13 +227,13 @@ fn time_restriction(on: On, bound: TimeBound) -> Restriction {
 }
 
 /// A language tag as stored (lower case), or `page` for the page's language.
-fn languages(values: &[Value], cx: &Context<'_>) -> Result<Restriction, String> {
+fn languages(values: &[Value], cx: &Context<'_>) -> Result<Restriction, Text> {
     let mut codes = Vec::new();
     for value in values {
         let code = match value.as_str() {
             Some(PAGE_LANGUAGE) => cx.language.to_owned(),
             Some(code) if is_language(code) => code.to_ascii_lowercase(),
-            _ => return Err("must be language codes, or `page` for the page's language".to_owned()),
+            _ => return Err(msg!("listing-language-codes").into()),
         };
         // Items written before languages existed are in the site language.
         if code == cx.site_language
@@ -261,33 +262,33 @@ fn is_language(tag: &str) -> bool {
 }
 
 /// One scalar compared with a field of `kind`.
-fn scalar(kind: FieldKind, value: &Value) -> Result<Value, String> {
+fn scalar(kind: FieldKind, value: &Value) -> Result<Value, Text> {
     match kind {
         FieldKind::Text => text(value).map(Value::String),
         FieldKind::Number { integer } => match value {
             Value::Number(number) if !integer || number.as_i64().is_some() => {
                 Ok(Value::Number(number.clone()))
             }
-            Value::Number(_) => Err("must be a whole number".to_owned()),
-            _ => Err("must be a number".to_owned()),
+            Value::Number(_) => Err(msg!("listing-must-be-whole").into()),
+            _ => Err(msg!("listing-must-be-number").into()),
         },
         FieldKind::Boolean => boolean(value).map(Value::Bool),
         // Ids are compared as stored: lower case, hyphenated.
         FieldKind::Reference => id(value).map(|id| Value::String(id.hyphenated().to_string())),
-        FieldKind::DateTime | FieldKind::Opaque => Err("cannot be compared this way".to_owned()),
+        FieldKind::DateTime | FieldKind::Opaque => Err(msg!("listing-cannot-compare").into()),
     }
 }
 
-fn bound(kind: FieldKind, value: &Value) -> Result<Comparable, String> {
+fn bound(kind: FieldKind, value: &Value) -> Result<Comparable, Text> {
     match kind {
         FieldKind::Number { integer } => match scalar(kind, value)? {
             Value::Number(number) if !integer || number.as_i64().is_some() => {
                 Ok(Comparable::Number(number))
             }
-            _ => Err("must be a number".to_owned()),
+            _ => Err(msg!("listing-must-be-number").into()),
         },
         FieldKind::DateTime => moment(value).map(Comparable::DateTime),
-        _ => Err("cannot be compared this way".to_owned()),
+        _ => Err(msg!("listing-cannot-compare").into()),
     }
 }
 
@@ -298,18 +299,19 @@ pub fn field_condition(
     op: Op,
     value: &Value,
     cx: &Context<'_>,
-) -> Result<Condition, String> {
+) -> Result<Condition, Text> {
     let allowed = kind.operators().contains(&op.name())
         || (op == Op::WithinDays && kind == FieldKind::DateTime);
     if !allowed {
         return Err(match kind.operators() {
-            [] => "this field cannot be selected on".to_owned(),
-            operators => format!(
-                "`{}` is not a condition of this field (it takes {})",
-                op.name(),
-                operators.join(", ")
+            [] => msg!("listing-field-no-select"),
+            operators => msg!(
+                "listing-not-field-condition",
+                op = op.name(),
+                operators = operators.join(", ")
             ),
-        });
+        }
+        .into());
     }
     Ok(match op {
         Op::Eq => Condition::Eq(scalar(kind, value)?),
@@ -341,23 +343,26 @@ pub fn field_condition(
 const VISITOR_OPS: [Op; 5] = [Op::Eq, Op::In, Op::Contains, Op::Gte, Op::Lte];
 
 /// Why a visitor filter on property `on` cannot use `op`, if it cannot.
-pub fn visitor_property_problem(on: On, op: Op) -> Option<String> {
+pub fn visitor_property_problem(on: On, op: Op) -> Option<Text> {
     let fits = match on {
         On::Title => op == Op::Contains,
         On::Author | On::Language => op == Op::Eq,
         On::Created | On::Updated => matches!(op, Op::Gte | Op::Lte),
         On::Published | On::Field => false,
     };
-    (!fits).then(|| match on {
-        On::Title => "a title filter is `contains`".to_owned(),
-        On::Author | On::Language => format!("a {} filter is `eq`", on.name()),
-        On::Created | On::Updated => format!("a {} filter is `gte` or `lte`", on.name()),
-        On::Published | On::Field => format!("visitors cannot filter on `{}`", on.name()),
+    (!fits).then(|| {
+        match on {
+            On::Title => msg!("listing-visitor-title"),
+            On::Author | On::Language => msg!("listing-visitor-eq", on = on.name()),
+            On::Created | On::Updated => msg!("listing-visitor-range", on = on.name()),
+            On::Published | On::Field => msg!("listing-visitor-no-filter", on = on.name()),
+        }
+        .into()
     })
 }
 
 /// Why a visitor filter on a field of `kind` cannot use `op`, if it cannot.
-pub fn visitor_field_problem(kind: FieldKind, op: Op) -> Option<String> {
+pub fn visitor_field_problem(kind: FieldKind, op: Op) -> Option<Text> {
     if VISITOR_OPS.contains(&op) && kind.operators().contains(&op.name()) {
         return None;
     }
@@ -366,15 +371,21 @@ pub fn visitor_field_problem(kind: FieldKind, op: Op) -> Option<String> {
         .map(|op| op.name())
         .filter(|op| kind.operators().contains(op))
         .collect();
-    Some(if offered.is_empty() {
-        "visitors cannot filter on this field".to_owned()
-    } else {
-        format!("a filter on this field is one of {}", offered.join(", "))
-    })
+    Some(
+        if offered.is_empty() {
+            msg!("listing-visitor-field-none")
+        } else {
+            msg!(
+                "listing-visitor-field-one-of",
+                operators = offered.join(", ")
+            )
+        }
+        .into(),
+    )
 }
 
 /// One criterion (a condition or a group) compiled.
-fn criterion(item: &Criterion, fields: &FieldMap, cx: &Context<'_>) -> Result<Restriction, String> {
+fn criterion(item: &Criterion, fields: &FieldMap, cx: &Context<'_>) -> Result<Restriction, Text> {
     match item {
         Criterion::Condition {
             on: On::Field,
@@ -385,14 +396,14 @@ fn criterion(item: &Criterion, fields: &FieldMap, cx: &Context<'_>) -> Result<Re
         } => {
             let kind = fields
                 .kind(field)
-                .ok_or_else(|| format!("`{field}` is not a field here"))?;
+                .ok_or_else(|| Text::from(msg!("listing-not-a-field", field = field.as_str())))?;
             Ok(field_restriction(
                 field,
                 *quantifier,
                 field_condition(kind, *op, value, cx)?,
             ))
         }
-        Criterion::Condition { on: On::Field, .. } => Err("names no field".to_owned()),
+        Criterion::Condition { on: On::Field, .. } => Err(msg!("listing-names-no-field").into()),
         Criterion::Condition { on, op, value, .. } => property_restriction(*on, *op, value, cx),
         Criterion::Group { matching, items } => group(*matching, items, fields, cx),
     }
@@ -416,7 +427,7 @@ fn group(
     items: &[Criterion],
     fields: &FieldMap,
     cx: &Context<'_>,
-) -> Result<Restriction, String> {
+) -> Result<Restriction, Text> {
     let compiled = items
         .iter()
         .map(|item| criterion(item, fields, cx))
@@ -457,7 +468,7 @@ pub fn sort_keys(sorts: &[SortSpec]) -> Vec<(SortKey, Direction)> {
 impl Listing {
     /// The listing's criteria as one restriction (its bundles excluded: the query is limited
     /// to them separately).
-    pub fn restriction(&self, fields: &FieldMap, cx: &Context<'_>) -> Result<Restriction, String> {
+    pub fn restriction(&self, fields: &FieldMap, cx: &Context<'_>) -> Result<Restriction, Text> {
         group(self.criteria.matching, &self.criteria.items, fields, cx)
     }
 

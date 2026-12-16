@@ -185,6 +185,39 @@ pub fn problem(document: &[u8]) -> Option<&'static str> {
     check(text).err()
 }
 
+/// The refusal of an upload for the `problem` [`problem`] found, as a sentence for the person
+/// who uploaded it, in their language.
+pub fn refusal(problem: &str) -> corlith_core::Message {
+    use corlith_core::msg;
+    match problem {
+        "contains a CDATA section" => msg!("media-svg-cdata"),
+        "contains a CSS escape" => msg!("media-svg-css-escape"),
+        "contains a processing instruction" => msg!("media-svg-processing-instruction"),
+        "contains a script or data URL" => msg!("media-svg-script-url"),
+        "contains an element that is not allowed in an SVG image" => msg!("media-svg-element"),
+        "contains an event handler" => msg!("media-svg-event-handler"),
+        "contains an invalid character reference" => msg!("media-svg-character-reference"),
+        "declares a document type" => msg!("media-svg-document-type"),
+        "declares a namespace that is not allowed in an SVG image" => msg!("media-svg-namespace"),
+        "declares an encoding other than UTF-8" => msg!("media-svg-encoding"),
+        "has an attribute that is not allowed in an SVG image" => msg!("media-svg-attribute"),
+        "has more than one root element" => msg!("media-svg-root-elements"),
+        "has text outside the root element" => msg!("media-svg-text-outside-root"),
+        "has too many elements" => msg!("media-svg-too-many-elements"),
+        "imports a style sheet" => msg!("media-svg-style-import"),
+        "is not XML 1.0" => msg!("media-svg-xml-version"),
+        "is not an SVG document" => msg!("media-svg-not-svg"),
+        "is not well-formed XML" => msg!("media-svg-not-well-formed"),
+        "nests elements too deeply" => msg!("media-svg-too-deep"),
+        "references an external resource" => msg!("media-svg-external-resource"),
+        "uses an entity other than the XML built-ins" => msg!("media-svg-entity"),
+        "contains control characters" => msg!("media-svg-control-characters"),
+        "is not valid UTF-8" => msg!("media-svg-not-utf8"),
+        "is too large for an SVG image" => msg!("media-svg-too-large"),
+        other => msg!("media-svg-other", problem = other),
+    }
+}
+
 type Check = std::result::Result<(), &'static str>;
 
 fn check(text: &str) -> Check {
@@ -452,6 +485,11 @@ mod tests {
             "</g>".repeat(MAX_DEPTH + 1)
         );
         assert_eq!(problem(deep.as_bytes()), Some("nests elements too deeply"));
+        assert_eq!(
+            refusal("nests elements too deeply").id,
+            "media-svg-too-deep"
+        );
+        assert_eq!(refusal("something new").id, "media-svg-other");
         let many = format!(
             "<svg xmlns=\"http://www.w3.org/2000/svg\">{}</svg>",
             "<g/>".repeat(MAX_ELEMENTS)

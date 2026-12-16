@@ -47,7 +47,7 @@ use axum::extract::{Path as UrlPath, RawQuery, State};
 use axum::http::{HeaderMap, Method, Response};
 use corlith_auth::Principal;
 use corlith_cache::{CacheMetadata, Clock, SystemClock};
-use corlith_core::{Error, HookBus, MachineName, Permission, Result, Settings};
+use corlith_core::{Error, HookBus, MachineName, Permission, Result, Settings, msg};
 use corlith_db::Db;
 use corlith_entity::{Bundle, BundleStore, Entity, KvStore};
 use corlith_http::HttpError;
@@ -75,10 +75,6 @@ pub const MEDIA_UPLOAD: &str = "media.upload";
 pub const MEDIA_ADMINISTER: &str = "media.administer";
 /// Permissions only roles an administrator assigns may hold (eighth review Y5).
 pub const TRUSTED_ROLES_ONLY: [&str; 2] = [MEDIA_UPLOAD, MEDIA_ADMINISTER];
-/// Why one of [`TRUSTED_ROLES_ONLY`] cannot be granted to a built-in broad role.
-pub const TRUSTED_ROLES_ONLY_REASON: &str = "Uploading and managing files can be granted only \
-     to roles an administrator assigns, never to every signed-in user or to visitors: anyone \
-     can become a signed-in user where sign-up is open.";
 /// Where files are served: `/files/<id>`.
 pub const FILES_PATH: &str = "/files";
 /// Where derivatives are served: `/files/styles/<style>/<id>?<signature>`.
@@ -187,22 +183,19 @@ impl MediaModule {
 }
 
 fn upload_permission() -> Permission {
-    Permission::new(MEDIA_MODULE, MEDIA_UPLOAD, "Upload files")
-        .description(
-            "Upload files and images, and delete one's own files nothing uses. Only for roles \
-             an administrator assigns: it cannot be granted to visitors or to every signed-in \
-             user.",
-        )
+    Permission::new(MEDIA_MODULE, MEDIA_UPLOAD, msg!("kernel-media-upload"))
+        .description(msg!("kernel-media-upload-description"))
         .restricted()
 }
 
 fn administer_permission() -> Permission {
-    Permission::new(MEDIA_MODULE, MEDIA_ADMINISTER, "Administer files")
-        .description(
-            "See every file, private ones included, and delete any file nothing uses. Only \
-             for roles an administrator assigns.",
-        )
-        .restricted()
+    Permission::new(
+        MEDIA_MODULE,
+        MEDIA_ADMINISTER,
+        msg!("kernel-media-administer"),
+    )
+    .description(msg!("kernel-media-administer-description"))
+    .restricted()
 }
 
 /// Generate the configured image styles of an uploaded image.

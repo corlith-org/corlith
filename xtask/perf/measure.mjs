@@ -3,7 +3,8 @@
 //
 // * Page weight: the HTML document (the server's shell around the render service's markup and
 //   the page data), the frontend's entry script with its imported chunks and stylesheets (from
-//   the Vite manifest), and the theme's stylesheet and token stylesheet; raw and gzip bytes.
+//   the Vite manifest), the theme's stylesheet and token stylesheet, and the page's interface
+//   catalogue (the public English one); raw and gzip bytes.
 // * Render time: the render service (`public/ssr/ssr.js`) started as the server starts it,
 //   answering `POST /render` for the page object, timed round trip as the Rust server sees
 //   it; the median and 95th percentile of RUNS renders after WARMUP.
@@ -19,6 +20,9 @@ const ROOT = resolve(import.meta.dirname, "../..");
 const BUILD = join(ROOT, "public/build");
 const SSR = join(ROOT, "public/ssr/ssr.js");
 const THEME_CSS = join(ROOT, "themes/harbour/assets/theme.css");
+// The public English catalogue as the server serves it (compact JSON; `cargo xtask catalogues`
+// writes it pretty-printed for the frontend's tests): fetched once per language and cached.
+const CATALOGUE_FILE = join(ROOT, "frontend/src/test/catalogues/en.public.json");
 const RUNS = Number(process.env.PERF_RUNS ?? 200);
 const WARMUP = 20;
 const PORT = 13800 + Math.floor(Math.random() * 100);
@@ -163,12 +167,15 @@ async function waitForService() {
   throw new Error("the render service did not start");
 }
 
+let CATALOGUE = null;
+
 async function render(pageObject) {
   const started = process.hrtime.bigint();
+  // As the server posts it: the page, and the catalogue it is shown with.
   const response = await fetch(`http://127.0.0.1:${PORT}/render`, {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify(pageObject),
+    body: JSON.stringify({ ...pageObject, catalogue: CATALOGUE, catalogueHash: "perf" }),
   });
   const output = await response.json();
   const millis = Number(process.hrtime.bigint() - started) / 1e6;
@@ -181,12 +188,14 @@ function percentile(values, fraction) {
   return sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * fraction))];
 }
 
-async function measure(name, pageObject, pageModule, theme) {
+async function measure(name, pageObject, pageModule, theme, catalogue) {
   const files = assets(pageModule);
   const shared = {
-    raw: files.reduce((sum, file) => sum + file.raw, 0) + theme.raw,
-    gzip: files.reduce((sum, file) => sum + file.gzip, 0) + theme.gzip,
-    tags: files.map((file) => `<link href="/build/${file.file}">\n`).join(""),
+    raw: files.reduce((sum, file) => sum + file.raw, 0) + theme.raw + catalogue.raw,
+    gzip: files.reduce((sum, file) => sum + file.gzip, 0) + theme.gzip + catalogue.gzip,
+    tags:
+      `<link rel="preload" href="/interface/en/public.0123456789abcdef.json" as="fetch" crossorigin="anonymous" data-messages="">\n` +
+      files.map((file) => `<link href="/build/${file.file}">\n`).join(""),
   };
   const times = [];
   let output = null;
@@ -210,19 +219,22 @@ async function measure(name, pageObject, pageModule, theme) {
     total_gzip_bytes: gzip,
     ssr_ms_p50: Number(percentile(times, 0.5).toFixed(2)),
     ssr_ms_p95: Number(percentile(times, 0.95).toFixed(2)),
+    catalogue_gzip_bytes: catalogue.gzip,
     runs: RUNS,
     assets: files,
   };
 }
 
 async function main() {
-  for (const required of [join(BUILD, ".vite/manifest.json"), SSR, THEME_CSS]) {
+  for (const required of [join(BUILD, ".vite/manifest.json"), SSR, THEME_CSS, CATALOGUE_FILE]) {
     if (!existsSync(required)) throw new Error(`missing ${required}: build the frontend first (cargo xtask perf does)`);
   }
   const css = sizes(readFileSync(THEME_CSS));
   // The token stylesheet of the default settings is about half a kilobyte; counted as written.
   const tokens = sizes(Buffer.from(".corlith-site{" + "--corlith-text:#1c2430;".repeat(9) + "}"));
   const theme = { raw: css.raw + tokens.raw, gzip: css.gzip + tokens.gzip };
+  CATALOGUE = JSON.parse(readFileSync(CATALOGUE_FILE, "utf8"));
+  const catalogue = sizes(Buffer.from(JSON.stringify(CATALOGUE)));
   const service = spawn(process.execPath, [SSR], {
     env: { ...process.env, SSR_PORT: String(PORT), SSR_HOST: "127.0.0.1", NODE_ENV: "production" },
     stdio: "ignore",
@@ -230,8 +242,8 @@ async function main() {
   try {
     await waitForService();
     const pages = [
-      await measure("home", HOME, "src/pages/Site/Home.tsx", theme),
-      await measure("item", ITEM, "src/pages/Site/Entity.tsx", theme),
+      await measure("home", HOME, "src/pages/Site/Home.tsx", theme, catalogue),
+      await measure("item", ITEM, "src/pages/Site/Entity.tsx", theme, catalogue),
     ];
     process.stdout.write(`${JSON.stringify({ node: process.version, theme_css: css, pages }, null, 2)}\n`);
   } finally {

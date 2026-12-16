@@ -7,23 +7,26 @@ import { Field } from "../../components/Field";
 import { TextInput } from "../../components/inputs";
 import { PageHeader } from "../../components/PageHeader";
 import { useAppForm } from "../../hooks/useAppForm";
+import { useT } from "../../hooks/useMessages";
 import { TWO_STEP_CANCEL_URL, TWO_STEP_SETUP_URL } from "../../lib/routes";
 import type { TwoStepPayload, TwoStepSetupProps } from "../../types/contract";
 
 function StartOver() {
+  const t = useT();
   return (
     <Button
       onClick={() => {
         router.post(TWO_STEP_CANCEL_URL);
       }}
     >
-      Cancel and start over
+      {t("auth-cancel-start-over")}
     </Button>
   );
 }
 
 /** The enrolment code: proof, beyond the password, that the sign-in is the account's owner. */
 function ProofForm({ mailed }: { mailed: boolean }) {
+  const t = useT();
   const form = useAppForm<TwoStepPayload>({ otp: "" });
   const onSubmit = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -34,14 +37,12 @@ function ProofForm({ mailed }: { mailed: boolean }) {
     });
   };
   return (
-    <form className="form" aria-label="Confirm it is you" onSubmit={onSubmit}>
+    <form className="form" aria-label={t("auth-setup-proof")} onSubmit={onSubmit}>
       <Field
         id="enrolment-code"
-        label="Enrolment code"
+        label={t("auth-setup-enrolment-code")}
         description={
-          mailed
-            ? "We sent a code to your email address. It works once, for 15 minutes."
-            : "Ask an administrator of this site for an enrolment code. It works once."
+          mailed ? t("auth-setup-mailed") : t("auth-setup-ask-admin")
         }
         errors={form.error("otp")}
         required
@@ -62,7 +63,7 @@ function ProofForm({ mailed }: { mailed: boolean }) {
       </Field>
       <div className="form__actions">
         <Button type="submit" variant="primary" disabled={form.processing || form.data.otp === ""}>
-          Continue
+          {t("auth-continue")}
         </Button>
         <StartOver />
       </div>
@@ -72,14 +73,15 @@ function ProofForm({ mailed }: { mailed: boolean }) {
 
 /** Signing in when the account's role requires two-step sign-in and it has no authenticator yet. */
 export default function TwoStepSetup({ stage, mailed, enrolment }: TwoStepSetupProps) {
+  const t = useT();
   return (
     <>
-      <PageHeader title="Set up two-step sign-in" />
-      <Notice level="info">This site requires two-step sign-in for your account. Set up an authenticator app to finish signing in.</Notice>
+      <PageHeader title={t("auth-setup-title")} />
+      <Notice level="info">{t("auth-setup-required")}</Notice>
       {stage === "proof" ? (
         <ProofForm mailed={mailed} />
       ) : (
-        <EnrolmentPanel enrolment={enrolment} action={TWO_STEP_SETUP_URL} submitLabel="Turn on and sign in" actions={<StartOver />} />
+        <EnrolmentPanel enrolment={enrolment} action={TWO_STEP_SETUP_URL} submitLabel={t("auth-setup-submit")} actions={<StartOver />} />
       )}
     </>
   );

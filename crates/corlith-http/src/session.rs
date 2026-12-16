@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use corlith_core::{Error, Result, ValidationErrors};
+use corlith_core::{Error, Result, Text, ValidationErrors};
 use corlith_db::{Db, SqlxPool};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -314,34 +314,36 @@ pub enum FlashLevel {
     Error,
 }
 
-/// A one-time message shown on the next rendered page.
+/// A one-time message shown on the next rendered page. A message of the interface catalogue
+/// is kept as one in the session and shown in the language of the page that shows it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Flash {
     pub level: FlashLevel,
-    pub message: String,
+    #[serde(with = "corlith_i18n::stored")]
+    pub message: Text,
 }
 
 impl Flash {
-    pub fn new(level: FlashLevel, message: impl Into<String>) -> Self {
+    pub fn new(level: FlashLevel, message: impl Into<Text>) -> Self {
         Self {
             level,
             message: message.into(),
         }
     }
 
-    pub fn success(message: impl Into<String>) -> Self {
+    pub fn success(message: impl Into<Text>) -> Self {
         Self::new(FlashLevel::Success, message)
     }
 
-    pub fn info(message: impl Into<String>) -> Self {
+    pub fn info(message: impl Into<Text>) -> Self {
         Self::new(FlashLevel::Info, message)
     }
 
-    pub fn warning(message: impl Into<String>) -> Self {
+    pub fn warning(message: impl Into<Text>) -> Self {
         Self::new(FlashLevel::Warning, message)
     }
 
-    pub fn error(message: impl Into<String>) -> Self {
+    pub fn error(message: impl Into<Text>) -> Self {
         Self::new(FlashLevel::Error, message)
     }
 }
@@ -369,8 +371,11 @@ pub struct FlashedErrors {
 #[derive(Serialize, Deserialize)]
 struct StoredErrors {
     bag: Option<String>,
-    errors: BTreeMap<String, Vec<String>>,
+    errors: BTreeMap<String, StoredMessages>,
 }
+
+#[derive(Serialize, Deserialize)]
+struct StoredMessages(#[serde(with = "corlith_i18n::stored::list")] Vec<Text>);
 
 /// Flash validation errors (optionally for a named error bag) for the next page.
 pub async fn flash_errors(
@@ -382,7 +387,7 @@ pub async fn flash_errors(
         bag: bag.map(str::to_owned),
         errors: errors
             .iter()
-            .map(|(field, messages)| (field.to_owned(), messages.to_vec()))
+            .map(|(field, messages)| (field.to_owned(), StoredMessages(messages.to_vec())))
             .collect(),
     };
     insert(session, ERRORS, stored).await
@@ -394,7 +399,7 @@ pub async fn take_errors(session: &Session) -> Result<Option<FlashedErrors>> {
         return Ok(None);
     };
     let mut errors = ValidationErrors::new();
-    for (field, messages) in stored.errors {
+    for (field, StoredMessages(messages)) in stored.errors {
         for message in messages {
             errors.add(field.clone(), message);
         }

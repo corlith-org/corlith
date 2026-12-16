@@ -10,6 +10,7 @@ import { ContentPathFields } from "../../../components/ContentPathFields";
 import { PageHeader } from "../../../components/PageHeader";
 import { latestMoves, LiveMoves, liveRevisionId, StageHistory, StageMoveFields, StageSummary } from "../../../components/ReviewStages";
 import { useAppForm } from "../../../hooks/useAppForm";
+import { useT } from "../../../hooks/useMessages";
 import { useAutosave } from "../../../hooks/useAutosave";
 import { extrasPayload, initialExtras, type ContentExtras } from "../../../lib/content-extras";
 import { initialValues, submitValue } from "../../../lib/fields";
@@ -67,6 +68,7 @@ export default function ContentForm({
   translation = null,
   stages = null,
 }: ContentFormProps) {
+  const t = useT();
   // Adding a translation: the form starts from the original's values but is a new item, so
   // there is no working copy, preview or schedule until it is saved.
   const adding = translation?.mode === "add";
@@ -184,11 +186,11 @@ export default function ContentForm({
       : newContentUrl(bundle.entity_type, bundle.name);
   const heading = translation
     ? adding
-      ? `Translate \u201c${translation.original.title}\u201d into ${translation.language.name}`
-      : `Edit the ${translation.language.name} translation of \u201c${translation.original.title}\u201d`
+      ? t("admin-content-translate-heading", { title: translation.original.title, language: translation.language.name })
+      : t("admin-content-edit-translation-heading", { title: translation.original.title, language: translation.language.name })
     : entity
-      ? `Edit ${entity.title}`
-      : `Create ${bundle.label}`;
+      ? t("admin-content-edit-heading", { title: entity.title })
+      : t("admin-content-create-heading", { type: bundle.label });
   return (
     <>
       <PageHeader
@@ -197,35 +199,32 @@ export default function ContentForm({
         actions={
           translation ? (
             <>
-              <Link href={translation.overview}>Translations</Link>
-              {!adding && entity && <Link href={contentUrl(entity.entity_type, entity.id, "revisions")}>Revisions</Link>}
+              <Link href={translation.overview}>{t("common-translations")}</Link>
+              {!adding && entity && <Link href={contentUrl(entity.entity_type, entity.id, "revisions")}>{t("common-revisions")}</Link>}
             </>
           ) : (
             entity && (
               <>
-                <Link href={contentUrl(entity.entity_type, entity.id)}>View</Link>
-                <Link href={contentUrl(entity.entity_type, entity.id, "revisions")}>Revisions</Link>
-                <Link href={translationsUrl(entity.entity_type, entity.id)}>Translations</Link>
+                <Link href={contentUrl(entity.entity_type, entity.id)}>{t("common-view")}</Link>
+                <Link href={contentUrl(entity.entity_type, entity.id, "revisions")}>{t("common-revisions")}</Link>
+                <Link href={translationsUrl(entity.entity_type, entity.id)}>{t("common-translations")}</Link>
               </>
             )
           )
         }
       />
       {translation && (
-        <Notice level="info" title={`Translating into ${translation.language.name}`}>
-          <p>
-            Only the fields that differ per language are translated here. Shared fields are changed on the original, and every language shows
-            them.
-          </p>
+        <Notice level="info" title={t("admin-content-translating-title", { language: translation.language.name })}>
+          <p>{t("admin-content-translating-body")}</p>
         </Notice>
       )}
       {translation?.outdated && (
-        <Notice level="warning" title="The original changed since this translation was saved">
-          <p>Check the translation against the original. Saving marks it as current unless you keep it marked.</p>
+        <Notice level="warning" title={t("admin-content-outdated-title")}>
+          <p>{t("admin-content-outdated-body")}</p>
         </Notice>
       )}
       {entry_form.choices.length > 1 && (
-        <Field id="entry-form" label="Entry form" description="Changing it reloads the form: save your changes first.">
+        <Field id="entry-form" label={t("admin-content-entry-form")} description={t("admin-content-entry-form-description")}>
           {(control) => (
             <Select
               {...control}
@@ -239,47 +238,42 @@ export default function ContentForm({
         </Field>
       )}
       {pendingCopy !== null && (
-        <Notice level={pendingCopy.conflict ? "warning" : "info"} title="You have unsaved changes">
+        <Notice level={pendingCopy.conflict ? "warning" : "info"} title={t("admin-content-unsaved-title")}>
           <p>
-            Your changes from <Time value={pendingCopy.updated_at} /> were kept as a draft that only you can see.
+            {t("admin-content-copy-before")} <Time value={pendingCopy.updated_at} /> {t("admin-content-copy-after")}
           </p>
-          {pendingCopy.conflict && (
-            <p>
-              Someone saved this item after you made those changes. Restoring them and saving replaces the newer version&apos;s values with
-              yours.
-            </p>
-          )}
+          {pendingCopy.conflict && <p>{t("admin-content-copy-conflict")}</p>}
           <div className="form__actions">
             <Button variant="primary" onClick={restore}>
-              {pendingCopy.conflict ? "Restore my changes over the newer version" : "Restore my changes"}
+              {pendingCopy.conflict ? t("admin-content-restore-over") : t("admin-content-restore")}
             </Button>
-            <Button onClick={discard}>Discard them</Button>
+            <Button onClick={discard}>{t("admin-content-discard")}</Button>
           </div>
         </Notice>
       )}
       {autosave.conflict && (
-        <Notice level="warning" title="This item was changed by someone else">
-          <p>Your draft is kept, but saving will be refused until you reload the latest version.</p>
+        <Notice level="warning" title={t("admin-content-changed-title")}>
+          <p>{t("admin-content-changed-body")}</p>
         </Notice>
       )}
       {conflict.length > 0 && (
-        <Notice level="error" title="This content was changed by someone else">
+        <Notice level="error" title={t("admin-content-stale-title")}>
           {conflict.map((message) => (
             <p key={message}>{message}</p>
           ))}
-          <p>Your changes have not been saved. Copy anything you need, then reload to edit the latest version.</p>
+          <p>{t("admin-content-stale-body")}</p>
           <Button
             onClick={() => {
               router.reload();
             }}
           >
-            Reload latest version
+            {t("admin-content-reload")}
           </Button>
         </Notice>
       )}
       {stages !== null && <StageSummary stages={stages} creating={entity === null || adding} />}
       <form className="form" onSubmit={onSubmit} {...(translation ? { lang: translation.language.code, dir: translation.language.dir } : {})}>
-        <Field id="title" label="Title" errors={form.error("title")} required>
+        <Field id="title" label={t("common-title")} errors={form.error("title")} required>
           {(control) => (
             <TextInput
               {...control}
@@ -313,7 +307,7 @@ export default function ContentForm({
         {translation?.mode === "edit" && translation.outdated && (
           <CheckboxField
             id="keep_outdated"
-            label="Keep it marked as outdated"
+            label={t("admin-content-keep-outdated")}
             checked={form.data.keep_outdated}
             onCheckedChange={(keep) => {
               form.set("keep_outdated", keep);
@@ -323,7 +317,7 @@ export default function ContentForm({
         {stages === null ? (
           <CheckboxField
             id="published"
-            label="Published"
+            label={t("common-published")}
             errors={form.error("published")}
             checked={form.data.published}
             onCheckedChange={(published) => {
@@ -346,19 +340,19 @@ export default function ContentForm({
         )}
         <div className="form__actions">
           <Button type="submit" variant="primary" disabled={form.processing}>
-            Save
+            {t("common-save")}
           </Button>
           {!adding && (
             <Button onClick={openPreview} disabled={pendingCopy !== null}>
-              Preview
+              {t("common-preview")}
             </Button>
           )}
-          <Link href={contentUrl(bundle.entity_type)}>Cancel</Link>
+          <Link href={contentUrl(bundle.entity_type)}>{t("common-cancel")}</Link>
           <span className="form__status" role="status" aria-live="polite">
-            {autosave.status === "saving" && "Saving draft…"}
+            {autosave.status === "saving" && t("admin-content-draft-saving")}
             {autosave.status === "saved" && autosave.savedAt !== null && (
               <>
-                Draft saved <Time value={autosave.savedAt} />
+                {t("admin-content-draft-saved")} <Time value={autosave.savedAt} />
               </>
             )}
             {autosave.status === "failed" && autosave.problem}

@@ -6,16 +6,18 @@ import { CheckboxField, Field } from "../../../components/Field";
 import { JsonInput, Select, TextArea, TextInput } from "../../../components/inputs";
 import { PageHeader } from "../../../components/PageHeader";
 import { useAppForm } from "../../../hooks/useAppForm";
+import { useT } from "../../../hooks/useMessages";
+import { messageId } from "../../../lib/messages";
 import { displayUrl, entryFormUrl } from "../../../lib/routes";
 import type { DisplayEntryFormProps, DisplaySection, EntryFormComponentDefinition, EntryFormPayload } from "../../../types/contract";
 import type { JsonValue } from "../../../types/json";
 
 const SETTINGS_HINTS: Record<string, string> = {
-  text_line: "placeholder (up to 128 characters).",
-  number: "placeholder (up to 128 characters).",
-  text_area: "rows (2–40).",
-  formatted_editor: "rows (2–40).",
-  term_autocomplete: "create_new (true or false): editors who may add terms to the set can add one by typing its name.",
+  text_line: messageId("admin-display-hint-placeholder"),
+  number: messageId("admin-display-hint-placeholder"),
+  text_area: messageId("admin-display-hint-rows"),
+  formatted_editor: messageId("admin-display-hint-rows"),
+  term_autocomplete: messageId("admin-display-hint-create-new"),
 };
 
 interface Data {
@@ -30,6 +32,7 @@ interface Data {
  * input. A form can make a field required, never optional; a required field cannot be hidden.
  */
 export default function DisplayEntryForm({ bundle, document, built_in, inputs }: DisplayEntryFormProps) {
+  const t = useT();
   const form = useAppForm<Data>({ label: document.label, components: document.components, hidden: document.hidden, sections: document.sections });
   const [announcement, setAnnouncement] = useState("");
   form.transform((data): EntryFormPayload => data);
@@ -39,19 +42,24 @@ export default function DisplayEntryForm({ bundle, document, built_in, inputs }:
   };
   const definition = (name: string) => bundle.fields.find((field) => field.name === name);
   const labelOf = (name: string) => definition(name)?.label ?? name;
+  const hint = (input: string) => (Object.hasOwn(SETTINGS_HINTS, input) ? t(SETTINGS_HINTS[input] ?? "") : undefined);
   const choices = (field: string) => (Object.hasOwn(inputs, field) ? (inputs[field] ?? []) : []);
   return (
     <>
       <PageHeader
-        title={`Entry form: ${document.label}`}
-        description={`How ${bundle.label} items are edited${built_in ? " unless another form is chosen" : ""}. Machine name ${document.name}.`}
-        actions={<Link href={displayUrl(bundle.entity_type, bundle.name)}>All presentations and forms</Link>}
+        title={t("admin-display-entry-title", { label: document.label })}
+        description={
+          built_in
+            ? t("admin-display-entry-description-built-in", { label: bundle.label, name: document.name })
+            : t("admin-display-entry-description", { label: bundle.label, name: document.name })
+        }
+        actions={<Link href={displayUrl(bundle.entity_type, bundle.name)}>{t("admin-display-all")}</Link>}
       />
       <p className="visually-hidden" aria-live="polite">
         {announcement}
       </p>
       <form className="form" onSubmit={onSubmit}>
-        <Field id="form-label" label="Name shown" errors={form.error("label")} required>
+        <Field id="form-label" label={t("admin-display-name-shown")} errors={form.error("label")} required>
           {(control) => (
             <TextInput
               {...control}
@@ -62,7 +70,7 @@ export default function DisplayEntryForm({ bundle, document, built_in, inputs }:
             />
           )}
         </Field>
-        <h2>Fields offered</h2>
+        <h2>{t("admin-display-fields-offered")}</h2>
         {form.error("hidden").length > 0 && <p className="field__errors">{form.error("hidden").join(" ")}</p>}
         <ArrangedList<EntryFormComponentDefinition>
           components={form.data.components}
@@ -85,7 +93,7 @@ export default function DisplayEntryForm({ bundle, document, built_in, inputs }:
             const requiredByField = definition(component.field)?.required ?? false;
             return (
               <div className="arranged-list__controls">
-                <Field id={`input-${component.field}`} label="Edited with">
+                <Field id={`input-${component.field}`} label={t("admin-display-edited-with")}>
                   {(control) => (
                     <Select
                       {...control}
@@ -99,15 +107,15 @@ export default function DisplayEntryForm({ bundle, document, built_in, inputs }:
                 </Field>
                 <CheckboxField
                   id={`required-${component.field}`}
-                  label="Required in this form"
-                  description={requiredByField ? "The field itself is required." : undefined}
+                  label={t("admin-display-required-in-form")}
+                  description={requiredByField ? t("admin-display-required-by-field") : undefined}
                   checked={requiredByField || component.required}
                   disabled={requiredByField}
                   onCheckedChange={(required) => {
                     update({ ...component, required });
                   }}
                 />
-                <Field id={`help-${component.field}`} label="Help text" description="Replaces the field's description in this form.">
+                <Field id={`help-${component.field}`} label={t("admin-display-help-text")} description={t("admin-display-help-text-help")}>
                   {(control) => (
                     <TextArea
                       {...control}
@@ -119,12 +127,12 @@ export default function DisplayEntryForm({ bundle, document, built_in, inputs }:
                     />
                   )}
                 </Field>
-                <Field id={`form-section-of-${component.field}`} label="Section">
+                <Field id={`form-section-of-${component.field}`} label={t("admin-display-section-label")}>
                   {(control) => (
                     <Select
                       {...control}
                       value={component.section ?? ""}
-                      placeholder="- None -"
+                      placeholder={t("admin-display-none-option")}
                       options={form.data.sections.map((section) => ({ value: section.name, label: section.label }))}
                       onValueChange={(section) => {
                         update({ ...component, section: section === "" ? null : section });
@@ -132,7 +140,7 @@ export default function DisplayEntryForm({ bundle, document, built_in, inputs }:
                     />
                   )}
                 </Field>
-                <Field id={`form-settings-${component.field}`} label="Settings (JSON)" description={SETTINGS_HINTS[component.input]}>
+                <Field id={`form-settings-${component.field}`} label={t("admin-display-settings")} description={hint(component.input)}>
                   {(control) => (
                     <JsonInput
                       {...control}
@@ -149,7 +157,7 @@ export default function DisplayEntryForm({ bundle, document, built_in, inputs }:
             );
           }}
         />
-        <h2>Sections</h2>
+        <h2>{t("admin-display-sections")}</h2>
         <SectionsEditor
           sections={form.data.sections}
           errorsOf={form.error}
@@ -167,9 +175,9 @@ export default function DisplayEntryForm({ bundle, document, built_in, inputs }:
         />
         <div className="form__actions">
           <Button type="submit" variant="primary" disabled={form.processing}>
-            Save
+            {t("common-save")}
           </Button>
-          <Link href={displayUrl(bundle.entity_type, bundle.name)}>Cancel</Link>
+          <Link href={displayUrl(bundle.entity_type, bundle.name)}>{t("common-cancel")}</Link>
         </div>
       </form>
     </>

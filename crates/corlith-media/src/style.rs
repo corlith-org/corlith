@@ -3,7 +3,7 @@
 //! Only styles the site defines can be rendered, and only through signed URLs (see
 //! [`derivatives`](crate::derivatives)), so a visitor cannot request arbitrary sizes.
 
-use corlith_core::{Error, MachineName, Result, ValidationErrors};
+use corlith_core::{Error, MachineName, Result, ValidationErrors, msg};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -97,16 +97,16 @@ impl ImageStyle {
     pub fn validate(&self) -> Result<()> {
         let mut errors = ValidationErrors::new();
         if DEVICE_NAMES.contains(&self.name.as_str()) {
-            errors.add("name", "is a device name on Windows; choose another");
+            errors.add("name", msg!("media-style-device-name"));
         }
         if self.operations.is_empty() || self.operations.len() > MAX_OPERATIONS {
             errors.add(
                 "operations",
-                format!("a style has 1 to {MAX_OPERATIONS} operations"),
+                msg!("media-style-operations", max = MAX_OPERATIONS),
             );
         }
         if !(1..=100).contains(&self.quality) {
-            errors.add("quality", "must be between 1 and 100");
+            errors.add("quality", msg!("media-style-quality"));
         }
         let side_ok = |side: u32| (1..=MAX_SIDE).contains(&side);
         for (index, operation) in self.operations.iter().enumerate() {
@@ -123,7 +123,7 @@ impl ImageStyle {
             if !ok {
                 errors.add(
                     format!("operations.{index}"),
-                    format!("sides must be between 1 and {MAX_SIDE} pixels"),
+                    msg!("media-style-sides", max = MAX_SIDE),
                 );
             }
         }

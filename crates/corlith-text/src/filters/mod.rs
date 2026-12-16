@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
 
-use corlith_core::MachineName;
+use corlith_core::{MachineName, msg};
 use serde::{Deserialize, Serialize};
 
 use crate::error::TextError;
@@ -101,8 +101,9 @@ impl FilterRegistry {
         filter: Arc<dyn Filter>,
     ) -> Result<(), TextError> {
         if self.custom.contains_key(&name) {
-            return Err(TextError::InvalidFormat(format!(
-                "a filter named `{name}` is already registered"
+            return Err(TextError::InvalidFormat(msg!(
+                "text-filter-registered",
+                name = name.as_str()
             )));
         }
         self.custom.insert(name, filter);

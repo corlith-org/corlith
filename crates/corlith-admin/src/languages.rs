@@ -3,7 +3,7 @@
 
 use axum::extract::State;
 use axum::response::Response;
-use corlith_core::Error;
+use corlith_core::{Error, msg};
 use corlith_http::session::Session;
 use corlith_http::{HttpError, Inertia, Props};
 use corlith_kernel::language::{self, LANGUAGES_ADMINISTER, LANGUAGES_CHOOSE, LanguageSettings};
@@ -44,7 +44,7 @@ pub async fn save(
     principal.require(ADMIN_ACCESS)?;
     let settings: LanguageSettings = input.parse()?;
     language::save_settings(&ctx, &principal.actor(), settings).await?;
-    done(&inertia, &session, "Saved the languages.", INDEX).await
+    done(&inertia, &session, msg!("admin-languages-saved"), INDEX).await
 }
 
 /// `{ language }`: an enabled language's code, or empty to follow the site.
@@ -69,5 +69,5 @@ pub async fn choose(
     let choice: Choice = input.parse()?;
     let code = choice.language.trim();
     language::resolve::set_preference(&ctx, account, (!code.is_empty()).then_some(code)).await?;
-    done(&inertia, &session, "Saved your language.", "/admin").await
+    done(&inertia, &session, msg!("admin-languages-chosen"), "/admin").await
 }

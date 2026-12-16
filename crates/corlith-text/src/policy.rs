@@ -15,6 +15,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use corlith_core::{Message, msg};
 use html5ever::Attribute;
 use serde::{Deserialize, Serialize};
 
@@ -408,64 +409,67 @@ impl Policy {
     /// Refuses anything outside the reviewed universe, an invalid id prefix, and table
     /// parts without the parts the parser inserts around them.
     pub fn validate(&self) -> Result<(), TextError> {
-        let invalid = |message: String| Err(TextError::InvalidFormat(message));
+        let invalid = |message: Message| Err(TextError::InvalidFormat(message));
         for (element, attrs) in &self.elements {
             let Some((_, allowed)) = ELEMENT_UNIVERSE.iter().find(|(e, _)| e == element) else {
-                return invalid(format!("element `{element}` cannot be allowed"));
+                return invalid(msg!("text-policy-element", element = element.as_str()));
             };
             for attr in attrs {
                 if !allowed.contains(&attr.as_str()) {
-                    return invalid(format!(
-                        "attribute `{attr}` cannot be allowed on `{element}`"
+                    return invalid(msg!(
+                        "text-policy-attribute-on",
+                        attr = attr.as_str(),
+                        element = element.as_str()
                     ));
                 }
             }
         }
         for attr in &self.global_attributes {
             if !GLOBAL_ATTRIBUTE_UNIVERSE.contains(&attr.as_str()) {
-                return invalid(format!("attribute `{attr}` cannot be allowed globally"));
+                return invalid(msg!("text-policy-attribute-global", attr = attr.as_str()));
             }
         }
         for scheme in &self.url_schemes {
             if !SCHEME_UNIVERSE.contains(&scheme.as_str()) {
-                return invalid(format!("URL scheme `{scheme}` cannot be allowed"));
+                return invalid(msg!("text-policy-scheme", scheme = scheme.as_str()));
             }
         }
         for (element, classes) in &self.classes {
             if !self.elements.contains_key(element) {
-                return invalid(format!(
-                    "classes are listed for `{element}`, which is not allowed"
+                return invalid(msg!(
+                    "text-policy-classes-element",
+                    element = element.as_str()
                 ));
             }
             for class in classes {
                 if !is_class_name(class) {
-                    return invalid(format!("`{class}` is not an acceptable class name"));
+                    return invalid(msg!("text-policy-class-name", class = class.as_str()));
                 }
             }
         }
         if !is_id_prefix(&self.id_prefix) {
-            return invalid(
-                "id_prefix must be a lower-case letter, up to 15 letters or digits, then `-`"
-                    .into(),
-            );
+            return invalid(msg!("text-policy-id-prefix"));
         }
         if self.images.max_dimension == 0 || self.images.max_dimension > MAX_IMAGE_DIMENSION {
-            return invalid(format!(
-                "images.max_dimension must be between 1 and {MAX_IMAGE_DIMENSION}"
+            return invalid(msg!(
+                "text-policy-image-dimension",
+                max = MAX_IMAGE_DIMENSION
             ));
         }
         for host in &self.images.hosts {
             if !is_image_host(host) {
-                return invalid(format!(
-                    "images.hosts: `{host}` is not a host name (lower case, optionally with :port)"
-                ));
+                return invalid(msg!("text-policy-image-host", host = host.as_str()));
             }
         }
         for (element, needs) in IMPLIED {
             if self.elements.contains_key(*element) {
                 for need in *needs {
                     if !self.elements.contains_key(*need) {
-                        return invalid(format!("allowing `{element}` needs `{need}` too"));
+                        return invalid(msg!(
+                            "text-policy-implied",
+                            element = *element,
+                            need = *need
+                        ));
                     }
                 }
             }

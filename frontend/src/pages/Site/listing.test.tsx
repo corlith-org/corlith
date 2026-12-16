@@ -1,9 +1,10 @@
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
-import { LISTING_TEXT, ListingPager, ListingResults, fieldOf } from "../../components/ListingResults";
+import { ListingPager, ListingResults, fieldOf } from "../../components/ListingResults";
 import { entity, listingDescription, renderTree } from "../../test/fixtures";
 import { ANONYMOUS, renderPage, spyVisits, visit } from "../../test/harness";
+import { t } from "../../test/messages";
 import type { ListingDescription, RenderTree, SiteListingProps } from "../../types/contract";
 import SiteListing from "./Listing";
 
@@ -96,7 +97,7 @@ describe("ListingResults", () => {
 
   it("says when nothing matches, in the listing's words or its own", () => {
     const { unmount } = render(<ListingResults listing={listingDescription()} items={[]} displays={{}} context={context} />);
-    expect(screen.getByText(LISTING_TEXT.empty)).toBeInTheDocument();
+    expect(screen.getByText(t("ui-listing-empty"))).toBeInTheDocument();
     unmount();
     render(<ListingResults listing={listingDescription({ empty_text: "No news is good news." })} items={[]} displays={{}} context={context} />);
     expect(screen.getByText("No news is good news.")).toBeInTheDocument();

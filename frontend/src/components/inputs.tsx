@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type InputHTMLAttributes, type SelectHTMLAttributes, type TextareaHTMLAttributes } from "react";
+import { useT, type Translate } from "../hooks/useMessages";
 import { cx } from "../lib/cx";
 import { fromLocalInput, toLocalInput } from "../lib/format";
 import type { JsonValue } from "../types/json";
@@ -153,18 +154,18 @@ export interface JsonInputProps extends Omit<TextAreaProps, "value" | "onValueCh
 
 const stringify = (value: JsonValue): string => (value === null ? "" : JSON.stringify(value, null, 2));
 
-function parseJson(text: string, objectOnly: boolean): { value: JsonValue } | { error: string } {
+function parseJson(text: string, objectOnly: boolean, t: Translate): { value: JsonValue } | { error: string } {
   if (text.trim() === "") {
     return { value: null };
   }
   try {
     const value = JSON.parse(text) as JsonValue;
     if (objectOnly && (typeof value !== "object" || value === null || Array.isArray(value))) {
-      return { error: "Must be a JSON object." };
+      return { error: t("ui-json-object") };
     }
     return { value };
   } catch (error) {
-    return { error: `Invalid JSON: ${(error as Error).message}` };
+    return { error: t("ui-json-invalid", { reason: (error as Error).message }) };
   }
 }
 
@@ -173,6 +174,7 @@ function parseJson(text: string, objectOnly: boolean): { value: JsonValue } | { 
  * constraint API (so the browser blocks submission), and never propagated as a value.
  */
 export function JsonInput({ id, value, onValueChange, objectOnly = false, className, ...rest }: JsonInputProps) {
+  const t = useT();
   const [text, setText] = useState(() => stringify(value));
   const [error, setError] = useState<string | null>(null);
   const ref = useRef<HTMLTextAreaElement>(null);
@@ -196,7 +198,7 @@ export function JsonInput({ id, value, onValueChange, objectOnly = false, classN
         onChange={(event) => {
           const next = event.target.value;
           setText(next);
-          const parsed = parseJson(next, objectOnly);
+          const parsed = parseJson(next, objectOnly, t);
           if ("error" in parsed) {
             setError(parsed.error);
           } else {

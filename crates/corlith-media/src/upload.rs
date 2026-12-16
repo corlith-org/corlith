@@ -21,7 +21,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use corlith_core::{Error, HookBus, Result};
+use corlith_core::{Error, HookBus, Result, Text, msg};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
@@ -159,7 +159,7 @@ pub struct MediaService {
     image_work: ImageWork,
 }
 
-fn invalid(message: impl Into<String>) -> Error {
+fn invalid(message: impl Into<corlith_core::Text>) -> Error {
     Error::invalid("file", message)
 }
 
@@ -176,8 +176,21 @@ pub fn upload_deadline(max_bytes: u64) -> std::time::Duration {
     UPLOAD_IDLE_TIMEOUT + std::time::Duration::from_secs(max_bytes / UPLOAD_MIN_RATE)
 }
 
-/// What an upload that ran out of time is told.
+/// The English wording of [`upload_too_slow`]: what an upload that ran out of time is told.
 pub const UPLOAD_TOO_SLOW: &str = "upload was too slow and was stopped; try again";
+
+/// The message of [`UPLOAD_TOO_SLOW`], shown in the viewer's language.
+pub fn upload_too_slow() -> corlith_core::Message {
+    msg!("media-upload-too-slow")
+}
+
+/// A largest width or height for a message: the number, or "any" where there is no limit.
+fn limit(max: Option<u32>) -> String {
+    max.map_or_else(
+        || Text::from(msg!("media-upload-any-size")).current(),
+        |max| max.to_string(),
+    )
+}
 
 fn io(error: std::io::Error) -> Error {
     Error::storage(format!("upload: {error}"))
@@ -297,7 +310,7 @@ impl MediaService {
         let requester = Requester::uploader(request.owner_id, request.client);
         let display = filename::sanitize(&request.filename);
         let extension = filename::extension(&request.filename)
-            .ok_or_else(|| invalid("must have a file name extension"))?;
+            .ok_or_else(|| invalid(msg!("media-upload-extension-missing")))?;
         let staging = tempfile::Builder::new()
             .prefix("corlith-upload-")
             .tempdir_in(&self.temp_dir)
@@ -305,44 +318,46 @@ impl MediaService {
         let received = staging.path().join("upload");
         let (size, sha256, head) = receive(body, &received, policy.max_bytes).await?;
         if size == 0 {
-            return Err(invalid("is empty"));
+            return Err(invalid(msg!("media-upload-empty")));
         }
 
         let file_type = match sniff::sniff(&head) {
             Sniffed::Known(file_type) => file_type,
             Sniffed::Dangerous(what) => {
-                return Err(invalid(format!("is {what}, which is never accepted")));
+                return Err(invalid(sniff::refusal(what)));
             }
-            Sniffed::Unknown => return Err(invalid("is of a type that is not accepted")),
+            Sniffed::Unknown => return Err(invalid(msg!("media-upload-type-unknown"))),
         };
         if !policy.allows(file_type.mime) {
-            return Err(invalid(format!(
-                "type {} is not allowed here",
-                file_type.mime
+            return Err(invalid(msg!(
+                "media-upload-type-not-allowed",
+                mime = file_type.mime
             )));
         }
         if let Some(declared) = &request.declared_type {
             let declared = sniff::canonical(declared);
             if declared != "application/octet-stream" && declared != file_type.mime {
-                return Err(invalid(format!(
-                    "is {}, but was sent as {declared}",
-                    file_type.mime
+                return Err(invalid(msg!(
+                    "media-upload-type-mismatch",
+                    mime = file_type.mime,
+                    declared = declared.as_str()
                 )));
             }
         }
         if !file_type.extensions.contains(&extension.as_str()) {
-            return Err(invalid(format!(
-                "has the extension .{extension}, which does not match its type {}",
-                file_type.mime
+            return Err(invalid(msg!(
+                "media-upload-extension-mismatch",
+                extension = extension.as_str(),
+                mime = file_type.mime
             )));
         }
         if file_type.mime == "image/svg+xml" {
             if size > svg::MAX_SVG_BYTES as u64 {
-                return Err(invalid("is too large for an SVG image"));
+                return Err(invalid(msg!("media-upload-svg-too-large")));
             }
             let document = tokio::fs::read(&received).await.map_err(io)?;
             if let Some(problem) = svg::problem(&document) {
-                return Err(invalid(format!("is an SVG image that {problem}")));
+                return Err(invalid(svg::refusal(problem)));
             }
         }
 
@@ -372,14 +387,12 @@ impl MediaService {
             if policy.max_width.is_some_and(|max| info.width > max)
                 || policy.max_height.is_some_and(|max| info.height > max)
             {
-                return Err(invalid(format!(
-                    "is {}×{} pixels; the largest allowed is {}×{}",
-                    info.width,
-                    info.height,
-                    policy.max_width.map_or("any".to_owned(), |w| w.to_string()),
-                    policy
-                        .max_height
-                        .map_or("any".to_owned(), |h| h.to_string()),
+                return Err(invalid(msg!(
+                    "media-upload-too-large-pixels",
+                    width = info.width,
+                    height = info.height,
+                    max_width = limit(policy.max_width),
+                    max_height = limit(policy.max_height)
                 )));
             }
             dimensions = Some((info.width, info.height));
@@ -479,16 +492,14 @@ async fn receive(
             .min(UPLOAD_IDLE_TIMEOUT);
         let read = tokio::time::timeout(wait, body.read(&mut buffer))
             .await
-            .map_err(|_| invalid(UPLOAD_TOO_SLOW))?
-            .map_err(|_| invalid("upload was interrupted"))?;
+            .map_err(|_| invalid(upload_too_slow()))?
+            .map_err(|_| invalid(msg!("media-upload-interrupted")))?;
         if read == 0 {
             break;
         }
         size += read as u64;
         if size > max_bytes {
-            return Err(invalid(format!(
-                "is larger than the limit of {max_bytes} bytes"
-            )));
+            return Err(invalid(msg!("media-upload-too-large", max = max_bytes)));
         }
         let chunk = &buffer[..read];
         hash.update(chunk);

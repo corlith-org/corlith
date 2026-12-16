@@ -5,11 +5,13 @@ import { Field } from "../../../components/Field";
 import { TextInput } from "../../../components/inputs";
 import { PageHeader } from "../../../components/PageHeader";
 import { useAppForm } from "../../../hooks/useAppForm";
+import { useT } from "../../../hooks/useMessages";
 import { SCHEDULED_SETTINGS_URL } from "../../../lib/routes";
 import type { ScheduledProps } from "../../../types/contract";
 
 /** The pending scheduled changes of the items the user may view, soonest first. */
 export default function Scheduled({ items, time_zone, can_administer }: ScheduledProps) {
+  const t = useT();
   const form = useAppForm({ time_zone });
   const onSubmit = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -17,18 +19,18 @@ export default function Scheduled({ items, time_zone, can_administer }: Schedule
   };
   return (
     <>
-      <PageHeader title="Scheduled" description={`Changes waiting for their time, shown in the site's time zone (${time_zone}).`} />
+      <PageHeader title={t("admin-content-scheduled-title")} description={t("admin-content-scheduled-description", { zone: time_zone })} />
       {items.length === 0 ? (
-        <p>Nothing is scheduled.</p>
+        <p>{t("admin-content-scheduled-empty")}</p>
       ) : (
         <table className="table">
-          <caption className="visually-hidden">Scheduled changes</caption>
+          <caption className="visually-hidden">{t("admin-content-scheduled-caption")}</caption>
           <thead>
             <tr>
-              <th scope="col">When ({time_zone})</th>
-              <th scope="col">Item</th>
-              <th scope="col">Change</th>
-              <th scope="col">Scheduled by</th>
+              <th scope="col">{t("admin-content-scheduled-when", { zone: time_zone })}</th>
+              <th scope="col">{t("admin-content-item")}</th>
+              <th scope="col">{t("admin-content-scheduled-change")}</th>
+              <th scope="col">{t("admin-content-scheduled-by")}</th>
             </tr>
           </thead>
           <tbody>
@@ -40,7 +42,7 @@ export default function Scheduled({ items, time_zone, can_administer }: Schedule
                 <td>
                   <Link href={item.edit_url}>{item.title}</Link>
                 </td>
-                <td>{item.action === "publish" ? "Publish" : "Unpublish"}</td>
+                <td>{item.action === "publish" ? t("admin-content-action-publish") : t("admin-content-action-unpublish")}</td>
                 <td>{item.scheduled_by ?? "—"}</td>
               </tr>
             ))}
@@ -49,7 +51,7 @@ export default function Scheduled({ items, time_zone, can_administer }: Schedule
       )}
       {can_administer && (
         <form className="form" onSubmit={onSubmit}>
-          <Field id="time_zone" label="Site time zone" description="An IANA zone name, such as Europe/Berlin or America/New_York." errors={form.error("time_zone")}>
+          <Field id="time_zone" label={t("admin-content-zone")} description={t("admin-content-zone-description")} errors={form.error("time_zone")}>
             {(control) => (
               <TextInput
                 {...control}
@@ -62,7 +64,7 @@ export default function Scheduled({ items, time_zone, can_administer }: Schedule
           </Field>
           <div className="form__actions">
             <Button type="submit" disabled={form.processing}>
-              Save time zone
+              {t("admin-content-zone-save")}
             </Button>
           </div>
         </form>

@@ -209,7 +209,12 @@ pub async fn resolved_menus(
     principal: &Principal,
 ) -> Result<BTreeMap<String, Vec<ResolvedLink>>> {
     let compute = || async {
-        let menus: Vec<Menu> = ctx.paths.menus().await?;
+        // Their labels and titles in the page's language (configuration translation).
+        let mut menus = Vec::new();
+        for menu in ctx.paths.menus().await? {
+            let document = corlith_paths::menu::document(menu.name.as_str());
+            menus.push(ctx.config_translations.shown(&document, menu).await);
+        }
         let mut ids: Vec<Uuid> = menus.iter().flat_map(Menu::items).collect();
         ids.sort_unstable();
         ids.dedup();
@@ -397,7 +402,7 @@ async fn build_layout(
     principal: &Principal,
     page: LayoutPage<'_>,
 ) -> Result<Value> {
-    let site = ctx.site().await?;
+    let site = ctx.site_shown().await?;
     let (code, languages) = language_now(ctx).await?;
     let mut menus = resolved_menus(ctx, principal).await?;
     let page_title = match page {

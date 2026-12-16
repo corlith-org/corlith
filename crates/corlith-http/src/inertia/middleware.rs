@@ -72,15 +72,15 @@ pub async fn middleware(
             .get(X_INERTIA_VERSION)
             .and_then(|value| value.to_str().ok())
             .unwrap_or("");
-        if sent != config.version() {
+        // The assets' part of the version; the catalogue's is checked where the page is
+        // rendered (its language may be decided further in).
+        let assets = sent
+            .split(super::CATALOGUE_VERSION_SEPARATOR)
+            .next()
+            .unwrap_or_default();
+        if assets != config.version() {
             let (parts, _) = request.into_parts();
-            let location = config.base_url.absolute(&request_path(&parts));
-            let mut response = conflict(&X_INERTIA_LOCATION, &location);
-            if let Ok(version) = HeaderValue::from_str(config.version()) {
-                response.headers_mut().insert(X_INERTIA_VERSION, version);
-            }
-            add_vary(&mut response);
-            return response;
+            return version_conflict(&config, &parts, config.version());
         }
     }
 
@@ -125,6 +125,18 @@ fn keep_cookies(original: &Response, mut replacement: Response) -> Response {
             .insert(CACHE_CONTROL, cache.clone());
     }
     replacement
+}
+
+/// `409` with `X-Inertia-Location`: the client loads the page in full (assets or catalogue
+/// changed since its page was loaded).
+pub(crate) fn version_conflict(config: &InertiaConfig, parts: &Parts, version: &str) -> Response {
+    let location = config.base_url.absolute(&request_path(parts));
+    let mut response = conflict(&X_INERTIA_LOCATION, &location);
+    if let Ok(version) = HeaderValue::from_str(version) {
+        response.headers_mut().insert(X_INERTIA_VERSION, version);
+    }
+    add_vary(&mut response);
+    response
 }
 
 fn is_unsafe(method: &Method) -> bool {

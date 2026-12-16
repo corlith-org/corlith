@@ -3,54 +3,57 @@ import { DataTable } from "../../../components/DataTable";
 import { ConfirmAction } from "../../../components/Dialog";
 import { Badge, Time } from "../../../components/display";
 import { PageHeader } from "../../../components/PageHeader";
+import { useMessages, useT } from "../../../hooks/useMessages";
 import { formatDateTime } from "../../../lib/format";
 import { contentUrl } from "../../../lib/routes";
 import type { ContentRevisionsProps, Revision } from "../../../types/contract";
 
 export default function ContentRevisions({ entity, revisions }: ContentRevisionsProps) {
+  const t = useT();
+  const { lang } = useMessages();
   return (
     <>
       <PageHeader
-        title={`Revisions of ${entity.title}`}
-        actions={<Link href={contentUrl(entity.entity_type, entity.id, "edit")}>Edit</Link>}
+        title={t("admin-content-revisions-title", { title: entity.title })}
+        actions={<Link href={contentUrl(entity.entity_type, entity.id, "edit")}>{t("common-edit")}</Link>}
       />
       <DataTable<Revision>
-        caption="Revisions, newest first"
+        caption={t("admin-content-revisions-caption")}
         rows={revisions}
         rowKey={(row) => row.id}
-        empty="No revisions."
+        empty={t("admin-content-revisions-empty")}
         columns={[
-          { key: "created", header: "Saved", rowHeader: true, render: (row) => <Time value={row.created_at} /> },
-          { key: "title", header: "Title", render: (row) => row.title },
-          { key: "author", header: "Author", render: (row) => row.author ?? "—" },
+          { key: "created", header: t("admin-content-saved"), rowHeader: true, render: (row) => <Time value={row.created_at} /> },
+          { key: "title", header: t("common-title"), render: (row) => row.title },
+          { key: "author", header: t("admin-content-author"), render: (row) => row.author ?? "—" },
           ...(revisions.some((row) => row.stage != null || row.pending === true)
             ? [
                 {
                   key: "stage",
-                  header: "Stage",
+                  header: t("admin-content-stage"),
                   render: (row: Revision) => (
                     <>
-                      {row.stage ?? "—"} {row.pending === true && <Badge tone="info">Pending version</Badge>}
+                      {row.stage ?? "—"} {row.pending === true && <Badge tone="info">{t("admin-content-pending-version")}</Badge>}
                     </>
                   ),
                 },
               ]
             : []),
-          { key: "message", header: "Log message", render: (row) => row.message || "—" },
+          { key: "message", header: t("admin-content-log-message"), render: (row) => row.message || "—" },
           {
             key: "actions",
-            header: <span className="visually-hidden">Actions</span>,
+            header: <span className="visually-hidden">{t("common-actions")}</span>,
             className: "table__actions",
             render: (row) =>
               row.current ? (
-                <Badge tone="success">Current</Badge>
+                <Badge tone="success">{t("admin-content-current")}</Badge>
               ) : (
                 <ConfirmAction
-                  label="Revert"
-                  ariaLabel={`Revert to the revision saved ${formatDateTime(row.created_at)}`}
+                  label={t("admin-content-revert")}
+                  ariaLabel={t("admin-content-revert-aria", { date: formatDateTime(row.created_at, lang) })}
                   variant="secondary"
-                  title="Revert to this revision?"
-                  message="A new revision will be created with the content of this one. Later revisions are kept."
+                  title={t("admin-content-revert-title")}
+                  message={t("admin-content-revert-message")}
                   onConfirm={() => {
                     router.post(contentUrl(entity.entity_type, entity.id, "revisions", row.id, "revert"));
                   }}

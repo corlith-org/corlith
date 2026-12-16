@@ -355,7 +355,9 @@ async fn attack_a_copied_session_cannot_read_the_setup_secret(db: Db) {
 async fn secret_pages_are_encrypted_in_history_and_cleared_at_sign_out(db: Db) {
     let app = app(db).await;
     admin(app.context()).await;
-    let mut client = login(&app, "root").await;
+    // Only signed in: `login` also confirms the account and follows that page, which would be
+    // the first page after the sign-in.
+    let mut client = sign_in(&app, "root").await;
     // The first page after the sign-in clears what an earlier visitor left.
     let first = client.inertia_get("/admin").await.page();
     assert!(first.clear_history, "a sign-in clears the history");

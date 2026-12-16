@@ -7,96 +7,103 @@ import { Field } from "../../../components/Field";
 import { Select, TextInput } from "../../../components/inputs";
 import { PageHeader } from "../../../components/PageHeader";
 import { Pagination } from "../../../components/Pagination";
+import { useT } from "../../../hooks/useMessages";
+import { messageId } from "../../../lib/messages";
 import { AUDIT_URL } from "../../../lib/routes";
 import { buildUrl } from "../../../lib/url";
 import type { AuditEntry, AuditIndexProps } from "../../../types/contract";
 
 const ACTION_LABELS: Record<string, string> = {
-  "user.": "Accounts",
-  "role.": "Roles and permissions",
-  "config.": "Configuration",
-  "plugin.": "Plugins and publisher keys",
-  "bundle.": "Content structure",
-  "job.": "Background jobs",
-  "cache.": "Caches",
+  "user.": messageId("admin-audit-action-user"),
+  "role.": messageId("admin-audit-action-role"),
+  "config.": messageId("admin-audit-action-config"),
+  "plugin.": messageId("admin-audit-action-plugin"),
+  "bundle.": messageId("admin-audit-action-bundle"),
+  "job.": messageId("admin-audit-action-job"),
+  "cache.": messageId("admin-audit-action-cache"),
 };
 
 /** The audit log of authority changes: who changed what, from where. */
 export default function AuditIndex({ entries, filters, actions, sources, chain }: AuditIndexProps) {
+  const t = useT();
   const [action, setAction] = useState(filters.action);
   const [source, setSource] = useState(filters.source);
   const [q, setQ] = useState(filters.q);
   const filtered = filters.action !== "" || filters.source !== "" || filters.q !== "";
+  const actionLabel = (value: string) => {
+    const id = ACTION_LABELS[value];
+    return id === undefined ? value : t(id);
+  };
   const onFilter = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
     router.get(buildUrl(AUDIT_URL, { action, source, q }), {}, { preserveState: true });
   };
   return (
     <>
-      <PageHeader title="Audit log" />
+      <PageHeader title={t("admin-audit-title")} />
       {chain.intact ? (
-        <Notice level="success" title="The audit log is intact">
+        <Notice level="success" title={t("admin-audit-intact")}>
           <p>
-            {chain.records} chained record{chain.records === 1 ? "" : "s"} verified
-            {chain.unchained > 0 ? ` (${chain.unchained} written before the chain existed)` : ""}.
+            {t("admin-audit-verified", { count: chain.records })}
+            {chain.unchained > 0 ? ` ${t("admin-audit-unchained", { count: chain.unchained })}` : ""}.
             {chain.head_hash !== null && (
               <>
                 {" "}
-                Head: record {chain.head_seq}, <code>{chain.head_hash.slice(0, 16)}…</code>
+                {t("admin-audit-head", { seq: chain.head_seq ?? 0 })} <code>{chain.head_hash.slice(0, 16)}…</code>
               </>
             )}
           </p>
         </Notice>
       ) : (
-        <Notice level="error" title="The audit log was tampered with">
+        <Notice level="error" title={t("admin-audit-tampered")}>
           <p>{chain.problem}</p>
         </Notice>
       )}
-      <form className="filters" role="search" aria-label="Filter the audit log" onSubmit={onFilter}>
-        <Field id="audit-action" label="Change">
+      <form className="filters" role="search" aria-label={t("admin-audit-filter-label")} onSubmit={onFilter}>
+        <Field id="audit-action" label={t("admin-audit-change")}>
           {(control) => (
             <Select
               {...control}
               value={action}
               onValueChange={setAction}
-              placeholder="Every change"
-              options={actions.map((value) => ({ value, label: ACTION_LABELS[value] ?? value }))}
+              placeholder={t("admin-audit-every-change")}
+              options={actions.map((value) => ({ value, label: actionLabel(value) }))}
             />
           )}
         </Field>
-        <Field id="audit-source" label="Made from">
+        <Field id="audit-source" label={t("admin-audit-made-from")}>
           {(control) => (
             <Select
               {...control}
               value={source}
               onValueChange={setSource}
-              placeholder="Anywhere"
+              placeholder={t("admin-audit-anywhere")}
               options={sources.map((value) => ({ value, label: value }))}
             />
           )}
         </Field>
-        <Field id="audit-q" label="Who or what">
+        <Field id="audit-q" label={t("admin-audit-who-or-what")}>
           {(control) => <TextInput {...control} type="search" value={q} onValueChange={setQ} />}
         </Field>
         <div className="filters__actions">
-          <Button type="submit">Filter</Button>
+          <Button type="submit">{t("common-filter")}</Button>
           {filtered && (
             <Link href={AUDIT_URL} className="btn btn--ghost">
-              Reset
+              {t("admin-jobs-reset")}
             </Link>
           )}
         </div>
       </form>
       <DataTable<AuditEntry>
-        caption="Recorded changes"
+        caption={t("admin-audit-recorded")}
         rows={entries.items}
         rowKey={(row) => row.id}
-        empty={filtered ? "No recorded change matches these filters." : "No changes recorded yet."}
+        empty={filtered ? t("admin-audit-no-match") : t("admin-audit-empty")}
         columns={[
-          { key: "at", header: "When", rowHeader: true, render: (row) => <Time value={row.at} /> },
+          { key: "at", header: t("admin-events-when"), rowHeader: true, render: (row) => <Time value={row.at} /> },
           {
             key: "actor",
-            header: "Who",
+            header: t("admin-audit-who"),
             render: (row) => (
               <>
                 {row.actor_name} <Badge tone="neutral">{row.actor_kind}</Badge>
@@ -105,7 +112,7 @@ export default function AuditIndex({ entries, filters, actions, sources, chain }
           },
           {
             key: "source",
-            header: "From",
+            header: t("admin-audit-from"),
             render: (row) => (
               <>
                 {row.source}
@@ -113,20 +120,20 @@ export default function AuditIndex({ entries, filters, actions, sources, chain }
                 {row.session !== null && (
                   <>
                     {" "}
-                    · session <code>{row.session}</code>
+                    · {t("admin-audit-session")} <code>{row.session}</code>
                   </>
                 )}
               </>
             ),
           },
-          { key: "action", header: "Change", render: (row) => <code>{row.action}</code> },
-          { key: "target", header: "Of", render: (row) => row.target },
+          { key: "action", header: t("admin-audit-change"), render: (row) => <code>{row.action}</code> },
+          { key: "target", header: t("admin-audit-of"), render: (row) => row.target },
           {
             key: "summary",
-            header: "Details",
+            header: t("admin-events-details"),
             render: (row) => (
               <details>
-                <summary>Show</summary>
+                <summary>{t("common-show")}</summary>
                 <pre className="audit__summary">{JSON.stringify(row.summary, null, 2)}</pre>
               </details>
             ),

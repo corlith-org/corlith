@@ -11,6 +11,7 @@
 
 use std::collections::BTreeMap;
 
+use corlith_core::{Text, msg};
 use sha2::{Digest, Sha256};
 
 use crate::css;
@@ -143,38 +144,35 @@ impl CompiledTheme {
         spec: &ThemeSpec,
         assets: &BTreeMap<String, Vec<u8>>,
         check: &dyn ContentCheck,
-    ) -> Result<Self, Vec<String>> {
+    ) -> Result<Self, Vec<Text>> {
         let mut problems = Vec::new();
         if assets.len() > MAX_FILES {
-            problems.push(format!("a theme has at most {MAX_FILES} files"));
+            problems.push(msg!("theme-files-count", max = MAX_FILES).into());
         }
         let total: usize = assets.values().map(Vec::len).sum();
         if total > MAX_TOTAL_BYTES {
-            problems.push(format!(
-                "a theme's files are at most {} MiB together",
-                MAX_TOTAL_BYTES / 1024 / 1024
-            ));
+            problems.push(msg!("theme-total-size", max = MAX_TOTAL_BYTES / 1024 / 1024).into());
         }
         let mut files: BTreeMap<String, ThemeFile> = BTreeMap::new();
         let mut sheets: Vec<(&String, &Vec<u8>)> = Vec::new();
         for (path, bytes) in assets {
             if !is_plain_path(path) {
-                problems.push(format!(
-                    "`{path}`: file names are letters, digits, `.`, `_` and `-`"
-                ));
+                problems.push(msg!("theme-file-name", path = path.as_str()).into());
                 continue;
             }
             if bytes.len() > MAX_FILE_BYTES {
-                problems.push(format!(
-                    "`{path}` is larger than {} MiB",
-                    MAX_FILE_BYTES / 1024 / 1024
-                ));
+                problems.push(
+                    msg!(
+                        "theme-file-too-large",
+                        path = path.as_str(),
+                        max = MAX_FILE_BYTES / 1024 / 1024
+                    )
+                    .into(),
+                );
                 continue;
             }
             let Some((content_type, kind)) = file_type(path) else {
-                problems.push(format!(
-                    "`{path}`: a theme carries only stylesheets, images (PNG, JPEG, GIF, WebP, SVG), fonts (WOFF2, WOFF, TTF, OTF) and .txt files"
-                ));
+                problems.push(msg!("theme-file-kind", path = path.as_str()).into());
                 continue;
             };
             match kind {
@@ -182,27 +180,38 @@ impl CompiledTheme {
                     if spec.stylesheets.contains(path) {
                         sheets.push((path, bytes));
                     } else {
-                        problems.push(format!(
-                            "`{path}` is a stylesheet the manifest does not list in `theme.stylesheets`"
-                        ));
+                        problems
+                            .push(msg!("theme-stylesheet-unlisted", path = path.as_str()).into());
                     }
                     continue;
                 }
                 Kind::Image(expected) => {
                     if check.sniff(bytes).as_deref() != Some(expected) {
-                        problems.push(format!(
-                            "`{path}` is not the image its name says ({expected})"
-                        ));
+                        problems.push(
+                            msg!(
+                                "theme-image-mismatch",
+                                path = path.as_str(),
+                                expected = expected
+                            )
+                            .into(),
+                        );
                         continue;
                     }
                 }
                 Kind::Svg => {
                     if check.sniff(bytes).as_deref() != Some("image/svg+xml") {
-                        problems.push(format!("`{path}` is not an SVG image"));
+                        problems.push(msg!("theme-not-svg", path = path.as_str()).into());
                         continue;
                     }
                     if let Some(problem) = check.svg_problem(bytes) {
-                        problems.push(format!("`{path}` {problem}"));
+                        problems.push(
+                            msg!(
+                                "theme-file-problem",
+                                path = path.as_str(),
+                                problem = problem.to_string()
+                            )
+                            .into(),
+                        );
                         continue;
                     }
                 }
@@ -210,13 +219,13 @@ impl CompiledTheme {
                     if bytes.get(..4) != Some(magic.as_slice())
                         && !(magic == b"\x00\x01\x00\x00" && bytes.get(..4) == Some(b"true"))
                     {
-                        problems.push(format!("`{path}` is not the font its name says"));
+                        problems.push(msg!("theme-font-mismatch", path = path.as_str()).into());
                         continue;
                     }
                 }
                 Kind::Text => {
                     if check.sniff(bytes).as_deref() != Some("text/plain") {
-                        problems.push(format!("`{path}` is not plain text"));
+                        problems.push(msg!("theme-not-plain-text", path = path.as_str()).into());
                         continue;
                     }
                 }
@@ -225,17 +234,18 @@ impl CompiledTheme {
         }
         for sheet in &spec.stylesheets {
             if !assets.contains_key(sheet) {
-                problems.push(format!("the stylesheet `{sheet}` is not in the package"));
+                problems.push(msg!("theme-stylesheet-missing", sheet = sheet.as_str()).into());
             }
         }
         for font in &spec.fonts {
             match files.get(&font.file) {
                 Some(file) if file.content_type.starts_with("font/") => {}
-                Some(_) => problems.push(format!("`{}` is not a font", font.file)),
-                None => problems.push(format!(
-                    "the font file `{}` is not in the package",
-                    font.file
-                )),
+                Some(_) => {
+                    problems.push(msg!("theme-not-a-font", path = font.file.as_str()).into())
+                }
+                None => {
+                    problems.push(msg!("theme-font-missing", path = font.file.as_str()).into());
+                }
             }
         }
         // Stylesheets last: their `url()`s point at the files above.
@@ -261,7 +271,14 @@ impl CompiledTheme {
                 }
                 Err(found) => {
                     for problem in found {
-                        problems.push(format!("`{path}` {problem}"));
+                        problems.push(
+                            msg!(
+                                "theme-file-problem",
+                                path = path.as_str(),
+                                problem = problem.to_string()
+                            )
+                            .into(),
+                        );
                     }
                 }
             }

@@ -573,6 +573,84 @@ export interface LanguagesProps {
   settings: LanguageSettings;
 }
 
+/** One message of the interface on `Admin/Interface/Index`. */
+export interface InterfaceMessageRow {
+  id: string;
+  /** `public`, `admin` or `server`. */
+  scope: string;
+  /** The English wording (Fluent pattern syntax), invisible characters revealed. */
+  english: string;
+  /** The language's own wording from the catalogues, or null (English is used). */
+  translation: string | null;
+  /** The site's override in this language, or null. */
+  override: string | null;
+  /** The override with its invisible characters written out (`⟨U+200F⟩`), or null. */
+  override_revealed: string | null;
+}
+
+/** `Admin/Interface/Index`: search the interface's messages and override them. */
+export interface InterfaceProps {
+  /** The language shown (not `language`: that is the shared prop of the request's own). */
+  interface_language: string;
+  languages: { code: string; name: string; dir: TextDirection }[];
+  q: string;
+  overridden_only: boolean;
+  rows: InterfaceMessageRow[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+/** A language configuration may be translated into (or is written in). */
+export interface ConfigTranslationLanguage {
+  code: string;
+  name: string;
+  dir: TextDirection;
+}
+
+/** A configuration document with translatable text. */
+export interface ConfigTranslationDocument {
+  name: string;
+  /** The first segment of its name (`bundle`, `menu`, `listing`, …). */
+  family: string;
+  title: string;
+  /** How many translatable texts it has, and how many are translated. */
+  texts: number;
+  translated: number;
+}
+
+/** `Admin/ConfigTranslation/Index`. */
+export interface ConfigTranslationIndexProps {
+  /** The language translated into (`language` is the shared prop of the page's own language). */
+  target: ConfigTranslationLanguage;
+  languages: ConfigTranslationLanguage[];
+  source: ConfigTranslationLanguage;
+  documents: ConfigTranslationDocument[];
+}
+
+/** One translatable text of a document: the original and its translation. */
+export interface ConfigTranslationRow {
+  key: string;
+  kind: "line" | "lines" | "formatted";
+  max_chars: number;
+  original: string;
+  /** A formatted text's format (its translation goes through it). */
+  format: string | null;
+  translation: string;
+}
+
+/** `Admin/ConfigTranslation/Edit`. */
+export interface ConfigTranslationEditProps {
+  document: string;
+  family: string;
+  title: string;
+  /** The language translated into. */
+  target: ConfigTranslationLanguage;
+  languages: ConfigTranslationLanguage[];
+  source: ConfigTranslationLanguage;
+  rows: ConfigTranslationRow[];
+}
+
 /** An `hreflang` alternate of a public page. */
 export interface LanguageAlternate {
   hreflang: string;

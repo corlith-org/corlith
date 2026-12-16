@@ -7,7 +7,7 @@
 
 use std::collections::BTreeSet;
 
-use corlith_core::{MachineName, ValidationErrors};
+use corlith_core::{MachineName, ValidationErrors, msg};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -156,7 +156,7 @@ impl Menu {
         let mut errors = ValidationErrors::new();
         self.label = clean_text(&self.label, MAX_TITLE_CHARS);
         if self.label.is_empty() {
-            errors.add("label", "is required");
+            errors.add("label", msg!("paths-required"));
         }
         let mut ids = BTreeSet::new();
         let mut count = 0;
@@ -171,47 +171,44 @@ impl Menu {
                 *count += 1;
                 let key = format!("links.{}", link.id);
                 if !valid_id(&link.id) {
-                    errors.add("links", format!("`{}` is not a valid link id", link.id));
+                    errors.add(
+                        "links",
+                        msg!("paths-link-id-invalid", id = link.id.as_str()),
+                    );
                 } else if !ids.insert(link.id.clone()) {
-                    errors.add("links", format!("the link id `{}` is used twice", link.id));
+                    errors.add("links", msg!("paths-link-id-twice", id = link.id.as_str()));
                 }
                 if depth > MAX_DEPTH {
-                    errors.add(
-                        key.clone(),
-                        format!("is nested deeper than {MAX_DEPTH} levels"),
-                    );
+                    errors.add(key.clone(), msg!("paths-link-nested", max = MAX_DEPTH));
                 }
                 link.title = clean_text(&link.title, MAX_TITLE_CHARS);
                 if !(-MAX_WEIGHT..=MAX_WEIGHT).contains(&link.weight) {
-                    errors.add(
-                        key.clone(),
-                        format!("the weight must be between -{MAX_WEIGHT} and {MAX_WEIGHT}"),
-                    );
+                    errors.add(key.clone(), msg!("paths-link-weight", max = MAX_WEIGHT));
                 }
                 match &mut link.target {
                     LinkTarget::Item { .. } => {}
                     LinkTarget::Path { path } => match parse_target(path) {
                         Ok(Target::Internal(checked)) => *path = checked,
                         Ok(Target::External(_)) => {
-                            errors.add(key.clone(), "a path must start with one /");
+                            errors.add(key.clone(), msg!("paths-link-path-start"));
                         }
                         Err(error) => {
-                            errors.add(key.clone(), format!("the path {error}"));
+                            errors.add(key.clone(), error.of_link(false));
                         }
                     },
                     LinkTarget::Url { url } => match parse_link(url) {
                         Ok(LinkUrl::Target(Target::Internal(_))) => {
-                            errors.add(key.clone(), "use a path link for a path on this site");
+                            errors.add(key.clone(), msg!("paths-link-use-path"));
                         }
                         Ok(checked) => *url = checked.as_str().to_owned(),
                         Err(error) => {
-                            errors.add(key.clone(), format!("the URL {error}"));
+                            errors.add(key.clone(), error.of_link(true));
                         }
                     },
                 }
                 let needs_title = !matches!(link.target, LinkTarget::Item { .. });
                 if needs_title && link.title.is_empty() {
-                    errors.add(key.clone(), "needs a title");
+                    errors.add(key.clone(), msg!("paths-link-needs-title"));
                 }
                 visit(&mut link.children, depth + 1, ids, count, errors);
             }
@@ -219,7 +216,7 @@ impl Menu {
         }
         visit(&mut self.links, 1, &mut ids, &mut count, &mut errors);
         if count > MAX_LINKS {
-            errors.add("links", format!("a menu holds at most {MAX_LINKS} links"));
+            errors.add("links", msg!("paths-menu-links-count", max = MAX_LINKS));
         }
         if errors.is_empty() {
             Ok(self)

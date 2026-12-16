@@ -33,7 +33,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use chrono::{DateTime, LocalResult, NaiveDateTime, TimeZone, Utc};
-use corlith_core::{Error, Permission, Result, ValidationErrors};
+use corlith_core::{Error, Message, Permission, Result, ValidationErrors, msg};
 use corlith_db::schema::{Check, Column, Index, Migration, Step, Table, Type, Unique};
 use corlith_db::sea_query::{Query, Value as SqlValue};
 use corlith_db::{Db, Dialect, Timestamp, frag};
@@ -70,7 +70,9 @@ pub const AUTOSAVE_INTERVAL_MS: f64 = 1_000.0;
 pub const PREVIEW_BURST: f64 = 10.0;
 pub const PREVIEW_INTERVAL_MS: f64 = 1_000.0;
 /// The answer when an account saves or previews too often.
-pub const THROTTLED: &str = "Too many requests in a short time; wait a moment.";
+pub fn throttled() -> Message {
+    msg!("kernel-editorial-throttled")
+}
 
 /// Table names.
 pub const WORKING_COPIES: &str = "working_copies";
@@ -228,18 +230,18 @@ impl Module for EditorialModule {
 
     fn permissions(&self) -> Vec<Permission> {
         vec![
-            Permission::new(EDITORIAL_MODULE, PUBLISHING_SCHEDULE, "Schedule publishing")
-                .description(
-                    "Set when items one may edit are published or unpublished. The change is \
-                 made with the scheduling account's own rights when it is due: an account \
-                 that has lost them by then gets nothing done.",
-                ),
+            Permission::new(
+                EDITORIAL_MODULE,
+                PUBLISHING_SCHEDULE,
+                msg!("kernel-editorial-permission-schedule"),
+            )
+            .description(msg!("kernel-editorial-permission-schedule-description")),
             Permission::new(
                 EDITORIAL_MODULE,
                 PUBLISHING_ADMINISTER,
-                "Administer publishing",
+                msg!("kernel-editorial-permission-administer"),
             )
-            .description("Set the site's time zone for schedules."),
+            .description(msg!("kernel-editorial-permission-administer-description")),
         ]
     }
 
@@ -296,10 +298,7 @@ impl Settings {
     pub fn problems(&self) -> ValidationErrors {
         let mut errors = ValidationErrors::new();
         if chrono_tz::Tz::from_str(&self.time_zone).is_err() {
-            errors.add(
-                "time_zone",
-                "is not a time zone name (such as `Europe/Berlin`)",
-            );
+            errors.add("time_zone", msg!("kernel-editorial-bad-time-zone"));
         }
         errors
     }
@@ -312,15 +311,13 @@ impl Settings {
     /// A wall-clock time in the site's zone (`YYYY-MM-DDTHH:MM`, as an HTML `datetime-local`
     /// control sends it, seconds optional) as an instant. A time a clock change skips does
     /// not exist and is refused; one it repeats is the earlier of the two.
-    pub fn parse_local(&self, text: &str) -> std::result::Result<DateTime<Utc>, &'static str> {
+    pub fn parse_local(&self, text: &str) -> std::result::Result<DateTime<Utc>, Message> {
         let naive = NaiveDateTime::parse_from_str(text, "%Y-%m-%dT%H:%M")
             .or_else(|_| NaiveDateTime::parse_from_str(text, "%Y-%m-%dT%H:%M:%S"))
-            .map_err(|_| "is not a date and time (YYYY-MM-DDTHH:MM)")?;
+            .map_err(|_| msg!("kernel-editorial-bad-local-time"))?;
         match self.zone().from_local_datetime(&naive) {
             LocalResult::Single(at) | LocalResult::Ambiguous(at, _) => Ok(at.with_timezone(&Utc)),
-            LocalResult::None => {
-                Err("does not exist in the site's time zone (a clock change skips it)")
-            }
+            LocalResult::None => Err(msg!("kernel-editorial-skipped-local-time")),
         }
     }
 
@@ -379,17 +376,35 @@ impl ConfigSchema for SettingsSchema {
         "editorial."
     }
 
+    /// The publishing settings name no bundle (only a time zone).
+    fn rename_bundle(
+        &self,
+        _name: &str,
+        _data: &Value,
+        _rename: &corlith_entity::BundleRename,
+    ) -> Option<(String, Value)> {
+        None
+    }
+
+    /// The publishing settings hold no text people read (only a time zone).
+    fn translatable(&self, _name: &str, _data: &Value) -> Vec<corlith_entity::TranslatableText> {
+        Vec::new()
+    }
+
     fn validate(&self, name: &str, data: &Value, _current: Option<&Value>) -> ValidationErrors {
         if name != SETTINGS_DOCUMENT {
             let mut errors = ValidationErrors::new();
-            errors.add("", "is not a configuration document this site knows");
+            errors.add("", msg!("kernel-language-unknown-document"));
             return errors;
         }
         match serde_json::from_value::<Settings>(data.clone()) {
             Ok(settings) => settings.problems(),
             Err(error) => {
                 let mut errors = ValidationErrors::new();
-                errors.add("", format!("is not valid publishing settings: {error}"));
+                errors.add(
+                    "",
+                    msg!("kernel-editorial-not-settings", error = error.to_string()),
+                );
                 errors
             }
         }

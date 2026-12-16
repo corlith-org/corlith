@@ -35,6 +35,25 @@ pub use self::middleware::{enable_ssr, middleware};
 pub use self::props::{Merge, OnceProp, Props, SCROLL_DATA, ScrollMeta};
 use self::props::{Partial, Selection, list};
 pub use self::ssr::{HttpSsrRenderer, SsrOutput, SsrRenderer};
+
+/// The version of a page with `catalogue`: the assets' version, and the catalogue's hash.
+/// Give a rendered page `status` (a plugin's page answering 404, a throttled search's 429).
+/// What [`Inertia::render`] answered instead of a page — a version conflict (`409` and
+/// `X-Inertia-Location`: new assets or another catalogue, so the browser loads the page in
+/// full) — keeps its own status: overwriting it would leave the client holding neither the
+/// page nor the instruction to load it.
+pub fn set_page_status(response: &mut axum::response::Response, status: axum::http::StatusCode) {
+    if response.status() == axum::http::StatusCode::OK {
+        *response.status_mut() = status;
+    }
+}
+
+pub(crate) fn page_version(assets: &str, catalogue: Option<&PageCatalogue>) -> String {
+    match catalogue {
+        Some(catalogue) => format!("{assets}{CATALOGUE_VERSION_SEPARATOR}{}", catalogue.hash),
+        None => assets.to_owned(),
+    }
+}
 use crate::headers::{
     X_INERTIA, X_INERTIA_ERROR_BAG, X_INERTIA_EXCEPT_ONCE_PROPS,
     X_INERTIA_INFINITE_SCROLL_MERGE_INTENT, X_INERTIA_PARTIAL_COMPONENT, X_INERTIA_PARTIAL_DATA,
@@ -128,6 +147,24 @@ impl DocumentLanguage {
         self.rtl
     }
 }
+
+/// The interface catalogue a page is shown with, set per request by the application (from
+/// its language and whether it is an admin page). The page's asset version names it
+/// (`<assets>~<hash>`), so an Inertia visit to a page with another catalogue is a full page
+/// load; full loads preload it (`<link rel="preload" data-messages>`), and the render service
+/// is sent it with the page, so the server's markup and the browser's agree.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PageCatalogue {
+    /// Where the browser fetches it: a path of this site.
+    pub href: String,
+    /// Its content digest (hexadecimal).
+    pub hash: String,
+    /// The compiled catalogue (JSON).
+    pub json: Arc<str>,
+}
+
+/// The separator between the assets' version and the catalogue's hash in a page's version.
+pub const CATALOGUE_VERSION_SEPARATOR: char = '~';
 
 /// Stylesheets a full page load links in `<head>` after the frontend's own, chosen from the
 /// page object (a site's theme: `corlith_kernel::themes`). Every address must be a path of
@@ -322,7 +359,7 @@ fn first_messages(errors: &ValidationErrors) -> Map<String, Value> {
         .filter_map(|(field, messages)| {
             messages
                 .first()
-                .map(|message| (field.to_owned(), Value::String(message.clone())))
+                .map(|message| (field.to_owned(), Value::String(message.current())))
         })
         .collect()
 }
@@ -418,17 +455,36 @@ pub(crate) async fn render(
         }
         let messages = session::take_flash(session).await?;
         if !messages.is_empty() {
-            flash = Some(json!({ "messages": messages }));
+            // Shown in the language of this page (a message kept its id in the session).
+            let shown: Vec<Value> = messages
+                .iter()
+                .map(|flash| json!({ "level": flash.level, "message": flash.message.current() }))
+                .collect();
+            flash = Some(json!({ "messages": shown }));
         }
     }
     shared_props.retain(|key| props.contains_key(key));
     shared_props.sort();
+    let catalogue = parts.extensions.get::<PageCatalogue>();
+    let version = page_version(config.version(), catalogue);
+    // An Inertia visit from a page shown with another catalogue (another language, the admin
+    // and the public site, a changed override) loads the page in full, like new assets. (A
+    // client that names no catalogue — one that predates them — is only held to the assets.)
+    if is_inertia(&parts.headers) && parts.method == axum::http::Method::GET {
+        let sent = header(&parts.headers, &crate::headers::X_INERTIA_VERSION).unwrap_or("");
+        if let (Some(catalogue), Some((_, sent_hash))) =
+            (catalogue, sent.split_once(CATALOGUE_VERSION_SEPARATOR))
+            && sent_hash != catalogue.hash
+        {
+            return Ok(middleware::version_conflict(config, parts, &version));
+        }
+    }
 
     let page = Page {
         component: component.to_owned(),
         props,
         url: request_path(parts),
-        version: config.version().to_owned(),
+        version,
         encrypt_history: options.encrypt_history.unwrap_or(config.encrypt_history),
         clear_history,
         preserve_fragment: options.preserve_fragment,
@@ -455,7 +511,7 @@ pub(crate) async fn render(
     let json = html::script_json(&page)
         .map_err(|error| Error::internal(format!("page object: {error}")))?;
     let rendered = match (&config.ssr, options.server_render) {
-        (Some(renderer), true) => match renderer.render(&page).await {
+        (Some(renderer), true) => match renderer.render(&page, catalogue).await {
             Ok(output) => Some(output),
             Err(error) => {
                 tracing::warn!(%error, component, "rendering in the browser instead");
@@ -489,7 +545,17 @@ pub(crate) async fn render(
             )
         })
         .collect();
-    let tags = format!("{tags}{styles}");
+    // The catalogue, fetched by the app before it mounts: preloaded with the document.
+    let preload = catalogue
+        .filter(|catalogue| is_page_style(&catalogue.href))
+        .map(|catalogue| {
+            format!(
+                "<link rel=\"preload\" href=\"{}\" as=\"fetch\" crossorigin=\"anonymous\" data-messages=\"\">\n",
+                html::escape(&catalogue.href)
+            )
+        })
+        .unwrap_or_default();
+    let tags = format!("{preload}{tags}{styles}");
     let document = document(&template, &tags, &json, rendered.as_ref(), rtl);
     let mut response = (status, Html(document)).into_response();
     response.headers_mut().insert(
@@ -699,6 +765,29 @@ mod tests {
         assert_eq!(config.login_path, "/signin");
         assert_eq!(config.version(), "");
         assert!(format!("{config:?}").contains("signin"));
+    }
+
+    #[test]
+    fn a_page_status_never_replaces_a_version_conflict() {
+        use axum::http::StatusCode;
+        use axum::response::IntoResponse;
+        let mut page = StatusCode::OK.into_response();
+        set_page_status(&mut page, StatusCode::NOT_FOUND);
+        assert_eq!(page.status(), StatusCode::NOT_FOUND);
+        let mut conflict = StatusCode::CONFLICT.into_response();
+        set_page_status(&mut conflict, StatusCode::OK);
+        assert_eq!(conflict.status(), StatusCode::CONFLICT);
+    }
+
+    #[test]
+    fn a_pages_version_names_its_catalogue() {
+        assert_eq!(page_version("abc", None), "abc");
+        let catalogue = PageCatalogue {
+            href: "/interface/fr/public.0123.json".into(),
+            hash: "0123".into(),
+            json: Arc::from("{}"),
+        };
+        assert_eq!(page_version("abc", Some(&catalogue)), "abc~0123");
     }
 
     #[test]

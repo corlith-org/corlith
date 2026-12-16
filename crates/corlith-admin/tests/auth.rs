@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use axum::http::{Method, StatusCode};
 use common::*;
-use corlith_admin::LOGIN_FAILED;
+use corlith_admin::login_failed;
 use corlith_auth::{ThrottleConfig, UserStatus, UserUpdate};
 use corlith_db::Db;
 use corlith_http::testing::assert_inertia_component;
@@ -101,6 +101,8 @@ async fn login_redirects_admins_to_the_dashboard_and_others_home(db: Db) {
             "Caches",
             "Text formats",
             "Languages",
+            "Configuration translation",
+            "Interface text",
             "API tokens",
             "Sign-in security",
         ]
@@ -180,7 +182,7 @@ async fn failures_are_uniform_and_validation_round_trips(db: Db) {
         let errors = errors_after(&mut client, &response, "/login").await;
         assert_eq!(
             errors,
-            json!({ "identifier": LOGIN_FAILED }),
+            json!({ "identifier": login_failed() }),
             "{identifier}"
         );
     }
@@ -258,7 +260,7 @@ async fn login_is_throttled(db: Db) {
         message.starts_with("Too many attempts. Try again in ") && message.ends_with("minutes."),
         "{message}"
     );
-    assert_ne!(message, LOGIN_FAILED);
+    assert_ne!(message, login_failed().as_str());
 
     // An unknown identifier is throttled the same way, with the same response.
     for _ in 0..2 {

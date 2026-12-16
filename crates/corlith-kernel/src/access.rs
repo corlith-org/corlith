@@ -75,8 +75,8 @@ use crate::governance::{Actor, Governance, STRUCTURE_ADMINISTER, Target as Audit
 use crate::plugins::Plugins;
 use corlith_auth::Principal;
 use corlith_core::{
-    Error, HookBus, MachineName, Permission, PermissionRegistry, Result, ValidationErrors,
-    handler_fn,
+    Error, HookBus, MachineName, Permission, PermissionRegistry, Result, Text, ValidationErrors,
+    handler_fn, msg,
 };
 use corlith_entity::{
     Bundle, BundleStore, Entity, EntityData, EntityHook, EntityQuery, EntityService, EntityTypeDef,
@@ -165,33 +165,40 @@ pub fn view_permission(entity_type: &str, published: bool) -> String {
     format!("{entity_type}.view_{which}")
 }
 
+/// Why publishing a translation of an unpublished item is refused, in the language of the
+/// request.
+fn publish_translation_refused() -> String {
+    Text::from(msg!("kernel-access-publish-translation")).current()
+}
+
 /// The permissions declared for an entity type.
 pub fn type_permissions(def: &EntityTypeDef) -> Vec<Permission> {
     vec![
         Permission::new(
             PERMISSION_PROVIDER,
             view_permission(def.name.as_str(), true),
-            format!("{}: view published", def.label),
+            msg!("kernel-access-view-published", label = def.label.as_str()),
         ),
         Permission::new(
             PERMISSION_PROVIDER,
             view_permission(def.name.as_str(), false),
-            format!("{}: view unpublished", def.label),
+            msg!("kernel-access-view-unpublished", label = def.label.as_str()),
         )
-        .description("See unpublished items of every bundle, whoever owns them."),
+        .description(msg!("kernel-access-view-unpublished-description")),
     ]
 }
 
 /// The permissions declared for a bundle.
 pub fn bundle_permissions(bundle: &Bundle) -> Vec<Permission> {
+    let label = bundle.label.as_str();
     let titles = [
-        "create new",
-        "edit own",
-        "edit any",
-        "delete own",
-        "delete any",
-        "translate own",
-        "translate any",
+        msg!("kernel-access-bundle-create", bundle = label),
+        msg!("kernel-access-bundle-edit-own", bundle = label),
+        msg!("kernel-access-bundle-edit-any", bundle = label),
+        msg!("kernel-access-bundle-delete-own", bundle = label),
+        msg!("kernel-access-bundle-delete-any", bundle = label),
+        msg!("kernel-access-bundle-translate-own", bundle = label),
+        msg!("kernel-access-bundle-translate-any", bundle = label),
     ];
     BUNDLE_ACTIONS
         .iter()
@@ -200,7 +207,7 @@ pub fn bundle_permissions(bundle: &Bundle) -> Vec<Permission> {
             Permission::new(
                 PERMISSION_PROVIDER,
                 bundle_permission(bundle.entity_type.as_str(), bundle.name.as_str(), action),
-                format!("{}: {title}", bundle.label),
+                title,
             )
         })
         .collect()
@@ -612,6 +619,21 @@ impl EntityAccess {
         &self.inner.governance
     }
 
+    /// Whether a view decision on items of `entity_type` may run access hooks (any handler,
+    /// in process or a plugin's, on the type's broad or per-type access hook; a per-bundle
+    /// handler counts too). Unknown: yes.
+    pub fn access_hooked(&self, entity_type: &MachineName) -> bool {
+        let scope = format!("entity.{entity_type}.");
+        let event = format!(".{ACCESS_EVENT}");
+        !self
+            .inner
+            .hooks
+            .registrations_matching(|name| {
+                name == HOOK_ENTITY_ACCESS || (name.starts_with(&scope) && name.ends_with(&event))
+            })
+            .is_empty()
+    }
+
     /// The stage set of content type `bundle` of `entity_type`, if it has one.
     async fn staged(
         &self,
@@ -622,6 +644,22 @@ impl EntityAccess {
             Some(stages) => stages.for_bundle(entity_type, bundle).await,
             None => Ok(None),
         }
+    }
+
+    /// The stage set of stored item `entity`. An item with a pending version is staged
+    /// whatever its content type is called now: when no set covers its type, nothing may
+    /// treat it as unstaged (sixteenth review G1: a naming gap fails closed).
+    pub(crate) async fn staged_item(
+        &self,
+        entity: &Entity,
+    ) -> Result<Option<crate::stages::StageSet>> {
+        let set = self.staged(&entity.entity_type, &entity.bundle).await?;
+        if set.is_none() && entity.pending.is_some() {
+            return Err(Error::conflict(
+                crate::stages::no_set_for_pending().current(),
+            ));
+        }
+        Ok(set)
     }
 
     /// Whether plugin `plugin` runs with `entity:write:<entity_type>` granted.
@@ -713,10 +751,13 @@ impl EntityAccess {
         {
             return Ok(());
         }
-        Err(Error::access_denied(format!(
-            "deleting this would also delete \u{201c}{}\u{201d}, which you may not delete",
-            entity.title
-        )))
+        Err(Error::access_denied(
+            Text::from(msg!(
+                "kernel-access-delete-also",
+                title = entity.title.as_str()
+            ))
+            .current(),
+        ))
     }
 
     /// Re-declare the permissions of every entity type and stored bundle.
@@ -1103,10 +1144,7 @@ impl EntityAccess {
         {
             return Ok(());
         }
-        Err(Error::access_denied(
-            "only someone who may edit the original may publish a translation of an \
-             unpublished item",
-        ))
+        Err(Error::access_denied(publish_translation_refused()))
     }
 
     /// `Ok` when allowed. A refused view is reported as not found (existence is not
@@ -1123,15 +1161,27 @@ impl EntityAccess {
         }
         Err(match operation {
             Operation::View => Error::not_found(format!("{} entity", target.entity_type)),
-            _ if principal.is_authenticated() => Error::access_denied(format!(
-                "you may not {} this {}",
-                match operation {
-                    Operation::Create => "create",
-                    Operation::Update => "edit",
-                    _ => "delete",
-                },
-                target.bundle
-            )),
+            _ if principal.is_authenticated() => Error::access_denied(
+                Text::from(match operation {
+                    Operation::Create => {
+                        msg!(
+                            "kernel-access-refused-create",
+                            bundle = target.bundle.as_str()
+                        )
+                    }
+                    Operation::Update => {
+                        msg!(
+                            "kernel-access-refused-edit",
+                            bundle = target.bundle.as_str()
+                        )
+                    }
+                    _ => msg!(
+                        "kernel-access-refused-delete",
+                        bundle = target.bundle.as_str()
+                    ),
+                })
+                .current(),
+            ),
             _ => Error::Unauthenticated,
         })
     }
@@ -1248,7 +1298,7 @@ impl EntityAccess {
                 .await;
         }
         if request.is_some() {
-            return Err(Error::invalid("move", "this content type has no stages"));
+            return Err(Error::invalid("move", msg!("kernel-access-no-stages")));
         }
         // The principal is the author of its formatted text (checked on `entity.validate`).
         crate::text::as_author(
@@ -1305,10 +1355,14 @@ impl EntityAccess {
                 .await
         {
             return Err(if principal.is_authenticated() {
-                Error::access_denied(format!(
-                    "you may not translate this {} into `{langcode}`",
-                    original.bundle
-                ))
+                Error::access_denied(
+                    Text::from(msg!(
+                        "kernel-access-refused-translate",
+                        bundle = original.bundle.as_str(),
+                        langcode = langcode
+                    ))
+                    .current(),
+                )
             } else {
                 Error::Unauthenticated
             });
@@ -1319,10 +1373,7 @@ impl EntityAccess {
                 .allows_item(principal, Operation::Update, &target)
                 .await?
         {
-            return Err(Error::access_denied(
-                "only someone who may edit the original may publish a translation of an \
-                 unpublished item",
-            ));
+            return Err(Error::access_denied(publish_translation_refused()));
         }
         let bundle = self
             .bundles()
@@ -1343,7 +1394,7 @@ impl EntityAccess {
             fields,
         };
         // A translation of a staged item carries its own stage: it begins in the starting one.
-        if let Some(set) = self.staged(&original.entity_type, &original.bundle).await? {
+        if let Some(set) = self.staged_item(&original).await? {
             return self
                 .stage_create(
                     principal,
@@ -1420,7 +1471,7 @@ impl EntityAccess {
         log: &str,
     ) -> Result<Entity> {
         let stored = self.load(principal, id, Operation::Update).await?;
-        if let Some(set) = self.staged(&stored.entity_type, &stored.bundle).await? {
+        if let Some(set) = self.staged_item(&stored).await? {
             return self
                 .stage_save(
                     principal,
@@ -1434,7 +1485,7 @@ impl EntityAccess {
                 .await;
         }
         if request.is_some() {
-            return Err(Error::invalid("move", "this content type has no stages"));
+            return Err(Error::invalid("move", msg!("kernel-access-no-stages")));
         }
         self.check_version_publish(principal, &stored, edit.published)
             .await?;
@@ -1505,7 +1556,7 @@ impl EntityAccess {
     /// published or unpublished by the revert ([`crate::stages::items`]).
     pub async fn revert(&self, principal: &Principal, id: Uuid, revision: Uuid) -> Result<Entity> {
         let stored = self.load(principal, id, Operation::Update).await?;
-        if let Some(set) = self.staged(&stored.entity_type, &stored.bundle).await? {
+        if let Some(set) = self.staged_item(&stored).await? {
             return self.stage_revert(principal, stored, &set, revision).await;
         }
         if stored.is_translation() {
@@ -1777,7 +1828,7 @@ mod tests {
         let def = EntityTypeDef::new(name("content"), "Content");
         let titles: Vec<String> = type_permissions(&def)
             .into_iter()
-            .map(|p| p.title)
+            .map(|p| p.title.to_string())
             .collect();
         assert_eq!(
             titles,

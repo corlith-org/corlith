@@ -5,10 +5,12 @@ import { Field } from "../../components/Field";
 import { TextInput } from "../../components/inputs";
 import { PageHeader } from "../../components/PageHeader";
 import { useAppForm } from "../../hooks/useAppForm";
+import { useT } from "../../hooks/useMessages";
 import { FORGOT_PASSWORD_URL, REGISTER_URL } from "../../lib/routes";
 import type { LoginPayload, LoginProps } from "../../types/contract";
 
 export default function Login({ accounts }: LoginProps) {
+  const t = useT();
   const form = useAppForm<LoginPayload>({ identifier: "", password: "" });
   const onSubmit = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -20,9 +22,9 @@ export default function Login({ accounts }: LoginProps) {
   };
   return (
     <>
-      <PageHeader title="Log in" />
+      <PageHeader title={t("auth-login-title")} />
       <form className="form" onSubmit={onSubmit}>
-        <Field id="identifier" label="Username or email" errors={form.error("identifier")} required>
+        <Field id="identifier" label={t("auth-login-identifier")} errors={form.error("identifier")} required>
           {(control) => (
             <TextInput
               {...control}
@@ -34,7 +36,7 @@ export default function Login({ accounts }: LoginProps) {
             />
           )}
         </Field>
-        <Field id="password" label="Password" errors={form.error("password")} required>
+        <Field id="password" label={t("auth-password")} errors={form.error("password")} required>
           {(control) => (
             <TextInput
               {...control}
@@ -49,15 +51,15 @@ export default function Login({ accounts }: LoginProps) {
         </Field>
         <div className="form__actions">
           <Button type="submit" variant="primary" disabled={form.processing}>
-            Log in
+            {t("auth-login-title")}
           </Button>
         </div>
       </form>
       {(accounts.password_reset || accounts.registration) && (
         <p className="auth__links">
-          {accounts.password_reset && <Link href={FORGOT_PASSWORD_URL}>Forgot your password?</Link>}
+          {accounts.password_reset && <Link href={FORGOT_PASSWORD_URL}>{t("auth-forgot-title")}</Link>}
           {accounts.password_reset && accounts.registration && " "}
-          {accounts.registration && <Link href={REGISTER_URL}>Create an account</Link>}
+          {accounts.registration && <Link href={REGISTER_URL}>{t("auth-create-account")}</Link>}
         </p>
       )}
     </>

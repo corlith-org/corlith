@@ -4,7 +4,7 @@ use std::fmt::Debug;
 use std::sync::Arc;
 
 use chrono::{DateTime, SecondsFormat, Utc};
-use corlith_core::{MachineName, Result};
+use corlith_core::{MachineName, Result, Text, msg};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -30,9 +30,28 @@ pub trait FieldType: Send + Sync + Debug {
     /// Problems with a field definition's settings; empty when they are acceptable.
     fn validate_settings(&self, settings: &Value) -> Vec<String>;
 
+    /// Like [`validate_settings`](Self::validate_settings), as messages shown in the
+    /// viewer's language. Defaults to the plain text of `validate_settings`; the built-in
+    /// types answer with catalogue messages.
+    fn validate_settings_text(&self, settings: &Value) -> Vec<Text> {
+        self.validate_settings(settings)
+            .into_iter()
+            .map(Text::from)
+            .collect()
+    }
+
     /// Problems with one value of the field; empty when it is acceptable. For multi-valued
     /// fields this is called once per item.
     fn validate_value(&self, value: &Value, settings: &Value) -> Vec<String>;
+
+    /// Like [`validate_value`](Self::validate_value), as messages shown in the viewer's
+    /// language. Defaults to the plain text of `validate_value`.
+    fn validate_value_text(&self, value: &Value, settings: &Value) -> Vec<Text> {
+        self.validate_value(value, settings)
+            .into_iter()
+            .map(Text::from)
+            .collect()
+    }
 
     /// Canonicalise a value before validation and storage. Defaults to the identity.
     fn normalize(&self, value: Value, _settings: &Value) -> Value {
@@ -99,32 +118,52 @@ pub fn canonical_datetime(value: &DateTime<Utc>) -> String {
 }
 
 /// Deserialize settings (`null` means defaults) or describe why they are malformed.
-fn parse<S: DeserializeOwned + Default>(settings: &Value) -> std::result::Result<S, String> {
+fn parse<S: DeserializeOwned + Default>(settings: &Value) -> std::result::Result<S, Text> {
     if settings.is_null() {
         return Ok(S::default());
     }
-    serde_json::from_value(settings.clone()).map_err(|error| format!("invalid settings: {error}"))
+    serde_json::from_value(settings.clone())
+        .map_err(|error| msg!("entity-field-settings-invalid", error = error.to_string()).into())
+}
+
+/// The English wording of `texts`: what the string-based trait methods
+/// ([`FieldType::validate_settings`], [`FieldType::validate_value`]) answer with for a type
+/// that writes its messages as [`Text`] through the `_text` methods.
+pub fn english(texts: Vec<Text>) -> Vec<String> {
+    texts.iter().map(|text| text.as_str().to_owned()).collect()
+}
+
+/// Implements the string-based trait methods of a built-in type from its message-based ones.
+macro_rules! english_checks {
+    () => {
+        fn validate_settings(&self, settings: &Value) -> Vec<String> {
+            english(self.validate_settings_text(settings))
+        }
+        fn validate_value(&self, value: &Value, settings: &Value) -> Vec<String> {
+            english(self.validate_value_text(value, settings))
+        }
+    };
 }
 
 /// Run `check` against parsed settings, reporting malformed settings instead.
 fn with_settings<S: DeserializeOwned + Default>(
     settings: &Value,
-    check: impl FnOnce(S) -> Vec<String>,
-) -> Vec<String> {
+    check: impl FnOnce(S) -> Vec<Text>,
+) -> Vec<Text> {
     match parse(settings) {
         Ok(parsed) => check(parsed),
         Err(message) => vec![message],
     }
 }
 
-fn messages(problem: Option<String>) -> Vec<String> {
+fn messages(problem: Option<Text>) -> Vec<Text> {
     problem.into_iter().collect()
 }
 
-fn expect_string(value: &Value, check: impl FnOnce(&str) -> Option<String>) -> Vec<String> {
+fn expect_string(value: &Value, check: impl FnOnce(&str) -> Option<Text>) -> Vec<Text> {
     match value.as_str() {
         Some(text) => messages(check(text)),
-        None => vec!["must be a string".to_owned()],
+        None => vec![msg!("entity-field-must-be-string").into()],
     }
 }
 
@@ -132,7 +171,7 @@ fn expect_string(value: &Value, check: impl FnOnce(&str) -> Option<String>) -> V
 #[serde(deny_unknown_fields)]
 struct NoSettings {}
 
-fn no_settings(settings: &Value) -> Vec<String> {
+fn no_settings(settings: &Value) -> Vec<Text> {
     with_settings(settings, |NoSettings {}| Vec::new())
 }
 
@@ -144,22 +183,29 @@ struct Range<T> {
 }
 
 impl<T: PartialOrd + std::fmt::Display + Copy> Range<T> {
-    fn check_settings(&self) -> Vec<String> {
+    fn check_settings(&self) -> Vec<Text> {
         match (self.min, self.max) {
             (Some(min), Some(max)) if min > max => {
-                vec![format!("min ({min}) must not exceed max ({max})")]
+                vec![
+                    msg!(
+                        "entity-field-range-order",
+                        min = min.to_string(),
+                        max = max.to_string()
+                    )
+                    .into(),
+                ]
             }
             _ => Vec::new(),
         }
     }
 
-    fn check(&self, value: T) -> Option<String> {
+    fn check(&self, value: T) -> Option<Text> {
         if let Some(min) = self.min.filter(|min| value < *min) {
-            return Some(format!("must be at least {min}"));
+            return Some(msg!("entity-field-at-least", min = min.to_string()).into());
         }
         self.max
             .filter(|max| value > *max)
-            .map(|max| format!("must be at most {max}"))
+            .map(|max| msg!("entity-field-at-most", max = max.to_string()).into())
     }
 }
 
@@ -189,22 +235,23 @@ impl Default for TextSettings {
 }
 
 impl FieldType for TextField {
+    english_checks!();
     fn name(&self) -> &str {
         "text"
     }
     fn label(&self) -> &str {
         "Text"
     }
-    fn validate_settings(&self, settings: &Value) -> Vec<String> {
+    fn validate_settings_text(&self, settings: &Value) -> Vec<Text> {
         with_settings(settings, |s: TextSettings| {
-            messages((s.max_length == 0).then(|| "max_length must be at least 1".to_owned()))
+            messages((s.max_length == 0).then(|| msg!("entity-field-max-length-min").into()))
         })
     }
-    fn validate_value(&self, value: &Value, settings: &Value) -> Vec<String> {
+    fn validate_value_text(&self, value: &Value, settings: &Value) -> Vec<Text> {
         with_settings(settings, |s: TextSettings| {
             expect_string(value, |text| {
                 (text.chars().count() > s.max_length)
-                    .then(|| format!("must be at most {} characters", s.max_length))
+                    .then(|| msg!("entity-field-too-long", max = s.max_length).into())
             })
         })
     }
@@ -215,16 +262,17 @@ impl FieldType for TextField {
 struct LongTextField;
 
 impl FieldType for LongTextField {
+    english_checks!();
     fn name(&self) -> &str {
         "long_text"
     }
     fn label(&self) -> &str {
         "Long text"
     }
-    fn validate_settings(&self, settings: &Value) -> Vec<String> {
+    fn validate_settings_text(&self, settings: &Value) -> Vec<Text> {
         no_settings(settings)
     }
-    fn validate_value(&self, value: &Value, _settings: &Value) -> Vec<String> {
+    fn validate_value_text(&self, value: &Value, _settings: &Value) -> Vec<Text> {
         expect_string(value, |_| None)
     }
 }
@@ -234,19 +282,20 @@ impl FieldType for LongTextField {
 struct IntegerField;
 
 impl FieldType for IntegerField {
+    english_checks!();
     fn name(&self) -> &str {
         "integer"
     }
     fn label(&self) -> &str {
         "Integer"
     }
-    fn validate_settings(&self, settings: &Value) -> Vec<String> {
+    fn validate_settings_text(&self, settings: &Value) -> Vec<Text> {
         with_settings(settings, |range: Range<i64>| range.check_settings())
     }
-    fn validate_value(&self, value: &Value, settings: &Value) -> Vec<String> {
+    fn validate_value_text(&self, value: &Value, settings: &Value) -> Vec<Text> {
         with_settings(settings, |range: Range<i64>| match value.as_i64() {
             Some(number) => messages(range.check(number)),
-            None => vec!["must be an integer".to_owned()],
+            None => vec![msg!("entity-field-must-be-integer").into()],
         })
     }
 }
@@ -256,19 +305,20 @@ impl FieldType for IntegerField {
 struct DecimalField;
 
 impl FieldType for DecimalField {
+    english_checks!();
     fn name(&self) -> &str {
         "decimal"
     }
     fn label(&self) -> &str {
         "Decimal"
     }
-    fn validate_settings(&self, settings: &Value) -> Vec<String> {
+    fn validate_settings_text(&self, settings: &Value) -> Vec<Text> {
         with_settings(settings, |range: Range<f64>| range.check_settings())
     }
-    fn validate_value(&self, value: &Value, settings: &Value) -> Vec<String> {
+    fn validate_value_text(&self, value: &Value, settings: &Value) -> Vec<Text> {
         with_settings(settings, |range: Range<f64>| match value.as_f64() {
             Some(number) => messages(range.check(number)),
-            None => vec!["must be a number".to_owned()],
+            None => vec![msg!("entity-field-must-be-number").into()],
         })
     }
 }
@@ -277,17 +327,18 @@ impl FieldType for DecimalField {
 struct BooleanField;
 
 impl FieldType for BooleanField {
+    english_checks!();
     fn name(&self) -> &str {
         "boolean"
     }
     fn label(&self) -> &str {
         "Boolean"
     }
-    fn validate_settings(&self, settings: &Value) -> Vec<String> {
+    fn validate_settings_text(&self, settings: &Value) -> Vec<Text> {
         no_settings(settings)
     }
-    fn validate_value(&self, value: &Value, _settings: &Value) -> Vec<String> {
-        messages((!value.is_boolean()).then(|| "must be true or false".to_owned()))
+    fn validate_value_text(&self, value: &Value, _settings: &Value) -> Vec<Text> {
+        messages((!value.is_boolean()).then(|| msg!("entity-field-must-be-boolean").into()))
     }
 }
 
@@ -296,20 +347,21 @@ impl FieldType for BooleanField {
 struct DateTimeField;
 
 impl FieldType for DateTimeField {
+    english_checks!();
     fn name(&self) -> &str {
         "datetime"
     }
     fn label(&self) -> &str {
         "Date and time"
     }
-    fn validate_settings(&self, settings: &Value) -> Vec<String> {
+    fn validate_settings_text(&self, settings: &Value) -> Vec<Text> {
         no_settings(settings)
     }
-    fn validate_value(&self, value: &Value, _settings: &Value) -> Vec<String> {
+    fn validate_value_text(&self, value: &Value, _settings: &Value) -> Vec<Text> {
         expect_string(value, |text| {
             DateTime::parse_from_rfc3339(text)
                 .err()
-                .map(|_| "must be an RFC 3339 date and time".to_owned())
+                .map(|_| msg!("entity-field-must-be-datetime").into())
         })
     }
     fn normalize(&self, value: Value, _settings: &Value) -> Value {
@@ -343,18 +395,19 @@ impl EmailField {
 }
 
 impl FieldType for EmailField {
+    english_checks!();
     fn name(&self) -> &str {
         "email"
     }
     fn label(&self) -> &str {
         "Email"
     }
-    fn validate_settings(&self, settings: &Value) -> Vec<String> {
+    fn validate_settings_text(&self, settings: &Value) -> Vec<Text> {
         no_settings(settings)
     }
-    fn validate_value(&self, value: &Value, _settings: &Value) -> Vec<String> {
+    fn validate_value_text(&self, value: &Value, _settings: &Value) -> Vec<Text> {
         expect_string(value, |text| {
-            (!Self::is_valid(text)).then(|| "must be a valid email address".to_owned())
+            (!Self::is_valid(text)).then(|| msg!("entity-field-must-be-email").into())
         })
     }
     fn normalize(&self, value: Value, _settings: &Value) -> Value {
@@ -390,18 +443,19 @@ impl UrlField {
 }
 
 impl FieldType for UrlField {
+    english_checks!();
     fn name(&self) -> &str {
         "url"
     }
     fn label(&self) -> &str {
         "URL"
     }
-    fn validate_settings(&self, settings: &Value) -> Vec<String> {
+    fn validate_settings_text(&self, settings: &Value) -> Vec<Text> {
         no_settings(settings)
     }
-    fn validate_value(&self, value: &Value, _settings: &Value) -> Vec<String> {
+    fn validate_value_text(&self, value: &Value, _settings: &Value) -> Vec<Text> {
         expect_string(value, |text| {
-            (!Self::is_valid(text)).then(|| "must be an absolute http(s) URL".to_owned())
+            (!Self::is_valid(text)).then(|| msg!("entity-field-must-be-url").into())
         })
     }
 }
@@ -418,32 +472,33 @@ struct ListSettings {
 }
 
 impl FieldType for ListField {
+    english_checks!();
     fn name(&self) -> &str {
         "list"
     }
     fn label(&self) -> &str {
         "List"
     }
-    fn validate_settings(&self, settings: &Value) -> Vec<String> {
+    fn validate_settings_text(&self, settings: &Value) -> Vec<Text> {
         with_settings(settings, |s: ListSettings| {
             let mut problems = Vec::new();
             if s.allowed_values.is_empty() {
-                problems.push("allowed_values must not be empty".to_owned());
+                problems.push(msg!("entity-field-allowed-values-empty").into());
             }
             let mut seen = std::collections::BTreeSet::new();
             for value in &s.allowed_values {
                 if !seen.insert(value) {
-                    problems.push(format!("allowed value `{value}` is listed twice"));
+                    problems.push(msg!("entity-field-allowed-value-twice", value = value).into());
                 }
             }
             problems
         })
     }
-    fn validate_value(&self, value: &Value, settings: &Value) -> Vec<String> {
+    fn validate_value_text(&self, value: &Value, settings: &Value) -> Vec<Text> {
         with_settings(settings, |s: ListSettings| {
             expect_string(value, |text| {
                 (!s.allowed_values.iter().any(|allowed| allowed == text))
-                    .then(|| format!("`{text}` is not an allowed value"))
+                    .then(|| msg!("entity-field-not-allowed", value = text).into())
             })
         })
     }
@@ -467,26 +522,27 @@ struct ReferenceSettings {
 }
 
 impl FieldType for EntityReferenceField {
+    english_checks!();
     fn name(&self) -> &str {
         "entity_reference"
     }
     fn label(&self) -> &str {
         "Entity reference"
     }
-    fn validate_settings(&self, settings: &Value) -> Vec<String> {
+    fn validate_settings_text(&self, settings: &Value) -> Vec<Text> {
         with_settings(settings, |s: ReferenceSettings| {
             messages(
                 s.target_type
                     .is_none()
-                    .then(|| "target_type is required".to_owned()),
+                    .then(|| msg!("entity-field-target-type-required").into()),
             )
         })
     }
-    fn validate_value(&self, value: &Value, _settings: &Value) -> Vec<String> {
+    fn validate_value_text(&self, value: &Value, _settings: &Value) -> Vec<Text> {
         expect_string(value, |text| {
             Uuid::parse_str(text)
                 .err()
-                .map(|_| "must be an entity id (UUID)".to_owned())
+                .map(|_| msg!("entity-field-must-be-entity-id").into())
         })
     }
     fn normalize(&self, value: Value, _settings: &Value) -> Value {
@@ -509,16 +565,17 @@ impl FieldType for EntityReferenceField {
 struct JsonField;
 
 impl FieldType for JsonField {
+    english_checks!();
     fn name(&self) -> &str {
         "json"
     }
     fn label(&self) -> &str {
         "JSON"
     }
-    fn validate_settings(&self, settings: &Value) -> Vec<String> {
+    fn validate_settings_text(&self, settings: &Value) -> Vec<Text> {
         no_settings(settings)
     }
-    fn validate_value(&self, _value: &Value, _settings: &Value) -> Vec<String> {
+    fn validate_value_text(&self, _value: &Value, _settings: &Value) -> Vec<Text> {
         Vec::new()
     }
 }
@@ -563,6 +620,7 @@ struct FormattedTextSettings {
 }
 
 impl FieldType for FormattedTextField {
+    english_checks!();
     fn name(&self) -> &str {
         FORMATTED_TEXT
     }
@@ -574,32 +632,30 @@ impl FieldType for FormattedTextField {
     fn label(&self) -> &str {
         "Formatted text"
     }
-    fn validate_settings(&self, settings: &Value) -> Vec<String> {
+    fn validate_settings_text(&self, settings: &Value) -> Vec<Text> {
         with_settings(settings, |s: FormattedTextSettings| {
             let mut seen = std::collections::BTreeSet::new();
             s.allowed_formats
                 .iter()
                 .filter(|format| !seen.insert(*format))
-                .map(|format| format!("allowed format `{format}` is listed twice"))
+                .map(|format| msg!("entity-field-format-twice", format = format.as_str()).into())
                 .collect()
         })
     }
-    fn validate_value(&self, value: &Value, settings: &Value) -> Vec<String> {
+    fn validate_value_text(&self, value: &Value, settings: &Value) -> Vec<Text> {
         // The author's text is never quoted back: only the (machine-name) format is named.
         let Some(text) = FormattedText::from_value(value) else {
-            return vec![
-                "must be an object with the text as `value` and a text format name as `format`"
-                    .to_owned(),
-            ];
+            return vec![msg!("entity-field-formatted-shape").into()];
         };
         with_settings(settings, |s: FormattedTextSettings| {
             messages(
                 (!s.allowed_formats.is_empty() && !s.allowed_formats.contains(&text.format)).then(
                     || {
-                        format!(
-                            "the text format `{}` is not offered for this field",
-                            text.format
+                        msg!(
+                            "entity-field-format-not-offered",
+                            format = text.format.as_str()
                         )
+                        .into()
                     },
                 ),
             )
@@ -654,7 +710,9 @@ impl FieldTypeRegistry {
     /// A registry with no types at all.
     pub fn empty() -> Self {
         Self {
-            inner: ProviderRegistry::new("field type"),
+            inner: ProviderRegistry::new("field type", |name| {
+                msg!("entity-unknown-field-type", name = name)
+            }),
         }
     }
 
@@ -780,9 +838,12 @@ mod tests {
         fn validate_settings(&self, _settings: &Value) -> Vec<String> {
             Vec::new()
         }
-        fn validate_value(&self, value: &Value, _settings: &Value) -> Vec<String> {
+        fn validate_value(&self, value: &Value, settings: &Value) -> Vec<String> {
+            english(self.validate_value_text(value, settings))
+        }
+        fn validate_value_text(&self, value: &Value, _settings: &Value) -> Vec<Text> {
             expect_string(value, |text| {
-                (!text.starts_with('#')).then(|| "must start with #".to_owned())
+                (!text.starts_with('#')).then(|| Text::from("must start with #"))
             })
         }
     }

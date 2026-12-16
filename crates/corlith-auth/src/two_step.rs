@@ -4,10 +4,10 @@
 //! # Codes
 //!
 //! * **Authenticator codes.** RFC 6238 with the parameters every app supports: HMAC-SHA-1,
-//!   six digits, 30-second steps, over a 160-bit secret (RFC 4226 §4). A code is accepted for
+//!   six digits, 30-second steps, over a 160-bit secret (RFC 4226 Â§4). A code is accepted for
 //!   the current step and the one before or after it (clock drift), and only for a step later
-//!   than the last one accepted for the account: a code once used — or any code of an
-//!   earlier step — is refused (replay). The step is moved with a compare-and-swap
+//!   than the last one accepted for the account: a code once used â€” or any code of an
+//!   earlier step â€” is refused (replay). The step is moved with a compare-and-swap
 //!   (`last_step < step`), so two concurrent uses of one code succeed at most once, on every
 //!   backend.
 //! * **Recovery codes.** [`RECOVERY_CODE_COUNT`] codes of [`RECOVERY_CODE_LEN`] characters from
@@ -24,8 +24,8 @@
 //!
 //! # Attempts
 //!
-//! Second-step codes at sign-in are throttled like passwords — per account, per client
-//! address and per network — in a budget of their own (`throttle::TWO_STEP`): a correct
+//! Second-step codes at sign-in are throttled like passwords â€” per account, per client
+//! address and per network â€” in a budget of their own (`throttle::TWO_STEP`): a correct
 //! password and a password reset clear the login failures, never these.
 //!
 //! # Writers
@@ -43,7 +43,7 @@ use std::time::Duration;
 
 use aws_lc_rs::hmac;
 use chrono::{DateTime, TimeDelta, Utc};
-use corlith_core::{Error, Result};
+use corlith_core::{Error, Message, Result, msg};
 use corlith_db::Timestamp;
 use corlith_db::sea_query::{Expr, ExprTrait, Func, Query};
 use uuid::Uuid;
@@ -70,7 +70,7 @@ pub const STEP_SECONDS: i64 = 30;
 pub const DIGITS: usize = 6;
 /// Steps accepted before and after the current one.
 pub const SKEW_STEPS: i64 = 1;
-/// Bytes of an authenticator secret (160 bits, RFC 4226 §4).
+/// Bytes of an authenticator secret (160 bits, RFC 4226 Â§4).
 pub const SECRET_BYTES: usize = 20;
 /// Recovery codes made at a time.
 pub const RECOVERY_CODE_COUNT: usize = 10;
@@ -89,13 +89,35 @@ pub const ISSUED_ENROLMENT_LIFETIME: Duration = Duration::from_secs(24 * 60 * 60
 pub const MAX_AUTHENTICATOR_FAILURES_PER_DAY: i64 = 10;
 /// The window of [`MAX_AUTHENTICATOR_FAILURES_PER_DAY`].
 pub const FAILURE_DAY: Duration = Duration::from_secs(24 * 60 * 60);
-/// The message of an authenticator code refused because of [`MAX_AUTHENTICATOR_FAILURES_PER_DAY`].
+/// The English wording of [`authenticator_locked`]: an authenticator code refused because of
+/// [`MAX_AUTHENTICATOR_FAILURES_PER_DAY`].
 pub const AUTHENTICATOR_LOCKED: &str = "Too many wrong codes were entered for this account today. \
      Sign in with one of your recovery codes, or try again tomorrow.";
-/// The one message of a code that is not accepted (wrong, reused, expired, malformed).
+/// The English wording of [`invalid_code`]: the one message of a code that is not accepted
+/// (wrong, reused, expired, malformed).
 pub const INVALID_CODE: &str = "This code is not valid.";
-/// The message of a confirmation with no authenticator being set up (or another browser's).
+/// Wrong codes a setup takes before it is void: confirming a new authenticator is guessing a
+/// six-digit code, so it is throttled like a sign-in's second step and ends early (sixteenth
+/// review G11).
+pub const MAX_SETUP_FAILURES: i64 = 5;
+/// The English wording of [`no_setup`]: a confirmation with no authenticator being set up (or
+/// another browser's).
 pub const NO_SETUP: &str = "Start again: no new authenticator is being set up in this browser.";
+
+/// The message of [`AUTHENTICATOR_LOCKED`], shown in the viewer's language.
+pub fn authenticator_locked() -> Message {
+    msg!("auth-code-locked")
+}
+
+/// The message of [`INVALID_CODE`], shown in the viewer's language.
+pub fn invalid_code() -> Message {
+    msg!("auth-code-invalid")
+}
+
+/// The message of [`NO_SETUP`], shown in the viewer's language.
+pub fn no_setup() -> Message {
+    msg!("auth-code-no-setup")
+}
 
 /// The algorithm, digits and period every authenticator app supports.
 const OTPAUTH_PARAMETERS: &str = "algorithm=SHA1&digits=6&period=30";
@@ -208,7 +230,7 @@ impl Secret {
         base32(&self.0)
     }
 
-    /// The `otpauth://totp/…` address authenticator apps read (usually from a QR code).
+    /// The `otpauth://totp/â€¦` address authenticator apps read (usually from a QR code).
     pub fn otpauth_uri(&self, issuer: &str, account: &str) -> String {
         let issuer = percent_encode(issuer);
         format!(
@@ -218,7 +240,7 @@ impl Secret {
         )
     }
 
-    /// The code of time step `step` (RFC 6238 with HMAC-SHA-1, RFC 4226 §5.3 truncation).
+    /// The code of time step `step` (RFC 6238 with HMAC-SHA-1, RFC 4226 Â§5.3 truncation).
     pub fn code_at(&self, step: i64) -> u32 {
         let key = hmac::Key::new(hmac::HMAC_SHA1_FOR_LEGACY_USE_ONLY, &self.0);
         let mac = hmac::sign(&key, &step.to_be_bytes());
@@ -340,13 +362,24 @@ impl TwoStepStatus {
     }
 }
 
-/// An authenticator being set up: its secret (to show) and its binding — a digest of what is
+/// An authenticator being set up: its secret (to show) and its binding â€” a digest of what is
 /// stored for it, which the browser that started it keeps and the confirmation must name, so
 /// no other session of the account confirms it.
 #[derive(Debug, Clone)]
 pub struct TwoStepSetup {
     pub secret: Secret,
     pub binding: String,
+}
+
+/// What [`UserService::check_setup_code`] found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SetupCheck {
+    /// The code confirms the setup.
+    Right,
+    /// A wrong code; `void`: that was one too many, the setup must be dropped.
+    Wrong { void: bool },
+    /// Too many attempts: try again after this long.
+    Throttled { retry_after: Duration },
 }
 
 /// How a second step was proved.
@@ -653,12 +686,12 @@ impl UserService {
             {
                 sealed
             }
-            _ => return Err(Error::invalid("otp", NO_SETUP)),
+            _ => return Err(Error::invalid("otp", no_setup())),
         };
         let secret = key.open(id, &sealed)?;
         let step = secret
             .matching_step(code.trim(), now)
-            .ok_or_else(|| Error::invalid("otp", INVALID_CODE))?;
+            .ok_or_else(|| Error::invalid("otp", invalid_code()))?;
         tx.execute(
             &Query::update()
                 .table(METHODS_TABLE)
@@ -683,6 +716,83 @@ impl UserService {
         end_credentials(&mut tx, id).await?;
         tx.commit().await?;
         Ok(codes)
+    }
+
+    /// Check `code` against the setup the browser holding `binding` started for account `id`,
+    /// under the second-step budget (per account, client address and network), before it is
+    /// confirmed ([`confirm_two_step`](Self::confirm_two_step), which checks it again). Nothing
+    /// is used up. Confirming is guessing a six-digit code: a wrong one is a failed attempt, and
+    /// after [`MAX_SETUP_FAILURES`] the answer says the setup must be dropped (sixteenth review
+    /// G11).
+    pub async fn check_setup_code(
+        &self,
+        id: Uuid,
+        binding: &str,
+        code: &str,
+        key: &TwoStepKey,
+        client_ip: Option<IpAddr>,
+    ) -> Result<SetupCheck> {
+        let account = account_key(id);
+        let limit = self.credential_limit(throttle::TWO_STEP);
+        let network_limit = self.network_limit(throttle::TWO_STEP_NETWORK);
+        let now = Utc::now();
+        let attempt = match throttle::admit_client(
+            &self.db,
+            &limit,
+            &network_limit,
+            &account,
+            client_ip,
+            now,
+        )
+        .await?
+        {
+            ClientAdmission::Admitted(attempt) => attempt,
+            ClientAdmission::Throttled(retry_after) => {
+                return Ok(SetupCheck::Throttled { retry_after });
+            }
+        };
+        let row: Option<(Option<String>, Option<Timestamp>)> = self
+            .db
+            .fetch_optional(
+                &Query::select()
+                    .columns(["pending_secret", "pending_at"])
+                    .from(METHODS_TABLE)
+                    .and_where(Expr::col("user_id").eq(id))
+                    .to_owned(),
+            )
+            .await?;
+        let right = match row {
+            Some((Some(sealed), Some(at)))
+                if binding_of(&sealed) == binding && !expired(at.as_datetime(), now) =>
+            {
+                key.open(id, &sealed)?
+                    .matching_step(code.trim(), now)
+                    .is_some()
+            }
+            _ => return Err(Error::invalid("otp", no_setup())),
+        };
+        if right {
+            attempt
+                .succeeded(&self.db, throttle::TWO_STEP, &account)
+                .await?;
+            return Ok(SetupCheck::Right);
+        }
+        attempt
+            .failed(&self.db, &limit, &network_limit, now)
+            .await?;
+        let setup = throttle::Limit {
+            action: throttle::TWO_STEP_SETUP,
+            max_per_key: i64::MAX,
+            max_per_ip: i64::MAX,
+            window: SETUP_LIFETIME,
+        };
+        throttle::admit(&self.db, &setup, &account, None, now).await?;
+        throttle::prune(&self.db, &setup, now).await?;
+        let failures =
+            throttle::recent(&self.db, setup.action, &account, SETUP_LIFETIME, now).await?;
+        Ok(SetupCheck::Wrong {
+            void: failures >= MAX_SETUP_FAILURES,
+        })
     }
 
     /// Drop the authenticator being set up (the one in force, if any, stays). Raw.
@@ -769,7 +879,7 @@ impl UserService {
     }
 
     /// End the sessions (move the credential epoch) of the active members of `role` who have
-    /// no authenticator in force — every such account for `authenticated` —, when the role is
+    /// no authenticator in force â€” every such account for `authenticated` â€”, when the role is
     /// newly marked as requiring two-step sign-in: their next sign-in sets one up. Raw.
     pub async fn end_sessions_without_two_step(
         &self,
@@ -956,6 +1066,21 @@ impl UserService {
         .await?;
         tx.commit().await?;
         Ok(EnrolmentCode(code))
+    }
+
+    /// Void every enrolment code of account `id` (its address changed: a code mailed or
+    /// issued for the old one proves nothing about the new; sixteenth review G10). Raw.
+    pub async fn void_enrolment_codes(&self, gate: &crate::Authorized, id: Uuid) -> Result<()> {
+        gate.admitted_by(self.mint.as_ref())?;
+        self.db
+            .execute(
+                &Query::delete()
+                    .from_table(ENROLMENT_TABLE)
+                    .and_where(Expr::col("user_id").eq(id))
+                    .to_owned(),
+            )
+            .await
+            .map(drop)
     }
 
     /// Where the account's enrolment code that may still be used came from, if it has one.
@@ -1150,7 +1275,7 @@ impl RoleService {
         if required && role == crate::ANONYMOUS_ROLE {
             return Err(Error::invalid(
                 "two_step_required",
-                "visitors who are not signed in cannot be asked for two-step sign-in",
+                msg!("auth-two-step-anonymous"),
             ));
         }
         let mut statement = Query::delete();
@@ -1233,14 +1358,21 @@ mod tests {
         for offset in [-3, -2, 2, 3] {
             assert_eq!(secret.matching_step(&code(step + offset), now), None);
         }
-        for malformed in ["", "12345", "1234567", "12a456", " 123456", "１２３４５６"] {
+        for malformed in [
+            "",
+            "12345",
+            "1234567",
+            "12a456",
+            " 123456",
+            "ï¼‘ï¼’ï¼“ï¼”ï¼•ï¼–",
+        ] {
             assert_eq!(secret.matching_step(malformed, now), None, "{malformed}");
         }
     }
 
     #[test]
     fn base32_and_the_otpauth_address() {
-        // RFC 4648 §10.
+        // RFC 4648 Â§10.
         for (plain, encoded) in [
             ("", ""),
             ("f", "MY"),

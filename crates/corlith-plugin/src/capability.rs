@@ -9,7 +9,7 @@ use std::fmt;
 use std::net::IpAddr;
 use std::str::FromStr;
 
-use corlith_core::{Error, MachineName, Result};
+use corlith_core::{Error, MachineName, Result, Text, msg};
 use serde::{Deserialize, Serialize};
 
 /// One grantable permission for a plugin to use a host service.
@@ -37,26 +37,27 @@ pub enum Capability {
 
 impl Capability {
     /// Sentence shown on the consent screen when the administrator reviews a plugin.
-    pub fn description(&self) -> String {
+    pub fn description(&self) -> Text {
         match self {
-            Self::Log => "Write messages to the site log.".to_owned(),
-            Self::Kv => "Store and read its own private key/value data.".to_owned(),
+            Self::Log => msg!("plugin-capability-log"),
+            Self::Kv => msg!("plugin-capability-kv"),
             Self::EntityRead(entity_type) => {
-                format!("Read every `{entity_type}` entity, including unpublished ones.")
+                msg!(
+                    "plugin-capability-entity-read",
+                    entity_type = entity_type.as_str()
+                )
             }
             Self::EntityWrite(entity_type) => {
-                format!("Create, change and delete `{entity_type}` entities.")
+                msg!(
+                    "plugin-capability-entity-write",
+                    entity_type = entity_type.as_str()
+                )
             }
-            Self::ConfigRead => "Read its own configuration settings.".to_owned(),
-            Self::HttpFetch(host) => {
-                format!("Send data to and receive data from https://{host}.")
-            }
-            Self::VisitorRead => "See who each visitor is: their account id and roles in the \
-                                  access checks and listings it subscribes to, what they search \
-                                  for and filter by in those listings, and their menu on every \
-                                  page."
-                .to_owned(),
+            Self::ConfigRead => msg!("plugin-capability-config-read"),
+            Self::HttpFetch(host) => msg!("plugin-capability-http-fetch", host = host.to_string()),
+            Self::VisitorRead => msg!("plugin-capability-visitor-read"),
         }
+        .into()
     }
 
     /// Whether the capability lets the plugin change or exfiltrate site data, so the
@@ -90,7 +91,7 @@ impl FromStr for Capability {
         let invalid = |why: &str| {
             Error::invalid(
                 "capabilities",
-                format!("`{value}` is not a valid capability: {why}"),
+                msg!("plugin-capability-invalid", value = value, why = why),
             )
         };
         let mut parts = value.splitn(3, ':');

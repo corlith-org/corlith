@@ -1,4 +1,5 @@
 import { Link } from "@inertiajs/react";
+import { useT } from "../hooks/useMessages";
 import type { LanguageLink } from "../types/contract";
 
 /**
@@ -7,11 +8,12 @@ import type { LanguageLink } from "../types/contract";
  * a language without its own version of the page is still offered (the page falls back).
  */
 export function LanguageSwitcher({ links }: { links: readonly LanguageLink[] }) {
+  const t = useT();
   if (links.length < 2) {
     return null;
   }
   return (
-    <nav aria-label="Languages" className="language-switcher">
+    <nav aria-label={t("ui-languages")} className="language-switcher">
       <ul className="language-switcher__list">
         {links.map((link) => (
           <li key={link.code} className="language-switcher__item">

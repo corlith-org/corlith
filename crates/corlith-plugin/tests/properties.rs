@@ -120,6 +120,7 @@ fn manifest() -> impl Strategy<Value = Manifest> {
                     kind: corlith_plugin::manifest::PackageKind::Plugin,
                     theme: None,
                     id,
+                    catalogues: BTreeMap::new(),
                 }
             },
         )

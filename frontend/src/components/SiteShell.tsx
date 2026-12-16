@@ -1,9 +1,11 @@
 import { Link, router } from "@inertiajs/react";
 import { useRef, type ReactNode } from "react";
+import { useT } from "../hooks/useMessages";
 import { useLayout } from "../hooks/useLayout";
 import { useShared } from "../hooks/useShared";
 import { useTheme, useThemeStyles } from "../hooks/useTheme";
 import { cx } from "../lib/cx";
+import { messageId } from "../lib/messages";
 import { useDocumentLanguage } from "../lib/language";
 import { logout } from "../lib/session";
 import { showsSidebar, wantedStyles } from "../lib/theme";
@@ -15,26 +17,15 @@ import { LanguageSwitcher } from "./LanguageSwitcher";
 import { NavTree } from "./NavTree";
 import { Branding, menuLinks, PieceList } from "./Pieces";
 
-/** User-visible text of the shell, in one place. */
-export const SHELL_TEXT = {
-  skip: "Skip to main content",
-  mainMenu: "Main",
-  footerMenu: "Footer",
-  account: "Account",
-  administration: "Administration",
-  logIn: "Log in",
-  logOut: "Log out",
-  previewing: (theme: string) => `You are previewing the theme ${theme}. Only you see it, in this session.`,
-  endPreview: "End preview",
-  zones: {
-    announcement: "Announcement",
-    feature: "Feature",
-    before_content: "Before content",
-    after_content: "After content",
-    sidebar_start: "Start sidebar",
-    sidebar_end: "End sidebar",
-  } satisfies Partial<Record<ZoneName, string>>,
-};
+/** The message ids of the zones that have a name of their own. */
+const ZONE_LABELS = {
+  announcement: messageId("ui-shell-zone-announcement"),
+  feature: messageId("ui-shell-zone-feature"),
+  before_content: messageId("ui-shell-zone-before-content"),
+  after_content: messageId("ui-shell-zone-after-content"),
+  sidebar_start: messageId("ui-shell-zone-sidebar-start"),
+  sidebar_end: messageId("ui-shell-zone-sidebar-end"),
+} satisfies Partial<Record<ZoneName, string>>;
 
 type Placed = Partial<Record<ZoneName, Piece[]>> | undefined;
 
@@ -57,11 +48,12 @@ function OptionalZone({
   site: string;
   as?: "div" | "aside";
 }) {
+  const t = useT();
   const pieces = placed(all, zone);
   if (!theme.zones.includes(zone) || pieces === undefined || pieces.length === 0) {
     return null;
   }
-  const label = SHELL_TEXT.zones[zone];
+  const label = t(ZONE_LABELS[zone]);
   return Element === "aside" ? (
     <aside className="site-sidebar zone" data-zone={zone} aria-label={label}>
       <PieceList pieces={pieces} site={site} logo={theme.logo} />
@@ -74,15 +66,16 @@ function OptionalZone({
 }
 
 function PreviewNotice({ theme }: { theme: string }) {
+  const t = useT();
   return (
     <div className="preview-notice" role="status">
-      <p>{SHELL_TEXT.previewing(theme)}</p>
+      <p>{t("ui-shell-previewing", { theme })}</p>
       <Button
         onClick={() => {
           router.delete("/admin/themes/preview");
         }}
       >
-        {SHELL_TEXT.endPreview}
+        {t("ui-shell-end-preview")}
       </Button>
     </div>
   );
@@ -95,6 +88,7 @@ function PreviewNotice({ theme }: { theme: string }) {
  * and never on account pages) but supplies no markup and no code.
  */
 export function SiteShell({ kind, children }: { kind: PageKind; children: ReactNode }) {
+  const t = useT();
   const { site, auth, menu, language } = useShared();
   const theme = useTheme();
   const layout = useLayout();
@@ -122,7 +116,7 @@ export function SiteShell({ kind, children }: { kind: PageKind; children: ReactN
       data-arrangement={arrangement}
     >
       <a href="#main" className="skip-link">
-        {SHELL_TEXT.skip}
+        {t("ui-shell-skip")}
       </a>
       {theme.preview && theme.id !== null && <PreviewNotice theme={theme.id} />}
       <OptionalZone theme={theme} all={all} zone="announcement" site={site.name} />
@@ -132,23 +126,23 @@ export function SiteShell({ kind, children }: { kind: PageKind; children: ReactN
         {has("navigation") && (
           <div className="site-navigation" data-zone="navigation">
             {navigation === undefined ? (
-              <NavTree label={SHELL_TEXT.mainMenu} links={menuLinks(layout?.menus, "main")} className="site-navigation__menu" />
+              <NavTree label={t("ui-shell-main-menu")} links={menuLinks(layout?.menus, "main")} className="site-navigation__menu" />
             ) : (
               <PieceList pieces={navigation} site={site.name} logo={theme.logo} />
             )}
           </div>
         )}
         <LanguageSwitcher links={layout?.languages ?? []} />
-        <nav aria-label={SHELL_TEXT.account} className="account-nav">
+        <nav aria-label={t("ui-shell-account")} className="account-nav">
           {auth.user ? (
             <>
-              {menu.length > 0 && <Link href="/admin">{SHELL_TEXT.administration}</Link>}
+              {menu.length > 0 && <Link href="/admin">{t("ui-shell-administration")}</Link>}
               <Button variant="ghost" onClick={logout}>
-                {SHELL_TEXT.logOut}
+                {t("ui-shell-log-out")}
               </Button>
             </>
           ) : (
-            kind !== "account" && <Link href="/login">{SHELL_TEXT.logIn}</Link>
+            kind !== "account" && <Link href="/login">{t("ui-shell-log-in")}</Link>
           )}
         </nav>
       </header>
@@ -168,7 +162,7 @@ export function SiteShell({ kind, children }: { kind: PageKind; children: ReactN
           <PieceList pieces={footer} site={site.name} logo={theme.logo} />
         ) : (
           <>
-            <NavTree label={SHELL_TEXT.footerMenu} links={menuLinks(layout?.menus, "footer")} className="site-footer__menu" />
+            <NavTree label={t("ui-shell-footer-menu")} links={menuLinks(layout?.menus, "footer")} className="site-footer__menu" />
             <p>{site.name}</p>
           </>
         )}

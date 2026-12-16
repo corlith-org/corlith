@@ -84,7 +84,7 @@ impl PathSettings {
         match crate::robots::check(&self.robots) {
             Ok(text) => self.robots = text,
             Err(error) => {
-                errors.add("robots", error.to_string());
+                errors.add("robots", error.message());
             }
         }
         if errors.is_empty() {

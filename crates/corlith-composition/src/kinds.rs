@@ -6,7 +6,7 @@
 
 use std::collections::BTreeSet;
 
-use corlith_core::MachineName;
+use corlith_core::{MachineName, Text, msg};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -62,33 +62,48 @@ impl PartKinds {
 
     /// The settings of `kind` from a field's settings (`null`: the defaults), or why they are
     /// not valid.
-    pub fn options(self, kind: &str, settings: &Value) -> Result<KindOptions, String> {
-        fn parse<S: DeserializeOwned + Default>(settings: &Value) -> Result<S, String> {
-            match settings {
-                Value::Null => Ok(S::default()),
-                other => serde_json::from_value(other.clone())
-                    .map_err(|error| format!("invalid settings: {error}")),
-            }
-        }
+    pub fn options(self, kind: &str, settings: &Value) -> Result<KindOptions, Vec<Text>> {
         let options = match kind {
-            "heading" => KindOptions::Heading(parse(settings)?),
-            "code" => KindOptions::Code(parse(settings)?),
-            "columns" => KindOptions::Columns(parse(settings)?),
-            "table" => KindOptions::Table(parse(settings)?),
-            "embed" => KindOptions::Embed(parse(settings)?),
-            "list" => KindOptions::List(parse(settings)?),
+            "heading" => KindOptions::Heading(parse_options(kind, settings)?),
+            "code" => KindOptions::Code(parse_options(kind, settings)?),
+            "columns" => KindOptions::Columns(parse_options(kind, settings)?),
+            "table" => KindOptions::Table(parse_options(kind, settings)?),
+            "embed" => KindOptions::Embed(parse_options(kind, settings)?),
+            "list" => KindOptions::List(parse_options(kind, settings)?),
             name if self.get(name).is_some() => {
-                let NoSettings {} = parse(settings)?;
+                let NoSettings {} = parse_options(kind, settings)?;
                 KindOptions::Plain
             }
-            other => return Err(format!("`{other}` is not a part kind")),
+            other => {
+                return Err(vec![msg!("composition-kind-unknown", name = other).into()]);
+            }
         };
-        let problems = options.problems();
+        let problems = options.problems(kind);
         if problems.is_empty() {
             Ok(options)
         } else {
-            Err(problems.join("; "))
+            Err(problems)
         }
+    }
+}
+
+/// The settings `S` of the part kind `kind`, or why they are not valid.
+fn parse_options<S: DeserializeOwned + Default>(
+    kind: &str,
+    settings: &Value,
+) -> Result<S, Vec<Text>> {
+    match settings {
+        Value::Null => Ok(S::default()),
+        other => serde_json::from_value(other.clone()).map_err(|error| {
+            vec![
+                msg!(
+                    "composition-kind-settings-invalid",
+                    name = kind,
+                    detail = error.to_string()
+                )
+                .into(),
+            ]
+        }),
     }
 }
 
@@ -110,38 +125,38 @@ pub enum KindOptions {
 }
 
 impl KindOptions {
-    fn problems(&self) -> Vec<String> {
+    fn problems(&self, name: &str) -> Vec<Text> {
         let mut problems = Vec::new();
         match self {
             Self::Heading(options) => {
                 if options.levels.is_empty() {
-                    problems.push("heading: levels must not be empty".to_owned());
+                    problems.push(msg!("composition-kind-heading-empty", name = name).into());
                 }
                 if options.levels.iter().any(|level| !(1..=6).contains(level)) {
-                    problems.push("heading: levels are 1 to 6".to_owned());
+                    problems.push(msg!("composition-kind-heading-range", name = name).into());
                 }
             }
             Self::List(options) => {
                 if !(1..=500).contains(&options.max_items) {
-                    problems.push("list: max_items is 1 to 500".to_owned());
+                    problems.push(msg!("composition-kind-list-max", name = name).into());
                 }
             }
             Self::Columns(options) => {
                 if !(2..=4).contains(&options.max) {
-                    problems.push("columns: max is 2 to 4".to_owned());
+                    problems.push(msg!("composition-kind-columns-max", name = name).into());
                 }
             }
             Self::Table(options) => {
                 if !(1..=200).contains(&options.max_rows) {
-                    problems.push("table: max_rows is 1 to 200".to_owned());
+                    problems.push(msg!("composition-kind-table-rows", name = name).into());
                 }
                 if !(1..=12).contains(&options.max_columns) {
-                    problems.push("table: max_columns is 1 to 12".to_owned());
+                    problems.push(msg!("composition-kind-table-columns", name = name).into());
                 }
             }
             Self::Embed(options) => {
                 if options.types.is_empty() {
-                    problems.push("embed: types must not be empty".to_owned());
+                    problems.push(msg!("composition-kind-embed-empty", name = name).into());
                 }
             }
             Self::Plain | Self::Code(_) => {}

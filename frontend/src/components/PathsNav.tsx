@@ -1,22 +1,25 @@
 import { Link } from "@inertiajs/react";
+import { useT } from "../hooks/useMessages";
+import { messageId } from "../lib/messages";
 import { PATHS_PATTERNS_URL, PATHS_SETTINGS_URL, PATHS_URL, REDIRECTS_URL } from "../lib/routes";
 
 const SECTIONS = [
-  { href: PATHS_URL, label: "Aliases" },
-  { href: PATHS_PATTERNS_URL, label: "Patterns" },
-  { href: PATHS_SETTINGS_URL, label: "Settings" },
-  { href: REDIRECTS_URL, label: "Redirects" },
+  { href: PATHS_URL, label: messageId("admin-paths-nav-aliases") },
+  { href: PATHS_PATTERNS_URL, label: messageId("admin-paths-nav-patterns") },
+  { href: PATHS_SETTINGS_URL, label: messageId("common-settings") },
+  { href: REDIRECTS_URL, label: messageId("admin-paths-nav-redirects") },
 ] as const;
 
 /** Links between the address administration pages; the current one is marked. */
 export function PathsNav({ current }: { current: (typeof SECTIONS)[number]["href"] }) {
+  const t = useT();
   return (
-    <nav aria-label="Addresses" className="subnav">
+    <nav aria-label={t("admin-paths-nav")} className="subnav">
       <ul className="subnav__list">
         {SECTIONS.map((section) => (
           <li key={section.href}>
             <Link href={section.href} aria-current={section.href === current ? "page" : undefined}>
-              {section.label}
+              {t(section.label)}
             </Link>
           </li>
         ))}

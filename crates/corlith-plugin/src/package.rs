@@ -20,7 +20,7 @@ use std::collections::BTreeMap;
 use std::io::Read;
 use std::path::Path;
 
-use corlith_core::{Error, Result};
+use corlith_core::{Error, Result, msg};
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use flate2::Compression;
 use flate2::write::GzEncoder;
@@ -327,6 +327,35 @@ impl Package {
 
     pub fn manifest_bytes(&self) -> &[u8] {
         &self.manifest_bytes
+    }
+
+    /// The package's interface catalogues (`[catalogues]` of the manifest), `(language, source)`,
+    /// each checked as hostile input by `corlith_i18n::check_package`: the package limits, ids
+    /// under `pkg-<id>-`, plain text, references only to its own messages, bounded expansion.
+    pub fn catalogues(&self) -> Result<Vec<(String, String)>> {
+        let mut catalogues = Vec::new();
+        for (language, path) in &self.manifest.catalogues {
+            let Some(bytes) = self.assets.get(path) else {
+                return Err(invalid(format!(
+                    "the catalogue `{path}` ({language}) is not among the package's assets"
+                )));
+            };
+            let source = std::str::from_utf8(bytes)
+                .map_err(|_| invalid(format!("the catalogue `{path}` is not UTF-8 text")))?;
+            if let Err(problems) = corlith_i18n::check_package(self.manifest.id.as_str(), source) {
+                let shown: Vec<String> = problems
+                    .iter()
+                    .take(5)
+                    .map(|problem| corlith_core::Text::from(problem.clone()).to_string())
+                    .collect();
+                return Err(invalid(format!(
+                    "the catalogue `{path}` ({language}) was refused: {}",
+                    shown.join("; ")
+                )));
+            }
+            catalogues.push((language.clone(), source.to_owned()));
+        }
+        Ok(catalogues)
     }
 
     /// The WebAssembly component (empty for a theme package).
@@ -784,7 +813,7 @@ pub fn generate_keypair() -> (SigningKey, String) {
 pub fn signing_key_from_hex(hex_key: &str) -> Result<SigningKey> {
     decode_fixed::<32>(hex_key.trim())
         .map(|bytes| SigningKey::from_bytes(&bytes))
-        .ok_or_else(|| Error::invalid("key", "expected 64 hex characters"))
+        .ok_or_else(|| Error::invalid("key", msg!("plugin-key-hex-expected")))
 }
 
 /// Pack an unpacked plugin directory into unsigned `.tar.gz` bytes (any `plugin.sig` in
@@ -909,6 +938,8 @@ impl Files {
         package.attestation = attestation;
         package.set_sbom(self.sbom)?;
         package.signature = signature;
+        // A package's catalogues are untrusted text: checked as such before it goes anywhere.
+        package.catalogues()?;
         Ok(package)
     }
 }
@@ -940,7 +971,7 @@ fn decode_fixed<const N: usize>(hex_text: &str) -> Option<[u8; N]> {
     hex::decode(hex_text).ok()?.try_into().ok()
 }
 
-fn invalid(message: impl Into<String>) -> Error {
+fn invalid(message: impl Into<corlith_core::Text>) -> Error {
     Error::invalid("package", message)
 }
 
@@ -1253,6 +1284,74 @@ mod tests {
             assert!(package.insert_asset(bad, Vec::new()).is_err(), "{bad}");
         }
         assert_eq!(package.asset_digests().len(), 2);
+    }
+
+    /// A package's catalogue is hostile input: one that is oversized, nests placeables deeply,
+    /// refers in a cycle or expands without bound, holds markup or hides text with bidi or
+    /// invisible characters refuses the whole package when it is read, before it goes anywhere.
+    #[test]
+    fn hostile_catalogues_refuse_the_package() {
+        let manifest = format!("{MANIFEST}\n[catalogues]\nfr = \"locales/fr.ftl\"\n");
+        let with_catalogue = |source: &str| -> Result<Package> {
+            let entries = [
+                Raw {
+                    path: MANIFEST_FILE.as_bytes(),
+                    kind: tar::EntryType::Regular,
+                    data: manifest.as_bytes(),
+                    size: None,
+                    link: None,
+                },
+                raw(COMPONENT_FILE, b"\0asm"),
+                Raw {
+                    path: b"assets/locales/fr.ftl",
+                    kind: tar::EntryType::Regular,
+                    data: source.as_bytes(),
+                    size: None,
+                    link: None,
+                },
+            ];
+            Package::from_archive(&craft(&entries))
+        };
+        let clean = with_catalogue("pkg-demo-hello = Bonjour\n").expect("a clean catalogue");
+        assert_eq!(clean.catalogues().expect("checked").len(), 1);
+        let mut bomb = format!("pkg-demo-l0 = {}\n", "x".repeat(100));
+        for level in 1..=12 {
+            bomb.push_str(&format!(
+                "pkg-demo-l{level} = {{ pkg-demo-l{} }}{{ pkg-demo-l{} }}\n",
+                level - 1,
+                level - 1
+            ));
+        }
+        for (what, source) in [
+            // Over the size limit in entries each within every other limit.
+            (
+                "oversized",
+                (0..=corlith_i18n::Limits::PACKAGE.max_bytes / 1900)
+                    .map(|index| format!("pkg-demo-a{index} = {}\n", "x".repeat(1900)))
+                    .collect(),
+            ),
+            (
+                "deep",
+                format!("pkg-demo-a = {}x{}\n", "{".repeat(64), "}".repeat(64)),
+            ),
+            (
+                "cycle",
+                "pkg-demo-a = { pkg-demo-b }\npkg-demo-b = { pkg-demo-a }\n".to_owned(),
+            ),
+            ("expansion", bomb),
+            (
+                "markup",
+                "pkg-demo-a = <img src=x onerror=alert(1)>\n".to_owned(),
+            ),
+            ("bidi", "pkg-demo-a = invoice\u{202e}fdp.exe\n".to_owned()),
+            ("invisible", "pkg-demo-a = pay\u{200b}pal\n".to_owned()),
+        ] {
+            let error = with_catalogue(&source).expect_err(what);
+            assert!(
+                error.to_string().contains("locales/fr.ftl"),
+                "{what}: {error}"
+            );
+        }
     }
 
     #[test]

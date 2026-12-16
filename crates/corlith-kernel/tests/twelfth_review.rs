@@ -485,7 +485,7 @@ async fn c2_every_item_of_a_multi_valued_composition_gets_the_author_checks(db: 
         .await;
     assert!(
         matches!(&created, Err(Error::Validation(errors))
-            if errors.get("fields.body").contains(&"must reference an existing `content` entity".to_owned())),
+            if errors.get("fields.body").iter().any(|m| m == "must reference an existing `content` entity")),
         "C2: an unviewable item was embedded through a list value: {created:?}"
     );
     // Without the field's format permission, no item may be written either.

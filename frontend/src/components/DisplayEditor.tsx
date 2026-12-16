@@ -1,4 +1,5 @@
 import { useState, type ReactNode } from "react";
+import { useT } from "../hooks/useMessages";
 import { moveItem, removeItem, replaceItem } from "../lib/array";
 import { toMachineName } from "../lib/format";
 import type { DisplaySection } from "../types/contract";
@@ -31,6 +32,7 @@ export interface ArrangedListProps<T extends { field: string }> {
  * up / move down / hide buttons, and the hidden fields with a button to show each again.
  */
 export function ArrangedList<T extends { field: string }>({ components, hidden, onChange, labelOf, revive, row, locked, errorsOf, announce }: ArrangedListProps<T>) {
+  const t = useT();
   return (
     <>
       <ol className="value-list arranged-list">
@@ -53,15 +55,15 @@ export function ArrangedList<T extends { field: string }>({ components, hidden, 
                 itemLabel={label}
                 onMove={(from, to) => {
                   onChange(moveItem(components, from, to), hidden);
-                  announce(`${label} moved to position ${String(to + 1)} of ${String(components.length)}.`);
+                  announce(t("admin-display-moved", { label, position: to + 1, count: components.length }));
                 }}
                 onRemove={() => {
                   if (fixed) {
-                    announce(`${label} is required and cannot be hidden.`);
+                    announce(t("admin-display-locked", { label }));
                     return;
                   }
                   onChange(removeItem(components, index), [...hidden, component.field]);
-                  announce(`${label} hidden.`);
+                  announce(t("admin-display-hidden-announce", { label }));
                 }}
               />
             </li>
@@ -70,23 +72,23 @@ export function ArrangedList<T extends { field: string }>({ components, hidden, 
       </ol>
       {hidden.length > 0 && (
         <>
-          <h3>Hidden</h3>
+          <h3>{t("admin-display-hidden")}</h3>
           <ul className="arranged-list__hidden">
             {hidden.map((field) => (
               <li key={field}>
                 {labelOf(field)}{" "}
                 <Button
                   variant="secondary"
-                  aria-label={`Show ${labelOf(field)}`}
+                  aria-label={t("admin-display-show", { label: labelOf(field) })}
                   onClick={() => {
                     onChange(
                       [...components, revive(field)],
                       hidden.filter((name) => name !== field),
                     );
-                    announce(`${labelOf(field)} shown, at the end.`);
+                    announce(t("admin-display-shown", { label: labelOf(field) }));
                   }}
                 >
-                  Show
+                  {t("common-show")}
                 </Button>
               </li>
             ))}
@@ -105,17 +107,18 @@ export interface SectionsEditorProps {
 
 /** The sections (labelled groups) a document's components can be put in. */
 export function SectionsEditor({ sections, onChange, errorsOf }: SectionsEditorProps) {
+  const t = useT();
   const [label, setLabel] = useState("");
   const name = toMachineName(label);
   return (
     <div className="sections-editor">
       {sections.length === 0 ? (
-        <p className="empty-state">No sections: every field is shown on its own.</p>
+        <p className="empty-state">{t("admin-display-no-sections")}</p>
       ) : (
         <ul className="value-list">
           {sections.map((section, index) => (
             <li key={section.name} className="value-list__item">
-              <Field id={`section-${section.name}`} label={`Section ${section.name}`} errors={errorsOf(`sections.${section.name}.label`)}>
+              <Field id={`section-${section.name}`} label={t("admin-display-section-name", { name: section.name })} errors={errorsOf(`sections.${section.name}.label`)}>
                 {(control) => (
                   <TextInput
                     {...control}
@@ -128,18 +131,18 @@ export function SectionsEditor({ sections, onChange, errorsOf }: SectionsEditorP
               </Field>
               <Button
                 variant="ghost"
-                aria-label={`Remove section ${section.label}`}
+                aria-label={t("admin-display-remove-section", { label: section.label })}
                 onClick={() => {
                   onChange(removeItem(sections, index));
                 }}
               >
-                Remove
+                {t("common-remove")}
               </Button>
             </li>
           ))}
         </ul>
       )}
-      <Field id="new-section" label="New section">
+      <Field id="new-section" label={t("admin-display-new-section")}>
         {(control) => <TextInput {...control} value={label} onValueChange={setLabel} />}
       </Field>
       <Button
@@ -149,7 +152,7 @@ export function SectionsEditor({ sections, onChange, errorsOf }: SectionsEditorP
           setLabel("");
         }}
       >
-        Add section
+        {t("admin-display-add-section")}
       </Button>
     </div>
   );

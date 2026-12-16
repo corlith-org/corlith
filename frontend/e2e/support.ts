@@ -51,12 +51,40 @@ export function unique(prefix: string): string {
   return `${prefix}_${Date.now().toString(36)}${Math.floor(Math.random() * 1000).toString(36)}`;
 }
 
-export async function login(page: Page, identifier = ADMIN_USER, password = ADMIN_PASSWORD): Promise<void> {
+/**
+ * Sign in and, unless `{ stepUp: false }`, confirm it is the account straight away, so the
+ * spec's privileged changes are not interrupted by the "Confirm it is you" dialog.
+ */
+export async function login(
+  page: Page,
+  identifier = ADMIN_USER,
+  password = ADMIN_PASSWORD,
+  { stepUp: withStepUp = true }: { stepUp?: boolean } = {},
+): Promise<void> {
   await page.goto("/login");
   await page.getByLabel("Username or email").fill(identifier);
   await page.getByLabel("Password", { exact: true }).fill(password);
   await page.getByRole("button", { name: "Log in" }).click();
   await expect(page).not.toHaveURL(/\/login$/);
+  if (withStepUp && !new URL(page.url()).pathname.startsWith("/login")) {
+    await stepUp(page, password);
+  }
+}
+
+/**
+ * Confirm it is the signed-in account (its password again), as the admin asks in its
+ * "Confirm it is you" dialog before privileged changes (sixteenth review G4): for ten minutes
+ * the session may then create and change people, roles and grants.
+ */
+export async function stepUp(page: Page, password = ADMIN_PASSWORD): Promise<void> {
+  const cookie = (await page.context().cookies()).find((item) => item.name === "XSRF-TOKEN");
+  // Back to the current page, as the dialog is: that page shows (and so uses up) the
+  // "Confirmed" message, which would otherwise greet the spec's next page.
+  const response = await page.request.post("/admin/account/step-up", {
+    data: { password },
+    headers: { "X-XSRF-TOKEN": decodeURIComponent(cookie?.value ?? ""), Referer: page.url() },
+  });
+  expect(response.ok()).toBe(true);
 }
 
 export async function logout(page: Page): Promise<void> {

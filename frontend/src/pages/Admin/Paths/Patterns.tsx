@@ -5,12 +5,14 @@ import { TextInput } from "../../../components/inputs";
 import { PageHeader } from "../../../components/PageHeader";
 import { PathsNav } from "../../../components/PathsNav";
 import { useAppForm } from "../../../hooks/useAppForm";
+import { useT } from "../../../hooks/useMessages";
 import { PATHS_PATTERNS_URL, pathPatternUrl } from "../../../lib/routes";
 import type { PathPatternRow, PathsPatternsProps } from "../../../types/contract";
 
 type PatternPayload = Pick<PathPatternRow, "alias" | "title" | "description">;
 
 function PatternForm({ bundle, tokenHelp }: { bundle: PathPatternRow; tokenHelp: string }) {
+  const t = useT();
   const form = useAppForm<PatternPayload>({ alias: bundle.alias, title: bundle.title, description: bundle.description });
   // Errors are keyed by the field name, the same on every form of the page: show them only
   // under the form that was submitted.
@@ -35,14 +37,14 @@ function PatternForm({ bundle, tokenHelp }: { bundle: PathPatternRow; tokenHelp:
     </Field>
   );
   return (
-    <form className="card form" aria-label={`Patterns for ${bundle.label}`} onSubmit={onSubmit}>
+    <form className="card form" aria-label={t("admin-paths-patterns-for", { label: bundle.label })} onSubmit={onSubmit}>
       <h2>{bundle.label}</h2>
-      {text("alias", "Address pattern", tokenHelp)}
-      {text("title", "Page title pattern")}
-      {text("description", "Description pattern")}
+      {text("alias", t("admin-paths-pattern-alias"), tokenHelp)}
+      {text("title", t("admin-paths-pattern-title"))}
+      {text("description", t("admin-paths-pattern-description"))}
       <div className="form__actions">
         <Button type="submit" variant="primary" disabled={form.processing}>
-          Save
+          {t("common-save")}
         </Button>
       </div>
     </form>
@@ -51,17 +53,18 @@ function PatternForm({ bundle, tokenHelp }: { bundle: PathPatternRow; tokenHelp:
 
 /** How the address, page title and description of each content type are generated. */
 export default function PathsPatterns({ bundles, tokens }: PathsPatternsProps) {
-  const tokenHelp = tokens.length === 0 ? "" : `Tokens: ${tokens.map((token) => `{${token.name}}`).join(" ")}`;
+  const t = useT();
+  const tokenHelp = tokens.length === 0 ? "" : t("admin-paths-tokens-help", { tokens: tokens.map((token) => `{${token.name}}`).join(" ") });
   return (
     <>
       <PageHeader
-        title="Address patterns"
-        description="A pattern is text with tokens in braces. Leave a pattern empty for none. Generated addresses follow the pattern when content is saved."
+        title={t("admin-paths-patterns-title")}
+        description={t("admin-paths-patterns-description")}
       />
       <PathsNav current={PATHS_PATTERNS_URL} />
-      <h2>Tokens</h2>
+      <h2>{t("admin-paths-tokens")}</h2>
       {tokens.length === 0 ? (
-        <p>No tokens are available.</p>
+        <p>{t("admin-paths-no-tokens")}</p>
       ) : (
         <dl className="key-value">
           {tokens.map((token) => (
@@ -74,7 +77,7 @@ export default function PathsPatterns({ bundles, tokens }: PathsPatternsProps) {
           ))}
         </dl>
       )}
-      {bundles.length === 0 ? <p className="empty-state">There are no content types.</p> : null}
+      {bundles.length === 0 ? <p className="empty-state">{t("admin-paths-no-types")}</p> : null}
       {bundles.map((bundle) => (
         <PatternForm key={bundle.name} bundle={bundle} tokenHelp={tokenHelp} />
       ))}

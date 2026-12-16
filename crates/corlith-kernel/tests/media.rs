@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use axum::http::{HeaderMap, Method};
 use corlith_auth::{ANONYMOUS_ROLE, AUTHENTICATED_ROLE, NewRole, NewUser, Principal, User};
-use corlith_core::{Error, HookBus, MachineName, Settings, handler_fn};
+use corlith_core::{Error, HookBus, MachineName, Settings, Text, handler_fn, msg};
 use corlith_db::Db;
 use corlith_entity::{Bundle, FieldDefinition, FormattedText};
 use corlith_jobs::JobFilter;
@@ -18,8 +18,7 @@ use corlith_jobs::testing::InlineRunner;
 use corlith_kernel::governance::{self, Actor, AuditQuery, audit_log};
 use corlith_kernel::jobs::Job;
 use corlith_kernel::media::{
-    self, DELETE_ACTION, MEDIA_ADMINISTER, MEDIA_UPLOAD, NewUpload, TRUSTED_ROLES_ONLY_REASON,
-    UPLOAD_ACTION,
+    self, DELETE_ACTION, MEDIA_ADMINISTER, MEDIA_UPLOAD, NewUpload, UPLOAD_ACTION,
 };
 use corlith_kernel::{App, AppBuilder, AppContext, EntityEdit};
 use corlith_media::admission::UPLOADER_BUSY;
@@ -253,7 +252,8 @@ async fn uploading_is_for_trusted_roles_only(db: Db) {
                 .expect_err("refused");
             let message = field_errors(&refused, "permissions");
             assert!(
-                message.contains(TRUSTED_ROLES_ONLY_REASON)
+                message
+                    .contains(&Text::from(msg!("kernel-governance-trusted-roles-only")).current())
                     || message.contains(governance::ANONYMOUS_RESTRICTED),
                 "{role}/{id}: {message}"
             );

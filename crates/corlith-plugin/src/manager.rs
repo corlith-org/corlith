@@ -64,7 +64,7 @@ use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use corlith_core::settings::PluginSettings;
 use corlith_core::{
-    Error, HookBus, HookHandler, MachineName, Permission, PermissionRegistry, Result,
+    Error, HookBus, HookHandler, MachineName, Permission, PermissionRegistry, Result, Text, msg,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -744,7 +744,7 @@ pub struct PluginReview {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct CapabilityReview {
     pub capability: Capability,
-    pub description: String,
+    pub description: Text,
     pub sensitive: bool,
 }
 
@@ -1393,7 +1393,7 @@ impl PluginManager {
     pub async fn revoke_key(&self, key: &str, reason: &str) -> Result<Vec<MachineName>> {
         let key = key.trim().to_ascii_lowercase();
         if key.len() != 64 || !key.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-            return Err(Error::invalid("key", "a publisher key is 64 hex digits"));
+            return Err(Error::invalid("key", msg!("plugin-key-hex-digits")));
         }
         let mut state = self.state.lock().await;
         let mut next = state.clone();
@@ -4150,6 +4150,49 @@ impl PluginManager {
         })
     }
 
+    /// The interface catalogues of the running version of package `id` (`(language, source)`,
+    /// its manifest's `[catalogues]`), read from its installed files, checked against the
+    /// digests recorded at install and checked again as catalogues (`corlith_i18n`). Empty
+    /// while it is not running.
+    pub async fn running_catalogues(&self, id: &MachineName) -> Result<Vec<(String, String)>> {
+        let Ok(plugin) = self.active_plugin(id) else {
+            return Ok(Vec::new());
+        };
+        let version = plugin.manifest.version.clone();
+        let dir = self.version_dir(id, &version).join(ASSETS_DIR);
+        let limit = ArchiveLimits::default().max_file_bytes;
+        let mut catalogues = Vec::new();
+        for (language, path) in &plugin.manifest.catalogues {
+            let Some(digest) = plugin.assets.get(path) else {
+                return Err(Error::plugin(format!(
+                    "catalogue `{path}` of `{id}` {version} is not among its recorded files"
+                )));
+            };
+            let mut body = Vec::new();
+            tokio::fs::File::open(dir.join(path))
+                .await
+                .map_err(Error::storage)?
+                .take(limit + 1)
+                .read_to_end(&mut body)
+                .await
+                .map_err(Error::storage)?;
+            if Sha256::digest(&body).as_slice() != digest.as_slice() {
+                return Err(Error::plugin(format!(
+                    "file `{path}` of `{id}` {version} was modified after installation"
+                )));
+            }
+            let source = String::from_utf8(body)
+                .map_err(|_| Error::plugin(format!("catalogue `{path}` of `{id}` is not UTF-8")))?;
+            corlith_i18n::check_package(id.as_str(), &source).map_err(|problems| {
+                Error::plugin(format!(
+                    "catalogue `{path}` of `{id}` was refused: {problems:?}"
+                ))
+            })?;
+            catalogues.push((language.clone(), source));
+        }
+        Ok(catalogues)
+    }
+
     /// The effective value of every declared setting of plugin `id` (see
     /// [`crate::config`]).
     pub async fn config(&self, id: &MachineName) -> Result<BTreeMap<MachineName, Option<Value>>> {
@@ -4550,7 +4593,7 @@ impl PluginManager {
             if !self.services.permissions.contains(permission) {
                 return Err(Error::invalid(
                     "routes",
-                    format!("route permission `{permission}` does not exist"),
+                    msg!("plugin-route-permission-missing", id = permission),
                 ));
             }
         }
@@ -5241,6 +5284,7 @@ impl PluginManager {
             security_critical: false,
             kind: crate::manifest::PackageKind::Plugin,
             theme: None,
+            catalogues: BTreeMap::new(),
         };
         let mut described = self.describe(record, manifest);
         described.error = Some(format!("installed files cannot be read: {error}"));
@@ -5349,7 +5393,10 @@ fn check_grant(manifest: &Manifest, granted: &BTreeSet<Capability>) -> Result<()
     if !unrequested.is_empty() {
         return Err(Error::invalid(
             "granted",
-            format!("not requested by the plugin: {}", unrequested.join(", ")),
+            msg!(
+                "plugin-grant-unrequested",
+                capabilities = unrequested.join(", ")
+            ),
         ));
     }
     let missing: Vec<String> = requested
@@ -5359,10 +5406,7 @@ fn check_grant(manifest: &Manifest, granted: &BTreeSet<Capability>) -> Result<()
     if !missing.is_empty() {
         return Err(Error::invalid(
             "granted",
-            format!(
-                "the plugin requires these capabilities and cannot start without them: {}",
-                missing.join(", ")
-            ),
+            msg!("plugin-grant-missing", capabilities = missing.join(", ")),
         ));
     }
     Ok(())
@@ -5382,11 +5426,11 @@ fn check_interface(compiled: &CompiledPlugin, manifest: &Manifest) -> Result<()>
     if compiled.interface() != declared {
         return Err(Error::invalid(
             "api_version",
-            format!(
-                "plugin.toml declares api_version {} ({declared}), but the component was built \
-                 against {}",
-                manifest.api_version,
-                compiled.interface()
+            msg!(
+                "plugin-interface-mismatch",
+                api_version = manifest.api_version.as_str(),
+                declared = declared.to_string(),
+                built = compiled.interface().to_string()
             ),
         ));
     }

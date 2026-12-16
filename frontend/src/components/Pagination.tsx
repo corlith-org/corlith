@@ -1,4 +1,5 @@
 import { Link } from "@inertiajs/react";
+import { useT } from "../hooks/useMessages";
 import { buildUrl, type QueryValue } from "../lib/url";
 
 export interface PaginationProps {
@@ -12,6 +13,7 @@ export interface PaginationProps {
 
 /** Offset-based pagination links that keep the active filters. */
 export function Pagination({ total, limit, offset, path, query = {} }: PaginationProps) {
+  const t = useT();
   if (total === 0) {
     return null;
   }
@@ -24,34 +26,34 @@ export function Pagination({ total, limit, offset, path, query = {} }: Paginatio
   const previous = offset > 0 ? Math.max(0, offset - size) : null;
   const next = offset + size < total ? offset + size : null;
   return (
-    <nav className="pagination" aria-label="Pagination">
+    <nav className="pagination" aria-label={t("ui-pagination")}>
       <p className="pagination__summary">
-        Showing {first}–{last} of {total}
+        {t("ui-pagination-showing", { first, last, total })}
       </p>
       {pages > 1 && (
         <ul className="pagination__links">
           <li>
             {previous === null ? (
               <span className="btn btn--ghost" aria-disabled="true">
-                Previous
+                {t("common-previous")}
               </span>
             ) : (
               <Link className="btn btn--ghost" href={href(previous)} rel="prev">
-                Previous
+                {t("common-previous")}
               </Link>
             )}
           </li>
           <li aria-current="page" className="pagination__page">
-            Page {page} of {pages}
+            {t("ui-pagination-page", { page, pages })}
           </li>
           <li>
             {next === null ? (
               <span className="btn btn--ghost" aria-disabled="true">
-                Next
+                {t("common-next")}
               </span>
             ) : (
               <Link className="btn btn--ghost" href={href(next)} rel="next">
-                Next
+                {t("common-next")}
               </Link>
             )}
           </li>

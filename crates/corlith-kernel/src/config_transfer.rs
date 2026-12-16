@@ -22,6 +22,7 @@
 //! | `stage_set.*` | `stages.administer` | a stage set of a fixed shape (stages, a starting stage that is not live, moves between existing stages, bounded); against the content types it covers (imported or stored; each covered by one set) and the items in the database: no stage in use removed or made live or not live, no content type with pending versions taken out (`crate::stages::config::check_import`) |
 //! | `listing.*` | `listings.administer` | a listing of a fixed shape (bounded criteria, typed values, allow-listed visitor filters); against the bundles it covers (imported or stored) and the presentation it names; a page path no alias, redirect, reserved prefix or other listing holds (`crate::listings::check_import`) |
 //! | `search.settings` | `search.administer` | the search settings (searched types of `content` and `term`, bounded); against the bundles they name (imported or stored): fields that exist and hold text (`crate::search::check_import`) |
+//! | `config_translation.<language key>.<original>` | `language.<language key>.translate_configuration` | an overlay of `{ texts }` (`corlith_entity::config_translation`): a language the site will have (not the site language), an original that will exist, only the keys its schema marks, plain text fit for each, formats the importer may use (`crate::language::configuration::check_import`); an export holds only what its original still marks |
 //! | `system.module.*` | site-local: never exported, imported or deleted by an import | — |
 //!
 //! Documents of no registered namespace are neither exported nor imported, and an import
@@ -56,7 +57,7 @@ use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::Path;
 
-use corlith_core::{Error, Result};
+use corlith_core::{Error, Message, Result, msg};
 use corlith_entity::{REDACTED, validate_config_name};
 use corlith_plugin::ArchiveLimits;
 use corlith_plugin::archive::{ArchivePolicy, read_tar_gz};
@@ -66,7 +67,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use crate::context::AppContext;
-use crate::governance::{Actor, Authority};
+use crate::governance::{Actor, Authority, said};
 
 /// File name offered for the download.
 pub const ARCHIVE_FILE_NAME: &str = "configuration.tar.gz";
@@ -93,6 +94,9 @@ pub enum Owner {
     Permission(&'static str),
     /// Describes this installation: never exported, imported or deleted by an import.
     SiteLocal,
+    /// Overlays of configuration translation: each language's are administered by the holders
+    /// of that language's `language.<key>.translate_configuration`.
+    PerLanguage,
 }
 
 /// A configuration namespace: the documents named `prefix` (when `exact`) or starting
@@ -194,6 +198,12 @@ pub const NAMESPACES: &[Namespace] = &[
         exact: true,
         owner: Owner::Permission(crate::search::SEARCH_ADMINISTER),
     },
+    // Configuration translation: the overlays of each language.
+    Namespace {
+        prefix: corlith_entity::OVERLAY_PREFIX,
+        exact: false,
+        owner: Owner::PerLanguage,
+    },
 ];
 
 /// The namespace document `name` belongs to, if any.
@@ -216,11 +226,36 @@ pub fn is_site_local(name: &str) -> bool {
 pub(crate) fn administers(authority: &Authority, name: &str) -> bool {
     match namespace(name).map(|namespace| namespace.owner) {
         Some(Owner::Permission(permission)) => authority.holds(permission),
+        Some(Owner::PerLanguage) => crate::language::configuration::document_permission(name)
+            .is_some_and(|permission| authority.holds(&permission)),
         Some(Owner::SiteLocal) | None => false,
     }
 }
 
-fn invalid(message: impl Into<String>) -> Error {
+/// "`name`: no registered schema" (a document this site does not import).
+fn not_imported(name: &str) -> Message {
+    msg!("kernel-config-not-imported", name = name)
+}
+
+/// Importing document `name` needs `permission`.
+fn import_needs(name: &str, permission: &str) -> Message {
+    msg!(
+        "kernel-config-import-needs",
+        name = name,
+        permission = permission
+    )
+}
+
+/// What is wrong with document `name`.
+fn document_problem(name: &str, problem: &str) -> Message {
+    msg!(
+        "kernel-config-document-problem",
+        name = name,
+        problem = problem
+    )
+}
+
+fn invalid(message: impl Into<corlith_core::Text>) -> Error {
     Error::invalid(FIELD, message)
 }
 
@@ -263,7 +298,7 @@ pub fn archive_limits() -> ArchiveLimits {
 /// Check and read an uploaded archive (see the module documentation).
 pub fn read_archive(bytes: &[u8]) -> Result<ConfigArchive> {
     if bytes.is_empty() {
-        return Err(invalid("choose a configuration archive to upload"));
+        return Err(invalid(msg!("kernel-config-choose-archive")));
     }
     let policy = ArchivePolicy::new(FIELD, archive_limits()).files_only();
     let contents = read_tar_gz(bytes, &policy, |path, _kind| {
@@ -294,19 +329,30 @@ pub fn read_archive(bytes: &[u8]) -> Result<ConfigArchive> {
 pub async fn export_documents(ctx: &AppContext, actor: &Actor) -> Result<BTreeMap<String, Value>> {
     let authority = crate::governance::authority_now(ctx, actor).await?;
     let reveal = actor.is_operator();
-    Ok(ctx
-        .config
-        .list("")
-        .await?
+    let stored = ctx.config.list("").await?;
+    // Overlays are held to their originals as stored (every original, also one the actor
+    // does not export), so what an export holds imports again.
+    let mut overlays: BTreeMap<String, Value> = stored
+        .iter()
+        .filter(|(name, _)| {
+            !name.starts_with(corlith_entity::OVERLAY_PREFIX) || administers(&authority, name)
+        })
+        .map(|(name, value)| (name.clone(), value.clone()))
+        .collect();
+    let languages = ctx.languages.settings().await?;
+    crate::language::configuration::prune_export(&ctx.config, &languages, &mut overlays);
+    Ok(stored
         .into_iter()
         .filter(|(name, _)| administers(&authority, name))
-        .map(|(name, value)| {
-            let value = if ctx.config.is_secret(&name) && !reveal {
+        .filter_map(|(name, value)| {
+            let value = if name.starts_with(corlith_entity::OVERLAY_PREFIX) {
+                overlays.get(&name)?.clone()
+            } else if ctx.config.is_secret(&name) && !reveal {
                 Value::String(REDACTED.to_owned())
             } else {
                 value
             };
-            (name, value)
+            Some((name, value))
         })
         .collect())
 }
@@ -378,7 +424,11 @@ impl Documents {
                 Ok(value) => {
                     documents.insert(name.clone(), value);
                 }
-                Err(error) => problems.push(format!("{name}: invalid YAML: {error}")),
+                Err(error) => problems.push(said(msg!(
+                    "kernel-config-invalid-yaml",
+                    name = name,
+                    error = error.to_string()
+                ))),
             }
         }
         if problems.is_empty() {
@@ -411,7 +461,11 @@ impl Documents {
                 Ok(value) => {
                     documents.insert(name.to_owned(), value);
                 }
-                Err(error) => problems.push(format!("{name}: invalid YAML: {error}")),
+                Err(error) => problems.push(said(msg!(
+                    "kernel-config-invalid-yaml",
+                    name = name,
+                    error = error.to_string()
+                ))),
             }
         }
         if problems.is_empty() {
@@ -433,18 +487,23 @@ pub(crate) fn check_namespaces(authority: &Authority, documents: &Documents) -> 
     let mut invalid_names = Vec::new();
     for name in documents.0.keys() {
         match namespace(name).map(|namespace| namespace.owner) {
-            None => invalid_names.push(format!(
-                "{name}: not configuration this site imports (no registered schema)"
-            )),
-            Some(Owner::SiteLocal) => invalid_names.push(format!(
-                "{name}: describes the installation it came from and cannot be imported"
-            )),
+            None => invalid_names.push(said(not_imported(name))),
+            Some(Owner::SiteLocal) => {
+                invalid_names.push(said(msg!("kernel-config-site-local", name = name.as_str())))
+            }
             Some(Owner::Permission(permission)) if !authority.holds(permission) => {
-                return Err(Error::access_denied(format!(
-                    "importing `{name}` needs the permission `{permission}`"
-                )));
+                return Err(Error::access_denied(said(import_needs(name, permission))));
             }
             Some(Owner::Permission(_)) => {}
+            Some(Owner::PerLanguage) => {
+                match crate::language::configuration::document_permission(name) {
+                    Some(permission) if !authority.holds(&permission) => {
+                        return Err(Error::access_denied(said(import_needs(name, &permission))));
+                    }
+                    Some(_) => {}
+                    None => invalid_names.push(said(not_imported(name))),
+                }
+            }
         }
     }
     if invalid_names.is_empty() {
@@ -466,9 +525,10 @@ pub(crate) fn restore_secrets(
         if ctx.config.is_secret(name) && value.as_str() == Some(REDACTED) {
             match stored.get(name) {
                 Some(current) => *value = current.clone(),
-                None => missing.push(format!(
-                    "{name}: the secret was redacted and is not set here"
-                )),
+                None => missing.push(said(msg!(
+                    "kernel-config-secret-redacted",
+                    name = name.as_str()
+                ))),
             }
         }
     }
@@ -518,7 +578,11 @@ pub(crate) fn on_archive(error: Error) -> Error {
         Error::Validation(errors) => {
             let messages: Vec<String> = errors
                 .iter()
-                .flat_map(|(name, messages)| messages.iter().map(move |m| format!("{name}: {m}")))
+                .flat_map(|(name, messages)| {
+                    messages
+                        .iter()
+                        .map(move |m| said(document_problem(name, &m.current())))
+                })
                 .collect();
             invalid(messages.join("; "))
         }
@@ -552,25 +616,31 @@ pub(crate) fn check_plugin_settings(
             .strip_prefix("plugin.")
             .and_then(|rest| rest.split_once('.'))
         else {
-            problems.push(format!(
-                "{name}: not a plugin setting (`plugin.<id>.<key>`)"
-            ));
+            problems.push(said(msg!(
+                "kernel-config-not-a-plugin-setting",
+                name = name,
+                form = "plugin.<id>.<key>"
+            )));
             continue;
         };
         let Some(plugin) = installed.iter().find(|plugin| plugin.id.as_str() == id) else {
-            problems.push(format!("{name}: plugin `{id}` is not installed here"));
+            problems.push(said(msg!(
+                "kernel-config-plugin-not-installed",
+                name = name,
+                id = id
+            )));
             continue;
         };
         if let Err(error) = plugin.manifest.check_config_value(key, value) {
             let message = match error {
                 Error::Validation(errors) => errors
                     .iter()
-                    .flat_map(|(_, messages)| messages.iter().cloned())
+                    .flat_map(|(_, messages)| messages.iter().map(corlith_core::Text::current))
                     .collect::<Vec<_>>()
                     .join("; "),
                 other => other.to_string(),
             };
-            problems.push(format!("{name}: {message}"));
+            problems.push(said(document_problem(name, &message)));
         }
     }
     if problems.is_empty() {

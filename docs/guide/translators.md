@@ -75,6 +75,46 @@ language switcher.
 ## The admin in your language
 
 If the site offers several languages and you hold **"Choose the admin's language"**, pick your
-language in the admin's top bar. The admin's pages then say they are in that language and use
-its writing direction, for you only. The admin's own texts are not translated yet: they stay in
-English whatever you choose (see the roadmap's open items).
+language in the admin's top bar. The admin's pages are then shown in that language and its
+writing direction, for you only: every text of the admin, its messages after a save, its
+validation messages and the names of permissions. Where a language has no wording for a
+message yet, the English is shown.
+
+## Translating Corlith's own texts
+
+Corlith's texts live in [Project Fluent](https://projectfluent.org) catalogues, one folder per
+language: `crates/corlith-i18n/catalogues/<language>/<scope>/<area>.ftl`, where the scope is
+`public` (public and sign-in pages), `admin` or `server` (messages the server writes: saves,
+validation, permissions, mail). The English files are the source; a translation has the same
+file names and the same message ids. A message looks like this:
+
+```ftl
+admin-jobs-deleted = Deleted { $count ->
+    [one] { $count } job
+   *[other] { $count } jobs
+}.
+```
+
+- Keep every `{ $variable }` the English uses; move it where your language needs it.
+- Use the plural categories of your language (`zero`, `one`, `two`, `few`, `many`, `other`;
+  `other` is required and marked `*`).
+- Messages are plain text. Markup (`<b>`, `&amp;`) and hidden control characters are refused.
+- A translation that is not reviewed by a person starts with
+  `### Status: unreviewed machine translation.` (the French catalogue does).
+- `cargo test -p corlith-i18n` checks every catalogue, fails on ids English does not have, and
+  prints the ids your language has not translated yet. `cargo xtask catalogues` refreshes the
+  English catalogue the frontend's tests use.
+
+Numbers, dates and plurals are written the language's way (`Intl` in the browser; a table of
+common conventions on the server, for mail).
+
+## Changing the wording on one site
+
+Holders of **"Override the interface's wording"** (granted by administrators only: the wording
+of warnings and confirmations matters) find any message under **Interface text**, search by id
+or wording, and give it another text in any language. An override uses the same syntax as the
+catalogues (placeholders such as `{ $name }`, plurals) but only the placeholders the message
+already has, and it cannot refer to other messages. Characters a reader cannot see (directional
+marks, joiners) are written out next to an override (`⟨U+200F⟩`) so a reviewer sees them;
+bidirectional overrides and other hidden control characters are refused. Overrides are
+configuration: they are exported and imported with it, and every change is in the audit log.

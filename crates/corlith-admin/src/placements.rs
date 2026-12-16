@@ -3,7 +3,7 @@
 
 use axum::extract::State;
 use axum::response::Response;
-use corlith_core::MachineName;
+use corlith_core::{MachineName, msg};
 use corlith_entity::{Direction, EntityQuery, SortKey};
 use corlith_http::session::Session;
 use corlith_http::{HttpError, Inertia, Props};
@@ -156,5 +156,5 @@ pub async fn save(
     admin(&principal, PLACEMENTS_ADMINISTER)?;
     let placements: Placements = input.parse()?;
     placements::save(&ctx, &principal.actor(), placements).await?;
-    done(&inertia, &session, "Saved the placements.", INDEX).await
+    done(&inertia, &session, msg!("admin-placements-saved"), INDEX).await
 }

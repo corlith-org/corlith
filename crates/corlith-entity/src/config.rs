@@ -144,6 +144,92 @@ pub trait ConfigSchema: Send + Sync + Debug {
     /// Problems with `data` as the document `name`, keyed by path within the document.
     /// `current` is the stored document it would replace.
     fn validate(&self, name: &str, data: &Value, current: Option<&Value>) -> ValidationErrors;
+
+    /// What renaming a bundle does to document `name` (`data` its value): its new name and
+    /// value when it names the renamed bundle, `None` when it does not. Every schema answers
+    /// (there is no default), so configuration that names a bundle by name — and decides
+    /// something by it, such as which review stages a content type goes through — cannot be
+    /// left behind by a rename ([`ConfigStore::rename_bundle`]; sixteenth review G1). The
+    /// overlays translating a document move with it (the store's, not the schema's, concern).
+    fn rename_bundle(
+        &self,
+        name: &str,
+        data: &Value,
+        rename: &BundleRename,
+    ) -> Option<(String, Value)>;
+
+    /// The translatable text members of `data` as the document `name`
+    /// ([`crate::config_translation`]): human-readable text a site may show in another
+    /// language through an overlay. Every schema answers (there is no default), so text a
+    /// schema adds is never left untranslatable by omission; a document without
+    /// human-readable text answers with none.
+    fn translatable(&self, name: &str, data: &Value) -> Vec<crate::TranslatableText>;
+}
+
+/// A bundle being renamed: `entity_type`'s bundle `from` becomes `to`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BundleRename {
+    pub entity_type: MachineName,
+    pub from: MachineName,
+    pub to: MachineName,
+}
+
+impl BundleRename {
+    /// `names` with `from` replaced by `to`, if it held `from` (a JSON list of names).
+    pub fn in_list(&self, names: &Value) -> Option<Value> {
+        let list = names.as_array()?;
+        if !list
+            .iter()
+            .any(|name| name.as_str() == Some(self.from.as_str()))
+        {
+            return None;
+        }
+        Some(Value::Array(
+            list.iter()
+                .map(|name| {
+                    if name.as_str() == Some(self.from.as_str()) {
+                        Value::String(self.to.to_string())
+                    } else {
+                        name.clone()
+                    }
+                })
+                .collect(),
+        ))
+    }
+
+    /// `data` with the list at `key` renamed ([`in_list`](Self::in_list)), if it changed.
+    pub fn in_list_at(&self, data: &Value, key: &str) -> Option<Value> {
+        let renamed = self.in_list(data.get(key)?)?;
+        let mut data = data.clone();
+        data[key] = renamed;
+        Some(data)
+    }
+
+    /// `key` (`<entity type>.<bundle>` followed by nothing or a `.`) naming the renamed
+    /// bundle, renamed; `None` when it names another.
+    pub fn in_key(&self, key: &str) -> Option<String> {
+        let old = format!("{}.{}", self.entity_type, self.from);
+        let rest = key.strip_prefix(&old)?;
+        (rest.is_empty() || rest.starts_with('.'))
+            .then(|| format!("{}.{}{rest}", self.entity_type, self.to))
+    }
+
+    /// Document name `name` with the dotted segments `<entity type>.<bundle>` naming the
+    /// renamed bundle (anywhere, as whole segments) renamed; `None` when it names it nowhere.
+    pub fn in_name(&self, name: &str) -> Option<String> {
+        let segments: Vec<&str> = name.split('.').collect();
+        let mut renamed = segments.clone();
+        let mut changed = false;
+        for index in 1..segments.len() {
+            if segments[index - 1] == self.entity_type.as_str()
+                && segments[index] == self.from.as_str()
+            {
+                renamed[index] = self.to.as_str();
+                changed = true;
+            }
+        }
+        changed.then(|| renamed.join("."))
+    }
 }
 
 /// State shared by every clone of one store.
@@ -165,10 +251,13 @@ pub struct ConfigStore {
 impl ConfigStore {
     /// A store on `db`.
     pub fn new(db: impl Into<Db>) -> Self {
-        Self {
+        let store = Self {
             db: db.into(),
             shared: Arc::default(),
-        }
+        };
+        // Overlays of configuration translation are configuration of every site.
+        store.register_schema(Arc::new(crate::config_translation::OverlaySchema));
+        store
     }
 
     /// This store (its schemas and hooks included) on another handle of the database,
@@ -223,6 +312,18 @@ impl ConfigStore {
             .any(|prefix| name.starts_with(prefix.as_str()))
     }
 
+    /// The schemas governing document `name`.
+    pub(crate) fn schemas_for(&self, name: &str) -> Vec<Arc<dyn ConfigSchema>> {
+        self.shared
+            .schemas
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .filter(|schema| name.starts_with(schema.prefix()))
+            .cloned()
+            .collect()
+    }
+
     /// Problems with `data` as document `name` under every matching schema.
     pub fn validate_document(
         &self,
@@ -230,17 +331,8 @@ impl ConfigStore {
         data: &Value,
         current: Option<&Value>,
     ) -> ValidationErrors {
-        let schemas: Vec<Arc<dyn ConfigSchema>> = self
-            .shared
-            .schemas
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .iter()
-            .filter(|schema| name.starts_with(schema.prefix()))
-            .cloned()
-            .collect();
         let mut errors = ValidationErrors::new();
-        for schema in schemas {
+        for schema in self.schemas_for(name) {
             for (key, messages) in schema.validate(name, data, current).iter() {
                 for message in messages {
                     errors.add(key, message.clone());
@@ -281,6 +373,43 @@ impl ConfigStore {
     pub async fn delete(&self, name: &str) -> Result<bool> {
         validate_config_name(name)?;
         Ok(self.db.execute(&delete_statement(name)).await? > 0)
+    }
+
+    /// Inside a bundle rename (on its transaction's handle): rewrite every document a
+    /// registered schema says names the renamed bundle ([`ConfigSchema::rename_bundle`]), and
+    /// the configuration-translation overlays of every document that moved or names the bundle
+    /// with them ([`crate::config_translation`]). Returns the names of the documents written.
+    pub async fn rename_bundle(&self, rename: &BundleRename) -> Result<Vec<String>> {
+        let schemas: Vec<Arc<dyn ConfigSchema>> = self
+            .shared
+            .schemas
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let mut written = Vec::new();
+        let mut rewritten = BTreeMap::new();
+        for schema in schemas {
+            for (name, data) in self.list(schema.prefix()).await? {
+                let Some((renamed, new_data)) = schema.rename_bundle(&name, &data, rename) else {
+                    continue;
+                };
+                self.set(&renamed, &new_data).await?;
+                if renamed != name {
+                    self.delete(&name).await?;
+                }
+                written.push(renamed.clone());
+                rewritten.insert(
+                    name,
+                    crate::config_translation::Rewritten {
+                        name: renamed,
+                        before: data,
+                        after: new_data,
+                    },
+                );
+            }
+        }
+        written.extend(self.carry_overlays(rename, &rewritten).await?);
+        Ok(written)
     }
 
     /// Every document whose name starts with `prefix` (plain prefix match, no wildcards).
@@ -407,7 +536,7 @@ impl ConfigStore {
                     let message = if key.is_empty() {
                         message.clone()
                     } else {
-                        format!("{key}: {message}")
+                        corlith_core::Text::plain(format!("{key}: {message}"))
                     };
                     errors.add(name.clone(), message);
                 }

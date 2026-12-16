@@ -1,7 +1,7 @@
 use std::fmt;
 use std::str::FromStr;
 
-use corlith_core::{Error, Result};
+use corlith_core::{Error, Message, Result, msg};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 /// Longest address (RFC 5321 path limit minus the brackets).
@@ -70,10 +70,10 @@ impl Mailbox {
     /// `user@example.com` or `Display Name <user@example.com>`.
     pub fn parse(text: &str) -> Result<Self> {
         if text.chars().any(is_forbidden) {
-            return Err(invalid("contains a control or line-break character"));
+            return Err(invalid(msg!("mail-address-control")));
         }
         let parsed = lettre::message::Mailbox::from_str(text.trim())
-            .map_err(|_| invalid("is not a valid email address"))?;
+            .map_err(|_| invalid(msg!("mail-address-invalid")))?;
         Self::new(parsed.name.as_deref(), parsed.email.as_ref())
     }
 
@@ -111,43 +111,41 @@ impl Mailbox {
 
     pub(crate) fn to_lettre(&self) -> Result<lettre::message::Mailbox> {
         let address = lettre::Address::from_str(&self.address)
-            .map_err(|_| invalid("is not a valid email address"))?;
+            .map_err(|_| invalid(msg!("mail-address-invalid")))?;
         Ok(lettre::message::Mailbox::new(self.name.clone(), address))
     }
 }
 
-fn invalid(why: &str) -> Error {
-    Error::invalid("email", format!("the address {why}"))
+fn invalid(message: Message) -> Error {
+    Error::invalid("email", message)
 }
 
 fn check_name(name: &str) -> Result<()> {
     if name.chars().any(is_forbidden) {
-        return Err(invalid("name contains a control or line-break character"));
+        return Err(invalid(msg!("mail-address-name-control")));
     }
     if name.chars().any(is_deceptive) || has_encoded_word(name) {
-        return Err(invalid(
-            "name contains an invisible formatting character or an encoded word",
-        ));
+        return Err(invalid(msg!("mail-address-name-deceptive")));
     }
     if name.chars().count() > MAX_NAME_CHARS {
-        return Err(invalid("name is too long"));
+        return Err(invalid(msg!("mail-address-name-long")));
     }
     Ok(())
 }
 
 fn check_address(address: &str) -> Result<String> {
     if address.chars().any(is_forbidden) {
-        return Err(invalid("contains a control or line-break character"));
+        return Err(invalid(msg!("mail-address-control")));
     }
     let address = address.trim();
     if address.is_empty() || address.len() > MAX_ADDRESS_LEN {
-        return Err(invalid("is empty or too long"));
+        return Err(invalid(msg!("mail-address-empty-or-long")));
     }
     // A display-name form or angle brackets are not an address.
     if address.contains(['<', '>', ',', ';', ' ', '"', '(', ')']) {
-        return Err(invalid("is not a valid email address"));
+        return Err(invalid(msg!("mail-address-invalid")));
     }
-    lettre::Address::from_str(address).map_err(|_| invalid("is not a valid email address"))?;
+    lettre::Address::from_str(address).map_err(|_| invalid(msg!("mail-address-invalid")))?;
     Ok(address.to_owned())
 }
 

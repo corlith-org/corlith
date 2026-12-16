@@ -404,6 +404,43 @@ interface TranslationLanguageRow {
 }
 ```
 
+### Interface text (catalogues)
+
+Every page is shown with one compiled catalogue of the interface (docs/ARCHITECTURE.md,
+"Interface translation"): the public one of its language, or the admin one under `/admin`.
+
+- **Address.** A full page load's `<head>` holds
+  `<link rel="preload" href="/interface/<language>/<public|admin>.<hash>.json" as="fetch" crossorigin="anonymous" data-messages="">`.
+  The app fetches it before mounting (`boot`), so the first render and hydration use it. The
+  catalogue is not a prop.
+- **Version.** `page.version` is `<assets version>~<catalogue hash>`. An Inertia `GET` whose
+  `X-Inertia-Version` names another catalogue is answered `409` with `X-Inertia-Location`
+  (a full page load), like changed assets; a version without `~` is held to the assets only.
+- **Render service.** The posted page object carries two more top-level keys, `catalogue`
+  (the compiled catalogue) and `catalogueHash`; `renderPage` removes them before rendering, so
+  the page the app sees — and the page data script — is the page object alone.
+- **Format.** `{ lang, rtl, m: { id: pattern } }`; see `crates/corlith-i18n/src/compile.rs`.
+  Components format with `useT()` (`frontend/src/hooks/useMessages.tsx`); every result is
+  text. Ids are literals (`t("…")`, `messageId("…")`).
+- **Server text.** `errors`, `flash.messages[].message`, permission titles, menu labels and
+  other server-written text arrive already in the page's language.
+
+`Admin/Interface/Index` (`GET /admin/interface?language=&q=&overridden=1&offset=`, needs
+`interface.override`; `PUT /admin/interface` with `{ language, id, text }`, an empty `text`
+removing the override; errors on `messages.<id>`):
+
+```ts
+interface InterfaceProps {
+  interface_language: string;                     // not `language`: the shared prop
+  languages: { code: string; name: string; dir: "ltr" | "rtl" }[];
+  q: string; overridden_only: boolean;
+  rows: { id: string; scope: "public" | "admin" | "server";
+          english: string; translation: string | null;      // Fluent source, hidden characters written out
+          override: string | null; override_revealed: string | null }[];
+  total: number; limit: number; offset: number;
+}
+```
+
 ### Themes, zones and pieces
 
 *Written, awaiting independent verification* (`crates/corlith-theme`, `corlith_kernel::themes`).
@@ -553,6 +590,13 @@ new versions of published items begin in the **starting stage** (not live); a ne
 published item waits as the **pending version** while the published (**live**) version stays
 public. A move under the **own-work rule** may not be made by anyone who changed the version
 since it was last live. A move may need a **note**, kept in the item's history.
+
+On a published staged item, the content form's `path` (a manual alias, or none), `meta` (title,
+description, `noindex`) and `menu` change only in a save whose `move` publishes it; any other save
+that would change them is refused with the error `path.alias`, `meta` or `menu` ("is public: on an
+item in review, it changes only with a move that publishes the item, in the same save";
+sixteenth review G2). A promotion whose item changed since its pending version was saved is a
+conflict ("the published version changed after this version was written…"; G5).
 
 ```ts
 interface StageView { name: string; label: string; live: boolean }
@@ -763,6 +807,20 @@ interface TermNode { id: string; title: string; published: boolean; weight: numb
 * **API tokens** do not take a second step: a token is made from a signed-in session (which
   passed it) with the password again, and a change of the account's two-step sign-in ends
   its tokens like any credential change.
+* **Step-up for privileged changes** (sixteenth review G4). Creating or changing an account
+  (`/admin/people…`), a role or the grants (`/admin/people/roles…`, `/admin/people/permissions`,
+  a text format's users) and making an API token through a session need a recent step-up:
+  `POST /admin/account/step-up { password, otp? }` (any signed-in account; the password under the
+  step-up budget and, while an authenticator is in force, a code of it or a recovery code, under
+  the second-step budget; `no-store`, 302 back with a success flash asking for the change
+  again; the page behind keeps its state). It lasts ten minutes for that session. Without
+  it the change answers the validation error `step_up` (the admin layout opens the
+  "Confirm it is you" dialog, `StepUpDialog`, which posts the step-up; a refused one comes back
+  as `step_up_password` / `step_up_otp` with `step_up` kept, and the change is then made again).
+  Plugin approvals, enabling, settings and configuration imports keep asking for the password
+  and take the second factor from the step-up (error `step_up` while the account has an
+  authenticator and the session has not stepped up). Confirming a new authenticator is
+  throttled like a second step; after five wrong codes the setup is void.
 * Every page of this section is `no-store`, `Referrer-Policy: no-referrer`.
 
 ### Server-side rendering (public pages)
@@ -779,8 +837,9 @@ marked `data-server-rendered` (`hydrateRoot`) and renders any other root from sc
 Rules for every component a public page renders:
 
 - Render the same markup on the server and in the browser: no `window`/`document` during
-  render, no locale- or time-zone-dependent text before hydration (`<Time>` shows UTC with a
-  fixed locale until hydrated, via `useHydrated()`), no inline `style` attributes.
+  render, no time-zone-dependent text before hydration (`<Time>` shows UTC in the page's
+  language until hydrated, via `useHydrated()`), no inline `style` attributes. Text comes from
+  the catalogue (`useT()`), which the render service is sent with the page.
 - `SafeHtml` props are rendered only by `<FormattedText html={…} />`, as the content of its
   `div`. Meta tags and titles take text (an entity's title), never `SafeHtml`.
 - Titles and meta tags go through Inertia's `<Head>`. The title callback (`pageTitle`) gets

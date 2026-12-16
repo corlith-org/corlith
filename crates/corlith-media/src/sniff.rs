@@ -310,9 +310,42 @@ fn is_text(bytes: &[u8]) -> bool {
             .all(|c| !c.is_control() || matches!(c, '\t' | '\n' | '\r' | '\x0C'))
 }
 
+/// The refusal of an upload [`Sniffed::Dangerous`] as `what` names it: a sentence for the
+/// person who uploaded it, in their language.
+pub fn refusal(what: &str) -> corlith_core::Message {
+    use corlith_core::msg;
+    match what {
+        "a script" => msg!("media-never-script"),
+        "HTML, XML or script markup" => msg!("media-never-markup"),
+        "a Windows executable" => msg!("media-never-windows-executable"),
+        "an ELF executable" => msg!("media-never-elf-executable"),
+        "a Mach-O executable or Java class" => msg!("media-never-macho-executable"),
+        "a WebAssembly module" => msg!("media-never-webassembly"),
+        "a legacy Office document (may carry macros)" => msg!("media-never-legacy-office"),
+        other => msg!("media-never-other", what = other),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_danger_has_its_own_refusal() {
+        let heads: [&[u8]; 5] = [
+            b"#!/bin/sh\necho",
+            b"<html><script>",
+            b"MZ\x90\x00\x03",
+            b"\x7fELF\x02\x01",
+            b"\x00asm\x01\x00\x00\x00",
+        ];
+        for head in heads {
+            let Sniffed::Dangerous(what) = sniff(head) else {
+                panic!("{head:?} is dangerous");
+            };
+            assert_ne!(refusal(what).id, "media-never-other", "{what}");
+        }
+    }
 
     fn mime(head: &[u8]) -> &'static str {
         match sniff(head) {

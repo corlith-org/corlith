@@ -5,6 +5,7 @@ import { Field } from "../../components/Field";
 import { TextInput } from "../../components/inputs";
 import { PageHeader } from "../../components/PageHeader";
 import { useAppForm } from "../../hooks/useAppForm";
+import { useT } from "../../hooks/useMessages";
 import { LOGIN_URL, REGISTER_URL } from "../../lib/routes";
 import type { RegisterPayload } from "../../types/contract";
 
@@ -13,6 +14,7 @@ import type { RegisterPayload } from "../../types/contract";
  * mailed link leads to, so nothing here depends on accounts that already exist.
  */
 export default function Register() {
+  const t = useT();
   const form = useAppForm<RegisterPayload>({ email: "" });
   const onSubmit = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -21,11 +23,11 @@ export default function Register() {
   return (
     <>
       <PageHeader
-        title="Create an account"
-        description="We will mail a link to confirm your address; there you choose your username and password."
+        title={t("auth-create-account")}
+        description={t("auth-register-description")}
       />
       <form className="form" onSubmit={onSubmit}>
-        <Field id="email" label="Email" errors={form.error("email")} required>
+        <Field id="email" label={t("auth-email")} errors={form.error("email")} required>
           {(control) => (
             <TextInput
               {...control}
@@ -40,12 +42,12 @@ export default function Register() {
         </Field>
         <div className="form__actions">
           <Button type="submit" variant="primary" disabled={form.processing}>
-            Send the link
+            {t("auth-send-link")}
           </Button>
         </div>
       </form>
       <p className="auth__links">
-        <Link href={LOGIN_URL}>Back to log in</Link>
+        <Link href={LOGIN_URL}>{t("auth-back-to-login")}</Link>
       </p>
     </>
   );

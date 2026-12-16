@@ -6,6 +6,7 @@ import type { JsonValue } from "../types/json";
 import { Button } from "./Button";
 import type { ControlProps } from "./Field";
 import { TextInput } from "./inputs";
+import { useT } from "../hooks/useMessages";
 
 /** The stored value of a `file` or `image` field. */
 export interface MediaValue {
@@ -63,6 +64,7 @@ export interface FileInputProps {
  * An upload goes to the media library first; the field then holds the new file's id.
  */
 export function FileInput({ field, value, onChange, control, media, upload }: FileInputProps) {
+  const t = useT();
   const isImage = field.field_type === "image";
   const current = asMediaValue(value);
   const [uploaded, setUploaded] = useState<Record<string, FileView>>({});
@@ -80,13 +82,13 @@ export function FileInput({ field, value, onChange, control, media, upload }: Fi
     if (file === undefined) {
       return;
     }
-    const refusal = precheck(file, upload);
+    const refusal = precheck(file, upload, t);
     if (refusal !== null) {
       setError(refusal);
       return;
     }
     setError(null);
-    setStatus(`Uploading ${file.name}.`);
+    setStatus(t("admin-media-uploading", { name: file.name }));
     setProgress({ name: file.name, fraction: 0 });
     try {
       const stored = await uploadFile(upload, file, {
@@ -95,13 +97,13 @@ export function FileInput({ field, value, onChange, control, media, upload }: Fi
         },
       });
       if (isImage && !stored.image) {
-        setError(`${stored.filename} is not an image, so it was not attached.`);
+        setError(t("admin-editor-not-image", { name: stored.filename }));
         setStatus("");
         return;
       }
       setUploaded((known) => ({ ...known, [stored.id]: stored }));
       onChange({ file_id: stored.id });
-      setStatus(`Uploaded ${stored.filename}.`);
+      setStatus(t("admin-media-uploaded", { name: stored.filename }));
     } catch (failure) {
       setError(uploadMessage(failure));
       setStatus("");
@@ -120,22 +122,22 @@ export function FileInput({ field, value, onChange, control, media, upload }: Fi
           <div>
             <p>
               {view === undefined ? (
-                <>File {current.file_id}</>
+                <>{t("admin-editor-file-id", { id: current.file_id })}</>
               ) : (
                 <>
-                  <a href={view.url}>{view.filename}</a> <small>({formatBytes(view.size)})</small>
+                  <a href={view.url}>{view.filename}</a> <small>({formatBytes(view.size, t)})</small>
                 </>
               )}
             </p>
             {isImage ? (
               <div className="field">
                 <label htmlFor={`${control.id}-alt`} className={needsAlt ? "field__label field__label--required" : "field__label"}>
-                  Alternative text
+                  {t("admin-editor-alt")}
                 </label>
                 <TextInput
                   id={`${control.id}-alt`}
                   required={needsAlt}
-                  aria-label={control["aria-label"] === undefined ? undefined : `Alternative text of ${label}`}
+                  aria-label={control["aria-label"] === undefined ? undefined : t("admin-editor-alt-of", { label })}
                   value={current.alt ?? ""}
                   onValueChange={(alt) => {
                     onChange(compact({ ...current, alt }));
@@ -145,11 +147,11 @@ export function FileInput({ field, value, onChange, control, media, upload }: Fi
             ) : (
               <div className="field">
                 <label htmlFor={`${control.id}-description`} className="field__label">
-                  Description
+                  {t("admin-editor-description")}
                 </label>
                 <TextInput
                   id={`${control.id}-description`}
-                  aria-label={control["aria-label"] === undefined ? undefined : `Description of ${label}`}
+                  aria-label={control["aria-label"] === undefined ? undefined : t("admin-editor-description-of", { label })}
                   value={current.description ?? ""}
                   onValueChange={(description) => {
                     onChange(compact({ ...current, description }));
@@ -159,13 +161,13 @@ export function FileInput({ field, value, onChange, control, media, upload }: Fi
             )}
             <Button
               variant="ghost"
-              aria-label={`Remove the file from ${label}`}
+              aria-label={t("admin-editor-remove-file-from", { label })}
               onClick={() => {
                 setStatus("");
                 onChange(null);
               }}
             >
-              Remove file
+              {t("admin-editor-remove-file")}
             </Button>
           </div>
         </div>
@@ -183,10 +185,13 @@ export function FileInput({ field, value, onChange, control, media, upload }: Fi
           }}
         />
       ) : (
-        <p className="field__description">You may not upload files.{current === null ? "" : " The current file is shown above."}</p>
+        <p className="field__description">
+          {t("admin-editor-no-upload")}
+          {current === null ? "" : ` ${t("admin-editor-current-above")}`}
+        </p>
       )}
       {progress !== null && (
-        <progress className="file-input__progress" aria-label={`Uploading ${progress.name}`} max={1} value={progress.fraction} />
+        <progress className="file-input__progress" aria-label={t("admin-editor-uploading-aria", { name: progress.name })} max={1} value={progress.fraction} />
       )}
       {error !== null && (
         <p className="field__error" role="alert">

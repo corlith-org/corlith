@@ -8,6 +8,8 @@
 
 use serde::de::DeserializeOwned;
 
+use corlith_core::msg;
+
 use crate::error::{ApiError, Code};
 
 /// Deepest nesting of arrays and objects a body may have (the top-level object counts).
@@ -49,20 +51,20 @@ pub fn decode<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, ApiError> {
     if bytes.iter().all(u8::is_ascii_whitespace) {
         return Err(ApiError::with_message(
             Code::InvalidBody,
-            "This operation needs a JSON body.",
+            msg!("api-body-needed"),
         ));
     }
     if depth(bytes) > MAX_DEPTH {
         return Err(ApiError::with_message(
             Code::InvalidBody,
-            format!("The body is nested more than {MAX_DEPTH} levels deep."),
+            msg!("api-body-too-deep", max = MAX_DEPTH),
         ));
     }
     serde_json::from_slice(bytes).map_err(|error| {
         // serde's messages name the member and the expected type, never other data.
         ApiError::with_message(
             Code::InvalidBody,
-            format!("The body is not valid: {error}."),
+            msg!("api-body-invalid", detail = error.to_string()),
         )
     })
 }

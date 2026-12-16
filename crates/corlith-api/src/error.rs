@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
-use corlith_core::Error;
+use corlith_core::{Error, Text, msg};
 use serde::Serialize;
 use serde_json::{Value, json};
 
@@ -124,37 +124,29 @@ impl Code {
     }
 
     /// The message sent when the caller gives none.
-    pub fn default_message(self) -> &'static str {
+    pub fn default_message(self) -> Text {
         match self {
-            Self::InvalidBody => "The request body is not valid for this operation.",
-            Self::InvalidQuery => "A query parameter is not valid for this operation.",
-            Self::InvalidCursor => "The cursor does not belong to this query.",
-            Self::ValidationFailed => "Some values are not valid.",
-            Self::Unauthenticated => {
-                "Missing, invalid, expired or revoked credentials, or the account cannot sign in."
-            }
-            Self::Forbidden => "You may not do this.",
-            Self::CsrfFailed => {
-                "A request signed in with the session cookie needs the session's X-XSRF-TOKEN \
-                 header and must come from the site's own origin."
-            }
-            Self::NotFound => "Not found.",
-            Self::RouteNotFound => "No operation of this API has this method and path.",
-            Self::ApiDisabled => "The web API is turned off on this site.",
-            Self::Conflict => "The change conflicts with the stored state.",
-            Self::IdempotencyInProgress => "A request with this Idempotency-Key is still running.",
-            Self::IdempotencyMismatch => "This Idempotency-Key was used for a different request.",
-            Self::PreconditionFailed => {
-                "The item changed since the revision named in If-Match; read it again."
-            }
-            Self::PreconditionRequired => {
-                "Updates need an If-Match header with the item's current ETag."
-            }
-            Self::PayloadTooLarge => "The request body is too large.",
-            Self::UnsupportedMediaType => "Request bodies must be application/json.",
-            Self::RateLimited => "Too many requests; wait before trying again.",
-            Self::Internal => "Something went wrong.",
+            Self::InvalidBody => msg!("api-invalid-body"),
+            Self::InvalidQuery => msg!("api-invalid-query"),
+            Self::InvalidCursor => msg!("api-invalid-cursor"),
+            Self::ValidationFailed => msg!("api-validation-failed"),
+            Self::Unauthenticated => msg!("api-unauthenticated"),
+            Self::Forbidden => msg!("api-forbidden"),
+            Self::CsrfFailed => msg!("api-csrf-failed"),
+            Self::NotFound => msg!("api-not-found"),
+            Self::RouteNotFound => msg!("api-route-not-found"),
+            Self::ApiDisabled => msg!("api-disabled"),
+            Self::Conflict => msg!("api-conflict"),
+            Self::IdempotencyInProgress => msg!("api-idempotency-in-progress"),
+            Self::IdempotencyMismatch => msg!("api-idempotency-mismatch"),
+            Self::PreconditionFailed => msg!("api-precondition-failed"),
+            Self::PreconditionRequired => msg!("api-precondition-required"),
+            Self::PayloadTooLarge => msg!("api-payload-too-large"),
+            Self::UnsupportedMediaType => msg!("api-unsupported-media-type"),
+            Self::RateLimited => msg!("api-rate-limited"),
+            Self::Internal => msg!("api-internal"),
         }
+        .into()
     }
 }
 
@@ -169,7 +161,8 @@ impl fmt::Display for Code {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ApiError {
     pub code: Code,
-    pub message: String,
+    /// Boxed: a [`Text`] carries its message and keeps an error small.
+    pub message: Box<Text>,
     pub fields: Option<BTreeMap<String, Vec<String>>>,
     /// Seconds (for `Retry-After`).
     pub retry_after: Option<u64>,
@@ -180,29 +173,32 @@ impl ApiError {
     pub fn new(code: Code) -> Self {
         Self {
             code,
-            message: code.default_message().to_owned(),
+            message: Box::new(code.default_message()),
             fields: None,
             retry_after: None,
         }
     }
 
     /// `code` with `message` (which must be safe to show anyone who may send the request).
-    pub fn with_message(code: Code, message: impl Into<String>) -> Self {
+    pub fn with_message(code: Code, message: impl Into<Text>) -> Self {
         Self {
-            message: message.into(),
+            message: Box::new(message.into()),
             ..Self::new(code)
         }
     }
 
     /// A validation failure of one key.
-    pub fn field(key: impl Into<String>, problem: impl Into<String>) -> Self {
+    pub fn field(key: impl Into<String>, problem: impl Into<Text>) -> Self {
         Self {
-            fields: Some(BTreeMap::from([(key.into(), vec![problem.into()])])),
+            fields: Some(BTreeMap::from([(
+                key.into(),
+                vec![problem.into().current()],
+            )])),
             ..Self::new(Code::ValidationFailed)
         }
     }
 
-    pub fn query(message: impl Into<String>) -> Self {
+    pub fn query(message: impl Into<Text>) -> Self {
         Self::with_message(Code::InvalidQuery, message)
     }
 
@@ -260,7 +256,7 @@ impl From<Error> for ApiError {
                     fields
                         .entry(key.to_owned())
                         .or_default()
-                        .extend(messages.iter().cloned());
+                        .extend(messages.iter().map(corlith_core::Text::current));
                 }
                 Self {
                     fields: Some(fields),

@@ -4,6 +4,7 @@ import { CheckboxField, Field, Fieldset } from "../../../components/Field";
 import { PageHeader } from "../../../components/PageHeader";
 import { Select, TextInput } from "../../../components/inputs";
 import { useAppForm } from "../../../hooks/useAppForm";
+import { useT } from "../../../hooks/useMessages";
 import { LANGUAGES_URL } from "../../../lib/routes";
 import type { ConfiguredLanguage, LanguageSettings, LanguagesProps } from "../../../types/contract";
 
@@ -13,6 +14,7 @@ function blank(): ConfiguredLanguage {
 
 /** The site's languages: codes, names, directions, prefixes, the site language and how visitors' languages are chosen. */
 export default function Languages({ settings }: LanguagesProps) {
+  const t = useT();
   const form = useAppForm<LanguageSettings>(settings);
   const update = (index: number, change: Partial<ConfiguredLanguage>) => {
     form.update((data) => ({
@@ -26,9 +28,9 @@ export default function Languages({ settings }: LanguagesProps) {
   };
   return (
     <>
-      <PageHeader title="Languages" description="The languages content and the site are offered in." />
+      <PageHeader title={t("admin-languages-title")} description={t("admin-languages-description")} />
       <form className="form" onSubmit={onSubmit}>
-        <Field id="default" label="Site language" errors={form.error("default")} description="Unprefixed addresses, new items and the last fallback.">
+        <Field id="default" label={t("admin-languages-site")} errors={form.error("default")} description={t("admin-languages-site-description")}>
           {(control) => (
             <Select
               {...control}
@@ -41,8 +43,8 @@ export default function Languages({ settings }: LanguagesProps) {
           )}
         </Field>
         {form.data.languages.map((language, index) => (
-          <Fieldset key={index} id={`language-${String(index)}`} legend={language.name || `Language ${String(index + 1)}`} errors={form.error(`languages.${String(index)}`)}>
-            <Field id={`language-${String(index)}-code`} label="Code" description="A BCP 47 language tag, such as fr, pt-br or ar." errors={form.error(`languages.${String(index)}.code`)} required>
+          <Fieldset key={index} id={`language-${String(index)}`} legend={language.name || t("admin-languages-numbered", { number: index + 1 })} errors={form.error(`languages.${String(index)}`)}>
+            <Field id={`language-${String(index)}-code`} label={t("admin-languages-code")} description={t("admin-languages-code-description")} errors={form.error(`languages.${String(index)}.code`)} required>
               {(control) => (
                 <TextInput
                   {...control}
@@ -53,7 +55,7 @@ export default function Languages({ settings }: LanguagesProps) {
                 />
               )}
             </Field>
-            <Field id={`language-${String(index)}-name`} label="Name" description="In the language itself (Français, العربية)." errors={form.error(`languages.${String(index)}.name`)} required>
+            <Field id={`language-${String(index)}-name`} label={t("admin-languages-name")} description={t("admin-languages-name-description")} errors={form.error(`languages.${String(index)}.name`)} required>
               {(control) => (
                 <TextInput
                   {...control}
@@ -66,14 +68,14 @@ export default function Languages({ settings }: LanguagesProps) {
                 />
               )}
             </Field>
-            <Field id={`language-${String(index)}-direction`} label="Writing direction" errors={form.error(`languages.${String(index)}.direction`)}>
+            <Field id={`language-${String(index)}-direction`} label={t("admin-languages-direction")} errors={form.error(`languages.${String(index)}.direction`)}>
               {(control) => (
                 <Select
                   {...control}
                   value={language.direction}
                   options={[
-                    { value: "ltr", label: "Left to right" },
-                    { value: "rtl", label: "Right to left" },
+                    { value: "ltr", label: t("admin-languages-ltr") },
+                    { value: "rtl", label: t("admin-languages-rtl") },
                   ]}
                   onValueChange={(direction) => {
                     update(index, { direction: direction === "rtl" ? "rtl" : "ltr" });
@@ -81,7 +83,7 @@ export default function Languages({ settings }: LanguagesProps) {
                 />
               )}
             </Field>
-            <Field id={`language-${String(index)}-prefix`} label="Address prefix" description="Empty: the code (none for the site language)." errors={form.error(`languages.${String(index)}.prefix`)}>
+            <Field id={`language-${String(index)}-prefix`} label={t("admin-languages-prefix")} description={t("admin-languages-prefix-description")} errors={form.error(`languages.${String(index)}.prefix`)}>
               {(control) => (
                 <TextInput
                   {...control}
@@ -109,7 +111,7 @@ export default function Languages({ settings }: LanguagesProps) {
             </Field>
             <CheckboxField
               id={`language-${String(index)}-enabled`}
-              label="Enabled"
+              label={t("admin-languages-enabled")}
               checked={language.enabled}
               onCheckedChange={(enabled) => {
                 update(index, { enabled });
@@ -121,7 +123,7 @@ export default function Languages({ settings }: LanguagesProps) {
                 form.update((data) => ({ ...data, languages: data.languages.filter((_, at) => at !== index) }));
               }}
             >
-              Remove {language.name || "this language"}
+              {t("common-remove")} {language.name || t("admin-languages-this")}
             </Button>
           </Fieldset>
         ))}
@@ -130,12 +132,12 @@ export default function Languages({ settings }: LanguagesProps) {
             form.update((data) => ({ ...data, languages: [...data.languages, blank()] }));
           }}
         >
-          Add a language
+          {t("admin-languages-add")}
         </Button>
-        <Fieldset id="resolution" legend="How a visitor's language is chosen" description="The address prefix always decides first.">
+        <Fieldset id="resolution" legend={t("admin-languages-resolution")} description={t("admin-languages-resolution-description")}>
           <CheckboxField
             id="resolution-domain"
-            label="By host name"
+            label={t("admin-languages-by-host")}
             checked={form.data.resolution.domain}
             onCheckedChange={(domain) => {
               form.set("resolution", { ...form.data.resolution, domain });
@@ -143,7 +145,7 @@ export default function Languages({ settings }: LanguagesProps) {
           />
           <CheckboxField
             id="resolution-accept-language"
-            label="By the browser's preferred languages"
+            label={t("admin-languages-by-browser")}
             checked={form.data.resolution.accept_language}
             onCheckedChange={(accept_language) => {
               form.set("resolution", { ...form.data.resolution, accept_language });
@@ -152,7 +154,7 @@ export default function Languages({ settings }: LanguagesProps) {
         </Fieldset>
         <div className="form__actions">
           <Button type="submit" variant="primary" disabled={form.processing}>
-            Save
+            {t("common-save")}
           </Button>
         </div>
       </form>

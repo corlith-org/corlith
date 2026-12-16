@@ -61,6 +61,9 @@ pub struct Referrer {
     pub field: MachineName,
     pub delta: u32,
     pub target_id: Uuid,
+    /// Held by the source's pending version (see [`Entity`](crate::Entity)'s "Stages"), not
+    /// its current one.
+    pub pending: bool,
 }
 
 /// The type and bundle of a stored entity.

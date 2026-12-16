@@ -29,7 +29,7 @@ use std::net::IpAddr;
 use std::time::Duration;
 
 use corlith_auth::{RecoveryCodes, SecondStep, SecondStepProof, TwoStepSetup};
-use corlith_core::{Error, Result};
+use corlith_core::{Error, Message, Result, msg};
 use corlith_http::session::{self, Session};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -45,6 +45,11 @@ pub const SETUP_KEY: &str = "kernel.two_step.setup";
 pub const PENDING_LIFETIME: Duration = Duration::from_secs(10 * 60);
 /// What a pending sign-in that is missing, expired or void is told.
 pub const SIGN_IN_AGAIN: &str = "Your sign-in took too long or was not started here. Log in again.";
+
+/// The message of [`SIGN_IN_AGAIN`], shown in the language of the request.
+pub fn sign_in_again() -> Message {
+    msg!("kernel-two-step-sign-in-again")
+}
 
 /// What a pending sign-in still needs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -128,6 +133,7 @@ fn origin_of(session: &Session, ip: Option<IpAddr>) -> Origin {
         session: session
             .id()
             .map(|id| Origin::session_digest(&id.to_string())),
+        stepped_up: false,
     }
 }
 
@@ -219,7 +225,7 @@ pub async fn pending(
         }
         None => {
             forget(session).await?;
-            Err(Error::invalid("otp", SIGN_IN_AGAIN))
+            Err(Error::invalid("otp", sign_in_again()))
         }
     }
 }
@@ -372,7 +378,7 @@ pub async fn begin(
     let setup = governance::two_step::start(ctx, actor, password, otp).await?;
     let user = actor
         .user_id()
-        .ok_or_else(|| Error::access_denied(governance::NO_AUTHORITY))?;
+        .ok_or_else(|| Error::access_denied(governance::said(governance::no_authority())))?;
     session
         .insert(
             SETUP_KEY,
@@ -420,10 +426,10 @@ pub async fn confirm(
 ) -> Result<RecoveryCodes> {
     let user = actor
         .user_id()
-        .ok_or_else(|| Error::access_denied(governance::NO_AUTHORITY))?;
+        .ok_or_else(|| Error::access_denied(governance::said(governance::no_authority())))?;
     let binding = setup_binding(session, user)
         .await?
-        .ok_or_else(|| Error::invalid("otp", corlith_auth::TWO_STEP_NO_SETUP))?;
+        .ok_or_else(|| Error::invalid("otp", corlith_auth::two_step_no_setup()))?;
     let codes = governance::two_step::confirm(ctx, actor, password, &binding, otp).await?;
     drop_mark(session).await?;
     stay_signed_in(ctx, session, user).await?;
@@ -472,7 +478,7 @@ pub async fn remove(
     drop_mark(session).await?;
     let user = actor
         .user_id()
-        .ok_or_else(|| Error::access_denied(governance::NO_AUTHORITY))?;
+        .ok_or_else(|| Error::access_denied(governance::said(governance::no_authority())))?;
     stay_signed_in(ctx, session, user).await
 }
 

@@ -29,7 +29,7 @@ use axum::http::HeaderValue;
 use axum::http::header::{CACHE_CONTROL, REFERRER_POLICY};
 use axum::response::Response;
 use corlith_auth::{RequestOutcome, SignUp};
-use corlith_core::{Error, ValidationErrors};
+use corlith_core::{Error, Message, Text, ValidationErrors, msg};
 use corlith_http::session::{self, Session};
 use corlith_http::{HttpError, Inertia, Props};
 use corlith_kernel::{AppContext, Input, governance};
@@ -38,14 +38,22 @@ use serde::Deserialize;
 use crate::support::{Params, done};
 
 /// What a request-phase answer says: the same whether or not the address can be used.
-pub const REGISTRATION_REQUESTED: &str = "If that address can be used, we have sent a message \
-     to it. Open the link in it to confirm the address and choose your username and password.";
-pub const RESET_REQUESTED: &str = "If an account uses that address, we have sent a message to it \
-     with a link to choose a new password.";
-pub const VERIFIED: &str = "Your address is confirmed and your password is set. You can log in.";
-pub const PASSWORD_RESET: &str = "Your password was changed. Log in with the new password.";
+pub fn registration_requested() -> Text {
+    msg!("admin-account-registration-requested").into()
+}
+pub fn reset_requested() -> Text {
+    msg!("admin-account-reset-requested").into()
+}
+pub fn verified() -> Text {
+    msg!("admin-account-verified").into()
+}
+pub fn password_changed() -> Text {
+    msg!("admin-account-password-reset").into()
+}
 /// The password confirmation did not match (shape only: depends on the input alone).
-pub const MISMATCH: &str = "does not match the password";
+pub fn mismatch() -> Text {
+    msg!("admin-account-mismatch").into()
+}
 
 const VERIFY: &str = "/verify";
 const RESET: &str = "/reset-password";
@@ -94,13 +102,9 @@ fn token_page(mut response: Response) -> Response {
     response
 }
 
-/// The wait a throttled request is told to expect, appended to the usual message.
-fn wait_hint(retry_after: Duration) -> String {
-    let minutes = retry_after.as_secs().div_ceil(60).max(1);
-    format!(
-        " You have made many requests: wait about {minutes} minute{} before asking again.",
-        if minutes == 1 { "" } else { "s" }
-    )
+/// The wait a throttled request is told to expect, in whole minutes.
+fn wait_minutes(retry_after: Duration) -> u64 {
+    retry_after.as_secs().div_ceil(60).max(1)
 }
 
 /// Answer a request: the same message for every address (a throttled client also gets the
@@ -109,11 +113,12 @@ async fn answered(
     inertia: &Inertia,
     session: &Session,
     outcome: RequestOutcome,
-    message: &str,
+    accepted: Text,
+    throttled: impl FnOnce(u64) -> Message,
 ) -> Result<Response, HttpError> {
     let message = match outcome {
-        RequestOutcome::Accepted => message.to_owned(),
-        RequestOutcome::Throttled { retry_after } => format!("{message}{}", wait_hint(retry_after)),
+        RequestOutcome::Accepted => accepted,
+        RequestOutcome::Throttled { retry_after } => throttled(wait_minutes(retry_after)).into(),
     };
     done(inertia, session, message, LOGIN).await
 }
@@ -151,7 +156,14 @@ pub async fn register(
         .requests()?
         .request_registration(SignUp::new(input.email), ip)
         .await?;
-    answered(&inertia, &session, outcome, REGISTRATION_REQUESTED).await
+    answered(
+        &inertia,
+        &session,
+        outcome,
+        registration_requested(),
+        |minutes| msg!("admin-account-registration-throttled", minutes = minutes),
+    )
+    .await
 }
 
 // ---------------------------------------------------------------------------------------
@@ -187,7 +199,10 @@ pub async fn forgot(
         .requests()?
         .request_password_reset(&input.email, ip)
         .await?;
-    answered(&inertia, &session, outcome, RESET_REQUESTED).await
+    answered(&inertia, &session, outcome, reset_requested(), |minutes| {
+        msg!("admin-account-reset-throttled", minutes = minutes)
+    })
+    .await
 }
 
 // ---------------------------------------------------------------------------------------
@@ -277,7 +292,7 @@ async fn redeem<F, Fut>(
     path: &str,
     input: &TokenInput,
     action: F,
-    message: &str,
+    message: Text,
 ) -> Result<Response, HttpError>
 where
     F: FnOnce(String) -> Fut,
@@ -286,7 +301,7 @@ where
     let token = input.token.trim();
     if input.password != input.password_confirmation {
         let mut errors = ValidationErrors::new();
-        errors.add("password_confirmation", MISMATCH);
+        errors.add("password_confirmation", mismatch());
         return again(inertia, session, path, token, &errors).await;
     }
     match action(token.to_owned()).await {
@@ -316,7 +331,7 @@ pub async fn verify(
             let ctx = ctx.clone();
             async move { governance::verify_email(&ctx, &token, &username, &password, ip).await }
         },
-        VERIFIED,
+        verified(),
     )
     .await
 }
@@ -346,7 +361,7 @@ pub async fn reset(
                 Ok(user)
             }
         },
-        PASSWORD_RESET,
+        password_changed(),
     )
     .await
 }
@@ -368,7 +383,7 @@ mod tests {
 
     #[test]
     fn the_wait_is_rounded_up_to_whole_minutes() {
-        assert!(wait_hint(Duration::from_secs(1)).contains("1 minute "));
-        assert!(wait_hint(Duration::from_secs(61)).contains("2 minutes"));
+        assert_eq!(wait_minutes(Duration::from_secs(1)), 1);
+        assert_eq!(wait_minutes(Duration::from_secs(61)), 2);
     }
 }

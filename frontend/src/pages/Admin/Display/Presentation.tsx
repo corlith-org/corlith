@@ -6,28 +6,32 @@ import { Field } from "../../../components/Field";
 import { JsonInput, Select, TextInput } from "../../../components/inputs";
 import { PageHeader } from "../../../components/PageHeader";
 import { useAppForm } from "../../../hooks/useAppForm";
+import { useT } from "../../../hooks/useMessages";
+import { messageId } from "../../../lib/messages";
 import { displayUrl, presentationUrl } from "../../../lib/routes";
 import type { DisplayPresentationProps, DisplaySection, LabelPlacement, PresentationComponent, PresentationPayload } from "../../../types/contract";
 import type { JsonValue } from "../../../types/json";
 
 const PLACEMENTS: { value: LabelPlacement; label: string }[] = [
-  { value: "top", label: "Above the value" },
-  { value: "beside", label: "Beside the value" },
-  { value: "screen_reader", label: "For screen readers only" },
-  { value: "none", label: "Not shown" },
+  { value: "top", label: messageId("admin-display-label-top") },
+  { value: "beside", label: messageId("admin-display-label-beside") },
+  { value: "screen_reader", label: messageId("admin-display-label-screen-reader") },
+  { value: "none", label: messageId("admin-display-label-none") },
 ];
 
 /** What each built-in presenter's settings may hold (they are checked by the server). */
 const SETTINGS_HINTS: Record<string, string> = {
-  plain: "max_chars (1–10000): shorten at a word.",
-  formatted_summary: "max_chars (50–5000, default 300).",
-  number: "decimals (0–10), thousands (true or false), prefix and suffix (up to 16 characters).",
-  yes_no: "true_label and false_label (up to 64 characters).",
-  date_time: 'style: "date", "date_time" or "relative".',
-  link: "text: the link text (up to 128 characters; default the address).",
-  reference_label: "link (true or false): link to the item's page.",
-  image: "style: one of the site's image styles.",
+  plain: messageId("admin-display-hint-plain"),
+  formatted_summary: messageId("admin-display-hint-formatted-summary"),
+  number: messageId("admin-display-hint-number"),
+  yes_no: messageId("admin-display-hint-yes-no"),
+  date_time: messageId("admin-display-hint-date-time"),
+  link: messageId("admin-display-hint-link"),
+  reference_label: messageId("admin-display-hint-reference-label"),
+  image: messageId("admin-display-hint-image"),
 };
+
+const DEFAULT_PLACEMENT: LabelPlacement = "top";
 
 const isPlacement = (value: string): value is LabelPlacement => PLACEMENTS.some((placement) => placement.value === value);
 
@@ -40,6 +44,7 @@ interface Data {
 
 /** One presentation of a content type: which fields it shows, in what order and how. */
 export default function DisplayPresentation({ bundle, document, built_in, presenters, image_styles }: DisplayPresentationProps) {
+  const t = useT();
   const form = useAppForm<Data>({ label: document.label, components: document.components, hidden: document.hidden, sections: document.sections });
   const [announcement, setAnnouncement] = useState("");
   form.transform((data): PresentationPayload => data);
@@ -48,19 +53,26 @@ export default function DisplayPresentation({ bundle, document, built_in, presen
     form.submit("put", presentationUrl(bundle.entity_type, bundle.name, document.name));
   };
   const labelOf = (name: string) => bundle.fields.find((field) => field.name === name)?.label ?? name;
+  const hint = (presenter: string) => (Object.hasOwn(SETTINGS_HINTS, presenter) ? t(SETTINGS_HINTS[presenter] ?? "") : undefined);
   const choices = (field: string) => (Object.hasOwn(presenters, field) ? (presenters[field] ?? []) : []);
   return (
     <>
       <PageHeader
-        title={`Presentation: ${document.label}`}
-        description={`How ${bundle.label} items are shown${built_in ? (document.name === "full" ? " on their own page" : " in listings") : ""}. Machine name ${document.name}.`}
-        actions={<Link href={displayUrl(bundle.entity_type, bundle.name)}>All presentations and forms</Link>}
+        title={t("admin-display-presentation-title", { label: document.label })}
+        description={
+          built_in
+            ? document.name === "full"
+              ? t("admin-display-presentation-description-full", { label: bundle.label, name: document.name })
+              : t("admin-display-presentation-description-listings", { label: bundle.label, name: document.name })
+            : t("admin-display-presentation-description", { label: bundle.label, name: document.name })
+        }
+        actions={<Link href={displayUrl(bundle.entity_type, bundle.name)}>{t("admin-display-all")}</Link>}
       />
       <p className="visually-hidden" aria-live="polite">
         {announcement}
       </p>
       <form className="form" onSubmit={onSubmit}>
-        <Field id="presentation-label" label="Name shown" errors={form.error("label")} required>
+        <Field id="presentation-label" label={t("admin-display-name-shown")} errors={form.error("label")} required>
           {(control) => (
             <TextInput
               {...control}
@@ -71,7 +83,7 @@ export default function DisplayPresentation({ bundle, document, built_in, presen
             />
           )}
         </Field>
-        <h2>Fields shown</h2>
+        <h2>{t("admin-display-fields-shown")}</h2>
         <ArrangedList<PresentationComponent>
           components={form.data.components}
           hidden={form.data.hidden}
@@ -86,10 +98,10 @@ export default function DisplayPresentation({ bundle, document, built_in, presen
             ...form.error(`components.${field}.settings`),
             ...form.error(`components.${field}.section`),
           ]}
-          revive={(field) => ({ field, presenter: choices(field)[0]?.name ?? "code", settings: {}, label: "top", section: null })}
+          revive={(field) => ({ field, presenter: choices(field)[0]?.name ?? "code", settings: {}, label: DEFAULT_PLACEMENT, section: null })}
           row={(component, update) => (
             <div className="arranged-list__controls">
-              <Field id={`presenter-${component.field}`} label="Shown as">
+              <Field id={`presenter-${component.field}`} label={t("admin-display-shown-as")}>
                 {(control) => (
                   <Select
                     {...control}
@@ -101,12 +113,12 @@ export default function DisplayPresentation({ bundle, document, built_in, presen
                   />
                 )}
               </Field>
-              <Field id={`label-${component.field}`} label="Label">
+              <Field id={`label-${component.field}`} label={t("admin-display-label")}>
                 {(control) => (
                   <Select
                     {...control}
                     value={component.label}
-                    options={PLACEMENTS}
+                    options={PLACEMENTS.map((placement) => ({ value: placement.value, label: t(placement.label) }))}
                     onValueChange={(label) => {
                       if (isPlacement(label)) {
                         update({ ...component, label });
@@ -115,12 +127,12 @@ export default function DisplayPresentation({ bundle, document, built_in, presen
                   />
                 )}
               </Field>
-              <Field id={`section-of-${component.field}`} label="Section">
+              <Field id={`section-of-${component.field}`} label={t("admin-display-section-label")}>
                 {(control) => (
                   <Select
                     {...control}
                     value={component.section ?? ""}
-                    placeholder="- None -"
+                    placeholder={t("admin-display-none-option")}
                     options={form.data.sections.map((section) => ({ value: section.name, label: section.label }))}
                     onValueChange={(section) => {
                       update({ ...component, section: section === "" ? null : section });
@@ -130,8 +142,8 @@ export default function DisplayPresentation({ bundle, document, built_in, presen
               </Field>
               <Field
                 id={`settings-${component.field}`}
-                label="Settings (JSON)"
-                description={[SETTINGS_HINTS[component.presenter], component.presenter === "image" && image_styles.length > 0 ? `Image styles: ${image_styles.join(", ")}.` : undefined]
+                label={t("admin-display-settings")}
+                description={[hint(component.presenter), component.presenter === "image" && image_styles.length > 0 ? t("admin-display-image-styles", { styles: image_styles.join(", ") }) : undefined]
                   .filter(Boolean)
                   .join(" ")}
               >
@@ -150,7 +162,7 @@ export default function DisplayPresentation({ bundle, document, built_in, presen
             </div>
           )}
         />
-        <h2>Sections</h2>
+        <h2>{t("admin-display-sections")}</h2>
         <SectionsEditor
           sections={form.data.sections}
           errorsOf={form.error}
@@ -169,9 +181,9 @@ export default function DisplayPresentation({ bundle, document, built_in, presen
         />
         <div className="form__actions">
           <Button type="submit" variant="primary" disabled={form.processing}>
-            Save
+            {t("common-save")}
           </Button>
-          <Link href={displayUrl(bundle.entity_type, bundle.name)}>Cancel</Link>
+          <Link href={displayUrl(bundle.entity_type, bundle.name)}>{t("common-cancel")}</Link>
         </div>
       </form>
     </>

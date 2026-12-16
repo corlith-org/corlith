@@ -325,7 +325,7 @@ async fn cancel_retry_and_purge_work_and_are_audited(db: Db) {
     assert_redirect(&response, 302, "/admin/jobs");
     assert_eq!(
         flash_after(&mut client, &response).await,
-        ["Deleted 1 cancelled job(s)."]
+        ["Deleted 1 cancelled job."]
     );
     assert!(ctx.jobs.jobs().get(id).await.expect("reads").is_none());
 

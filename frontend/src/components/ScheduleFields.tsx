@@ -1,5 +1,6 @@
 import type { SubmitEvent } from "react";
 import { useAppForm } from "../hooks/useAppForm";
+import { useT } from "../hooks/useMessages";
 import { scheduleUrl } from "../lib/routes";
 import type { ScheduleState } from "../types/contract";
 import { Button } from "./Button";
@@ -17,6 +18,7 @@ interface ScheduleData {
  * server stores them in UTC). Empty clears one. Only for users who may schedule.
  */
 export function ScheduleFields({ entityType, id, schedule }: { entityType: string; id: string; schedule: ScheduleState }) {
+  const t = useT();
   const form = useAppForm<ScheduleData>({
     publish_at: schedule.publish?.local ?? "",
     unpublish_at: schedule.unpublish?.local ?? "",
@@ -29,21 +31,19 @@ export function ScheduleFields({ entityType, id, schedule }: { entityType: strin
     event.preventDefault();
     form.submit("put", scheduleUrl(entityType, id));
   };
-  const zone = `Time zone: ${schedule.time_zone}.`;
+  const zone = t("admin-content-schedule-zone", { zone: schedule.time_zone });
   return (
     <form className="form schedule" onSubmit={onSubmit} aria-labelledby="schedule-heading">
-      <h2 id="schedule-heading">Schedule</h2>
+      <h2 id="schedule-heading">{t("admin-content-schedule")}</h2>
       <p className="field__description">
-        Publishing and unpublishing happen at these times with your rights as they are then. {zone} Leave a time empty to cancel it.
-        A scheduled publish publishes the item as it was when the schedule was saved: if someone else changes it, or it is
-        unpublished, the publish is skipped until the schedule is saved again.
+        {t("admin-content-schedule-help-before")} {zone} {t("admin-content-schedule-help-after")}
       </p>
       {schedule.publish && !schedule.publish.current && (
         <p className="field__description" role="status">
-          The item changed since this publish was scheduled. Save the schedule again to publish the current version.
+          {t("admin-content-schedule-stale")}
         </p>
       )}
-      <Field id="publish_at" label="Publish at" description={zone} errors={form.error("publish_at")}>
+      <Field id="publish_at" label={t("admin-content-publish-at")} description={zone} errors={form.error("publish_at")}>
         {(control) => (
           // The site's wall-clock time as typed: no conversion through the browser's zone.
           <input
@@ -57,7 +57,7 @@ export function ScheduleFields({ entityType, id, schedule }: { entityType: strin
           />
         )}
       </Field>
-      <Field id="unpublish_at" label="Unpublish at" description={zone} errors={form.error("unpublish_at")}>
+      <Field id="unpublish_at" label={t("admin-content-unpublish-at")} description={zone} errors={form.error("unpublish_at")}>
         {(control) => (
           // The site's wall-clock time as typed: no conversion through the browser's zone.
           <input
@@ -73,7 +73,7 @@ export function ScheduleFields({ entityType, id, schedule }: { entityType: strin
       </Field>
       <div className="form__actions">
         <Button type="submit" disabled={form.processing}>
-          Save schedule
+          {t("admin-content-schedule-save")}
         </Button>
       </div>
     </form>

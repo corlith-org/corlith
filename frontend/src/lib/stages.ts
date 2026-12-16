@@ -1,4 +1,6 @@
 /** Editing a stage set: pure helpers that keep its references (start, moves, schedules) consistent. */
+import type { Translate } from "../hooks/useMessages";
+import { messageId } from "./messages";
 import type { MoveView, StageDefinition, StageMoveDefinition, StageSet } from "../types/contract";
 
 /** A stage set's editable state: the optional schedule moves as "" for none. */
@@ -8,19 +10,19 @@ export interface StageSetDraft extends Omit<StageSet, "scheduled_publish" | "sch
 }
 
 /** A new set: a stage that is not live (the start) and a live one, joined by two moves. */
-export function emptyStageSet(): StageSetDraft {
+export function emptyStageSet(t: Translate): StageSetDraft {
   return {
     name: "",
     label: "",
     description: "",
     stages: [
-      { name: "draft", label: "Draft", live: false },
-      { name: "published", label: "Published", live: true },
+      { name: "draft", label: t("admin-stages-default-draft"), live: false },
+      { name: "published", label: t("common-published"), live: true },
     ],
     start: "draft",
     moves: [
-      { name: "publish", label: "Publish", from: ["draft"], to: "published", not_by_author: false, note_required: false },
-      { name: "unpublish", label: "Unpublish", from: ["published"], to: "draft", not_by_author: false, note_required: false },
+      { name: "publish", label: t("admin-stages-default-publish"), from: ["draft"], to: "published", not_by_author: false, note_required: false },
+      { name: "unpublish", label: t("admin-stages-default-unpublish"), from: ["published"], to: "draft", not_by_author: false, note_required: false },
     ],
     bundles: [],
     scheduled_publish: "",
@@ -103,5 +105,5 @@ export function moveText(move: Pick<MoveView, "label" | "to">): string {
   return `${move.label} → ${move.to.label}`;
 }
 
-/** The explanation of a move the own-work rule keeps from the user. */
-export const OWN_WORK_TEXT = "you changed this version, so someone else must make this move";
+/** The message id of the explanation of a move the own-work rule keeps from the user. */
+export const OWN_WORK_ID = messageId("admin-stages-own-work");

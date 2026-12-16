@@ -4,8 +4,10 @@ import { Button, ButtonLink } from "../../../components/Button";
 import { Badge } from "../../../components/display";
 import { FieldErrors } from "../../../components/Field";
 import { PageHeader } from "../../../components/PageHeader";
+import { TranslateLink } from "../../../components/TranslateLink";
 import { TreeEditor } from "../../../components/TreeEditor";
 import { useAppForm } from "../../../hooks/useAppForm";
+import { useT } from "../../../hooks/useMessages";
 import { countNodes, placements } from "../../../lib/tree";
 import { contentUrl, newContentUrl, publicTermUrl, TERMS_URL, termSetUrl } from "../../../lib/routes";
 import type { TermNode, TermsTreeProps, TermTreePayload } from "../../../types/contract";
@@ -15,6 +17,7 @@ import type { TermNode, TermsTreeProps, TermTreePayload } from "../../../types/c
  * outdent); saving stores every moved term's new parent and position.
  */
 export default function TermsTree({ term_set, tree, hierarchical, max_depth, can_create, can_edit }: TermsTreeProps) {
+  const t = useT();
   const form = useAppForm<{ tree: TermNode[] }>({ tree });
   const [announcement, setAnnouncement] = useState("");
   form.transform((data): TermTreePayload => ({ tree: placements(data.tree) }));
@@ -26,12 +29,13 @@ export default function TermsTree({ term_set, tree, hierarchical, max_depth, can
   return (
     <>
       <PageHeader
-        title={`Terms: ${term_set.label}`}
+        title={t("admin-terms-tree-title", { label: term_set.label })}
         description={term_set.description || undefined}
         actions={
           <>
-            {can_create && <ButtonLink href={newContentUrl("term", term_set.name)}>Add a term to {term_set.label}</ButtonLink>}
-            <Link href={TERMS_URL}>All term sets</Link>
+            {can_create && <ButtonLink href={newContentUrl("term", term_set.name)}>{t("admin-terms-add-term", { label: term_set.label })}</ButtonLink>}
+            <TranslateLink document={`bundle.term.${term_set.name}`} />
+            <Link href={TERMS_URL}>{t("admin-terms-all")}</Link>
           </>
         }
       />
@@ -39,11 +43,11 @@ export default function TermsTree({ term_set, tree, hierarchical, max_depth, can
         {announcement}
       </p>
       {total === 0 ? (
-        <p className="empty-state">This term set has no terms you can see yet.</p>
+        <p className="empty-state">{t("admin-terms-tree-empty")}</p>
       ) : (
         <form className="form" onSubmit={onSubmit}>
           <p className="menu-editor__count">
-            {total} terms{hierarchical ? `, up to ${String(max_depth)} levels deep` : ""}.
+            {hierarchical ? t("admin-terms-count-depth", { total, max: max_depth }) : t("admin-terms-count", { total })}
           </p>
           <FieldErrors id={form.error("tree").length > 0 ? "tree-error" : undefined} errors={form.error("tree")} />
           <TreeEditor<TermNode>
@@ -52,18 +56,18 @@ export default function TermsTree({ term_set, tree, hierarchical, max_depth, can
               form.set("tree", next);
             }}
             maxDepth={hierarchical ? max_depth : 1}
-            noun="Term"
+            noun={t("admin-terms-noun")}
             name={(node) => node.title}
             announce={setAnnouncement}
             movable={can_edit && hierarchical}
-            summary={(node) => (node.published ? null : <Badge tone="warning">Unpublished</Badge>)}
+            summary={(node) => (node.published ? null : <Badge tone="warning">{t("common-unpublished")}</Badge>)}
             actions={(node) => (
               <>
-                <Link href={contentUrl("term", node.id, "edit")} aria-label={`Edit the term ${node.title}`}>
-                  Edit
+                <Link href={contentUrl("term", node.id, "edit")} aria-label={t("admin-terms-edit-term", { title: node.title })}>
+                  {t("common-edit")}
                 </Link>{" "}
-                <Link href={publicTermUrl(node.id)} aria-label={`View the page of ${node.title}`}>
-                  View
+                <Link href={publicTermUrl(node.id)} aria-label={t("admin-terms-view-page", { title: node.title })}>
+                  {t("common-view")}
                 </Link>
               </>
             )}
@@ -71,7 +75,7 @@ export default function TermsTree({ term_set, tree, hierarchical, max_depth, can
           {can_edit && hierarchical && (
             <div className="form__actions">
               <Button type="submit" variant="primary" disabled={form.processing}>
-                Save the arrangement
+                {t("admin-terms-save")}
               </Button>
             </div>
           )}

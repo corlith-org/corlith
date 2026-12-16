@@ -1,39 +1,54 @@
-const DATE_TIME = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
+import type { Translate } from "../hooks/useMessages";
 
-/** A human-readable local date and time for an RFC 3339 timestamp (the input if unparsable). */
-export function formatDateTime(iso: string): string {
-  const date = new Date(iso);
-  return Number.isNaN(date.getTime()) ? iso : DATE_TIME.format(date);
+const FORMATS = new Map<string, Intl.DateTimeFormat>();
+
+/** A date formatter for `locale` (the browser's when `undefined`) and `options`, kept for reuse. */
+function dateFormat(locale: string | undefined, options: Intl.DateTimeFormatOptions): Intl.DateTimeFormat {
+  const key = `${locale ?? ""}|${JSON.stringify(options)}`;
+  let format = FORMATS.get(key);
+  if (format === undefined) {
+    format = new Intl.DateTimeFormat(locale, options);
+    FORMATS.set(key, format);
+  }
+  return format;
 }
 
-const UTC_DATE_TIME = new Intl.DateTimeFormat("en", { dateStyle: "medium", timeStyle: "short", timeZone: "UTC" });
+function formatWith(iso: string, locale: string | undefined, options: Intl.DateTimeFormatOptions): string {
+  const date = new Date(iso);
+  return Number.isNaN(date.getTime()) ? iso : dateFormat(locale, options).format(date);
+}
 
 /**
- * The same timestamp in a fixed locale and UTC: what a server-rendered page shows until the
- * browser takes over (the server cannot know the visitor's locale or time zone, and hydration
- * needs identical markup on both sides).
+ * A human-readable local date and time for an RFC 3339 timestamp (the input if unparsable), in
+ * `locale` (the page's language; the browser's when omitted) and the browser's time zone.
  */
-export function formatDateTimeUtc(iso: string): string {
-  const date = new Date(iso);
-  return Number.isNaN(date.getTime()) ? iso : `${UTC_DATE_TIME.format(date)} UTC`;
+export function formatDateTime(iso: string, locale?: string): string {
+  return formatWith(iso, locale, { dateStyle: "medium", timeStyle: "short" });
 }
 
-const DATE = new Intl.DateTimeFormat(undefined, { dateStyle: "medium" });
-const UTC_DATE = new Intl.DateTimeFormat("en", { dateStyle: "medium", timeZone: "UTC" });
+/**
+ * The same timestamp in UTC: what a server-rendered page shows until the browser takes over
+ * (the server cannot know the visitor's time zone, and hydration needs identical markup on
+ * both sides), in `locale` (the page's language; English when omitted).
+ */
+export function formatDateTimeUtc(iso: string, locale = "en"): string {
+  const date = new Date(iso);
+  return Number.isNaN(date.getTime())
+    ? iso
+    : `${dateFormat(locale, { dateStyle: "medium", timeStyle: "short", timeZone: "UTC" }).format(date)} UTC`;
+}
 
 /** A human-readable local date for an RFC 3339 timestamp (the input if unparsable). */
-export function formatDate(iso: string): string {
-  const date = new Date(iso);
-  return Number.isNaN(date.getTime()) ? iso : DATE.format(date);
+export function formatDate(iso: string, locale?: string): string {
+  return formatWith(iso, locale, { dateStyle: "medium" });
 }
 
-/** The date in a fixed locale and UTC (server-rendered markup; see {@link formatDateTimeUtc}). */
-export function formatDateUtc(iso: string): string {
-  const date = new Date(iso);
-  return Number.isNaN(date.getTime()) ? iso : UTC_DATE.format(date);
+/** The date in UTC (server-rendered markup; see {@link formatDateTimeUtc}). */
+export function formatDateUtc(iso: string, locale = "en"): string {
+  return formatWith(iso, locale, { dateStyle: "medium", timeZone: "UTC" });
 }
 
-const RELATIVE = new Intl.RelativeTimeFormat(undefined, { numeric: "auto" });
+const RELATIVE = new Map<string, Intl.RelativeTimeFormat>();
 const UNITS: [Intl.RelativeTimeFormatUnit, number][] = [
   ["year", 365 * 24 * 3600],
   ["month", 30 * 24 * 3600],
@@ -44,16 +59,21 @@ const UNITS: [Intl.RelativeTimeFormatUnit, number][] = [
   ["second", 1],
 ];
 
-/** "3 days ago", "in 2 hours": `iso` relative to `now` (the input if unparsable). */
-export function formatRelative(iso: string, now: Date = new Date()): string {
+/** "3 days ago", "in 2 hours": `iso` relative to `now` (the input if unparsable), in `locale`. */
+export function formatRelative(iso: string, now: Date = new Date(), locale?: string): string {
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) {
     return iso;
   }
+  let relative = RELATIVE.get(locale ?? "");
+  if (relative === undefined) {
+    relative = new Intl.RelativeTimeFormat(locale, { numeric: "auto" });
+    RELATIVE.set(locale ?? "", relative);
+  }
   const seconds = Math.round((date.getTime() - now.getTime()) / 1000);
   for (const [unit, size] of UNITS) {
     if (Math.abs(seconds) >= size || unit === "second") {
-      return RELATIVE.format(Math.round(seconds / size), unit);
+      return relative.format(Math.round(seconds / size), unit);
     }
   }
   return iso;
@@ -97,24 +117,23 @@ export function fromLocalInput(local: string): string {
   return local === "" || Number.isNaN(date.getTime()) ? "" : date.toISOString();
 }
 
-/** `8 MB`, `512 KB`, `100 bytes` (powers of 1024, as browsers report file sizes). */
-export function formatBytes(bytes: number): string {
+/** `8 MB`, `512 KB`, `100 bytes` (powers of 1024, as browsers report file sizes), in the page's language (`t`). */
+export function formatBytes(bytes: number, t: Translate): string {
   const kib = 1024;
   const mib = kib * kib;
   if (bytes >= mib) {
-    const value = bytes / mib;
-    return `${Number.isInteger(value) ? value : value.toFixed(1)} MB`;
+    return t("common-size-megabytes", { value: bytes / mib });
   }
   if (bytes >= kib) {
-    return `${Math.floor(bytes / kib)} KB`;
+    return t("common-size-kilobytes", { value: Math.floor(bytes / kib) });
   }
-  return `${bytes} bytes`;
+  return t("common-size-bytes", { count: bytes });
 }
 
 /** Why `file` cannot be uploaded because it is over `limit` bytes, or `null`. */
-export function tooLargeMessage(file: File | null, limit: number): string | null {
+export function tooLargeMessage(file: File | null, limit: number, t: Translate): string | null {
   if (file === null || file.size <= limit) {
     return null;
   }
-  return `This file is ${formatBytes(file.size)}; the site accepts files up to ${formatBytes(limit)}.`;
+  return t("common-file-too-large", { size: formatBytes(file.size, t), limit: formatBytes(limit, t) });
 }

@@ -1,5 +1,6 @@
 //! The `composition` field type.
 
+use corlith_core::Text;
 use corlith_entity::{Embedded, EmbeddedFile, FieldType, ReferenceTarget};
 use serde_json::Value;
 
@@ -34,12 +35,20 @@ impl FieldType for CompositionField {
     }
 
     fn validate_settings(&self, settings: &Value) -> Vec<String> {
+        english(self.validate_settings_text(settings))
+    }
+
+    fn validate_settings_text(&self, settings: &Value) -> Vec<Text> {
         CompositionSettings::parse(settings)
             .err()
             .unwrap_or_default()
     }
 
     fn validate_value(&self, value: &Value, settings: &Value) -> Vec<String> {
+        english(self.validate_value_text(value, settings))
+    }
+
+    fn validate_value_text(&self, value: &Value, settings: &Value) -> Vec<Text> {
         let settings = match CompositionSettings::parse(settings) {
             Ok(settings) => settings,
             Err(problems) => return problems,
@@ -81,6 +90,11 @@ impl FieldType for CompositionField {
                 .collect(),
         }
     }
+}
+
+/// The plain English of messages, for the string-based methods of [`FieldType`].
+fn english(texts: Vec<Text>) -> Vec<String> {
+    texts.iter().map(|text| text.as_str().to_owned()).collect()
 }
 
 #[cfg(test)]

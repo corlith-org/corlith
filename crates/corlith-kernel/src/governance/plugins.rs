@@ -45,19 +45,22 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use corlith_core::{Error, MachineName, Result, ValidationErrors};
+use corlith_core::{Error, MachineName, Message, Result, ValidationErrors, msg};
 use corlith_plugin::{
     Capability, InstallPolicy, InstalledPlugin, ProbationEvent, RecoveryDecision, RecoveryRecord,
 };
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 
-use super::{Actor, Authority, GovernanceLock, PLUGIN_ADMINISTER, Plan, Target, authority};
+use super::{
+    Actor, Authority, GovernanceLock, PLUGIN_ADMINISTER, Plan, Target, authority, named_reason,
+    no_authority, said,
+};
 use crate::access::{bundle_permission, view_permission};
 use crate::context::AppContext;
 use crate::host::{config_prefix, kv_namespace};
 use crate::plugins::{
-    InGate, RemovalConfirmation, STALE_STATE, key_fingerprint, mirror_revocation,
+    InGate, RemovalConfirmation, key_fingerprint, mirror_revocation, stale_state,
 };
 use crate::step_up::{self, StepUp};
 
@@ -73,6 +76,51 @@ pub const CAPABILITY_ADMINS_ONLY: &str = "only administrators can grant it";
 pub const PASSWORD_FIELD: &str = "password";
 pub const PASSWORD_REQUIRED: &str = "Enter your current password to confirm this change.";
 pub const WRONG_PASSWORD: &str = "This is not your current password.";
+
+/// The message of [`REVOKE_KEY_ADMIN_ONLY`], shown in the language of the request.
+pub fn revoke_key_admin_only() -> Message {
+    msg!("kernel-plugins-revoke-key-admin-only")
+}
+
+/// The message of [`RECOVER_ADMIN_ONLY`], shown in the language of the request.
+pub fn recover_admin_only() -> Message {
+    msg!("kernel-plugins-recover-admin-only")
+}
+
+/// The message of [`NOT_A_PLUGIN_ADMINISTRATOR`], shown in the language of the request.
+pub fn not_a_plugin_administrator() -> Message {
+    msg!("kernel-plugins-not-a-plugin-administrator")
+}
+
+/// The message of [`CAPABILITY_ADMINS_ONLY`], shown in the language of the request.
+pub fn capability_admins_only() -> Message {
+    msg!("kernel-plugins-capability-admins-only")
+}
+
+/// The message of [`PASSWORD_REQUIRED`], shown in the language of the request.
+pub fn password_required() -> Message {
+    msg!("kernel-plugins-password-required")
+}
+
+/// The message of [`WRONG_PASSWORD`], shown in the language of the request.
+pub fn wrong_password() -> Message {
+    msg!("kernel-plugins-wrong-password")
+}
+
+/// The message of [`REMOVING_RESTRICTIONS_ADMIN_ONLY`], shown in the language of the request.
+pub fn removing_restrictions_admin_only() -> Message {
+    msg!("kernel-plugins-removing-restrictions-admin-only")
+}
+
+/// The message of [`REMOVAL_ADMIN_ONLY`], shown in the language of the request.
+pub fn removal_admin_only() -> Message {
+    msg!("kernel-plugins-removal-admin-only")
+}
+
+/// The message of [`LEDGER_ADOPT_ADMIN_ONLY`], shown in the language of the request.
+pub fn ledger_adopt_admin_only() -> Message {
+    msg!("kernel-plugins-ledger-adopt-admin-only")
+}
 
 /// The permissions a capability confers in effect, for the rule "grant only what you
 /// hold" (`None`: it has no clean mapping, so only administrators grant it). `bundles`
@@ -122,17 +170,14 @@ pub(super) async fn step_up(ctx: &AppContext, actor: &Actor, password: Option<&s
     };
     let password = password.filter(|password| !password.is_empty());
     let Some(password) = password else {
-        return Err(Error::invalid(PASSWORD_FIELD, PASSWORD_REQUIRED));
+        return Err(Error::invalid(PASSWORD_FIELD, password_required()));
     };
     match step_up::confirm_password(ctx, user, password).await? {
         StepUp::Confirmed => Ok(()),
-        StepUp::WrongPassword => Err(Error::invalid(PASSWORD_FIELD, WRONG_PASSWORD)),
+        StepUp::WrongPassword => Err(Error::invalid(PASSWORD_FIELD, wrong_password())),
         StepUp::Throttled(retry_after) => Err(Error::invalid(
             PASSWORD_FIELD,
-            format!(
-                "Too many attempts. Try again in {} seconds.",
-                retry_after.as_secs().max(1)
-            ),
+            step_up::throttled(retry_after),
         )),
     }
 }
@@ -147,14 +192,14 @@ pub(crate) async fn lock_with_current_plugins(ctx: &AppContext) -> Result<Govern
 /// The authority of `actor` over plugins, read under the lock.
 async fn plugin_authority(g: &GovernanceLock, actor: &Actor) -> Result<Authority> {
     if actor.is_powerless() {
-        return Err(Error::access_denied(super::NO_AUTHORITY));
+        return Err(Error::access_denied(said(no_authority())));
     }
     let plan = Plan::current(g).await?;
     let authority = authority(g, &plan, actor).await?;
     match &authority {
-        Authority::Nothing => Err(Error::access_denied(super::NO_AUTHORITY)),
+        Authority::Nothing => Err(Error::access_denied(said(no_authority()))),
         Authority::Limited(held) if !held.contains(PLUGIN_ADMINISTER) => {
-            Err(Error::access_denied(NOT_A_PLUGIN_ADMINISTRATOR))
+            Err(Error::access_denied(said(not_a_plugin_administrator())))
         }
         _ => Ok(authority),
     }
@@ -186,7 +231,9 @@ async fn authority_to_run(
 ) -> Result<Authority> {
     let authority = plugin_authority(g, actor).await?;
     if !removed.is_empty() && !matches!(authority, Authority::Full) {
-        return Err(Error::access_denied(REMOVING_RESTRICTIONS_ADMIN_ONLY));
+        return Err(Error::access_denied(said(
+            removing_restrictions_admin_only(),
+        )));
     }
     Ok(authority)
 }
@@ -226,7 +273,7 @@ async fn check_grant(
             None => {
                 errors.add(
                     "capabilities",
-                    format!("`{capability}`: {CAPABILITY_ADMINS_ONLY}"),
+                    named_reason(&capability.to_string(), capability_admins_only()),
                 );
             }
             Some(needed) => {
@@ -237,10 +284,10 @@ async fn check_grant(
                 if !missing.is_empty() {
                     errors.add(
                         "capabilities",
-                        format!(
-                            "`{capability}`: you can only grant what you hold yourself; it \
-                             needs {}",
-                            missing
+                        msg!(
+                            "kernel-plugins-capability-needs",
+                            capability = capability.to_string(),
+                            needed = missing
                                 .iter()
                                 .map(|p| format!("`{p}`"))
                                 .collect::<Vec<_>>()
@@ -401,11 +448,11 @@ fn check_acknowledged(shown: &[String], acknowledged: &[String]) -> Result<()> {
     Err(Error::invalid(
         ACKNOWLEDGE_FIELD,
         if shown.is_empty() {
-            "This change removes no restrictions; there is nothing to acknowledge.".to_owned()
+            msg!("kernel-plugins-acknowledge-nothing")
         } else {
-            format!(
-                "This change removes these restrictions: {}. Acknowledge each of them to go ahead.",
-                shown.join("; ")
+            msg!(
+                "kernel-plugins-acknowledge-each",
+                restrictions = shown.join("; ")
             )
         },
     ))
@@ -424,6 +471,7 @@ pub async fn enable(
     acknowledged: &[String],
 ) -> Result<()> {
     step_up(ctx, actor, password).await?;
+    super::two_step::require_second_factor(ctx, actor).await?;
     let lock = lock_with_current_plugins(ctx).await?;
     let removed = ctx.plugins.manager().review(id).await?.removed_restrictions;
     let authority = authority_to_run(&lock, actor, &removed).await?;
@@ -470,6 +518,7 @@ pub async fn approve(
     acknowledged: &[String],
 ) -> Result<InstalledPlugin> {
     step_up(ctx, actor, password).await?;
+    super::two_step::require_second_factor(ctx, actor).await?;
     let lock = lock_with_current_plugins(ctx).await?;
     // What the review of exactly this candidate lists (a candidate of another version is
     // left to the plugin manager to refuse).
@@ -558,12 +607,13 @@ async fn removal_authority(
         return Ok(false);
     }
     if actor.is_powerless() {
-        return Err(Error::access_denied(super::NO_AUTHORITY));
+        return Err(Error::access_denied(said(no_authority())));
     }
     if !matches!(super::authority_now(ctx, actor).await?, Authority::Full) {
-        return Err(Error::access_denied(REMOVAL_ADMIN_ONLY));
+        return Err(Error::access_denied(said(removal_admin_only())));
     }
     step_up(ctx, actor, password).await?;
+    super::two_step::require_second_factor(ctx, actor).await?;
     Ok(true)
 }
 
@@ -582,10 +632,10 @@ async fn removal_recheck(
     }
     let plan = Plan::current(lock).await?;
     if !matches!(authority(lock, &plan, actor).await?, Authority::Full) {
-        return Err(Error::access_denied(REMOVAL_ADMIN_ONLY));
+        return Err(Error::access_denied(said(removal_admin_only())));
     }
     if !stepped_up {
-        return Err(Error::conflict(STALE_STATE));
+        return Err(Error::conflict(said(stale_state())));
     }
     Ok(())
 }
@@ -733,14 +783,15 @@ pub async fn recover_version(
     if decision.reason.is_empty() {
         return Err(Error::invalid(
             "reason",
-            "Say why this version is recovered.",
+            msg!("kernel-plugins-recover-reason-required"),
         ));
     }
     step_up(ctx, actor, password).await?;
+    super::two_step::require_second_factor(ctx, actor).await?;
     let lock = lock_with_current_plugins(ctx).await?;
     let plan = Plan::current(&lock).await?;
     if actor.is_powerless() || !matches!(authority(&lock, &plan, actor).await?, Authority::Full) {
-        return Err(Error::access_denied(RECOVER_ADMIN_ONLY));
+        return Err(Error::access_denied(said(recover_admin_only())));
     }
     let outcome = async {
         let (record, held) = ctx
@@ -922,7 +973,7 @@ pub async fn save_settings(
             {
                 errors.add(
                     format!("settings.{key}"),
-                    format!("`{key}` is not a setting of plugin `{id}`"),
+                    msg!("kernel-plugins-not-a-setting", key = key, id = id.as_str()),
                 );
             }
             continue;
@@ -977,7 +1028,7 @@ fn setting_message(error: &Error) -> String {
     match error {
         Error::Validation(errors) => errors
             .iter()
-            .flat_map(|(_, messages)| messages.iter().cloned())
+            .flat_map(|(_, messages)| messages.iter().map(corlith_core::Text::current))
             .collect::<Vec<_>>()
             .join("; "),
         other => other.to_string(),
@@ -1048,17 +1099,21 @@ pub async fn revoke_publisher_key(
 ) -> Result<Vec<MachineName>> {
     let reason = reason.trim();
     if reason.is_empty() {
-        return Err(Error::invalid("reason", "Say why the key is revoked."));
+        return Err(Error::invalid(
+            "reason",
+            msg!("kernel-plugins-revoke-reason-required"),
+        ));
     }
     let key = key.trim().to_ascii_lowercase();
     if !crate::plugins::is_key(&key) {
-        return Err(Error::invalid("key", "a publisher key is 64 hex digits"));
+        return Err(Error::invalid("key", msg!("kernel-plugins-key-format")));
     }
     step_up(ctx, actor, password).await?;
+    super::two_step::require_second_factor(ctx, actor).await?;
     let lock = lock_with_current_plugins(ctx).await?;
     let plan = Plan::current(&lock).await?;
     if actor.is_powerless() || !matches!(authority(&lock, &plan, actor).await?, Authority::Full) {
-        return Err(Error::access_denied(REVOKE_KEY_ADMIN_ONLY));
+        return Err(Error::access_denied(said(revoke_key_admin_only())));
     }
     // Outside the database first: a failure later leaves the key revoked, never the
     // other way round.
@@ -1526,7 +1581,7 @@ pub async fn adopt_ledger(
             Authority::Full
         )
     {
-        return Err(Error::access_denied(LEDGER_ADOPT_ADMIN_ONLY));
+        return Err(Error::access_denied(said(ledger_adopt_admin_only())));
     }
     let store = crate::plugins::PluginStateTable::new(lock.db());
     let anchor = crate::plugins::anchors(&ctx.settings.plugins)?.ledger_head;

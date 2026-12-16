@@ -8,7 +8,7 @@
 
 use axum::extract::{Path, State};
 use axum::response::Response;
-use corlith_core::{Error, MachineName};
+use corlith_core::{Error, MachineName, msg};
 use corlith_http::session::{self as flash, Flash, Session};
 use corlith_http::{HttpError, Inertia, Props};
 use corlith_kernel::themes::{self, THEMES_ADMINISTER, changes};
@@ -86,12 +86,16 @@ pub async fn index(
         let (usable, problems) = match ctx.themes.compiled(&id).await {
             Ok(_) => (true, Vec::new()),
             // Enabled but not running (its files changed, its signer was revoked, …): why.
-            Err(Error::NotFound(_)) if overview.plugin.status == corlith_plugin::PluginStatus::Enabled => (
-                false,
-                vec![overview.plugin.held.clone().unwrap_or_else(|| {
-                    "It is enabled but not running on this server; the site log has the reason.".to_owned()
-                })],
-            ),
+            Err(Error::NotFound(_))
+                if overview.plugin.status == corlith_plugin::PluginStatus::Enabled =>
+            {
+                (
+                    false,
+                    vec![overview.plugin.held.clone().unwrap_or_else(|| {
+                        corlith_core::Text::from(msg!("admin-themes-not-running")).current()
+                    })],
+                )
+            }
             Err(Error::NotFound(_)) => (false, Vec::new()),
             Err(error) => (false, messages(&error)),
         };
@@ -147,20 +151,20 @@ pub async fn use_theme(
 ) -> Result<Response, HttpError> {
     admin(&principal, THEMES_ADMINISTER)?;
     let input: UseInput = input.parse()?;
-    let theme = match input.theme.as_deref().filter(|theme| !theme.is_empty()) {
-        Some(theme) => Some(
-            MachineName::new(theme)
-                .map_err(|_| Error::invalid("theme", format!("`{theme}` is not a theme")))?,
-        ),
-        None => None,
-    };
+    let theme =
+        match input.theme.as_deref().filter(|theme| !theme.is_empty()) {
+            Some(theme) => Some(MachineName::new(theme).map_err(|_| {
+                Error::invalid("theme", msg!("admin-themes-unknown", theme = theme))
+            })?),
+            None => None,
+        };
     changes::use_theme(&ctx, &principal.actor(), theme.as_ref()).await?;
     done(
         &inertia,
         &session,
         match &theme {
-            Some(theme) => format!("The site now uses the theme {theme}."),
-            None => "The site now uses the built-in look.".to_owned(),
+            Some(theme) => msg!("admin-themes-used-notice", theme = theme.as_str()),
+            None => msg!("admin-themes-built-in-notice"),
         },
         INDEX,
     )
@@ -180,9 +184,7 @@ pub async fn preview(
     themes::start_preview(&ctx, &principal, &session, &id).await?;
     flash::flash(
         &session,
-        Flash::info(format!(
-            "You are previewing the theme {id}. Only you see it, in this session."
-        )),
+        Flash::info(msg!("admin-themes-previewing-notice", theme = id.as_str())),
     )
     .await?;
     Ok(inertia.redirect("/"))
@@ -196,7 +198,13 @@ pub async fn end_preview(
 ) -> Result<Response, HttpError> {
     principal.require(crate::permissions::ADMIN_ACCESS)?;
     themes::stop_preview(&session).await?;
-    done(&inertia, &session, "The preview has ended.", INDEX).await
+    done(
+        &inertia,
+        &session,
+        msg!("admin-themes-preview-ended"),
+        INDEX,
+    )
+    .await
 }
 
 #[derive(Debug, Serialize)]
@@ -340,7 +348,7 @@ pub async fn save_settings(
     done(
         &inertia,
         &session,
-        format!("Saved the settings of the theme {id}."),
+        msg!("admin-themes-settings-saved", theme = id.as_str()),
         &format!("{INDEX}/{id}/settings"),
     )
     .await

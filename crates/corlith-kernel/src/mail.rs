@@ -26,7 +26,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use corlith_auth::{AccountNotifier, RequestOutcome, SelfServiceConfig, SignUp, User, UserService};
 use corlith_core::settings::{Registration, Settings};
-use corlith_core::{Error, Result};
+use corlith_core::{Error, Message, Result, Text};
 use corlith_jobs::{Grants, Jobs, Producer};
 use corlith_mail::{
     AccountFlows, AccountLinks, AccountRequests, Admitted, ClientKey, MailNotifier, MailSettings,
@@ -340,11 +340,11 @@ impl MailService {
 
     /// Tell the owner of `user` about a change of its two-step sign-in, or wrong second steps
     /// after its correct password (`change`, one sentence), like [`password_changed`](Self::password_changed).
-    pub async fn two_step_changed(&self, user: &User, change: &str, client: Option<&ClientKey>) {
+    pub async fn two_step_changed(&self, user: &User, change: Message, client: Option<&ClientKey>) {
         self.notice(
             user,
             template::TWO_STEP_CHANGED,
-            json!({ "change": change }),
+            json!({ "change": Text::from(change).current() }),
             client,
         )
         .await;
@@ -371,7 +371,9 @@ impl MailService {
         });
         let email = self
             .mailer
-            .compose(template::TWO_STEP_ENROLMENT, to, &context, false)?;
+            // Sensitive: the code is erased from the job once delivered, never kept in the
+            // queue or its backups (sixteenth review G22).
+            .compose(template::TWO_STEP_ENROLMENT, to, &context, true)?;
         Ok(match self.mailer.send_for(client, email).await? {
             Admitted::Queued(_) => true,
             Admitted::Throttled { .. } => {

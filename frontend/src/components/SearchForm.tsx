@@ -1,16 +1,8 @@
 import { router } from "@inertiajs/react";
 import { Fragment, type SubmitEvent } from "react";
+import { useT } from "../hooks/useMessages";
 import type { SearchSegment } from "../types/contract";
 import { Button } from "./Button";
-
-/** User-visible text of search, in one place. */
-export const SEARCH_TEXT = {
-  label: "Search the site",
-  /** The search page's own form (a piece on the same page keeps the other name). */
-  again: "Search again",
-  field: "Search for",
-  submit: "Search",
-};
 
 /**
  * The site search form: a labelled search box sending a `GET` to `action` (an Inertia visit;
@@ -21,13 +13,15 @@ export function SearchForm({
   action,
   query = "",
   idPrefix = "search",
-  label = SEARCH_TEXT.label,
+  label,
 }: {
   action: string;
   query?: string;
   idPrefix?: string;
+  /** The form's accessible name (the site search's own when omitted). */
   label?: string;
 }) {
+  const t = useT();
   const id = `${idPrefix}-q`;
   // The words are read from the form, not from state: a visitor may type before the page's
   // scripts took over a server-rendered form, and what they typed is what is searched.
@@ -38,14 +32,14 @@ export function SearchForm({
     router.get(action, trimmed === "" ? {} : { q: trimmed });
   };
   return (
-    <form className="search-form" role="search" aria-label={label} method="get" action={action} onSubmit={onSubmit}>
+    <form className="search-form" role="search" aria-label={label ?? t("ui-search-site")} method="get" action={action} onSubmit={onSubmit}>
       <label htmlFor={id} className="field__label">
-        {SEARCH_TEXT.field}
+        {t("ui-search-field")}
       </label>
       <div className="search-form__row">
         <input key={query} id={id} name="q" type="search" className="input" defaultValue={query} maxLength={200} />
         <Button type="submit" variant="primary">
-          {SEARCH_TEXT.submit}
+          {t("common-search")}
         </Button>
       </div>
     </form>

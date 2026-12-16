@@ -7,13 +7,9 @@ import { CheckboxField, Field, Fieldset } from "../../../components/Field";
 import { Select, TextInput } from "../../../components/inputs";
 import { PageHeader } from "../../../components/PageHeader";
 import { useAppForm } from "../../../hooks/useAppForm";
+import { useT } from "../../../hooks/useMessages";
 import { peopleUrl } from "../../../lib/routes";
 import type { PasswordPayload, PeopleFormProps, UserPayload, UserStatus } from "../../../types/contract";
-
-const STATUS_OPTIONS: { value: UserStatus; label: string }[] = [
-  { value: "active", label: "Active" },
-  { value: "blocked", label: "Blocked" },
-];
 
 interface UserFormData {
   username: string;
@@ -25,6 +21,7 @@ interface UserFormData {
 
 /** Removes another account's authenticator, after the acting user's own password. */
 function ResetTwoStep({ id, username }: { id: string; username: string }) {
+  const t = useT();
   const [open, setOpen] = useState(false);
   const form = useAppForm<PasswordPayload>({ password: "" });
   const close = () => {
@@ -52,27 +49,24 @@ function ResetTwoStep({ id, username }: { id: string; username: string }) {
           setOpen(true);
         }}
       >
-        Reset two-step sign-in
+        {t("admin-people-reset-two-step")}
       </Button>
       <Dialog
         open={open}
-        title={`Reset two-step sign-in for ${username}?`}
+        title={t("admin-people-reset-two-step-title", { username })}
         onClose={close}
         footer={
           <>
-            <Button onClick={close}>Cancel</Button>
+            <Button onClick={close}>{t("common-cancel")}</Button>
             <Button type="submit" form="reset-two-step" variant="danger" disabled={form.processing || form.data.password === ""}>
-              Reset
+              {t("admin-people-reset")}
             </Button>
           </>
         }
       >
         <form id="reset-two-step" className="form" onSubmit={onSubmit}>
-          <p>
-            This removes the authenticator and the recovery codes, and signs {username} out everywhere. Enter your own password to
-            confirm.
-          </p>
-          <Field id="reset-two-step-password" label="Your current password" errors={form.error("password")} required>
+          <p>{t("admin-people-reset-two-step-message", { username })}</p>
+          <Field id="reset-two-step-password" label={t("admin-account-your-password")} errors={form.error("password")} required>
             {(control) => (
               <TextInput
                 {...control}
@@ -92,6 +86,11 @@ function ResetTwoStep({ id, username }: { id: string; username: string }) {
 }
 
 export default function PeopleForm({ user, roles, can_reset_two_step }: PeopleFormProps) {
+  const t = useT();
+  const statusOptions: { value: UserStatus; label: string }[] = [
+    { value: "active", label: t("admin-people-status-active") },
+    { value: "blocked", label: t("admin-people-status-blocked") },
+  ];
   const form = useAppForm<UserFormData>({
     username: user?.username ?? "",
     email: user?.email ?? "",
@@ -117,9 +116,9 @@ export default function PeopleForm({ user, roles, can_reset_two_step }: PeopleFo
   };
   return (
     <>
-      <PageHeader title={user ? `Edit ${user.username}` : "Add user"} />
+      <PageHeader title={user ? t("admin-people-edit-title", { username: user.username }) : t("admin-people-add")} />
       <form className="form" onSubmit={onSubmit}>
-        <Field id="username" label="Username" errors={form.error("username")} required>
+        <Field id="username" label={t("admin-people-username")} errors={form.error("username")} required>
           {(control) => (
             <TextInput
               {...control}
@@ -131,7 +130,7 @@ export default function PeopleForm({ user, roles, can_reset_two_step }: PeopleFo
             />
           )}
         </Field>
-        <Field id="email" label="Email" errors={form.error("email")} required>
+        <Field id="email" label={t("admin-people-email")} errors={form.error("email")} required>
           {(control) => (
             <TextInput
               {...control}
@@ -144,19 +143,19 @@ export default function PeopleForm({ user, roles, can_reset_two_step }: PeopleFo
             />
           )}
         </Field>
-        <Field id="status" label="Status" errors={form.error("status")} required>
+        <Field id="status" label={t("common-status")} errors={form.error("status")} required>
           {(control) => (
             <Select
               {...control}
               value={form.data.status}
-              options={STATUS_OPTIONS}
+              options={statusOptions}
               onValueChange={(status) => {
                 form.set("status", status === "blocked" ? "blocked" : "active");
               }}
             />
           )}
         </Field>
-        <Fieldset id="roles" legend="Roles" errors={form.error("roles")}>
+        <Fieldset id="roles" legend={t("admin-people-roles")} errors={form.error("roles")}>
           {roles.map((role) => (
             <CheckboxField
               key={role.name}
@@ -171,8 +170,8 @@ export default function PeopleForm({ user, roles, can_reset_two_step }: PeopleFo
         </Fieldset>
         <Field
           id="password"
-          label={user ? "New password" : "Password"}
-          description={user ? "Leave empty to keep the current password." : undefined}
+          label={user ? t("admin-people-new-password") : t("admin-people-password")}
+          description={user ? t("admin-people-keep-password") : undefined}
           errors={form.error("password")}
           required={user === null}
         >
@@ -190,16 +189,16 @@ export default function PeopleForm({ user, roles, can_reset_two_step }: PeopleFo
         </Field>
         <div className="form__actions">
           <Button type="submit" variant="primary" disabled={form.processing}>
-            Save
+            {t("common-save")}
           </Button>
-          <Link href={peopleUrl()}>Cancel</Link>
+          <Link href={peopleUrl()}>{t("common-cancel")}</Link>
         </div>
       </form>
       {user && (
         <section aria-labelledby="two-step-heading">
-          <h2 id="two-step-heading">Two-step sign-in</h2>
+          <h2 id="two-step-heading">{t("admin-people-two-step-heading")}</h2>
           <p>
-            Two-step sign-in: <Badge tone={user.two_step_enrolled ? "success" : "neutral"}>{user.two_step_enrolled ? "on" : "off"}</Badge>
+            {t("admin-people-two-step-label")} <Badge tone={user.two_step_enrolled ? "success" : "neutral"}>{user.two_step_enrolled ? t("admin-people-on") : t("admin-people-off")}</Badge>
           </p>
           {user.two_step_enrolled && can_reset_two_step && <ResetTwoStep id={user.id} username={user.username} />}
         </section>

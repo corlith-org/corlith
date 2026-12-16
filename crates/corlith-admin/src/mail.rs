@@ -5,6 +5,7 @@
 
 use axum::extract::{Query, State};
 use axum::response::Response;
+use corlith_core::msg;
 use corlith_http::session::Session;
 use corlith_http::{HttpError, Inertia, Props};
 use corlith_kernel::governance::{self, MAIL_SUPPRESS, MAIL_UNSUPPRESS};
@@ -126,7 +127,7 @@ pub async fn suppress(
     done(
         &inertia,
         &session,
-        format!("No more mail will be sent to {address}."),
+        msg!("admin-mail-suppressed-notice", address = address),
         INDEX,
     )
     .await
@@ -154,9 +155,9 @@ pub async fn unsuppress(
     )
     .await?;
     let message = if removed {
-        format!("Mail to {address} is allowed again.")
+        msg!("admin-mail-allowed", address = address)
     } else {
-        format!("{address} was not suppressed.")
+        msg!("admin-mail-not-suppressed", address = address)
     };
     done(&inertia, &session, message, INDEX).await
 }

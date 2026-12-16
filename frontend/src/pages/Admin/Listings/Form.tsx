@@ -5,72 +5,76 @@ import { NumberInput, Select, TextArea, TextInput } from "../../../components/in
 import { CriteriaEditor, SortList, VisitorFiltersEditor, VisitorSortsEditor } from "../../../components/ListingEditor";
 import { ListingPreview } from "../../../components/ListingPreview";
 import { PageHeader } from "../../../components/PageHeader";
+import { TranslateLink } from "../../../components/TranslateLink";
 import { useAppForm } from "../../../hooks/useAppForm";
+import { useT } from "../../../hooks/useMessages";
 import { countCriteria, emptyListing, fieldsOf, presentationsOf, without } from "../../../lib/listing";
+import { messageId } from "../../../lib/messages";
 import { LISTINGS_URL, listingUrl } from "../../../lib/routes";
 import type { ListingDefinition, ListingFormProps } from "../../../types/contract";
 
 /** User-visible text of the page, in one place. */
 export const LISTING_FORM_TEXT = {
-  newTitle: "New listing",
-  editTitle: (label: string) => `Listing: ${label}`,
-  description: "What the listing selects, how it orders and pages, what visitors may change and where it is shown.",
-  back: "All listings",
-  basics: "The listing",
-  name: "Machine name",
-  nameHelp: "Lower case letters, digits and underscores. It cannot be changed later.",
-  label: "Name shown",
-  about: "Description (for site builders)",
-  entityType: "Items of",
-  bundles: "Content types",
-  criteria: "Criteria",
-  order: "Order and pages",
-  pageSize: "Results a page",
-  paging: "Pages",
-  pagingPages: "Numbered pages",
-  pagingNone: "One page only",
-  visitors: "What visitors may change",
-  visitorFilters: "Visitor filters",
-  visitorSorts: "Visitor sort orders",
-  parameter: "Value from the page address",
-  parameterNone: "None",
-  parameterTerm: "A term (its id after the page path)",
-  parameterAuthor: "An author (an account id after the page path)",
-  parameterField: "Term field",
-  required: "Required (the page without a value is not found)",
-  show: "How results are shown",
-  style: "Each result",
-  stylePresentation: "Through a presentation",
-  styleFields: "As chosen fields",
-  presentation: "Presentation",
-  fields: "Fields",
-  layout: "Layout",
-  table: "Table",
-  list: "List",
-  emptyText: "Text when nothing matches",
-  page: "Public page",
-  hasPage: "The listing has a page",
-  path: "Path",
-  pageTitle: "Page title",
-  pageDescription: "Page description",
-  noindex: "Ask search engines not to index it",
-  feed: "Feed",
-  feedNone: "None",
-  api: "Readable through the web API",
-  save: "Save the listing",
-  problems: "Problems",
-  choose: "Choose…",
+  newTitle: messageId("admin-listings-form-new-title"),
+  editTitle: messageId("admin-listings-form-edit-title"),
+  description: messageId("admin-listings-form-description"),
+  back: messageId("admin-listings-form-back"),
+  basics: messageId("admin-listings-form-basics"),
+  name: messageId("admin-listings-form-name"),
+  nameHelp: messageId("admin-listings-form-name-help"),
+  label: messageId("admin-listings-form-label"),
+  about: messageId("admin-listings-form-about"),
+  entityType: messageId("admin-listings-form-entity-type"),
+  bundles: messageId("admin-listings-form-bundles"),
+  criteria: messageId("admin-listings-form-criteria"),
+  order: messageId("admin-listings-form-order"),
+  pageSize: messageId("admin-listings-form-page-size"),
+  paging: messageId("admin-listings-form-paging"),
+  pagingPages: messageId("admin-listings-form-paging-pages"),
+  pagingNone: messageId("admin-listings-form-paging-none"),
+  visitors: messageId("admin-listings-form-visitors"),
+  visitorFilters: messageId("admin-listings-form-visitor-filters"),
+  visitorSorts: messageId("admin-listings-form-visitor-sorts"),
+  parameter: messageId("admin-listings-form-parameter"),
+  parameterNone: messageId("admin-listings-form-parameter-none"),
+  parameterTerm: messageId("admin-listings-form-parameter-term"),
+  parameterAuthor: messageId("admin-listings-form-parameter-author"),
+  parameterField: messageId("admin-listings-form-parameter-field"),
+  required: messageId("admin-listings-form-required"),
+  show: messageId("admin-listings-form-show"),
+  style: messageId("admin-listings-form-style"),
+  stylePresentation: messageId("admin-listings-form-style-presentation"),
+  styleFields: messageId("admin-listings-form-style-fields"),
+  presentation: messageId("admin-listings-form-presentation"),
+  fields: messageId("admin-listings-form-fields"),
+  layout: messageId("admin-listings-form-layout"),
+  table: messageId("admin-listings-form-table"),
+  list: messageId("admin-listings-form-list"),
+  emptyText: messageId("admin-listings-form-empty-text"),
+  page: messageId("admin-listings-form-page"),
+  hasPage: messageId("admin-listings-form-has-page"),
+  path: messageId("admin-listings-form-path"),
+  pageTitle: messageId("admin-listings-form-page-title"),
+  pageDescription: messageId("admin-listings-form-page-description"),
+  noindex: messageId("admin-listings-form-noindex"),
+  feed: messageId("admin-listings-form-feed"),
+  feedNone: messageId("admin-listings-form-feed-none"),
+  api: messageId("admin-listings-form-api"),
+  save: messageId("admin-listings-form-save"),
+  problems: messageId("admin-listings-form-problems"),
+  choose: messageId("admin-listings-form-choose"),
 };
 
 /** Every problem the server reported, by key (the controls show theirs too). */
 function Problems({ errors }: { errors: Record<string, string> }) {
+  const t = useT();
   const entries = Object.entries(errors);
   if (entries.length === 0) {
     return null;
   }
   return (
     <section className="notice notice--error" aria-labelledby="listing-problems">
-      <h2 id="listing-problems">{LISTING_FORM_TEXT.problems}</h2>
+      <h2 id="listing-problems">{t(LISTING_FORM_TEXT.problems)}</h2>
       <ul>
         {entries.map(([key, message]) => (
           <li key={key}>
@@ -84,6 +88,7 @@ function Problems({ errors }: { errors: Record<string, string> }) {
 
 /** Create or change a listing, with a live preview of its first page. */
 export default function ListingForm({ listing, options }: ListingFormProps) {
+  const t = useT();
   const existing = listing !== null;
   const form = useAppForm<ListingDefinition>(listing ?? emptyListing(options));
   const data = form.data;
@@ -108,15 +113,20 @@ export default function ListingForm({ listing, options }: ListingFormProps) {
   return (
     <>
       <PageHeader
-        title={existing ? LISTING_FORM_TEXT.editTitle(listing.label) : LISTING_FORM_TEXT.newTitle}
-        description={LISTING_FORM_TEXT.description}
-        actions={<ButtonLink href={LISTINGS_URL}>{LISTING_FORM_TEXT.back}</ButtonLink>}
+        title={existing ? t(LISTING_FORM_TEXT.editTitle, { label: listing.label }) : t(LISTING_FORM_TEXT.newTitle)}
+        description={t(LISTING_FORM_TEXT.description)}
+        actions={
+          <>
+            {existing && <TranslateLink document={`listing.${listing.name}`} />}
+            <ButtonLink href={LISTINGS_URL}>{t(LISTING_FORM_TEXT.back)}</ButtonLink>
+          </>
+        }
       />
       <Problems errors={form.errors} />
       <form className="form" onSubmit={onSubmit}>
         <section className="card" aria-labelledby="listing-basics">
-          <h2 id="listing-basics">{LISTING_FORM_TEXT.basics}</h2>
-          <Field id="listing-label" label={LISTING_FORM_TEXT.label} errors={form.error("label")} required>
+          <h2 id="listing-basics">{t(LISTING_FORM_TEXT.basics)}</h2>
+          <Field id="listing-label" label={t(LISTING_FORM_TEXT.label)} errors={form.error("label")} required>
             {(control) => (
               <TextInput
                 {...control}
@@ -127,7 +137,7 @@ export default function ListingForm({ listing, options }: ListingFormProps) {
               />
             )}
           </Field>
-          <Field id="listing-name" label={LISTING_FORM_TEXT.name} description={LISTING_FORM_TEXT.nameHelp} errors={form.error("name")} required>
+          <Field id="listing-name" label={t(LISTING_FORM_TEXT.name)} description={t(LISTING_FORM_TEXT.nameHelp)} errors={form.error("name")} required>
             {(control) => (
               <TextInput
                 {...control}
@@ -139,7 +149,7 @@ export default function ListingForm({ listing, options }: ListingFormProps) {
               />
             )}
           </Field>
-          <Field id="listing-description" label={LISTING_FORM_TEXT.about} errors={form.error("description")}>
+          <Field id="listing-description" label={t(LISTING_FORM_TEXT.about)} errors={form.error("description")}>
             {(control) => (
               <TextArea
                 {...control}
@@ -151,7 +161,7 @@ export default function ListingForm({ listing, options }: ListingFormProps) {
               />
             )}
           </Field>
-          <Field id="listing-entity-type" label={LISTING_FORM_TEXT.entityType} errors={form.error("entity_type")}>
+          <Field id="listing-entity-type" label={t(LISTING_FORM_TEXT.entityType)} errors={form.error("entity_type")}>
             {(control) => (
               <Select
                 {...control}
@@ -163,7 +173,7 @@ export default function ListingForm({ listing, options }: ListingFormProps) {
               />
             )}
           </Field>
-          <Fieldset id="listing-bundles" legend={LISTING_FORM_TEXT.bundles} errors={form.error("bundles")}>
+          <Fieldset id="listing-bundles" legend={t(LISTING_FORM_TEXT.bundles)} errors={form.error("bundles")}>
             {(type?.bundles ?? []).map((bundle) => (
               <CheckboxField
                 key={bundle.name}
@@ -181,7 +191,7 @@ export default function ListingForm({ listing, options }: ListingFormProps) {
           </Fieldset>
         </section>
         <section className="card" aria-labelledby="listing-criteria">
-          <h2 id="listing-criteria">{LISTING_FORM_TEXT.criteria}</h2>
+          <h2 id="listing-criteria">{t(LISTING_FORM_TEXT.criteria)}</h2>
           <CriteriaEditor
             matching={data.criteria.match}
             items={data.criteria.items}
@@ -197,7 +207,7 @@ export default function ListingForm({ listing, options }: ListingFormProps) {
           />
         </section>
         <section className="card" aria-labelledby="listing-order">
-          <h2 id="listing-order">{LISTING_FORM_TEXT.order}</h2>
+          <h2 id="listing-order">{t(LISTING_FORM_TEXT.order)}</h2>
           <SortList
             id="listing-sort"
             sorts={data.sort}
@@ -208,7 +218,7 @@ export default function ListingForm({ listing, options }: ListingFormProps) {
               set("sort", sort);
             }}
           />
-          <Field id="listing-page-size" label={LISTING_FORM_TEXT.pageSize} errors={form.error("page_size")}>
+          <Field id="listing-page-size" label={t(LISTING_FORM_TEXT.pageSize)} errors={form.error("page_size")}>
             {(control) => (
               <NumberInput
                 {...control}
@@ -222,14 +232,14 @@ export default function ListingForm({ listing, options }: ListingFormProps) {
               />
             )}
           </Field>
-          <Field id="listing-paging" label={LISTING_FORM_TEXT.paging}>
+          <Field id="listing-paging" label={t(LISTING_FORM_TEXT.paging)}>
             {(control) => (
               <Select
                 {...control}
                 value={data.paging}
                 options={[
-                  { value: "pages", label: LISTING_FORM_TEXT.pagingPages },
-                  { value: "none", label: LISTING_FORM_TEXT.pagingNone },
+                  { value: "pages", label: t(LISTING_FORM_TEXT.pagingPages) },
+                  { value: "none", label: t(LISTING_FORM_TEXT.pagingNone) },
                 ]}
                 onValueChange={(paging) => {
                   set("paging", paging as ListingDefinition["paging"]);
@@ -239,8 +249,8 @@ export default function ListingForm({ listing, options }: ListingFormProps) {
           </Field>
         </section>
         <section className="card" aria-labelledby="listing-visitors">
-          <h2 id="listing-visitors">{LISTING_FORM_TEXT.visitors}</h2>
-          <Fieldset id="listing-visitor-filters" legend={LISTING_FORM_TEXT.visitorFilters} errors={form.error("visitor_filters")}>
+          <h2 id="listing-visitors">{t(LISTING_FORM_TEXT.visitors)}</h2>
+          <Fieldset id="listing-visitor-filters" legend={t(LISTING_FORM_TEXT.visitorFilters)} errors={form.error("visitor_filters")}>
             <VisitorFiltersEditor
               filters={data.visitor_filters}
               fields={fields}
@@ -251,7 +261,7 @@ export default function ListingForm({ listing, options }: ListingFormProps) {
               }}
             />
           </Fieldset>
-          <Fieldset id="listing-visitor-sorts" legend={LISTING_FORM_TEXT.visitorSorts} errors={form.error("visitor_sorts")}>
+          <Fieldset id="listing-visitor-sorts" legend={t(LISTING_FORM_TEXT.visitorSorts)} errors={form.error("visitor_sorts")}>
             <VisitorSortsEditor
               sorts={data.visitor_sorts}
               fields={fields}
@@ -262,15 +272,15 @@ export default function ListingForm({ listing, options }: ListingFormProps) {
               }}
             />
           </Fieldset>
-          <Field id="listing-parameter" label={LISTING_FORM_TEXT.parameter} errors={form.error("parameter")}>
+          <Field id="listing-parameter" label={t(LISTING_FORM_TEXT.parameter)} errors={form.error("parameter")}>
             {(control) => (
               <Select
                 {...control}
                 value={parameter?.kind ?? ""}
                 options={[
-                  { value: "", label: LISTING_FORM_TEXT.parameterNone },
-                  ...(termFields.length > 0 ? [{ value: "term", label: LISTING_FORM_TEXT.parameterTerm }] : []),
-                  { value: "author", label: LISTING_FORM_TEXT.parameterAuthor },
+                  { value: "", label: t(LISTING_FORM_TEXT.parameterNone) },
+                  ...(termFields.length > 0 ? [{ value: "term", label: t(LISTING_FORM_TEXT.parameterTerm) }] : []),
+                  { value: "author", label: t(LISTING_FORM_TEXT.parameterAuthor) },
                 ]}
                 onValueChange={(kind) => {
                   form.update((previous) => {
@@ -285,7 +295,7 @@ export default function ListingForm({ listing, options }: ListingFormProps) {
             )}
           </Field>
           {parameter?.kind === "term" && (
-            <Field id="listing-parameter-field" label={LISTING_FORM_TEXT.parameterField} errors={form.error("parameter.field")}>
+            <Field id="listing-parameter-field" label={t(LISTING_FORM_TEXT.parameterField)} errors={form.error("parameter.field")}>
               {(control) => (
                 <Select
                   {...control}
@@ -301,7 +311,7 @@ export default function ListingForm({ listing, options }: ListingFormProps) {
           {parameter !== undefined && (
             <CheckboxField
               id="listing-parameter-required"
-              label={LISTING_FORM_TEXT.required}
+              label={t(LISTING_FORM_TEXT.required)}
               checked={parameter.required}
               onCheckedChange={(required) => {
                 set("parameter", { ...parameter, required });
@@ -310,15 +320,15 @@ export default function ListingForm({ listing, options }: ListingFormProps) {
           )}
         </section>
         <section className="card" aria-labelledby="listing-show">
-          <h2 id="listing-show">{LISTING_FORM_TEXT.show}</h2>
-          <Field id="listing-style" label={LISTING_FORM_TEXT.style}>
+          <h2 id="listing-show">{t(LISTING_FORM_TEXT.show)}</h2>
+          <Field id="listing-style" label={t(LISTING_FORM_TEXT.style)}>
             {(control) => (
               <Select
                 {...control}
                 value={show.style}
                 options={[
-                  { value: "presentation", label: LISTING_FORM_TEXT.stylePresentation },
-                  { value: "fields", label: LISTING_FORM_TEXT.styleFields },
+                  { value: "presentation", label: t(LISTING_FORM_TEXT.stylePresentation) },
+                  { value: "fields", label: t(LISTING_FORM_TEXT.styleFields) },
                 ]}
                 onValueChange={(style) => {
                   set("show", style === "fields" ? { style: "fields", fields: [], layout: "table" } : { style: "presentation" });
@@ -327,7 +337,7 @@ export default function ListingForm({ listing, options }: ListingFormProps) {
             )}
           </Field>
           {show.style === "presentation" ? (
-            <Field id="listing-presentation" label={LISTING_FORM_TEXT.presentation} errors={form.error("show.presentation")}>
+            <Field id="listing-presentation" label={t(LISTING_FORM_TEXT.presentation)} errors={form.error("show.presentation")}>
               {(control) => (
                 <Select
                   {...control}
@@ -341,7 +351,7 @@ export default function ListingForm({ listing, options }: ListingFormProps) {
             </Field>
           ) : (
             <>
-              <Fieldset id="listing-shown-fields" legend={LISTING_FORM_TEXT.fields} errors={form.error("show.fields")}>
+              <Fieldset id="listing-shown-fields" legend={t(LISTING_FORM_TEXT.fields)} errors={form.error("show.fields")}>
                 {fields.map((field) => (
                   <CheckboxField
                     key={field.name}
@@ -355,14 +365,14 @@ export default function ListingForm({ listing, options }: ListingFormProps) {
                   />
                 ))}
               </Fieldset>
-              <Field id="listing-layout" label={LISTING_FORM_TEXT.layout}>
+              <Field id="listing-layout" label={t(LISTING_FORM_TEXT.layout)}>
                 {(control) => (
                   <Select
                     {...control}
                     value={show.layout}
                     options={[
-                      { value: "table", label: LISTING_FORM_TEXT.table },
-                      { value: "list", label: LISTING_FORM_TEXT.list },
+                      { value: "table", label: t(LISTING_FORM_TEXT.table) },
+                      { value: "list", label: t(LISTING_FORM_TEXT.list) },
                     ]}
                     onValueChange={(layout) => {
                       set("show", { ...show, layout: layout as "table" | "list" });
@@ -372,7 +382,7 @@ export default function ListingForm({ listing, options }: ListingFormProps) {
               </Field>
             </>
           )}
-          <Field id="listing-empty-text" label={LISTING_FORM_TEXT.emptyText} errors={form.error("empty_text")}>
+          <Field id="listing-empty-text" label={t(LISTING_FORM_TEXT.emptyText)} errors={form.error("empty_text")}>
             {(control) => (
               <TextInput
                 {...control}
@@ -385,10 +395,10 @@ export default function ListingForm({ listing, options }: ListingFormProps) {
           </Field>
         </section>
         <section className="card" aria-labelledby="listing-page">
-          <h2 id="listing-page">{LISTING_FORM_TEXT.page}</h2>
+          <h2 id="listing-page">{t(LISTING_FORM_TEXT.page)}</h2>
           <CheckboxField
             id="listing-has-page"
-            label={LISTING_FORM_TEXT.hasPage}
+            label={t(LISTING_FORM_TEXT.hasPage)}
             checked={page !== undefined}
             onCheckedChange={(on) => {
               form.update((previous) => {
@@ -399,7 +409,7 @@ export default function ListingForm({ listing, options }: ListingFormProps) {
           />
           {page !== undefined && (
             <>
-              <Field id="listing-path" label={LISTING_FORM_TEXT.path} errors={form.error("page.path")} required>
+              <Field id="listing-path" label={t(LISTING_FORM_TEXT.path)} errors={form.error("page.path")} required>
                 {(control) => (
                   <TextInput
                     {...control}
@@ -410,7 +420,7 @@ export default function ListingForm({ listing, options }: ListingFormProps) {
                   />
                 )}
               </Field>
-              <Field id="listing-page-title" label={LISTING_FORM_TEXT.pageTitle} errors={form.error("page.title")} required>
+              <Field id="listing-page-title" label={t(LISTING_FORM_TEXT.pageTitle)} errors={form.error("page.title")} required>
                 {(control) => (
                   <TextInput
                     {...control}
@@ -421,7 +431,7 @@ export default function ListingForm({ listing, options }: ListingFormProps) {
                   />
                 )}
               </Field>
-              <Field id="listing-page-description" label={LISTING_FORM_TEXT.pageDescription} errors={form.error("page.description")}>
+              <Field id="listing-page-description" label={t(LISTING_FORM_TEXT.pageDescription)} errors={form.error("page.description")}>
                 {(control) => (
                   <TextArea
                     {...control}
@@ -435,21 +445,21 @@ export default function ListingForm({ listing, options }: ListingFormProps) {
               </Field>
               <CheckboxField
                 id="listing-noindex"
-                label={LISTING_FORM_TEXT.noindex}
+                label={t(LISTING_FORM_TEXT.noindex)}
                 checked={page.noindex}
                 onCheckedChange={(noindex) => {
                   set("page", { ...page, noindex });
                 }}
               />
-              <Field id="listing-feed" label={LISTING_FORM_TEXT.feed} errors={form.error("page.feed")}>
+              <Field id="listing-feed" label={t(LISTING_FORM_TEXT.feed)} errors={form.error("page.feed")}>
                 {(control) => (
                   <Select
                     {...control}
                     value={page.feed}
                     options={[
-                      { value: "none", label: LISTING_FORM_TEXT.feedNone },
-                      { value: "atom", label: "Atom" },
-                      { value: "rss", label: "RSS" },
+                      { value: "none", label: t(LISTING_FORM_TEXT.feedNone) },
+                      { value: "atom", label: t("admin-listings-feed-atom") },
+                      { value: "rss", label: t("admin-listings-feed-rss") },
                     ]}
                     onValueChange={(feed) => {
                       set("page", { ...page, feed: feed as "none" | "atom" | "rss" });
@@ -461,7 +471,7 @@ export default function ListingForm({ listing, options }: ListingFormProps) {
           )}
           <CheckboxField
             id="listing-api"
-            label={LISTING_FORM_TEXT.api}
+            label={t(LISTING_FORM_TEXT.api)}
             checked={data.api}
             onCheckedChange={(api) => {
               set("api", api);
@@ -470,7 +480,7 @@ export default function ListingForm({ listing, options }: ListingFormProps) {
         </section>
         <div className="form__actions">
           <Button type="submit" variant="primary" disabled={form.processing}>
-            {LISTING_FORM_TEXT.save}
+            {t(LISTING_FORM_TEXT.save)}
           </Button>
         </div>
       </form>

@@ -6,7 +6,7 @@
 use axum::extract::{Path, Query, State};
 use axum::response::Response;
 use chrono::{Duration, Utc};
-use corlith_core::Error;
+use corlith_core::{Error, msg};
 use corlith_http::session::Session;
 use corlith_http::{HttpError, Inertia, Props};
 use corlith_kernel::governance::{self, JOB_CANCEL, JOB_PURGE, JOB_RETRY};
@@ -113,7 +113,7 @@ pub async fn retry(
         |()| json!({}),
     )
     .await?;
-    done(&inertia, &session, "The job will run again.", INDEX).await
+    done(&inertia, &session, msg!("admin-jobs-retried"), INDEX).await
 }
 
 pub async fn cancel(
@@ -142,9 +142,9 @@ pub async fn cancel(
     )
     .await?;
     let message = match outcome {
-        CancelOutcome::Cancelled => "The job was cancelled.",
-        CancelOutcome::Requested => "The job is running; its worker was asked to stop it.",
-        CancelOutcome::AlreadyFinished => "The job had already finished.",
+        CancelOutcome::Cancelled => msg!("admin-jobs-cancelled"),
+        CancelOutcome::Requested => msg!("admin-jobs-cancel-requested"),
+        CancelOutcome::AlreadyFinished => msg!("admin-jobs-already-finished"),
     };
     done(&inertia, &session, message, INDEX).await
 }
@@ -171,14 +171,9 @@ pub async fn purge(
     let input: PurgeInput = input.parse()?;
     let state = JobState::parse(&input.state)
         .filter(|state| state.is_final())
-        .ok_or_else(|| {
-            Error::invalid(
-                "state",
-                "choose succeeded, dead or cancelled jobs to delete",
-            )
-        })?;
+        .ok_or_else(|| Error::invalid("state", msg!("admin-jobs-purge-state")))?;
     if input.older_than_hours > MAX_PURGE_HOURS {
-        return Err(Error::invalid("older_than_hours", "is too long").into());
+        return Err(Error::invalid("older_than_hours", msg!("admin-is-too-long")).into());
     }
     let hours = i64::try_from(input.older_than_hours).unwrap_or(0);
     let queue = input.queue.trim().to_owned();
@@ -200,7 +195,7 @@ pub async fn purge(
     done(
         &inertia,
         &session,
-        format!("Deleted {deleted} {state} job(s)."),
+        msg!("admin-jobs-purged", count = deleted, state = state.as_str()),
         INDEX,
     )
     .await

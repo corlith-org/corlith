@@ -1,6 +1,7 @@
 import { router } from "@inertiajs/react";
 import { useId, useState, type SubmitEvent } from "react";
 import { pluginAdminUrl } from "../lib/routes";
+import { useT } from "../hooks/useMessages";
 import { useShared } from "../hooks/useShared";
 import type { PluginInfo, PluginSetting, SavePluginSettingsPayload } from "../types/contract";
 import { Button } from "./Button";
@@ -41,6 +42,7 @@ export function settingValue(setting: PluginSetting, raw: string | boolean): str
 /** The settings a plugin declares, edited and saved together (checked by the server
  * against the plugin's manifest). */
 export function PluginSettingsForm({ plugin }: { plugin: PluginInfo }) {
+  const t = useT();
   const { errors, auth } = useShared();
   // A security-critical plugin's settings can switch its restrictions off: they take full
   // authority and the password, as disabling it does.
@@ -74,8 +76,8 @@ export function PluginSettingsForm({ plugin }: { plugin: PluginInfo }) {
   };
   const id = (name: string) => `plugin-${plugin.id}-setting-${name}`;
   return (
-    <form className="plugin__settings" aria-label={`${plugin.name} settings`} onSubmit={submit} noValidate>
-      <h3>Settings</h3>
+    <form className="plugin__settings" aria-label={t("admin-plugins-settings-aria", { name: plugin.name })} onSubmit={submit} noValidate>
+      <h3>{t("common-settings")}</h3>
       {plugin.settings.map((setting) =>
         setting.kind === "boolean" ? (
           <CheckboxField
@@ -114,12 +116,12 @@ export function PluginSettingsForm({ plugin }: { plugin: PluginInfo }) {
       )}
       {critical && (
         locked ? (
-          <p className="field__description">Only administrators can change the settings of a plugin that restricts access.</p>
+          <p className="field__description">{t("admin-plugins-settings-locked")}</p>
         ) : (
           <Field
             id={passwordId}
-            label="Your current password"
-            description="This plugin restricts access; its settings can lift that, so saving them needs your password."
+            label={t("admin-plugins-password-label")}
+            description={t("admin-plugins-settings-password-help")}
             errors={errors.password === undefined ? [] : [errors.password]}
             required
           >
@@ -136,7 +138,7 @@ export function PluginSettingsForm({ plugin }: { plugin: PluginInfo }) {
         )
       )}
       <Button type="submit" disabled={processing || locked || (critical && password === "")}>
-        Save settings
+        {t("admin-plugins-settings-save")}
       </Button>
     </form>
   );

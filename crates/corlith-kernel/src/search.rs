@@ -40,7 +40,9 @@ use chrono::{DateTime, Utc};
 use corlith_api::limits::Buckets;
 use corlith_auth::Principal;
 use corlith_cache::{Computed, Tag};
-use corlith_core::{Error, HookBus, MachineName, Permission, Result, ValidationErrors, handler_fn};
+use corlith_core::{
+    Error, HookBus, MachineName, Permission, Result, ValidationErrors, handler_fn, msg,
+};
 use corlith_db::{Db, Timestamp};
 use corlith_entity::{
     Bundle, ConfigSchema, Direction, Entity, EntityHook, EntityQuery, FormattedText, Restriction,
@@ -71,8 +73,15 @@ pub const SEARCH_ADMINISTER: &str = "search.administer";
 /// Audit actions.
 pub const SETTINGS_UPDATE: &str = "search.settings.update";
 pub const REBUILD: &str = "search.rebuild";
-/// Most rows of one entity type one search examines (newest changes first).
-pub const MAX_SCANNED: usize = 500;
+/// Most rows one search examines, every searched type together (newest changes first): each
+/// is one view decision, which may run access hooks (sixteenth review G7).
+pub const MAX_SCANNED: usize = 300;
+/// Searches by visitors who are not signed in, in all, a minute and process, while the view
+/// decisions of a searched type run access hooks: a plugin access module's budget for
+/// anonymous visitors is shared with every anonymous page view, and searches never spend more
+/// than this share of it — past it the search answers "too many requests", not the site
+/// (sixteenth review G7).
+pub const HOOKED_ANONYMOUS_SEARCHES_PER_MINUTE: u32 = 20;
 /// Searches a client address may start a minute (a signed-in account has its own budget).
 pub const SEARCHES_PER_MINUTE: u32 = 30;
 /// Searches a signed-in account may start a minute.
@@ -187,14 +196,13 @@ impl Module for SearchModule {
 /// The module's permissions.
 pub fn permissions() -> Vec<Permission> {
     vec![
-        Permission::new(SEARCH_MODULE, SEARCH_ADMINISTER, "Administer search")
-            .description(
-                "Choose which content types are searched and which of their fields' text \
-                 is indexed, and rebuild the index, also through configuration import and \
-                 export (`search.settings`). Every visitor finds only what they may view, but \
-                 what is indexed decides which text a search reaches, so this is restricted.",
-            )
-            .restricted(),
+        Permission::new(
+            SEARCH_MODULE,
+            SEARCH_ADMINISTER,
+            msg!("kernel-search-permission"),
+        )
+        .description(msg!("kernel-search-permission-description"))
+        .restricted(),
     ]
 }
 
@@ -215,6 +223,8 @@ struct Inner {
     jobs: OnceLock<Jobs>,
     clients: Buckets<ClientKey>,
     accounts: Buckets<Uuid>,
+    /// Anonymous searches whose decisions run access hooks ([`HOOKED_ANONYMOUS_SEARCHES_PER_MINUTE`]).
+    hooked: Buckets<()>,
 }
 
 impl SearchService {
@@ -235,6 +245,7 @@ impl SearchService {
                 jobs: OnceLock::new(),
                 clients: Buckets::per_minute(SEARCHES_PER_MINUTE),
                 accounts: Buckets::per_minute(ACCOUNT_SEARCHES_PER_MINUTE),
+                hooked: Buckets::per_minute(HOOKED_ANONYMOUS_SEARCHES_PER_MINUTE),
             }),
         }
     }
@@ -252,15 +263,30 @@ impl SearchService {
     /// Take one search from the budget of `principal` (an account's own when signed in,
     /// else the client address's — unknown addresses share one); when it is spent, how long
     /// until one is back.
+    ///
+    /// A visitor who is not signed in also takes from the site's share of anonymous searches
+    /// while access hooks decide what the searched types show
+    /// ([`HOOKED_ANONYMOUS_SEARCHES_PER_MINUTE`]).
     pub fn admit(
         &self,
+        ctx: &AppContext,
         principal: &Principal,
         client: Option<IpAddr>,
     ) -> std::result::Result<(), Duration> {
         let now = Instant::now();
         match principal.user_id() {
             Some(account) => self.inner.accounts.admit(&account, now),
-            None => self.inner.clients.admit(&ClientKey::from(client), now),
+            None => {
+                self.inner.clients.admit(&ClientKey::from(client), now)?;
+                let hooked = SEARCHED_TYPES.iter().any(|entity_type| {
+                    MachineName::new(*entity_type)
+                        .is_ok_and(|entity_type| ctx.entity_access.access_hooked(&entity_type))
+                });
+                if hooked {
+                    self.inner.hooked.admit(&(), now)?;
+                }
+                Ok(())
+            }
         }
     }
 
@@ -327,12 +353,53 @@ impl ConfigSchema for SettingsSchema {
         SETTINGS_DOCUMENT
     }
 
+    /// The searched fields and the excluded bundles, keyed `<entity type>.<bundle>`.
+    fn rename_bundle(
+        &self,
+        name: &str,
+        data: &Value,
+        rename: &corlith_entity::BundleRename,
+    ) -> Option<(String, Value)> {
+        let mut data = data.clone();
+        let mut changed = false;
+        if let Some(Value::Object(fields)) = data.get_mut("fields") {
+            let renamed: serde_json::Map<String, Value> = std::mem::take(fields)
+                .into_iter()
+                .map(|(key, value)| match rename.in_key(&key) {
+                    Some(new) => {
+                        changed = true;
+                        (new, value)
+                    }
+                    None => (key, value),
+                })
+                .collect();
+            *fields = renamed;
+        }
+        if let Some(Value::Array(excluded)) = data.get_mut("excluded") {
+            for key in excluded.iter_mut() {
+                if let Some(new) = key.as_str().and_then(|key| rename.in_key(key)) {
+                    *key = Value::String(new);
+                    changed = true;
+                }
+            }
+        }
+        changed.then(|| (name.to_owned(), data))
+    }
+
+    /// The search settings name fields and bundles: no text to translate.
+    fn translatable(&self, _name: &str, _data: &Value) -> Vec<corlith_entity::TranslatableText> {
+        Vec::new()
+    }
+
     fn validate(&self, _name: &str, data: &Value, _current: Option<&Value>) -> ValidationErrors {
         match serde_json::from_value::<SearchSettings>(data.clone()) {
             Ok(settings) => settings.problems(),
             Err(error) => {
                 let mut errors = ValidationErrors::new();
-                errors.add("", format!("is not the search settings: {error}"));
+                errors.add(
+                    "",
+                    msg!("kernel-search-not-settings", error = error.to_string()),
+                );
                 errors
             }
         }
@@ -474,7 +541,10 @@ pub(crate) fn check_import(
     let mut errors = ValidationErrors::new();
     for (key, messages) in settings.problems_against(&bundles).iter() {
         for message in messages {
-            errors.add(SETTINGS_DOCUMENT, format!("{key}: {message}"));
+            errors.add(
+                SETTINGS_DOCUMENT,
+                msg!("kernel-problem-at", key = key, problem = message.current()),
+            );
         }
     }
     errors
@@ -966,6 +1036,8 @@ pub async fn run(ctx: &AppContext, principal: &Principal, request: &Request<'_>)
     };
     let mut decided: Vec<Decided> = Vec::new();
     let mut items: HashSet<Uuid> = HashSet::new();
+    // One budget of rows (of view decisions) for the whole search, not one per type.
+    let mut scanned = 0usize;
     for entity_type in SEARCHED_TYPES {
         if request
             .entity_type
@@ -1011,7 +1083,6 @@ pub async fn run(ctx: &AppContext, principal: &Principal, request: &Request<'_>)
                 query.restrict(Restriction::Ids(pairs.iter().map(|(id, _)| *id).collect()))
             }
         };
-        let mut scanned = 0usize;
         let mut position = 0u64;
         while scanned < MAX_SCANNED {
             let batch =

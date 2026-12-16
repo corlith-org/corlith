@@ -5,7 +5,9 @@
  * server decides what is accepted.
  */
 import type { FileView, UploadRules } from "../types/contract";
-import { formatBytes } from "./format";
+import type { Translate } from "../hooks/useMessages";
+import { tooLargeMessage } from "./format";
+import { fallbackMessages } from "./messages";
 import { StreamError, XSRF_HEADER, fieldsOf, xsrfToken } from "./stream";
 
 export type Visibility = "public" | "private";
@@ -23,16 +25,17 @@ export function acceptAttribute(rules: UploadRules): string | undefined {
 }
 
 /** Why `file` would be refused before it is sent, or `null`. Advisory: the server decides. */
-export function precheck(file: File, rules: UploadRules): string | null {
-  if (file.size > rules.max_bytes) {
-    return `This file is ${formatBytes(file.size)}; the site accepts files up to ${formatBytes(rules.max_bytes)}.`;
+export function precheck(file: File, rules: UploadRules, t: Translate): string | null {
+  const tooLarge = tooLargeMessage(file, rules.max_bytes, t);
+  if (tooLarge !== null) {
+    return tooLarge;
   }
   if (rules.extensions.length > 0) {
     const dot = file.name.lastIndexOf(".");
     const extension = dot < 0 ? "" : file.name.slice(dot + 1).toLowerCase();
     const allowed = rules.extensions.map((item) => item.replace(/^\./, "").toLowerCase());
     if (!allowed.includes(extension)) {
-      return `Files of this kind are not accepted. Accepted: ${allowed.join(", ")}.`;
+      return t("admin-media-kind-refused", { list: allowed.join(", ") });
     }
   }
   return null;
@@ -43,7 +46,7 @@ export function uploadMessage(error: unknown): string {
   if (error instanceof StreamError) {
     return error.fields.file?.[0] ?? error.message;
   }
-  return "The upload failed.";
+  return fallbackMessages().format("admin-media-upload-failed");
 }
 
 interface ErrorBody {
@@ -90,14 +93,14 @@ export function uploadFile(rules: UploadRules, file: File, options: UploadOption
         return;
       }
       if (request.status === 401) {
-        reject(new StreamError("Your session has ended. Reload the page and log in again.", request.status));
+        reject(new StreamError(fallbackMessages().format("admin-editor-session-ended"), request.status));
         return;
       }
-      const message = typeof json?.error?.message === "string" ? json.error.message : `The server answered ${String(request.status)}.`;
+      const message = typeof json?.error?.message === "string" ? json.error.message : fallbackMessages().format("admin-editor-server-answered", { status: request.status });
       reject(new StreamError(message, request.status, fieldsOf(json?.error?.fields)));
     };
     request.onerror = () => {
-      reject(new StreamError("The upload could not be sent. Check your connection and try again."));
+      reject(new StreamError(fallbackMessages().format("admin-media-upload-unsent")));
     };
     request.send(body);
   });

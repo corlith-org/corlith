@@ -8,7 +8,9 @@ use uuid::Uuid;
 
 fn field_error(result: Result<impl std::fmt::Debug, Error>, field: &str) -> Vec<String> {
     match result {
-        Err(Error::Validation(errors)) => errors.get(field).to_vec(),
+        Err(Error::Validation(errors)) => {
+            errors.get(field).iter().map(ToString::to_string).collect()
+        }
         other => panic!("expected a validation error on {field}, got {other:?}"),
     }
 }

@@ -19,7 +19,7 @@
 
 use std::collections::BTreeMap;
 
-use corlith_core::MachineName;
+use corlith_core::{MachineName, Text, msg};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -64,12 +64,14 @@ pub struct CompositionSettings {
 
 impl CompositionSettings {
     /// Parse a field's settings (`null`: the defaults), or every problem with them.
-    pub fn parse(settings: &Value) -> Result<Self, Vec<String>> {
+    pub fn parse(settings: &Value) -> Result<Self, Vec<Text>> {
         let raw: Raw = match settings {
             Value::Null => serde_json::from_value(Value::Object(serde_json::Map::new())),
             other => serde_json::from_value(other.clone()),
         }
-        .map_err(|error| vec![format!("invalid settings: {error}")])?;
+        .map_err(|error| {
+            vec![msg!("composition-settings-invalid", detail = error.to_string()).into()]
+        })?;
         let mut problems = Vec::new();
         let registry = PartKinds;
         let mut kinds = BTreeMap::new();
@@ -83,30 +85,32 @@ impl CompositionSettings {
             }
             Some(chosen) => {
                 if chosen.is_empty() {
-                    problems.push("kinds must offer at least one part kind".to_owned());
+                    problems.push(msg!("composition-kinds-empty").into());
                 }
                 for (name, options) in chosen {
                     match registry.options(&name, &options) {
                         Ok(options) => {
                             kinds.insert(name, options);
                         }
-                        Err(problem) => problems.push(format!("kinds.{name}: {problem}")),
+                        Err(found) => problems.extend(found),
                     }
                 }
             }
         }
         if !(1..=MAX_PARTS).contains(&raw.max_parts) {
-            problems.push(format!("max_parts must be 1 to {MAX_PARTS}"));
+            problems.push(msg!("composition-max-parts", max = MAX_PARTS).into());
         }
         if !(1..=MAX_DEPTH).contains(&raw.max_depth) {
-            problems.push(format!("max_depth must be 1 to {MAX_DEPTH}"));
+            problems.push(msg!("composition-max-depth", max = MAX_DEPTH).into());
         }
         if !(1024..=MAX_BYTES).contains(&raw.max_bytes) {
-            problems.push(format!("max_bytes must be 1024 to {MAX_BYTES}"));
+            problems.push(msg!("composition-max-bytes", max = MAX_BYTES).into());
         }
         let format = match raw.format {
             Some(format) => format,
-            None => MachineName::new("basic").map_err(|error| vec![error.to_string()])?,
+            None => {
+                MachineName::new("basic").map_err(|error| vec![Text::plain(error.to_string())])?
+            }
         };
         if !problems.is_empty() {
             return Err(problems);

@@ -20,7 +20,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use corlith_core::{Error, MachineName, Result, ValidationErrors};
+use corlith_core::{Error, MachineName, Result, Text, ValidationErrors, msg};
 use corlith_db::Db;
 use corlith_db::sea_query::{Expr, ExprTrait, Query};
 use corlith_entity::Bundle;
@@ -80,16 +80,18 @@ async fn change_problems(
     for stage in &before.stages {
         let kept = after.and_then(|after| after.stage(stage.name.as_str()));
         let problem = match kept {
-            None => "is in use: move the items in it to another stage first",
-            Some(kept) if kept.live != stage.live => {
-                "is in use, so whether it is live cannot change: move the items in it first"
-            }
+            None => msg!("kernel-stages-in-use-removed"),
+            Some(kept) if kept.live != stage.live => msg!("kernel-stages-in-use-live-changed"),
             Some(_) => continue,
         };
         if stage_in_use(db, &before.bundles, stage.name.as_str()).await? {
             errors.add(
                 "stages",
-                format!("\u{201c}{}\u{201d} {problem}", stage.label.trim()),
+                msg!(
+                    "kernel-stages-title-problem",
+                    title = stage.label.trim(),
+                    problem = Text::from(problem).current()
+                ),
             );
         }
     }
@@ -98,10 +100,7 @@ async fn change_problems(
         if !kept && has_pending(db, bundle).await? {
             errors.add(
                 "bundles",
-                format!(
-                    "`{bundle}` has items with a pending version: publish or discard them before \
-                     the content type leaves the stage set"
-                ),
+                msg!("kernel-stages-pending-items", bundle = bundle.as_str()),
             );
         }
     }
@@ -118,7 +117,10 @@ fn site_problems(
     let mut errors = set.problems();
     for bundle in &set.bundles {
         if !bundle_exists(bundle) {
-            errors.add("bundles", format!("`{bundle}` is not a content type"));
+            errors.add(
+                "bundles",
+                msg!("kernel-stages-not-a-content-type", bundle = bundle.as_str()),
+            );
         }
         if let Some(other) = sets
             .iter()
@@ -126,7 +128,11 @@ fn site_problems(
         {
             errors.add(
                 "bundles",
-                format!("`{bundle}` already uses the stage set `{}`", other.name),
+                msg!(
+                    "kernel-stages-bundle-taken",
+                    bundle = bundle.as_str(),
+                    set = other.name.as_str()
+                ),
             );
         }
     }
@@ -168,15 +174,35 @@ async fn settle(db: &Db, set: &StageSet) -> Result<()> {
     Ok(())
 }
 
-/// The move permissions of `before` that `after` no longer has.
+/// The move permissions of `before` that `after` no longer has, or whose move means
+/// something else in `after`: other stages it starts from, another target or a target whose
+/// liveness changed, the own-work rule or the note requirement changed. A grant is consent to
+/// what the move did when it was given: new semantics need a new grant (sixteenth review G14).
 fn retired_moves(before: Option<&StageSet>, after: Option<&StageSet>) -> BTreeSet<String> {
     let Some(before) = before else {
         return BTreeSet::new();
     };
+    let meaning = |set: &StageSet, mv: &super::StageMove| {
+        let mut from: Vec<&str> = mv.from.iter().map(MachineName::as_str).collect();
+        from.sort_unstable();
+        (
+            from.join(","),
+            mv.to.to_string(),
+            set.stage(mv.to.as_str()).is_some_and(|stage| stage.live),
+            mv.not_by_author,
+            mv.note_required,
+        )
+    };
     before
         .moves
         .iter()
-        .filter(|mv| after.is_none_or(|after| after.move_named(mv.name.as_str()).is_none()))
+        .filter(|mv| {
+            after.is_none_or(|after| {
+                after
+                    .move_named(mv.name.as_str())
+                    .is_none_or(|kept| meaning(after, kept) != meaning(before, mv))
+            })
+        })
         .map(|mv| move_permission(before.name.as_str(), mv.name.as_str()))
         .collect()
 }
@@ -214,14 +240,14 @@ pub async fn save(
     let mut sets = stored_sets(&lock, ctx).await?;
     let before = sets.remove(set.name.as_str());
     match (&before, create) {
-        (Some(_), true) => return Err(Error::invalid("name", "is used by another stage set")),
+        (Some(_), true) => return Err(Error::invalid("name", msg!("kernel-stages-set-name-used"))),
         (None, false) => return Err(Error::not_found("stage set")),
         _ => {}
     }
     if create && sets.len() >= MAX_SETS {
         return Err(Error::invalid(
             "name",
-            format!("a site has at most {MAX_SETS} stage sets"),
+            msg!("kernel-stages-too-many-sets", max = MAX_SETS),
         ));
     }
     let bundles: BTreeSet<MachineName> = ctx
@@ -329,7 +355,7 @@ pub(crate) async fn check_import(
     if now.len() > MAX_SETS {
         errors.add(
             DOCUMENT_PREFIX.trim_end_matches('.'),
-            format!("a site has at most {MAX_SETS} stage sets"),
+            msg!("kernel-stages-too-many-sets", max = MAX_SETS),
         );
     }
     let names: BTreeSet<&String> = before.keys().chain(now.keys()).collect();
@@ -344,7 +370,7 @@ pub(crate) async fn check_import(
             for message in messages {
                 errors.add(
                     format!("{DOCUMENT_PREFIX}{name}"),
-                    format!("{key}: {message}"),
+                    msg!("kernel-problem-at", key = key, problem = message.current()),
                 );
             }
         }

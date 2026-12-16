@@ -35,7 +35,7 @@
 use std::collections::BTreeMap;
 
 use corlith_auth::Principal;
-use corlith_core::{Error, HookBus, MachineName, Result, handler_fn};
+use corlith_core::{Error, HookBus, MachineName, Result, handler_fn, msg};
 use corlith_db::Db;
 use corlith_db::Timestamp;
 use corlith_db::schema::{Column, Index, Migration, Step, Table, Type};
@@ -762,7 +762,7 @@ pub async fn add(
     if settings.language(code).is_none() {
         return Err(Error::invalid(
             "language",
-            "is not one of the site's languages",
+            msg!("kernel-language-not-a-site-language"),
         ));
     }
     let original = ctx.entities.get_raw(original_id).await?;
@@ -770,7 +770,7 @@ pub async fn add(
     if code == written_in {
         return Err(Error::invalid(
             "language",
-            "is the language of the original",
+            msg!("kernel-language-is-original"),
         ));
     }
     // Translated from the original's language or from one the item has a translation in
@@ -779,10 +779,7 @@ pub async fn add(
     if source != written_in
         && (source == code || translation_in(ctx, &original, &source).await?.is_none())
     {
-        return Err(Error::invalid(
-            "source",
-            "is not the language of the original or of one of its translations",
-        ));
+        return Err(Error::invalid("source", msg!("kernel-language-bad-source")));
     }
     let created = ctx
         .entity_access

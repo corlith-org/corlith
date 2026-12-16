@@ -3,7 +3,7 @@ use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
 
-use crate::Error;
+use crate::{Error, msg};
 
 /// A validated identifier: lowercase ASCII letter first, then letters, digits or `_`,
 /// at most 64 characters.
@@ -28,10 +28,10 @@ impl MachineName {
         } else {
             Err(Error::invalid(
                 "machine_name",
-                format!(
-                    "`{value}` is not a valid machine name (lowercase letter first, then \
-                     lowercase letters, digits or underscores; at most {} characters)",
-                    Self::MAX_LEN
+                msg!(
+                    "core-machine-name-invalid",
+                    value = value,
+                    max = Self::MAX_LEN
                 ),
             ))
         }

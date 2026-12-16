@@ -5,6 +5,7 @@
 
 use axum::extract::{Path, Query, State};
 use axum::response::Response;
+use corlith_core::msg;
 use corlith_http::session::Session;
 use corlith_http::{HttpError, Inertia, Props};
 use corlith_kernel::paths::{self, REDIRECTS_ADMINISTER, REDIRECTS_EXTERNAL};
@@ -142,7 +143,10 @@ pub async fn create(
     done(
         &inertia,
         &session,
-        format!("{} now redirects.", corlith_paths::encode(&saved.source)),
+        msg!(
+            "admin-redirects-created",
+            source = corlith_paths::encode(&saved.source)
+        ),
         INDEX,
     )
     .await
@@ -162,9 +166,9 @@ pub async fn update(
     done(
         &inertia,
         &session,
-        format!(
-            "Saved the redirect of {}.",
-            corlith_paths::encode(&saved.source)
+        msg!(
+            "admin-redirects-saved",
+            source = corlith_paths::encode(&saved.source)
         ),
         INDEX,
     )
@@ -181,7 +185,7 @@ pub async fn delete(
     admin(&principal, REDIRECTS_ADMINISTER)?;
     let id = parse_id(&id)?;
     paths::delete_redirect(&ctx, &principal.actor(), id).await?;
-    done(&inertia, &session, "The redirect was deleted.", INDEX).await
+    done(&inertia, &session, msg!("admin-redirects-deleted"), INDEX).await
 }
 
 #[derive(Debug, Deserialize)]
@@ -206,7 +210,7 @@ pub async fn prune(
     done(
         &inertia,
         &session,
-        format!("Deleted {deleted} unused automatic redirect(s)."),
+        msg!("admin-redirects-pruned", count = deleted),
         INDEX,
     )
     .await

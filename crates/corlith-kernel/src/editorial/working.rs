@@ -7,7 +7,7 @@ use std::time::Instant;
 
 use chrono::{DateTime, TimeDelta, Utc};
 use corlith_auth::Principal;
-use corlith_core::{Error, MachineName, Result, ValidationErrors};
+use corlith_core::{Error, MachineName, Result, ValidationErrors, msg};
 use corlith_db::Timestamp;
 use corlith_db::sea_query::{Expr, ExprTrait, Order, Query};
 use corlith_db::sqlx::types::Json;
@@ -17,7 +17,7 @@ use serde_json::{Map, Value};
 use uuid::Uuid;
 
 use super::{
-    MAX_PER_ACCOUNT, MAX_WORKING_COPY_BYTES, RETENTION_DAYS, THROTTLED, WORKING_COPIES, db_now,
+    MAX_PER_ACCOUNT, MAX_WORKING_COPY_BYTES, RETENTION_DAYS, WORKING_COPIES, db_now, throttled,
 };
 use crate::access::{EntityEdit, Operation, Target};
 use crate::context::AppContext;
@@ -164,14 +164,17 @@ async fn checked(
     if draft.title.chars().count() > MAX_TITLE_CHARS || draft.title.chars().any(char::is_control) {
         errors.add(
             "title",
-            format!("must be at most {MAX_TITLE_CHARS} characters, without control characters"),
+            msg!("kernel-editorial-title-form", max = MAX_TITLE_CHARS),
         );
     }
     let bytes = serde_json::to_vec(&draft).map_err(Error::internal)?.len();
     if bytes > MAX_WORKING_COPY_BYTES {
         errors.add(
             "working_copy",
-            format!("is larger than {MAX_WORKING_COPY_BYTES} bytes"),
+            msg!(
+                "kernel-editorial-copy-too-large",
+                max = MAX_WORKING_COPY_BYTES
+            ),
         );
     }
     Ok((draft, errors))
@@ -215,9 +218,10 @@ pub async fn save(
     let account = account(principal)?;
     let (bundle, stored) = authorize(ctx, principal, subject).await?;
     if !ctx.editorial.autosave.admit(account, Instant::now()) {
-        return Err(Error::invalid("working_copy", THROTTLED));
+        return Err(Error::invalid("working_copy", throttled()));
     }
-    let form = MachineName::new(form).map_err(|_| Error::invalid("entry_form", "is not a name"))?;
+    let form = MachineName::new(form)
+        .map_err(|_| Error::invalid("entry_form", msg!("kernel-editorial-not-a-name")))?;
     let (draft, errors) = checked(
         ctx,
         principal,
@@ -455,7 +459,7 @@ pub async fn preview_item(
 ) -> Result<(Entity, Bundle)> {
     let account = account(principal)?;
     if !ctx.editorial.preview.admit(account, Instant::now()) {
-        return Err(Error::invalid("preview", THROTTLED));
+        return Err(Error::invalid("preview", throttled()));
     }
     let (copy, bundle, stored) = copy_of(ctx, principal, subject)
         .await?

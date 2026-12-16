@@ -1,13 +1,14 @@
 import { Link } from "@inertiajs/react";
 import type { ReactNode } from "react";
+import { useT } from "../hooks/useMessages";
 import { useShared } from "../hooks/useShared";
 import { contentLanguageAttributes } from "../lib/language";
 import { safeExternalUrl } from "../lib/url";
 import type { ContentPiece, ListingPiece, NavLink, Piece, ThemeLogo } from "../types/contract";
-import { LISTING_TEXT, ListingResults } from "./ListingResults";
+import { ListingResults } from "./ListingResults";
 import { NavTree } from "./NavTree";
 import { RenderTreeView } from "./RenderTree";
-import { SEARCH_TEXT, SearchForm } from "./SearchForm";
+import { SearchForm } from "./SearchForm";
 
 /** The site's name and logo, linking home. */
 export function Branding({ site, logo, showLogo = true }: { site: string; logo: ThemeLogo | null; showLogo?: boolean }) {
@@ -67,6 +68,7 @@ function ContentView({ piece }: { piece: ContentPiece }) {
 
 /** A listing's first results, shown as its page shows them, with a link to the rest. */
 function ListingView({ piece }: { piece: ListingPiece }) {
+  const t = useT();
   const path = piece.listing.path;
   return (
     <Titled piece={piece} label={piece.listing.title}>
@@ -80,7 +82,7 @@ function ListingView({ piece }: { piece: ListingPiece }) {
       {piece.more && path !== null && (
         <p className="piece-more">
           <Link href={path}>
-            {LISTING_TEXT.more}
+            {t("ui-listing-more")}
             <span className="visually-hidden">: {piece.listing.title}</span>
           </Link>
         </p>
@@ -94,6 +96,7 @@ function ListingView({ piece }: { piece: ListingPiece }) {
  * links go through {@link PieceLink}; an item's content only through its render tree.
  */
 export function PieceView({ piece, site, logo }: { piece: Piece; site: string; logo: ThemeLogo | null }): ReactNode {
+  const t = useT();
   switch (piece.kind) {
     case "branding":
       return <Branding site={site} logo={logo} showLogo={piece.show_logo} />;
@@ -123,7 +126,7 @@ export function PieceView({ piece, site, logo }: { piece: Piece; site: string; l
       return <ListingView piece={piece} />;
     case "search":
       return (
-        <Titled piece={piece} label={SEARCH_TEXT.label}>
+        <Titled piece={piece} label={t("ui-search-site")}>
           <SearchForm action={piece.action} idPrefix={`piece-${piece.id}`} />
         </Titled>
       );

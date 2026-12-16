@@ -6,6 +6,8 @@ import { CheckboxField, Field, Fieldset } from "../../../components/Field";
 import { NumberInput } from "../../../components/inputs";
 import { PageHeader } from "../../../components/PageHeader";
 import { useAppForm } from "../../../hooks/useAppForm";
+import { useT } from "../../../hooks/useMessages";
+import { messageId } from "../../../lib/messages";
 import type { AdminSearchProps, SearchRebuildStatus, SearchSettingsDocument, SearchStatus } from "../../../types/contract";
 
 export const SEARCH_URL = "/admin/search";
@@ -16,28 +18,27 @@ export const POLL_INTERVAL = 2000;
 
 /** User-visible text of the page, in one place. */
 export const ADMIN_SEARCH_TEXT = {
-  title: "Search",
-  description: "Which content types visitors can search, and which of their fields' text is searched beside the title.",
-  searched: "Searched",
-  fields: "Text searched beside the title",
-  noFields: "This content type has no text fields; only its titles are searched.",
-  titleOnly:
-    "Only titles are matched here: a module or plugin decides who sees which of these fields (or changes items as they are read), so their text never finds, ranks or quotes a result.",
-  atMost: (max: number) => `At most ${String(max)} fields.`,
-  pageSize: "Results per page",
-  save: "Save",
-  statusTitle: "The index",
-  index: (name: string, documents: number) => `Index: ${name}. Entries: ${String(documents)}.`,
-  never: "The index has not been rebuilt yet.",
-  rebuild: "Rebuild the index",
-  progress: "Rebuild progress",
+  title: messageId("admin-search-title"),
+  description: messageId("admin-search-description"),
+  searched: messageId("admin-search-searched"),
+  fields: messageId("admin-search-fields"),
+  noFields: messageId("admin-search-no-fields"),
+  titleOnly: messageId("admin-search-title-only"),
+  atMost: messageId("admin-search-at-most"),
+  pageSize: messageId("admin-search-page-size"),
+  save: messageId("admin-search-save"),
+  statusTitle: messageId("admin-search-status-title"),
+  index: messageId("admin-search-index"),
+  never: messageId("admin-search-never"),
+  rebuild: messageId("admin-search-rebuild"),
+  progress: messageId("admin-search-progress"),
 };
 
 const STATE_LABELS: Record<SearchRebuildStatus["state"], string> = {
-  queued: "Waiting to start",
-  running: "Running",
-  done: "Finished",
-  failed: "Failed",
+  queued: messageId("admin-search-state-queued"),
+  running: messageId("admin-search-state-running"),
+  done: messageId("admin-search-state-done"),
+  failed: messageId("admin-search-state-failed"),
 };
 
 function active(status: SearchStatus): boolean {
@@ -72,20 +73,21 @@ function useStatus(initial: SearchStatus): SearchStatus {
 }
 
 function StatusPanel({ status }: { status: SearchStatus }) {
+  const t = useT();
   const rebuild = status.rebuild;
   return (
     <section className="card" aria-labelledby="search-status-title">
-      <h2 id="search-status-title">{ADMIN_SEARCH_TEXT.statusTitle}</h2>
-      <p>{ADMIN_SEARCH_TEXT.index(status.index, status.documents)}</p>
+      <h2 id="search-status-title">{t(ADMIN_SEARCH_TEXT.statusTitle)}</h2>
+      <p>{t(ADMIN_SEARCH_TEXT.index, { name: status.index, documents: status.documents })}</p>
       {rebuild === null ? (
-        <p>{ADMIN_SEARCH_TEXT.never}</p>
+        <p>{t(ADMIN_SEARCH_TEXT.never)}</p>
       ) : (
         <>
           <p role="status">
-            {STATE_LABELS[rebuild.state]}: {rebuild.done} of {rebuild.total} items indexed.
+            {t("admin-search-progress-status", { state: t(STATE_LABELS[rebuild.state]), done: rebuild.done, total: rebuild.total })}
           </p>
           <progress
-            aria-label={ADMIN_SEARCH_TEXT.progress}
+            aria-label={t(ADMIN_SEARCH_TEXT.progress)}
             max={Math.max(rebuild.total, 1)}
             value={rebuild.state === "done" ? Math.max(rebuild.total, 1) : rebuild.done}
           />
@@ -98,7 +100,7 @@ function StatusPanel({ status }: { status: SearchStatus }) {
           router.post(SEARCH_REBUILD_URL, {}, { preserveScroll: true });
         }}
       >
-        {ADMIN_SEARCH_TEXT.rebuild}
+        {t(ADMIN_SEARCH_TEXT.rebuild)}
       </Button>
     </section>
   );
@@ -106,6 +108,7 @@ function StatusPanel({ status }: { status: SearchStatus }) {
 
 /** The search settings: what is searched, and the index's status and rebuild. */
 export default function AdminSearch({ settings, options, status }: AdminSearchProps) {
+  const t = useT();
   const form = useAppForm<SearchSettingsDocument>(settings);
   const current = useStatus(status);
   const fieldsOf = (key: string): string[] => (Object.hasOwn(form.data.fields, key) ? form.data.fields[key] : undefined) ?? [];
@@ -127,9 +130,9 @@ export default function AdminSearch({ settings, options, status }: AdminSearchPr
   };
   return (
     <>
-      <PageHeader title={ADMIN_SEARCH_TEXT.title} description={ADMIN_SEARCH_TEXT.description} />
+      <PageHeader title={t(ADMIN_SEARCH_TEXT.title)} description={t(ADMIN_SEARCH_TEXT.description)} />
       <StatusPanel status={current} />
-      <form className="form" aria-label="Search settings" onSubmit={onSubmit}>
+      <form className="form" aria-label={t("admin-search-settings")} onSubmit={onSubmit}>
         {options.bundles.map((bundle) => {
           const searched = !form.data.excluded.includes(bundle.key);
           const chosen = fieldsOf(bundle.key);
@@ -138,7 +141,7 @@ export default function AdminSearch({ settings, options, status }: AdminSearchPr
             <Fieldset key={bundle.key} id={id} legend={bundle.label} errors={form.error(`fields.${bundle.key}`)}>
               <CheckboxField
                 id={`${id}-searched`}
-                label={ADMIN_SEARCH_TEXT.searched}
+                label={t(ADMIN_SEARCH_TEXT.searched)}
                 checked={searched}
                 onCheckedChange={(on) => {
                   setSearched(bundle.key, on);
@@ -146,13 +149,13 @@ export default function AdminSearch({ settings, options, status }: AdminSearchPr
               />
               {bundle.title_only && (
                 <Notice level="info">
-                  <p>{ADMIN_SEARCH_TEXT.titleOnly}</p>
+                  <p>{t(ADMIN_SEARCH_TEXT.titleOnly)}</p>
                 </Notice>
               )}
               {bundle.fields.length === 0 ? (
-                <p className="field__description">{ADMIN_SEARCH_TEXT.noFields}</p>
+                <p className="field__description">{t(ADMIN_SEARCH_TEXT.noFields)}</p>
               ) : (
-                <Fieldset id={`${id}-fields`} legend={ADMIN_SEARCH_TEXT.fields} description={ADMIN_SEARCH_TEXT.atMost(options.limits.max_fields)}>
+                <Fieldset id={`${id}-fields`} legend={t(ADMIN_SEARCH_TEXT.fields)} description={t(ADMIN_SEARCH_TEXT.atMost, { max: options.limits.max_fields })}>
                   {bundle.fields.map((field) => {
                     const on = chosen.includes(field.name);
                     return (
@@ -173,7 +176,7 @@ export default function AdminSearch({ settings, options, status }: AdminSearchPr
             </Fieldset>
           );
         })}
-        <Field id="search-page-size" label={ADMIN_SEARCH_TEXT.pageSize} errors={form.error("page_size")}>
+        <Field id="search-page-size" label={t(ADMIN_SEARCH_TEXT.pageSize)} errors={form.error("page_size")}>
           {(control) => (
             <NumberInput
               {...control}
@@ -189,7 +192,7 @@ export default function AdminSearch({ settings, options, status }: AdminSearchPr
         </Field>
         <div className="form__actions">
           <Button type="submit" variant="primary" disabled={form.processing}>
-            {ADMIN_SEARCH_TEXT.save}
+            {t(ADMIN_SEARCH_TEXT.save)}
           </Button>
         </div>
       </form>

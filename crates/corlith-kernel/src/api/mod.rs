@@ -57,7 +57,7 @@ use corlith_api::operations::{self, Operation};
 use corlith_api::token::TokenKey;
 use corlith_api::{ApiError, Code, OPERATIONS};
 use corlith_core::settings::ApiSettings;
-use corlith_core::{Error, Permission, Result, Settings};
+use corlith_core::{Error, Permission, Result, Settings, msg};
 use corlith_http::csrf::CsrfConfig;
 use corlith_http::{BaseUrl, SecurityConfig};
 use corlith_media::ClientKey;
@@ -77,7 +77,8 @@ pub const API_PREFIX: &str = corlith_api::PREFIX;
 
 /// Check `[api]` before anything starts: the CORS origins must be origins (never `*`).
 pub fn plan(settings: &Settings) -> Result<CorsPolicy> {
-    CorsPolicy::new(&settings.api.cors_origins).map_err(|error| Error::config(error.message))
+    CorsPolicy::new(&settings.api.cors_origins)
+        .map_err(|error| Error::config(error.message.to_string()))
 }
 
 /// Declares the token permissions and applies the schema; its routes are mounted by the
@@ -110,16 +111,19 @@ impl Module for ApiModule {
 /// The module's permissions.
 pub fn permissions() -> Vec<Permission> {
     vec![
-        Permission::new(API_MODULE, API_TOKENS_OWN, "Use API tokens").description(
-            "Make and revoke one's own tokens for the web API. A token acts as its owner \
-             (narrowed to its scope, if it has one) until it expires or is revoked.",
-        ),
-        Permission::new(API_MODULE, API_TOKENS_ADMINISTER, "Administer API tokens")
-            .description(
-                "See and revoke every account's API tokens. Making tokens for another account \
-                 needs full authority (administrators, the command line).",
-            )
-            .restricted(),
+        Permission::new(
+            API_MODULE,
+            API_TOKENS_OWN,
+            msg!("kernel-api-permission-own"),
+        )
+        .description(msg!("kernel-api-permission-own-description")),
+        Permission::new(
+            API_MODULE,
+            API_TOKENS_ADMINISTER,
+            msg!("kernel-api-permission-administer"),
+        )
+        .description(msg!("kernel-api-permission-administer-description"))
+        .restricted(),
     ]
 }
 

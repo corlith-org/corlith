@@ -18,7 +18,7 @@ use axum::Json;
 use axum::extract::{Path, State};
 use axum::response::Response;
 use corlith_auth::AUTHENTICATED_ROLE;
-use corlith_core::{Error, MachineName};
+use corlith_core::{Error, MachineName, msg};
 use corlith_http::session::Session;
 use corlith_http::{HttpError, Inertia, Props};
 use corlith_kernel::governance::{self, grant_refusal};
@@ -144,7 +144,7 @@ pub async fn form(
                         .grants
                         .get(&role.name)
                         .is_some_and(|granted| granted.contains(&permission.id)),
-                "unavailable": grant_refusal(&role.name, &permission),
+                "unavailable": grant_refusal(&role.name, &permission).map(|reason| corlith_core::Text::from(reason).current()),
             })
         })
         .collect();
@@ -200,22 +200,26 @@ pub async fn save(
         document.insert("limits".into(), input.limits);
     }
     document.insert("trusted_only".into(), json!(input.trusted_only));
-    let format: TextFormat = serde_json::from_value(Value::Object(document))
-        .map_err(|error| Error::invalid("format", format!("is not a text format: {error}")))?;
+    let format: TextFormat = serde_json::from_value(Value::Object(document)).map_err(|error| {
+        Error::invalid(
+            "format",
+            msg!(
+                "admin-text-formats-invalid-document",
+                error = error.to_string()
+            ),
+        )
+    })?;
     format
         .validate()
         .map_err(|error| Error::invalid("format", error.to_string()))?;
     let saved = kernel_text::save_format(&ctx, &principal.actor(), format).await?;
     let message = if saved.widening.is_empty() {
-        format!(
-            "Saved the text format \u{201c}{}\u{201d}.",
-            saved.format.label
-        )
+        msg!("admin-text-formats-saved", label = saved.format.label)
     } else {
-        format!(
-            "Saved the text format \u{201c}{}\u{201d}; it now {}.",
-            saved.format.label,
-            saved.widening.join("; ")
+        msg!(
+            "admin-text-formats-saved-widened",
+            label = saved.format.label,
+            widening = saved.widening.join("; ")
         )
     };
     done(&inertia, &session, message, &format!("{INDEX}/{name}")).await
@@ -246,7 +250,11 @@ pub async fn save_roles(
     let matrix = ctx.roles.matrix().await?;
     let known: BTreeSet<&str> = matrix.roles.iter().map(|role| role.name.as_str()).collect();
     if let Some(unknown) = wanted.iter().find(|role| !known.contains(role.as_str())) {
-        return Err(Error::invalid("roles", format!("`{unknown}` is not a role")).into());
+        return Err(Error::invalid(
+            "roles",
+            msg!("admin-text-formats-role-unknown", role = unknown),
+        )
+        .into());
     }
     // Only the roles whose grant of this permission changes; administrator roles hold it.
     let mut grants: BTreeMap<String, Vec<String>> = BTreeMap::new();
@@ -274,9 +282,9 @@ pub async fn save_roles(
     done(
         &inertia,
         &session,
-        format!(
-            "Saved who may use \u{201c}{}\u{201d}.",
-            compiled.format().label
+        msg!(
+            "admin-text-formats-access-saved",
+            label = &compiled.format().label
         ),
         &format!("{INDEX}/{name}"),
     )
@@ -306,7 +314,7 @@ pub async fn preview(
     principal.require(ADMIN_ACCESS)?;
     let input: PreviewInput = input.parse()?;
     let format = MachineName::new(input.format.trim())
-        .map_err(|_| Error::invalid("format", "is not a text format"))?;
+        .map_err(|_| Error::invalid("format", msg!("admin-text-formats-unknown")))?;
     let html = ctx
         .text
         .preview(&principal, format.as_str(), &input.value)

@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { renderPage } from "../../test/harness";
 import type { AssistantEvent, PluginDraft } from "../../types/contract";
+import { t } from "../../test/messages";
 import Assistant, { MAX_PROGRESS_TEXT, advance, type Generation } from "./Assistant";
 
 const DRAFT: PluginDraft = {
@@ -257,14 +258,14 @@ describe("Admin/Assistant streaming", () => {
 describe("advance", () => {
   it("keeps only the tail of very long output and starts from progress events", () => {
     const start: Generation = { state: "idle" };
-    const first = advance(start, { type: "text", text: "a".repeat(MAX_PROGRESS_TEXT) });
-    const next = advance(first, { type: "text", text: "bc" });
+    const first = advance(start, { type: "text", text: "a".repeat(MAX_PROGRESS_TEXT) }, t);
+    const next = advance(first, { type: "text", text: "bc" }, t);
     expect(next.state).toBe("running");
     if (next.state === "running") {
       expect(next.text).toHaveLength(MAX_PROGRESS_TEXT);
       expect(next.text.endsWith("bc")).toBe(true);
     }
-    const rejected = advance(next, { type: "rejected", round: 3, problems: 1 });
+    const rejected = advance(next, { type: "rejected", round: 3, problems: 1 }, t);
     expect(rejected).toMatchObject({ rejections: 1, activity: expect.stringContaining("1 problem;") as unknown });
   });
 });

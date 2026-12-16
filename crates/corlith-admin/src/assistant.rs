@@ -15,7 +15,7 @@ use axum::extract::State;
 use axum::http::header;
 use axum::response::{IntoResponse, Response};
 use corlith_ai::{DraftProgress, PluginAssistant, PluginBrief, PluginDraft};
-use corlith_core::{Error, MachineName};
+use corlith_core::{Error, MachineName, msg};
 use corlith_http::{HttpError, Inertia, Props};
 use corlith_kernel::{AppContext, Input, Principal};
 use serde::{Deserialize, Serialize};
@@ -139,20 +139,21 @@ pub async fn index(
 /// The brief from the form (validated), and the configured assistant.
 fn brief(ctx: &AppContext, input: &Input) -> Result<(Arc<PluginAssistant>, PluginBrief), Error> {
     let input: DraftInput = input.parse()?;
-    let assistant = ctx.assistant.clone().ok_or_else(|| {
-        Error::invalid(
-            "instructions",
-            "The assistant is not configured (set ai.api_key).",
-        )
-    })?;
+    let assistant = ctx
+        .assistant
+        .clone()
+        .ok_or_else(|| Error::invalid("instructions", msg!("admin-assistant-not-configured")))?;
     if input.instructions.trim().is_empty() {
-        return Err(Error::invalid("instructions", "must not be empty"));
+        return Err(Error::invalid(
+            "instructions",
+            msg!("admin-must-not-be-empty"),
+        ));
     }
     let plugin_id = match input.plugin_id.as_deref().map(str::trim) {
         None | Some("") => None,
         Some(id) => Some(
             MachineName::new(id)
-                .map_err(|_| Error::invalid("plugin_id", "must be a machine name"))?
+                .map_err(|_| Error::invalid("plugin_id", msg!("admin-must-be-machine-name")))?
                 .to_string(),
         ),
     };

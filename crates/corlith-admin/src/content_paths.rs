@@ -2,7 +2,7 @@
 //! menus and page metadata"): the props of `Admin/Content/Form`, and the checks and writes of
 //! its `path`, `meta` and `menu` keys around the item's own save.
 
-use corlith_core::{MachineName, Result};
+use corlith_core::{MachineName, Message, Result};
 use corlith_entity::Entity;
 use corlith_kernel::paths::{self, FormPaths, MENUS_ADMINISTER};
 use corlith_kernel::{AppContext, CONTENT, Input, Principal};
@@ -135,17 +135,22 @@ pub async fn check(
     }
 }
 
-/// Write them for the saved `entity`; a flash suffix naming the alias it has now.
+/// Write them for the saved `entity`; the alias it has now, written for a URL.
 pub async fn apply(
     ctx: &AppContext,
     principal: &Principal,
     entity: &Entity,
     form: FormPaths,
-) -> Result<String> {
-    Ok(
-        match paths::apply_form(ctx, principal, entity, form).await? {
-            Some(alias) => format!(" Its address is {}.", corlith_paths::encode(&alias)),
-            None => String::new(),
-        },
-    )
+) -> Result<Option<String>> {
+    Ok(paths::apply_form(ctx, principal, entity, form)
+        .await?
+        .map(|alias| corlith_paths::encode(&alias)))
+}
+
+/// `message` (one that says “Its address is { $address }.” when `$has_address` is 1) with the
+/// address `apply` returned.
+pub fn with_address(message: Message, address: Option<String>) -> Message {
+    message
+        .arg("has_address", u8::from(address.is_some()))
+        .arg("address", address.unwrap_or_default())
 }

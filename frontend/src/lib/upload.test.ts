@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fileView, uploadRules } from "../test/fixtures";
 import { StreamError } from "./stream";
 import { acceptAttribute, precheck, uploadFile, uploadMessage } from "./upload";
+import { t } from "../test/messages";
 
 class FakeRequest {
   static last: FakeRequest;
@@ -120,20 +121,20 @@ describe("uploadFile", () => {
 
 describe("precheck", () => {
   it("accepts a file of an accepted extension within the limit, whatever the case", () => {
-    expect(precheck(new File([""], "A.PNG"), uploadRules())).toBeNull();
-    expect(precheck(new File([""], "a.png"), uploadRules({ extensions: [".png"] }))).toBeNull();
+    expect(precheck(new File([""], "A.PNG"), uploadRules(), t)).toBeNull();
+    expect(precheck(new File([""], "a.png"), uploadRules({ extensions: [".png"] }), t)).toBeNull();
   });
 
   it("refuses a file that is too large, or of another kind", () => {
-    expect(precheck(new File([new Uint8Array(20)], "a.png"), uploadRules({ max_bytes: 10 }))).toBe(
+    expect(precheck(new File([new Uint8Array(20)], "a.png"), uploadRules({ max_bytes: 10 }), t)).toBe(
       "This file is 20 bytes; the site accepts files up to 10 bytes.",
     );
-    expect(precheck(new File([""], "a.exe"), uploadRules())).toContain("Accepted: png, jpg, pdf.");
-    expect(precheck(new File([""], "noextension"), uploadRules())).toContain("not accepted");
+    expect(precheck(new File([""], "a.exe"), uploadRules(), t)).toContain("Accepted: png, jpg, pdf.");
+    expect(precheck(new File([""], "noextension"), uploadRules(), t)).toContain("not accepted");
   });
 
   it("checks no extension when the site lists none", () => {
-    expect(precheck(new File([""], "a.anything"), uploadRules({ extensions: [] }))).toBeNull();
+    expect(precheck(new File([""], "a.anything"), uploadRules({ extensions: [] }), t)).toBeNull();
   });
 });
 

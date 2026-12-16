@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Debug;
 use std::sync::{Arc, PoisonError, RwLock};
 
-use corlith_core::{Error, MachineName, Result};
+use corlith_core::{Error, MachineName, Result, Text, msg};
 use corlith_entity::{FieldDefinition, FormattedText};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -53,7 +53,7 @@ pub trait Presenter: Send + Sync + Debug {
         types.contains(&"*") || types.contains(&field.field_type.as_str())
     }
     /// Problems with `settings` (an object); empty when they are valid.
-    fn validate_settings(&self, settings: &Value, context: &SettingsContext) -> Vec<String>;
+    fn validate_settings(&self, settings: &Value, context: &SettingsContext) -> Vec<Text>;
     /// The nodes of one value (none: nothing to show). `settings` passed validation.
     fn present(&self, value: Presented<'_>, settings: &Value) -> Vec<Node>;
 }
@@ -69,7 +69,7 @@ pub trait Input: Send + Sync + Debug {
     }
     /// The frontend control that renders it.
     fn control(&self) -> Control;
-    fn validate_settings(&self, settings: &Value, context: &SettingsContext) -> Vec<String>;
+    fn validate_settings(&self, settings: &Value, context: &SettingsContext) -> Vec<Text>;
 }
 
 /// The frontend's fixed set of controls.
@@ -276,19 +276,20 @@ impl Registry {
 // ---------------------------------------------------------------------------------------
 
 /// Parse `settings` (an object; `null` means defaults) into `S`, or say why not.
-pub fn parse<S: DeserializeOwned + Default>(settings: &Value) -> std::result::Result<S, String> {
+pub fn parse<S: DeserializeOwned + Default>(settings: &Value) -> std::result::Result<S, Text> {
     match settings {
         Value::Null => Ok(S::default()),
-        Value::Object(_) => serde_json::from_value(settings.clone())
-            .map_err(|error| format!("invalid settings: {error}")),
-        _ => Err("settings must be an object".to_owned()),
+        Value::Object(_) => serde_json::from_value(settings.clone()).map_err(|error| {
+            Text::from(msg!("display-settings-invalid", detail = error.to_string()))
+        }),
+        _ => Err(msg!("display-settings-not-object").into()),
     }
 }
 
 fn checked<S: DeserializeOwned + Default>(
     settings: &Value,
-    check: impl FnOnce(S) -> Vec<String>,
-) -> Vec<String> {
+    check: impl FnOnce(S) -> Vec<Text>,
+) -> Vec<Text> {
     match parse(settings) {
         Ok(parsed) => check(parsed),
         Err(problem) => vec![problem],
@@ -296,26 +297,35 @@ fn checked<S: DeserializeOwned + Default>(
 }
 
 /// A short plain-text setting: problems, if any.
-fn text_setting(name: &str, text: &str, max: usize) -> Option<String> {
-    crate::text::clean(text, max)
-        .err()
-        .map(|problem| format!("{name} {problem}"))
+fn text_setting(name: &str, text: &str, max: usize) -> Option<Text> {
+    use crate::text::Refusal;
+    crate::text::refuse(text, max).err().map(|refusal| {
+        Text::from(match refusal {
+            Refusal::Hidden(code) => {
+                msg!("display-setting-hidden-character", name = name, code = code)
+            }
+            Refusal::TooLong => msg!("display-setting-too-long", name = name, max = max),
+        })
+    })
 }
 
-fn range<T: PartialOrd + std::fmt::Display>(
-    name: &str,
-    value: T,
-    min: T,
-    max: T,
-) -> Option<String> {
-    (value < min || value > max).then(|| format!("{name} must be between {min} and {max}"))
+fn range<T: PartialOrd + std::fmt::Display>(name: &str, value: T, min: T, max: T) -> Option<Text> {
+    (value < min || value > max).then(|| {
+        msg!(
+            "display-setting-range",
+            name = name,
+            min = min.to_string(),
+            max = max.to_string()
+        )
+        .into()
+    })
 }
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct NoSettings {}
 
-fn no_settings(settings: &Value) -> Vec<String> {
+fn no_settings(settings: &Value) -> Vec<Text> {
     checked(settings, |NoSettings {}| Vec::new())
 }
 
@@ -361,7 +371,7 @@ impl Presenter for Plain {
     fn field_types(&self) -> &[&str] {
         &["text", "long_text", "list", "email", "url"]
     }
-    fn validate_settings(&self, settings: &Value, _: &SettingsContext) -> Vec<String> {
+    fn validate_settings(&self, settings: &Value, _: &SettingsContext) -> Vec<Text> {
         checked(settings, |s: PlainSettings| {
             s.max_chars
                 .and_then(|max| range("max_chars", max, 1, 10_000))
@@ -399,7 +409,7 @@ impl Presenter for Formatted {
     fn field_types(&self) -> &[&str] {
         &["formatted_text"]
     }
-    fn validate_settings(&self, settings: &Value, _: &SettingsContext) -> Vec<String> {
+    fn validate_settings(&self, settings: &Value, _: &SettingsContext) -> Vec<Text> {
         no_settings(settings)
     }
     fn present(&self, value: Presented<'_>, _settings: &Value) -> Vec<Node> {
@@ -427,7 +437,7 @@ impl Presenter for FormattedSummary {
     fn field_types(&self) -> &[&str] {
         &["formatted_text"]
     }
-    fn validate_settings(&self, settings: &Value, _: &SettingsContext) -> Vec<String> {
+    fn validate_settings(&self, settings: &Value, _: &SettingsContext) -> Vec<Text> {
         checked(settings, |s: SummarySettings| {
             s.max_chars
                 .and_then(|max| range("max_chars", max, 50, 5_000))
@@ -520,7 +530,7 @@ impl Presenter for Number {
     fn field_types(&self) -> &[&str] {
         &["integer", "decimal"]
     }
-    fn validate_settings(&self, settings: &Value, _: &SettingsContext) -> Vec<String> {
+    fn validate_settings(&self, settings: &Value, _: &SettingsContext) -> Vec<Text> {
         checked(settings, |s: NumberSettings| {
             [
                 s.decimals.and_then(|d| range("decimals", d, 0, 10)),
@@ -578,7 +588,7 @@ impl Presenter for YesNo {
     fn field_types(&self) -> &[&str] {
         &["boolean"]
     }
-    fn validate_settings(&self, settings: &Value, _: &SettingsContext) -> Vec<String> {
+    fn validate_settings(&self, settings: &Value, _: &SettingsContext) -> Vec<Text> {
         checked(settings, |s: YesNoSettings| {
             [
                 text_setting("true_label", &s.true_label, 64),
@@ -626,7 +636,7 @@ impl Presenter for DateTime {
     fn field_types(&self) -> &[&str] {
         &["datetime"]
     }
-    fn validate_settings(&self, settings: &Value, _: &SettingsContext) -> Vec<String> {
+    fn validate_settings(&self, settings: &Value, _: &SettingsContext) -> Vec<Text> {
         checked(settings, |_: DateTimeSettings| Vec::new())
     }
     fn present(&self, value: Presented<'_>, settings: &Value) -> Vec<Node> {
@@ -682,7 +692,7 @@ impl Presenter for Link {
     fn field_types(&self) -> &[&str] {
         &["url"]
     }
-    fn validate_settings(&self, settings: &Value, _: &SettingsContext) -> Vec<String> {
+    fn validate_settings(&self, settings: &Value, _: &SettingsContext) -> Vec<Text> {
         checked(settings, |s: LinkSettings| {
             text_setting("text", &s.text, 128).into_iter().collect()
         })
@@ -717,7 +727,7 @@ impl Presenter for EmailLink {
     fn field_types(&self) -> &[&str] {
         &["email"]
     }
-    fn validate_settings(&self, settings: &Value, _: &SettingsContext) -> Vec<String> {
+    fn validate_settings(&self, settings: &Value, _: &SettingsContext) -> Vec<Text> {
         no_settings(settings)
     }
     fn present(&self, value: Presented<'_>, _settings: &Value) -> Vec<Node> {
@@ -759,7 +769,7 @@ impl Presenter for ReferenceLabel {
     fn field_types(&self) -> &[&str] {
         &["entity_reference"]
     }
-    fn validate_settings(&self, settings: &Value, _: &SettingsContext) -> Vec<String> {
+    fn validate_settings(&self, settings: &Value, _: &SettingsContext) -> Vec<Text> {
         checked(settings, |_: ReferenceSettings| Vec::new())
     }
     fn present(&self, value: Presented<'_>, settings: &Value) -> Vec<Node> {
@@ -818,10 +828,10 @@ impl Presenter for Image {
     fn field_types(&self) -> &[&str] {
         &["image"]
     }
-    fn validate_settings(&self, settings: &Value, context: &SettingsContext) -> Vec<String> {
+    fn validate_settings(&self, settings: &Value, context: &SettingsContext) -> Vec<Text> {
         checked(settings, |s: ImageSettings| match s.style {
             Some(style) if !context.image_styles.contains(&style) => {
-                vec![format!("there is no image style `{style}`")]
+                vec![msg!("display-no-image-style", style = style).into()]
             }
             _ => Vec::new(),
         })
@@ -854,7 +864,7 @@ impl Presenter for FileLink {
     fn field_types(&self) -> &[&str] {
         &["file", "image"]
     }
-    fn validate_settings(&self, settings: &Value, _: &SettingsContext) -> Vec<String> {
+    fn validate_settings(&self, settings: &Value, _: &SettingsContext) -> Vec<Text> {
         no_settings(settings)
     }
     fn present(&self, value: Presented<'_>, _settings: &Value) -> Vec<Node> {
@@ -879,7 +889,7 @@ impl Presenter for Code {
     fn field_types(&self) -> &[&str] {
         &["*"]
     }
-    fn validate_settings(&self, settings: &Value, _: &SettingsContext) -> Vec<String> {
+    fn validate_settings(&self, settings: &Value, _: &SettingsContext) -> Vec<Text> {
         no_settings(settings)
     }
     fn present(&self, value: Presented<'_>, _settings: &Value) -> Vec<Node> {
@@ -1034,7 +1044,7 @@ impl Input for Simple {
     fn control(&self) -> Control {
         self.control
     }
-    fn validate_settings(&self, settings: &Value, _: &SettingsContext) -> Vec<String> {
+    fn validate_settings(&self, settings: &Value, _: &SettingsContext) -> Vec<Text> {
         match self.kind {
             Kind::None => no_settings(settings),
             Kind::Rows => checked(settings, |s: RowsSettings| {
@@ -1069,7 +1079,7 @@ impl Input for TextLine {
     fn control(&self) -> Control {
         Control::TextLine
     }
-    fn validate_settings(&self, settings: &Value, _: &SettingsContext) -> Vec<String> {
+    fn validate_settings(&self, settings: &Value, _: &SettingsContext) -> Vec<Text> {
         checked(settings, |s: PlaceholderSettings| {
             text_setting("placeholder", &s.placeholder, 128)
                 .into_iter()
@@ -1104,7 +1114,7 @@ impl Input for TermSelect {
     fn control(&self) -> Control {
         Control::TermSelect
     }
-    fn validate_settings(&self, settings: &Value, _: &SettingsContext) -> Vec<String> {
+    fn validate_settings(&self, settings: &Value, _: &SettingsContext) -> Vec<Text> {
         no_settings(settings)
     }
 }
@@ -1138,7 +1148,7 @@ impl Input for TermAutocomplete {
     fn control(&self) -> Control {
         Control::TermAutocomplete
     }
-    fn validate_settings(&self, settings: &Value, _: &SettingsContext) -> Vec<String> {
+    fn validate_settings(&self, settings: &Value, _: &SettingsContext) -> Vec<Text> {
         checked(settings, |_: TermAutocompleteSettings| Vec::new())
     }
 }
@@ -1213,7 +1223,7 @@ mod tests {
         let context = SettingsContext {
             image_styles: ["thumbnail".to_owned()].into(),
         };
-        let check = |kind: &str, name: &str, settings: Value| -> Vec<String> {
+        let check = |kind: &str, name: &str, settings: Value| -> Vec<Text> {
             match kind {
                 "presenter" => registry
                     .presenter(name)

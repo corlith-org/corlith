@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, PoisonError, RwLock};
 
-use corlith_core::{Error, MachineName, Result};
+use corlith_core::{Error, MachineName, Message, Result};
 
 struct Entry<T: ?Sized> {
     provider: String,
@@ -15,13 +15,16 @@ struct Entry<T: ?Sized> {
 /// provider's contributions can be removed together.
 pub(crate) struct ProviderRegistry<T: ?Sized> {
     kind: &'static str,
+    /// The message for a name nobody registered.
+    unknown: fn(&str) -> Message,
     items: RwLock<BTreeMap<String, Entry<T>>>,
 }
 
 impl<T: ?Sized> ProviderRegistry<T> {
-    pub(crate) fn new(kind: &'static str) -> Self {
+    pub(crate) fn new(kind: &'static str, unknown: fn(&str) -> Message) -> Self {
         Self {
             kind,
+            unknown,
             items: RwLock::new(BTreeMap::new()),
         }
     }
@@ -54,7 +57,7 @@ impl<T: ?Sized> ProviderRegistry<T> {
     /// Like [`get`](Self::get) but a missing item is a validation error on `field`.
     pub(crate) fn require(&self, field: &str, name: &str) -> Result<Arc<T>> {
         self.get(name)
-            .ok_or_else(|| Error::invalid(field, format!("unknown {} `{name}`", self.kind)))
+            .ok_or_else(|| Error::invalid(field, (self.unknown)(name)))
     }
 
     pub(crate) fn provider_of(&self, name: &str) -> Option<String> {
@@ -102,7 +105,9 @@ mod tests {
 
     #[test]
     fn registers_looks_up_and_removes_by_provider() {
-        let registry: ProviderRegistry<str> = ProviderRegistry::new("thing");
+        let registry: ProviderRegistry<str> = ProviderRegistry::new("thing", |name| {
+            corlith_core::msg!("entity-unknown-field-type", name = name)
+        });
         registry
             .register("core", "alpha", Arc::from("a"))
             .expect("ok");
@@ -125,7 +130,7 @@ mod tests {
         ));
         assert!(matches!(
             registry.require("field_type", "nope"),
-            Err(Error::Validation(errors)) if errors.get("field_type")[0].contains("unknown thing")
+            Err(Error::Validation(errors)) if errors.get("field_type")[0].contains("unknown field type")
         ));
         assert!(registry.require("field_type", "alpha").is_ok());
 

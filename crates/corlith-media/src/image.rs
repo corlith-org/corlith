@@ -39,7 +39,7 @@ use std::io::{self, BufRead, BufWriter, Cursor, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use corlith_core::{Error, Result};
+use corlith_core::{Error, Result, msg};
 use image::codecs::gif::{GifDecoder, GifEncoder, Repeat};
 use image::codecs::jpeg::JpegEncoder;
 use image::codecs::png::{CompressionType, FilterType as PngFilter, PngEncoder};
@@ -220,12 +220,12 @@ pub struct ImageInfo {
     pub animated: bool,
 }
 
-fn invalid(message: impl Into<String>) -> Error {
+fn invalid(message: impl Into<corlith_core::Text>) -> Error {
     Error::invalid("file", message)
 }
 
 fn too_slow() -> Error {
-    invalid("took too long to process")
+    invalid(msg!("media-too-slow"))
 }
 
 fn too_costly() -> Error {
@@ -287,7 +287,7 @@ impl Deadline {
             return too_slow();
         }
         match error {
-            ImageError::Limits(_) => invalid("exceeds the image size limits"),
+            ImageError::Limits(_) => invalid(msg!("media-image-limits")),
             // Input is read from memory: running out of it or finding nonsense is the
             // file's fault; anything else (writing the output) is storage.
             ImageError::IoError(error)
@@ -296,10 +296,10 @@ impl Deadline {
                     io::ErrorKind::UnexpectedEof | io::ErrorKind::InvalidData
                 ) =>
             {
-                invalid("is not a valid image: it ends early or is corrupt")
+                invalid(msg!("media-image-corrupt"))
             }
             ImageError::IoError(error) => io_error(error),
-            other => invalid(format!("is not a valid image: {other}")),
+            other => invalid(msg!("media-image-invalid", error = other.to_string())),
         }
     }
 }
@@ -349,19 +349,22 @@ impl<W: Write> Write for Timed<W> {
 /// Refuse dimensions outside the limits; this runs on the header, before decoding.
 pub fn check_dimensions(width: u32, height: u32, limits: &ImageLimits) -> Result<()> {
     if width == 0 || height == 0 {
-        return Err(invalid("has no pixels"));
+        return Err(invalid(msg!("media-image-no-pixels")));
     }
     if width > limits.max_width || height > limits.max_height {
-        return Err(invalid(format!(
-            "is {width}×{height} pixels; the limit is {}×{}",
-            limits.max_width, limits.max_height
+        return Err(invalid(msg!(
+            "media-image-too-large-pixels",
+            width = width,
+            height = height,
+            max_width = limits.max_width,
+            max_height = limits.max_height
         )));
     }
     if pixels(width, height) > limits.max_pixels {
-        return Err(invalid(format!(
-            "has {} pixels; the limit is {}",
-            pixels(width, height),
-            limits.max_pixels
+        return Err(invalid(msg!(
+            "media-image-too-many-pixels",
+            pixels = pixels(width, height),
+            max = limits.max_pixels
         )));
     }
     Ok(())
@@ -670,22 +673,23 @@ fn check_structure(
     if found.frames > 1 && !found.animated {
         // Only a JPEG walk reports this: a second frame header, which could describe a
         // different size from the one checked.
-        return Err(invalid("has more than one frame header"));
+        return Err(invalid(msg!("media-image-frame-headers")));
     }
     if found.scans > limits.max_scans {
-        return Err(invalid(format!(
-            "has too many scans (at most {})",
-            limits.max_scans
+        return Err(invalid(msg!(
+            "media-image-too-many-scans",
+            max = limits.max_scans
         )));
     }
     if found.animated && limits.animation == Animation::Refuse {
-        return Err(invalid("is animated, which is not accepted here"));
+        return Err(invalid(msg!("media-image-animated")));
     }
     let total = pixels(width, height).saturating_mul(u64::from(found.frames));
     if found.frames > limits.max_frames || total > limits.max_total_pixels {
-        return Err(invalid(format!(
-            "has too many frames (at most {} frames and {} pixels in total)",
-            limits.max_frames, limits.max_total_pixels
+        return Err(invalid(msg!(
+            "media-image-too-many-frames",
+            frames = limits.max_frames,
+            pixels = limits.max_total_pixels
         )));
     }
     Ok(())
@@ -876,10 +880,10 @@ fn streamed_nanos((width, height): (u32, u32), found: &structure::Structure) -> 
 fn check_working_set(bytes: u64, limits: &ImageLimits) -> Result<()> {
     if bytes > limits.max_alloc_bytes {
         let mib = |b: u64| b.div_ceil(1024 * 1024);
-        return Err(invalid(format!(
-            "would need about {} MiB to process; the limit is {} MiB",
-            mib(bytes),
-            mib(limits.max_alloc_bytes)
+        return Err(invalid(msg!(
+            "media-image-too-much-memory",
+            needed = mib(bytes),
+            max = mib(limits.max_alloc_bytes)
         )));
     }
     Ok(())

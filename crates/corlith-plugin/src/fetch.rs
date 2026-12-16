@@ -6,7 +6,7 @@
 //! environment variables, enforces the timeout and stops reading once the body exceeds
 //! the cap.
 
-use corlith_core::{Error, Result};
+use corlith_core::{Error, Result, msg};
 use reqwest::redirect::Policy;
 
 use crate::host::{OutboundRequest, OutboundResponse};
@@ -59,7 +59,7 @@ async fn fetch_with_roots(
     }
     let client = builder.build().map_err(failed)?;
     let method = reqwest::Method::from_bytes(request.method.as_bytes())
-        .map_err(|_| Error::invalid("method", "unsupported HTTP method"))?;
+        .map_err(|_| Error::invalid("method", msg!("plugin-fetch-method")))?;
     let mut builder = client
         .request(method, &request.url)
         .body(request.body.clone());

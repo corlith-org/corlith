@@ -28,7 +28,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 
 use corlith_auth::Principal;
-use corlith_core::{Error, HookBus, MachineName, Result, ValidationErrors, handler_fn};
+use corlith_core::{Error, HookBus, MachineName, Result, Text, ValidationErrors, handler_fn, msg};
 use corlith_display::registry::{TermAutocompleteSettings, parse as parse_settings};
 use corlith_display::replies::FormOffer;
 use corlith_entity::{
@@ -397,14 +397,15 @@ pub fn placement_problem(
     id: Uuid,
     parent: Option<Uuid>,
     parents: &BTreeMap<Uuid, Option<Uuid>>,
-) -> Option<String> {
+) -> Option<Text> {
+    let too_deep = || Text::from(msg!("kernel-terms-too-deep", max = MAX_DEPTH));
     let Some(parent) = parent else {
         return depth_below(id, parents)
             .filter(|below| *below > MAX_DEPTH)
-            .map(|_| format!("would make the term set deeper than {MAX_DEPTH} levels"));
+            .map(|_| too_deep());
     };
     if parent == id {
-        return Some("a term cannot be its own parent".to_owned());
+        return Some(msg!("kernel-terms-own-parent").into());
     }
     // Walk up from the new parent: reaching `id` is a cycle.
     let mut depth = 1;
@@ -412,7 +413,7 @@ pub fn placement_problem(
     let mut seen = BTreeSet::new();
     while let Some(current) = at {
         if current == id {
-            return Some("would make the term its own ancestor".to_owned());
+            return Some(msg!("kernel-terms-own-ancestor").into());
         }
         if !seen.insert(current) {
             // The stored ancestry already loops above (it is not `id`'s doing).
@@ -422,8 +423,7 @@ pub fn placement_problem(
         at = parents.get(&current).copied().flatten();
     }
     let below = depth_below(id, parents).unwrap_or(1);
-    (depth - 1 + below > MAX_DEPTH)
-        .then(|| format!("would make the term set deeper than {MAX_DEPTH} levels"))
+    (depth - 1 + below > MAX_DEPTH).then(too_deep)
 }
 
 /// Levels in the subtree of `id`, itself included (`None` when it loops).
@@ -560,15 +560,17 @@ pub async fn save_tree(
         ))
     };
     if !may("edit_any") && !may("edit_own") {
-        return Err(Error::access_denied("you may not rearrange this term set"));
+        return Err(Error::access_denied(
+            Text::from(msg!("kernel-terms-may-not-rearrange")).current(),
+        ));
     }
     if !hierarchical(&bundle) {
-        return Err(Error::invalid("tree", "this term set has no hierarchy"));
+        return Err(Error::invalid("tree", msg!("kernel-terms-no-hierarchy")));
     }
     if entries.len() > MAX_TERMS {
         return Err(Error::invalid(
             "tree",
-            format!("at most {MAX_TERMS} terms can be arranged at once"),
+            msg!("kernel-terms-too-many-arranged", max = MAX_TERMS),
         ));
     }
     let _locked = set_lock(set).await?;
@@ -578,7 +580,7 @@ pub async fn save_tree(
         .map(|place| (place.id, place))
         .collect();
     let listable = listable_terms(ctx, principal, set).await?;
-    let unknown = || Error::invalid("tree", "names a term that is not in this term set");
+    let unknown = || Error::invalid("tree", msg!("kernel-terms-unknown-term"));
     let mut plan: BTreeMap<Uuid, Option<Uuid>> = stored
         .values()
         .map(|place| (place.id, place.parent))
@@ -587,7 +589,7 @@ pub async fn save_tree(
     let mut seen = BTreeSet::new();
     for entry in entries {
         if !seen.insert(entry.id) {
-            return Err(Error::invalid("tree", "a term is listed twice"));
+            return Err(Error::invalid("tree", msg!("kernel-terms-listed-twice")));
         }
         let place = stored
             .get(&entry.id)
@@ -599,7 +601,7 @@ pub async fn save_tree(
             return Err(unknown());
         }
         if !(-100_000..=100_000).contains(&entry.weight) {
-            return Err(Error::invalid("tree", "a weight is out of range"));
+            return Err(Error::invalid("tree", msg!("kernel-terms-weight-range")));
         }
         plan.insert(entry.id, entry.parent);
         if place.parent != entry.parent || place.weight != entry.weight {
@@ -616,7 +618,11 @@ pub async fn save_tree(
         if let Some(problem) = placement_problem(entry.id, entry.parent, &plan) {
             return Err(Error::invalid(
                 "tree",
-                format!("\u{201c}{}\u{201d} {problem}", title(entry.id)),
+                msg!(
+                    "kernel-terms-title-problem",
+                    title = title(entry.id),
+                    problem = problem.current()
+                ),
             ));
         }
     }
@@ -632,10 +638,9 @@ pub async fn save_tree(
             .allows(principal, Operation::Update, &Target::entity(current))
             .await?
         {
-            return Err(Error::access_denied(format!(
-                "you may not move \u{201c}{}\u{201d}",
-                title(entry.id)
-            )));
+            return Err(Error::access_denied(
+                Text::from(msg!("kernel-terms-may-not-move", title = title(entry.id))).current(),
+            ));
         }
     }
     // Shallowest first: each move files a term under a parent already in its new place.
@@ -669,9 +674,13 @@ pub async fn save_tree(
     )
     .await
     .map_err(|error| match error {
-        Error::Validation(errors) => {
-            Error::invalid("tree", format!("the arrangement cannot be saved: {errors}"))
-        }
+        Error::Validation(errors) => Error::invalid(
+            "tree",
+            msg!(
+                "kernel-terms-arrangement-failed",
+                errors = errors.to_string()
+            ),
+        ),
         other => other,
     })?;
     Ok(count)
@@ -797,20 +806,20 @@ pub async fn create_typed_terms(
                 continue;
             };
             if !settings.create_new {
-                return Err(Error::invalid(key, "choose an existing term"));
+                return Err(Error::invalid(key, msg!("kernel-terms-choose-existing")));
             }
             let Some(set) = field_set(definition) else {
-                return Err(Error::invalid(
-                    key,
-                    "new terms cannot be added to this field",
-                ));
+                return Err(Error::invalid(key, msg!("kernel-terms-no-new-here")));
             };
             let name = corlith_display::text::clean(&name, corlith_entity::MAX_TITLE_CHARS)
                 .map_err(|problem| {
-                    Error::invalid(key.clone(), format!("the new term's name {problem}"))
+                    Error::invalid(
+                        key.clone(),
+                        msg!("kernel-terms-new-name-problem", problem = problem.current()),
+                    )
                 })?;
             if name.is_empty() {
-                return Err(Error::invalid(key, "a new term needs a name"));
+                return Err(Error::invalid(key, msg!("kernel-terms-new-needs-name")));
             }
             if let Some(found) = existing_term(ctx, principal, &set, &name).await? {
                 *item = Value::String(found.to_string());
@@ -820,7 +829,7 @@ pub async fn create_typed_terms(
             if created > MAX_NEW_TERMS {
                 return Err(Error::invalid(
                     key,
-                    format!("at most {MAX_NEW_TERMS} new terms can be added at once"),
+                    msg!("kernel-terms-too-many-new", max = MAX_NEW_TERMS),
                 ));
             }
             let term = ctx
@@ -838,7 +847,7 @@ pub async fn create_typed_terms(
                 .await
                 .map_err(|error| match error {
                     Error::AccessDenied(_) | Error::Unauthenticated => {
-                        Error::invalid(key.clone(), "you may not add terms to this term set")
+                        Error::invalid(key.clone(), msg!("kernel-terms-may-not-add"))
                     }
                     other => other,
                 })?;

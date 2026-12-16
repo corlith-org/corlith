@@ -225,9 +225,11 @@ async fn floods_and_age_are_bounded(db: Db) {
     ctx.events
         .record(Event::error("jobs", "job.dead", "A job failed."))
         .await;
-    // The prune keeps the newest records only.
+    // The prune keeps the newest records only, of each source on its own (sixteenth review
+    // G6: one source's flood never evicts another's records): the plugin's newest five and
+    // the job's one.
     let deleted = ctx.events.prune(MAX_AGE, 5).await.expect("pruned");
-    assert_eq!(deleted, u64::from(PER_KEY_PER_MINUTE) + 1 - 5);
+    assert_eq!(deleted, u64::from(PER_KEY_PER_MINUTE) - 5);
     let kept = ctx
         .events
         .list(&EventQuery {
@@ -236,11 +238,20 @@ async fn floods_and_age_are_bounded(db: Db) {
         })
         .await
         .expect("listed");
-    assert_eq!(kept.total, 5);
+    assert_eq!(kept.total, 6);
     assert_eq!(kept.items[0].code, "job.dead", "the newest is kept");
+    assert!(
+        kept.items[1..].iter().all(|event| event.source == "plugin"
+            && event
+                .message
+                .trim_start_matches("fault ")
+                .parse::<u32>()
+                .is_ok_and(|index| index >= PER_KEY_PER_MINUTE - 5)),
+        "the plugin's newest five are kept"
+    );
     assert_eq!(
         ctx.events.prune(Duration::ZERO, 100).await.expect("pruned"),
-        5,
+        6,
         "records older than the age bound go"
     );
 }

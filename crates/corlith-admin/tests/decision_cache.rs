@@ -326,6 +326,12 @@ fn every_configuration_writer_moves_the_decision_epoch() {
         "corlith-kernel/src/editorial/mod.rs",
         // The languages: written only under `governance.lock()` (`language::save_settings`).
         "corlith-kernel/src/language/mod.rs",
+        // Overrides of the interface's wording: `interface.overrides.*` through the authority
+        // gate (`language::interface::save_overrides`).
+        "corlith-kernel/src/language/interface.rs",
+        // Configuration translation: `config_translation.*` through the authority gate
+        // (`language::configuration::save`).
+        "corlith-kernel/src/language/configuration.rs",
         // Listings: `listing.*` through the authority gate.
         "corlith-kernel/src/listings.rs",
         // Stage sets: `stage_set.*` through the authority gate.

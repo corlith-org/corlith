@@ -23,7 +23,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use corlith_core::hooks::HookHandler;
 use corlith_core::settings::{InstallGateSetting, PluginSettings};
-use corlith_core::{Error, HookBus, MachineName, PermissionRegistry, Result};
+use corlith_core::{Error, HookBus, MachineName, Message, PermissionRegistry, Result, msg};
 use corlith_db::sea_query::{Expr, ExprTrait, Order, Query};
 use corlith_db::sqlx::types::Json;
 use corlith_db::{Db, Timestamp};
@@ -51,6 +51,11 @@ pub const REMOVAL_FIELD: &str = "confirm_restrictions";
 
 pub const STALE_STATE: &str = "Plugins were changed elsewhere (by another server or the command line) \
      since this page was loaded. The list has been refreshed; please try again.";
+
+/// The message of [`STALE_STATE`], shown in the language of the request.
+pub fn stale_state() -> Message {
+    msg!("kernel-plugins-stale-state")
+}
 
 /// The plugin state table and its one row.
 pub const STATE_TABLE: &str = "plugin_state";
@@ -353,7 +358,7 @@ impl PluginStateTable {
                 self.set_ids(state);
                 Ok(())
             }
-            None => Err(Error::conflict(STALE_STATE)),
+            None => Err(Error::conflict(crate::governance::said(stale_state()))),
         }
     }
 }
@@ -928,6 +933,38 @@ impl Plugins {
     }
 
     /// One asset of the active version of an enabled plugin.
+    /// The identities of the running package versions (cheap, no I/O): what the interface's
+    /// package catalogues were read from, compared before reading them again.
+    pub fn running_identities(&self) -> String {
+        let manager = self.manager();
+        self.current()
+            .store
+            .ids()
+            .iter()
+            .filter_map(|id| manager.running_identity(id))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    /// The interface catalogues of every running package, `(package, language, source)`.
+    pub async fn catalogues(&self) -> Vec<(String, String, String)> {
+        let manager = self.manager();
+        let mut catalogues = Vec::new();
+        for id in self.current().store.ids() {
+            match manager.running_catalogues(&id).await {
+                Ok(found) => catalogues.extend(
+                    found
+                        .into_iter()
+                        .map(|(language, source)| (id.as_str().to_owned(), language, source)),
+                ),
+                Err(error) => {
+                    tracing::warn!(%error, package = %id, "a package's catalogues are not used")
+                }
+            }
+        }
+        catalogues
+    }
+
     pub async fn asset(
         &self,
         id: &MachineName,
@@ -952,7 +989,7 @@ impl Plugins {
                 return Ok(lock);
             }
         }
-        Err(Error::conflict(STALE_STATE))
+        Err(Error::conflict(crate::governance::said(stale_state())))
     }
 
     /// Refuse changing the bundle `entity_type.bundle` (`what`: renaming, deleting it) while a
@@ -1651,8 +1688,12 @@ pub fn cached_runtime(plugins_dir: &Path) -> Result<Arc<Runtime>> {
 
 /// Parse a plugin version typed by an administrator.
 pub fn parse_version(version: &str) -> Result<semver::Version> {
-    semver::Version::parse(version.trim())
-        .map_err(|_| Error::invalid("version", format!("`{version}` is not a version")))
+    semver::Version::parse(version.trim()).map_err(|_| {
+        Error::invalid(
+            "version",
+            msg!("kernel-plugins-not-a-version", version = version),
+        )
+    })
 }
 
 /// Whether an installed version's files are still those recorded at install.
@@ -1978,12 +2019,12 @@ fn removal_required(id: &MachineName, items: &[String]) -> Error {
     Error::invalid(
         REMOVAL_FIELD,
         if items.is_empty() {
-            format!("{id} is not security-critical: there is nothing to confirm.")
+            msg!("kernel-plugins-confirm-nothing", id = id.as_str())
         } else {
-            format!(
-                "{id} is security-critical: disabling or uninstalling it removes these \
-                 restrictions: {}. Confirm each of them to go ahead.",
-                items.join("; ")
+            msg!(
+                "kernel-plugins-confirm-each",
+                id = id.as_str(),
+                restrictions = items.join("; ")
             )
         },
     )

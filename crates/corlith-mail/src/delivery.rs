@@ -27,7 +27,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
-use corlith_core::{Error, Result};
+use corlith_core::{Error, Result, msg};
 use corlith_db::sea_query::{Expr, ExprTrait, Order, Query};
 use corlith_db::{Db, Timestamp, Tx, insert_ignore, upsert};
 use corlith_jobs::{EffectClaim, Enqueued, Job, JobContext, JobError, Jobs, NewJob, Producer};
@@ -275,10 +275,7 @@ impl Mailer {
     fn job(&self, email: Email) -> Result<NewJob> {
         email.validate()?;
         if email.recipient_count() > self.delivery.config.global_per_minute as usize {
-            return Err(Error::invalid(
-                "to",
-                "the message has more recipients than the global per-minute limit",
-            ));
+            return Err(Error::invalid("to", msg!("mail-recipients-limit")));
         }
         let key = format!("mail:{}", email.message_id);
         let sensitive = email.sensitive;

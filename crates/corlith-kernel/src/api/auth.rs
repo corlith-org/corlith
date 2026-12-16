@@ -128,7 +128,11 @@ pub(crate) async fn authenticate(
                 scopes: found.scopes,
                 expires_at: found.expires_at,
             },
-            origin: Origin { ip, session: None },
+            origin: Origin {
+                ip,
+                session: None,
+                stepped_up: false,
+            },
         };
         return Ok((request, caller));
     }
@@ -164,6 +168,7 @@ pub(crate) async fn authenticate(
             .as_ref()
             .and_then(Session::id)
             .map(|id| Origin::session_digest(&id.to_string())),
+        stepped_up: false,
     };
     Ok((
         Request::from_parts(parts, body),

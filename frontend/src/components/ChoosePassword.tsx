@@ -1,6 +1,7 @@
 import { Link, router } from "@inertiajs/react";
 import { useEffect, type SubmitEvent } from "react";
 import { useAppForm } from "../hooks/useAppForm";
+import { useT } from "../hooks/useMessages";
 import { FORGOT_PASSWORD_URL, REGISTER_URL } from "../lib/routes";
 import type { TokenPayload } from "../types/contract";
 import { Button } from "./Button";
@@ -38,6 +39,7 @@ export function ChoosePassword({
   /** Where to ask for another link. */
   newLink: "register" | "forgot";
 }) {
+  const t = useT();
   const form = useAppForm<TokenPayload>(
     chooseUsername ? { token, username: "", password: "", password_confirmation: "" } : { token, password: "", password_confirmation: "" },
   );
@@ -73,21 +75,21 @@ export function ChoosePassword({
     <>
       <PageHeader title={title} />
       {unusable ? (
-        <Notice level="error" title="This link cannot be used">
+        <Notice level="error" title={t("auth-link-unusable-title")}>
           <p>
-            The link is invalid or has expired.{" "}
-            <Link href={newLink === "register" ? REGISTER_URL : FORGOT_PASSWORD_URL}>Ask for a new one</Link>.
+            {t("auth-link-unusable")}{" "}
+            <Link href={newLink === "register" ? REGISTER_URL : FORGOT_PASSWORD_URL}>{t("auth-link-new")}</Link>.
           </p>
         </Notice>
       ) : (
         <form className="form" onSubmit={onSubmit}>
           {notNow.length > 0 && (
-            <Notice level="warning" title="Not right now">
-              <p>This link {notNow.join(" ")}.</p>
+            <Notice level="warning" title={t("auth-link-not-now-title")}>
+              <p>{t("auth-link-not-now", { reason: notNow.join(" ") })}</p>
             </Notice>
           )}
           {chooseUsername && (
-            <Field id="username" label="Username" errors={form.error("username")} required>
+            <Field id="username" label={t("auth-username")} errors={form.error("username")} required>
               {(control) => (
                 <TextInput
                   {...control}
@@ -100,7 +102,7 @@ export function ChoosePassword({
               )}
             </Field>
           )}
-          <Field id="password" label="New password" errors={form.error("password")} required>
+          <Field id="password" label={t("auth-new-password")} errors={form.error("password")} required>
             {(control) => (
               <TextInput
                 {...control}
@@ -113,7 +115,7 @@ export function ChoosePassword({
               />
             )}
           </Field>
-          <Field id="password_confirmation" label="Repeat the password" errors={form.error("password_confirmation")} required>
+          <Field id="password_confirmation" label={t("auth-repeat-password")} errors={form.error("password_confirmation")} required>
             {(control) => (
               <TextInput
                 {...control}

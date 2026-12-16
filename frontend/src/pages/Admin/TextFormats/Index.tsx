@@ -2,51 +2,53 @@ import { Link } from "@inertiajs/react";
 import { DataTable } from "../../../components/DataTable";
 import { Badge } from "../../../components/display";
 import { PageHeader } from "../../../components/PageHeader";
+import { useT } from "../../../hooks/useMessages";
 import { textFormatUrl } from "../../../lib/routes";
 import type { TextFormatRow, TextFormatsIndexProps } from "../../../types/contract";
 
 /** The text formats: what each keeps, and who may write in it. */
 export default function TextFormatsIndex({ formats }: TextFormatsIndexProps) {
+  const t = useT();
   return (
     <>
       <PageHeader
-        title="Text formats"
-        description="A text format decides what an author's text becomes: which markup is kept, which is removed. Everything else is removed by the sanitiser, whatever the format."
+        title={t("admin-formats-title")}
+        description={t("admin-formats-description")}
       />
       <DataTable<TextFormatRow>
-        caption="Text formats"
+        caption={t("admin-formats-title")}
         rows={formats}
         rowKey={(row) => row.name}
-        empty="No text formats."
+        empty={t("admin-formats-empty")}
         columns={[
           {
             key: "label",
-            header: "Format",
+            header: t("admin-formats-format"),
             rowHeader: true,
             render: (row) => <Link href={textFormatUrl(row.name)}>{row.label}</Link>,
           },
-          { key: "name", header: "Machine name", render: (row) => <code>{row.name}</code> },
+          { key: "name", header: t("admin-formats-machine-name"), render: (row) => <code>{row.name}</code> },
           {
             key: "keeps",
-            header: "Keeps",
+            header: t("admin-formats-keeps"),
             render: (row) => (
               <>
-                {row.elements} element{row.elements === 1 ? "" : "s"}{" "}
-                {row.restricted && <Badge tone="warning">More than basic HTML</Badge>}
+                {t("admin-formats-elements", { count: row.elements })}{" "}
+                {row.restricted && <Badge tone="warning">{t("admin-formats-more-than-basic")}</Badge>}
               </>
             ),
           },
           {
             key: "filters",
-            header: "Filters",
-            render: (row) => row.filters.map((filter) => filter.filter).join(", ") || "None",
+            header: t("admin-formats-filters"),
+            render: (row) => row.filters.map((filter) => filter.filter).join(", ") || t("common-none"),
           },
           {
             key: "roles",
-            header: "Who may use it",
-            render: (row) => (row.roles.length === 0 ? "Administrators only" : row.roles.join(", ")),
+            header: t("admin-formats-who"),
+            render: (row) => (row.roles.length === 0 ? t("admin-formats-admins-only") : row.roles.join(", ")),
           },
-          { key: "version", header: "Version", render: (row) => row.version },
+          { key: "version", header: t("admin-formats-version"), render: (row) => row.version },
         ]}
       />
     </>

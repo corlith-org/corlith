@@ -1,4 +1,5 @@
 import { useRef, useState } from "react";
+import { useT, type Translate } from "../hooks/useMessages";
 import { countLinks, nextLinkId, removeLink, updateLink } from "../lib/menu-tree";
 import type { MenuLinkInput, MenuLinkTarget, ValidationErrors } from "../types/contract";
 import { Button } from "./Button";
@@ -21,22 +22,22 @@ export interface MenuTreeEditorProps {
 
 const EMPTY_DRAFT: LinkDraft = { title: "", target: { kind: "item", id: "" }, enabled: true };
 
-function describeTarget(target: MenuLinkTarget, items: MenuTreeEditorProps["items"]): string {
+function describeTarget(target: MenuLinkTarget, items: MenuTreeEditorProps["items"], t: Translate): string {
   switch (target.kind) {
     case "item":
-      return target.id === "" ? "No item chosen" : `Item: ${items[target.id]?.title ?? "an item you cannot see, or a missing one"}`;
+      return target.id === "" ? t("admin-menus-no-item") : t("admin-menus-item", { title: items[target.id]?.title ?? t("admin-menus-item-missing") });
     case "path":
-      return `Page: ${target.path}`;
+      return t("admin-menus-page", { path: target.path });
     case "url":
-      return `Address: ${target.url}`;
+      return t("admin-menus-address", { url: target.url });
   }
 }
 
-function linkName(link: MenuLinkInput, items: MenuTreeEditorProps["items"]): string {
+function linkName(link: MenuLinkInput, items: MenuTreeEditorProps["items"], t: Translate): string {
   if (link.title !== "") {
     return link.title;
   }
-  return link.target.kind === "item" ? (items[link.target.id]?.title ?? "Untitled link") : "Untitled link";
+  return link.target.kind === "item" ? (items[link.target.id]?.title ?? t("admin-menus-untitled")) : t("admin-menus-untitled");
 }
 
 /**
@@ -45,6 +46,7 @@ function linkName(link: MenuLinkInput, items: MenuTreeEditorProps["items"]): str
  * every change.
  */
 export function MenuTreeEditor({ links, onChange, maxDepth, maxLinks, items, errors }: MenuTreeEditorProps) {
+  const t = useT();
   const [editing, setEditing] = useState<string | null>(null);
   const [announcement, setAnnouncement] = useState("");
   const [draft, setDraft] = useState<LinkDraft>(EMPTY_DRAFT);
@@ -55,7 +57,7 @@ export function MenuTreeEditor({ links, onChange, maxDepth, maxLinks, items, err
   const addLink = () => {
     const id = nextLinkId(links);
     onChange([...links, { id, title: draft.title.trim(), target: draft.target, enabled: draft.enabled, weight: links.length, children: [] }]);
-    setAnnouncement(`${draft.title.trim() === "" ? "Link" : draft.title.trim()} added at the end of the top level.`);
+    setAnnouncement(t("admin-menus-added", { name: draft.title.trim() === "" ? t("admin-menus-link") : draft.title.trim() }));
     setDraft(EMPTY_DRAFT);
   };
 
@@ -67,62 +69,62 @@ export function MenuTreeEditor({ links, onChange, maxDepth, maxLinks, items, err
         {announcement}
       </p>
       <p className="menu-editor__count">
-        {total} of {maxLinks} links, up to {maxDepth} levels deep.
+        {t("admin-menus-count", { total, max: maxLinks, depth: maxDepth })}
       </p>
       {links.length === 0 ? (
-        <p className="empty-state">This menu has no links yet.</p>
+        <p className="empty-state">{t("admin-menus-no-links")}</p>
       ) : (
         <TreeEditor
           nodes={links}
           onChange={onChange}
           maxDepth={maxDepth}
-          noun="Link"
-          name={(link) => linkName(link, items)}
+          noun={t("admin-menus-link")}
+          name={(link) => linkName(link, items, t)}
           announce={setAnnouncement}
           error={(link) => errors[`links.${link.id}`]}
           summary={(link) => (
             <>
-              {!link.enabled && <Badge tone="warning">Hidden</Badge>}
-              <span className="menu-tree__target">{describeTarget(link.target, items)}</span>
+              {!link.enabled && <Badge tone="warning">{t("admin-menus-hidden")}</Badge>}
+              <span className="menu-tree__target">{describeTarget(link.target, items, t)}</span>
             </>
           )}
           actions={(link) => {
-            const name = linkName(link, items);
+            const name = linkName(link, items, t);
             const open = editing === link.id;
             return (
               <>
                 <Button
                   data-node={link.id}
                   data-action="edit"
-                  aria-label={`Edit: ${name}`}
+                  aria-label={t("admin-menus-edit-link", { name })}
                   aria-expanded={open}
                   onClick={() => {
                     setEditing(open ? null : link.id);
                   }}
                 >
-                  Edit
+                  {t("common-edit")}
                 </Button>
                 {link.children.length === 0 ? (
                   <Button
                     data-node={link.id}
                     data-action="remove"
-                    aria-label={`Remove: ${name}`}
+                    aria-label={t("admin-menus-remove-link", { name })}
                     onClick={() => {
                       onChange(removeLink(links, link.id));
-                      setAnnouncement(`${name} removed.`);
+                      setAnnouncement(t("admin-menus-removed", { name }));
                     }}
                   >
-                    Remove
+                    {t("common-remove")}
                   </Button>
                 ) : (
                   <ConfirmAction
-                    label="Remove"
-                    ariaLabel={`Remove: ${name}`}
-                    title={`Remove ${name}?`}
-                    message={`The ${String(countLinks(link.children))} link(s) below it are removed too.`}
+                    label={t("common-remove")}
+                    ariaLabel={t("admin-menus-remove-link", { name })}
+                    title={t("admin-menus-remove-title", { name })}
+                    message={t("admin-menus-remove-message", { count: countLinks(link.children) })}
                     onConfirm={() => {
                       onChange(removeLink(links, link.id));
-                      setAnnouncement(`${name} removed.`);
+                      setAnnouncement(t("admin-menus-removed", { name }));
                     }}
                   />
                 )}
@@ -145,10 +147,10 @@ export function MenuTreeEditor({ links, onChange, maxDepth, maxLinks, items, err
         />
       )}
       <fieldset className="field fieldset menu-editor__add">
-        <legend className="field__label">Add a link</legend>
+        <legend className="field__label">{t("admin-menus-add-link")}</legend>
         <MenuLinkFields idPrefix="new-link" value={draft} onChange={setDraft} />
         <Button variant="primary" disabled={!canAdd} onClick={addLink}>
-          Add link
+          {t("admin-menus-add-link-button")}
         </Button>
       </fieldset>
     </div>

@@ -48,7 +48,7 @@ pub struct SbomComponent {
     pub licenses: Vec<String>,
 }
 
-fn invalid(message: impl Into<String>) -> Error {
+fn invalid(message: impl Into<corlith_core::Text>) -> Error {
     Error::invalid("sbom", message)
 }
 

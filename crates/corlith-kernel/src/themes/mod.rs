@@ -39,7 +39,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use axum::http::request::Parts;
 use corlith_auth::Principal;
 use corlith_cache::{CacheBin, Computed, Tag};
-use corlith_core::{Error, MachineName, Permission, Result, ValidationErrors};
+use corlith_core::{Error, MachineName, Permission, Result, Text, ValidationErrors, msg};
 use corlith_entity::ConfigStore;
 use corlith_http::inertia::Page;
 use corlith_http::session::Session;
@@ -83,13 +83,13 @@ const TOKEN_MISS_INTERVAL: std::time::Duration = std::time::Duration::from_secs(
 /// retried (a transient error must not pin the built-in look until a restart: thirteenth review
 /// D15, fourteenth review E12). Bounded: past `MAX_COMPILED * 4` entries it starts afresh.
 #[derive(Debug, Default)]
-struct Failures(BTreeMap<String, (Vec<String>, Option<std::time::Instant>)>);
+struct Failures(BTreeMap<String, (Vec<Text>, Option<std::time::Instant>)>);
 
 impl Failures {
     fn remember(
         &mut self,
         identity: String,
-        problems: Vec<String>,
+        problems: Vec<Text>,
         retry_after: Option<std::time::Instant>,
     ) {
         if self.0.len() >= MAX_COMPILED * 4 {
@@ -100,7 +100,7 @@ impl Failures {
 
     /// The problems of `identity` while they stand at `now`; a read failure whose time is up is
     /// forgotten (so the files are read again).
-    fn known(&mut self, identity: &str, now: std::time::Instant) -> Option<Vec<String>> {
+    fn known(&mut self, identity: &str, now: std::time::Instant) -> Option<Vec<Text>> {
         match self.0.get(identity) {
             Some((_, Some(retry_after))) if now >= *retry_after => {
                 self.0.remove(identity);
@@ -182,26 +182,19 @@ impl Module for ThemesModule {
 /// The module's permissions.
 pub fn permissions() -> Vec<Permission> {
     vec![
-        Permission::new(THEMES_MODULE, THEMES_ADMINISTER, "Administer themes")
-            .description(
-                "Choose the site's theme, preview themes in one's own session and change theme \
-                 settings (colours, fonts, options, logo), also through configuration import \
-                 and export (`theme.*`). Installing, reviewing and removing theme packages needs \
-                 plugin administration.",
-            )
-            .restricted(),
+        Permission::new(
+            THEMES_MODULE,
+            THEMES_ADMINISTER,
+            msg!("kernel-themes-permission-administer"),
+        )
+        .description(msg!("kernel-themes-permission-administer-description"))
+        .restricted(),
         Permission::new(
             THEMES_MODULE,
             placements::PLACEMENTS_ADMINISTER,
-            "Place pieces",
+            msg!("kernel-themes-permission-place"),
         )
-        .description(
-            "Choose which pieces (menus, the site's branding, text, custom content pieces, term \
-                 lists, plugin pieces) the public pages show in which zones, in what order and on \
-                 which pages, also through configuration import and export (`theme.placements`). \
-                 A piece shows content only to visitors who may see it. Placements reach the \
-                 sign-in and other credential pages too, so this is restricted.",
-        )
+        .description(msg!("kernel-themes-permission-place-description"))
         // It controls the text and links around every credential page (thirteenth review D10).
         .restricted(),
     ]
@@ -231,7 +224,7 @@ pub fn check_package(package: &corlith_plugin::Package) -> Result<()> {
     let Some(spec) = &package.manifest.theme else {
         return Err(Error::invalid(
             "package",
-            "a theme package declares `[theme]`",
+            msg!("kernel-themes-no-declaration"),
         ));
     };
     CompiledTheme::compile(
@@ -242,7 +235,16 @@ pub fn check_package(package: &corlith_plugin::Package) -> Result<()> {
         &MediaCheck,
     )
     .map(drop)
-    .map_err(|problems| Error::invalid("package", problems.join("\n")))
+    .map_err(|problems| problems_error("package", problems))
+}
+
+/// One validation problem per `problems` of a theme, keyed `field`.
+fn problems_error(field: &str, problems: Vec<Text>) -> Error {
+    let mut errors = ValidationErrors::new();
+    for problem in problems {
+        errors.add(field, problem);
+    }
+    Error::Validation(errors)
 }
 
 /// A theme compiled from the files of one running version.
@@ -402,7 +404,7 @@ impl ThemeService {
             }
             lock(&self.inner.failures)
                 .known(&identity, std::time::Instant::now())
-                .map(|problems| Err(Error::invalid("theme", problems.join("\n"))))
+                .map(|problems| Err(problems_error("theme", problems)))
         };
         if let Some(known) = known() {
             return known;
@@ -419,7 +421,7 @@ impl ThemeService {
                 tracing::error!(theme = %id, %error, "the theme's files cannot be read; it is not used");
                 lock(&self.inner.failures).remember(
                     identity,
-                    vec![error.to_string()],
+                    vec![Text::plain(error.to_string())],
                     Some(std::time::Instant::now() + READ_RETRY),
                 );
                 return Err(error);
@@ -452,9 +454,10 @@ impl ThemeService {
                 Ok(theme)
             }
             Err(problems) => {
-                tracing::error!(theme = %id, problems = %problems.join("; "), "the theme does not compile; it is not used");
+                let logged: Vec<String> = problems.iter().map(Text::current).collect();
+                tracing::error!(theme = %id, problems = %logged.join("; "), "the theme does not compile; it is not used");
                 lock(&self.inner.failures).remember(files.identity, problems.clone(), None);
-                Err(Error::invalid("theme", problems.join("\n")))
+                Err(problems_error("theme", problems))
             }
         }
     }
@@ -804,13 +807,83 @@ impl corlith_entity::ConfigSchema for DocumentSchema {
         DOCUMENT_PREFIX
     }
 
+    /// The placements: the content types of their conditions and the term sets of their
+    /// terms pieces. A theme's own settings name no bundle.
+    fn rename_bundle(
+        &self,
+        name: &str,
+        data: &Value,
+        rename: &corlith_entity::BundleRename,
+    ) -> Option<(String, Value)> {
+        if name != corlith_theme::placements::PLACEMENTS_DOCUMENT {
+            return None;
+        }
+        let mut data = data.clone();
+        let mut changed = false;
+        for placement in data
+            .get_mut("placements")
+            .and_then(Value::as_array_mut)
+            .into_iter()
+            .flatten()
+        {
+            if rename.entity_type.as_str() == crate::CONTENT
+                && let Some(conditions) = placement.get_mut("conditions")
+                && let Some(renamed) = rename.in_list_at(conditions, "bundles")
+            {
+                *conditions = renamed;
+                changed = true;
+            }
+            if rename.entity_type.as_str() == crate::terms::TERM
+                && let Some(piece) = placement.get_mut("piece")
+                && piece.get("kind").and_then(Value::as_str) == Some("terms")
+                && piece.get("set").and_then(Value::as_str) == Some(rename.from.as_str())
+            {
+                piece["set"] = Value::String(rename.to.to_string());
+                changed = true;
+            }
+        }
+        changed.then(|| (name.to_owned(), data))
+    }
+
+    /// The placements' headings and the text of text pieces (keyed by placement id). Theme
+    /// settings and the site's theme hold no text.
+    fn translatable(&self, name: &str, data: &Value) -> Vec<corlith_entity::TranslatableText> {
+        use corlith_entity::config_translation::pointer;
+        use corlith_theme::placements::{MAX_TEXT_CHARS, MAX_TITLE_CHARS};
+        if name != corlith_theme::placements::PLACEMENTS_DOCUMENT {
+            return Vec::new();
+        }
+        let mut members = corlith_entity::Members::new(data);
+        for (index, id) in members.named("/placements", "id") {
+            let at = index.to_string();
+            members.line(
+                format!("placements.{id}.title"),
+                pointer(&["placements", &at, "title"]),
+                MAX_TITLE_CHARS,
+            );
+            if data.pointer(&pointer(&["placements", &at, "piece", "kind"]))
+                == Some(&Value::String("text".to_owned()))
+            {
+                members.lines(
+                    format!("placements.{id}.text"),
+                    pointer(&["placements", &at, "piece", "text"]),
+                    MAX_TEXT_CHARS,
+                );
+            }
+        }
+        members.finish()
+    }
+
     fn validate(&self, name: &str, data: &Value, _current: Option<&Value>) -> ValidationErrors {
         let mut errors = ValidationErrors::new();
         if name == corlith_theme::placements::PLACEMENTS_DOCUMENT {
             match serde_json::from_value::<corlith_theme::Placements>(data.clone()) {
                 Ok(placements) => return placements.check(),
                 Err(error) => {
-                    errors.add("", format!("is not a placements document: {error}"));
+                    errors.add(
+                        "",
+                        msg!("kernel-themes-not-placements", error = error.to_string()),
+                    );
                     return errors;
                 }
             }
@@ -818,7 +891,10 @@ impl corlith_entity::ConfigSchema for DocumentSchema {
         if name == SITE_DOCUMENT {
             match serde_json::from_value::<SiteTheme>(data.clone()) {
                 Err(error) => {
-                    errors.add("", format!("is not a site theme document: {error}"));
+                    errors.add(
+                        "",
+                        msg!("kernel-themes-not-site-theme", error = error.to_string()),
+                    );
                 }
                 // Only a theme running here may be imported as the site's (thirteenth review
                 // D17): an id that is not installed yet would go live, unseen, with whatever
@@ -835,7 +911,7 @@ impl corlith_entity::ConfigSchema for DocumentSchema {
                 {
                     errors.add(
                         "active",
-                        format!("`{theme}` is not a theme running on this site"),
+                        msg!("kernel-themes-not-running", theme = theme.as_str()),
                     );
                 }
                 Ok(_) => {}
@@ -846,13 +922,16 @@ impl corlith_entity::ConfigSchema for DocumentSchema {
             .strip_prefix(corlith_theme::SETTINGS_PREFIX)
             .and_then(|id| MachineName::new(id).ok())
         else {
-            errors.add("", "is not a configuration document this site knows");
+            errors.add("", msg!("kernel-language-unknown-document"));
             return errors;
         };
         let settings = match serde_json::from_value::<ThemeSettings>(data.clone()) {
             Ok(settings) => settings,
             Err(error) => {
-                errors.add("", format!("is not theme settings: {error}"));
+                errors.add(
+                    "",
+                    msg!("kernel-themes-not-settings", error = error.to_string()),
+                );
                 return errors;
             }
         };
@@ -880,13 +959,13 @@ mod tests {
         let mut failures = Failures::default();
         failures.remember("read".into(), vec!["gone".into()], Some(now + READ_RETRY));
         failures.remember("compile".into(), vec!["bad".into()], None);
-        assert_eq!(failures.known("read", now), Some(vec!["gone".to_owned()]));
+        assert_eq!(failures.known("read", now), Some(vec![Text::from("gone")]));
         assert_eq!(failures.known("read", now + READ_RETRY), None);
         assert_eq!(failures.known("read", now), None, "forgotten once retried");
         let later = now + READ_RETRY * 100;
         assert_eq!(
             failures.known("compile", later),
-            Some(vec!["bad".to_owned()])
+            Some(vec![Text::from("bad")])
         );
 
         let mut last = None;

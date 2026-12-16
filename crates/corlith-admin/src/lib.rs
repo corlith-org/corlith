@@ -11,12 +11,14 @@ mod audit;
 mod auth;
 mod caches;
 mod config;
+mod config_translation;
 mod content;
 mod content_paths;
 mod dashboard;
 mod display;
 mod editor;
 mod events;
+mod interface;
 mod jobs;
 mod languages;
 mod listings;
@@ -45,12 +47,12 @@ pub mod view;
 
 use axum::extract::DefaultBodyLimit;
 use axum::handler::Handler;
-use corlith_core::Permission;
+use corlith_core::{Permission, msg};
 use corlith_kernel::{MenuItem, Module, Registrar, Routes};
 
-pub use crate::auth::{FAILED as LOGIN_FAILED, throttled as login_throttled};
-pub use crate::config::WRONG_PASSWORD as CONFIG_WRONG_PASSWORD;
-pub use crate::content::STALE as STALE_REVISION;
+pub use crate::auth::{failed as login_failed, throttled as login_throttled};
+pub use crate::config::wrong_password as config_wrong_password;
+pub use crate::content::stale as stale_revision;
 use crate::permissions::{
     ADMIN_ACCESS, ASSISTANT_USE, AUDIT_VIEW, CACHE_ADMINISTER, CONFIG_ADMINISTER, JOBS_ADMINISTER,
     MAIL_ADMINISTER, PLUGIN_ADMINISTER, ROLE_ADMINISTER, STRUCTURE_ADMINISTER, USER_VIEW,
@@ -83,114 +85,167 @@ impl Module for AdminModule {
 
     fn register(&self, registrar: &mut Registrar) {
         let items = [
-            MenuItem::new("dashboard", "Dashboard", "/admin")
+            MenuItem::new("dashboard", msg!("admin-menu-dashboard"), "/admin")
                 .icon("gauge")
                 .weight(0),
-            MenuItem::new("content", "Content", "/admin/content/content")
-                .icon("file-text")
-                .weight(10),
-            MenuItem::new("structure", "Structure", "/admin/structure")
-                .icon("blocks")
-                .requires(STRUCTURE_ADMINISTER)
-                .weight(20),
-            MenuItem::new("people", "People", "/admin/people")
+            MenuItem::new(
+                "content",
+                msg!("admin-menu-content"),
+                "/admin/content/content",
+            )
+            .icon("file-text")
+            .weight(10),
+            MenuItem::new(
+                "structure",
+                msg!("admin-menu-structure"),
+                "/admin/structure",
+            )
+            .icon("blocks")
+            .requires(STRUCTURE_ADMINISTER)
+            .weight(20),
+            MenuItem::new("people", msg!("admin-menu-people"), "/admin/people")
                 .icon("users")
                 .requires(USER_VIEW)
                 .weight(30),
-            MenuItem::new("roles", "Roles", "/admin/people/roles")
+            MenuItem::new("roles", msg!("admin-menu-roles"), "/admin/people/roles")
                 .requires(ROLE_ADMINISTER)
                 .parent("people"),
-            MenuItem::new("permissions", "Permissions", "/admin/people/permissions")
-                .requires(ROLE_ADMINISTER)
-                .parent("people"),
-            MenuItem::new("plugins", "Plugins", "/admin/plugins")
+            MenuItem::new(
+                "permissions",
+                msg!("admin-menu-permissions"),
+                "/admin/people/permissions",
+            )
+            .requires(ROLE_ADMINISTER)
+            .parent("people"),
+            MenuItem::new("plugins", msg!("admin-menu-plugins"), "/admin/plugins")
                 .icon("puzzle")
                 .requires(PLUGIN_ADMINISTER)
                 .weight(40),
-            MenuItem::new("assistant", "Assistant", "/admin/assistant")
-                .icon("sparkles")
-                .requires(ASSISTANT_USE)
-                .weight(50),
-            MenuItem::new("config", "Configuration", "/admin/config")
+            MenuItem::new(
+                "assistant",
+                msg!("admin-menu-assistant"),
+                "/admin/assistant",
+            )
+            .icon("sparkles")
+            .requires(ASSISTANT_USE)
+            .weight(50),
+            MenuItem::new("config", msg!("admin-menu-config"), "/admin/config")
                 .icon("settings")
                 .requires(CONFIG_ADMINISTER)
                 .weight(60),
-            MenuItem::new("audit", "Audit log", "/admin/audit")
+            MenuItem::new("audit", msg!("admin-menu-audit"), "/admin/audit")
                 .icon("scroll-text")
                 .requires(AUDIT_VIEW)
                 .weight(70),
-            MenuItem::new("events", "Events", events::INDEX)
+            MenuItem::new("events", msg!("admin-menu-events"), events::INDEX)
                 .icon("activity")
                 .requires(corlith_kernel::events::EVENTS_VIEW)
                 .weight(75),
-            MenuItem::new("jobs", "Jobs", "/admin/jobs")
+            MenuItem::new("jobs", msg!("admin-menu-jobs"), "/admin/jobs")
                 .icon("list-checks")
                 .requires(JOBS_ADMINISTER)
                 .weight(80),
-            MenuItem::new("mail", "Mail", "/admin/mail")
+            MenuItem::new("mail", msg!("admin-menu-mail"), "/admin/mail")
                 .icon("mail")
                 .requires(MAIL_ADMINISTER)
                 .weight(85),
-            MenuItem::new("caches", "Caches", "/admin/caches")
+            MenuItem::new("caches", msg!("admin-menu-caches"), "/admin/caches")
                 .icon("database-zap")
                 .requires(CACHE_ADMINISTER)
                 .weight(90),
-            MenuItem::new("text_formats", "Text formats", "/admin/text-formats")
-                .icon("type")
-                .requires(corlith_kernel::text::TEXT_ADMINISTER)
-                .weight(95),
-            MenuItem::new("media", "Media", "/admin/media")
+            MenuItem::new(
+                "text_formats",
+                msg!("admin-menu-text-formats"),
+                "/admin/text-formats",
+            )
+            .icon("type")
+            .requires(corlith_kernel::text::TEXT_ADMINISTER)
+            .weight(95),
+            MenuItem::new("media", msg!("admin-menu-media"), "/admin/media")
                 .icon("image")
                 .requires(corlith_kernel::media::MEDIA_UPLOAD)
                 .weight(15),
-            MenuItem::new("paths", "URL aliases", "/admin/paths")
+            MenuItem::new("paths", msg!("admin-menu-paths"), "/admin/paths")
                 .icon("link")
                 .requires(corlith_kernel::paths::PATHS_ADMINISTER)
                 .weight(25),
-            MenuItem::new("redirects", "Redirects", "/admin/redirects")
-                .icon("corner-up-right")
-                .requires(corlith_kernel::paths::REDIRECTS_ADMINISTER)
-                .weight(26),
-            MenuItem::new("menus", "Menus", "/admin/menus")
+            MenuItem::new(
+                "redirects",
+                msg!("admin-menu-redirects"),
+                "/admin/redirects",
+            )
+            .icon("corner-up-right")
+            .requires(corlith_kernel::paths::REDIRECTS_ADMINISTER)
+            .weight(26),
+            MenuItem::new("menus", msg!("admin-menu-menus"), "/admin/menus")
                 .icon("menu")
                 .requires(corlith_kernel::paths::MENUS_ADMINISTER)
                 .weight(27),
-            MenuItem::new("scheduled", "Scheduled", editor::SCHEDULED_URL).parent("content"),
-            MenuItem::new("review", "Awaiting review", stages::QUEUE).parent("content"),
-            MenuItem::new("stages", "Review stages", stages::INDEX)
+            MenuItem::new(
+                "scheduled",
+                msg!("admin-menu-scheduled"),
+                editor::SCHEDULED_URL,
+            )
+            .parent("content"),
+            MenuItem::new("review", msg!("admin-menu-review"), stages::QUEUE).parent("content"),
+            MenuItem::new("stages", msg!("admin-menu-stages"), stages::INDEX)
                 .icon("git-pull-request")
                 .requires(corlith_kernel::stages::STAGES_ADMINISTER)
                 .weight(31),
-            MenuItem::new("terms", "Terms", "/admin/terms")
+            MenuItem::new("terms", msg!("admin-menu-terms"), "/admin/terms")
                 .icon("tags")
                 .weight(12),
-            MenuItem::new("themes", "Themes", themes::INDEX)
+            MenuItem::new("themes", msg!("admin-menu-themes"), themes::INDEX)
                 .icon("palette")
                 .requires(corlith_kernel::themes::THEMES_ADMINISTER)
                 .weight(28),
-            MenuItem::new("placements", "Pieces", placements::INDEX)
-                .icon("layout-grid")
-                .requires(corlith_kernel::themes::placements::PLACEMENTS_ADMINISTER)
-                .weight(29),
-            MenuItem::new("listings", "Listings", listings::INDEX)
+            MenuItem::new(
+                "placements",
+                msg!("admin-menu-placements"),
+                placements::INDEX,
+            )
+            .icon("layout-grid")
+            .requires(corlith_kernel::themes::placements::PLACEMENTS_ADMINISTER)
+            .weight(29),
+            MenuItem::new("listings", msg!("admin-menu-listings"), listings::INDEX)
                 .icon("list")
                 .requires(corlith_kernel::listings::LISTINGS_ADMINISTER)
                 .weight(30),
-            MenuItem::new("search", "Search", search::INDEX)
+            MenuItem::new("search", msg!("admin-menu-search"), search::INDEX)
                 .icon("search")
                 .requires(corlith_kernel::search::SEARCH_ADMINISTER)
                 .weight(32),
-            MenuItem::new("languages", "Languages", languages::INDEX)
+            MenuItem::new("languages", msg!("admin-menu-languages"), languages::INDEX)
                 .icon("languages")
                 .requires(corlith_kernel::language::LANGUAGES_ADMINISTER)
                 .weight(96),
-            MenuItem::new("security", "Sign-in security", two_step::SECURITY)
+            MenuItem::new(
+                "config_translation",
+                msg!("admin-menu-config-translation"),
+                config_translation::INDEX,
+            )
+            .icon("languages")
+            .requires(ADMIN_ACCESS)
+            .requires_any(
+                corlith_kernel::language::configuration::PERMISSION_START,
+                corlith_kernel::language::configuration::PERMISSION_END,
+            )
+            .weight(97),
+            MenuItem::new("interface", msg!("admin-menu-interface"), interface::INDEX)
+                .icon("languages")
+                .requires(corlith_kernel::language::interface::INTERFACE_OVERRIDE)
+                .weight(97),
+            MenuItem::new("security", msg!("admin-menu-security"), two_step::SECURITY)
                 .icon("shield")
                 .weight(98),
-            MenuItem::new("api_tokens", "API tokens", api_tokens::INDEX)
-                .icon("key")
-                .requires(corlith_kernel::governance::api_tokens::API_TOKENS_OWN)
-                .weight(97),
+            MenuItem::new(
+                "api_tokens",
+                msg!("admin-menu-api-tokens"),
+                api_tokens::INDEX,
+            )
+            .icon("key")
+            .requires(corlith_kernel::governance::api_tokens::API_TOKENS_OWN)
+            .weight(97),
         ];
         for item in items {
             registrar.menu_item(item.requires(ADMIN_ACCESS));
@@ -410,6 +465,10 @@ impl Module for AdminModule {
             .get(languages::INDEX, languages::index)
             .put(languages::INDEX, languages::save)
             .put(languages::PREFERENCE, languages::choose)
+            .get(interface::INDEX, interface::index)
+            .put(interface::INDEX, interface::save)
+            .get(config_translation::INDEX, config_translation::index)
+            .put(config_translation::INDEX, config_translation::save)
             .get("/admin/menus", menus::index)
             .post("/admin/menus", menus::create)
             .get("/admin/menus/{name}", menus::form)
@@ -430,6 +489,8 @@ impl Module for AdminModule {
             .post(two_step::SECURITY_CANCEL, two_step::cancel_setup)
             .get(two_step::SECURITY_CODES, two_step::to_security)
             .post(two_step::SECURITY_CODES, two_step::recovery_codes)
+            .post(two_step::STEP_UP, two_step::step_up)
+            .no_store(two_step::STEP_UP)
             .no_store(two_step::SECURITY)
             .no_store(two_step::SECURITY_TWO_STEP)
             .no_store(two_step::SECURITY_CONFIRM)

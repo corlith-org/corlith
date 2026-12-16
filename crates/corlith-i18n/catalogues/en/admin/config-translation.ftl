@@ -1,0 +1,33 @@
+### Configuration translation: the labels, titles and help texts of configuration in another language.
+
+admin-config-translation-translate = Translate
+admin-config-translation-translate-named = Translate “{ $title }” into { $language }
+admin-config-translation-title = Configuration translation
+admin-config-translation-description = The labels, titles, help texts and text pieces of the site's configuration, in another language. The originals are written in { $source }; a text left empty shows the original.
+admin-config-translation-documents = Configuration to translate into { $language }
+admin-config-translation-no-documents = No configuration has text to translate.
+admin-config-translation-document = Document
+admin-config-translation-kind = Kind
+admin-config-translation-progress = Translated
+admin-config-translation-count = { $translated } of { $texts } translated
+admin-config-translation-actions = Actions
+admin-config-translation-family-bundle = Content types and term sets
+admin-config-translation-family-menu = Menus
+admin-config-translation-family-listing = Listings
+admin-config-translation-family-theme = Placements
+admin-config-translation-family-stage-set = Review stages
+admin-config-translation-family-presentation = Presentations
+admin-config-translation-family-entry-form = Entry forms
+admin-config-translation-family-system = Site settings
+admin-config-translation-family-other = Other configuration
+admin-config-translation-choose-language = Choose the language to translate into
+admin-config-translation-language = Language
+admin-config-translation-show = Show
+admin-config-translation-edit-title = { $title } in { $language }
+admin-config-translation-edit-description = { $kind }: { $document }. Only text is translated; everything else stays as configured.
+admin-config-translation-back = All configuration
+admin-config-translation-original = Original ({ $language })
+admin-config-translation-format = Format: { $format }
+admin-config-translation-translation = Translation into { $language }
+admin-config-translation-limit = At most { $limit } characters. Leave empty to show the original.
+admin-config-translation-save = Save translation

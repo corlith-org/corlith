@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use corlith_core::{MachineName, Result};
+use corlith_core::{MachineName, Result, msg};
 use serde::{Deserialize, Serialize};
 
 use crate::registry::ProviderRegistry;
@@ -59,7 +59,9 @@ impl EntityTypeRegistry {
 
     pub fn empty() -> Self {
         Self {
-            inner: ProviderRegistry::new("entity type"),
+            inner: ProviderRegistry::new("entity type", |name| {
+                msg!("entity-unknown-entity-type", name = name)
+            }),
         }
     }
 

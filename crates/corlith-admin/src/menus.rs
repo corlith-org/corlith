@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 
 use axum::extract::{Path, State};
 use axum::response::Response;
-use corlith_core::MachineName;
+use corlith_core::{MachineName, msg};
 use corlith_entity::{EntityQuery, Restriction};
 use corlith_http::session::Session;
 use corlith_http::{HttpError, Inertia, Props};
@@ -67,7 +67,7 @@ pub async fn create(
     done(
         &inertia,
         &session,
-        format!("Created the menu \u{201c}{}\u{201d}.", menu.label),
+        msg!("admin-menus-created", label = menu.label),
         &format!("{INDEX}/{}", menu.name),
     )
     .await
@@ -151,7 +151,7 @@ pub async fn save(
     done(
         &inertia,
         &session,
-        format!("Saved the menu \u{201c}{}\u{201d}.", menu.label),
+        msg!("admin-menus-saved", label = menu.label),
         &format!("{INDEX}/{}", menu.name),
     )
     .await
@@ -167,5 +167,5 @@ pub async fn delete(
     admin(&principal, MENUS_ADMINISTER)?;
     let name = parse_name(&name)?;
     paths::delete_menu(&ctx, &principal.actor(), name.as_str()).await?;
-    done(&inertia, &session, "The menu was deleted.", INDEX).await
+    done(&inertia, &session, msg!("admin-menus-deleted"), INDEX).await
 }

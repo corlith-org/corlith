@@ -1,4 +1,5 @@
 import { useListKeys } from "../hooks/useListKeys";
+import { useT, type Translate } from "../hooks/useMessages";
 import { moveItem, removeItem, replaceItem } from "../lib/array";
 import { errorList } from "../lib/errors";
 import { canAddValue, emptyValue, isMultiple, numberSetting, stringListSetting, stringSetting } from "../lib/fields";
@@ -108,6 +109,7 @@ function ValueInput(props: ValueInputProps) {
 
 /** The control for one value of a field, chosen by field type. */
 function TypeInput({ field, value, onChange, control, textFormats, media, upload, placeholder, choice }: ValueInputProps & { placeholder: string | undefined }) {
+  const t = useT();
   switch (field.field_type) {
     case "composition":
       return (
@@ -164,7 +166,7 @@ function TypeInput({ field, value, onChange, control, textFormats, media, upload
           {...control}
           value={asString(value)}
           onValueChange={onChange}
-          placeholder="- Select -"
+          placeholder={t("admin-editor-select")}
           options={stringListSetting(field, "allowed_values").map((allowed) => ({ value: allowed, label: allowed }))}
         />
       );
@@ -201,16 +203,16 @@ function TypeInput({ field, value, onChange, control, textFormats, media, upload
   }
 }
 
-function referenceHint(field: FieldDefinition): string | undefined {
+function referenceHint(field: FieldDefinition, t: Translate): string | undefined {
   const target = stringSetting(field, "target_type");
   if (field.field_type !== "entity_reference" || target === undefined) {
     return undefined;
   }
-  return `Search for a ${target} item by title.`;
+  return t("admin-editor-reference-hint", { type: target });
 }
 
-function describe(field: FieldDefinition): string | undefined {
-  const parts = [field.description, referenceHint(field)].filter(Boolean);
+function describe(field: FieldDefinition, t: Translate): string | undefined {
+  const parts = [field.description, referenceHint(field, t)].filter(Boolean);
   return parts.length > 0 ? parts.join(" ") : undefined;
 }
 
@@ -240,6 +242,7 @@ export interface FieldInputProps {
  * requiredness that can only be stricter than the definition's).
  */
 export function FieldInput({ field: definition, value, onChange, errors, textFormats = [], media = NO_MEDIA, upload = NO_UPLOAD, offered, terms, composition }: FieldInputProps) {
+  const t = useT();
   const field: FieldDefinition =
     offered === undefined
       ? definition
@@ -251,7 +254,7 @@ export function FieldInput({ field: definition, value, onChange, errors, textFor
   const id = `field-${field.name}`;
   const key = `fields.${field.name}`;
   const fieldErrors = errorList(errors, key);
-  const description = describe(field);
+  const description = describe(field, t);
   if (isMultiple(field)) {
     return (
       <MultiValueInput
@@ -330,19 +333,20 @@ interface MultiValueInputProps {
 }
 
 function MultiValueInput({ field, id, errorKey, items, onChange, errors, description, textFormats, media, upload, choice }: MultiValueInputProps) {
+  const t = useT();
   const list = useListKeys(items.length);
-  const limit = field.cardinality === null ? "any number of values" : `up to ${String(field.cardinality)} values`;
+  const accepts = field.cardinality === null ? t("admin-editor-accepts-any") : t("admin-editor-accepts-up-to", { max: field.cardinality });
   return (
     <Fieldset
       id={id}
       legend={field.label}
       required={field.required}
       errors={errorList(errors, errorKey)}
-      description={[description, `Accepts ${limit}.`].filter(Boolean).join(" ")}
+      description={[description, accepts].filter(Boolean).join(" ")}
     >
       <ol className="value-list">
         {items.map((item, index) => {
-          const itemLabel = `${field.label} item ${String(index + 1)}`;
+          const itemLabel = t("admin-editor-item-label", { label: field.label, n: index + 1 });
           const itemId = `${id}-${String(index)}`;
           const itemErrors = errorList(errors, `${errorKey}.${String(index)}`);
           const errorId = itemErrors.length > 0 ? `${itemId}-error` : undefined;
@@ -393,7 +397,7 @@ function MultiValueInput({ field, id, errorKey, items, onChange, errors, descrip
           onChange([...items, emptyValue(field)]);
         }}
       >
-        Add another {field.label}
+        {t("admin-editor-add-another", { label: field.label })}
       </Button>
     </Fieldset>
   );

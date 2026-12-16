@@ -30,7 +30,7 @@ use corlith_composition::{
     COMPOSITION, ComposerInput, Composition, CompositionField, CompositionPresenter,
     CompositionSettings, InlineRules, PartKinds, check_links,
 };
-use corlith_core::{Error, HookBus, MachineName, Result, ValidationErrors, handler_fn};
+use corlith_core::{Error, HookBus, MachineName, Result, Text, ValidationErrors, handler_fn, msg};
 use corlith_display::Registry;
 use corlith_entity::hooks::EntityHook;
 use corlith_entity::{Bundle, BundleStore, EntityService};
@@ -49,8 +49,12 @@ pub const COMPOSITION_MODULE: &str = "composition";
 /// The message for an embedded item that does not exist or that the author may not view:
 /// the entity pipeline's own message for a reference to a missing item, so the two cannot be
 /// told apart.
-fn missing_item(entity_type: &MachineName) -> String {
-    format!("must reference an existing `{entity_type}` entity")
+fn missing_item(entity_type: &MachineName) -> Text {
+    msg!(
+        "entity-reference-must-exist",
+        entity_type = entity_type.as_str()
+    )
+    .into()
 }
 
 /// Registers the `composition` field type.
@@ -237,28 +241,27 @@ impl Checks {
         author: Option<&AuthorKind>,
         settings: &CompositionSettings,
         composition: &Composition,
-    ) -> Result<Vec<String>> {
+    ) -> Result<Vec<Text>> {
         let Some(author) = author else {
-            return Ok(vec![
-                "a composition can only be written by a signed-in author or the site itself"
-                    .to_owned(),
-            ]);
+            return Ok(vec![msg!("kernel-composition-author").into()]);
         };
         let format = match self.text.format(settings.format.as_str()).await {
             Ok(format) => format,
             Err(Error::NotFound(_)) => {
-                return Ok(vec![format!(
-                    "the text format `{}` does not exist",
-                    settings.format
-                )]);
+                return Ok(vec![
+                    msg!("kernel-text-no-format", format = settings.format.as_str()).into(),
+                ]);
             }
             Err(error) => return Err(error),
         };
         if !may_use(author, format.format()) {
-            return Ok(vec![format!(
-                "you may not use the text format \u{201c}{}\u{201d}",
-                format.format().label
-            )]);
+            return Ok(vec![
+                msg!(
+                    "kernel-text-format-not-allowed",
+                    label = format.format().label.clone()
+                )
+                .into(),
+            ]);
         }
         Ok(check_links(
             composition,
@@ -272,7 +275,7 @@ impl Checks {
         author: Option<&AuthorKind>,
         composition: &Composition,
         before: &BTreeSet<Uuid>,
-    ) -> Result<Vec<String>> {
+    ) -> Result<Vec<Text>> {
         let Some(AuthorKind::Principal(principal)) = author else {
             // The site may embed anything; no author was refused above.
             return Ok(Vec::new());

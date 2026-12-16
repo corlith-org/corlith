@@ -31,7 +31,7 @@ use corlith_core::settings::SsrSettings;
 use corlith_core::{Error, Result};
 use serde::Deserialize;
 
-use super::Page;
+use super::{Page, PageCatalogue};
 
 /// Markup to embed for a server-rendered page.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -46,7 +46,9 @@ pub struct SsrOutput {
 /// back to client rendering on any error.
 #[async_trait]
 pub trait SsrRenderer: Send + Sync {
-    async fn render(&self, page: &Page) -> Result<SsrOutput>;
+    /// Render `page`, shown with `catalogue` (sent to the render service beside the page as
+    /// `catalogue` and `catalogueHash`).
+    async fn render(&self, page: &Page, catalogue: Option<&PageCatalogue>) -> Result<SsrOutput>;
 }
 
 /// The root element the client hydrates, as the v3 render service writes it.
@@ -349,12 +351,24 @@ impl HttpSsrRenderer {
         &self.endpoint
     }
 
-    async fn attempt(&self, page: &Page) -> std::result::Result<SsrOutput, String> {
+    async fn attempt(
+        &self,
+        page: &Page,
+        catalogue: Option<&PageCatalogue>,
+    ) -> std::result::Result<SsrOutput, String> {
+        let mut body =
+            serde_json::to_value(page).map_err(|error| format!("the page object: {error}"))?;
+        if let (Some(catalogue), Some(object)) = (catalogue, body.as_object_mut()) {
+            let compiled: serde_json::Value = serde_json::from_str(&catalogue.json)
+                .map_err(|error| format!("the catalogue: {error}"))?;
+            object.insert("catalogue".to_owned(), compiled);
+            object.insert("catalogueHash".to_owned(), catalogue.hash.clone().into());
+        }
         let mut response = self
             .client
             .post(&self.endpoint)
             .timeout(self.timeout)
-            .json(page)
+            .json(&body)
             .send()
             .await
             .map_err(|error| describe(&error))?;
@@ -406,7 +420,7 @@ fn describe(error: &reqwest::Error) -> String {
 
 #[async_trait]
 impl SsrRenderer for HttpSsrRenderer {
-    async fn render(&self, page: &Page) -> Result<SsrOutput> {
+    async fn render(&self, page: &Page, catalogue: Option<&PageCatalogue>) -> Result<SsrOutput> {
         let key = page.component.as_str();
         if !self.breaker.allow(key) {
             return Err(Error::internal(
@@ -414,7 +428,7 @@ impl SsrRenderer for HttpSsrRenderer {
             ));
         }
         // The client timeout covers the body too; this bounds anything it does not.
-        let outcome = tokio::time::timeout(self.timeout, self.attempt(page))
+        let outcome = tokio::time::timeout(self.timeout, self.attempt(page, catalogue))
             .await
             .unwrap_or_else(|_| Err("the render service timed out".to_owned()));
         match outcome {

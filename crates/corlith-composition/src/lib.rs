@@ -35,7 +35,7 @@ pub mod model;
 pub mod present;
 pub mod settings;
 
-pub use crate::check::{InlineRules, Limits, check, check_links, inline_problems};
+pub use crate::check::{InlineProblem, InlineRules, Limits, check, check_links, inline_problems};
 pub use crate::field::CompositionField;
 pub use crate::kinds::{KindOptions, PartKind, PartKinds};
 pub use crate::model::{Column, Composition, Part};

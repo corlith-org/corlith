@@ -1,5 +1,6 @@
 //! The `composition` presenter and the `composer` input.
 
+use corlith_core::{Text, msg};
 use corlith_display::registry::{Control, Input, Presented, Presenter, SettingsContext, parse};
 use corlith_display::tree::{Node, Run, ShownPart};
 use serde::Deserialize;
@@ -34,13 +35,13 @@ impl Presenter for CompositionPresenter {
     fn field_types(&self) -> &[&str] {
         &[COMPOSITION]
     }
-    fn validate_settings(&self, settings: &Value, context: &SettingsContext) -> Vec<String> {
+    fn validate_settings(&self, settings: &Value, context: &SettingsContext) -> Vec<Text> {
         match parse::<PresenterSettings>(settings) {
             Err(problem) => vec![problem],
             Ok(PresenterSettings {
                 image_style: Some(style),
             }) if !context.image_styles.contains(&style) => {
-                vec![format!("there is no image style `{style}`")]
+                vec![msg!("composition-no-image-style", style = style).into()]
             }
             Ok(_) => Vec::new(),
         }
@@ -157,11 +158,11 @@ impl Input for ComposerInput {
     fn control(&self) -> Control {
         Control::Composer
     }
-    fn validate_settings(&self, settings: &Value, _context: &SettingsContext) -> Vec<String> {
+    fn validate_settings(&self, settings: &Value, _context: &SettingsContext) -> Vec<Text> {
         match settings {
             Value::Null => Vec::new(),
             Value::Object(map) if map.is_empty() => Vec::new(),
-            _ => vec!["the composer takes no settings".to_owned()],
+            _ => vec![msg!("composition-composer-no-settings").into()],
         }
     }
 }

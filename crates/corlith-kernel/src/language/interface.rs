@@ -1,0 +1,534 @@
+//! Interface translation on a running site: the framework's catalogues (`corlith-i18n`), the
+//! packages' and the site's own overrides, put together per language.
+//!
+//! * [`InterfaceService::built`] gives, per language, the server's [`Messages`] and the two
+//!   browser catalogues (public and admin), built once per state of the overrides and packages
+//!   and kept in memory.
+//! * [`enter`] runs a request with its language's messages as the task's current ones (every
+//!   [`corlith_core::Text`] serialised in the request is written in that language) and gives
+//!   the page its catalogue ([`PageCatalogue`]: the admin's under `/admin`, else the public one).
+//! * [`router`] serves `/interface/<language>/<public|admin>.<hash>.json`, content-addressed
+//!   and cached for a year (an address whose hash is no longer current is answered with the
+//!   current catalogue, not stored).
+//! * **Overrides** are configuration (`interface.overrides.<language key>`, [`OverridesSchema`]),
+//!   changed through the authority gate by holders of the restricted [`INTERFACE_OVERRIDE`]
+//!   ([`save_overrides`], audited [`OVERRIDES_UPDATE`]); each is checked as hostile input
+//!   (`corlith_i18n::check_override`).
+
+use std::collections::{BTreeMap, HashMap};
+use std::sync::{Arc, Mutex, PoisonError};
+
+use axum::Router;
+use axum::extract::{Path, State};
+use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE};
+use axum::http::{HeaderValue, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::routing::get;
+use corlith_cache::CacheBin;
+use corlith_core::{Error, Result, ValidationErrors, msg};
+use corlith_entity::{ConfigSchema, ConfigStore};
+use corlith_http::PageCatalogue;
+use corlith_i18n::{Additions, Checked, ClientCatalogue, Messages, Scope};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+
+use crate::context::AppContext;
+use crate::governance::{Actor, Target as AuditTarget};
+
+/// Who may override the interface's wording (restricted: the wording of warnings and
+/// confirmations is part of what keeps people safe).
+pub const INTERFACE_OVERRIDE: &str = "interface.override";
+/// The audit action of a change of overrides.
+pub const OVERRIDES_UPDATE: &str = "interface.overrides.update";
+/// The configuration documents of overrides: `interface.overrides.<language key>`.
+pub const OVERRIDES_PREFIX: &str = "interface.overrides.";
+/// Where the browser's catalogues are served.
+pub const CATALOGUE_PATH: &str = "/interface";
+
+/// The overrides of one language: message id → its text (Fluent pattern syntax).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Overrides {
+    #[serde(default)]
+    pub messages: BTreeMap<String, String>,
+}
+
+/// The configuration document holding `code`'s overrides.
+pub fn overrides_document(code: &str) -> String {
+    format!("{OVERRIDES_PREFIX}{}", code.replace('-', "_"))
+}
+
+/// What one language's interface is built from and gives.
+#[derive(Debug)]
+pub struct Built {
+    pub messages: Messages,
+    pub public: ClientCatalogue,
+    pub admin: ClientCatalogue,
+    public_json: Arc<str>,
+    admin_json: Arc<str>,
+}
+
+impl Built {
+    /// The browser's catalogue of `scope` (admin, or public for anything else).
+    pub fn catalogue(&self, scope: Scope) -> (&ClientCatalogue, &Arc<str>) {
+        match scope {
+            Scope::Admin => (&self.admin, &self.admin_json),
+            _ => (&self.public, &self.public_json),
+        }
+    }
+}
+
+/// Per language: the fingerprint of what it was built from, and what was built.
+type BuiltByLanguage = HashMap<String, (String, Arc<Built>)>;
+
+/// The site's interface: what is built per language, kept until what it is built from changes.
+#[derive(Debug, Clone)]
+pub struct InterfaceService {
+    config: ConfigStore,
+    bin: CacheBin,
+    built: Arc<Mutex<BuiltByLanguage>>,
+    packages: Arc<Mutex<Vec<(String, Checked)>>>,
+    /// The running package versions [`packages`](Self::packages) were read from.
+    package_identities: Arc<Mutex<Option<String>>>,
+}
+
+impl InterfaceService {
+    pub(crate) fn new(config: ConfigStore, bin: CacheBin) -> Self {
+        Self {
+            config,
+            bin,
+            built: Arc::default(),
+            packages: Arc::default(),
+            package_identities: Arc::default(),
+        }
+    }
+
+    /// Replace the packages' catalogues (checked when the packages were installed, and again
+    /// here: `(language, source)` per package id).
+    pub fn set_packages(&self, catalogues: &[(String, String, String)]) {
+        let mut checked = Vec::new();
+        for (package, language, source) in catalogues {
+            match corlith_i18n::check_package(package, source) {
+                Ok(catalogue) => checked.push((language.clone(), catalogue)),
+                Err(problems) => {
+                    tracing::warn!(
+                        package,
+                        language,
+                        ?problems,
+                        "a package's catalogue is not used"
+                    );
+                }
+            }
+        }
+        *self.packages.lock().unwrap_or_else(PoisonError::into_inner) = checked;
+        self.built
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
+    }
+
+    /// Read the running packages' catalogues again when the running versions changed.
+    pub async fn sync_packages(&self, plugins: &crate::plugins::Plugins) {
+        let identities = plugins.running_identities();
+        let known = self
+            .package_identities
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        if known.as_deref() != Some(identities.as_str()) {
+            let catalogues = plugins.catalogues().await;
+            self.set_packages(&catalogues);
+            *self
+                .package_identities
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = Some(identities);
+        }
+    }
+
+    /// The packages' checked catalogues, `(language, catalogue)`.
+    pub fn packages(&self) -> Vec<(String, Checked)> {
+        self.packages
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// The overrides of `code` as stored (none when the document is missing or malformed).
+    async fn load(config: &ConfigStore, code: &str) -> Result<Overrides> {
+        Ok(match config.get(&overrides_document(code)).await? {
+            Some(value) => serde_json::from_value(value).unwrap_or_else(|error| {
+                tracing::error!(%error, code, "the stored interface overrides are malformed");
+                Overrides::default()
+            }),
+            None => Overrides::default(),
+        })
+    }
+
+    /// The overrides of `code`, cached until their document changes.
+    pub async fn overrides(&self, code: &str) -> Result<Overrides> {
+        let document = overrides_document(code);
+        let cached = self
+            .bin
+            .get_or_compute_json(&document, || async {
+                Ok(corlith_cache::Computed::value(
+                    Self::load(&self.config, code).await?,
+                    vec![corlith_cache::Tag::config(&document)?],
+                ))
+            })
+            .await;
+        match cached {
+            Ok(Some(overrides)) => Ok(overrides),
+            Ok(None) => Self::load(&self.config, code).await,
+            Err(error) => {
+                tracing::warn!(%error, "the cache failed; reading the overrides directly");
+                Self::load(&self.config, code).await
+            }
+        }
+    }
+
+    /// `code`'s interface (written right to left when `rtl`).
+    pub async fn built(&self, code: &str, rtl: bool) -> Result<Arc<Built>> {
+        let own = self.overrides(code).await?;
+        let english = if code == corlith_i18n::ENGLISH {
+            Overrides::default()
+        } else {
+            self.overrides(corlith_i18n::ENGLISH).await?
+        };
+        let packages = self.packages();
+        let fingerprint = {
+            let mut digest = Sha256::new();
+            digest.update(serde_json::to_vec(&(&own, &english, rtl)).unwrap_or_default());
+            for (language, checked) in &packages {
+                digest.update(language.as_bytes());
+                digest.update(checked.resource.source().as_bytes());
+            }
+            hex::encode(digest.finalize())
+        };
+        if let Some((known, built)) = self
+            .built
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(code)
+            && *known == fingerprint
+        {
+            return Ok(Arc::clone(built));
+        }
+        let known = corlith_i18n::overridable(&packages);
+        let mut overrides = Vec::new();
+        for (language, set) in [(corlith_i18n::ENGLISH, &english), (code, &own)] {
+            for (id, text) in &set.messages {
+                match corlith_i18n::check_override(id, text, &known) {
+                    Ok(checked) => overrides.push((language.to_owned(), checked)),
+                    Err(problems) => {
+                        tracing::warn!(id, language, ?problems, "an override is not used");
+                    }
+                }
+            }
+        }
+        let additions = Additions {
+            packages,
+            overrides,
+        };
+        let public = corlith_i18n::client_catalogue(code, rtl, &additions, Scope::Public);
+        let admin = corlith_i18n::client_catalogue(code, rtl, &additions, Scope::Admin);
+        let built = Arc::new(Built {
+            messages: corlith_i18n::messages(code, rtl, &additions),
+            public_json: Arc::from(public.json.as_str()),
+            admin_json: Arc::from(admin.json.as_str()),
+            public,
+            admin,
+        });
+        self.built
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(code.to_owned(), (fingerprint, Arc::clone(&built)));
+        Ok(built)
+    }
+}
+
+/// Whether `path` (without a language prefix) is an admin page: it is shown with the admin's
+/// catalogue. A plugin's pages (`/plugins/<id>/…`) are admin pages served outside `/admin`
+/// (their component, `Admin/Plugins/Page`, is shown in the admin's shell).
+pub fn admin_path(path: &str) -> bool {
+    path == "/admin" || path.starts_with("/admin/") || path.starts_with("/plugins/")
+}
+
+/// Run `request` (the rest of it, `next`) in `language`: its messages are the task's current
+/// ones (with the language itself as [`super::translation::current`]), and the page gets its
+/// catalogue ([`PageCatalogue`]: the admin's for `admin` pages).
+pub async fn enter(
+    ctx: &AppContext,
+    language: super::RequestLanguage,
+    admin: bool,
+    mut request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    let rtl = language.direction == super::Direction::Rtl;
+    if ctx.plugins.any_package_installed() {
+        ctx.interface.sync_packages(&ctx.plugins).await;
+    }
+    let messages = match ctx.interface.built(&language.code, rtl).await {
+        Ok(built) => {
+            let scope = if admin { Scope::Admin } else { Scope::Public };
+            let (catalogue, json) = built.catalogue(scope);
+            request.extensions_mut().insert(PageCatalogue {
+                href: format!(
+                    "{CATALOGUE_PATH}/{}/{}.{}.json",
+                    language.code,
+                    scope.as_str(),
+                    catalogue.hash
+                ),
+                hash: catalogue.hash.clone(),
+                json: Arc::clone(json),
+            });
+            built.messages.clone()
+        }
+        Err(error) => {
+            tracing::warn!(%error, "could not build the interface's messages; using English");
+            corlith_i18n::english().clone()
+        }
+    };
+    corlith_i18n::within(
+        messages,
+        super::translation::within(language, next.run(request)),
+    )
+    .await
+}
+
+/// `GET /interface/<language>/<scope>.<hash>.json`.
+async fn catalogue(
+    State(ctx): State<AppContext>,
+    Path((code, file)): Path<(String, String)>,
+) -> Response {
+    let Some((scope, hash)) = file
+        .strip_suffix(".json")
+        .and_then(|stem| stem.split_once('.'))
+        .and_then(|(scope, hash)| Some((Scope::parse(scope)?, hash)))
+        .filter(|(scope, _)| *scope != Scope::Server)
+    else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let Ok(settings) = ctx.languages.settings().await else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    let Some(language) = settings.enabled().find(|language| language.code == code) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let built = match ctx
+        .interface
+        .built(&language.code, language.direction == super::Direction::Rtl)
+        .await
+    {
+        Ok(built) => built,
+        Err(error) => {
+            tracing::warn!(%error, "could not build a catalogue");
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        }
+    };
+    let (current, json) = built.catalogue(scope);
+    let mut response = (StatusCode::OK, json.to_string()).into_response();
+    let headers = response.headers_mut();
+    headers.insert(
+        CONTENT_TYPE,
+        HeaderValue::from_static("application/json; charset=utf-8"),
+    );
+    headers.insert(
+        CACHE_CONTROL,
+        HeaderValue::from_static(if current.hash == hash {
+            "public, max-age=31536000, immutable"
+        } else {
+            "no-store"
+        }),
+    );
+    response
+}
+
+/// The catalogues' routes (outside the session layer, like the frontend's own assets).
+pub fn router(ctx: AppContext) -> Router {
+    Router::new()
+        .route(
+            &format!("{CATALOGUE_PATH}/{{code}}/{{file}}"),
+            get(catalogue),
+        )
+        .with_state(ctx)
+}
+
+/// Problems of `overrides` (keyed `messages.<id>`).
+pub fn problems(ctx_packages: &[(String, Checked)], overrides: &Overrides) -> ValidationErrors {
+    let known = corlith_i18n::overridable(ctx_packages);
+    let mut errors = ValidationErrors::new();
+    if overrides.messages.len() > corlith_i18n::MAX_OVERRIDES {
+        errors.add(
+            "messages",
+            msg!(
+                "interface-too-many-overrides",
+                limit = corlith_i18n::MAX_OVERRIDES
+            ),
+        );
+    }
+    for (id, text) in &overrides.messages {
+        if let Err(found) = corlith_i18n::check_override(id, text, &known) {
+            for problem in found {
+                errors.add(format!("messages.{id}"), problem);
+            }
+        }
+    }
+    errors
+}
+
+/// Store `code`'s overrides as `actor` (who needs [`INTERFACE_OVERRIDE`]), under the authority
+/// gate's lock, audited [`OVERRIDES_UPDATE`] with the overrides before and after. An empty set
+/// removes the document.
+pub async fn save_overrides(
+    ctx: &AppContext,
+    actor: &Actor,
+    code: &str,
+    overrides: Overrides,
+) -> Result<()> {
+    let settings = ctx.languages.settings().await?;
+    if settings.language(code).is_none() {
+        return Err(Error::invalid(
+            "language",
+            msg!("interface-unknown-language"),
+        ));
+    }
+    problems(&ctx.interface.packages(), &overrides).into_result()?;
+    let document = overrides_document(code);
+    let lock = ctx.governance.lock().await?;
+    lock.require(actor, INTERFACE_OVERRIDE).await?;
+    let config = ctx.config.on(lock.db());
+    let before = config.get(&document).await?;
+    let after = if overrides.messages.is_empty() {
+        config.delete(&document).await?;
+        Value::Null
+    } else {
+        let value = serde_json::to_value(&overrides).map_err(Error::internal)?;
+        config.set(&document, &value).await?;
+        value
+    };
+    drop(config);
+    lock.record(
+        actor,
+        OVERRIDES_UPDATE,
+        AuditTarget::config(&document),
+        json!({ "before": before, "after": after }),
+    )
+    .await?;
+    lock.release().await?;
+    if let Err(error) = ctx
+        .cache
+        .invalidate_tags(&[corlith_cache::Tag::config(&document)?])
+        .await
+    {
+        tracing::warn!(%error, "could not invalidate the cached overrides");
+    }
+    Ok(())
+}
+
+/// The schema of `interface.overrides.<language key>`, checked on import: exactly
+/// [`Overrides`], every override passing the checks of a typed one.
+///
+/// It holds the packages' catalogues only, never the service: the configuration store holds its
+/// schemas, and a schema holding the store back would keep both alive after the application.
+#[derive(Debug, Clone, Default)]
+pub struct OverridesSchema {
+    packages: Arc<Mutex<Vec<(String, Checked)>>>,
+}
+
+impl OverridesSchema {
+    pub(crate) fn new(service: &InterfaceService) -> Self {
+        Self {
+            packages: Arc::clone(&service.packages),
+        }
+    }
+}
+
+impl ConfigSchema for OverridesSchema {
+    fn prefix(&self) -> &str {
+        "interface."
+    }
+
+    /// Overrides name message ids, never a bundle.
+    fn rename_bundle(
+        &self,
+        _name: &str,
+        _data: &Value,
+        _rename: &corlith_entity::BundleRename,
+    ) -> Option<(String, Value)> {
+        None
+    }
+
+    /// Overrides are already the wording of one language: nothing in them is translated again.
+    fn translatable(&self, _name: &str, _data: &Value) -> Vec<corlith_entity::TranslatableText> {
+        Vec::new()
+    }
+
+    fn validate(&self, name: &str, data: &Value, _current: Option<&Value>) -> ValidationErrors {
+        let mut errors = ValidationErrors::new();
+        let key = name.strip_prefix(OVERRIDES_PREFIX).unwrap_or_default();
+        if key.is_empty() || key.contains('.') {
+            errors.add("", msg!("config-unknown-document"));
+            return errors;
+        }
+        match serde_json::from_value::<Overrides>(data.clone()) {
+            Ok(overrides) => {
+                let packages = self
+                    .packages
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .clone();
+                problems(&packages, &overrides)
+            }
+            Err(error) => {
+                errors.add("", format!("{error}"));
+                errors
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn documents_and_admin_paths() {
+        assert_eq!(overrides_document("pt-br"), "interface.overrides.pt_br");
+        assert!(admin_path("/admin") && admin_path("/admin/content"));
+        assert!(!admin_path("/administrator") && !admin_path("/"));
+        assert!(admin_path("/plugins/hello/") && admin_path("/plugins/hello/page"));
+        assert!(!admin_path("/pluginsx") && !admin_path("/plugins"));
+    }
+
+    #[test]
+    fn the_schema_checks_overrides_as_typed_ones() {
+        let schema = OverridesSchema::default();
+        let good = json!({ "messages": { "common-save": "Keep" } });
+        assert!(
+            schema
+                .validate("interface.overrides.fr", &good, None)
+                .is_empty()
+        );
+        for bad in [
+            json!({ "messages": { "common-save": "<b>Keep</b>" } }),
+            json!({ "messages": { "common-save": "Keep\u{202e}" } }),
+            json!({ "messages": { "nope": "x" } }),
+            json!({ "messages": { "common-save": "{ common-cancel }" } }),
+            json!({ "messages": {}, "path": "/x" }),
+        ] {
+            assert!(
+                !schema
+                    .validate("interface.overrides.fr", &bad, None)
+                    .is_empty(),
+                "{bad}"
+            );
+        }
+        assert!(!schema.validate("interface.other", &good, None).is_empty());
+        assert!(
+            !schema
+                .validate("interface.overrides.a.b", &good, None)
+                .is_empty()
+        );
+    }
+}

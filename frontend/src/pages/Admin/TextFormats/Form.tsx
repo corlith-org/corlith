@@ -6,6 +6,8 @@ import { CheckboxField, Field, FieldErrors, Fieldset } from "../../../components
 import { Checkbox, NumberInput, Select, TextInput } from "../../../components/inputs";
 import { PageHeader } from "../../../components/PageHeader";
 import { useAppForm } from "../../../hooks/useAppForm";
+import { useT } from "../../../hooks/useMessages";
+import { messageId } from "../../../lib/messages";
 import { TEXT_FORMATS_URL, textFormatUrl } from "../../../lib/routes";
 import type {
   TextFilterConfig,
@@ -23,18 +25,18 @@ interface FormatFormData {
 }
 
 const FILTER_LABELS: Record<string, string> = {
-  escape_text: "Escape all markup (plain text)",
-  line_breaks: "Paragraphs and line breaks from blank lines and new lines",
-  markdown: "Markdown",
-  auto_link: "Links for bare web and email addresses",
-  heading_ids: "Anchors on headings",
+  escape_text: messageId("admin-formats-filter-escape-text"),
+  line_breaks: messageId("admin-formats-filter-line-breaks"),
+  markdown: messageId("admin-formats-filter-markdown"),
+  auto_link: messageId("admin-formats-filter-auto-link"),
+  heading_ids: messageId("admin-formats-filter-heading-ids"),
 };
 
 const LIMIT_LABELS: Record<keyof TextLimits, string> = {
-  max_input_bytes: "Largest text (bytes)",
-  max_output_bytes: "Largest rendered output (bytes)",
-  max_depth: "Deepest nesting of elements",
-  max_elements: "Most elements",
+  max_input_bytes: messageId("admin-formats-limit-input"),
+  max_output_bytes: messageId("admin-formats-limit-output"),
+  max_depth: messageId("admin-formats-limit-depth"),
+  max_elements: messageId("admin-formats-limit-elements"),
 };
 
 const toggled = (list: readonly string[], item: string, on: boolean): string[] =>
@@ -67,6 +69,7 @@ export default function TextFormatsForm({
   can_loosen,
   confirm_restricted_roles,
 }: TextFormatsFormProps) {
+  const t = useT();
   const form = useAppForm<FormatFormData>({
     label: format.label,
     filters: format.filters,
@@ -77,6 +80,10 @@ export default function TextFormatsForm({
   const policy = form.data.policy;
   const setPolicy = (change: (policy: TextPolicy) => TextPolicy) => {
     form.update((data) => ({ ...data, policy: change(data.policy) }));
+  };
+  const filterLabel = (name: string) => {
+    const id = FILTER_LABELS[name];
+    return id === undefined ? name : t(id);
   };
   const markdown = form.data.filters.find((filter) => filter.filter === "markdown");
   const onSubmit = (event: SubmitEvent<HTMLFormElement>) => {
@@ -106,22 +113,22 @@ export default function TextFormatsForm({
     <>
       <PageHeader
         title={format.label}
-        description={`Text format ${format.name}, version ${String(format.version)}. Changes are recorded in the audit log.`}
-        actions={<Link href={TEXT_FORMATS_URL}>All text formats</Link>}
+        description={t("admin-formats-form-description", { name: format.name, version: format.version })}
+        actions={<Link href={TEXT_FORMATS_URL}>{t("admin-formats-all")}</Link>}
       />
       {restricted && (
-        <Notice level="info" title="This format keeps more than basic HTML">
-          <p>Only administrators can let people use it, and never visitors who are not signed in.</p>
+        <Notice level="info" title={t("admin-formats-restricted-title")}>
+          <p>{t("admin-formats-restricted-text")}</p>
         </Notice>
       )}
       {!can_loosen && (
-        <Notice level="info" title="You can make this format stricter">
-          <p>Letting it keep more (elements, attributes, link kinds, image hosts, larger limits) needs an administrator.</p>
+        <Notice level="info" title={t("admin-formats-stricter-title")}>
+          <p>{t("admin-formats-stricter-text")}</p>
         </Notice>
       )}
       <FieldErrors id="format-errors" errors={form.error("format")} />
-      <form className="form" onSubmit={onSubmit} aria-label="Text format">
-        <Field id="label" label="Name shown to authors" errors={form.error("label")} required>
+      <form className="form" onSubmit={onSubmit} aria-label={t("admin-formats-form-label")}>
+        <Field id="label" label={t("admin-formats-name-shown")} errors={form.error("label")} required>
           {(control) => (
             <TextInput
               {...control}
@@ -134,19 +141,19 @@ export default function TextFormatsForm({
         </Field>
         <CheckboxField
           id="trusted_only"
-          label="Meant for trusted roles only"
-          description="A marker for administrators; who may use the format is decided below."
+          label={t("admin-formats-trusted-only")}
+          description={t("admin-formats-trusted-only-help")}
           checked={form.data.trusted_only}
           onCheckedChange={(trusted) => {
             form.set("trusted_only", trusted);
           }}
         />
-        <Fieldset id="filters" legend="Filters" description="Applied in this order, before the sanitiser (which always runs last).">
+        <Fieldset id="filters" legend={t("admin-formats-filters")} description={t("admin-formats-filters-help")}>
           {universe.filters.map((name) => (
             <CheckboxField
               key={name}
               id={`filter-${name}`}
-              label={FILTER_LABELS[name] ?? name}
+              label={filterLabel(name)}
               checked={form.data.filters.some((filter) => filter.filter === name)}
               onCheckedChange={(on) => {
                 form.update((data) => ({ ...data, filters: withFilter(data.filters, universe.filters, name, on) }));
@@ -154,14 +161,14 @@ export default function TextFormatsForm({
             />
           ))}
           {markdown !== undefined && (
-            <Field id="markdown-raw-html" label="HTML written inside Markdown">
+            <Field id="markdown-raw-html" label={t("admin-formats-raw-html")}>
               {(control) => (
                 <Select
                   {...control}
                   value={markdown.raw_html === "sanitise" ? "sanitise" : "escape"}
                   options={[
-                    { value: "escape", label: "Shown as text" },
-                    { value: "sanitise", label: "Kept where this format allows it" },
+                    { value: "escape", label: t("admin-formats-raw-html-escape") },
+                    { value: "sanitise", label: t("admin-formats-raw-html-sanitise") },
                   ]}
                   onValueChange={(raw) => {
                     form.update((data) => ({
@@ -174,7 +181,7 @@ export default function TextFormatsForm({
             </Field>
           )}
         </Fieldset>
-        <Fieldset id="elements" legend="Elements kept" description="Anything else is removed; its text is kept.">
+        <Fieldset id="elements" legend={t("admin-formats-elements-kept")} description={t("admin-formats-elements-kept-help")}>
           <ul className="checklist">
             {universe.elements.map((element) => {
               const kept = policy.elements[element.name];
@@ -216,7 +223,7 @@ export default function TextFormatsForm({
                                 }));
                               }}
                             />{" "}
-                            <label htmlFor={id}>{`${attribute} on <${element.name}>`}</label>
+                            <label htmlFor={id}>{t("admin-formats-attribute-on", { attribute, element: `<${element.name}>` })}</label>
                           </span>
                         );
                       })}
@@ -227,7 +234,7 @@ export default function TextFormatsForm({
             })}
           </ul>
         </Fieldset>
-        <Fieldset id="global" legend="Attributes kept on every element">
+        <Fieldset id="global" legend={t("admin-formats-global-attributes")}>
           {universe.global_attributes.map((attribute) => (
             <CheckboxField
               key={attribute}
@@ -240,12 +247,12 @@ export default function TextFormatsForm({
             />
           ))}
         </Fieldset>
-        <Fieldset id="links" legend="Links and images">
+        <Fieldset id="links" legend={t("admin-formats-links")}>
           {universe.url_schemes.map((scheme) => (
             <CheckboxField
               key={scheme}
               id={`scheme-${scheme}`}
-              label={`${scheme}: addresses`}
+              label={t("admin-formats-scheme", { scheme })}
               checked={policy.url_schemes.includes(scheme)}
               onCheckedChange={(on) => {
                 setPolicy((current) => ({ ...current, url_schemes: toggled(current.url_schemes, scheme, on) }));
@@ -254,7 +261,7 @@ export default function TextFormatsForm({
           ))}
           <CheckboxField
             id="links-relative"
-            label="Addresses on this site (relative addresses)"
+            label={t("admin-formats-relative")}
             checked={policy.links.allow_relative}
             onCheckedChange={(on) => {
               setPolicy((current) => ({ ...current, links: { ...current.links, allow_relative: on } }));
@@ -262,7 +269,7 @@ export default function TextFormatsForm({
           />
           <CheckboxField
             id="links-nofollow"
-            label="Tell search engines not to follow links"
+            label={t("admin-formats-nofollow")}
             checked={policy.links.nofollow}
             onCheckedChange={(on) => {
               setPolicy((current) => ({ ...current, links: { ...current.links, nofollow: on } }));
@@ -270,7 +277,7 @@ export default function TextFormatsForm({
           />
           <CheckboxField
             id="links-blank"
-            label="Links may open a new window"
+            label={t("admin-formats-blank")}
             checked={policy.links.allow_target_blank}
             onCheckedChange={(on) => {
               setPolicy((current) => ({ ...current, links: { ...current.links, allow_target_blank: on } }));
@@ -278,20 +285,20 @@ export default function TextFormatsForm({
           />
           <CheckboxField
             id="heading-ids"
-            label="Keep anchors on headings"
+            label={t("admin-formats-keep-heading-ids")}
             checked={policy.heading_ids}
             onCheckedChange={(on) => {
               setPolicy((current) => ({ ...current, heading_ids: on }));
             }}
           />
           {universe.image_hosts.length === 0 ? (
-            <p className="field__description">Images come only from this site (no other image hosts are allowed by the site&apos;s settings).</p>
+            <p className="field__description">{t("admin-formats-no-image-hosts")}</p>
           ) : (
             universe.image_hosts.map((host) => (
               <CheckboxField
                 key={host}
                 id={`image-host-${host}`}
-                label={`Images from https://${host}`}
+                label={t("admin-formats-image-host", { host })}
                 checked={policy.images.hosts.includes(host)}
                 onCheckedChange={(on) => {
                   setPolicy((current) => ({ ...current, images: { ...current.images, hosts: toggled(current.images.hosts, host, on) } }));
@@ -301,8 +308,8 @@ export default function TextFormatsForm({
           )}
           <Field
             id="max-dimension"
-            label="Largest image width or height (pixels)"
-            description="Larger sizes are removed. Images are always loaded lazily and without a referrer."
+            label={t("admin-formats-max-dimension")}
+            description={t("admin-formats-max-dimension-help")}
           >
             {(control) => (
               <NumberInput
@@ -318,9 +325,9 @@ export default function TextFormatsForm({
             )}
           </Field>
         </Fieldset>
-        <Fieldset id="limits" legend="Limits">
+        <Fieldset id="limits" legend={t("admin-formats-limits")}>
           {(Object.keys(LIMIT_LABELS) as (keyof TextLimits)[]).map((key) => (
-            <Field key={key} id={`limit-${key}`} label={LIMIT_LABELS[key]}>
+            <Field key={key} id={`limit-${key}`} label={t(LIMIT_LABELS[key])}>
               {(control) => (
                 <NumberInput
                   {...control}
@@ -338,16 +345,16 @@ export default function TextFormatsForm({
         </Fieldset>
         <div className="form__actions">
           <Button type="submit" variant="primary" disabled={form.processing}>
-            Save format
+            {t("admin-formats-save")}
           </Button>
         </div>
       </form>
 
-      <form className="form" onSubmit={onGrants} aria-label="Who may use this format">
+      <form className="form" onSubmit={onGrants} aria-label={t("admin-formats-who-form")}>
         <Fieldset
           id="roles"
-          legend="Who may use this format"
-          description="Administrator roles may always use it."
+          legend={t("admin-formats-who-form")}
+          description={t("admin-formats-who-help")}
           errors={grants.error("roles")}
         >
           {roles.map((role) => (
@@ -363,12 +370,12 @@ export default function TextFormatsForm({
               }}
             />
           ))}
-          {roles.some((role) => role.is_admin) && <Badge>Administrator roles hold every permission</Badge>}
+          {roles.some((role) => role.is_admin) && <Badge>{t("admin-formats-admin-badge")}</Badge>}
         </Fieldset>
         {(showConfirm || grants.error("confirm_restricted").length > 0) && (
           <CheckboxField
             id="confirm_restricted"
-            label="I understand that every signed-in user will be able to use this format"
+            label={t("admin-formats-confirm")}
             errors={grants.error("confirm_restricted")}
             checked={grants.data.confirm_restricted}
             onCheckedChange={(confirmed) => {
@@ -379,7 +386,7 @@ export default function TextFormatsForm({
         <FieldErrors id="grants-errors" errors={Object.entries(grants.errors).filter(([key]) => key.startsWith("grants")).map(([, message]) => message)} />
         <div className="form__actions">
           <Button type="submit" disabled={grants.processing}>
-            Save who may use it
+            {t("admin-formats-save-who")}
           </Button>
         </div>
       </form>

@@ -27,7 +27,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use chrono::{DateTime, TimeDelta, Utc};
-use corlith_core::{Error, Result, ValidationErrors};
+use corlith_core::{Error, Message, Result, ValidationErrors, msg};
 use corlith_db::sea_query::{Expr, ExprTrait, Query};
 use corlith_db::{Timestamp, Tx};
 use uuid::Uuid;
@@ -49,16 +49,22 @@ use crate::user::{
 /// not a valid hash, so nothing verifies against it.
 const NO_PASSWORD: &str = "!";
 
-/// The one error every unusable token gets (malformed, unknown, wrong purpose, expired,
-/// already used).
-const INVALID_TOKEN: &str = "is invalid or has expired";
-/// Another request is redeeming the same link right now (only its holder can see this).
+/// The English wording of [`token_busy`]: another request is redeeming the same link right
+/// now (only its holder can see this).
 pub const TOKEN_BUSY: &str = "is being used by another request; try again in a moment";
-/// Too many redemption attempts from this client or with this link.
+/// The English wording of [`token_throttled`]: too many redemption attempts from this client
+/// or with this link.
 pub const TOKEN_THROTTLED: &str = "has been tried too many times; wait a while and try again";
-/// Why an address with compatibility characters is refused at sign-up.
-const NOT_NORMALIZED: &str =
-    "must be written in its plain form (no full-width letters, ligatures or similar characters)";
+
+/// The message of [`TOKEN_BUSY`], shown in the viewer's language.
+pub fn token_busy() -> Message {
+    msg!("auth-token-busy")
+}
+
+/// The message of [`TOKEN_THROTTLED`], shown in the viewer's language.
+pub fn token_throttled() -> Message {
+    msg!("auth-token-throttled")
+}
 
 /// Limits and lifetimes of the self-service flows.
 #[derive(Debug, Clone)]
@@ -163,7 +169,7 @@ pub fn validate_sign_up_email(email: &str) -> ValidationErrors {
     let mut errors = ValidationErrors::new();
     check_email(&mut errors, email);
     if errors.is_empty() && email.nfkc().collect::<String>() != email {
-        errors.add("email", NOT_NORMALIZED);
+        errors.add("email", msg!("auth-email-not-normalized"));
     }
     errors
 }
@@ -409,7 +415,7 @@ impl UserService {
             Admission::Admitted(attempt) => Ok(attempt),
             Admission::Throttled(_) => {
                 tracing::warn!(ip = ?ip, "token redemption throttled");
-                Err(Error::invalid("token", TOKEN_THROTTLED))
+                Err(Error::invalid("token", token_throttled()))
             }
         }
     }
@@ -448,7 +454,7 @@ impl UserService {
         let claim = self
             .redeeming
             .claim(token_id)
-            .ok_or_else(|| Error::invalid("token", TOKEN_BUSY))?;
+            .ok_or_else(|| Error::invalid("token", token_busy()))?;
         let hash = match self.config.hashing.hash_as(hashing_claim, password).await {
             Err(error) if crate::password::is_hashing_busy(&error) => {
                 throttle::forget(&self.db, attempt).await?;
@@ -912,11 +918,11 @@ fn check_chosen(user: &User, username: &str, password: &str) -> Result<()> {
 }
 
 fn username_taken() -> Error {
-    Error::invalid("username", "is already taken")
+    Error::invalid("username", msg!("auth-already-taken"))
 }
 
 fn invalid_token() -> Error {
-    Error::invalid("token", INVALID_TOKEN)
+    Error::invalid("token", msg!("auth-token-invalid"))
 }
 
 /// `now + ttl` as it will be stored (so the notice states the stored expiry), saturating
@@ -960,7 +966,9 @@ mod tests {
         );
         assert_eq!(SignUp::new("b").email, "b");
         let error = invalid_token();
-        assert!(matches!(error, Error::Validation(ref e) if e.get("token") == [INVALID_TOKEN]));
+        assert!(
+            matches!(error, Error::Validation(ref e) if e.get("token") == ["is invalid or has expired"])
+        );
     }
 
     #[test]
@@ -970,7 +978,9 @@ mod tests {
         assert!(validate_sign_up_email("kevin@example.com").is_empty());
         assert_eq!(
             validate_sign_up_email("\u{212A}evin@example.com").get("email"),
-            [NOT_NORMALIZED]
+            [
+                "must be written in its plain form (no full-width letters, ligatures or similar characters)"
+            ]
         );
         assert_eq!(
             validate_sign_up_email("not an address").get("email"),

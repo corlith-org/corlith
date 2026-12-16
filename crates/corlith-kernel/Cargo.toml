@@ -19,6 +19,7 @@ testing = []
 chrono.workspace = true
 chrono-tz.workspace = true
 corlith-core.workspace = true
+corlith-i18n.workspace = true
 corlith-db.workspace = true
 corlith-entity.workspace = true
 corlith-auth.workspace = true

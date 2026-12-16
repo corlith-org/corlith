@@ -100,6 +100,26 @@ const REFERENCES: Table = Table::new("entity_references")
     )
     .on_delete(OnDelete::Cascade)]);
 
+/// The reference index of pending versions (`0004_pending_references`): the same rows as
+/// [`REFERENCES`] for what an item's pending version references, so reference integrity and
+/// file usage count them (sixteenth review G3, G15). Replaced with each pending save, emptied
+/// by the promotion, gone with the item.
+const PENDING_REFERENCES: Table = Table::new("entity_pending_references")
+    .columns(&[
+        Column::new("source_id", Type::Uuid),
+        Column::new("field_name", NAME),
+        Column::new("delta", Type::Int),
+        Column::new("target_id", Type::Uuid),
+    ])
+    .primary_key(&["source_id", "field_name", "delta"])
+    .foreign_keys(&[ForeignKey::new(
+        "entity_pending_references_source_id_fkey",
+        &["source_id"],
+        "entities",
+        &["id"],
+    )
+    .on_delete(OnDelete::Cascade)]);
+
 /// Schema for config, key/value, entities, revisions and the reference index; then the
 /// translation link (`0002_translations`): a translation of an item is a row of its own whose
 /// `translation_of` names the original (`NULL` for originals), at most one per language.
@@ -215,6 +235,18 @@ pub const SCHEMA: &[Migration] = &[
             )),
         ],
     ),
+    Migration::new(
+        PROVIDER,
+        "0004_pending_references",
+        &[
+            Step::CreateTable(PENDING_REFERENCES),
+            Step::CreateIndex(Index::new(
+                "entity_pending_references_target",
+                "entity_pending_references",
+                &["target_id"],
+            )),
+        ],
+    ),
 ];
 
 /// A stage label: a machine name.
@@ -232,7 +264,7 @@ mod tests {
         for dialect in [Dialect::Postgres, Dialect::MySql, Dialect::Sqlite] {
             let statements = render(SCHEMA, dialect).expect("the schema is valid");
             // The GIN index exists on Postgres only.
-            let expected = if dialect == Dialect::Postgres { 23 } else { 22 };
+            let expected = if dialect == Dialect::Postgres { 25 } else { 24 };
             assert_eq!(statements.len(), expected, "{dialect:?}");
         }
     }

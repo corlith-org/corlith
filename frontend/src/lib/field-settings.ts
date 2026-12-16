@@ -1,6 +1,7 @@
 import type { FieldDefinition } from "../types/contract";
 import type { JsonValue } from "../types/json";
 import { toJson } from "./fields";
+import { messageId } from "./messages";
 
 /** A field definition as edited in the bundle form (settings as JSON). */
 export type EditableField = Omit<FieldDefinition, "settings"> & { settings: Record<string, JsonValue> };
@@ -9,9 +10,9 @@ export type EditableField = Omit<FieldDefinition, "settings"> & { settings: Reco
 const NO_SETTINGS = new Set(["long_text", "boolean", "datetime", "email", "url", "json"]);
 /** What happens to a reference when its target is deleted (`on_delete`). */
 export const ON_DELETE_OPTIONS = [
-  { value: "restrict", label: "Refuse to delete the referenced item" },
-  { value: "set_null", label: "Remove the reference" },
-  { value: "cascade", label: "Delete this item too" },
+  { value: "restrict", label: messageId("admin-structure-ondelete-restrict") },
+  { value: "set_null", label: messageId("admin-structure-ondelete-set-null") },
+  { value: "cascade", label: messageId("admin-structure-ondelete-cascade") },
 ];
 const ON_DELETE = new Set(ON_DELETE_OPTIONS.map((option) => option.value));
 

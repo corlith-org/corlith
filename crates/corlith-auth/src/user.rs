@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
-use corlith_core::{Error, Result, ValidationErrors};
+use corlith_core::{Error, Result, ValidationErrors, msg};
 use corlith_db::sea_query::{Expr, ExprTrait, Func, JoinType, Order, Query, SelectStatement};
 use corlith_db::{Db, Dialect, Timestamp, Tx, frag};
 use serde::{Deserialize, Serialize};
@@ -73,7 +73,7 @@ impl TryFrom<String> for UserStatus {
             "pending" => Ok(Self::Pending),
             _ => Err(Error::invalid(
                 "status",
-                format!("`{value}` is not a status"),
+                msg!("auth-status-invalid", value = value),
             )),
         }
     }
@@ -972,9 +972,9 @@ impl UserService {
         let mut errors = ValidationErrors::new();
         for role in &roles {
             if role == ANONYMOUS_ROLE || role == AUTHENTICATED_ROLE {
-                errors.add("roles", format!("`{role}` is assigned implicitly"));
+                errors.add("roles", msg!("auth-roles-implicit", role = role));
             } else if !existing.contains(role) {
-                errors.add("roles", format!("`{role}` does not exist"));
+                errors.add("roles", msg!("auth-roles-missing", role = role));
             }
         }
         errors.into_result()?;
@@ -1406,12 +1406,12 @@ fn map_unique(error: Error) -> Error {
             UniqueField {
                 constraint: "users_username_key",
                 field: "username",
-                message: "is already taken",
+                message: msg!("auth-already-taken"),
             },
             UniqueField {
                 constraint: "users_email_key",
                 field: "email",
-                message: "is already in use",
+                message: msg!("auth-already-in-use"),
             },
         ],
     )
@@ -1444,7 +1444,7 @@ pub(crate) fn check_username(errors: &mut ValidationErrors, username: &str) {
     if is_reserved_username(username) {
         errors.add(
             "username",
-            format!("may not start with `{RESERVED_USERNAME_PREFIX}` (reserved for unconfirmed sign-ups)"),
+            msg!("auth-username-reserved", prefix = RESERVED_USERNAME_PREFIX),
         );
     }
 }
@@ -1462,17 +1462,18 @@ fn check_username_shape(errors: &mut ValidationErrors, username: &str) {
     if !(USERNAME_MIN_LEN..=USERNAME_MAX_LEN).contains(&length) {
         errors.add(
             "username",
-            format!("must be {USERNAME_MIN_LEN} to {USERNAME_MAX_LEN} characters"),
+            msg!(
+                "auth-username-length",
+                min = USERNAME_MIN_LEN,
+                max = USERNAME_MAX_LEN
+            ),
         );
     }
     if !username
         .chars()
         .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
     {
-        errors.add(
-            "username",
-            "may contain only letters, digits, dots, underscores and hyphens",
-        );
+        errors.add("username", msg!("auth-username-characters"));
     }
 }
 
@@ -1491,7 +1492,7 @@ pub(crate) fn check_email(errors: &mut ValidationErrors, email: &str) {
         // The folded form must fit its column (compatibility normalization can expand).
         && fold(email).chars().count() <= EMAIL_FOLDED_MAX_LEN;
     if !well_formed {
-        errors.add("email", "must be a valid email address");
+        errors.add("email", msg!("auth-email-invalid"));
     }
 }
 

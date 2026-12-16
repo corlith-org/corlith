@@ -7,7 +7,7 @@ use std::collections::HashMap;
 
 use axum::extract::{Path, Query, State};
 use axum::response::Response;
-use corlith_core::MachineName;
+use corlith_core::{MachineName, msg};
 use corlith_entity::{EntityQuery, Restriction};
 use corlith_http::session::Session;
 use corlith_http::{HttpError, Inertia, Props};
@@ -156,7 +156,7 @@ pub async fn update_alias(
     done(
         &inertia,
         &session,
-        format!("The alias is now {}.", corlith_paths::encode(&path)),
+        msg!("admin-paths-alias-set", path = corlith_paths::encode(&path)),
         INDEX,
     )
     .await
@@ -172,13 +172,7 @@ pub async fn delete_alias(
     admin(&principal, PATHS_ADMINISTER)?;
     let id = parse_id(&id)?;
     paths::delete_alias(&ctx, &principal.actor(), id).await?;
-    done(
-        &inertia,
-        &session,
-        "The alias was deleted; its address now redirects to the page.",
-        INDEX,
-    )
-    .await
+    done(&inertia, &session, msg!("admin-paths-alias-deleted"), INDEX).await
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -197,13 +191,7 @@ pub async fn regenerate(
     admin(&principal, PATHS_ADMINISTER)?;
     let input: RegenerateInput = input.parse_or_default()?;
     paths::enqueue_regenerate(&ctx, &principal.actor(), &input.bundle).await?;
-    done(
-        &inertia,
-        &session,
-        "Regenerating the aliases in the background; the progress is shown below.",
-        INDEX,
-    )
-    .await
+    done(&inertia, &session, msg!("admin-paths-regenerating"), INDEX).await
 }
 
 pub async fn patterns(
@@ -231,7 +219,7 @@ pub async fn patterns(
     }
     let tokens: Vec<Value> = Token::ALL
         .iter()
-        .map(|(_, name, description)| json!({ "name": name, "description": description }))
+        .map(|(token, name)| json!({ "name": name, "description": corlith_core::Text::from(token.description()) }))
         .collect();
     inertia
         .render(
@@ -276,7 +264,7 @@ pub async fn save_pattern(
     done(
         &inertia,
         &session,
-        format!("Saved the patterns of \u{201c}{bundle}\u{201d}."),
+        msg!("admin-paths-patterns-saved", bundle = bundle.as_str()),
         PATTERNS,
     )
     .await
@@ -311,5 +299,11 @@ pub async fn save_settings(
     admin(&principal, PATHS_ADMINISTER)?;
     let settings: PathSettings = input.parse()?;
     paths::save_settings(&ctx, &principal.actor(), settings).await?;
-    done(&inertia, &session, "Saved the path settings.", SETTINGS).await
+    done(
+        &inertia,
+        &session,
+        msg!("admin-paths-settings-saved"),
+        SETTINGS,
+    )
+    .await
 }

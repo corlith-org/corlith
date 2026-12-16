@@ -108,6 +108,7 @@ pub trait EntityTransaction: Send {
         expected_revision: Uuid,
         expected_pending: Option<Uuid>,
         meta: &RevisionMeta,
+        references: &[IndexedReference],
     ) -> Result<bool>;
     /// Delete entities with their revisions and outgoing index rows; returns how many.
     async fn delete(&mut self, ids: &[Uuid]) -> Result<u64>;
@@ -184,7 +185,14 @@ fn kinds_statement(ids: &[Uuid]) -> SelectStatement {
 
 type ReferrerRow = (Uuid, String, i32, Uuid, String, String);
 
-fn references_statement(ids: &[Uuid]) -> SelectStatement {
+/// The reference index of current versions, and the one of pending versions (sixteenth
+/// review G15: a pending version's references count for reference integrity too).
+const REFERENCE_TABLES: [(&str, bool); 2] = [
+    ("entity_references", false),
+    ("entity_pending_references", true),
+];
+
+fn references_statement(table: &'static str, ids: &[Uuid]) -> SelectStatement {
     Query::select()
         .columns([
             ("r", "source_id"),
@@ -193,7 +201,7 @@ fn references_statement(ids: &[Uuid]) -> SelectStatement {
             ("r", "target_id"),
         ])
         .columns([(E, "entity_type"), (E, "bundle")])
-        .from_as("entity_references", "r")
+        .from_as(table, "r")
         .join_as(
             JoinType::InnerJoin,
             "entities",
@@ -208,7 +216,7 @@ fn references_statement(ids: &[Uuid]) -> SelectStatement {
         .to_owned()
 }
 
-fn referrers_from_rows(rows: Vec<ReferrerRow>) -> Result<Vec<Referrer>> {
+fn referrers_from_rows(rows: Vec<ReferrerRow>, pending: bool) -> Result<Vec<Referrer>> {
     rows.into_iter()
         .map(
             |(source_id, field, delta, target_id, entity_type, bundle)| {
@@ -220,6 +228,7 @@ fn referrers_from_rows(rows: Vec<ReferrerRow>) -> Result<Vec<Referrer>> {
                     delta: u32::try_from(delta)
                         .map_err(|_| Error::storage("corrupt `delta` in entity_references"))?,
                     target_id,
+                    pending,
                 })
             },
         )
@@ -281,10 +290,15 @@ impl EntityStorage for DbEntityStorage {
     }
 
     async fn references_to(&self, ids: &[Uuid]) -> Result<Vec<Referrer>> {
+        let mut found = Vec::new();
         if ids.is_empty() {
-            return Ok(Vec::new());
+            return Ok(found);
         }
-        referrers_from_rows(self.db.fetch_all(&references_statement(ids)).await?)
+        for (table, pending) in REFERENCE_TABLES {
+            let rows = self.db.fetch_all(&references_statement(table, ids)).await?;
+            found.extend(referrers_from_rows(rows, pending)?);
+        }
+        Ok(found)
     }
 
     async fn scan(&self, after: Uuid, limit: u32) -> Result<Vec<Entity>> {
@@ -310,14 +324,33 @@ struct DbEntityTransaction {
 }
 
 impl DbEntityTransaction {
-    async fn insert_references(
+    /// Replace the rows of `source_id` in reference index `table`.
+    async fn replace_in(
         &mut self,
+        table: &str,
+        source_id: Uuid,
+        references: &[IndexedReference],
+    ) -> Result<()> {
+        self.tx
+            .execute(
+                &Query::delete()
+                    .from_table(table.to_owned())
+                    .and_where(Expr::col("source_id").eq(source_id))
+                    .to_owned(),
+            )
+            .await?;
+        self.insert_in(table, source_id, references).await
+    }
+
+    async fn insert_in(
+        &mut self,
+        table: &str,
         source_id: Uuid,
         references: &[IndexedReference],
     ) -> Result<()> {
         for chunk in references.chunks(INSERT_CHUNK) {
             let mut insert = Query::insert();
-            insert.into_table("entity_references").columns([
+            insert.into_table(table.to_owned()).columns([
                 "source_id",
                 "field_name",
                 "delta",
@@ -384,7 +417,8 @@ impl EntityTransaction for DbEntityTransaction {
         self.tx
             .execute(&entity::insert_revision(entity, meta, None)?)
             .await?;
-        self.insert_references(entity.id, references).await
+        self.insert_in("entity_references", entity.id, references)
+            .await
     }
 
     async fn update(
@@ -433,6 +467,8 @@ impl EntityTransaction for DbEntityTransaction {
             .execute(&entity::insert_revision(entity, meta, Some(pending))?)
             .await?;
         self.replace_references(entity.id, references).await?;
+        self.replace_in("entity_pending_references", entity.id, &[])
+            .await?;
         Ok(true)
     }
 
@@ -442,6 +478,7 @@ impl EntityTransaction for DbEntityTransaction {
         expected_revision: Uuid,
         expected_pending: Option<Uuid>,
         meta: &RevisionMeta,
+        references: &[IndexedReference],
     ) -> Result<bool> {
         let stage = revision
             .stage
@@ -469,6 +506,8 @@ impl EntityTransaction for DbEntityTransaction {
                 Some(expected_pending.unwrap_or(expected_revision)),
             )?)
             .await?;
+        self.replace_in("entity_pending_references", revision.id, references)
+            .await?;
         Ok(true)
     }
 
@@ -487,10 +526,15 @@ impl EntityTransaction for DbEntityTransaction {
     }
 
     async fn references_to(&mut self, ids: &[Uuid]) -> Result<Vec<Referrer>> {
+        let mut found = Vec::new();
         if ids.is_empty() {
-            return Ok(Vec::new());
+            return Ok(found);
         }
-        referrers_from_rows(self.tx.fetch_all(&references_statement(ids)).await?)
+        for (table, pending) in REFERENCE_TABLES {
+            let rows = self.tx.fetch_all(&references_statement(table, ids)).await?;
+            found.extend(referrers_from_rows(rows, pending)?);
+        }
+        Ok(found)
     }
 
     async fn replace_references(
@@ -498,15 +542,8 @@ impl EntityTransaction for DbEntityTransaction {
         source_id: Uuid,
         references: &[IndexedReference],
     ) -> Result<()> {
-        self.tx
-            .execute(
-                &Query::delete()
-                    .from_table("entity_references")
-                    .and_where(Expr::col("source_id").eq(source_id))
-                    .to_owned(),
-            )
-            .await?;
-        self.insert_references(source_id, references).await
+        self.replace_in("entity_references", source_id, references)
+            .await
     }
 
     async fn commit(mut self: Box<Self>) -> Result<()> {

@@ -35,7 +35,7 @@ use tower_sessions::{SessionManagerLayer, SessionStore};
 
 pub use crate::error::HttpError;
 pub use crate::inertia::{
-    DocumentLanguage, Inertia, InertiaConfig, PageStyles, Props, SharedProps,
+    DocumentLanguage, Inertia, InertiaConfig, PageCatalogue, PageStyles, Props, SharedProps,
 };
 pub use crate::security::SecurityConfig;
 pub use crate::session::{Flash, FlashLevel, Session};

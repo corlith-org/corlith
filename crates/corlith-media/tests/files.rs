@@ -82,7 +82,11 @@ fn data(owner: Option<Uuid>, fields: Value) -> EntityData {
 
 fn field_errors(error: &Error, field: &str) -> Vec<String> {
     match error {
-        Error::Validation(errors) => errors.get(&format!("fields.{field}")).to_vec(),
+        Error::Validation(errors) => errors
+            .get(&format!("fields.{field}"))
+            .iter()
+            .map(ToString::to_string)
+            .collect(),
         other => panic!("expected validation errors, got {other}"),
     }
 }

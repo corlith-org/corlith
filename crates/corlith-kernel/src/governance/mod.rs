@@ -96,7 +96,10 @@ use corlith_auth::{
     ANONYMOUS_ROLE, AUTHENTICATED_ROLE, AccessService, Authorized, GateMint, NewRole, NewUser,
     Role, RoleService, RoleUpdate, User, UserService, UserStatus, UserUpdate,
 };
-use corlith_core::{Error, MachineName, Permission, PermissionRegistry, Result, ValidationErrors};
+use corlith_core::{
+    Error, MachineName, Message, Permission, PermissionRegistry, Result, Text, ValidationErrors,
+    msg,
+};
 use corlith_db::sea_query::{Expr, ExprTrait, Query};
 use corlith_db::{Db, Scope};
 use serde::Serialize;
@@ -146,8 +149,13 @@ pub const ADMIN_ROLE_DELETE: &str = "Only administrators can delete an administr
 /// Why a non-administrator may not change or delete a role.
 pub const ROLE_CHANGE_BEYOND_ACTOR: &str = "You can only change or delete roles whose \
      permissions you hold yourself and that carry no restricted permission.";
+/// The refusal of a limited actor's change of the address or password of an account that must
+/// set up two-step sign-in and has not (sixteenth review G10).
+pub const ENROLMENT_CREDENTIALS: &str = "This account must still set up two-step sign-in: \
+                                         changing its address or password needs the \
+                                         `user.two_step.reset` permission.";
 /// Why a limited actor may not change the two-step requirement of a role an administrator
-/// holds (fifteenth review F11).
+/// holds (fifteenth review F11), nor delete such a role (sixteenth review G9).
 pub const ADMIN_TWO_STEP_MARK: &str = "Only administrators can change whether a role an \
      administrator holds (the authenticated role included) requires two-step sign-in.";
 pub const NOT_HELD: &str = "You can only grant permissions you hold yourself.";
@@ -163,6 +171,168 @@ pub const PENDING_ONLY_BY_SIGN_UP: &str =
 pub const PENDING_NO_ROLES: &str = "A pending sign-up gets roles only once its address is \
      confirmed (or you make it active): until then anyone who knows the address can ask for a \
      fresh confirmation link.";
+
+/// The message of [`ANONYMOUS_RESTRICTED`], shown in the language of the request.
+pub fn anonymous_restricted() -> Message {
+    msg!("kernel-governance-anonymous-restricted")
+}
+
+/// The message of [`AUTHENTICATED_RESTRICTED`], shown in the language of the request.
+pub fn authenticated_restricted() -> Message {
+    msg!("kernel-governance-authenticated-restricted")
+}
+
+/// The message of [`LAST_ADMIN`], shown in the language of the request.
+pub fn last_admin() -> Message {
+    msg!("kernel-governance-last-admin")
+}
+
+/// The message of [`SELF_BLOCK`], shown in the language of the request.
+pub fn self_block() -> Message {
+    msg!("kernel-governance-self-block")
+}
+
+/// The message of [`SELF_DELETE`], shown in the language of the request.
+pub fn self_delete() -> Message {
+    msg!("kernel-governance-self-delete")
+}
+
+/// The message of [`SELF_DEMOTE`], shown in the language of the request.
+pub fn self_demote() -> Message {
+    msg!("kernel-governance-self-demote")
+}
+
+/// The message of [`SELF_LOCKOUT`], shown in the language of the request.
+pub fn self_lockout() -> Message {
+    msg!("kernel-governance-self-lockout")
+}
+
+/// The message of [`ADMIN_FLAG`], shown in the language of the request.
+pub fn admin_flag() -> Message {
+    msg!("kernel-governance-admin-flag")
+}
+
+/// The message of [`LAST_ROLE_ADMINISTRATOR`], shown in the language of the request.
+pub fn last_role_administrator() -> Message {
+    msg!("kernel-governance-last-role-administrator")
+}
+
+/// The message of [`ADMIN_ROLES_ONLY_BY_ADMINS`], shown in the language of the request.
+pub fn admin_roles_only_by_admins() -> Message {
+    msg!("kernel-governance-admin-roles-only-by-admins")
+}
+
+/// The message of [`ROLE_BEYOND_ACTOR`], shown in the language of the request.
+pub fn role_beyond_actor() -> Message {
+    msg!("kernel-governance-role-beyond-actor")
+}
+
+/// The message of [`ADMIN_ACCOUNT`], shown in the language of the request.
+pub fn admin_account() -> Message {
+    msg!("kernel-governance-admin-account")
+}
+
+/// The message of [`ACCOUNT_BEYOND_ACTOR`], shown in the language of the request.
+pub fn account_beyond_actor() -> Message {
+    msg!("kernel-governance-account-beyond-actor")
+}
+
+/// The message of [`ADMIN_ROLE_DELETE`], shown in the language of the request.
+pub fn admin_role_delete() -> Message {
+    msg!("kernel-governance-admin-role-delete")
+}
+
+/// The message of [`ROLE_CHANGE_BEYOND_ACTOR`], shown in the language of the request.
+pub fn role_change_beyond_actor() -> Message {
+    msg!("kernel-governance-role-change-beyond-actor")
+}
+
+/// The message of [`ADMIN_TWO_STEP_MARK`], shown in the language of the request.
+pub fn admin_two_step_mark() -> Message {
+    msg!("kernel-governance-admin-two-step-mark")
+}
+
+/// The message of [`ENROLMENT_CREDENTIALS`], shown in the language of the request.
+pub fn enrolment_credentials() -> Message {
+    msg!("kernel-governance-enrolment-credentials")
+}
+
+/// The message of [`STEP_UP_NEEDED`], shown in the language of the request.
+pub fn step_up_needed() -> Message {
+    msg!("kernel-governance-step-up-needed")
+}
+
+/// The message of [`NOT_HELD`], shown in the language of the request.
+pub fn not_held() -> Message {
+    msg!("kernel-governance-not-held")
+}
+
+/// The message of [`RESTRICTED_BY_ADMINS`], shown in the language of the request.
+pub fn restricted_by_admins() -> Message {
+    msg!("kernel-governance-restricted-by-admins")
+}
+
+/// The message of [`REVOKE_NOT_HELD`], shown in the language of the request.
+pub fn revoke_not_held() -> Message {
+    msg!("kernel-governance-revoke-not-held")
+}
+
+/// The message of [`REVOKE_RESTRICTED_BY_ADMINS`], shown in the language of the request.
+pub fn revoke_restricted_by_admins() -> Message {
+    msg!("kernel-governance-revoke-restricted-by-admins")
+}
+
+/// The message of [`NO_AUTHORITY`], shown in the language of the request.
+pub fn no_authority() -> Message {
+    msg!("kernel-governance-no-authority")
+}
+
+/// The message of [`PENDING_ONLY_BY_SIGN_UP`], shown in the language of the request.
+pub fn pending_only_by_sign_up() -> Message {
+    msg!("kernel-governance-pending-only-by-sign-up")
+}
+
+/// The message of [`PENDING_NO_ROLES`], shown in the language of the request.
+pub fn pending_no_roles() -> Message {
+    msg!("kernel-governance-pending-no-roles")
+}
+
+/// The message of [`needs_permission`]: this change needs `permission`.
+pub(crate) fn needs_permission(permission: &str) -> Message {
+    msg!(
+        "kernel-governance-needs-permission",
+        permission = permission
+    )
+}
+
+/// "`name`: reason" (a role's or permission's machine name, and why it is refused).
+pub(crate) fn named_reason(name: &str, reason: Message) -> Message {
+    msg!(
+        "kernel-governance-named-reason",
+        name = name,
+        reason = said(reason)
+    )
+}
+
+/// "title: reason" (a permission's title, and why it is refused).
+fn titled_reason(title: &str, reason: Message) -> Message {
+    msg!(
+        "kernel-governance-titled-reason",
+        title = title,
+        reason = said(reason)
+    )
+}
+
+/// "`id` is not a declared permission".
+fn not_declared(id: &str) -> Message {
+    msg!("kernel-governance-not-declared", id = id)
+}
+
+/// `message` in the language of the request this task serves, as the text the framework's
+/// errors carry.
+pub(crate) fn said(message: Message) -> String {
+    Text::from(message).current()
+}
 
 /// Who can administer roles (declared by `corlith-auth`); see the rules.
 pub const ROLE_ADMINISTER: &str = "role.administer";
@@ -365,7 +535,7 @@ pub const SITE_KEY_RESET: &str = "site.key_reset";
 /// many accounts or tokens were affected.
 pub async fn reset_site_key(ctx: &AppContext, actor: &Actor, which: SiteKeyName) -> Result<u64> {
     if !actor.is_operator() {
-        return Err(Error::access_denied(NO_AUTHORITY));
+        return Err(Error::access_denied(said(no_authority())));
     }
     let lock = ctx.governance.lock().await?;
     let (namespace, name, hex) = match which {
@@ -658,13 +828,13 @@ pub const STRUCTURE_ADMINISTER: &str = "structure.administer";
 /// Why `permission` can never be granted to `role`, if it cannot: a restricted permission to
 /// `anonymous`, and a permission only trusted roles may hold
 /// ([`crate::media::TRUSTED_ROLES_ONLY`]: uploading files) to `anonymous` or `authenticated`.
-pub fn grant_refusal(role: &str, permission: &Permission) -> Option<&'static str> {
+pub fn grant_refusal(role: &str, permission: &Permission) -> Option<Message> {
     if role == ANONYMOUS_ROLE && permission.restricted {
-        return Some(ANONYMOUS_RESTRICTED);
+        return Some(anonymous_restricted());
     }
     let broad = role == ANONYMOUS_ROLE || role == AUTHENTICATED_ROLE;
     (broad && crate::media::TRUSTED_ROLES_ONLY.contains(&permission.id.as_str()))
-        .then_some(crate::media::TRUSTED_ROLES_ONLY_REASON)
+        .then(|| msg!("kernel-governance-trusted-roles-only"))
 }
 
 /// Whether granting `permission` to `role` needs explicit confirmation.
@@ -748,6 +918,11 @@ pub struct Origin {
     pub ip: Option<String>,
     /// A short digest of the session id (never the id itself: it is a credential).
     pub session: Option<String>,
+    /// The session's account confirmed it is itself (password, and a code while it has an
+    /// authenticator) within [`crate::principal::STEP_UP_WINDOW`], or this request did
+    /// ([`Actor::with_step_up`]). Privileged changes through a session need it
+    /// ([`require_step_up`]; sixteenth review G4).
+    pub stepped_up: bool,
 }
 
 impl Origin {
@@ -836,6 +1011,14 @@ impl Actor {
         &self.origin
     }
 
+    /// The same actor, having passed its step-up in this request (`proof` is made only by
+    /// [`two_step::step_up`]).
+    #[must_use]
+    pub fn with_step_up(mut self, _proof: two_step::SteppedUp) -> Self {
+        self.origin.stepped_up = true;
+        self
+    }
+
     /// Whether the actor has no authority at all whatever it holds (a plugin, a visitor, a
     /// token holder).
     pub(crate) fn is_powerless(&self) -> bool {
@@ -886,6 +1069,25 @@ impl fmt::Display for Actor {
             ActorKind::TokenHolder => f.write_str("self-service"),
         }
     }
+}
+
+/// The error key of a change that needs the acting account's step-up first.
+pub const STEP_UP_FIELD: &str = "step_up";
+/// The answer to a privileged change through a session that has not confirmed it is its
+/// account recently.
+pub const STEP_UP_NEEDED: &str = "Confirm it is you (your password, and a code from your \
+                                  authenticator app if you use one) to make this change.";
+
+/// Refuse a privileged change made through a signed-in session unless its account confirmed
+/// it is itself recently: a session alone — a stolen one — creates no account, changes no
+/// account's credentials or roles and confers no authority (sixteenth review G4). The command
+/// line, the installer and code acting without a session need none (they are not a session's
+/// bearer). Errors keyed [`STEP_UP_FIELD`].
+pub fn require_step_up(actor: &Actor) -> Result<()> {
+    if actor.user_id().is_some() && actor.origin.session.is_some() && !actor.origin.stepped_up {
+        return Err(Error::invalid(STEP_UP_FIELD, step_up_needed()));
+    }
+    Ok(())
 }
 
 /// What an actor may do, read under the lock (or, for reads such as an export, now).
@@ -1127,15 +1329,15 @@ impl GovernanceLock {
     /// lock).
     pub(crate) async fn require(&self, actor: &Actor, permission: &str) -> Result<Authority> {
         if actor.is_powerless() {
-            return Err(Error::access_denied(NO_AUTHORITY));
+            return Err(Error::access_denied(said(no_authority())));
         }
         let plan = Plan::current(self).await?;
         let authority = authority(self, &plan, actor).await?;
         match &authority {
-            Authority::Nothing => Err(Error::access_denied(NO_AUTHORITY)),
-            Authority::Limited(held) if !held.contains(permission) => Err(Error::access_denied(
-                format!("This change needs the `{permission}` permission."),
-            )),
+            Authority::Nothing => Err(Error::access_denied(said(no_authority()))),
+            Authority::Limited(held) if !held.contains(permission) => {
+                Err(Error::access_denied(said(needs_permission(permission))))
+            }
             _ => Ok(authority),
         }
     }
@@ -1505,8 +1707,8 @@ impl Plan {
             return Ok(());
         }
         Err(match field {
-            Some(field) => Error::invalid(field, LAST_ROLE_ADMINISTRATOR),
-            None => Error::conflict(LAST_ROLE_ADMINISTRATOR),
+            Some(field) => Error::invalid(field, last_role_administrator()),
+            None => Error::conflict(said(last_role_administrator())),
         })
     }
 
@@ -1562,8 +1764,8 @@ impl Plan {
             return Ok(());
         }
         Err(match field {
-            Some(field) => Error::invalid(field, LAST_ADMIN),
-            None => Error::conflict(LAST_ADMIN),
+            Some(field) => Error::invalid(field, last_admin()),
+            None => Error::conflict(said(last_admin())),
         })
     }
 }
@@ -1583,7 +1785,7 @@ async fn authority(g: &GovernanceLock, plan: &Plan, actor: &Actor) -> Result<Aut
 
 fn refuse_nothing(authority: &Authority) -> Result<()> {
     match authority {
-        Authority::Nothing => Err(Error::access_denied(NO_AUTHORITY)),
+        Authority::Nothing => Err(Error::access_denied(said(no_authority()))),
         Authority::Full | Authority::Limited(_) => Ok(()),
     }
 }
@@ -1591,14 +1793,9 @@ fn refuse_nothing(authority: &Authority) -> Result<()> {
 /// Why a limited actor holding `held` does not cover `role`, if it does not: an
 /// administrator role, or a permission it confers that is undeclared, not held or
 /// restricted.
-fn beyond(
-    g: &GovernanceLock,
-    plan: &Plan,
-    held: &BTreeSet<String>,
-    role: &str,
-) -> Option<&'static str> {
+fn beyond(g: &GovernanceLock, plan: &Plan, held: &BTreeSet<String>, role: &str) -> Option<Message> {
     if plan.is_admin_role(role) {
-        return Some(ADMIN_ROLES_ONLY_BY_ADMINS);
+        return Some(admin_roles_only_by_admins());
     }
     let exceeds = plan.grants.get(role).is_some_and(|grants| {
         grants.iter().any(|permission| {
@@ -1608,7 +1805,7 @@ fn beyond(
                     .is_none_or(|declared| declared.restricted)
         })
     });
-    exceeds.then_some(ROLE_BEYOND_ACTOR)
+    exceeds.then(role_beyond_actor)
 }
 
 /// Whether an administrator holds `role`: an administrator role, `authenticated` (every
@@ -1666,8 +1863,10 @@ async fn guard_account(
     }
     for role in g.users.roles_of(target).await? {
         match beyond(g, plan, held, &role) {
-            Some(ADMIN_ROLES_ONLY_BY_ADMINS) => return Err(Error::access_denied(ADMIN_ACCOUNT)),
-            Some(_) => return Err(Error::access_denied(ACCOUNT_BEYOND_ACTOR)),
+            Some(reason) if reason == admin_roles_only_by_admins() => {
+                return Err(Error::access_denied(said(admin_account())));
+            }
+            Some(_) => return Err(Error::access_denied(said(account_beyond_actor()))),
             None => {}
         }
     }
@@ -1687,11 +1886,11 @@ fn check_role_changes<'a>(
     };
     for role in changed {
         match beyond(g, plan, held, role) {
-            Some(ADMIN_ROLES_ONLY_BY_ADMINS) => {
-                errors.add("roles", ADMIN_ROLES_ONLY_BY_ADMINS);
+            Some(reason) if reason == admin_roles_only_by_admins() => {
+                errors.add("roles", reason);
             }
             Some(reason) => {
-                errors.add("roles", format!("`{role}`: {reason}"));
+                errors.add("roles", named_reason(role, reason));
             }
             None => {}
         }
@@ -1712,7 +1911,10 @@ pub struct UserChange {
 fn check_assignable(roles: &[Role], requested: &[String], errors: &mut ValidationErrors) {
     for name in requested {
         if !assignable(roles).any(|role| &role.name == name) {
-            errors.add("roles", format!("`{name}` cannot be assigned"));
+            errors.add(
+                "roles",
+                msg!("kernel-governance-cannot-assign", name = name),
+            );
         }
     }
 }
@@ -1730,6 +1932,7 @@ fn account_summary(user: &User, roles: &[String]) -> Value {
 /// Create an account with `change.roles`, all checked first; the account and its roles
 /// are written in one transaction.
 pub async fn create_user(ctx: &AppContext, actor: &Actor, change: UserChange) -> Result<User> {
+    require_step_up(actor)?;
     let prepared = match &change.password {
         Some(password) => {
             prepare_password(ctx, actor, password, &change.username, &change.email).await
@@ -1745,7 +1948,7 @@ pub async fn create_user(ctx: &AppContext, actor: &Actor, change: UserChange) ->
     check_assignable(&plan.roles, &change.roles, &mut errors);
     check_role_changes(g, &plan, &authority, &change.roles, &mut errors);
     if change.status == UserStatus::Pending {
-        errors.add("status", PENDING_ONLY_BY_SIGN_UP);
+        errors.add("status", pending_only_by_sign_up());
     }
     errors.into_result()?;
     let mut new = NewUser::new(
@@ -1782,6 +1985,7 @@ pub async fn update_user(
     change: UserChange,
     keep: &[&str],
 ) -> Result<User> {
+    require_step_up(actor)?;
     let prepared = match change
         .password
         .as_deref()
@@ -1812,18 +2016,18 @@ pub async fn update_user(
         &mut errors,
     );
     if change.status == UserStatus::Pending && target.status != UserStatus::Pending {
-        errors.add("status", PENDING_ONLY_BY_SIGN_UP);
+        errors.add("status", pending_only_by_sign_up());
     }
     if change.status == UserStatus::Pending && !requested.is_empty() {
-        errors.add("roles", PENDING_NO_ROLES);
+        errors.add("roles", pending_no_roles());
     }
     let is_self = actor.user_id() == Some(target.id);
     if is_self && change.status == UserStatus::Blocked {
-        errors.add("status", SELF_BLOCK);
+        errors.add("status", self_block());
     }
     let actor_is_admin = matches!(authority, Authority::Full) && actor.user_id().is_some();
     if is_self && actor_is_admin && !change.roles.iter().any(|role| plan.is_admin_role(role)) {
-        errors.add("roles", SELF_DEMOTE);
+        errors.add("roles", self_demote());
     }
     plan.users
         .insert(target.id, (change.status, change.roles.clone()));
@@ -1833,7 +2037,25 @@ pub async fn update_user(
         && change.status == UserStatus::Active
         && !plan.keeps(g, actor, keep).await?
     {
-        errors.add("roles", SELF_LOCKOUT);
+        errors.add("roles", self_lockout());
+    }
+    // An account that must set up two-step sign-in and has not: its address and password are
+    // what its enrolment code goes to and what it signs in with, so whoever changes them for
+    // it could enrol in its place — the same authority as issuing it a code
+    // (`user.two_step.reset`; sixteenth review G10).
+    let email_changes = !target.email.eq_ignore_ascii_case(change.email.trim());
+    let password_changes = change
+        .password
+        .as_deref()
+        .is_some_and(|password| !password.is_empty());
+    if !is_self
+        && (email_changes || password_changes)
+        && matches!(&authority, Authority::Limited(held) if !held.contains(corlith_auth::TWO_STEP_RESET))
+        && g.users.two_step_required(target.id).await?
+        && !g.users.two_step_status(target.id).await?.enrolled()
+    {
+        let field = if email_changes { "email" } else { "password" };
+        errors.add(field, enrolment_credentials());
     }
     errors.into_result()?;
     plan.keeps_the_site(g, &before, Some("roles")).await?;
@@ -1858,6 +2080,9 @@ pub async fn update_user(
     g.users
         .assign_roles(&g.witness(), user.id, change.roles.clone())
         .await?;
+    if email_changes {
+        g.users.void_enrolment_codes(&g.witness(), user.id).await?;
+    }
     if let Some(password) = &password {
         match prepared {
             Some(prepared) => {
@@ -1901,6 +2126,7 @@ pub async fn set_user_status(
     id: Uuid,
     status: UserStatus,
 ) -> Result<User> {
+    require_step_up(actor)?;
     let lock = ctx.governance.lock().await?;
     let g = &lock;
     let target = g.users.get(id).await?;
@@ -1908,10 +2134,10 @@ pub async fn set_user_status(
     let authority = authority(g, &before, actor).await?;
     guard_account(g, &before, &authority, actor, target.id).await?;
     if actor.user_id() == Some(target.id) && status == UserStatus::Blocked {
-        return Err(Error::conflict(SELF_BLOCK));
+        return Err(Error::conflict(said(self_block())));
     }
     if status == UserStatus::Pending {
-        return Err(Error::invalid("status", PENDING_ONLY_BY_SIGN_UP));
+        return Err(Error::invalid("status", pending_only_by_sign_up()));
     }
     let mut plan = before.clone();
     plan.users
@@ -1999,15 +2225,15 @@ pub async fn delete_user(ctx: &AppContext, actor: &Actor, id: Uuid) -> Result<Us
     let authority = authority(g, &before, actor).await?;
     guard_account(g, &before, &authority, actor, target.id).await?;
     if actor.user_id() == Some(target.id) {
-        return Err(Error::conflict(SELF_DELETE));
+        return Err(Error::conflict(said(self_delete())));
     }
     let roles = g.users.roles_of(target.id).await?;
     let mut plan = before.clone();
     plan.deleted_user = Some(target.id);
     if plan.admins(g).await? == 0 && !g.users.active_admin_ids().await?.is_empty() {
-        return Err(Error::conflict(
-            "the last active administrator cannot be deleted",
-        ));
+        return Err(Error::conflict(said(msg!(
+            "kernel-governance-last-admin-delete"
+        ))));
     }
     plan.keeps_role_administration(g, &before, None).await?;
     g.users.delete(&g.witness(), target.id).await?;
@@ -2041,7 +2267,7 @@ async fn apply_grants(
     for (name, granted) in grants {
         let key = format!("grants.{name}");
         let Some(role) = plan.roles.iter().find(|role| role.name == name) else {
-            errors.add(key, "is not a role");
+            errors.add(key, msg!("kernel-governance-not-a-role"));
             continue;
         };
         if role.is_admin {
@@ -2052,22 +2278,22 @@ async fn apply_grants(
         for id in &granted {
             match g.permissions.get(id) {
                 None => {
-                    errors.add(key.clone(), format!("`{id}` is not a declared permission"));
+                    errors.add(key.clone(), not_declared(id));
                 }
                 Some(permission) => {
                     let new = !current.contains(id);
                     if let Some(reason) = grant_refusal(&name, &permission) {
-                        errors.add(key.clone(), format!("{}: {reason}", permission.title));
+                        errors.add(key.clone(), titled_reason(&permission.title, reason));
                     } else if let Authority::Limited(held) = &authority
                         && new
                     {
                         if permission.restricted {
                             errors.add(
                                 key.clone(),
-                                format!("{}: {RESTRICTED_BY_ADMINS}", permission.title),
+                                titled_reason(&permission.title, restricted_by_admins()),
                             );
                         } else if !held.contains(id) {
-                            errors.add(key.clone(), format!("{}: {NOT_HELD}", permission.title));
+                            errors.add(key.clone(), titled_reason(&permission.title, not_held()));
                         }
                     } else if needs_confirmation(&name, &permission) && new {
                         unconfirmed.push(permission.title.clone());
@@ -2078,19 +2304,27 @@ async fn apply_grants(
         // Revocations: a limited actor may take away only what it could give.
         if let Authority::Limited(held) = &authority {
             for id in current.difference(&wanted) {
-                // Grants of permissions no longer declared confer nothing.
+                // A permission this instance has not declared may be one another instance
+                // declared just now (a stage move, a language's translate permission): it is
+                // held to the same rule, never skipped (sixteenth review G8).
                 let Some(permission) = g.permissions.get(id) else {
+                    if !held.contains(id) {
+                        errors.add(
+                            key.clone(),
+                            titled_reason(&format!("`{id}`"), revoke_not_held()),
+                        );
+                    }
                     continue;
                 };
                 if permission.restricted {
                     errors.add(
                         key.clone(),
-                        format!("{}: {REVOKE_RESTRICTED_BY_ADMINS}", permission.title),
+                        titled_reason(&permission.title, revoke_restricted_by_admins()),
                     );
                 } else if !held.contains(id) {
                     errors.add(
                         key.clone(),
-                        format!("{}: {REVOKE_NOT_HELD}", permission.title),
+                        titled_reason(&permission.title, revoke_not_held()),
                     );
                 }
             }
@@ -2103,13 +2337,17 @@ async fn apply_grants(
     if !confirmed && !unconfirmed.is_empty() {
         errors.add(
             "confirm_restricted",
-            format!("{AUTHENTICATED_RESTRICTED} ({})", unconfirmed.join(", ")),
+            msg!(
+                "kernel-governance-reason-list",
+                reason = said(authenticated_restricted()),
+                list = unconfirmed.join(", ")
+            ),
         );
     }
     if let Some(actor) = actor.user_id()
         && !plan.keeps(g, actor, keep).await?
     {
-        errors.add("grants", SELF_LOCKOUT);
+        errors.add("grants", self_lockout());
     }
     errors.into_result()?;
     plan.keeps_role_administration(g, &before, Some("grants"))
@@ -2143,6 +2381,7 @@ pub async fn save_grants(
     confirmed: bool,
     keep: &[&str],
 ) -> Result<()> {
+    require_step_up(actor)?;
     let lock = ctx.governance.lock().await?;
     apply_grants(&lock, actor, grants, confirmed, keep).await?;
     lock.release().await
@@ -2157,22 +2396,21 @@ pub async fn grant(
     permission: &str,
     confirmed: bool,
 ) -> Result<()> {
-    let declared = ctx.permissions.get(permission).ok_or_else(|| {
-        Error::invalid(
-            "permissions",
-            format!("`{permission}` is not a declared permission"),
-        )
-    })?;
+    require_step_up(actor)?;
+    let declared = ctx
+        .permissions
+        .get(permission)
+        .ok_or_else(|| Error::invalid("permissions", not_declared(permission)))?;
     if let Some(reason) = grant_refusal(role, &declared) {
         return Err(Error::invalid(
             "permissions",
-            format!("`{permission}`: {reason}"),
+            named_reason(permission, reason),
         ));
     }
     if needs_confirmation(role, &declared) && !confirmed {
         return Err(Error::invalid(
             "permissions",
-            format!("`{permission}`: {AUTHENTICATED_RESTRICTED}"),
+            named_reason(permission, authenticated_restricted()),
         ));
     }
     let lock = ctx.governance.lock().await?;
@@ -2191,7 +2429,7 @@ pub async fn grant(
             Error::Validation(errors) => {
                 let messages: Vec<String> = errors
                     .iter()
-                    .flat_map(|(_, messages)| messages.iter().cloned())
+                    .flat_map(|(_, messages)| messages.iter().map(corlith_core::Text::current))
                     .collect();
                 Error::invalid("permissions", messages.join("; "))
             }
@@ -2208,7 +2446,7 @@ pub async fn revoke_forbidden_grants(ctx: &AppContext, actor: &Actor) -> Result<
     let lock = ctx.governance.lock().await?;
     let plan = Plan::current(&lock).await?;
     if !matches!(authority(&lock, &plan, actor).await?, Authority::Full) {
-        return Err(Error::access_denied(NO_AUTHORITY));
+        return Err(Error::access_denied(said(no_authority())));
     }
     let revoked = revoke_forbidden_locked(&lock, actor).await?;
     lock.release().await?;
@@ -2253,7 +2491,7 @@ async fn create_role_locked(g: &GovernanceLock, actor: &Actor, new: NewRole) -> 
     let authority = authority(g, &plan, actor).await?;
     refuse_nothing(&authority)?;
     if new.is_admin && !matches!(authority, Authority::Full) {
-        return Err(Error::invalid("is_admin", ADMIN_FLAG));
+        return Err(Error::invalid("is_admin", admin_flag()));
     }
     let role = g.roles.create(&g.witness(), new).await?;
     g.record(
@@ -2268,6 +2506,7 @@ async fn create_role_locked(g: &GovernanceLock, actor: &Actor, new: NewRole) -> 
 
 /// Create a role. Only full authority creates an administrator role.
 pub async fn create_role(ctx: &AppContext, actor: &Actor, new: NewRole) -> Result<Role> {
+    require_step_up(actor)?;
     let lock = ctx.governance.lock().await?;
     let role = create_role_locked(&lock, actor, new).await?;
     lock.release().await?;
@@ -2282,6 +2521,7 @@ pub async fn create_role_with_grants(
     grants: Vec<String>,
     confirmed: bool,
 ) -> Result<Role> {
+    require_step_up(actor)?;
     let lock = ctx.governance.lock().await?;
     let role = create_role_locked(&lock, actor, new).await?;
     apply_grants(
@@ -2304,6 +2544,7 @@ pub async fn update_role(
     name: &str,
     update: RoleUpdate,
 ) -> Result<Role> {
+    require_step_up(actor)?;
     update_role_with(ctx, actor, name, update, None).await
 }
 
@@ -2318,6 +2559,7 @@ pub async fn update_role_with(
     update: RoleUpdate,
     two_step_required: Option<bool>,
 ) -> Result<Role> {
+    require_step_up(actor)?;
     let lock = ctx.governance.lock().await?;
     let g = &lock;
     let role = g.roles.get(name).await?;
@@ -2329,10 +2571,10 @@ pub async fn update_role_with(
         .is_some_and(|is_admin| is_admin != role.is_admin);
     if let Authority::Limited(held) = &authority {
         if flag_changes {
-            return Err(Error::invalid("is_admin", ADMIN_FLAG));
+            return Err(Error::invalid("is_admin", admin_flag()));
         }
         if beyond(g, &before, held, name).is_some() {
-            return Err(Error::access_denied(ROLE_CHANGE_BEYOND_ACTOR));
+            return Err(Error::access_denied(said(role_change_beyond_actor())));
         }
         // The two-step requirement of a role an administrator holds governs administrators:
         // marking it ends their sessions, unmarking it stops asking them (F11).
@@ -2340,7 +2582,7 @@ pub async fn update_role_with(
             && two_step::mark_changes(g, name, required).await?
             && administrator_holds(g, &before, &role).await?
         {
-            return Err(Error::access_denied(ADMIN_TWO_STEP_MARK));
+            return Err(Error::access_denied(said(admin_two_step_mark())));
         }
     }
     if let Some(is_admin) = update.is_admin
@@ -2356,7 +2598,7 @@ pub async fn update_role_with(
             && !role.locked
             && !plan.actor(g, actor).await?.is_some_and(|(admin, _)| admin)
         {
-            return Err(Error::invalid("is_admin", SELF_DEMOTE));
+            return Err(Error::invalid("is_admin", self_demote()));
         }
         if !role.locked {
             plan.keeps_the_site(g, &before, Some("is_admin")).await?;
@@ -2385,24 +2627,33 @@ pub async fn delete_role(
     name: &str,
     keep: &[&str],
 ) -> Result<Role> {
+    require_step_up(actor)?;
     let lock = ctx.governance.lock().await?;
     let g = &lock;
     let role = g.roles.get(name).await?;
     if role.locked {
-        return Err(Error::conflict(format!(
-            "role `{name}` is built in and cannot be deleted"
-        )));
+        return Err(Error::conflict(said(msg!(
+            "kernel-governance-role-built-in",
+            name = name
+        ))));
     }
     let before = Plan::current(g).await?;
     let authority = authority(g, &before, actor).await?;
     refuse_nothing(&authority)?;
     if let Authority::Limited(held) = &authority {
         match beyond(g, &before, held, name) {
-            Some(ADMIN_ROLES_ONLY_BY_ADMINS) => {
-                return Err(Error::access_denied(ADMIN_ROLE_DELETE));
+            Some(reason) if reason == admin_roles_only_by_admins() => {
+                return Err(Error::access_denied(said(admin_role_delete())));
             }
-            Some(_) => return Err(Error::access_denied(ROLE_CHANGE_BEYOND_ACTOR)),
+            Some(_) => return Err(Error::access_denied(said(role_change_beyond_actor()))),
             None => {}
+        }
+        // Deleting a role takes its two-step mark with it: for a role an administrator holds,
+        // that is the unmark only full authority makes (F11; sixteenth review G9).
+        if two_step::mark_changes(g, name, false).await?
+            && administrator_holds(g, &before, &role).await?
+        {
+            return Err(Error::access_denied(said(admin_two_step_mark())));
         }
     }
     let mut plan = before.clone();
@@ -2412,10 +2663,10 @@ pub async fn delete_role(
         let was_admin = matches!(authority, Authority::Full);
         let is_admin = plan.actor(g, actor).await?.is_some_and(|(admin, _)| admin);
         if was_admin && !is_admin {
-            return Err(Error::conflict(SELF_DEMOTE));
+            return Err(Error::conflict(said(self_demote())));
         }
         if !plan.keeps(g, actor, keep).await? {
-            return Err(Error::conflict(SELF_LOCKOUT));
+            return Err(Error::conflict(said(self_lockout())));
         }
     }
     plan.keeps_the_site(g, &before, None).await?;
@@ -2674,6 +2925,11 @@ pub async fn import_config(
     mut documents: crate::config_transfer::Documents,
     dry_run: bool,
 ) -> Result<corlith_entity::ImportSummary> {
+    // The import asks for the password itself; the second factor comes from the session's
+    // recent step-up (sixteenth review G4).
+    if !dry_run {
+        two_step::require_second_factor(ctx, actor).await?;
+    }
     use crate::config_transfer::{
         check_namespaces, check_plugin_settings, on_archive, restore_secrets, stage, staged,
     };
@@ -2706,6 +2962,8 @@ pub async fn import_config(
     crate::stages::config::check_import(&g.db(), &after, &stored).await?;
     // Search settings: against the bundles they name.
     crate::search::check_import(&documents.0, &stored)?;
+    // Overlays of configuration translation: against their originals as they will be stored.
+    crate::language::configuration::check_import(ctx, &authority, &documents.0, &after)?;
     restore_secrets(ctx, &mut documents, &stored)?;
     let dir = stage(&authority, &documents, &stored)?;
     if dry_run {
@@ -2844,7 +3102,7 @@ mod tests {
         assert_eq!(grant_refusal(ANONYMOUS_ROLE, &open), None);
         assert_eq!(
             grant_refusal(ANONYMOUS_ROLE, &restricted),
-            Some(ANONYMOUS_RESTRICTED)
+            Some(anonymous_restricted())
         );
         assert_eq!(grant_refusal(AUTHENTICATED_ROLE, &restricted), None);
         assert!(needs_confirmation(AUTHENTICATED_ROLE, &restricted));
@@ -2897,5 +3155,37 @@ mod tests {
         }
         assert_eq!(Actor::system().to_string(), "system");
         assert_eq!(truncate("abcdef", 3), "abc");
+    }
+    #[test]
+    fn the_english_constants_are_the_messages_wording() {
+        for (constant, message) in [
+            (ANONYMOUS_RESTRICTED, anonymous_restricted()),
+            (AUTHENTICATED_RESTRICTED, authenticated_restricted()),
+            (LAST_ADMIN, last_admin()),
+            (SELF_BLOCK, self_block()),
+            (SELF_DELETE, self_delete()),
+            (SELF_DEMOTE, self_demote()),
+            (SELF_LOCKOUT, self_lockout()),
+            (ADMIN_FLAG, admin_flag()),
+            (LAST_ROLE_ADMINISTRATOR, last_role_administrator()),
+            (ADMIN_ROLES_ONLY_BY_ADMINS, admin_roles_only_by_admins()),
+            (ROLE_BEYOND_ACTOR, role_beyond_actor()),
+            (ADMIN_ACCOUNT, admin_account()),
+            (ACCOUNT_BEYOND_ACTOR, account_beyond_actor()),
+            (ADMIN_ROLE_DELETE, admin_role_delete()),
+            (ROLE_CHANGE_BEYOND_ACTOR, role_change_beyond_actor()),
+            (ADMIN_TWO_STEP_MARK, admin_two_step_mark()),
+            (NOT_HELD, not_held()),
+            (RESTRICTED_BY_ADMINS, restricted_by_admins()),
+            (REVOKE_NOT_HELD, revoke_not_held()),
+            (ENROLMENT_CREDENTIALS, enrolment_credentials()),
+            (STEP_UP_NEEDED, step_up_needed()),
+            (REVOKE_RESTRICTED_BY_ADMINS, revoke_restricted_by_admins()),
+            (NO_AUTHORITY, no_authority()),
+            (PENDING_ONLY_BY_SIGN_UP, pending_only_by_sign_up()),
+            (PENDING_NO_ROLES, pending_no_roles()),
+        ] {
+            assert_eq!(Text::from(message).as_str(), constant);
+        }
     }
 }

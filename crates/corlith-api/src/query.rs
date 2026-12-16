@@ -28,7 +28,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::{DateTime, Utc};
-use corlith_core::MachineName;
+use corlith_core::{MachineName, msg};
 use corlith_entity::{Bundle, Comparable, Condition, Direction, EntityQuery, Restriction, SortKey};
 use serde_json::{Number, Value};
 use uuid::Uuid;
@@ -125,7 +125,7 @@ fn single<'a>(
     match params.get(key).map(Vec::as_slice) {
         None => Ok(None),
         Some([value]) => Ok(Some(value)),
-        Some(_) => Err(ApiError::query(format!("`{key}` may be given only once"))),
+        Some(_) => Err(ApiError::query(msg!("api-query-once", key = key))),
     }
 }
 
@@ -152,10 +152,12 @@ fn field_kind(bundle: &Bundle, name: &str) -> Option<(MachineName, Kind)> {
 
 fn number(value: &str, integer: bool, key: &str) -> Result<Number, ApiError> {
     let number: Number = serde_json::from_str(value.trim())
-        .map_err(|_| ApiError::query(format!("`{key}`: `{value}` is not a number")))?;
+        .map_err(|_| ApiError::query(msg!("api-query-not-number", key = key, value = value)))?;
     if integer && number.as_i64().is_none() {
-        return Err(ApiError::query(format!(
-            "`{key}`: `{value}` is not a whole number"
+        return Err(ApiError::query(msg!(
+            "api-query-not-whole",
+            key = key,
+            value = value
         )));
     }
     Ok(number)
@@ -169,13 +171,13 @@ fn scalar(kind: Kind, value: &str, key: &str) -> Result<Value, ApiError> {
         Kind::Boolean => match value {
             "true" => Ok(Value::Bool(true)),
             "false" => Ok(Value::Bool(false)),
-            _ => Err(ApiError::query(format!("`{key}` takes `true` or `false`"))),
+            _ => Err(ApiError::query(msg!("api-query-boolean", key = key))),
         },
         Kind::Reference => Uuid::try_parse(value.trim())
             .map(|id| Value::String(id.to_string()))
-            .map_err(|_| ApiError::query(format!("`{key}`: `{value}` is not an item id"))),
+            .map_err(|_| ApiError::query(msg!("api-query-not-id", key = key, value = value))),
         Kind::DateTime | Kind::Opaque => {
-            Err(ApiError::query(format!("`{key}` is not a condition")))
+            Err(ApiError::query(msg!("api-query-not-condition", key = key)))
         }
     }
 }
@@ -186,24 +188,21 @@ fn bound(kind: Kind, value: &str, key: &str) -> Result<Comparable, ApiError> {
         Kind::Number { integer } => Ok(Comparable::Number(number(value, integer, key)?)),
         Kind::DateTime => DateTime::parse_from_rfc3339(value.trim())
             .map(|at| Comparable::DateTime(at.with_timezone(&Utc)))
-            .map_err(|_| {
-                ApiError::query(format!(
-                    "`{key}`: `{value}` is not an RFC 3339 date and time"
-                ))
-            }),
-        _ => Err(ApiError::query(format!("`{key}` is not a condition"))),
+            .map_err(|_| ApiError::query(msg!("api-query-not-moment", key = key, value = value))),
+        _ => Err(ApiError::query(msg!("api-query-not-condition", key = key))),
     }
 }
 
 fn condition(kind: Kind, op: &str, value: &str, key: &str) -> Result<Condition, ApiError> {
     if !kind.operators().contains(&op) {
-        return Err(ApiError::query(format!(
-            "`{key}`: this field takes {}",
-            match kind.operators() {
-                [] => "no conditions".to_owned(),
-                ops => ops.join(", "),
-            }
-        )));
+        return Err(ApiError::query(match kind.operators() {
+            [] => msg!("api-query-no-conditions", key = key),
+            ops => msg!(
+                "api-query-takes-conditions",
+                key = key,
+                operators = ops.join(", ")
+            ),
+        }));
     }
     Ok(match op {
         "eq" => Condition::Eq(scalar(kind, value, key)?),
@@ -212,8 +211,10 @@ fn condition(kind: Kind, op: &str, value: &str, key: &str) -> Result<Condition, 
         "in" => {
             let items = list(value);
             if items.is_empty() || items.len() > MAX_IN_VALUES {
-                return Err(ApiError::query(format!(
-                    "`{key}` takes 1 to {MAX_IN_VALUES} comma-separated values"
+                return Err(ApiError::query(msg!(
+                    "api-query-in-values",
+                    key = key,
+                    max = MAX_IN_VALUES
                 )));
             }
             Condition::In(
@@ -229,7 +230,7 @@ fn condition(kind: Kind, op: &str, value: &str, key: &str) -> Result<Condition, 
         "lte" => Condition::Lte(bound(kind, value, key)?),
         "is_null" | "is_not_null" => {
             if !matches!(value, "" | "true") {
-                return Err(ApiError::query(format!("`{key}` takes the value `true`")));
+                return Err(ApiError::query(msg!("api-query-takes-true", key = key)));
             }
             if op == "is_null" {
                 Condition::IsNull
@@ -237,7 +238,7 @@ fn condition(kind: Kind, op: &str, value: &str, key: &str) -> Result<Condition, 
                 Condition::IsNotNull
             }
         }
-        _ => return Err(ApiError::query(format!("`{key}` is not a condition"))),
+        _ => return Err(ApiError::query(msg!("api-query-not-condition", key = key))),
     })
 }
 
@@ -245,38 +246,49 @@ fn condition(kind: Kind, op: &str, value: &str, key: &str) -> Result<Condition, 
 fn filter(bundle: &Bundle, rest: &str, value: &str) -> Result<Filter, ApiError> {
     let key = format!("where.{rest}");
     if too_long(value) {
-        return Err(ApiError::query(format!(
-            "`{key}`: values are at most {MAX_VALUE_CHARS} characters"
+        return Err(ApiError::query(msg!(
+            "api-query-value-too-long",
+            key = key.as_str(),
+            max = MAX_VALUE_CHARS
         )));
     }
-    let (name, op) = rest
-        .split_once('.')
-        .ok_or_else(|| ApiError::query(format!("`{key}`: write where.<name>.<operator>")))?;
+    let (name, op) = rest.split_once('.').ok_or_else(|| {
+        ApiError::query(msg!(
+            "api-query-filter-form",
+            key = key.as_str(),
+            syntax = "where.<name>.<operator>"
+        ))
+    })?;
     match (name, op) {
         ("title", "contains") => return Ok(Filter::TitleContains(value.to_owned())),
         ("published", "eq") => {
             return match value {
                 "true" => Ok(Filter::Published(true)),
                 "false" => Ok(Filter::Published(false)),
-                _ => Err(ApiError::query(format!("`{key}` takes `true` or `false`"))),
+                _ => Err(ApiError::query(msg!("api-query-boolean", key = key))),
             };
         }
         ("owner", "eq") => {
             return if value == "me" {
                 Ok(Filter::OwnedByCaller)
             } else {
-                Err(ApiError::query(format!("`{key}` takes only `me`")))
+                Err(ApiError::query(msg!(
+                    "api-query-only-me",
+                    key = key.as_str()
+                )))
             };
         }
         ("title" | "published" | "owner", _) => {
-            return Err(ApiError::query(format!(
-                "`{key}`: use title.contains, published.eq or owner.eq"
+            return Err(ApiError::query(msg!(
+                "api-query-property-operator",
+                key = key.as_str()
             )));
         }
         _ => {}
     }
-    let (name, kind) = field_kind(bundle, name)
-        .ok_or_else(|| ApiError::query(format!("`{key}`: no field `{name}` in this type")))?;
+    let (name, kind) = field_kind(bundle, name).ok_or_else(|| {
+        ApiError::query(msg!("api-query-no-field", key = key.as_str(), name = name))
+    })?;
     Ok(Filter::Field {
         condition: condition(kind, op, value, &key)?,
         name,
@@ -286,8 +298,9 @@ fn filter(bundle: &Bundle, rest: &str, value: &str) -> Result<Filter, ApiError> 
 fn order(bundle: &Bundle, value: &str) -> Result<Vec<(OrderKey, Direction)>, ApiError> {
     let keys = list(value);
     if keys.is_empty() || keys.len() > MAX_ORDER {
-        return Err(ApiError::query(format!(
-            "`order` takes 1 to {MAX_ORDER} keys"
+        return Err(ApiError::query(msg!(
+            "api-query-order-count",
+            max = MAX_ORDER
         )));
     }
     let mut seen = BTreeSet::new();
@@ -297,13 +310,15 @@ fn order(bundle: &Bundle, value: &str) -> Result<Vec<(OrderKey, Direction)>, Api
             Some((name, "asc")) => (name, Direction::Asc),
             Some((name, "desc")) => (name, Direction::Desc),
             _ => {
-                return Err(ApiError::query(format!(
-                    "`order`: write <key>:asc or <key>:desc, not `{item}`"
+                return Err(ApiError::query(msg!(
+                    "api-query-order-form",
+                    item = item,
+                    syntax = "<key>:asc or <key>:desc"
                 )));
             }
         };
         if !seen.insert(name) {
-            return Err(ApiError::query(format!("`order` names `{name}` twice")));
+            return Err(ApiError::query(msg!("api-query-order-twice", name = name)));
         }
         let key = match name {
             "title" => OrderKey::Title,
@@ -312,13 +327,15 @@ fn order(bundle: &Bundle, value: &str) -> Result<Vec<(OrderKey, Direction)>, Api
             _ => match field_kind(bundle, name) {
                 Some((name, kind)) if kind.sortable() => OrderKey::Field(name),
                 Some(_) => {
-                    return Err(ApiError::query(format!(
-                        "`order`: the field `{name}` cannot be sorted on"
+                    return Err(ApiError::query(msg!(
+                        "api-query-order-unsortable",
+                        name = name
                     )));
                 }
                 None => {
-                    return Err(ApiError::query(format!(
-                        "`order`: no key or field `{name}` in this type"
+                    return Err(ApiError::query(msg!(
+                        "api-query-order-unknown",
+                        name = name
                     )));
                 }
             },
@@ -331,8 +348,9 @@ fn order(bundle: &Bundle, value: &str) -> Result<Vec<(OrderKey, Direction)>, Api
 fn selection(bundle: &Bundle, value: &str) -> Result<Selection, ApiError> {
     let names = list(value);
     if names.is_empty() || names.len() > MAX_SELECT {
-        return Err(ApiError::query(format!(
-            "`select` takes 1 to {MAX_SELECT} names"
+        return Err(ApiError::query(msg!(
+            "api-query-select-count",
+            max = MAX_SELECT
         )));
     }
     let mut selection = Selection::default();
@@ -349,8 +367,9 @@ fn selection(bundle: &Bundle, value: &str) -> Result<Selection, ApiError> {
         {
             selection.fields.insert(name.to_owned());
         } else {
-            return Err(ApiError::query(format!(
-                "`select`: no member or field `{name}` in this type"
+            return Err(ApiError::query(msg!(
+                "api-query-select-unknown",
+                name = name
             )));
         }
     }
@@ -360,8 +379,9 @@ fn selection(bundle: &Bundle, value: &str) -> Result<Selection, ApiError> {
 fn expand(bundle: &Bundle, value: &str) -> Result<Vec<MachineName>, ApiError> {
     let names = list(value);
     if names.is_empty() || names.len() > MAX_EXPAND {
-        return Err(ApiError::query(format!(
-            "`expand` takes 1 to {MAX_EXPAND} reference fields"
+        return Err(ApiError::query(msg!(
+            "api-query-expand-count",
+            max = MAX_EXPAND
         )));
     }
     let mut out: Vec<MachineName> = Vec::new();
@@ -373,13 +393,15 @@ fn expand(bundle: &Bundle, value: &str) -> Result<Vec<MachineName>, ApiError> {
                 }
             }
             Some(_) => {
-                return Err(ApiError::query(format!(
-                    "`expand`: `{name}` is not a reference field"
+                return Err(ApiError::query(msg!(
+                    "api-query-expand-not-reference",
+                    name = name
                 )));
             }
             None => {
-                return Err(ApiError::query(format!(
-                    "`expand`: no field `{name}` in this type"
+                return Err(ApiError::query(msg!(
+                    "api-query-expand-unknown",
+                    name = name
                 )));
             }
         }
@@ -395,7 +417,7 @@ pub fn read_options(
     let params = group(pairs)?;
     for key in params.keys() {
         if !matches!(*key, "select" | "expand") {
-            return Err(ApiError::query(format!("unknown query parameter `{key}`")));
+            return Err(ApiError::query(msg!("api-query-unknown-param", key = *key)));
         }
     }
     let select = single(&params, "select")?
@@ -411,8 +433,9 @@ pub fn read_options(
 /// The pairs grouped by key (bounded).
 fn group(pairs: &[(String, String)]) -> Result<BTreeMap<&str, Vec<&str>>, ApiError> {
     if pairs.len() > MAX_PARAMS {
-        return Err(ApiError::query(format!(
-            "at most {MAX_PARAMS} query parameters"
+        return Err(ApiError::query(msg!(
+            "api-query-params-count",
+            max = MAX_PARAMS
         )));
     }
     let mut params: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
@@ -427,7 +450,7 @@ pub fn page(pairs: &[(String, String)], allowed: &[&str]) -> Result<(u32, u64), 
     let params = group(pairs)?;
     for key in params.keys() {
         if !matches!(*key, "limit" | "cursor") && !allowed.contains(key) {
-            return Err(ApiError::query(format!("unknown query parameter `{key}`")));
+            return Err(ApiError::query(msg!("api-query-unknown-param", key = *key)));
         }
     }
     let limit = limit(&params)?;
@@ -443,9 +466,7 @@ fn limit(params: &BTreeMap<&str, Vec<&str>>) -> Result<u32, ApiError> {
         None => Ok(DEFAULT_PAGE),
         Some(value) => match value.parse::<u32>() {
             Ok(limit) if (1..=MAX_PAGE).contains(&limit) => Ok(limit),
-            _ => Err(ApiError::query(format!(
-                "`limit` is a whole number from 1 to {MAX_PAGE}"
-            ))),
+            _ => Err(ApiError::query(msg!("api-query-limit", max = MAX_PAGE))),
         },
     }
 }
@@ -460,17 +481,20 @@ impl ListRequest {
                 "limit" | "cursor" | "order" | "select" | "expand" => {}
                 _ => {
                     let Some(rest) = key.strip_prefix("where.") else {
-                        return Err(ApiError::query(format!("unknown query parameter `{key}`")));
+                        return Err(ApiError::query(msg!("api-query-unknown-param", key = *key)));
                     };
                     let [value] = values.as_slice() else {
-                        return Err(ApiError::query(format!("`{key}` may be given only once")));
+                        return Err(ApiError::query(msg!("api-query-once", key = *key)));
                     };
                     filters.push(filter(bundle, rest, value)?);
                 }
             }
         }
         if filters.len() > MAX_FILTERS {
-            return Err(ApiError::query(format!("at most {MAX_FILTERS} conditions")));
+            return Err(ApiError::query(msg!(
+                "api-query-filters-count",
+                max = MAX_FILTERS
+            )));
         }
         let fingerprint = cursor::fingerprint(pairs);
         let offset = match single(&params, "cursor")? {

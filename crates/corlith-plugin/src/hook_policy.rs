@@ -85,7 +85,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{PoisonError, RwLock};
 
-use corlith_core::{Error, MachineName, Result};
+use corlith_core::{Error, MachineName, Result, Text, ValidationErrors, msg};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -356,45 +356,31 @@ impl HookClass {
     }
 
     /// One sentence for the consent screen: what the plugin sees and can change.
-    pub fn description(&self) -> String {
-        let sees = match &self.data {
-            Data::Entity(entity_type) => format!(
-                "Receives `{entity_type}` entities (or their bundle and field definitions) as \
-                 they are processed, including unpublished ones; for access checks, \
-                 listings and deletions it also learns whether the visitor is signed in and \
-                 which `{entity_type}` permissions they hold (who they are and their roles \
-                 only with `visitor:read`); of a listing it sees only the bundles it is \
-                 limited to (the visitor's search terms and filters only with \
-                 `visitor:read`)"
-            ),
-            Data::Page => "Receives the shared properties of every page (site name, \
-                           properties added by others; the visitor's menu only with \
-                           `visitor:read`), never the visitor's account, messages, form \
-                           errors or form input"
-                .to_owned(),
-            Data::Own => "Receives calls addressed to this plugin only".to_owned(),
-            Data::Open => "Receives a notification that carries no site data".to_owned(),
+    pub fn description(&self) -> Text {
+        let (data, entity_type) = match &self.data {
+            Data::Entity(entity_type) => ("entity", entity_type.as_str()),
+            Data::Page => ("page", ""),
+            Data::Own => ("own", ""),
+            Data::Open => ("open", ""),
         };
-        let does = match (&self.data, self.effect) {
-            (_, Effect::Notify) => "; it cannot change anything through this hook.".to_owned(),
-            (Data::Entity(entity_type), Effect::Veto) => {
-                format!("; with `entity:write:{entity_type}` it can stop the operation.")
-            }
-            (Data::Entity(entity_type), Effect::Collect) => format!(
-                "; with `entity:write:{entity_type}` it can add validation errors or \
-                 restrictions (and so block the operation)."
-            ),
-            (Data::Entity(entity_type), Effect::Alter) => {
-                format!("; with `entity:write:{entity_type}` it can change their contents.")
-            }
-            (Data::Entity(_), Effect::Extend) | (_, Effect::Extend) => {
-                "; it can add new properties, never change existing ones.".to_owned()
-            }
-            (_, Effect::Veto) => "; it can stop the operation.".to_owned(),
-            (_, Effect::Collect) => "; it can add to the result.".to_owned(),
-            (_, Effect::Alter) => "; it can change the payload.".to_owned(),
+        let entity = matches!(self.data, Data::Entity(_));
+        let effect = match (entity, self.effect) {
+            (_, Effect::Notify) => "notify",
+            (true, Effect::Veto) => "entity_veto",
+            (true, Effect::Collect) => "entity_collect",
+            (true, Effect::Alter) => "entity_alter",
+            (_, Effect::Extend) => "extend",
+            (false, Effect::Veto) => "veto",
+            (false, Effect::Collect) => "collect",
+            (false, Effect::Alter) => "alter",
         };
-        format!("{sees}{does}")
+        msg!(
+            "plugin-hook-description",
+            data = data,
+            effect = effect,
+            entity_type = entity_type
+        )
+        .into()
     }
 
     /// What the plugin is given without `visitor:read`: see
@@ -723,11 +709,11 @@ pub struct HookReview {
     /// Absent when the hook is refused.
     pub class: Option<HookClass>,
     /// What the plugin will see and can change, or why it is refused.
-    pub description: String,
+    pub description: Text,
     /// Whether, with `capabilities`, the reply counts (`false`: read only).
     pub influences: bool,
     /// Why the plugin cannot have this hook with `capabilities` (`None`: it can).
-    pub problem: Option<String>,
+    pub problem: Option<Text>,
 }
 
 #[derive(Debug, Clone)]
@@ -947,19 +933,23 @@ impl HookPolicy {
         plugin: &MachineName,
         hook: &str,
         capabilities: &BTreeSet<Capability>,
-    ) -> Option<String> {
+    ) -> Option<Text> {
         match self.classify(plugin, hook) {
             Classification::Class(class) => class
                 .read_capability()
                 .filter(|needed| !capabilities.contains(needed))
                 .map(|needed| {
-                    format!("hook `{hook}` delivers data that needs the `{needed}` capability")
+                    msg!(
+                        "plugin-hook-needs-capability",
+                        hook = hook,
+                        capability = needed.to_string()
+                    )
+                    .into()
                 }),
-            Classification::Refused(why) => Some(why),
-            Classification::Unclassified => Some(format!(
-                "hook `{hook}` is not available to plugins (no module classifies what it \
-                 carries)"
-            )),
+            Classification::Refused(why) => Some(Text::plain(why)),
+            Classification::Unclassified => {
+                Some(msg!("plugin-hook-unavailable", hook = hook).into())
+            }
         }
     }
 
@@ -971,15 +961,13 @@ impl HookPolicy {
         hooks: impl IntoIterator<Item = &'a str>,
         capabilities: &BTreeSet<Capability>,
     ) -> Result<()> {
-        let problems: Vec<String> = hooks
-            .into_iter()
-            .filter_map(|hook| self.problem(plugin, hook, capabilities))
-            .collect();
-        if problems.is_empty() {
-            Ok(())
-        } else {
-            Err(Error::invalid("hooks", problems.join("; ")))
+        let mut errors = ValidationErrors::new();
+        for hook in hooks {
+            if let Some(problem) = self.problem(plugin, hook, capabilities) {
+                errors.add("hooks", problem);
+            }
         }
+        errors.into_result()
     }
 
     /// What `hooks` mean for `plugin` holding `capabilities`, for the consent screen.

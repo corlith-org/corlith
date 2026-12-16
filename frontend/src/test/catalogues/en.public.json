@@ -1,0 +1,519 @@
+{
+  "lang": "en",
+  "m": {
+    "app-error-no-response": "The server did not answer the request. If you were uploading a file, it may be larger than the site accepts; otherwise check your connection and try again.",
+    "app-error-server": "The server could not complete this request. Please try again.",
+    "auth-back-to-login": "Back to log in",
+    "auth-cancel-start-over": "Cancel and start over",
+    "auth-code": "Code",
+    "auth-continue": "Continue",
+    "auth-create-account": "Create an account",
+    "auth-email": "Email",
+    "auth-enrol-code-description": "Enter the six-digit code the app shows now.",
+    "auth-enrol-confirm": "Confirm the authenticator",
+    "auth-enrol-key": "Setup key",
+    "auth-enrol-label": "Set up an authenticator",
+    "auth-enrol-manual": [
+      "Cannot scan it? Enter this key by hand for ",
+      {
+        "v": "issuer"
+      },
+      " (",
+      {
+        "v": "account"
+      },
+      "):"
+    ],
+    "auth-enrol-once": "The key is shown only this once.",
+    "auth-enrol-password": "Your current password",
+    "auth-enrol-password-description": "Confirm it is you before the new authenticator is turned on.",
+    "auth-enrol-pending": "Its key was shown once, when the setup started. If you added it to your app, enter the code the app shows now. Otherwise start again.",
+    "auth-enrol-pending-title": "A new authenticator is being set up",
+    "auth-enrol-scan": "Open an authenticator app on your phone or computer and add an account by scanning this code.",
+    "auth-forgot-description": "Enter the email address of your account and we will mail you a link to choose a new password.",
+    "auth-forgot-title": "Forgot your password?",
+    "auth-link-new": "Ask for a new one",
+    "auth-link-not-now": [
+      "This link ",
+      {
+        "v": "reason"
+      },
+      "."
+    ],
+    "auth-link-not-now-title": "Not right now",
+    "auth-link-unusable": "The link is invalid or has expired.",
+    "auth-link-unusable-title": "This link cannot be used",
+    "auth-login-identifier": "Username or email",
+    "auth-login-title": "Log in",
+    "auth-new-password": "New password",
+    "auth-password": "Password",
+    "auth-register-description": "We will mail a link to confirm your address; there you choose your username and password.",
+    "auth-repeat-password": "Repeat the password",
+    "auth-reset-submit": "Change password",
+    "auth-reset-title": "Choose a new password",
+    "auth-send-link": "Send the link",
+    "auth-setup-ask-admin": "Ask an administrator of this site for an enrolment code. It works once.",
+    "auth-setup-enrolment-code": "Enrolment code",
+    "auth-setup-mailed": "We sent a code to your email address. It works once, for 15 minutes.",
+    "auth-setup-proof": "Confirm it is you",
+    "auth-setup-required": "This site requires two-step sign-in for your account. Set up an authenticator app to finish signing in.",
+    "auth-setup-submit": "Turn on and sign in",
+    "auth-setup-title": "Set up two-step sign-in",
+    "auth-twostep-code-description": "The six-digit code from your authenticator app, or one of your recovery codes.",
+    "auth-twostep-codes-description": "You are signed in.",
+    "auth-twostep-codes-title": "Two-step sign-in is on",
+    "auth-twostep-description": "Your password was right. One more step to sign in.",
+    "auth-twostep-title": "Two-step sign-in",
+    "auth-username": "Username",
+    "auth-verify-submit": "Confirm and set password",
+    "auth-verify-title": "Choose your username and password",
+    "common-actions": "Actions",
+    "common-add": "Add",
+    "common-cancel": "Cancel",
+    "common-close": "Close",
+    "common-delete": "Delete",
+    "common-edit": "Edit",
+    "common-file-too-large": [
+      "This file is ",
+      {
+        "v": "size"
+      },
+      "; the site accepts files up to ",
+      {
+        "v": "limit"
+      },
+      "."
+    ],
+    "common-filter": "Filter",
+    "common-next": "Next",
+    "common-no": "No",
+    "common-none": "None",
+    "common-owner": "Owner",
+    "common-preview": "Preview",
+    "common-previous": "Previous",
+    "common-published": "Published",
+    "common-remove": "Remove",
+    "common-required": "Required",
+    "common-revisions": "Revisions",
+    "common-save": "Save",
+    "common-search": "Search",
+    "common-settings": "Settings",
+    "common-show": "Show",
+    "common-size-bytes": [
+      {
+        "f": "NUMBER",
+        "o": {
+          "useGrouping": {
+            "s": "false"
+          }
+        },
+        "p": [
+          {
+            "v": "count"
+          }
+        ]
+      },
+      " bytes"
+    ],
+    "common-size-kilobytes": [
+      {
+        "f": "NUMBER",
+        "o": {
+          "useGrouping": {
+            "s": "false"
+          }
+        },
+        "p": [
+          {
+            "v": "value"
+          }
+        ]
+      },
+      " KB"
+    ],
+    "common-size-megabytes": [
+      {
+        "f": "NUMBER",
+        "o": {
+          "maximumFractionDigits": {
+            "n": 1.0
+          },
+          "useGrouping": {
+            "s": "false"
+          }
+        },
+        "p": [
+          {
+            "v": "value"
+          }
+        ]
+      },
+      " MB"
+    ],
+    "common-status": "Status",
+    "common-title": "Title",
+    "common-translations": "Translations",
+    "common-type": "Type",
+    "common-unpublished": "Unpublished",
+    "common-view": "View",
+    "common-yes": "Yes",
+    "site-by": [
+      "By ",
+      {
+        "v": "owner"
+      }
+    ],
+    "site-entity-description": [
+      {
+        "v": "bundle"
+      },
+      " on ",
+      {
+        "v": "site"
+      },
+      ": ",
+      {
+        "v": "title"
+      }
+    ],
+    "site-entity-description-owner": [
+      {
+        "v": "bundle"
+      },
+      " by ",
+      {
+        "v": "owner"
+      },
+      " on ",
+      {
+        "v": "site"
+      },
+      ": ",
+      {
+        "v": "title"
+      }
+    ],
+    "site-error-403": "Access denied",
+    "site-error-404": "Page not found",
+    "site-error-419": "Page expired",
+    "site-error-429": "Too many requests",
+    "site-error-500": "Server error",
+    "site-error-503": "Service unavailable",
+    "site-error-home": "Go to the home page",
+    "site-error-none": "No response from the server",
+    "site-error-other": "Something went wrong",
+    "site-error-status": [
+      "Error ",
+      {
+        "f": "NUMBER",
+        "o": {
+          "useGrouping": {
+            "s": "false"
+          }
+        },
+        "p": [
+          {
+            "v": "status"
+          }
+        ]
+      }
+    ],
+    "site-home-description": [
+      "The latest content from ",
+      {
+        "v": "site"
+      },
+      "."
+    ],
+    "site-home-empty": "Nothing has been published yet.",
+    "site-listing-any": "Any",
+    "site-listing-default": "Default",
+    "site-listing-filter": [
+      "Filter ",
+      {
+        "v": "title"
+      }
+    ],
+    "site-listing-order": "Order",
+    "site-listing-several": "Separate several values with commas.",
+    "site-search-none": "Nothing was found. Try other or fewer words.",
+    "site-search-prompt": "Type one or more words of three letters or more; every word must be found.",
+    "site-search-results": "Results",
+    "site-search-throttled": [
+      "You searched very often. Please wait ",
+      {
+        "d": 1,
+        "k": [
+          [
+            "one",
+            [
+              {
+                "f": "NUMBER",
+                "o": {
+                  "useGrouping": {
+                    "s": "false"
+                  }
+                },
+                "p": [
+                  {
+                    "v": "seconds"
+                  }
+                ]
+              },
+              " second"
+            ]
+          ],
+          [
+            "other",
+            [
+              {
+                "f": "NUMBER",
+                "o": {
+                  "useGrouping": {
+                    "s": "false"
+                  }
+                },
+                "p": [
+                  {
+                    "v": "seconds"
+                  }
+                ]
+              },
+              " seconds"
+            ]
+          ]
+        ],
+        "sel": {
+          "v": "seconds"
+        }
+      },
+      ", then search again."
+    ],
+    "site-term-below": [
+      "Terms below ",
+      {
+        "v": "term"
+      }
+    ],
+    "site-term-description": [
+      {
+        "v": "set"
+      },
+      ": ",
+      {
+        "v": "term"
+      },
+      " on ",
+      {
+        "v": "site"
+      }
+    ],
+    "site-term-empty": "Nothing is filed under this term yet.",
+    "site-term-filed": [
+      "Filed under ",
+      {
+        "v": "term"
+      }
+    ],
+    "ui-breadcrumb": "Breadcrumb",
+    "ui-flash-dismiss": "Dismiss message",
+    "ui-flash-error": "Error",
+    "ui-flash-info": "Information",
+    "ui-flash-success": "Success",
+    "ui-flash-warning": "Warning",
+    "ui-json-invalid": [
+      "Invalid JSON: ",
+      {
+        "v": "reason"
+      }
+    ],
+    "ui-json-object": "Must be a JSON object.",
+    "ui-languages": "Languages",
+    "ui-link-invalid": "Enter a valid address.",
+    "ui-link-invalid-email": "Enter a valid email address.",
+    "ui-link-invalid-web": "Enter a valid web address.",
+    "ui-link-relative": "Links to pages of this site are not allowed here.",
+    "ui-link-scheme": [
+      "Links to ",
+      {
+        "v": "scheme"
+      },
+      ": addresses are not allowed here."
+    ],
+    "ui-link-unknown": "Use a web address (https://…), an email address (mailto:…) or a path of this site (/…).",
+    "ui-listing-count": [
+      {
+        "d": 1,
+        "k": [
+          [
+            "one",
+            [
+              {
+                "f": "NUMBER",
+                "o": {
+                  "useGrouping": {
+                    "s": "false"
+                  }
+                },
+                "p": [
+                  {
+                    "v": "count"
+                  }
+                ]
+              },
+              " result"
+            ]
+          ],
+          [
+            "other",
+            [
+              {
+                "f": "NUMBER",
+                "o": {
+                  "useGrouping": {
+                    "s": "false"
+                  }
+                },
+                "p": [
+                  {
+                    "v": "count"
+                  }
+                ]
+              },
+              " results"
+            ]
+          ]
+        ],
+        "sel": {
+          "v": "count"
+        }
+      }
+    ],
+    "ui-listing-empty": "Nothing to show here yet.",
+    "ui-listing-feed": "Feed",
+    "ui-listing-first": "First page",
+    "ui-listing-more": "More",
+    "ui-pagination": "Pagination",
+    "ui-pagination-page": [
+      "Page ",
+      {
+        "f": "NUMBER",
+        "o": {
+          "useGrouping": {
+            "s": "false"
+          }
+        },
+        "p": [
+          {
+            "v": "page"
+          }
+        ]
+      },
+      " of ",
+      {
+        "f": "NUMBER",
+        "o": {
+          "useGrouping": {
+            "s": "false"
+          }
+        },
+        "p": [
+          {
+            "v": "pages"
+          }
+        ]
+      }
+    ],
+    "ui-pagination-page-only": [
+      "Page ",
+      {
+        "f": "NUMBER",
+        "o": {
+          "useGrouping": {
+            "s": "false"
+          }
+        },
+        "p": [
+          {
+            "v": "page"
+          }
+        ]
+      }
+    ],
+    "ui-pagination-showing": [
+      "Showing ",
+      {
+        "f": "NUMBER",
+        "o": {
+          "useGrouping": {
+            "s": "false"
+          }
+        },
+        "p": [
+          {
+            "v": "first"
+          }
+        ]
+      },
+      "–",
+      {
+        "f": "NUMBER",
+        "o": {
+          "useGrouping": {
+            "s": "false"
+          }
+        },
+        "p": [
+          {
+            "v": "last"
+          }
+        ]
+      },
+      " of ",
+      {
+        "f": "NUMBER",
+        "o": {
+          "useGrouping": {
+            "s": "false"
+          }
+        },
+        "p": [
+          {
+            "v": "total"
+          }
+        ]
+      }
+    ],
+    "ui-qr-code": "QR code for your authenticator app",
+    "ui-recovery-copied": "Copied",
+    "ui-recovery-copy": "Copy all",
+    "ui-recovery-intro": "Keep these somewhere safe, such as a password manager. They are shown only this once. Each works once, in place of an authenticator code, if you lose your device.",
+    "ui-recovery-list": "Recovery codes",
+    "ui-recovery-title": "Your recovery codes",
+    "ui-search-again": "Search again",
+    "ui-search-field": "Search for",
+    "ui-search-site": "Search the site",
+    "ui-shell-account": "Account",
+    "ui-shell-administration": "Administration",
+    "ui-shell-end-preview": "End preview",
+    "ui-shell-footer-menu": "Footer",
+    "ui-shell-log-in": "Log in",
+    "ui-shell-log-out": "Log out",
+    "ui-shell-main-menu": "Main",
+    "ui-shell-previewing": [
+      "You are previewing the theme ",
+      {
+        "v": "theme"
+      },
+      ". Only you see it, in this session."
+    ],
+    "ui-shell-skip": "Skip to main content",
+    "ui-shell-zone-after-content": "After content",
+    "ui-shell-zone-announcement": "Announcement",
+    "ui-shell-zone-before-content": "Before content",
+    "ui-shell-zone-feature": "Feature",
+    "ui-shell-zone-sidebar-end": "End sidebar",
+    "ui-shell-zone-sidebar-start": "Start sidebar"
+  },
+  "rtl": false
+}

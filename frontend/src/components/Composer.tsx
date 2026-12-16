@@ -16,6 +16,8 @@ import {
   type PartMove,
   type PartNode,
 } from "../lib/composition";
+import { useT, type Translate } from "../hooks/useMessages";
+import { messageId } from "../lib/messages";
 import { locateNode, removeNode, updateNode } from "../lib/tree";
 import type { CompositionRules, CompositionValue, FieldDefinition, FileView, OfferedKind, Part, PartKindName, Run, UploadRules } from "../types/contract";
 import type { JsonValue } from "../types/json";
@@ -26,21 +28,21 @@ import { ReferencePicker } from "./ReferencePicker";
 import { RunEditor } from "./RunEditor";
 
 /** What a field without composer props offers: every kind, no marks or links. */
-const FALLBACK_RULES: CompositionRules = {
-  kinds: [{ name: "paragraph", label: "Paragraph", container: false, inline: true, settings: null }],
+const fallbackRules = (t: Translate): CompositionRules => ({
+  kinds: [{ name: "paragraph", label: t("admin-editor-kind-paragraph"), container: false, inline: true, settings: null }],
   format: "plain",
   permitted: true,
   marks: { strong: false, emphasis: false, code: false },
   links: { schemes: [], relative: false },
   max_parts: 200,
   max_depth: 1,
-};
+});
 
-const MOVES: { move: PartMove; label: string; done: string }[] = [
-  { move: "up", label: "Move up", done: "moved up" },
-  { move: "down", label: "Move down", done: "moved down" },
-  { move: "into", label: "Move into the container above", done: "moved into the container above" },
-  { move: "out", label: "Move out of its container", done: "moved out of its container" },
+const MOVES: { move: PartMove; label: string; short: string; done: string }[] = [
+  { move: "up", label: messageId("admin-editor-move-up"), short: messageId("admin-editor-move-up-short"), done: messageId("admin-editor-moved-up") },
+  { move: "down", label: messageId("admin-editor-move-down"), short: messageId("admin-editor-move-down-short"), done: messageId("admin-editor-moved-down") },
+  { move: "into", label: messageId("admin-editor-move-into"), short: messageId("admin-editor-move-into-short"), done: messageId("admin-editor-moved-into") },
+  { move: "out", label: messageId("admin-editor-move-out"), short: messageId("admin-editor-move-out-short"), done: messageId("admin-editor-moved-out") },
 ];
 
 /** Changes typed within this long are undone together. */
@@ -83,7 +85,8 @@ function stringList(settings: Record<string, unknown> | null, key: string, fallb
  * live region. Everything works from the keyboard; there is no dragging.
  */
 export function Composer({ id, label, value, onChange, rules: given, media, upload }: ComposerProps) {
-  const rules = given ?? FALLBACK_RULES;
+  const t = useT();
+  const rules = given ?? fallbackRules(t);
   const composition = useMemo(() => asComposition(value), [value]);
   const nodes = useMemo(() => toNodes(composition.parts), [composition]);
   const history = useRef<{ past: CompositionValue[]; future: CompositionValue[]; lastAt: number }>({ past: [], future: [], lastAt: 0 });
@@ -134,26 +137,26 @@ export function Composer({ id, label, value, onChange, rules: given, media, uplo
     const state = history.current;
     const previous = state.past.pop();
     if (previous === undefined) {
-      announce("Nothing to undo.");
+      announce(t("admin-editor-nothing-undo"));
       return;
     }
     state.future.push(composition);
     state.lastAt = 0;
     onChange(compositionValue(previous));
-    announce("Undone.");
+    announce(t("admin-editor-undone"));
   };
 
   const redo = () => {
     const state = history.current;
     const next = state.future.pop();
     if (next === undefined) {
-      announce("Nothing to redo.");
+      announce(t("admin-editor-nothing-redo"));
       return;
     }
     state.past.push(composition);
     state.lastAt = 0;
     onChange(compositionValue(next));
-    announce("Redone.");
+    announce(t("admin-editor-redone"));
   };
 
   const update = (partId: string, change: (part: Part) => Part, coalesce = false) => {
@@ -169,7 +172,7 @@ export function Composer({ id, label, value, onChange, rules: given, media, uplo
 
   const insert = (parentId: string | null, index: number, kind: PartKindName, text: Run[] = []) => {
     if (full) {
-      announce(`This field holds at most ${String(rules.max_parts)} parts.`);
+      announce(t("admin-editor-max-parts", { max: rules.max_parts }));
       return;
     }
     const taken = partIds(composition.parts);
@@ -185,7 +188,7 @@ export function Composer({ id, label, value, onChange, rules: given, media, uplo
     }
     commit(fromNodes(insertNode(nodes, parentId, index, node)));
     setFocusWanted({ id: partId, at: "start" });
-    announce(`${labels[kind] ?? kind} added.`);
+    announce(t("admin-editor-part-added", { label: labels[kind] ?? kind }));
   };
 
   const replace = (partId: string, kind: PartKindName) => {
@@ -196,7 +199,7 @@ export function Composer({ id, label, value, onChange, rules: given, media, uplo
     }
     commit(fromNodes(updateNode(nodes, partId, () => node)));
     setFocusWanted({ id: partId, at: "start" });
-    announce(`Changed to ${labels[kind] ?? kind}.`);
+    announce(t("admin-editor-changed-to", { label: labels[kind] ?? kind }));
   };
 
   const remove = (partId: string) => {
@@ -211,7 +214,7 @@ export function Composer({ id, label, value, onChange, rules: given, media, uplo
     if (neighbour !== undefined) {
       setFocusWanted({ id: neighbour.id, at: "end" });
     }
-    announce(`${name} removed.`);
+    announce(t("admin-editor-part-removed", { name }));
   };
 
   const move = (partId: string, how: PartMove) => {
@@ -221,10 +224,10 @@ export function Composer({ id, label, value, onChange, rules: given, media, uplo
       return;
     }
     const siblings = at.parentId === null ? next.length : (locateNode(next, at.parentId)?.node.children.length ?? 0);
-    const verb = MOVES.find((entry) => entry.move === how)?.done ?? "moved";
+    const done = t(MOVES.find((entry) => entry.move === how)?.done ?? messageId("admin-editor-moved"));
     commit(fromNodes(next));
     setFocusWanted({ id: partId, at: "control" });
-    announce(`${partName(at.node.part, labels)} ${verb}: now ${String(at.index + 1)} of ${String(siblings)}.`);
+    announce(t("admin-editor-part-moved", { name: partName(at.node.part, labels), done, index: at.index + 1, count: siblings }));
   };
 
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
@@ -258,7 +261,7 @@ export function Composer({ id, label, value, onChange, rules: given, media, uplo
             runs={part.text}
             rules={inlineRules}
             announce={announce}
-            placeholder="Type, or press / to add a part"
+            placeholder={t("admin-editor-paragraph-placeholder")}
             onChange={(text) => {
               update(part.id, () => ({ ...part, text }), true);
             }}
@@ -275,7 +278,7 @@ export function Composer({ id, label, value, onChange, rules: given, media, uplo
               }
               commit(fromNodes(insertNode(toNodes(updated), at.parentId, at.index + 1, created)));
               setFocusWanted({ id: newId, at: "start" });
-              announce("New paragraph.");
+              announce(t("admin-editor-new-paragraph"));
             }}
             onBackspaceEmpty={() => {
               remove(part.id);
@@ -292,9 +295,9 @@ export function Composer({ id, label, value, onChange, rules: given, media, uplo
           <div className="composer__fields">
             <Select
               id={`${control}-level`}
-              aria-label="Heading level"
+              aria-label={t("admin-editor-heading-level")}
               value={String(part.level)}
-              options={numberList(settings, "levels", [2, 3, 4]).map((level) => ({ value: String(level), label: `Level ${String(level)}` }))}
+              options={numberList(settings, "levels", [2, 3, 4]).map((level) => ({ value: String(level), label: t("admin-editor-level", { level }) }))}
               onValueChange={(level) => {
                 update(part.id, () => ({ ...part, level: Number(level) }));
               }}
@@ -326,8 +329,8 @@ export function Composer({ id, label, value, onChange, rules: given, media, uplo
             />
             <TextInput
               id={`${control}-citation`}
-              aria-label="Citation"
-              placeholder="Citation"
+              aria-label={t("admin-editor-citation")}
+              placeholder={t("admin-editor-citation")}
               maxLength={512}
               value={part.citation ?? ""}
               onValueChange={(citation) => {
@@ -347,7 +350,7 @@ export function Composer({ id, label, value, onChange, rules: given, media, uplo
                   update(part.id, () => ({ ...part, ordered }));
                 }}
               />{" "}
-              Numbered
+              {t("admin-editor-numbered")}
             </label>
             <ol className="composer__items">
               {part.items.map((item, index) => (
@@ -355,7 +358,7 @@ export function Composer({ id, label, value, onChange, rules: given, media, uplo
                 <li key={index}>
                   <RunEditor
                     id={`${control}-item-${String(index)}`}
-                    label={`Item ${String(index + 1)} of ${name}`}
+                    label={t("admin-editor-list-item", { n: index + 1, name })}
                     runs={item}
                     rules={inlineRules}
                     announce={announce}
@@ -369,7 +372,7 @@ export function Composer({ id, label, value, onChange, rules: given, media, uplo
                       part.items.length > 1
                         ? () => {
                             update(part.id, () => ({ ...part, items: part.items.filter((_, at) => at !== index) }));
-                            announce("Item removed.");
+                            announce(t("admin-editor-item-removed"));
                           }
                         : undefined
                     }
@@ -382,7 +385,7 @@ export function Composer({ id, label, value, onChange, rules: given, media, uplo
                 update(part.id, () => ({ ...part, items: [...part.items, []] }));
               }}
             >
-              Add item
+              {t("admin-editor-add-item")}
             </Button>
           </div>
         );
@@ -391,7 +394,7 @@ export function Composer({ id, label, value, onChange, rules: given, media, uplo
           <div className="composer__fields">
             <TextArea
               id={control}
-              aria-label={`Code of ${name}`}
+              aria-label={t("admin-editor-code-of", { name })}
               className="input--code"
               rows={6}
               spellCheck={false}
@@ -402,8 +405,8 @@ export function Composer({ id, label, value, onChange, rules: given, media, uplo
             />
             <TextInput
               id={`${control}-language`}
-              aria-label="Language"
-              placeholder="Language (optional)"
+              aria-label={t("admin-editor-language")}
+              placeholder={t("admin-editor-language-optional")}
               value={part.language ?? ""}
               onValueChange={(language) => {
                 const clean = language.trim().toLowerCase();
@@ -446,7 +449,7 @@ export function Composer({ id, label, value, onChange, rules: given, media, uplo
             {part.kind === "image" && (
               <RunEditor
                 id={`${control}-caption`}
-                label={`Caption of ${name}`}
+                label={t("admin-editor-caption-of", { name })}
                 runs={part.caption ?? []}
                 rules={inlineRules}
                 announce={announce}
@@ -465,7 +468,7 @@ export function Composer({ id, label, value, onChange, rules: given, media, uplo
             {types.length > 1 && (
               <Select
                 id={`${control}-type`}
-                aria-label="Kind of item"
+                aria-label={t("admin-editor-item-kind")}
                 value={part.entity_type}
                 options={types.map((type) => ({ value: type, label: type }))}
                 onValueChange={(entityType) => {
@@ -477,7 +480,7 @@ export function Composer({ id, label, value, onChange, rules: given, media, uplo
               targetType={part.entity_type}
               targetBundles={[]}
               value={part.item}
-              control={{ id: control, "aria-label": `Item shown in ${name}` }}
+              control={{ id: control, "aria-label": t("admin-editor-item-shown", { name }) }}
               onChange={(item) => {
                 update(part.id, () => ({ ...part, item }));
               }}
@@ -496,7 +499,7 @@ export function Composer({ id, label, value, onChange, rules: given, media, uplo
                   update(part.id, () => ({ ...part, header }));
                 }}
               />{" "}
-              First row is a header
+              {t("admin-editor-header-row")}
             </label>
             <table className="composer__table">
               <tbody>
@@ -507,7 +510,7 @@ export function Composer({ id, label, value, onChange, rules: given, media, uplo
                       <td key={cellIndex}>
                         <RunEditor
                           id={`${control}-${String(rowIndex)}-${String(cellIndex)}`}
-                          label={`Row ${String(rowIndex + 1)}, column ${String(cellIndex + 1)} of ${name}`}
+                          label={t("admin-editor-cell", { row: rowIndex + 1, column: cellIndex + 1, name })}
                           runs={cell}
                           rules={inlineRules}
                           announce={announce}
@@ -535,14 +538,14 @@ export function Composer({ id, label, value, onChange, rules: given, media, uplo
                   update(part.id, () => ({ ...part, rows: [...part.rows, Array.from({ length: width }, () => [])] }));
                 }}
               >
-                Add row
+                {t("admin-editor-add-row")}
               </Button>
               <Button
                 onClick={() => {
                   update(part.id, () => ({ ...part, rows: part.rows.map((row) => [...row, []]) }));
                 }}
               >
-                Add column
+                {t("admin-editor-add-column")}
               </Button>
               <Button
                 disabled={part.rows.length < 2}
@@ -550,7 +553,7 @@ export function Composer({ id, label, value, onChange, rules: given, media, uplo
                   update(part.id, () => ({ ...part, rows: part.rows.slice(0, -1) }));
                 }}
               >
-                Remove last row
+                {t("admin-editor-remove-row")}
               </Button>
               <Button
                 disabled={(part.rows[0]?.length ?? 0) < 2}
@@ -558,7 +561,7 @@ export function Composer({ id, label, value, onChange, rules: given, media, uplo
                   update(part.id, () => ({ ...part, rows: part.rows.map((row) => row.slice(0, -1)) }));
                 }}
               >
-                Remove last column
+                {t("admin-editor-remove-column")}
               </Button>
             </div>
           </div>
@@ -567,7 +570,7 @@ export function Composer({ id, label, value, onChange, rules: given, media, uplo
         return (
           <div className="composer__columns">
             {node.children.map((column, index) => (
-              <div key={column.id} className="composer__column" role="group" aria-label={`Column ${String(index + 1)} of ${name}`}>
+              <div key={column.id} className="composer__column" role="group" aria-label={t("admin-editor-column", { n: index + 1, name })}>
                 {partList(column.children, column.id, depth + 1)}
               </div>
             ))}
@@ -578,8 +581,8 @@ export function Composer({ id, label, value, onChange, rules: given, media, uplo
           <div className="composer__fields">
             <TextInput
               id={`${control}-label`}
-              aria-label="Group label"
-              placeholder="Label (optional)"
+              aria-label={t("admin-editor-group-label")}
+              placeholder={t("admin-editor-label-optional")}
               maxLength={512}
               value={part.label ?? ""}
               onValueChange={(text) => {
@@ -599,7 +602,7 @@ export function Composer({ id, label, value, onChange, rules: given, media, uplo
         kinds={rules.kinds}
         open={open}
         disabled={full}
-        label={replacing === undefined ? "Add part" : "Change to"}
+        label={replacing === undefined ? t("admin-editor-add-part") : t("admin-editor-change-to")}
         onOpen={() => {
           setInserting({ parentId, index, ...(replacing === undefined ? {} : { replace: replacing }) });
         }}
@@ -634,30 +637,30 @@ export function Composer({ id, label, value, onChange, rules: given, media, uplo
           const moves = partMoves(nodes, node.id, rules.max_depth);
           return (
             <li key={node.id} className="composer__part" data-part-id={node.id}>
-              <div className="composer__bar" role="group" aria-label={`${name}, part ${String(index + 1)} of ${String(list.length)}`}>
+              <div className="composer__bar" role="group" aria-label={t("admin-editor-part-position", { name, n: index + 1, count: list.length })}>
                 <span className="composer__kind">{labels[part.kind] ?? part.kind}</span>
                 <div className="reorder">
-                  {MOVES.map(({ move: how, label: verb }) => (
+                  {MOVES.map(({ move: how, label: verb, short }) => (
                     <Button
                       key={how}
                       variant="ghost"
-                      aria-label={`${verb}: ${name}`}
+                      aria-label={t("admin-editor-part-action", { action: t(verb), name })}
                       disabled={!moves[how]}
                       onClick={() => {
                         move(node.id, how);
                       }}
                     >
-                      {verb.split(" ").slice(0, 2).join(" ")}
+                      {t(short)}
                     </Button>
                   ))}
                   <Button
                     variant="ghost"
-                    aria-label={`Remove: ${name}`}
+                    aria-label={t("admin-editor-part-action", { action: t("common-remove"), name })}
                     onClick={() => {
                       remove(node.id);
                     }}
                   >
-                    Remove
+                    {t("common-remove")}
                   </Button>
                 </div>
               </div>
@@ -675,20 +678,20 @@ export function Composer({ id, label, value, onChange, rules: given, media, uplo
     // The composer's own shortcuts (undo, redo) are handled for every control inside it.
     // eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions
     <div ref={root} id={id} className="composer" role="group" aria-label={label} onKeyDown={onKeyDown}>
-      <div className="composer__history" role="toolbar" aria-label={`History of ${label}`}>
-        <Button variant="ghost" onClick={undo} aria-label="Undo (Ctrl+Z)">
-          Undo
+      <div className="composer__history" role="toolbar" aria-label={t("admin-editor-history-of", { label })}>
+        <Button variant="ghost" onClick={undo} aria-label={t("admin-editor-undo-shortcut")}>
+          {t("admin-editor-undo")}
         </Button>
-        <Button variant="ghost" onClick={redo} aria-label="Redo (Ctrl+Shift+Z)">
-          Redo
+        <Button variant="ghost" onClick={redo} aria-label={t("admin-editor-redo-shortcut")}>
+          {t("admin-editor-redo")}
         </Button>
         <span className="composer__count">
-          {String(total)} of {String(rules.max_parts)} parts
+          {t("admin-editor-parts-count", { total, max: rules.max_parts })}
         </span>
       </div>
       {!rules.permitted && (
         <p className="field__error" role="alert">
-          You may not write in this field&apos;s text format ({rules.format}): changes cannot be saved.
+          {t("admin-editor-not-permitted", { format: rules.format })}
         </p>
       )}
       {partList(nodes, null, 1)}
@@ -713,6 +716,7 @@ interface InserterProps {
 
 /** A button that opens a menu of part kinds: arrow keys move, Enter picks, Escape closes. */
 function Inserter({ kinds, open, disabled, label, onOpen, onClose, onPick, hideButton = false }: InserterProps) {
+  const t = useT();
   const menu = useRef<HTMLDivElement>(null);
   const button = useRef<HTMLButtonElement>(null);
   const [filter, setFilter] = useState("");
@@ -773,7 +777,7 @@ function Inserter({ kinds, open, disabled, label, onOpen, onClose, onPick, hideB
         </button>
       )}
       {open && (
-        <div ref={menu} className="composer__menu" role="menu" aria-label={`${label}: choose a kind of part`} tabIndex={-1} onKeyDown={onKeyDown}>
+        <div ref={menu} className="composer__menu" role="menu" aria-label={t("admin-editor-choose-kind", { label })} tabIndex={-1} onKeyDown={onKeyDown}>
           {shown.map((kind) => (
             <button
               key={kind.name}
@@ -788,7 +792,7 @@ function Inserter({ kinds, open, disabled, label, onOpen, onClose, onPick, hideB
               {kind.label}
             </button>
           ))}
-          {shown.length === 0 && <p className="composer__menu-empty">No kind of part matches “{filter}”.</p>}
+          {shown.length === 0 && <p className="composer__menu-empty">{t("admin-editor-no-kind", { filter })}</p>}
         </div>
       )}
     </div>

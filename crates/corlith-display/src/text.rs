@@ -2,20 +2,36 @@
 //! line, no control or invisible formatting characters, bounded. Always text, never markup:
 //! the frontend shows it as text whatever it contains.
 
+use corlith_core::{Text, msg};
+
 /// `text` cleaned for display as one line of plain text, or why it cannot be: control
 /// characters, bidirectional overrides and other invisible formatting characters are
 /// refused (not removed: a value that needed cleaning was not written for display), runs of
 /// whitespace become one space, and the result has at most `max_chars` characters.
-pub fn clean(text: &str, max_chars: usize) -> Result<String, String> {
+pub fn clean(text: &str, max_chars: usize) -> Result<String, Text> {
+    refuse(text, max_chars).map_err(|refusal| {
+        Text::from(match refusal {
+            Refusal::Hidden(code) => msg!("display-text-hidden-character", code = code),
+            Refusal::TooLong => msg!("display-text-too-long", max = max_chars),
+        })
+    })
+}
+
+/// Why [`clean`] refuses a text (so a caller can name the setting in its own message).
+pub(crate) enum Refusal {
+    /// A hidden character, as its code point in hex (`202E`).
+    Hidden(String),
+    TooLong,
+}
+
+/// [`clean`], with the reason as data.
+pub(crate) fn refuse(text: &str, max_chars: usize) -> Result<String, Refusal> {
     if let Some(bad) = text.chars().find(|c| is_hidden(*c)) {
-        return Err(format!(
-            "must not contain control or invisible characters (found U+{:04X})",
-            u32::from(bad)
-        ));
+        return Err(Refusal::Hidden(format!("{:04X}", u32::from(bad))));
     }
     let cleaned = text.split_whitespace().collect::<Vec<_>>().join(" ");
     if cleaned.chars().count() > max_chars {
-        return Err(format!("must be at most {max_chars} characters"));
+        return Err(Refusal::TooLong);
     }
     Ok(cleaned)
 }

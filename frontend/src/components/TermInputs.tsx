@@ -1,4 +1,6 @@
 import { useState } from "react";
+import { fallbackMessages } from "../lib/messages";
+import { useT, type Translate } from "../hooks/useMessages";
 import type { TermNode } from "../types/contract";
 import type { JsonValue } from "../types/json";
 import { Button } from "./Button";
@@ -6,12 +8,15 @@ import type { ControlProps } from "./Field";
 import { Select, type SelectOption } from "./inputs";
 import { ReferencePicker } from "./ReferencePicker";
 
+/** `t` over the page-wide catalogue, for callers that have none of their own. */
+const fallbackTranslate: Translate = (id, args) => fallbackMessages().format(id, args);
+
 /** The terms of a tree as options, depth shown by a leading dash per level. */
-export function termOptions(nodes: readonly TermNode[], depth = 0): SelectOption[] {
-  return nodes.flatMap((node) => [
-    { value: node.id, label: `${"— ".repeat(depth)}${node.title}${node.published ? "" : " (unpublished)"}` },
-    ...termOptions(node.children, depth + 1),
-  ]);
+export function termOptions(nodes: readonly TermNode[], depth = 0, t: Translate = fallbackTranslate): SelectOption[] {
+  return nodes.flatMap((node) => {
+    const label = `${"— ".repeat(depth)}${node.title}`;
+    return [{ value: node.id, label: node.published ? label : t("admin-editor-term-unpublished", { label }) }, ...termOptions(node.children, depth + 1, t)];
+  });
 }
 
 /** A typed new term: `{ "new": "<name>" }`. */
@@ -31,13 +36,14 @@ export interface TermSelectProps {
 
 /** Pick one term from its set's tree (the terms the user may view). */
 export function TermSelect({ tree, value, onChange, control }: TermSelectProps) {
+  const t = useT();
   return (
     <Select
       {...control}
       value={typeof value === "string" ? value : ""}
       onValueChange={onChange}
-      placeholder="- None -"
-      options={termOptions(tree)}
+      placeholder={t("admin-editor-none")}
+      options={termOptions(tree, 0, t)}
     />
   );
 }
@@ -56,19 +62,20 @@ export interface TermAutocompleteProps {
  * `{ "new": "<name>" }`; the server creates it, or uses an existing term of that name).
  */
 export function TermAutocomplete({ set, value, onChange, control, canCreate }: TermAutocompleteProps) {
+  const t = useT();
   const [name, setName] = useState("");
   const typed = newTermName(value);
   if (typed !== null) {
     return (
       <p className="reference-picker__current">
-        New term: <strong>{typed}</strong>{" "}
+        {t("admin-editor-new-term")} <strong>{typed}</strong>{" "}
         <Button
           variant="secondary"
           onClick={() => {
             onChange("");
           }}
         >
-          Remove
+          {t("common-remove")}
         </Button>
       </p>
     );
@@ -86,7 +93,7 @@ export function TermAutocomplete({ set, value, onChange, control, canCreate }: T
       {canCreate && (
         <div className="term-autocomplete__new">
           <label htmlFor={newId} className="field__label">
-            Or add a new term
+            {t("admin-editor-add-new-term")}
           </label>
           <input
             id={newId}
@@ -105,7 +112,7 @@ export function TermAutocomplete({ set, value, onChange, control, canCreate }: T
               setName("");
             }}
           >
-            Add term
+            {t("admin-editor-add-term")}
           </Button>
         </div>
       )}

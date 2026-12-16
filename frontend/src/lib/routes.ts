@@ -62,6 +62,8 @@ export const ACCOUNT_TWO_STEP_URL = "/admin/account/security/two-step";
 export const ACCOUNT_TWO_STEP_CONFIRM_URL = "/admin/account/security/two-step/confirm";
 export const ACCOUNT_TWO_STEP_CANCEL_URL = "/admin/account/security/two-step/cancel";
 export const ACCOUNT_RECOVERY_CODES_URL = "/admin/account/security/recovery-codes";
+/** Confirm it is you before a privileged change (`{ password, otp }`). */
+export const STEP_UP_URL = "/admin/account/step-up";
 export const MAIL_URL = "/admin/mail";
 export const MAIL_SUPPRESS_URL = "/admin/mail/suppress";
 export const MAIL_UNSUPPRESS_URL = "/admin/mail/unsuppress";
@@ -164,6 +166,23 @@ export const SCHEDULED_URL = "/admin/scheduled";
 export const SCHEDULED_SETTINGS_URL = "/admin/scheduled/settings";
 
 export const LANGUAGES_URL = "/admin/languages";
+/** The interface's wording: search messages and override them per language. */
+export const INTERFACE_URL = "/admin/interface";
+/** Configuration translation: the documents with translatable text, and one document side by side. */
+export const CONFIG_TRANSLATION_URL = "/admin/config-translation";
+
+/** The translation of configuration document `document` (or the list of documents) into `language`. */
+export function configTranslationUrl(document?: string, language?: string): string {
+  const params = new URLSearchParams();
+  if (language !== undefined && language !== "") {
+    params.set("language", language);
+  }
+  if (document !== undefined && document !== "") {
+    params.set("document", document);
+  }
+  const search = params.toString();
+  return search === "" ? CONFIG_TRANSLATION_URL : `${CONFIG_TRANSLATION_URL}?${search}`;
+}
 export const ACCOUNT_LANGUAGE_URL = "/admin/account/language";
 
 /** An item's translation overview: `/admin/content/{type}/{id}/translations`. */

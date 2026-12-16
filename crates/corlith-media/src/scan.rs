@@ -17,7 +17,7 @@ use std::fmt::Debug;
 use std::path::Path;
 
 use async_trait::async_trait;
-use corlith_core::{Error, HookBus, Result};
+use corlith_core::{Error, HookBus, Result, msg};
 use serde_json::{Value, json};
 
 /// The hook fired for every upload: payload `{"sha256", "mime", "size", "verdict": "clean"}`
@@ -54,10 +54,7 @@ pub trait Scanner: Send + Sync + Debug {
 }
 
 fn refused(reason: &str) -> Error {
-    Error::invalid(
-        "file",
-        format!("was refused by the content scanner: {reason}"),
-    )
+    Error::invalid("file", msg!("media-scan-refused", reason = reason))
 }
 
 /// Run the native scanner (if any) and the hook. `Ok(())` only if every one says clean.

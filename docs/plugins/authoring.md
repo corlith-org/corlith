@@ -71,9 +71,35 @@ Full reference: [manifest.md](manifest.md). The keys are:
   `description`, `restricted`.
 - `config` (`[config.<key>]`): `type` (`string`, `integer`, `number` or `boolean`),
   `title`, `description`, `required`, `default`.
+- `catalogues` (`[catalogues]`): interface catalogues by language, paths of `.ftl` files
+  among the package's assets: `catalogues = { en = "locales/en.ftl", fr = "locales/fr.ftl" }`.
+  See "Translating a package" below.
 
 Unknown keys are errors. Text must not contain control or bidirectional-override
 characters.
+
+## Translating a package
+
+A package translates its own texts with [Project Fluent](https://projectfluent.org)
+catalogues, one per language, declared in `[catalogues]` and shipped as assets. Every message
+id starts with `pkg-<id>-` (a package can never change Corlith's wording or another package's).
+Today the catalogues translate the titles and descriptions of the package's permissions:
+
+```ftl
+# assets/locales/fr.ftl of the package `digest`
+pkg-digest-permission-plugin-digest-view = Voir le résumé
+pkg-digest-permission-plugin-digest-view-description = Voir le résumé des contenus récents.
+```
+
+(`pkg-<id>-permission-<permission id>`, dots and underscores written as hyphens, and the same
+with `-description`.) Where a language has no message, the manifest's text is shown.
+
+Catalogues are untrusted text and are checked when the package is read and again when the
+running version's files are read: at most 128 KiB and 1,000 messages each, ids under the
+package's prefix, plain text only (no markup, no control, bidirectional-override or invisible
+formatting characters), only the `NUMBER` and `DATETIME` functions, references only to the
+package's own messages, no cycles, and bounded expansion. A package whose catalogue fails is
+refused. Messages are always shown as text.
 
 ## Capabilities
 

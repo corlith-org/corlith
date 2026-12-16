@@ -29,7 +29,7 @@ use std::time::Duration;
 
 use corlith_auth::Principal;
 use corlith_cache::{Computed, Tag};
-use corlith_core::{Error, MachineName, Result, ValidationErrors};
+use corlith_core::{Error, MachineName, Result, ValidationErrors, msg};
 use corlith_entity::{Direction, EntityQuery, SortKey};
 use corlith_theme::placements::{
     PLACEMENTS_DOCUMENT, PieceSpec, Placement, Placements, check_plugin_reply,
@@ -86,14 +86,20 @@ async fn check_references(ctx: &AppContext, placements: &Placements) -> Result<V
             if languages.language(&language.to_ascii_lowercase()).is_none() {
                 errors.add(
                     format!("{at}.conditions.languages"),
-                    format!("`{language}` is not one of the site's languages"),
+                    msg!(
+                        "kernel-themes-not-a-site-language",
+                        language = language.as_str()
+                    ),
                 );
             }
         }
         match &placement.piece {
             PieceSpec::Menu { menu } => {
                 if !menus.iter().any(|known| known == menu.as_str()) {
-                    errors.add(format!("{at}.menu"), format!("`{menu}` is not a menu"));
+                    errors.add(
+                        format!("{at}.menu"),
+                        msg!("kernel-themes-not-a-menu", menu = menu.as_str()),
+                    );
                 }
             }
             PieceSpec::Content { item } => {
@@ -106,10 +112,7 @@ async fn check_references(ctx: &AppContext, placements: &Placements) -> Result<V
                     Err(_) => false,
                 };
                 if !found {
-                    errors.add(
-                        format!("{at}.item"),
-                        "must name an item of the `block` type",
-                    );
+                    errors.add(format!("{at}.item"), msg!("kernel-themes-not-a-block"));
                 }
             }
             PieceSpec::Terms { set, .. } => {
@@ -119,7 +122,10 @@ async fn check_references(ctx: &AppContext, placements: &Placements) -> Result<V
                     .await
                     .is_err()
                 {
-                    errors.add(format!("{at}.set"), format!("`{set}` is not a term set"));
+                    errors.add(
+                        format!("{at}.set"),
+                        msg!("kernel-themes-not-a-term-set", set = set.as_str()),
+                    );
                 }
             }
             PieceSpec::Plugin { plugin, .. } => {
@@ -135,8 +141,10 @@ async fn check_references(ctx: &AppContext, placements: &Placements) -> Result<V
                 if !declares {
                     errors.add(
                         format!("{at}.plugin"),
-                        format!(
-                            "`{plugin}` is not an installed plugin that declares the hook `{hook}`"
+                        msg!(
+                            "kernel-themes-not-a-piece-plugin",
+                            plugin = plugin.as_str(),
+                            hook = hook.as_str()
                         ),
                     );
                 }
@@ -148,7 +156,7 @@ async fn check_references(ctx: &AppContext, placements: &Placements) -> Result<V
                 {
                     errors.add(
                         format!("{at}.listing"),
-                        format!("`{listing}` is not a listing"),
+                        msg!("kernel-themes-not-a-listing", listing = listing.as_str()),
                     );
                 }
             }
@@ -442,7 +450,7 @@ async fn listing_piece(
             "kind": "listing",
             "id": placement.id,
             "title": title(placement),
-            "listing": crate::listings::describe(&prepared, page.language, &languages),
+            "listing": crate::listings::describe(ctx, &prepared, page.language, &languages).await,
             "items": items,
             "displays": shown.trees,
             "markup": markup,
@@ -462,7 +470,12 @@ async fn compute(
     principal: &Principal,
     page: &PageContext<'_>,
 ) -> Result<(Map<String, Value>, bool)> {
-    let placements = stored(ctx).await?;
+    // Headings and text pieces in the page's language (configuration translation; the cache
+    // of pieces is keyed by the language).
+    let placements = ctx
+        .config_translations
+        .localized(Some(page.language), PLACEMENTS_DOCUMENT, stored(ctx).await?)
+        .await;
     let roles: Vec<String> = principal.roles.iter().cloned().collect();
     let mut zones: Map<String, Value> = Map::new();
     let mut shareable = true;

@@ -19,7 +19,7 @@
 use std::time::Duration;
 
 use corlith_auth::Confirmation;
-use corlith_core::Result;
+use corlith_core::{Message, Result, msg};
 use uuid::Uuid;
 
 use crate::context::AppContext;
@@ -36,6 +36,15 @@ pub enum StepUp {
     WrongPassword,
     /// Too many failures; try again after this long (at least a second).
     Throttled(Duration),
+}
+
+/// The message of a refused attempt: too many tries, again after `retry_after` (at least a
+/// second).
+pub fn throttled(retry_after: Duration) -> Message {
+    msg!(
+        "kernel-step-up-throttled",
+        seconds = retry_after.as_secs().max(1)
+    )
 }
 
 /// Check that `password` is the current password of active user `user`, under the step-up

@@ -5,11 +5,13 @@ import { CheckboxField, Field } from "../../../components/Field";
 import { NumberInput, TextInput } from "../../../components/inputs";
 import { PageHeader } from "../../../components/PageHeader";
 import { useAppForm } from "../../../hooks/useAppForm";
+import { useT } from "../../../hooks/useMessages";
 import { MACHINE_NAME_PATTERN, toMachineName } from "../../../lib/format";
 import { rolesUrl } from "../../../lib/routes";
 import type { RoleFormProps, RolePayload } from "../../../types/contract";
 
 export default function RoleForm({ role, can_set_admin }: RoleFormProps) {
+  const t = useT();
   const form = useAppForm<Required<RolePayload>>({
     name: role?.name ?? "",
     label: role?.label ?? "",
@@ -36,9 +38,9 @@ export default function RoleForm({ role, can_set_admin }: RoleFormProps) {
   const adminLocked = !can_set_admin || role?.locked === true;
   return (
     <>
-      <PageHeader title={role ? `Edit role ${role.label}` : "Add role"} />
+      <PageHeader title={role ? t("admin-people-role-edit", { label: role.label }) : t("admin-people-role-add")} />
       <form className="form" onSubmit={onSubmit}>
-        <Field id="label" label="Label" errors={form.error("label")} required>
+        <Field id="label" label={t("admin-people-role-label")} errors={form.error("label")} required>
           {(control) => (
             <TextInput
               {...control}
@@ -55,8 +57,8 @@ export default function RoleForm({ role, can_set_admin }: RoleFormProps) {
         </Field>
         <Field
           id="name"
-          label="Machine name"
-          description={role ? "The machine name cannot be changed." : "Lowercase letters, digits and underscores."}
+          label={t("admin-people-machine-name")}
+          description={role ? t("admin-people-machine-name-fixed") : t("admin-people-machine-name-hint")}
           errors={form.error("name")}
           required
         >
@@ -74,7 +76,7 @@ export default function RoleForm({ role, can_set_admin }: RoleFormProps) {
             />
           )}
         </Field>
-        <Field id="weight" label="Weight" description="Lower weights are listed first." errors={form.error("weight")}>
+        <Field id="weight" label={t("admin-people-weight")} description={t("admin-people-weight-hint")} errors={form.error("weight")}>
           {(control) => (
             <NumberInput
               {...control}
@@ -88,13 +90,13 @@ export default function RoleForm({ role, can_set_admin }: RoleFormProps) {
         </Field>
         <CheckboxField
           id="is_admin"
-          label="Administrator role"
+          label={t("admin-people-admin-role")}
           description={
             role?.locked
-              ? "Built-in roles keep their administrator setting."
+              ? t("admin-people-admin-locked")
               : can_set_admin
-                ? "Holds every permission, including restricted ones."
-                : "Only administrators can change this."
+                ? t("admin-people-admin-hint")
+                : t("admin-people-admin-only")
           }
           errors={form.error("is_admin")}
           checked={form.data.is_admin}
@@ -105,8 +107,8 @@ export default function RoleForm({ role, can_set_admin }: RoleFormProps) {
         />
         <CheckboxField
           id="two_step_required"
-          label="Require two-step sign-in"
-          description="Members must sign in with an authenticator app as well as their password; members without one set it up at their next sign-in."
+          label={t("admin-people-require-two-step")}
+          description={t("admin-people-require-two-step-hint")}
           errors={form.error("two_step_required")}
           checked={form.data.two_step_required}
           disabled={anonymous}
@@ -116,9 +118,9 @@ export default function RoleForm({ role, can_set_admin }: RoleFormProps) {
         />
         <div className="form__actions">
           <Button type="submit" variant="primary" disabled={form.processing}>
-            Save role
+            {t("admin-people-role-save")}
           </Button>
-          <Link href={rolesUrl()}>Cancel</Link>
+          <Link href={rolesUrl()}>{t("common-cancel")}</Link>
         </div>
       </form>
     </>

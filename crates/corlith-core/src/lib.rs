@@ -18,3 +18,6 @@ pub use machine_name::MachineName;
 pub use permission::{Permission, PermissionRegistry};
 pub use settings::{Environment, Settings};
 pub use validation::ValidationErrors;
+
+/// User-facing text: messages of the interface catalogue and plain text (see `corlith-i18n`).
+pub use corlith_i18n::{Arg, Message, Text, msg};

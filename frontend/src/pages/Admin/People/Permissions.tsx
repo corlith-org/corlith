@@ -6,6 +6,7 @@ import { FieldErrors } from "../../../components/Field";
 import { Checkbox } from "../../../components/inputs";
 import { PageHeader } from "../../../components/PageHeader";
 import { useAppForm } from "../../../hooks/useAppForm";
+import { useT } from "../../../hooks/useMessages";
 import { peopleUrl, rolesUrl } from "../../../lib/routes";
 import type { PermissionInfo, PermissionsPayload, PermissionsProps } from "../../../types/contract";
 
@@ -31,6 +32,7 @@ function reasonNotes(permissions: readonly PermissionInfo[]): Map<string, string
 }
 
 export default function Permissions({ roles, permissions, grants, confirm_restricted_roles }: PermissionsProps) {
+  const t = useT();
   const form = useAppForm<PermissionsPayload>({ grants });
   const [pending, setPending] = useState<string[]>([]);
   const notes = reasonNotes(permissions);
@@ -51,7 +53,7 @@ export default function Permissions({ roles, permissions, grants, confirm_restri
           (permission) =>
             permission.restricted && granted(role, permission.id) && !(grants[role] ?? []).includes(permission.id),
         )
-        .map((permission) => `${roleLabel(role)}: ${permission.title}`),
+        .map((permission) => t("admin-people-grant-label", { role: roleLabel(role), permission: permission.title })),
     );
   const send = (confirmRestricted: boolean) => {
     form.transform((data): PermissionsPayload => ({ grants: data.grants, confirm_restricted: confirmRestricted }));
@@ -69,9 +71,9 @@ export default function Permissions({ roles, permissions, grants, confirm_restri
   return (
     <>
       <PageHeader
-        title="Permissions"
-        description="Administrator roles have every permission. Restricted permissions give significant control over the site; grant them only to trusted roles."
-        actions={<ButtonLink href={rolesUrl()}>Roles</ButtonLink>}
+        title={t("admin-people-permissions")}
+        description={t("admin-people-permissions-description")}
+        actions={<ButtonLink href={rolesUrl()}>{t("admin-people-roles")}</ButtonLink>}
       />
       {notes.size > 0 && (
         <ul className="matrix__notes">
@@ -90,10 +92,10 @@ export default function Permissions({ roles, permissions, grants, confirm_restri
         ))}
         <div className="table-wrap">
           <table className="table matrix">
-            <caption className="visually-hidden">Permissions by role</caption>
+            <caption className="visually-hidden">{t("admin-people-permissions-by-role")}</caption>
             <thead>
               <tr>
-                <th scope="col">Permission</th>
+                <th scope="col">{t("admin-people-permission")}</th>
                 {roles.map((role) => (
                   <th key={role.name} scope="col">
                     {role.label}
@@ -112,7 +114,7 @@ export default function Permissions({ roles, permissions, grants, confirm_restri
                   <tr key={permission.id} className={permission.restricted ? "matrix__restricted" : undefined}>
                     <th scope="row">
                       <span className="matrix__title">{permission.title}</span>
-                      {permission.restricted && <Badge tone="warning">Restricted</Badge>}
+                      {permission.restricted && <Badge tone="warning">{t("admin-people-restricted")}</Badge>}
                       {permission.description && <span className="matrix__description">{permission.description}</span>}
                     </th>
                     {roles.map((role) => {
@@ -120,7 +122,7 @@ export default function Permissions({ roles, permissions, grants, confirm_restri
                       return (
                         <td key={role.name} className="matrix__cell">
                           <Checkbox
-                            aria-label={`${role.label}: ${permission.title}`}
+                            aria-label={t("admin-people-grant-label", { role: role.label, permission: permission.title })}
                             aria-describedby={reason === undefined ? undefined : notes.get(reason)}
                             title={reason}
                             checked={role.is_admin || (reason === undefined && granted(role.name, permission.id))}
@@ -140,21 +142,16 @@ export default function Permissions({ roles, permissions, grants, confirm_restri
         </div>
         <div className="form__actions">
           <Button type="submit" variant="primary" disabled={form.processing}>
-            Save permissions
+            {t("admin-people-save-permissions")}
           </Button>
         </div>
       </form>
       <ConfirmDialog
         open={pending.length > 0}
-        title="Grant restricted permissions to every signed-in user?"
+        title={t("admin-people-restricted-title")}
         tone="danger"
-        confirmLabel="Grant to everyone signed in"
-        message={
-          <>
-            Every account on this site, including any created later, will be able to:{" "}
-            {pending.join("; ")}. Grant restricted permissions to a dedicated role instead unless you are sure.
-          </>
-        }
+        confirmLabel={t("admin-people-restricted-confirm")}
+        message={t("admin-people-restricted-message", { list: pending.join("; ") })}
         onCancel={() => {
           setPending([]);
         }}

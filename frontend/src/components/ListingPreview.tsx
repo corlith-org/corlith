@@ -1,27 +1,28 @@
 import { useEffect, useRef, useState } from "react";
+import { useT } from "../hooks/useMessages";
+import { messageId } from "../lib/messages";
 import { LISTING_PREVIEW_URL } from "../lib/routes";
 import { StreamError, postJson } from "../lib/stream";
 import type { ListingDefinition, ListingPreview as Preview } from "../types/contract";
 import { PublishedBadge } from "./display";
-import { LISTING_TEXT } from "./ListingResults";
 
 /** How long the preview waits after the last change before it asks the server. */
 export const PREVIEW_DELAY_MS = 500;
 
 /** User-visible text of the preview, in one place. */
 export const PREVIEW_TEXT = {
-  heading: "Preview",
-  intro: "The first page as you would see it.",
-  loading: "Loading the preview…",
-  problems: "Fix these to see results:",
-  unavailable: (why: string) => `This listing shows nothing: ${why}.`,
-  failed: "The preview could not be loaded.",
-  none: "Nothing matches.",
-  more: "More results follow on later pages.",
-  checked: "No total is shown: access rules decide item by item.",
+  heading: messageId("admin-listings-preview-heading"),
+  intro: messageId("admin-listings-preview-intro"),
+  loading: messageId("admin-listings-preview-loading"),
+  problems: messageId("admin-listings-preview-problems"),
+  unavailable: messageId("admin-listings-preview-unavailable"),
+  failed: messageId("admin-listings-preview-failed"),
+  none: messageId("admin-listings-preview-none"),
+  more: messageId("admin-listings-preview-more"),
+  checked: messageId("admin-listings-preview-checked"),
 };
 
-type State = { state: "loading" } | { state: "shown"; preview: Preview } | { state: "failed"; message: string };
+type State = { state: "loading" } | { state: "shown"; preview: Preview } | { state: "failed"; message: string | null };
 
 function isPreview(value: unknown): value is Preview {
   return typeof value === "object" && value !== null && "problems" in value && "results" in value;
@@ -32,6 +33,7 @@ function isPreview(value: unknown): value is Preview {
  * last change (`POST /admin/listings/preview`). An answer to an earlier version is ignored.
  */
 export function ListingPreview({ listing }: { listing: ListingDefinition }) {
+  const t = useT();
   const [state, setState] = useState<State>({ state: "loading" });
   const latest = useRef(0);
   const body = JSON.stringify(listing);
@@ -45,13 +47,13 @@ export function ListingPreview({ listing }: { listing: ListingDefinition }) {
           if (request !== latest.current) {
             return;
           }
-          setState(isPreview(answer) ? { state: "shown", preview: answer } : { state: "failed", message: PREVIEW_TEXT.failed });
+          setState(isPreview(answer) ? { state: "shown", preview: answer } : { state: "failed", message: null });
         },
         (error: unknown) => {
           if (request !== latest.current) {
             return;
           }
-          setState({ state: "failed", message: error instanceof StreamError ? error.message : PREVIEW_TEXT.failed });
+          setState({ state: "failed", message: error instanceof StreamError ? error.message : null });
         },
       );
     }, PREVIEW_DELAY_MS);
@@ -61,8 +63,8 @@ export function ListingPreview({ listing }: { listing: ListingDefinition }) {
   }, [body]);
   return (
     <section className="card listing-preview" aria-labelledby="listing-preview">
-      <h2 id="listing-preview">{PREVIEW_TEXT.heading}</h2>
-      <p>{PREVIEW_TEXT.intro}</p>
+      <h2 id="listing-preview">{t(PREVIEW_TEXT.heading)}</h2>
+      <p>{t(PREVIEW_TEXT.intro)}</p>
       <div aria-live="polite">
         <PreviewBody state={state} />
       </div>
@@ -71,18 +73,19 @@ export function ListingPreview({ listing }: { listing: ListingDefinition }) {
 }
 
 function PreviewBody({ state }: { state: State }) {
+  const t = useT();
   if (state.state === "loading") {
-    return <p>{PREVIEW_TEXT.loading}</p>;
+    return <p>{t(PREVIEW_TEXT.loading)}</p>;
   }
   if (state.state === "failed") {
-    return <p>{state.message}</p>;
+    return <p>{state.message ?? t(PREVIEW_TEXT.failed)}</p>;
   }
   const { problems, unavailable, results } = state.preview;
   const entries = Object.entries(problems);
   if (entries.length > 0) {
     return (
       <>
-        <p>{PREVIEW_TEXT.problems}</p>
+        <p>{t(PREVIEW_TEXT.problems)}</p>
         <ul>
           {entries.map(([key, message]) => (
             <li key={key}>
@@ -94,15 +97,15 @@ function PreviewBody({ state }: { state: State }) {
     );
   }
   if (unavailable !== null) {
-    return <p>{PREVIEW_TEXT.unavailable(unavailable)}</p>;
+    return <p>{t(PREVIEW_TEXT.unavailable, { why: unavailable })}</p>;
   }
   if (results === null || results.items.length === 0) {
-    return <p>{PREVIEW_TEXT.none}</p>;
+    return <p>{t(PREVIEW_TEXT.none)}</p>;
   }
   return (
     <>
-      {results.total !== null && <p>{LISTING_TEXT.count(results.total)}</p>}
-      {results.checked && <p>{PREVIEW_TEXT.checked}</p>}
+      {results.total !== null && <p>{t("admin-listings-preview-count", { total: results.total })}</p>}
+      {results.checked && <p>{t(PREVIEW_TEXT.checked)}</p>}
       <ol>
         {results.items.map((item) => (
           <li key={item.id}>
@@ -110,7 +113,7 @@ function PreviewBody({ state }: { state: State }) {
           </li>
         ))}
       </ol>
-      {results.more && <p>{PREVIEW_TEXT.more}</p>}
+      {results.more && <p>{t(PREVIEW_TEXT.more)}</p>}
     </>
   );
 }

@@ -3,6 +3,7 @@ import { useAppForm, type AppForm } from "../hooks/useAppForm";
 import { useShared } from "../hooks/useShared";
 import { PLUGIN_KEY_REVOKE_URL } from "../lib/routes";
 import type { PublisherKey, RevokeKeyPayload } from "../types/contract";
+import { useT } from "../hooks/useMessages";
 import { Button } from "./Button";
 import { Dialog } from "./Dialog";
 import { Badge, Notice } from "./display";
@@ -18,10 +19,11 @@ export function parseKey(text: string): string | null {
 }
 
 function KeyState({ entry }: { entry: PublisherKey }) {
+  const t = useT();
   if (entry.revoked !== null) {
-    return <Badge tone="danger">Revoked</Badge>;
+    return <Badge tone="danger">{t("admin-plugins-key-revoked")}</Badge>;
   }
-  return entry.trusted ? <Badge tone="success">Trusted</Badge> : <Badge>Not trusted</Badge>;
+  return entry.trusted ? <Badge tone="success">{t("admin-plugins-key-trusted")}</Badge> : <Badge>{t("admin-plugins-key-not-trusted")}</Badge>;
 }
 
 const EMPTY: RevokeKeyPayload = { key: "", reason: "", password: "" };
@@ -38,42 +40,40 @@ function RevokeDialog({
   onCancel: () => void;
   onRevoke: () => void;
 }) {
+  const t = useT();
   return (
     <Dialog
       open={open}
-      title="Revoke this publisher key?"
+      title={t("admin-plugins-revoke-title")}
       onClose={onCancel}
       className="dialog--wide"
       footer={
         <>
-          <Button onClick={onCancel}>Cancel</Button>
+          <Button onClick={onCancel}>{t("common-cancel")}</Button>
           <Button
             variant="danger"
             disabled={form.processing || form.data.reason.trim() === "" || form.data.password === ""}
             onClick={onRevoke}
           >
-            Revoke permanently
+            {t("admin-plugins-revoke-confirm")}
           </Button>
         </>
       }
     >
-      <Notice level="warning" title="This cannot be undone">
+      <Notice level="warning" title={t("admin-plugins-revoke-warning-title")}>
         <ul>
-          <li>Nothing this key signed installs or runs on this site again.</li>
-          <li>Every plugin it signed stops now.</li>
-          <li>
-            Security-critical plugins it signed are held: their restrictions keep denying until you disable or uninstall
-            them.
-          </li>
+          <li>{t("admin-plugins-revoke-1")}</li>
+          <li>{t("admin-plugins-revoke-2")}</li>
+          <li>{t("admin-plugins-revoke-3")}</li>
         </ul>
       </Notice>
-      <Field id="revoke-key" label="Publisher key" errors={form.error("key")}>
+      <Field id="revoke-key" label={t("admin-plugins-revoke-key-label")} errors={form.error("key")}>
         {(control) => <input {...control} className="input publisher-key__hex" value={form.data.key} readOnly />}
       </Field>
       <Field
         id="revoke-reason"
-        label="Reason"
-        description="Recorded in the audit log and shown beside the key."
+        label={t("admin-plugins-reason-label")}
+        description={t("admin-plugins-revoke-reason-help")}
         errors={form.error("reason")}
         required
       >
@@ -89,8 +89,8 @@ function RevokeDialog({
       </Field>
       <Field
         id="revoke-password"
-        label="Your current password"
-        description="Revoking a key stops plugins site-wide; confirm it is you."
+        label={t("admin-plugins-password-label")}
+        description={t("admin-plugins-revoke-password-help")}
         errors={form.error("password")}
         required
       >
@@ -115,6 +115,7 @@ function RevokeDialog({
  * administrator may revoke a listed key, or any key by its hex digits.
  */
 export function PublisherKeys({ keys }: { keys: PublisherKey[] }) {
+  const t = useT();
   const { auth } = useShared();
   const form = useAppForm<RevokeKeyPayload>(EMPTY);
   const [open, setOpen] = useState(false);
@@ -150,13 +151,10 @@ export function PublisherKeys({ keys }: { keys: PublisherKey[] }) {
   };
   return (
     <section className="card publisher-keys" aria-labelledby="publisher-keys-heading">
-      <h2 id="publisher-keys-heading">Publisher keys</h2>
-      <p className="field__description">
-        Packages signed by a trusted key install as trusted. A revoked key is refused for good: nothing it signed installs
-        or runs.
-      </p>
+      <h2 id="publisher-keys-heading">{t("admin-plugins-keys-heading")}</h2>
+      <p className="field__description">{t("admin-plugins-keys-description")}</p>
       {keys.length === 0 ? (
-        <p className="empty-state">No publisher keys are trusted or revoked.</p>
+        <p className="empty-state">{t("admin-plugins-keys-empty")}</p>
       ) : (
         <ul className="publisher-keys__list">
           {keys.map((entry) => (
@@ -165,24 +163,24 @@ export function PublisherKeys({ keys }: { keys: PublisherKey[] }) {
                 <strong>{entry.fingerprint}</strong> <KeyState entry={entry} />
                 {auth.is_admin && entry.revoked === null && (
                   <Button
-                    aria-label={`Revoke key ${entry.fingerprint}`}
+                    aria-label={t("admin-plugins-key-revoke-aria", { fingerprint: entry.fingerprint })}
                     aria-haspopup="dialog"
                     variant="danger"
                     onClick={() => {
                       start(entry.key);
                     }}
                   >
-                    Revoke
+                    {t("admin-plugins-key-revoke")}
                   </Button>
                 )}
               </div>
               <code className="publisher-key__hex">{entry.key}</code>
               {entry.trusted && (
                 <p className="plugin__meta">
-                  {entry.scope === null ? "Trusted for any plugin." : `Trusted for plugins: ${entry.scope}.`}
+                  {entry.scope === null ? t("admin-plugins-key-scope-any") : t("admin-plugins-key-scope", { scope: entry.scope })}
                 </p>
               )}
-              {entry.revoked !== null && <p className="plugin__meta">Revoked: {entry.revoked}</p>}
+              {entry.revoked !== null && <p className="plugin__meta">{t("admin-plugins-key-revoked-reason", { reason: entry.revoked })}</p>}
             </li>
           ))}
         </ul>
@@ -190,12 +188,12 @@ export function PublisherKeys({ keys }: { keys: PublisherKey[] }) {
       {auth.is_admin && (
         <>
           <form className="form" onSubmit={onSubmit} aria-labelledby="revoke-any-heading">
-            <h3 id="revoke-any-heading">Revoke a key</h3>
+            <h3 id="revoke-any-heading">{t("admin-plugins-key-revoke-any")}</h3>
             <Field
               id="revoke-hex"
-              label="Key to revoke"
-              description="The publisher's public key: 64 hexadecimal digits. It need not be listed above."
-              errors={hex.trim() !== "" && typed === null ? ["Enter 64 hexadecimal digits."] : []}
+              label={t("admin-plugins-key-hex-label")}
+              description={t("admin-plugins-key-hex-help")}
+              errors={hex.trim() !== "" && typed === null ? [t("admin-plugins-key-hex-invalid")] : []}
             >
               {(control) => (
                 <TextInput
@@ -210,7 +208,7 @@ export function PublisherKeys({ keys }: { keys: PublisherKey[] }) {
             </Field>
             <div className="form__actions">
               <Button type="submit" variant="danger" aria-haspopup="dialog" disabled={typed === null}>
-                Revoke this key
+                {t("admin-plugins-key-revoke-this")}
               </Button>
             </div>
           </form>

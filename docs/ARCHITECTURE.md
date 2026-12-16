@@ -119,6 +119,9 @@ Outside the Cargo workspace: `sdk/` (guest-side plugin SDK, targets `wasm32-wasi
 | **current version**, **pending version**, **latest version** | The row of an item (what every reader shows); a newer revision waiting in a stage that is not live while a published item stays public; the pending version when there is one, else the current one. |
 | **live version** | The current version of a published item; a move of it (such as retiring) leaves a pending version as it is. |
 | **review queue** | *Awaiting review*: the items whose latest version waits in a stage the account may move it out of, and may see. |
+| **catalogue**, **message** | A Project Fluent file of the interface's wording for one language and scope (`server`, `public`, `admin`), and one entry of it: an id (`admin-content-saved`) and its text with placeholders (`{ $title }`). Packages ship catalogues of their own (`pkg-<id>-…`). |
+| **override** | A site's own wording of one message in one language (configuration `interface.overrides.<language>`). |
+| **overlay** | The translation of one configuration document's text members into one language (configuration `config_translation.<language>.<document>`), applied when the document is read for display. |
 | **pending sign-in** | What a correct password leaves in the browser's session of an account that still owes a second step: the account, its credential epoch, what is needed, when it started. Not a session of the account; it grants nothing and expires after ten minutes. |
 
 ## Extension model
@@ -298,6 +301,24 @@ tables (`two_step_methods`, `two_step_recovery_codes`, `two_step_enrolment_codes
   second step is audited `user.two_step.failed` and counted over a day: the account is mailed at
   three, and after ten in a day its authenticator's codes are no longer checked — only a
   recovery code signs it in until the day has passed (F8). Reaching that needs the password.
+- **Step-up for privileged changes** (sixteenth review G4): creating and changing accounts
+  (roles, email, password, status), role and grant changes and API tokens made through a signed-in
+  session need that session to have confirmed it is its account within `STEP_UP_WINDOW` (ten
+  minutes: `POST /admin/account/step-up`, the password and, while an authenticator is in force, a
+  code of it, under the step-up and second-step budgets); `governance::require_step_up` refuses
+  them otherwise (keyed `step_up`; the admin asks in a dialog). Plugin approvals, enabling and
+  settings and configuration imports ask for the password themselves and take the second factor
+  from that window. The command line and code acting without a session need none. Confirming a
+  new authenticator is throttled like a second step and the setup is void after five wrong
+  codes (G11); a limited actor changing the address or password of an account that must still
+  enrol needs `user.two_step.reset`, and an address change voids the enrolment codes (G10);
+  deleting a marked role an administrator holds needs full authority (G9); mailed enrolment
+  codes are erased from the job once delivered (G22). Interface overrides
+  (`interface.overrides.*`) and configuration-translation overlays (`config_translation.*`)
+  are saved like the rest of the configuration — through the authority gate, by holders of
+  their restricted permissions, without a step-up: they change wording, not who may do what,
+  and granting their permissions already needs one; imported, they are under the import's
+  password and second factor.
 - **Changes** to one's own authenticator need the password again and, while one is in force, a
   current code of it or a recovery code (step-up, F10); confirming a new one needs the password
   as well as its code, and the binding the browser that started it keeps (F4: a copied session
@@ -1203,7 +1224,17 @@ frontend's `Composer` are the editor.
   covered once. Changes go through the authority gate (audited `stage_set.update|delete`); a
   newly covered bundle's items are **settled** into the set in the change's transaction
   (published ones into the first live stage, others into the starting stage; no published state
-  changes); a removed move's grants are retired. Move permissions (`stage_move.<set>.<move>`,
+  changes); a removed move's grants are retired, and so are those of a move whose meaning
+  changed (the stages it starts from, its target or the target's liveness, the own-work rule,
+  the note requirement: new semantics need a new grant; sixteenth review G14). A move into a
+  live stage is publishing authority: its permission is restricted. A bundle rename carries the
+  sets that cover it — every configuration schema says what its documents name
+  (`ConfigSchema::rename_bundle`, required), and the rename rewrites them in its transaction
+  (sixteenth review G1), carrying the configuration-translation overlays of every document it
+  moves or that names the bundle (renamed with it, their texts keyed as the rewritten document
+  keys the same locations); a stage set's overlay holds labels only, so it never changes what a
+  move means (G14 sees the stored set); an item with a pending version whose type no set covers is never saved
+  as unstaged (fail closed). Move permissions (`stage_move.<set>.<move>`,
   provider `stage_moves`) are declared from the stored sets at start, after each change and
   whenever the sets are read (another instance's change reaches a process when its cached sets
   expire with the authority tag; not under the gate's lock: open item).
@@ -1218,7 +1249,12 @@ frontend's `Composer` are the editor.
   at the depth they were issued at, so a hook's nested save never inherits one. So no path
   publishes or unpublishes without a move: the content form, autosave and preview (drafts are
   never written), the web API, `EntityAccess::update`/`update_many`/`revert`, translations, a
-  plugin's host write, a `presave` reply, a nested save, a schedule.
+  plugin's host write, a `presave` reply, a nested save, a schedule. Without a ticket nothing
+  changes the title or fields of an item whose row is live (a delete's removal of references to
+  what it deletes excepted): a plugin's host write of such an item is saved as a pending version
+  in the starting stage, like any change, and a promotion that would undo a change made to the
+  row since the pending version was saved is a conflict until the version is saved again
+  (sixteenth review G5).
 - **Saves and moves** (`stages::items`, on `EntityAccess`). A save acts on the latest version
   (`expected_revision` is the latest revision; `published` is not read): without a move it stays
   in its stage — a published item's first edit begins a pending version in the starting stage;
@@ -1251,8 +1287,17 @@ frontend's `Composer` are the editor.
   move of the live version. Setting one needs that move to be one the scheduler may make then;
   running it makes the move as the account is **then** (permission, starting stage, own-work
   rule, all checked again, like a move by hand); the schedule binds to the latest revision.
+- **What a pending version names counts** (sixteenth review G3, G15): its references are indexed
+  apart (`entity_pending_references`), so `restrict`, `set_null` and `cascade` deletes refuse to
+  remove an item a pending version names; its files are in use by the item from the pending save
+  (`entity.pending_saved`, an in-process notification no plugin may subscribe to), so they stay
+  permanent, pass the writer rule for whoever moves the version, and are released when the
+  version is promoted or replaced. **Item settings** (manual alias, page metadata, menu place) of
+  a published staged item change only in a save that publishes it (sixteenth review G2,
+  `paths::check_held`). Past `MAX_WALK` revisions the pending chain hides every revision but the
+  current one (G13).
 - **Not done** (open items): a stage criterion in the listing builder, list members' `stage` in
-  the web API's lists, file usage of files only a pending version names, stage sets for entity
+  the web API's lists, holding item settings with a pending version, stage sets for entity
   types other than `content`.
 
 ## Languages and translations
@@ -1379,9 +1424,114 @@ reserved name; `corlith-entity`'s `translation_of`; admin `Admin/Languages/Index
   whether it is outdated (an original's title or per-language values changed: `entity.updated`);
   a translator's save marks it current unless they keep it marked. The state is a hint for
   translators, never an access decision.
-- **Not done** (open items): interface translation (message catalogues), translated
-  configuration (label overlays), language parameters in the web API, working copies of a
-  translation not yet saved, translating menu link titles.
+- **Not done** (open items): language parameters in the web API, working copies of a
+  translation not yet saved.
+
+### Configuration translation (`corlith_entity::config_translation`, `corlith_kernel::language::configuration`)
+
+*Written, awaiting independent verification.* Human-readable text inside configuration is
+translated per language without copying the configuration.
+
+- **Schemas mark text.** `ConfigSchema::translatable(name, data)` lists a document's text
+  members: a stable key made of machine names (`fields.body.label`, `links.<id>.title`, never an
+  array index), its JSON pointer, a length bound and a kind (`Line`, `Lines`, or `Formatted`:
+  only its `value` is translated, its format kept). Marked: content types and term sets (label,
+  description, field labels and descriptions), menus (label, link titles at any depth), listings
+  (label, description, empty text, page title and description, visitor filter, choice and sort
+  labels), placements (piece titles, and the text of `text` pieces), stage sets (label,
+  description, stage and move labels), presentations and entry forms (label, section labels,
+  entry-form help texts) and the site name.
+- **Overlays are configuration**: `config_translation.<language key>.<original>` holding
+  `{ "texts": { key: text } }`, exported and imported with the rest and checked on save and on
+  import by one function (`ConfigStore::overlay_problems`): only keys the original's schema marks,
+  bounded, no control, bidirectional-control or invisible formatting character, no line break in
+  a one-line member. An overlay for the site language is refused.
+- **Applied at read time by one function** (`config_translation::apply`), behind
+  `ConfigStore::get_in`/`get_as_in`/`list_in` (one query reads the original and its overlay),
+  `BundleStore::get_in` and the kernel's `ConfigTranslations` (`ctx.config_translations`: cached
+  per overlay, tagged with it; `shown` follows the request's language). It writes only at marked
+  locations, only over a string (or a formatted member's `value`), never adds or removes, and
+  checks each text again (a stored overlay that fails is ignored). Readers that **display**
+  configuration go through it (shared `site.name` and page metadata, menus, placements and
+  pieces, listings and their feeds, render trees and entry forms, stage labels and the review
+  queue); readers that edit or decide behaviour read originals, so a translation can change text
+  only — never an address, a permission, a field type, a criterion or a URL.
+- **Who.** Per language, the restricted `language.<key>.translate_configuration`, declared and
+  retired with the per-language translate permissions. Saving goes through the authority gate
+  (audited `config.translation.update`); formatted members need the format's use permission. In
+  export and import each language's overlays belong to holders of that language's permission.
+- **Caches** that hold configuration text are keyed by language (pieces, menus, listing pages and
+  feeds, page cache) and invalidated by the overlay's tag.
+- **Admin.** `Admin/ConfigTranslation/Index` and `Edit` (`/admin/config-translation`) show each
+  member beside its translation (`lang`/`dir` on both, bounded inputs); configuration pages link
+  to it ("Translate").
+- **Not covered** (open items): text format labels, presenter and input settings text, admin
+  lists of content type labels, mail texts (not configuration).
+
+### Interface translation (`corlith-i18n`, `corlith_kernel::language::interface`)
+
+*Written, awaiting independent verification.* Every user-facing string Corlith produces is a
+message of a [Project Fluent](https://projectfluent.org) catalogue.
+
+- **Catalogues** are `crates/corlith-i18n/catalogues/<language>/<scope>/<area>.ftl`, embedded at
+  build time. Scopes: `server` (formatted by Rust only: validation, flash messages, permissions,
+  menus, mail), `public` (public and sign-in pages) and `admin`; the admin's browser catalogue
+  holds the public messages too, the public one never the admin's. English is complete; French is
+  a complete, unreviewed machine translation (each file says so in its first line). Message ids
+  are kebab-case, prefixed by area (`admin-content-…`, `site-…`, `auth-…`, `ui-…`, `common-…`);
+  `pkg-` is reserved for packages. Messages are text, never markup.
+- **Checks** (`corlith_i18n::catalogue`), the same for the framework's files (in its tests),
+  packages' catalogues and the site's overrides, treating each as hostile input: size, and brace
+  nesting counted on the raw text before the parser sees it; no junk, unique ids, a package's
+  ids under `pkg-<id>-`; text and string literals hold no tag-like `<…`, no character reference,
+  no control, bidirectional embedding/override/isolate or invisible formatting character (joiners
+  and directional marks are allowed); only `NUMBER` and `DATETIME` with allowed options; bounded
+  placeables per pattern; references that resolve to a scope the referrer may see, no cycle, and
+  no message whose expansion through references exceeds a size or depth bound (the "billion
+  laughs" of nested references). The formatters keep their own budgets as well (fluent-bundle's
+  placeable limit; the browser's 100 placeables and depth 10).
+- **Server side.** `Message` (an id and arguments: text, numbers, times) and `Text` (a message
+  or plain text, which dereferences to its English wording) are re-exported by `corlith-core`;
+  `msg!("id", name = value)` builds one. `ValidationErrors`, `Error::invalid`, flash messages,
+  permission titles and descriptions and admin menu labels are `Text`. **A `Text` serialises in
+  the language of the request the task serves** (`corlith_i18n::current`, set by language
+  resolution together with `translation::current`), so handlers pass messages, never languages;
+  flash messages and flashed validation errors are kept in the session as messages
+  (`corlith_i18n::stored`) and shown in the language of the page that shows them. The formatter
+  is `fluent-bundle` (concurrent bundles per language: the language's catalogues, packages' and
+  overrides, then English's), with a number formatter and a `DATETIME` function that follow a
+  small table of conventions (separators, month names, date order; others the international way).
+  Placeables are isolated (FSI/PDI) in right-to-left languages only.
+- **Browser side.** The server compiles each language and scope into a compact JSON catalogue
+  (`corlith_i18n::compile`: patterns as text and a few expression kinds) that
+  `frontend/src/lib/messages.ts` evaluates — selectors and plurals with `Intl.PluralRules`,
+  `NUMBER`/`DATETIME` with `Intl` — instead of shipping a Fluent parser and runtime (a few hundred
+  bytes against several KB of `@fluent/bundle`). Components use `useT()`; ids are literals in
+  `t("…")` or `messageId("…")`. The catalogue is a content-addressed asset,
+  `/interface/<language>/<public|admin>.<hash>.json`, served outside the session (cached for a
+  year when the hash is current, `no-store` otherwise), named by the page head
+  (`<link rel="preload" as="fetch" data-messages>`) and fetched before the app mounts; nothing
+  is added to page props. The render service is sent the same catalogue with the page
+  (`catalogue`, `catalogueHash`), so the server's markup and the browser's agree. **The page's
+  Inertia version is `<assets>~<catalogue hash>`**: a visit to a page with another catalogue
+  (another language, admin and public, a changed override) is a full page load, so a page is
+  never shown with the wrong catalogue. Dates in components follow the page's language
+  (`<Time>`, `formatDate(…, lang)`).
+- **Packages** declare catalogues per language; they are checked on install and their messages
+  (`pkg-<id>-…`) join the server's and the admin's catalogues (`InterfaceService::set_packages`).
+- **Overrides** are configuration, `interface.overrides.<language key>` (`{ messages: { id: text } }`),
+  changed only through the authority gate by holders of the restricted `interface.override`
+  (audited `interface.overrides.update`), exported and imported with the same checks
+  (`OverridesSchema`): the id must exist in English, the text is a Fluent pattern using only that
+  message's variables, no references, the same character and markup rules. The admin's
+  `Admin/Interface/Index` searches every message by id and wording per language and shows
+  invisible characters written out (`⟨U+200F⟩`).
+- **Checks in the build.** `corlith-i18n`'s tests fail when a framework catalogue fails its
+  checks, when an id used in Rust (`msg!`) or the frontend is missing from English, or when
+  another language has ids English lacks, and print the ids each language has not translated
+  yet; `frontend/src/i18n.test.ts` checks ids again and that public pages use public ids only;
+  the ESLint rule `corlith/no-literal-text` refuses literal text in JSX and text props
+  (`UNCONVERTED_FILES` lists files not converted yet: none).
 
 ## Themes, zones and placements (`corlith-theme`)
 
@@ -1773,7 +1923,7 @@ Guides: [guide/site-builders.md](guide/site-builders.md#search),
   searched type (`EntityQuery::rows_at`: an entry written for an older revision matches nothing)
   that runs through `EntityAccess::query` — role permissions and every `restrict_query` handler,
   in the database; translations only where their original passes them too — newest changes
-  first, at most 500 rows per type; each row then goes through `EntityAccess::allows` (the access
+  first, at most `MAX_SCANNED` (300) rows for the whole search (sixteenth review G7); each row then goes through `EntityAccess::allows` (the access
   hooks, deny wins; a translation only where its original is visible). In a language, rows are
   the originals written in it (and, for the site language, those written before languages) and
   translations into it, so a row is a result only as the version the searcher is shown there.
@@ -1788,7 +1938,11 @@ Guides: [guide/site-builders.md](guide/site-builders.md#search),
 - **Input and cost.** Terms are letters and digits only, rendered into each database's syntax by
   the index and bound as one value; the SQL text is static (`frag`). Each search with terms takes
   from a per-process budget (`SearchService::admit`: 30 a minute per client address, 60 per
-  signed-in account); the page answers 429, the API `rate_limited`.
+  signed-in account), and while access hooks decide what a searched type shows, anonymous
+  searches together take from a share of their own (20 a minute; G7), so they never spend a
+  plugin access module's whole anonymous budget; the page answers 429, the API `rate_limited`.
+  Symbols Unicode counts as letters (enclosed letters, U+1F100–U+1F1FF) are not part of words
+  (G17).
 - **Pages.** `Site/Search` is built through `PageCache::render` for visitors who are not signed
   in, keyed by the canonical terms, the page and the language (and the decision epoch), tagged
   with the settings, the searched types' lists, the results and the authority tag; addresses and
@@ -1816,13 +1970,20 @@ reserved name; admin `Admin/Events/*`).
   this way.
 - **Nothing secret is stored.** Every string is redacted before it is written: control and
   invisible formatting characters removed; values named like credentials, tokens, keys,
-  sessions, cookies or signatures (`name=value`, `name: value`, `Bearer …`), a URL's user and
-  password, mail addresses and long opaque strings replaced; bounded (a message 1000 characters,
+  sessions, cookies or signatures, whatever separates name and value (`name=value`,
+  `name: value`, `"name":"value"`, quoted values, `Bearer …`), a URL's user and password and
+  `user:password@host`, mail addresses, long opaque strings, short ones mixing character classes,
+  recovery and enrolment code shapes and six-digit numbers replaced (G18); bounded (a message 1000 characters,
   16 details of 500). Request bodies are never recorded. The frontend renders every stored
   string as text.
-- **Bounded.** At most 30 records per source and code and 600 in all per minute and process; what
-  is held back is counted into one summary record. The hourly `events.prune` keeps at most 10 000
-  records, none older than 30 days.
+- **Bounded, and a flood displaces only itself** (sixteenth review G6). The capture queue holds
+  errors apart from warnings and at most 50 records per origin (source, code, call site); what it
+  drops is counted per origin. At most 30 records per source, code and call site, 600 warnings and
+  300 errors in all per minute and process; what is held back is counted into one summary
+  record. The hourly `events.prune` keeps at most 10 000 records per source, none older than 30
+  days.
+- **Not the security record.** Visitors can make some sources say a lot; the audit log (and the
+  process's own log output) is what an investigation relies on.
 - **Who.** The events page needs the restricted `events.view`. Authority changes stay the audit
   log's (hash-chained, `audit.view`); the events page links to it and copies nothing of it.
 

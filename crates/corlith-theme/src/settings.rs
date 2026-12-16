@@ -9,7 +9,7 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
-use corlith_core::{MachineName, ValidationErrors};
+use corlith_core::{MachineName, Text, ValidationErrors, msg};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -82,7 +82,7 @@ pub fn contrast(a: &str, b: &str) -> Option<f64> {
 }
 
 /// Each text pair of `tokens` below [`MIN_TEXT_CONTRAST`], as a sentence.
-pub fn contrast_problems(tokens: &Tokens) -> Vec<String> {
+pub fn contrast_problems(tokens: &Tokens) -> Vec<Text> {
     let mut problems = Vec::new();
     for (front, back) in TEXT_PAIRS {
         let (Some(fg), Some(bg)) = (tokens.get(front), tokens.get(back)) else {
@@ -91,10 +91,16 @@ pub fn contrast_problems(tokens: &Tokens) -> Vec<String> {
         if let Some(ratio) = contrast(fg, bg)
             && ratio < MIN_TEXT_CONTRAST
         {
-            problems.push(format!(
-                "`{front}` on `{back}` has a contrast of {:.2}:1; WCAG AA needs at least {MIN_TEXT_CONTRAST}:1",
-                (ratio * 100.0).floor() / 100.0
-            ));
+            problems.push(
+                msg!(
+                    "theme-contrast-text",
+                    front = *front,
+                    back = *back,
+                    ratio = format!("{:.2}", (ratio * 100.0).floor() / 100.0),
+                    min = MIN_TEXT_CONTRAST.to_string()
+                )
+                .into(),
+            );
         }
     }
     for (front, back) in NON_TEXT_PAIRS {
@@ -104,10 +110,16 @@ pub fn contrast_problems(tokens: &Tokens) -> Vec<String> {
         if let Some(ratio) = contrast(fg, bg)
             && ratio < MIN_NON_TEXT_CONTRAST
         {
-            problems.push(format!(
-                "`{front}` on `{back}` has a contrast of {:.2}:1; the focus ring needs at least {MIN_NON_TEXT_CONTRAST}:1",
-                (ratio * 100.0).floor() / 100.0
-            ));
+            problems.push(
+                msg!(
+                    "theme-contrast-focus",
+                    front = *front,
+                    back = *back,
+                    ratio = format!("{:.2}", (ratio * 100.0).floor() / 100.0),
+                    min = MIN_NON_TEXT_CONTRAST.to_string()
+                )
+                .into(),
+            );
         }
     }
     problems
@@ -122,40 +134,34 @@ impl ThemeSettings {
         for (name, value) in &self.tokens {
             if COLOUR_TOKENS.contains(&name.as_str()) {
                 if !is_colour(value) {
-                    errors.add(
-                        format!("tokens.{name}"),
-                        "must be a colour written #rrggbb in lower case",
-                    );
+                    errors.add(format!("tokens.{name}"), msg!("theme-colour-form"));
                 }
             } else if FONT_TOKENS.contains(&name.as_str()) {
                 if !fonts.iter().any(|font| font == value) {
                     errors.add(
                         format!("tokens.{name}"),
-                        format!("must be one of: {}", fonts.join(", ")),
+                        msg!("theme-font-one-of", fonts = fonts.join(", ")),
                     );
                 }
             } else {
-                errors.add(format!("tokens.{name}"), "is not a setting of this theme");
+                errors.add(format!("tokens.{name}"), msg!("theme-not-a-setting"));
             }
         }
         for (name, value) in &self.options {
             match spec.options.get(name) {
                 Some(option) if option.accepts(value) => {}
                 Some(_) => {
-                    errors.add(
-                        format!("options.{name}"),
-                        "is not one of the option's values",
-                    );
+                    errors.add(format!("options.{name}"), msg!("theme-not-an-option-value"));
                 }
                 None => {
-                    errors.add(format!("options.{name}"), "is not an option of this theme");
+                    errors.add(format!("options.{name}"), msg!("theme-not-an-option"));
                 }
             }
         }
         if let Some(logo) = &self.logo
             && !is_uuid(logo)
         {
-            errors.add("logo", "must name a file of the media library");
+            errors.add("logo", msg!("theme-logo"));
         }
         if errors.is_empty() {
             for problem in contrast_problems(&self.applied_tokens(spec)) {

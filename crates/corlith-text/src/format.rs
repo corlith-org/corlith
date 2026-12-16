@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use corlith_core::MachineName;
+use corlith_core::{MachineName, msg};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -46,7 +46,7 @@ pub struct TextFormat {
 }
 
 fn name(value: &str) -> Result<MachineName, TextError> {
-    MachineName::new(value).map_err(|error| TextError::InvalidFormat(error.to_string()))
+    MachineName::new(value).map_err(TextError::invalid_format)
 }
 
 impl TextFormat {
@@ -139,24 +139,19 @@ impl TextFormat {
     pub fn validate(&self) -> Result<(), TextError> {
         let label = self.label.trim();
         if label.is_empty() || label.chars().count() > 128 {
-            return Err(TextError::InvalidFormat(
-                "label must be 1 to 128 characters".into(),
-            ));
+            return Err(TextError::InvalidFormat(msg!("text-format-label")));
         }
         if self.version == 0 {
-            return Err(TextError::InvalidFormat(
-                "version must be at least 1".into(),
-            ));
+            return Err(TextError::InvalidFormat(msg!("text-format-version")));
         }
         if self.filters.len() > MAX_FILTERS {
-            return Err(TextError::InvalidFormat(format!(
-                "at most {MAX_FILTERS} filters"
+            return Err(TextError::InvalidFormat(msg!(
+                "text-format-filters-count",
+                max = MAX_FILTERS
             )));
         }
         if self.filters.contains(&FilterConfig::HeadingIds) && !self.policy.heading_ids {
-            return Err(TextError::InvalidFormat(
-                "the heading_ids filter needs policy.heading_ids".into(),
-            ));
+            return Err(TextError::InvalidFormat(msg!("text-format-heading-ids")));
         }
         self.policy.validate()?;
         self.limits.validate()
@@ -302,8 +297,7 @@ fn cache_key(format: &TextFormat, stages: &[Arc<dyn Filter>]) -> Result<String, 
     let mut digest = Sha256::new();
     digest.update(RENDERER_REVISION.as_bytes());
     digest.update([0]);
-    let config =
-        serde_json::to_vec(format).map_err(|error| TextError::InvalidFormat(error.to_string()))?;
+    let config = serde_json::to_vec(format).map_err(TextError::invalid_format)?;
     digest.update(&config);
     for stage in stages {
         digest.update([0]);

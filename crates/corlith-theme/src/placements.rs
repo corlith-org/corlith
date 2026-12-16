@@ -11,7 +11,7 @@
 
 use std::collections::BTreeSet;
 
-use corlith_core::{MachineName, ValidationErrors};
+use corlith_core::{MachineName, ValidationErrors, msg};
 use serde::{Deserialize, Serialize};
 
 use crate::vocabulary::{PageKind, Zone};
@@ -240,17 +240,14 @@ impl Conditions {
 
 fn plain(errors: &mut ValidationErrors, field: &str, value: &str, max: usize, multiline: bool) {
     if value.chars().count() > max {
-        errors.add(field, format!("must be at most {max} characters"));
+        errors.add(field, msg!("theme-plain-too-long", max = max));
     }
     if value.chars().any(|c| {
         (c.is_control() && !(multiline && c == '\n'))
             || ('\u{202a}'..='\u{202e}').contains(&c)
             || ('\u{2066}'..='\u{2069}').contains(&c)
     }) {
-        errors.add(
-            field,
-            "must not contain control or bidirectional-override characters",
-        );
+        errors.add(field, msg!("theme-bidi-characters"));
     }
 }
 
@@ -267,7 +264,10 @@ impl Placements {
     pub fn check(&self) -> ValidationErrors {
         let mut errors = ValidationErrors::new();
         if self.placements.len() > MAX_PLACEMENTS {
-            errors.add("placements", format!("at most {MAX_PLACEMENTS} placements"));
+            errors.add(
+                "placements",
+                msg!("theme-placements-count", max = MAX_PLACEMENTS),
+            );
         }
         let mut ids = BTreeSet::new();
         for placement in &self.placements {
@@ -275,15 +275,12 @@ impl Placements {
             if !is_placement_id(&placement.id) {
                 errors.add(
                     "placements",
-                    format!(
-                        "`{}` is not a placement id ([a-z0-9_-], 1 to 32)",
-                        placement.id
-                    ),
+                    msg!("theme-placement-id", id = placement.id.as_str()),
                 );
                 continue;
             }
             if !ids.insert(placement.id.as_str()) {
-                errors.add(&at, "is used twice");
+                errors.add(&at, msg!("theme-used-twice"));
             }
             plain(
                 &mut errors,
@@ -295,7 +292,7 @@ impl Placements {
             match &placement.piece {
                 PieceSpec::Text { text } => {
                     if text.trim().is_empty() {
-                        errors.add(format!("{at}.text"), "must not be empty");
+                        errors.add(format!("{at}.text"), msg!("theme-must-not-be-empty"));
                     }
                     plain(
                         &mut errors,
@@ -307,19 +304,22 @@ impl Placements {
                 }
                 PieceSpec::Content { item } => {
                     if !is_uuid(item) {
-                        errors.add(format!("{at}.item"), "must name an item");
+                        errors.add(format!("{at}.item"), msg!("theme-must-name-item"));
                     }
                 }
                 PieceSpec::Terms { limit, .. } => {
                     if !(1..=MAX_TERMS).contains(limit) {
-                        errors.add(format!("{at}.limit"), format!("must be 1 to {MAX_TERMS}"));
+                        errors.add(
+                            format!("{at}.limit"),
+                            msg!("theme-limit-range", max = MAX_TERMS),
+                        );
                     }
                 }
                 PieceSpec::Listing { limit, .. } => {
                     if !(1..=MAX_LISTING_ITEMS).contains(limit) {
                         errors.add(
                             format!("{at}.limit"),
-                            format!("must be 1 to {MAX_LISTING_ITEMS}"),
+                            msg!("theme-limit-range", max = MAX_LISTING_ITEMS),
                         );
                     }
                 }
@@ -339,7 +339,7 @@ impl Placements {
                 if length > MAX_CONDITIONS {
                     errors.add(
                         format!("{at}.conditions.{name}"),
-                        format!("at most {MAX_CONDITIONS}"),
+                        msg!("theme-conditions-count", max = MAX_CONDITIONS),
                     );
                 }
             }
@@ -347,21 +347,21 @@ impl Placements {
                 if !is_path_pattern(pattern) {
                     errors.add(
                         format!("{at}.conditions.paths"),
-                        format!("`{pattern}` is not a path pattern (`/about`, `/blog/*`)"),
+                        msg!("theme-path-pattern", pattern = pattern.as_str()),
                     );
                 }
             }
             if conditions.exclude_paths && conditions.paths.is_empty() {
                 errors.add(
                     format!("{at}.conditions.paths"),
-                    "name the paths to leave out",
+                    msg!("theme-exclude-needs-paths"),
                 );
             }
             for language in &conditions.languages {
                 if !is_language(language) {
                     errors.add(
                         format!("{at}.conditions.languages"),
-                        format!("`{language}` is not a language tag"),
+                        msg!("theme-language-tag", language = language.as_str()),
                     );
                 }
             }

@@ -22,7 +22,7 @@ use std::time::Duration;
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use chrono::{DateTime, TimeDelta, Utc};
-use corlith_core::{Error, Result};
+use corlith_core::{Error, Result, msg};
 use hmac::{Hmac, KeyInit, Mac};
 use sha2::Sha256;
 
@@ -152,7 +152,7 @@ impl UrlSigner {
 
     fn mac(&self, purpose: &str, resource: &str, expires: Option<i64>) -> Result<Hmac<Sha256>> {
         if purpose.contains('\0') || resource.contains('\0') {
-            return Err(Error::invalid("resource", "must not contain NUL"));
+            return Err(Error::invalid("resource", msg!("media-signing-nul")));
         }
         let key = self.purpose_key(purpose)?;
         let mut mac = Hmac::<Sha256>::new_from_slice(&key).map_err(Error::internal)?;
@@ -187,9 +187,9 @@ impl UrlSigner {
         {
             return Err(Error::invalid(
                 "expires",
-                format!(
-                    "a signed link may last at most {} seconds",
-                    self.max_lifetime.as_secs()
+                msg!(
+                    "media-signing-lifetime",
+                    seconds = self.max_lifetime.as_secs()
                 ),
             ));
         }

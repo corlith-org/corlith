@@ -5,19 +5,22 @@ import { Field } from "../../components/Field";
 import { TextArea, TextInput } from "../../components/inputs";
 import { PageHeader } from "../../components/PageHeader";
 import { useAppForm } from "../../hooks/useAppForm";
+import { useT, type Translate } from "../../hooks/useMessages";
+import { messageId } from "../../lib/messages";
 import { MACHINE_NAME_PATTERN } from "../../lib/format";
 import { StreamError, postStream } from "../../lib/stream";
 import type { AssistantEvent, AssistantPayload, AssistantProps, PluginDraft } from "../../types/contract";
 
 function FileViewer({ files }: { files: PluginDraft["files"] }) {
+  const t = useT();
   const [selected, setSelected] = useState(0);
   const file = files[selected] ?? files[0];
   if (!file) {
-    return <p className="empty-state">The draft contains no files.</p>;
+    return <p className="empty-state">{t("admin-assistant-no-files")}</p>;
   }
   return (
     <div className="file-viewer">
-      <ul className="file-viewer__list" aria-label="Files">
+      <ul className="file-viewer__list" aria-label={t("admin-assistant-files")}>
         {files.map((entry, index) => (
           <li key={entry.path}>
             <button
@@ -47,19 +50,20 @@ function FileViewer({ files }: { files: PluginDraft["files"] }) {
 
 /** How a customisation's capabilities differ from the original package's. */
 function CapabilityChanges({ changes }: { changes: NonNullable<PluginDraft["capability_changes"]> }) {
+  const t = useT();
   const rows: [string, string[]][] = [
-    ["Kept", changes.kept],
-    ["Removed", changes.removed],
-    ["Added", changes.added],
+    [messageId("admin-assistant-kept"), changes.kept],
+    [messageId("admin-assistant-removed"), changes.removed],
+    [messageId("admin-assistant-added"), changes.added],
   ];
   return (
     <>
-      <h3>Capability changes from the original</h3>
+      <h3>{t("admin-assistant-changes")}</h3>
       <dl className="key-value">
         {rows.map(([label, items]) => (
           <div key={label} className="key-value__item">
-            <dt>{label}</dt>
-            <dd>{items.length === 0 ? "None" : items.map((item) => <code key={item}>{item} </code>)}</dd>
+            <dt>{t(label)}</dt>
+            <dd>{items.length === 0 ? t("common-none") : items.map((item) => <code key={item}>{item} </code>)}</dd>
           </div>
         ))}
       </dl>
@@ -68,12 +72,13 @@ function CapabilityChanges({ changes }: { changes: NonNullable<PluginDraft["capa
 }
 
 function Draft({ draft }: { draft: PluginDraft }) {
+  const t = useT();
   return (
     <section aria-labelledby="draft-heading" className="draft">
-      <h2 id="draft-heading">Draft plugin</h2>
+      <h2 id="draft-heading">{t("admin-assistant-draft")}</h2>
       <p className="prewrap">{draft.summary}</p>
       {draft.warnings.length > 0 && (
-        <Notice level="warning" title="Check before using this draft">
+        <Notice level="warning" title={t("admin-assistant-warnings")}>
           <ul>
             {draft.warnings.map((warning) => (
               <li key={warning}>{warning}</li>
@@ -81,9 +86,9 @@ function Draft({ draft }: { draft: PluginDraft }) {
           </ul>
         </Notice>
       )}
-      <h3>Requested capabilities</h3>
+      <h3>{t("admin-assistant-requested")}</h3>
       {draft.requested_capabilities.length === 0 ? (
-        <p>None.</p>
+        <p>{t("admin-assistant-none")}</p>
       ) : (
         <dl className="key-value">
           {draft.requested_capabilities.map((request) => (
@@ -97,20 +102,20 @@ function Draft({ draft }: { draft: PluginDraft }) {
         </dl>
       )}
       {draft.capability_changes !== null && <CapabilityChanges changes={draft.capability_changes} />}
-      <h3>Dependencies</h3>
+      <h3>{t("admin-assistant-dependencies")}</h3>
       {draft.dependencies.length === 0 ? (
-        <p>Only the plugin SDK.</p>
+        <p>{t("admin-assistant-sdk-only")}</p>
       ) : (
         <ul>
           {draft.dependencies.map((dependency) => (
             <li key={dependency.name}>
               <code>{dependency.name}</code>
-              {dependency.features.length > 0 && <> (features: {dependency.features.join(", ")})</>}
+              {dependency.features.length > 0 && <> {t("admin-assistant-features", { list: dependency.features.join(", ") })}</>}
             </li>
           ))}
         </ul>
       )}
-      <h3>Files</h3>
+      <h3>{t("admin-assistant-files")}</h3>
       <FileViewer files={draft.files} />
     </section>
   );
@@ -136,56 +141,60 @@ export type Generation =
   | { state: "failed"; message: string }
   | { state: "cancelled" };
 
-const STARTING: Running = { state: "running", round: 0, text: "", activity: "Sending the request…", rejections: 0 };
+/** The state of a generation that has just been requested. */
+function starting(t: Translate): Running {
+  return { state: "running", round: 0, text: "", activity: t("admin-assistant-sending"), rejections: 0 };
+}
 
 function isEvent(value: unknown): value is AssistantEvent {
   return typeof value === "object" && value !== null && typeof (value as { type?: unknown }).type === "string";
 }
 
 /** The generation after `event`. */
-export function advance(generation: Generation, event: AssistantEvent): Generation {
+export function advance(generation: Generation, event: AssistantEvent, t: Translate): Generation {
   if (event.type === "draft") {
     return { state: "done", draft: event.draft };
   }
   if (event.type === "error") {
     return { state: "failed", message: event.message };
   }
-  const running: Running = generation.state === "running" ? generation : STARTING;
+  const running: Running = generation.state === "running" ? generation : starting(t);
   switch (event.type) {
     case "round":
       return {
         ...running,
         round: event.round,
-        activity: event.round === 1 ? "The model is working on the draft…" : `The model is revising the draft (round ${String(event.round)})…`,
+        activity: event.round === 1 ? t("admin-assistant-working") : t("admin-assistant-revising", { round: event.round }),
       };
     case "text":
       return { ...running, text: (running.text + event.text).slice(-MAX_PROGRESS_TEXT) };
     case "tool":
-      return { ...running, activity: "The model is submitting the draft for checking…" };
+      return { ...running, activity: t("admin-assistant-submitting") };
     case "rejected":
       return {
         ...running,
         rejections: running.rejections + 1,
-        activity: `The draft of round ${String(event.round)} had ${String(event.problems)} problem${event.problems === 1 ? "" : "s"}; the model is fixing them…`,
+        activity: t("admin-assistant-rejected", { round: event.round, problems: event.problems }),
       };
   }
 }
 
 function Progress({ generation, onCancel }: { generation: Running; onCancel: () => void }) {
+  const t = useT();
   return (
     <section aria-labelledby="progress-heading" className="draft-progress">
-      <h2 id="progress-heading">Generating</h2>
+      <h2 id="progress-heading">{t("admin-assistant-progress")}</h2>
       <p role="status" aria-live="polite">
         {generation.activity}
       </p>
       {generation.text !== "" && (
-        <pre className="code-block prewrap" aria-label="Model output">
+        <pre className="code-block prewrap" aria-label={t("admin-assistant-output")}>
           {generation.text}
         </pre>
       )}
       <div className="form__actions">
         <Button variant="secondary" onClick={onCancel}>
-          Cancel
+          {t("common-cancel")}
         </Button>
       </div>
     </section>
@@ -193,6 +202,7 @@ function Progress({ generation, onCancel }: { generation: Running; onCancel: () 
 }
 
 export default function Assistant({ configured, draft }: AssistantProps) {
+  const t = useT();
   const form = useAppForm<AssistantPayload>({ instructions: "", plugin_id: "" });
   const [generation, setGeneration] = useState<Generation>({ state: "idle" });
   const [fieldErrors, setFieldErrors] = useState<Record<string, string[]>>({});
@@ -216,11 +226,12 @@ export default function Assistant({ configured, draft }: AssistantProps) {
     const abort = new AbortController();
     controller.current = abort;
     setFieldErrors({});
-    setGeneration(STARTING);
-    let current: Generation = STARTING;
+    const initial = starting(t);
+    setGeneration(initial);
+    let current: Generation = initial;
     const onEvent = (value: unknown) => {
       if (isEvent(value) && !abort.signal.aborted) {
-        current = advance(current, value);
+        current = advance(current, value, t);
         if (value.type === "error") {
           setFieldErrors(value.fields);
         }
@@ -230,7 +241,7 @@ export default function Assistant({ configured, draft }: AssistantProps) {
     postStream("/admin/assistant/stream", form.data, onEvent, abort.signal)
       .then(() => {
         if (current.state === "running" && !abort.signal.aborted) {
-          setGeneration({ state: "failed", message: "The connection ended before the draft was finished. Try again." });
+          setGeneration({ state: "failed", message: t("admin-assistant-connection-ended") });
         }
       })
       .catch((error: unknown) => {
@@ -240,7 +251,7 @@ export default function Assistant({ configured, draft }: AssistantProps) {
           setFieldErrors(error.fields);
           setGeneration({ state: "failed", message: error.message });
         } else {
-          setGeneration({ state: "failed", message: "The connection to the server failed. Check your connection and try again." });
+          setGeneration({ state: "failed", message: t("admin-assistant-connection-failed") });
         }
       })
       .finally(() => {
@@ -256,21 +267,21 @@ export default function Assistant({ configured, draft }: AssistantProps) {
   return (
     <>
       <PageHeader
-        title="Plugin assistant"
-        description="Describe a plugin and get a draft to review. Drafts are never installed automatically."
+        title={t("admin-assistant-title")}
+        description={t("admin-assistant-description")}
       />
       {!configured && (
-        <Notice level="info" title="The assistant is not configured">
-          An AI provider has not been set up in the server settings, so drafts cannot be generated.
+        <Notice level="info" title={t("admin-assistant-not-configured-title")}>
+          {t("admin-assistant-not-configured-body")}
         </Notice>
       )}
       <form className="form" onSubmit={onSubmit}>
         <fieldset disabled={!configured || running} className="fieldset--plain">
-          <legend className="visually-hidden">Plugin request</legend>
+          <legend className="visually-hidden">{t("admin-assistant-request-legend")}</legend>
           <Field
             id="plugin_id"
-            label="Plugin id"
-            description="Machine name for the new plugin."
+            label={t("admin-assistant-plugin-id")}
+            description={t("admin-assistant-plugin-id-help")}
             errors={errorsFor("plugin_id")}
             required
           >
@@ -286,7 +297,7 @@ export default function Assistant({ configured, draft }: AssistantProps) {
               />
             )}
           </Field>
-          <Field id="instructions" label="What should the plugin do?" errors={errorsFor("instructions")} required>
+          <Field id="instructions" label={t("admin-assistant-instructions")} errors={errorsFor("instructions")} required>
             {(control) => (
               <TextArea
                 {...control}
@@ -300,20 +311,20 @@ export default function Assistant({ configured, draft }: AssistantProps) {
           </Field>
           <div className="form__actions">
             <Button type="submit" variant="primary">
-              {running ? "Generating…" : "Generate draft"}
+              {running ? t("admin-assistant-generating-button") : t("admin-assistant-generate")}
             </Button>
           </div>
         </fieldset>
       </form>
       {generation.state === "running" && <Progress generation={generation} onCancel={cancel} />}
       {generation.state === "failed" && (
-        <Notice level="error" title="The draft could not be generated">
+        <Notice level="error" title={t("admin-assistant-failed-title")}>
           {generation.message}
         </Notice>
       )}
       {generation.state === "cancelled" && (
-        <Notice level="info" title="Generation cancelled">
-          Nothing was generated. Change the request and try again.
+        <Notice level="info" title={t("admin-assistant-cancelled-title")}>
+          {t("admin-assistant-cancelled-body")}
         </Notice>
       )}
       {shown && <Draft draft={shown} />}

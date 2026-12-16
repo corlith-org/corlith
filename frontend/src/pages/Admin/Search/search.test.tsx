@@ -2,6 +2,7 @@ import { act, fireEvent, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { router } from "@inertiajs/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { t } from "../../../test/messages";
 import { renderPage, spyVisits, visit } from "../../../test/harness";
 import type { AdminSearchProps, SearchStatus } from "../../../types/contract";
 import AdminSearch, { ADMIN_SEARCH_TEXT, POLL_INTERVAL, SEARCH_REBUILD_URL, SEARCH_STATUS_URL } from "./Index";
@@ -49,16 +50,16 @@ describe("Admin/Search/Index", () => {
   it("shows the index, what is searched and the title-only note", () => {
     renderPage(AdminSearch, props());
     expect(document.title).toBe("Search");
-    expect(screen.getByText(ADMIN_SEARCH_TEXT.index("sqlite-fts5", 12))).toBeInTheDocument();
-    expect(screen.getByText(ADMIN_SEARCH_TEXT.never)).toBeInTheDocument();
+    expect(screen.getByText(t(ADMIN_SEARCH_TEXT.index, { name: "sqlite-fts5", documents: 12 }))).toBeInTheDocument();
+    expect(screen.getByText(t(ADMIN_SEARCH_TEXT.never))).toBeInTheDocument();
     const article = within(screen.getByRole("group", { name: "Article" }));
     expect(article.getByRole("checkbox", { name: "Searched" })).toBeChecked();
     expect(article.getByRole("checkbox", { name: "Body" })).toBeChecked();
-    expect(article.queryByText(ADMIN_SEARCH_TEXT.titleOnly)).not.toBeInTheDocument();
+    expect(article.queryByText(t(ADMIN_SEARCH_TEXT.titleOnly))).not.toBeInTheDocument();
     const page = within(screen.getByRole("group", { name: "Basic page" }));
     expect(page.getByRole("checkbox", { name: "Searched" })).not.toBeChecked();
-    expect(page.getByText(ADMIN_SEARCH_TEXT.titleOnly)).toBeInTheDocument();
-    expect(page.getByText(ADMIN_SEARCH_TEXT.noFields)).toBeInTheDocument();
+    expect(page.getByText(t(ADMIN_SEARCH_TEXT.titleOnly))).toBeInTheDocument();
+    expect(page.getByText(t(ADMIN_SEARCH_TEXT.noFields))).toBeInTheDocument();
   });
 
   it("chooses fields up to the bound and saves the settings", async () => {
@@ -70,8 +71,8 @@ describe("Admin/Search/Index", () => {
     expect(article.getByRole("checkbox", { name: "Notes" })).toBeDisabled();
     await userEvent.click(article.getByRole("checkbox", { name: "Body" }));
     await userEvent.click(within(screen.getByRole("group", { name: "Basic page" })).getByRole("checkbox", { name: "Searched" }));
-    fireEvent.change(screen.getByRole("spinbutton", { name: ADMIN_SEARCH_TEXT.pageSize }), { target: { value: "20" } });
-    await userEvent.click(screen.getByRole("button", { name: ADMIN_SEARCH_TEXT.save }));
+    fireEvent.change(screen.getByRole("spinbutton", { name: t(ADMIN_SEARCH_TEXT.pageSize) }), { target: { value: "20" } });
+    await userEvent.click(screen.getByRole("button", { name: t(ADMIN_SEARCH_TEXT.save) }));
     expect(visit(visits)).toMatchObject({
       url: "/admin/search",
       method: "put",
@@ -81,15 +82,15 @@ describe("Admin/Search/Index", () => {
     await userEvent.click(article.getByRole("checkbox", { name: "Summary" }));
     await userEvent.click(article.getByRole("checkbox", { name: "Searched" }));
     expect(article.getByRole("checkbox", { name: "Body" })).toBeDisabled();
-    fireEvent.change(screen.getByRole("spinbutton", { name: ADMIN_SEARCH_TEXT.pageSize }), { target: { value: "" } });
-    await userEvent.click(screen.getByRole("button", { name: ADMIN_SEARCH_TEXT.save }));
+    fireEvent.change(screen.getByRole("spinbutton", { name: t(ADMIN_SEARCH_TEXT.pageSize) }), { target: { value: "" } });
+    await userEvent.click(screen.getByRole("button", { name: t(ADMIN_SEARCH_TEXT.save) }));
     expect(visit(visits)).toMatchObject({ data: { fields: {}, excluded: ["content.article"], page_size: 1 } });
   });
 
   it("queues a rebuild", async () => {
     const post = vi.spyOn(router, "post").mockImplementation(() => undefined);
     renderPage(AdminSearch, props());
-    await userEvent.click(screen.getByRole("button", { name: ADMIN_SEARCH_TEXT.rebuild }));
+    await userEvent.click(screen.getByRole("button", { name: t(ADMIN_SEARCH_TEXT.rebuild) }));
     expect(post).toHaveBeenCalledWith(SEARCH_REBUILD_URL, {}, { preserveScroll: true });
   });
 
@@ -103,8 +104,8 @@ describe("Admin/Search/Index", () => {
     vi.stubGlobal("fetch", fetchMock);
     renderPage(AdminSearch, props({ status: running(4) }));
     expect(screen.getByRole("status")).toHaveTextContent("Running: 4 of 10 items indexed.");
-    expect(screen.getByRole("button", { name: ADMIN_SEARCH_TEXT.rebuild })).toBeDisabled();
-    expect(screen.getByLabelText(ADMIN_SEARCH_TEXT.progress)).toHaveAttribute("value", "4");
+    expect(screen.getByRole("button", { name: t(ADMIN_SEARCH_TEXT.rebuild) })).toBeDisabled();
+    expect(screen.getByLabelText(t(ADMIN_SEARCH_TEXT.progress))).toHaveAttribute("value", "4");
     await act(async () => {
       await vi.advanceTimersByTimeAsync(POLL_INTERVAL);
     });
@@ -119,7 +120,7 @@ describe("Admin/Search/Index", () => {
       await vi.advanceTimersByTimeAsync(POLL_INTERVAL);
     });
     expect(screen.getByRole("status")).toHaveTextContent("Finished: 10 of 10");
-    expect(screen.getByLabelText(ADMIN_SEARCH_TEXT.progress)).toHaveAttribute("value", "10");
+    expect(screen.getByLabelText(t(ADMIN_SEARCH_TEXT.progress))).toHaveAttribute("value", "10");
     await act(async () => {
       await vi.advanceTimersByTimeAsync(POLL_INTERVAL * 3);
     });
@@ -147,6 +148,6 @@ describe("Admin/Search/Index", () => {
     );
     expect(screen.getByRole("status")).toHaveTextContent("Failed");
     expect(screen.getByText("It broke.")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: ADMIN_SEARCH_TEXT.rebuild })).toBeEnabled();
+    expect(screen.getByRole("button", { name: t(ADMIN_SEARCH_TEXT.rebuild) })).toBeEnabled();
   });
 });

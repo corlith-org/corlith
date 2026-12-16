@@ -5,59 +5,67 @@ import { Dialog } from "./Dialog";
 import { Badge, Notice, type Tone } from "./display";
 import { Field } from "./Field";
 import { TextInput } from "./inputs";
+import { useT } from "../hooks/useMessages";
+import { messageId } from "../lib/messages";
 
 const TRUST: Record<PluginTrust, { label: string; tone: Tone }> = {
-  trusted: { label: "Signed by a trusted key", tone: "success" },
-  untrusted_key: { label: "Signed by an unknown key", tone: "warning" },
-  unsigned: { label: "Unsigned", tone: "danger" },
-  modified: { label: "Locally modified", tone: "danger" },
+  trusted: { label: messageId("admin-plugins-trust-trusted"), tone: "success" },
+  untrusted_key: { label: messageId("admin-plugins-trust-untrusted-key"), tone: "warning" },
+  unsigned: { label: messageId("admin-plugins-trust-unsigned"), tone: "danger" },
+  modified: { label: messageId("admin-plugins-trust-modified"), tone: "danger" },
 };
 
 export function TrustBadge({ trust }: { trust: PluginTrust }) {
-  return <Badge tone={TRUST[trust].tone}>{TRUST[trust].label}</Badge>;
+  const t = useT();
+  return <Badge tone={TRUST[trust].tone}>{t(TRUST[trust].label)}</Badge>;
 }
 
 /** The warning shown wherever an unsigned or untrusted package could be enabled. */
 export function TrustWarning({ trust }: { trust: PluginTrust }) {
+  const t = useT();
   if (trust === "trusted") {
     return null;
   }
   if (trust === "modified") {
     return (
-      <Notice level="error" title="Installed files were modified">
-        This plugin's files changed on the server after they were installed and verified, so they no longer match what
-        was signed. They will not run. Install a fresh copy of the package.
+      <Notice level="error" title={t("admin-plugins-trust-modified-title")}>
+        {t("admin-plugins-trust-modified-body")}
       </Notice>
     );
   }
   return (
-    <Notice level="warning" title={trust === "unsigned" ? "This package is not signed" : "This package's signing key is not trusted"}>
-      Nobody this site trusts vouches for its code. Enable it only if you know where it came from and have reviewed it.
+    <Notice
+      level="warning"
+      title={trust === "unsigned" ? t("admin-plugins-trust-unsigned-title") : t("admin-plugins-trust-untrusted-title")}
+    >
+      {t("admin-plugins-trust-warning-body")}
     </Notice>
   );
 }
 
 const STATUS: Record<PluginStatus, { label: string; tone: Tone }> = {
-  installed: { label: "Installed", tone: "neutral" },
-  enabled: { label: "Enabled", tone: "success" },
-  disabled: { label: "Disabled", tone: "neutral" },
-  needs_review: { label: "Needs review", tone: "warning" },
+  installed: { label: messageId("admin-plugins-status-installed"), tone: "neutral" },
+  enabled: { label: messageId("admin-plugins-status-enabled"), tone: "success" },
+  disabled: { label: messageId("admin-plugins-status-disabled"), tone: "neutral" },
+  needs_review: { label: messageId("admin-plugins-status-needs-review"), tone: "warning" },
 };
 
 export function PluginStatusBadge({ status }: { status: PluginStatus }) {
-  return <Badge tone={STATUS[status].tone}>{STATUS[status].label}</Badge>;
+  const t = useT();
+  return <Badge tone={STATUS[status].tone}>{t(STATUS[status].label)}</Badge>;
 }
 
 export function SecurityCriticalBadge() {
-  return <Badge tone="warning">Security-critical</Badge>;
+  const t = useT();
+  return <Badge tone="warning">{t("admin-plugins-security-critical")}</Badge>;
 }
 
 /** What "security-critical" means, shown where such a plugin is reviewed. */
 export function SecurityCriticalNotice() {
+  const t = useT();
   return (
-    <Notice level="warning" title="Security-critical plugin">
-      It restricts who may access, list, save or delete site data. Once enabled, disabling or uninstalling it lifts those
-      restrictions, so that asks you to confirm each one.
+    <Notice level="warning" title={t("admin-plugins-security-critical-title")}>
+      {t("admin-plugins-security-critical-body")}
     </Notice>
   );
 }
@@ -116,6 +124,7 @@ export function RemovalDialog({
   onConfirm,
   onCancel,
 }: RemovalDialogProps) {
+  const t = useT();
   const { ticked, toggle, reset: resetTicks } = useTicks();
   const [password, setPassword] = useState("");
   const passwordId = useId();
@@ -136,7 +145,7 @@ export function RemovalDialog({
       className="dialog--wide"
       footer={
         <>
-          <Button onClick={close}>Cancel</Button>
+          <Button onClick={close}>{t("common-cancel")}</Button>
           <Button
             variant="danger"
             disabled={!allTicked || password === ""}
@@ -153,24 +162,24 @@ export function RemovalDialog({
         </>
       }
     >
-      <Notice level="warning" title="This lifts security restrictions">
-        {warning ?? "This plugin is security-critical: its restrictions stop applying."}
+      <Notice level="warning" title={t("admin-plugins-lifts-title")}>
+        {warning ?? t("admin-plugins-lifts-default")}
       </Notice>
       <fieldset className="consent">
-        <legend>These restrictions stop applying:</legend>
+        <legend>{t("admin-plugins-lifts-legend")}</legend>
         {version !== undefined && (
           <p className="field__description">
-            This is version <strong>{version}</strong>
+            {t("admin-plugins-removal-version")} <strong>{version}</strong>
             {consentSha256 !== undefined && (
               <>
                 {" "}
-                (consent digest <code className="consent__digest">{consentSha256.slice(0, 16)}…</code>)
+                {t("admin-plugins-removal-digest")} <code className="consent__digest">{consentSha256.slice(0, 16)}…</code>)
               </>
             )}
-            : if the plugin changes before you confirm, the request is refused.
+            {t("admin-plugins-removal-bound")}
           </p>
         )}
-        <p className="field__description">Tick each one to confirm. All are required.</p>
+        <p className="field__description">{t("admin-plugins-tick-confirm")}</p>
         <ul className="consent__list">
           {items.map((item, index) => {
             const id = `${idPrefix}-${String(index)}`;
@@ -192,8 +201,8 @@ export function RemovalDialog({
       </fieldset>
       <Field
         id={passwordId}
-        label="Your current password"
-        description="Removing a restriction takes the same authority as adding one; confirm it is you."
+        label={t("admin-plugins-password-label")}
+        description={t("admin-plugins-removal-password-help")}
         required
       >
         {(control) => (
@@ -234,73 +243,75 @@ export interface ConsentDialogProps {
  * dialog. Nothing is rendered when it removes none.
  */
 export function RemovedRestrictions({ items }: { items: string[] }) {
+  const t = useT();
   if (items.length === 0) {
     return null;
   }
   return (
-    <Notice level="error" title="This change removes security restrictions">
+    <Notice level="error" title={t("admin-plugins-removed-title")}>
       <p>
-        <strong>This change removes these restrictions:</strong> {items.join(", ")}.
+        <strong>{t("admin-plugins-removed-label")}</strong> {items.join(", ")}.
       </p>
-      <p>The plugin that enforced them will no longer apply them once this goes ahead.</p>
+      <p>{t("admin-plugins-removed-note")}</p>
     </Notice>
   );
 }
 
 /** What else the administrator consents to: hooks, routes, permissions, settings, SBOM. */
 export function ReviewDetails({ plugin }: { plugin: PluginConsentSubject }) {
+  const t = useT();
   const required = plugin.settings.filter((setting) => setting.required);
   return (
     <div className="consent__review">
       {plugin.hooks.length > 0 && (
-        <section aria-label="Hooks">
-          <h3>Hooks it receives</h3>
+        <section aria-label={t("admin-plugins-review-hooks")}>
+          <h3>{t("admin-plugins-review-hooks-heading")}</h3>
           <ul>
             {plugin.hooks.map((hook) => (
               <li key={hook.name}>
                 <code>{hook.name}</code> {hook.description}
-                {!hook.influences && hook.problem === null && " (read only)"}
-                {hook.problem !== null && <span className="text-danger"> Refused: {hook.problem}</span>}
+                {!hook.influences && hook.problem === null && ` ${t("admin-plugins-review-read-only")}`}
+                {hook.problem !== null && <span className="text-danger"> {t("admin-plugins-review-refused", { problem: hook.problem })}</span>}
               </li>
             ))}
           </ul>
         </section>
       )}
       {plugin.declared_routes.length > 0 && (
-        <section aria-label="Pages">
-          <h3>Pages it serves</h3>
+        <section aria-label={t("admin-plugins-review-pages")}>
+          <h3>{t("admin-plugins-review-pages-heading")}</h3>
           <ul>
             {plugin.declared_routes.map((route) => (
               <li key={`${route.method} ${route.path}`}>
                 <code>
                   {route.method} {route.path}
                 </code>{" "}
-                for holders of <code>{route.permission}</code>
+                {t("admin-plugins-review-holders")} <code>{route.permission}</code>
               </li>
             ))}
           </ul>
         </section>
       )}
       {plugin.permissions.length > 0 && (
-        <section aria-label="Permissions">
-          <h3>Permissions it declares</h3>
+        <section aria-label={t("admin-plugins-review-permissions")}>
+          <h3>{t("admin-plugins-review-permissions-heading")}</h3>
           <ul>
             {plugin.permissions.map((permission) => (
               <li key={permission.id}>
                 <code>{permission.id}</code> {permission.title}
-                {permission.restricted && " (restricted)"}
+                {permission.restricted && ` ${t("admin-plugins-review-restricted")}`}
               </li>
             ))}
           </ul>
         </section>
       )}
       {required.length > 0 && (
-        <section aria-label="Required settings">
-          <h3>Required settings</h3>
+        <section aria-label={t("admin-plugins-review-settings")}>
+          <h3>{t("admin-plugins-review-settings")}</h3>
           <ul>
             {required.map((setting) => (
               <li key={setting.name}>
-                <code>{setting.name}</code> {setting.title} {setting.set ? "(set)" : "(not set: it will not start)"}
+                <code>{setting.name}</code> {setting.title} {setting.set ? t("admin-plugins-review-setting-set") : t("admin-plugins-review-setting-unset")}
               </li>
             ))}
           </ul>
@@ -308,10 +319,10 @@ export function ReviewDetails({ plugin }: { plugin: PluginConsentSubject }) {
       )}
       <p className="field__description">
         {plugin.sbom_components === null
-          ? "The package carries no software bill of materials."
-          : `Software bill of materials: ${plugin.sbom_components} components.`}{" "}
-        Consent digest <code className="consent__digest">{plugin.consent_sha256.slice(0, 16)}…</code> (the package and
-        its signer; manifest <code>{plugin.manifest_sha256.slice(0, 16)}…</code>)
+          ? t("admin-plugins-review-no-sbom")
+          : t("admin-plugins-review-sbom", { count: plugin.sbom_components })}{" "}
+        {t("admin-plugins-review-digest")} <code className="consent__digest">{plugin.consent_sha256.slice(0, 16)}…</code>{" "}
+        {t("admin-plugins-review-digest-package")} <code>{plugin.manifest_sha256.slice(0, 16)}…</code>)
       </p>
     </div>
   );
@@ -325,8 +336,9 @@ export function ConsentDialog({
   onEnable,
   reasons = [],
   title,
-  confirmLabel = "Enable plugin",
+  confirmLabel,
 }: ConsentDialogProps) {
+  const t = useT();
   const { ticked, toggle, reset: resetTicks } = useTicks();
   const acknowledged = useTicks();
   const [password, setPassword] = useState("");
@@ -347,12 +359,12 @@ export function ConsentDialog({
   return (
     <Dialog
       open={open}
-      title={title ?? `Enable ${plugin.name}?`}
+      title={title ?? t("admin-plugins-enable-title", { name: plugin.name })}
       onClose={close}
       className="dialog--wide"
       footer={
         <>
-          <Button onClick={close}>Cancel</Button>
+          <Button onClick={close}>{t("common-cancel")}</Button>
           <Button
             variant="primary"
             disabled={!allTicked || password === ""}
@@ -366,14 +378,14 @@ export function ConsentDialog({
               reset();
             }}
           >
-            {confirmLabel}
+            {confirmLabel ?? t("admin-plugins-enable-plugin")}
           </Button>
         </>
       }
     >
       <RemovedRestrictions items={removed} />
       {reasons.length > 0 && (
-        <Notice level="info" title="Why this needs review">
+        <Notice level="info" title={t("admin-plugins-why-review")}>
           <ul>
             {reasons.map((reason) => (
               <li key={reason}>{reason}</li>
@@ -384,22 +396,19 @@ export function ConsentDialog({
       {plugin.security_critical && <SecurityCriticalNotice />}
       <TrustWarning trust={plugin.trust} />
       {plugin.publisher_change !== null && (
-        <Notice level="warning" title="The publisher's signing key changed">
-          <p>
-            This version is signed by a different key than the version it replaced, so it inherited nothing. Make sure the
-            new key really belongs to the same publisher.
-          </p>
+        <Notice level="warning" title={t("admin-plugins-key-changed-title")}>
+          <p>{t("admin-plugins-key-changed-body")}</p>
           <dl className="key-value">
             <div className="key-value__item">
-              <dt>Previous key</dt>
+              <dt>{t("admin-plugins-key-previous")}</dt>
               <dd>
-                <code>{plugin.publisher_change.previous ?? "unsigned"}</code>
+                <code>{plugin.publisher_change.previous ?? t("admin-plugins-key-unsigned")}</code>
               </dd>
             </div>
             <div className="key-value__item">
-              <dt>New key</dt>
+              <dt>{t("admin-plugins-key-new")}</dt>
               <dd>
-                <code>{plugin.publisher_change.current ?? "unsigned"}</code>
+                <code>{plugin.publisher_change.current ?? t("admin-plugins-key-unsigned")}</code>
               </dd>
             </div>
           </dl>
@@ -408,8 +417,8 @@ export function ConsentDialog({
       <ReviewDetails plugin={plugin} />
       {removed.length > 0 && (
         <fieldset className="consent">
-          <legend>Restrictions this change removes:</legend>
-          <p className="field__description">Tick each one to acknowledge it. All are required.</p>
+          <legend>{t("admin-plugins-acknowledge-legend")}</legend>
+          <p className="field__description">{t("admin-plugins-acknowledge-help")}</p>
           <ul className="consent__list">
             {removed.map((item, index) => {
               const id = `acknowledge-${plugin.id}-${plugin.version}-${String(index)}`;
@@ -433,11 +442,11 @@ export function ConsentDialog({
         </fieldset>
       )}
       {plugin.capabilities.length === 0 ? (
-        <p>This plugin requests no capabilities: it can only respond to the hooks and routes it declares.</p>
+        <p>{t("admin-plugins-no-capabilities")}</p>
       ) : (
         <fieldset className="consent">
-          <legend>This plugin asks to:</legend>
-          <p className="field__description">Tick each capability to grant it. All are required to enable the plugin.</p>
+          <legend>{t("admin-plugins-asks-legend")}</legend>
+          <p className="field__description">{t("admin-plugins-asks-help")}</p>
           <ul className="consent__list">
             {plugin.capabilities.map((capability) => {
               const id = `consent-${plugin.id}-${plugin.version}-${capability.id}`;
@@ -453,7 +462,7 @@ export function ConsentDialog({
                   />
                   <label htmlFor={id}>
                     <code>{capability.id}</code>{" "}
-                    {capability.sensitive && <Badge tone="warning">Sensitive</Badge>}{" "}
+                    {capability.sensitive && <Badge tone="warning">{t("admin-plugins-sensitive")}</Badge>}{" "}
                     <span className="consent__description">{capability.description}</span>
                   </label>
                 </li>
@@ -464,8 +473,8 @@ export function ConsentDialog({
       )}
       <Field
         id={passwordId}
-        label="Your current password"
-        description="Granting capabilities gives this plugin authority on the site; confirm it is you."
+        label={t("admin-plugins-password-label")}
+        description={t("admin-plugins-consent-password-help")}
         required
       >
         {(control) => (
@@ -500,6 +509,7 @@ export interface RecoverDialogProps {
  * restriction running it removes, says why and re-enters their password.
  */
 export function RecoverDialog({ open, plugin, versions, errors, processing, onRecover, onCancel }: RecoverDialogProps) {
+  const t = useT();
   const first = versions.find((version) => !version.current) ?? versions[0];
   const [chosen, setChosen] = useState<string | null>(null);
   const acknowledged = useTicks();
@@ -520,12 +530,12 @@ export function RecoverDialog({ open, plugin, versions, errors, processing, onRe
   return (
     <Dialog
       open={open}
-      title={`Recover ${plugin.name}`}
+      title={t("admin-plugins-recover-title", { name: plugin.name })}
       onClose={close}
       className="dialog--wide"
       footer={
         <>
-          <Button onClick={close}>Cancel</Button>
+          <Button onClick={close}>{t("common-cancel")}</Button>
           <Button
             variant="danger"
             disabled={processing || selected === null || !allAcknowledged || reason.trim() === "" || password === ""}
@@ -543,24 +553,21 @@ export function RecoverDialog({ open, plugin, versions, errors, processing, onRe
               setPassword("");
             }}
           >
-            Recover this version
+            {t("admin-plugins-recover-confirm")}
           </Button>
         </>
       }
     >
-      <Notice level="warning" title="This runs a version signed by a revoked key">
-        <p>
-          Its key was revoked, so this site refuses it. Recovering it is your decision for exactly this version, named by the
-          contents digest below; nothing else that key signed runs. The decision is recorded in the audit log.
-        </p>
+      <Notice level="warning" title={t("admin-plugins-recover-warning-title")}>
+        <p>{t("admin-plugins-recover-warning-body")}</p>
       </Notice>
       {problem !== null && (
-        <Notice level="error" title="That did not work">
+        <Notice level="error" title={t("admin-plugins-failed")}>
           <p>{problem}</p>
         </Notice>
       )}
       <fieldset className="consent">
-        <legend>Choose the version to run again:</legend>
+        <legend>{t("admin-plugins-recover-choose")}</legend>
         <ul className="consent__list">
           {versions.map((version) => {
             const id = `recover-${plugin.id}-${version.version}`;
@@ -578,10 +585,12 @@ export function RecoverDialog({ open, plugin, versions, errors, processing, onRe
                 />
                 <label htmlFor={id}>
                   <strong>{version.version}</strong>
-                  {version.current && " (the version held now)"} · contents digest{" "}
+                  {version.current && ` ${t("admin-plugins-recover-current")}`} {t("admin-plugins-recover-digest")}{" "}
                   <code className="consent__digest">{version.contents_sha256}</code>
                   <br />
-                  Restrictions: {version.restrictions.length === 0 ? "none" : version.restrictions.join(", ")}
+                  {version.restrictions.length === 0
+                    ? t("admin-plugins-recover-restrictions-none")
+                    : t("admin-plugins-recover-restrictions", { list: version.restrictions.join(", ") })}
                 </label>
               </li>
             );
@@ -591,8 +600,8 @@ export function RecoverDialog({ open, plugin, versions, errors, processing, onRe
       {selected !== null && <RemovedRestrictions items={selected.removes} />}
       {selected !== null && selected.removes.length > 0 && (
         <fieldset className="consent">
-          <legend>Restrictions running {selected.version} removes:</legend>
-          <p className="field__description">Tick each one to accept it. All are required.</p>
+          <legend>{t("admin-plugins-recover-accept-legend", { version: selected.version })}</legend>
+          <p className="field__description">{t("admin-plugins-recover-accept-help")}</p>
           <ul className="consent__list">
             {selected.removes.map((item, index) => {
               const id = `recover-accept-${plugin.id}-${String(index)}`;
@@ -615,13 +624,19 @@ export function RecoverDialog({ open, plugin, versions, errors, processing, onRe
           </ul>
         </fieldset>
       )}
-      <Field id={reasonId} label="Reason" description="Recorded in the audit log." errors={errors.reason ? [errors.reason] : []} required>
+      <Field
+        id={reasonId}
+        label={t("admin-plugins-reason-label")}
+        description={t("admin-plugins-recover-reason-help")}
+        errors={errors.reason ? [errors.reason] : []}
+        required
+      >
         {(control) => <TextInput {...control} value={reason} onValueChange={setReason} />}
       </Field>
       <Field
         id={passwordId}
-        label="Your current password"
-        description="Recovering a version changes what runs on the site; confirm it is you."
+        label={t("admin-plugins-password-label")}
+        description={t("admin-plugins-recover-password-help")}
         errors={errors.password ? [errors.password] : []}
         required
       >

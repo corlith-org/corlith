@@ -19,7 +19,7 @@ use std::fmt;
 
 use chrono::{DateTime, TimeDelta, Utc};
 use corlith_auth::Principal;
-use corlith_core::ValidationErrors;
+use corlith_core::{ValidationErrors, msg};
 use hmac::{Hmac, KeyInit, Mac};
 use sha2::Sha256;
 
@@ -177,14 +177,14 @@ pub fn check_name(name: &str) -> corlith_core::Result<String> {
     let name = name.trim();
     let mut errors = ValidationErrors::new();
     if name.is_empty() {
-        errors.add("name", "is required");
+        errors.add("name", msg!("api-token-name-required"));
     } else if name.chars().count() > MAX_NAME_CHARS {
         errors.add(
             "name",
-            format!("must be at most {MAX_NAME_CHARS} characters"),
+            msg!("api-token-name-too-long", max = MAX_NAME_CHARS),
         );
     } else if name.chars().any(char::is_control) {
-        errors.add("name", "must not contain control characters");
+        errors.add("name", msg!("api-token-name-control"));
     }
     errors.into_result().map(|()| name.to_owned())
 }
@@ -197,7 +197,7 @@ pub fn expiry(now: DateTime<Utc>, days: Option<i64>) -> corlith_core::Result<Dat
         let mut errors = ValidationErrors::new();
         errors.add(
             "expires_in_days",
-            format!("must be from 1 to {MAX_LIFETIME_DAYS} days"),
+            msg!("api-token-lifetime", max = MAX_LIFETIME_DAYS),
         );
         return Err(errors.into());
     }
@@ -220,21 +220,21 @@ pub fn check_scopes(
         .filter(|scope| !scope.is_empty())
         .collect();
     if scopes.is_empty() {
-        errors.add(
-            "scopes",
-            "name at least one permission, or leave the scope out",
-        );
+        errors.add("scopes", msg!("api-token-scopes-empty"));
     }
     if scopes.len() > MAX_SCOPES {
-        errors.add("scopes", format!("at most {MAX_SCOPES} permissions"));
+        errors.add("scopes", msg!("api-token-scopes-count", max = MAX_SCOPES));
     }
     for scope in &scopes {
         if !declared(scope) {
-            errors.add("scopes", format!("`{scope}` is not a permission"));
+            errors.add(
+                "scopes",
+                msg!("api-token-scope-unknown", scope = scope.as_str()),
+            );
         } else if !owner_holds(scope) {
             errors.add(
                 "scopes",
-                format!("`{scope}` is not held by the token's owner"),
+                msg!("api-token-scope-not-held", scope = scope.as_str()),
             );
         }
     }

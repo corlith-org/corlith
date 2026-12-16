@@ -22,7 +22,7 @@ use std::fmt::Debug;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use corlith_core::{Error, Result};
+use corlith_core::{Error, Result, msg};
 use corlith_db::sea_query::{
     Alias, Expr, ExprTrait, Func, LikeExpr, OnConflict, Order, Query, SelectStatement,
 };
@@ -216,6 +216,21 @@ pub async fn count(db: &Db) -> Result<u64> {
     Ok(u64::try_from(count).unwrap_or_default())
 }
 
+/// Inside a bundle rename (on its transaction's handle): the documents of `entity_type`'s
+/// bundle `from` belong to bundle `to` from now on, like the rows they index.
+pub async fn rename_bundle(db: &Db, entity_type: &str, from: &str, to: &str) -> Result<()> {
+    db.execute(
+        &Query::update()
+            .table(DOCUMENTS)
+            .value("bundle", to)
+            .and_where(Expr::col("entity_type").eq(entity_type))
+            .and_where(Expr::col("bundle").eq(from))
+            .to_owned(),
+    )
+    .await
+    .map(drop)
+}
+
 /// Up to `limit` rows whose document was written before `before` (what a rebuild that
 /// started at `before` did not write: rows that no longer exist or are no longer searched).
 pub async fn written_before(db: &Db, before: Timestamp, limit: u64) -> Result<Vec<Uuid>> {
@@ -346,7 +361,7 @@ fn all_terms(terms: &Terms, each: impl Fn(&str) -> Result<Expr>) -> Result<Expr>
     let mut tests = terms.as_slice().iter().map(|term| each(term));
     let first = tests
         .next()
-        .ok_or_else(|| Error::invalid("q", "has no search words"))??;
+        .ok_or_else(|| Error::invalid("q", msg!("search-no-words")))??;
     tests.try_fold(first, |all, test| Ok(all.and(test?)))
 }
 
@@ -419,7 +434,7 @@ impl NativeIndex {
     /// The statement of [`Candidates::Rows`] for `terms` in `scope`.
     pub fn statement(&self, terms: &Terms, scope: &Scope<'_>) -> Result<SelectStatement> {
         if terms.is_empty() {
-            return Err(Error::invalid("q", "has no search words"));
+            return Err(Error::invalid("q", msg!("search-no-words")));
         }
         let open = self.matches(terms, false)?;
         let title = self.matches(terms, true)?;

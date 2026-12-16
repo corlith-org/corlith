@@ -6,7 +6,7 @@ use std::sync::Arc;
 use corlith_ai::PluginAssistant;
 use corlith_auth::{AccessService, RoleService, UserService};
 use corlith_core::{
-    Error, HookBus, MachineName, PermissionRegistry, Result, Settings, ValidationErrors,
+    Error, HookBus, MachineName, PermissionRegistry, Result, Settings, ValidationErrors, msg,
 };
 use corlith_db::Db;
 use corlith_entity::{
@@ -88,6 +88,12 @@ pub struct Services {
     pub editorial: crate::editorial::EditorialService,
     /// The site's languages ([`crate::language`]).
     pub languages: crate::language::LanguageService,
+    /// The interface's messages per language: catalogues, packages' and overrides
+    /// ([`crate::language::interface`]).
+    pub interface: crate::language::interface::InterfaceService,
+    /// The overlays translating configuration text per language
+    /// ([`crate::language::configuration`]).
+    pub config_translations: crate::language::configuration::ConfigTranslations,
     /// Review stages: stage sets, moves and the save guard ([`crate::stages`]).
     pub stages: crate::stages::StageService,
     /// Themes: the site's theme, settings, previews and their files.
@@ -206,6 +212,13 @@ impl AppContext {
         }
     }
 
+    /// The site settings as shown in the task's language (the site name translated by the
+    /// language's overlay: `crate::language::configuration`). For pages; never save it.
+    pub async fn site_shown(&self) -> Result<SiteConfig> {
+        let site = self.site().await?;
+        Ok(self.config_translations.shown(SITE_CONFIG, site).await)
+    }
+
     /// The site settings, falling back to `app.name` when none were saved. A stored
     /// document that does not fit [`SiteConfig`] (imports are checked by [`SiteSchema`], so
     /// only a direct database edit can store one) is logged and replaced by the defaults
@@ -247,7 +260,7 @@ impl AppContext {
                 Err(_) => false,
             };
             if !known {
-                errors.add("front_page_bundle", "is not a content bundle");
+                errors.add("front_page_bundle", msg!("kernel-site-front-page-bundle"));
             }
         }
         errors.into_result()?;
@@ -278,12 +291,12 @@ pub fn site_problems(site: &SiteConfig) -> ValidationErrors {
     if length == 0 || length > SITE_NAME_MAX_CHARS {
         errors.add(
             "name",
-            format!("must be 1 to {SITE_NAME_MAX_CHARS} characters"),
+            msg!("kernel-site-name-length", max = SITE_NAME_MAX_CHARS),
         );
     }
     let bundle = site.front_page_bundle.trim();
     if !bundle.is_empty() && MachineName::new(bundle).is_err() {
-        errors.add("front_page_bundle", "is not a content bundle");
+        errors.add("front_page_bundle", msg!("kernel-site-front-page-bundle"));
     }
     errors
 }
@@ -298,6 +311,25 @@ impl corlith_entity::ConfigSchema for SiteSchema {
         SITE_CONFIG
     }
 
+    /// The content type the front page lists.
+    fn rename_bundle(
+        &self,
+        name: &str,
+        data: &serde_json::Value,
+        rename: &corlith_entity::BundleRename,
+    ) -> Option<(String, serde_json::Value)> {
+        let named = rename.entity_type.as_str() == crate::CONTENT
+            && data
+                .get("front_page_bundle")
+                .and_then(serde_json::Value::as_str)
+                == Some(rename.from.as_str());
+        named.then(|| {
+            let mut data = data.clone();
+            data["front_page_bundle"] = serde_json::Value::String(rename.to.to_string());
+            (name.to_owned(), data)
+        })
+    }
+
     fn validate(
         &self,
         name: &str,
@@ -306,7 +338,7 @@ impl corlith_entity::ConfigSchema for SiteSchema {
     ) -> ValidationErrors {
         let mut errors = ValidationErrors::new();
         if name != SITE_CONFIG {
-            errors.add("", "is not a configuration document this site knows");
+            errors.add("", msg!("kernel-site-unknown-document"));
             return errors;
         }
         match serde_json::from_value::<StrictSite>(data.clone()) {
@@ -315,10 +347,28 @@ impl corlith_entity::ConfigSchema for SiteSchema {
                 front_page_bundle: site.front_page_bundle,
             }),
             Err(error) => {
-                errors.add("", format!("is not valid site settings: {error}"));
+                errors.add(
+                    "",
+                    msg!("kernel-site-invalid-settings", error = error.to_string()),
+                );
                 errors
             }
         }
+    }
+
+    /// The site's name.
+    fn translatable(
+        &self,
+        _name: &str,
+        data: &serde_json::Value,
+    ) -> Vec<corlith_entity::TranslatableText> {
+        let mut members = corlith_entity::Members::new(data);
+        members.line(
+            "name",
+            corlith_entity::config_translation::pointer(&["name"]),
+            SITE_NAME_MAX_CHARS,
+        );
+        members.finish()
     }
 }
 

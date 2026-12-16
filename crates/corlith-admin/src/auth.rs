@@ -5,7 +5,7 @@ use std::time::Duration;
 use axum::extract::State;
 use axum::response::Response;
 use corlith_auth::LoginOutcome;
-use corlith_core::{Error, ValidationErrors};
+use corlith_core::{Error, Text, ValidationErrors, msg};
 use corlith_http::session::{self, Session};
 use corlith_http::{HttpError, Inertia};
 use corlith_kernel::two_step::AfterPassword;
@@ -17,19 +17,14 @@ use crate::permissions::ADMIN_ACCESS;
 
 /// The one message every failed login gets (unknown account, wrong password, blocked),
 /// so the response reveals nothing.
-pub const FAILED: &str = "These credentials do not match our records.";
+pub fn failed() -> Text {
+    msg!("admin-login-failed").into()
+}
 
 /// The message of a throttled login. Known and unknown identifiers are throttled alike,
 /// so it reveals nothing about whether an account exists either.
-pub fn throttled(retry_after: Duration) -> String {
-    let seconds = retry_after.as_secs().max(1);
-    let wait = if seconds < 60 {
-        format!("{seconds} second{}", if seconds == 1 { "" } else { "s" })
-    } else {
-        let minutes = seconds.div_ceil(60);
-        format!("{minutes} minute{}", if minutes == 1 { "" } else { "s" })
-    };
-    format!("Too many attempts. Try again in {wait}.")
+pub fn throttled(retry_after: Duration) -> Text {
+    corlith_kernel::governance::two_step::throttled(retry_after)
 }
 
 #[derive(Debug, Deserialize)]
@@ -58,10 +53,10 @@ pub async fn login(
     let input: LoginInput = input.parse()?;
     let mut errors = ValidationErrors::new();
     if input.identifier.trim().is_empty() {
-        errors.add("identifier", "is required");
+        errors.add("identifier", crate::support::required());
     }
     if input.password.is_empty() {
-        errors.add("password", "is required");
+        errors.add("password", crate::support::required());
     }
     errors.into_result()?;
 
@@ -77,7 +72,7 @@ pub async fn login(
             user,
             credential_epoch,
         } => (user, credential_epoch),
-        LoginOutcome::Failed => return Err(Error::invalid("identifier", FAILED).into()),
+        LoginOutcome::Failed => return Err(Error::invalid("identifier", failed()).into()),
         LoginOutcome::Throttled { retry_after } => {
             // Recorded for operators: the client's network only, never the identifier tried.
             let mut event = corlith_kernel::events::Event::warning(

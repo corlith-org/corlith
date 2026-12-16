@@ -4,7 +4,7 @@
 
 use axum::extract::{Path, Query, State};
 use axum::response::Response;
-use corlith_core::{Error, MachineName};
+use corlith_core::{Error, MachineName, msg};
 use corlith_display::registry::{TermAutocompleteSettings, parse as parse_settings};
 use corlith_entity::Bundle;
 use corlith_http::session::Session;
@@ -83,13 +83,8 @@ pub async fn create(
 ) -> Result<Response, HttpError> {
     admin(&principal, STRUCTURE_ADMINISTER)?;
     let input: SetInput = input.parse()?;
-    let name = MachineName::new(input.name.trim()).map_err(|_| {
-        Error::invalid(
-            "name",
-            "must start with a lowercase letter and contain only lowercase letters, digits and \
-             underscores",
-        )
-    })?;
+    let name = MachineName::new(input.name.trim())
+        .map_err(|_| Error::invalid("name", msg!("admin-display-name-invalid")))?;
     let created = terms::create_set(
         &ctx,
         &principal.actor(),
@@ -99,13 +94,13 @@ pub async fn create(
     )
     .await
     .map_err(|error| match error {
-        Error::Conflict(_) => Error::invalid("name", "is already in use"),
+        Error::Conflict(_) => Error::invalid("name", msg!("admin-already-in-use")),
         other => other,
     })?;
     done(
         &inertia,
         &session,
-        format!("Created the term set {}.", created.label),
+        msg!("admin-terms-set-created", label = created.label),
         &format!("{INDEX}/{}", created.name),
     )
     .await
@@ -165,16 +160,13 @@ pub async fn save_tree(
         .await
         .map_err(|error| match error {
             Error::AccessDenied(message) => Error::invalid("tree", message),
-            Error::Conflict(_) => Error::invalid(
-                "tree",
-                "a term was changed by someone else meanwhile; reload and arrange again",
-            ),
+            Error::Conflict(_) => Error::invalid("tree", msg!("admin-terms-tree-conflict")),
             other => other,
         })?;
     done(
         &inertia,
         &session,
-        format!("Saved the arrangement of {} ({moved} moved).", set.label),
+        msg!("admin-terms-tree-saved", label = set.label, moved = moved),
         &format!("{INDEX}/{}", set.name),
     )
     .await

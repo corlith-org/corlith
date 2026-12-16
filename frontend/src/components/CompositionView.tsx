@@ -1,5 +1,6 @@
 import { Link } from "@inertiajs/react";
 import type { ReactNode } from "react";
+import { useT } from "../hooks/useMessages";
 import { linkProblem } from "../lib/composition";
 import { safeExternalUrl } from "../lib/url";
 import type { Mark, RenderContext, RenderNode, Run, ShownPart } from "../types/contract";
@@ -15,6 +16,7 @@ const MARK_ELEMENTS: Record<Mark, (children: ReactNode) => ReactNode> = {
 
 /** One run: escaped text in its marks, a link only when the address passes the checks. */
 function RunView({ run }: { run: Run }) {
+  const t = useT();
   let content: ReactNode = run.text;
   for (const mark of run.marks ?? []) {
     const wrap = Object.hasOwn(MARK_ELEMENTS, mark) ? MARK_ELEMENTS[mark] : undefined;
@@ -23,7 +25,7 @@ function RunView({ run }: { run: Run }) {
     }
   }
   const href = run.link;
-  if (href === undefined || linkProblem(href, ANY_LINK) !== null) {
+  if (href === undefined || linkProblem(href, ANY_LINK, t) !== null) {
     return <>{content}</>;
   }
   if (href.startsWith("/")) {

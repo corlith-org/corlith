@@ -1,41 +1,42 @@
 import { Link } from "@inertiajs/react";
 import { DataTable } from "../../../components/DataTable";
 import { PageHeader } from "../../../components/PageHeader";
+import { useT } from "../../../hooks/useMessages";
 import { contentUrl } from "../../../lib/routes";
 import type { ContentReferencesProps, ReferrerView } from "../../../types/contract";
 
 /** What references an item: why deleting it can be refused (`on_delete: restrict`). */
 export default function ContentReferences({ entity, referrers, hidden }: ContentReferencesProps) {
+  const t = useT();
   return (
     <>
       <PageHeader
-        title={`What references ${entity.title}`}
-        actions={<Link href={contentUrl(entity.entity_type)}>Back to the list</Link>}
+        title={t("admin-content-references-title", { title: entity.title })}
+        actions={<Link href={contentUrl(entity.entity_type)}>{t("admin-content-back")}</Link>}
       />
       <p>
-        These items refer to <strong>{entity.title}</strong>. While a reference refuses deletion, remove it from the
-        item (or delete the item) first.
+        {t("admin-content-references-before")} <strong>{entity.title}</strong>.{" "}
+        {t("admin-content-references-after")}
       </p>
       <DataTable<ReferrerView>
-        caption="Referencing items"
+        caption={t("admin-content-references-caption")}
         rows={referrers}
         rowKey={(row) => `${row.id}-${row.field}`}
-        empty={hidden > 0 ? "None that you can see." : "Nothing references it any more."}
+        empty={hidden > 0 ? t("admin-content-references-none-visible") : t("admin-content-references-none")}
         columns={[
           {
             key: "title",
-            header: "Item",
+            header: t("admin-content-item"),
             rowHeader: true,
             render: (row) => (row.edit_url === null ? row.title : <Link href={row.edit_url}>{row.title}</Link>),
           },
-          { key: "bundle", header: "Type", render: (row) => `${row.entity_type} / ${row.bundle}` },
-          { key: "field", header: "Field", render: (row) => <code>{row.field}</code> },
+          { key: "bundle", header: t("common-type"), render: (row) => `${row.entity_type} / ${row.bundle}` },
+          { key: "field", header: t("admin-content-field"), render: (row) => <code>{row.field}</code> },
         ]}
       />
       {hidden > 0 && (
         <p role="note">
-          {hidden === 1 ? "1 more item references it" : `${hidden} more items reference it`} that you do not have
-          access to. Ask someone who can see {hidden === 1 ? "it" : "them"}.
+          {t("admin-content-references-hidden", { count: hidden })}
         </p>
       )}
     </>

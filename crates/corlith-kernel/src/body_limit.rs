@@ -50,10 +50,11 @@ impl BodyLimits {
 
 /// The message of the 413 page.
 pub fn message(limit: usize) -> String {
-    format!(
-        "The request is larger than this site accepts ({}). Choose a smaller file.",
-        human_size(limit)
-    )
+    corlith_core::Text::from(corlith_core::msg!(
+        "kernel-body-too-large",
+        limit = human_size(limit)
+    ))
+    .current()
 }
 
 /// `8 MB`, `512 KB`, `100 bytes` (powers of 1024, as browsers report file sizes).

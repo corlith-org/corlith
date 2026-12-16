@@ -2,11 +2,12 @@ import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import { PieceView } from "../../components/Pieces";
-import { SEARCH_TEXT, SearchForm, Segments } from "../../components/SearchForm";
+import { SearchForm, Segments } from "../../components/SearchForm";
 import { pageKind } from "../../lib/theme";
 import { ANONYMOUS, renderPage, spyVisits, visit } from "../../test/harness";
+import { t } from "../../test/messages";
 import type { SearchResult, SiteSearchProps } from "../../types/contract";
-import SiteSearch, { SITE_SEARCH_TEXT } from "./Search";
+import SiteSearch from "./Search";
 
 const HOSTILE = "<img src=x onerror=alert(1)>";
 
@@ -49,7 +50,7 @@ describe("Site/Search", () => {
     const { container } = renderPage(SiteSearch, props(), { auth: ANONYMOUS });
     expect(document.title).toBe("Search: garden");
     expect(screen.getByRole("heading", { level: 1, name: "Search" })).toBeInTheDocument();
-    expect(screen.getByRole("searchbox", { name: SEARCH_TEXT.field })).toHaveValue("garden");
+    expect(screen.getByRole("searchbox", { name: t("ui-search-field") })).toHaveValue("garden");
     expect(screen.getByRole("status")).toHaveTextContent("1 result");
     const link = screen.getByRole("link", { name: "Garden tools" });
     expect(link).toHaveAttribute("href", "/garden-tools");
@@ -74,19 +75,19 @@ describe("Site/Search", () => {
 
   it("says when nothing was found, and when nothing was asked yet", () => {
     const { unmount } = renderPage(SiteSearch, props({}, { items: [], total: 0 }));
-    expect(screen.getByRole("status")).toHaveTextContent(SITE_SEARCH_TEXT.none);
-    expect(screen.queryByRole("region", { name: SITE_SEARCH_TEXT.results })).not.toBeInTheDocument();
+    expect(screen.getByRole("status")).toHaveTextContent(t("site-search-none"));
+    expect(screen.queryByRole("region", { name: t("site-search-results") })).not.toBeInTheDocument();
     unmount();
     renderPage(SiteSearch, props({ search: { query: "", action: "/search", throttled: null } }, { items: [], terms: [], total: 0 }));
     expect(document.title).toBe("Search");
     expect(screen.getByRole("status")).toHaveTextContent("");
-    expect(screen.getByText(SITE_SEARCH_TEXT.prompt)).toBeInTheDocument();
+    expect(screen.getByText(t("site-search-prompt"))).toBeInTheDocument();
   });
 
   it("says how long to wait when searches were throttled", () => {
     renderPage(SiteSearch, props({ search: { query: "garden", action: "/search", throttled: 12 } }, { items: [], total: 0 }));
-    expect(screen.getByRole("status")).toHaveTextContent(SITE_SEARCH_TEXT.throttled(12));
-    expect(screen.queryByText(SITE_SEARCH_TEXT.prompt)).not.toBeInTheDocument();
+    expect(screen.getByRole("status")).toHaveTextContent(t("site-search-throttled", { seconds: 12 }));
+    expect(screen.queryByText(t("site-search-prompt"))).not.toBeInTheDocument();
   });
 
   it("pages keeping the query, in the page's language", () => {
@@ -106,12 +107,12 @@ describe("Site/Search", () => {
   it("searches with a GET visit to the form's action", async () => {
     const visits = spyVisits();
     renderPage(SiteSearch, props({ search: { query: "", action: "/fr/search", throttled: null } }, { items: [], terms: [], total: 0 }));
-    const box = screen.getByRole("searchbox", { name: SEARCH_TEXT.field });
+    const box = screen.getByRole("searchbox", { name: t("ui-search-field") });
     await userEvent.type(box, "  orchids ");
-    await userEvent.click(screen.getByRole("button", { name: SEARCH_TEXT.submit }));
+    await userEvent.click(screen.getByRole("button", { name: t("common-search") }));
     expect(visit(visits)).toMatchObject({ url: "/fr/search", method: "get", data: { q: "orchids" } });
     await userEvent.clear(box);
-    await userEvent.click(screen.getByRole("button", { name: SEARCH_TEXT.submit }));
+    await userEvent.click(screen.getByRole("button", { name: t("common-search") }));
     expect(visit(visits)).toMatchObject({ url: "/fr/search", data: {} });
   });
 });
@@ -120,15 +121,15 @@ describe("the search piece and segments", () => {
   it("renders the search piece as a labelled search form", async () => {
     const visits = spyVisits();
     render(<PieceView piece={{ kind: "search", id: "find", title: null, action: "/de/search" }} site="Site" logo={null} />);
-    const region = screen.getByRole("region", { name: SEARCH_TEXT.label });
-    const form = within(region).getByRole("search", { name: SEARCH_TEXT.label });
+    const region = screen.getByRole("region", { name: t("ui-search-site") });
+    const form = within(region).getByRole("search", { name: t("ui-search-site") });
     expect(form).toHaveAttribute("action", "/de/search");
     expect(form).toHaveAttribute("method", "get");
-    const box = within(form).getByRole("searchbox", { name: SEARCH_TEXT.field });
+    const box = within(form).getByRole("searchbox", { name: t("ui-search-field") });
     expect(box).toHaveAttribute("id", "piece-find-q");
     expect(box).toHaveAttribute("name", "q");
     await userEvent.type(box, "garden");
-    await userEvent.click(within(form).getByRole("button", { name: SEARCH_TEXT.submit }));
+    await userEvent.click(within(form).getByRole("button", { name: t("common-search") }));
     expect(visit(visits)).toMatchObject({ url: "/de/search", data: { q: "garden" } });
   });
 
@@ -155,7 +156,7 @@ describe("the search piece and segments", () => {
     const box = screen.getByRole("searchbox");
     // Typed into the server-rendered field: the DOM holds it, no change event was seen.
     (box as HTMLInputElement).value = "  garden  ";
-    await userEvent.click(screen.getByRole("button", { name: SEARCH_TEXT.submit }));
+    await userEvent.click(screen.getByRole("button", { name: t("common-search") }));
     expect(visit(visits)).toMatchObject({ url: "/search", method: "get", data: { q: "garden" } });
   });
 });

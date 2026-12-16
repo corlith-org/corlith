@@ -2,6 +2,8 @@ import { Link, router } from "@inertiajs/react";
 import { useState, type ReactNode } from "react";
 import { Button } from "../components/Button";
 import { FlashMessages } from "../components/FlashMessages";
+import { StepUpDialog } from "../components/StepUpDialog";
+import { useT } from "../hooks/useMessages";
 import { useCan, useCurrentUrl, useShared } from "../hooks/useShared";
 import { useThemeStyles } from "../hooks/useTheme";
 import { useDocumentLanguage } from "../lib/language";
@@ -52,6 +54,7 @@ const NO_STYLES: readonly string[] = [];
 /** Shell of every `Admin/*` page: top bar, navigation from the shared `menu`, flash region. */
 export function AdminLayout({ children }: { children: ReactNode }) {
   const { site, auth, menu, language } = useShared();
+  const t = useT();
   const url = useCurrentUrl();
   const can = useCan();
   const [navOpen, setNavOpen] = useState(false);
@@ -62,7 +65,7 @@ export function AdminLayout({ children }: { children: ReactNode }) {
   return (
     <div className="admin">
       <a href="#main" className="skip-link">
-        Skip to main content
+        {t("admin-shell-skip")}
       </a>
       <header className="topbar">
         <Link href="/" className="topbar__brand">
@@ -77,16 +80,16 @@ export function AdminLayout({ children }: { children: ReactNode }) {
             setNavOpen(!navOpen);
           }}
         >
-          Menu
+          {t("admin-shell-menu")}
         </Button>
         {auth.user && (
           <div className="topbar__user">
             <span>
-              Signed in as <strong>{auth.user.username}</strong>
+              {t("admin-shell-signed-in-as")} <strong>{auth.user.username}</strong>
             </span>
             {choices.length > 1 && can("languages.choose") && (
               <label className="topbar__language">
-                <span className="visually-hidden">Admin language</span>
+                <span className="visually-hidden">{t("admin-shell-language")}</span>
                 <select
                   value={language?.code ?? ""}
                   onChange={(event) => {
@@ -102,17 +105,18 @@ export function AdminLayout({ children }: { children: ReactNode }) {
               </label>
             )}
             <Button variant="ghost" onClick={logout}>
-              Log out
+              {t("admin-shell-log-out")}
             </Button>
           </div>
         )}
       </header>
       <div className="admin__body">
-        <nav id="admin-nav" aria-label="Administration" className={navOpen ? "sidebar sidebar--open" : "sidebar"}>
+        <nav id="admin-nav" aria-label={t("admin-shell-nav")} className={navOpen ? "sidebar sidebar--open" : "sidebar"}>
           <MenuList items={menu} active={activeHref(menu, url)} />
         </nav>
         <main id="main" className="admin__main" tabIndex={-1}>
           <FlashMessages />
+          <StepUpDialog />
           {children}
         </main>
       </div>

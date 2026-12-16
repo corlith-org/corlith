@@ -3,67 +3,68 @@ import { DataTable } from "../../../components/DataTable";
 import { ConfirmAction } from "../../../components/Dialog";
 import { Badge } from "../../../components/display";
 import { PageHeader } from "../../../components/PageHeader";
+import { useT } from "../../../hooks/useMessages";
+import { messageId } from "../../../lib/messages";
 import { NEW_LISTING_URL, listingUrl } from "../../../lib/routes";
 import type { ListingRow, ListingsIndexProps } from "../../../types/contract";
 
 /** User-visible text of the page, in one place. */
 export const LISTINGS_TEXT = {
-  title: "Listings",
-  description:
-    "Saved queries over content, each with its own page, feed, pieces and web API reads. Every visitor sees only the items they may view.",
-  add: "New listing",
-  full: (max: number) => `A site has at most ${String(max)} listings.`,
-  empty: "There are no listings yet.",
-  noPage: "No page",
+  title: messageId("admin-listings-title"),
+  description: messageId("admin-listings-description"),
+  add: messageId("admin-listings-add"),
+  empty: messageId("admin-listings-empty"),
+  noPage: messageId("admin-listings-no-page"),
 };
 
 /** The site's listings. */
 export default function ListingsIndex({ listings, max_listings }: ListingsIndexProps) {
+  const t = useT();
   const full = listings.length >= max_listings;
   return (
     <>
-      <PageHeader title={LISTINGS_TEXT.title} description={LISTINGS_TEXT.description} />
+      <PageHeader title={t(LISTINGS_TEXT.title)} description={t(LISTINGS_TEXT.description)} />
       {full ? (
-        <p>{LISTINGS_TEXT.full(max_listings)}</p>
+        <p>{t("admin-listings-full", { max: max_listings })}</p>
       ) : (
         <p>
           <Link className="btn btn--primary" href={NEW_LISTING_URL}>
-            {LISTINGS_TEXT.add}
+            {t(LISTINGS_TEXT.add)}
           </Link>
         </p>
       )}
       <DataTable<ListingRow>
-        caption={LISTINGS_TEXT.title}
+        caption={t(LISTINGS_TEXT.title)}
         rows={listings}
         rowKey={(row) => row.name}
-        empty={LISTINGS_TEXT.empty}
+        empty={t(LISTINGS_TEXT.empty)}
         columns={[
-          { key: "label", header: "Listing", rowHeader: true, render: (row) => <Link href={listingUrl(row.name)}>{row.label}</Link> },
-          { key: "name", header: "Machine name", render: (row) => <code>{row.name}</code> },
-          { key: "bundles", header: "Content types", render: (row) => `${row.entity_type}: ${row.bundles.join(", ")}` },
+          { key: "label", header: t("admin-listings-listing"), rowHeader: true, render: (row) => <Link href={listingUrl(row.name)}>{row.label}</Link> },
+          { key: "name", header: t("admin-listings-machine-name"), render: (row) => <code>{row.name}</code> },
+          { key: "bundles", header: t("admin-listings-content-types"), render: (row) => `${row.entity_type}: ${row.bundles.join(", ")}` },
           {
             key: "path",
-            header: "Page",
+            header: t("admin-listings-page"),
             render: (row) =>
               row.path === null ? (
-                LISTINGS_TEXT.noPage
+                t(LISTINGS_TEXT.noPage)
               ) : (
                 <>
-                  <code>{row.path}</code> {row.feed !== "none" && <Badge tone="info">{row.feed === "atom" ? "Atom" : "RSS"}</Badge>}
+                  <code>{row.path}</code> {row.feed !== "none" && <Badge tone="info">{row.feed === "atom" ? t("admin-listings-feed-atom") : t("admin-listings-feed-rss")}</Badge>}
                 </>
               ),
           },
-          { key: "api", header: "Web API", render: (row) => (row.api ? "Yes" : "No") },
+          { key: "api", header: t("admin-listings-api"), render: (row) => (row.api ? t("common-yes") : t("common-no")) },
           {
             key: "actions",
-            header: <span className="visually-hidden">Actions</span>,
+            header: <span className="visually-hidden">{t("common-actions")}</span>,
             className: "table__actions",
             render: (row) => (
               <ConfirmAction
-                label="Delete"
-                ariaLabel={`Delete the listing ${row.label}`}
-                title={`Delete the listing ${row.label}?`}
-                message="Its page, feed and pieces stop showing anything. Placements naming it leave it out."
+                label={t("common-delete")}
+                ariaLabel={t("admin-listings-delete", { label: row.label })}
+                title={t("admin-listings-delete-title", { label: row.label })}
+                message={t("admin-listings-delete-message")}
                 onConfirm={() => {
                   router.delete(listingUrl(row.name), { preserveScroll: true });
                 }}

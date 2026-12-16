@@ -34,7 +34,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use corlith_core::{MachineName, ValidationErrors};
+use corlith_core::{MachineName, ValidationErrors, msg};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -327,20 +327,17 @@ pub fn is_plain_path(path: &str) -> bool {
 
 fn text(errors: &mut ValidationErrors, field: &str, value: &str, max: usize, required: bool) {
     if required && value.trim().is_empty() {
-        errors.add(field, "must not be empty");
+        errors.add(field, msg!("theme-must-not-be-empty"));
     }
     if value.len() > max {
-        errors.add(field, format!("must be at most {max} bytes"));
+        errors.add(field, msg!("theme-text-too-long", max = max));
     }
     if value.chars().any(|c| {
         c.is_control()
             || ('\u{202a}'..='\u{202e}').contains(&c)
             || ('\u{2066}'..='\u{2069}').contains(&c)
     }) {
-        errors.add(
-            field,
-            "must not contain control or bidirectional-override characters",
-        );
+        errors.add(field, msg!("theme-bidi-characters"));
     }
 }
 
@@ -351,7 +348,7 @@ impl ThemeSpec {
         if self.stylesheets.len() > MAX_STYLESHEETS {
             errors.add(
                 "theme.stylesheets",
-                format!("at most {MAX_STYLESHEETS} stylesheets"),
+                msg!("theme-stylesheets-count", max = MAX_STYLESHEETS),
             );
         }
         let mut seen = BTreeSet::new();
@@ -359,17 +356,20 @@ impl ThemeSpec {
             if !is_plain_path(sheet) || !sheet.to_ascii_lowercase().ends_with(".css") {
                 errors.add(
                     "theme.stylesheets",
-                    format!("`{sheet}` must be a plain path under assets/ ending in .css"),
+                    msg!("theme-stylesheet-path", sheet = sheet.as_str()),
                 );
             }
             if !seen.insert(sheet.to_ascii_lowercase()) {
-                errors.add("theme.stylesheets", format!("`{sheet}` is listed twice"));
+                errors.add(
+                    "theme.stylesheets",
+                    msg!("theme-stylesheet-twice", sheet = sheet.as_str()),
+                );
             }
         }
         let mut zones = BTreeSet::new();
         for zone in &self.zones {
             if !zones.insert(*zone) {
-                errors.add("theme.zones", format!("`{}` is listed twice", zone.name()));
+                errors.add("theme.zones", msg!("theme-zone-twice", zone = zone.name()));
             }
         }
         for (kind, arrangement) in &self.arrangements {
@@ -377,36 +377,30 @@ impl ThemeSpec {
                 if arrangement.shows(zone) && !zones.contains(&zone) {
                     errors.add(
                         "theme.arrangements",
-                        format!(
-                            "`{}` uses `{}`, whose zone `{}` the theme does not list",
-                            kind.name(),
-                            arrangement.name(),
-                            zone.name()
+                        msg!(
+                            "theme-arrangement-zone",
+                            kind = kind.name(),
+                            arrangement = arrangement.name(),
+                            zone = zone.name()
                         ),
                     );
                 }
             }
         }
         if self.fonts.len() > MAX_FONTS {
-            errors.add("theme.fonts", format!("at most {MAX_FONTS} fonts"));
+            errors.add("theme.fonts", msg!("theme-fonts-count", max = MAX_FONTS));
         }
         let mut faces = BTreeSet::new();
         for font in &self.fonts {
             if !is_family(&font.family) {
                 errors.add(
                     "theme.fonts",
-                    format!(
-                        "`{}`: a family is letters, digits, single spaces and hyphens",
-                        font.family
-                    ),
+                    msg!("theme-font-family", family = font.family.as_str()),
                 );
             } else if is_reserved_family(&font.family) {
                 errors.add(
                     "theme.fonts",
-                    format!(
-                        "`{}` is the name of a font Corlith's own pages use; give the theme's font a name of its own",
-                        font.family
-                    ),
+                    msg!("theme-font-reserved", family = font.family.as_str()),
                 );
             }
             if FONT_STACKS
@@ -415,19 +409,19 @@ impl ThemeSpec {
             {
                 errors.add(
                     "theme.fonts",
-                    format!("`{}` is the name of a generic stack", font.family),
+                    msg!("theme-font-generic", family = font.family.as_str()),
                 );
             }
             if !is_plain_path(&font.file) {
                 errors.add(
                     "theme.fonts",
-                    format!("`{}` must be a plain path under assets/", font.file),
+                    msg!("theme-font-path", file = font.file.as_str()),
                 );
             }
             if !(100..=900).contains(&font.weight) || font.weight % 100 != 0 {
                 errors.add(
                     "theme.fonts",
-                    format!("`{}`: weight is 100, 200, … 900", font.family),
+                    msg!("theme-font-weight", family = font.family.as_str()),
                 );
             }
             if !faces.insert((
@@ -437,11 +431,11 @@ impl ThemeSpec {
             )) {
                 errors.add(
                     "theme.fonts",
-                    format!(
-                        "`{}` {} {} is declared twice",
-                        font.family,
-                        font.weight,
-                        font.style.name()
+                    msg!(
+                        "theme-font-twice",
+                        family = font.family.as_str(),
+                        weight = font.weight,
+                        style = font.style.name()
                     ),
                 );
             }
@@ -449,26 +443,23 @@ impl ThemeSpec {
         for name in COLOUR_TOKENS {
             let value = self.tokens.get(name).unwrap_or_default();
             if !is_colour(value) {
-                errors.add(
-                    format!("theme.tokens.{name}"),
-                    "must be a colour written #rrggbb in lower case",
-                );
+                errors.add(format!("theme.tokens.{name}"), msg!("theme-colour-form"));
             }
         }
         for name in FONT_TOKENS {
             let value = self.tokens.get(name).unwrap_or_default();
             if !self.font_choices().iter().any(|choice| choice == value) {
-                errors.add(
-                    format!("theme.tokens.{name}"),
-                    "must be one of the theme's font families or system, sans, serif or mono",
-                );
+                errors.add(format!("theme.tokens.{name}"), msg!("theme-font-choice"));
             }
         }
         for problem in crate::settings::contrast_problems(&self.tokens) {
             errors.add("theme.tokens", problem);
         }
         if self.options.len() > MAX_OPTIONS {
-            errors.add("theme.options", format!("at most {MAX_OPTIONS} options"));
+            errors.add(
+                "theme.options",
+                msg!("theme-options-count", max = MAX_OPTIONS),
+            );
         }
         for (name, option) in &self.options {
             let field = format!("theme.options.{name}");
@@ -477,23 +468,23 @@ impl ThemeSpec {
             match option.kind {
                 OptionKind::Choice => {
                     if option.choices.is_empty() || option.choices.len() > MAX_CHOICES {
-                        errors.add(&field, format!("a choice has 1 to {MAX_CHOICES} values"));
+                        errors.add(&field, msg!("theme-choice-count", max = MAX_CHOICES));
                     }
                     let unique: BTreeSet<_> = option.choices.iter().collect();
                     if unique.len() != option.choices.len() {
-                        errors.add(&field, "a value is listed twice");
+                        errors.add(&field, msg!("theme-value-twice"));
                     }
                 }
                 OptionKind::Boolean => {
                     if !option.choices.is_empty() {
-                        errors.add(&field, "a boolean option has no choices");
+                        errors.add(&field, msg!("theme-boolean-choices"));
                     }
                 }
             }
             if let Some(default) = &option.default
                 && !option.accepts(default)
             {
-                errors.add(&field, "the default is not one of its values");
+                errors.add(&field, msg!("theme-default-not-a-value"));
             }
         }
     }

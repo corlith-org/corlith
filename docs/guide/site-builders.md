@@ -48,6 +48,13 @@ A wrong password is refused. After five wrong confirmations within 15 minutes, f
 attempts are refused until the oldest one is more than 15 minutes old. Failed confirmations
 are counted separately from sign-in failures, and only for you.
 
+**Confirm it is you.** Adding or changing people (their roles, address, password or status),
+changing roles or permissions and making an API token also need a recent confirmation: when you
+make such a change, a **Confirm it is you** dialog asks for your password and, if you use
+two-step sign-in, a code from your app. For the next ten minutes your session may make these
+changes; make the change again after confirming. If you use two-step sign-in, the changes
+above that ask for your password also need this confirmation (for the code).
+
 ## People, roles and permissions
 
 ### People
@@ -368,7 +375,16 @@ content type with pending versions cannot leave its set; a set whose stages are 
 be deleted. Adding a content type to a set puts its existing items in a stage without changing
 whether they are published (published ones in the first live stage, the others in the
 starting stage). The same checks apply to a configuration import (`stage_set.*`, owned by
-*Define review stages*), and removing a move removes its grants.
+*Define review stages*), and removing a move removes its grants — so does changing what a move
+does (where it starts, where it goes, whether that stage is live, the own-work rule or the
+note): grant it again after such a change. Moves into a live stage publish, so only
+administrators can grant them. Renaming a content type keeps it in its stage set.
+
+**Addresses and page metadata of a published item in review.** A manual address, the page's
+title, description and *Hide from search engines*, and the menu link of a published item change
+only in a save that publishes it (a move into a live stage); otherwise the form refuses them,
+so nothing the reviewers have not seen becomes public. A plugin's change of a published item
+waits for review as a pending version, like anyone's.
 
 ## Terms
 
@@ -512,10 +528,28 @@ offers a language switcher, and has a canonical address with its prefix; each la
 own sitemap (`/sitemap.xml` lists them all).
 
 **The admin's language.** Accounts holding **"Choose the admin's language"** (every signed-in
-account by default) pick their own admin language in the top bar; it sets the admin pages'
-language and direction. The interface's own texts are English only for now, and labels of
-content types, fields and menus are shown as configured in every language (both are open items
-in the roadmap).
+account by default) pick their own admin language in the top bar; the admin is then shown in
+that language and direction: its texts, messages after saves, validation messages, menu labels
+and permission names.
+
+**The interface's own texts.** Corlith ships its texts in English and French (an unreviewed
+machine translation); other languages show English until a catalogue exists (see the
+[translators guide](translators.md)). Numbers, dates and plurals follow each language. Under
+**Interface text** (needs **"Override the interface's wording"**, which only administrators
+grant), you can give any message other wording in any language for this site; overrides are
+configuration (exported and imported, audited).
+
+**Translating configuration.** Labels, titles and help texts you configure — content type and
+field labels and descriptions, menu link titles, listing titles, descriptions, empty text and
+visitor filter and sort labels, placement headings and text pieces, review stage and move
+labels, presentation and entry form section labels and help texts, and the site name — can be
+translated per language without copying the configuration. Each of those configuration pages
+has a **Translate** link to **Configuration translation**, which shows each text beside its
+translation. A translation changes text only, never anything a text controls (addresses,
+permissions, field types, criteria). Grant **"Translate configuration into Language"**
+(restricted, one per language) to the people who translate it; every change is audited, and the
+translations travel with configuration export and import (a translator's export holds only
+their languages' translations). A text left untranslated shows the original.
 
 ## Themes: how the public pages look
 
@@ -782,7 +816,10 @@ text; open an event for its details.
 Messages can come from plugins and visitors, so they are stored cleaned: passwords, tokens,
 keys, session ids, a URL's password and mail addresses are replaced, and invisible characters
 removed. A flood of one kind of event is held back (at most 30 a minute each; one summary says
-how many were held), and events are kept for 30 days, at most 10 000.
+how many were held), errors have a budget of their own, and events are kept for 30 days, at
+most 10 000 per source, so a flood from one place never pushes out the others. Visitors can
+make some kinds of event appear in large numbers: use the events page to run the site, and the
+audit log as the security record.
 
 Changes of who may do what are not events: they are in [the audit log](#the-audit-log), which
 the events page links to.

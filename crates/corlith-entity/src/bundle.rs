@@ -5,7 +5,7 @@ use std::fmt;
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
-use corlith_core::{Error, HookBus, MachineName, Result, ValidationErrors};
+use corlith_core::{Error, HookBus, MachineName, Result, ValidationErrors, msg};
 use corlith_db::sea_query::{Expr, ExprTrait as _, Query};
 use corlith_db::{Db, Tx, json};
 use serde::{Deserialize, Serialize};
@@ -288,6 +288,22 @@ impl BundleStore {
             .ok_or_else(|| not_found(entity_type, name))
     }
 
+    /// [`get`](Self::get) in language `code` (`None`: as stored): its labels and descriptions
+    /// translated by the language's overlay ([`ConfigStore::get_in`]). For readers that show
+    /// them; never save what this returns.
+    pub async fn get_in(
+        &self,
+        entity_type: &MachineName,
+        name: &MachineName,
+        code: Option<&str>,
+    ) -> Result<Bundle> {
+        let key = Bundle::config_name(entity_type, name);
+        self.config
+            .get_as_in(&key, code)
+            .await?
+            .ok_or_else(|| not_found(entity_type, name))
+    }
+
     /// Bundles of `entity_type`, sorted by name.
     pub async fn list(&self, entity_type: &MachineName) -> Result<Vec<Bundle>> {
         self.list_prefix(&format!("{CONFIG_PREFIX}.{entity_type}."))
@@ -383,7 +399,7 @@ impl BundleStore {
         new_name: MachineName,
     ) -> Result<Bundle> {
         if name == &new_name {
-            return Err(Error::invalid("name", "the new name is the current name"));
+            return Err(Error::invalid("name", msg!("entity-bundle-rename-same")));
         }
         let key = Bundle::config_name(entity_type, name);
         let new_key = Bundle::config_name(entity_type, &new_name);
@@ -512,7 +528,7 @@ impl BundleStore {
             if !by_name.is_empty() || reordered.len() != order.len() {
                 return Err(Error::invalid(
                     "fields",
-                    "the new order must name every field exactly once",
+                    msg!("entity-bundle-order-invalid"),
                 ));
             }
             bundle.fields = reordered;
@@ -653,37 +669,43 @@ pub(crate) fn check_bundle(
     if entity_types.get(bundle.entity_type.as_str()).is_none() {
         errors.add(
             "entity_type",
-            format!("unknown entity type `{}`", bundle.entity_type),
+            msg!(
+                "entity-unknown-entity-type",
+                name = bundle.entity_type.as_str()
+            ),
         );
     }
     if bundle.label.trim().is_empty() {
-        errors.add("label", "is required");
+        errors.add("label", msg!("entity-required"));
     }
     let mut seen = BTreeSet::new();
     for field in &bundle.fields {
         let key = format!("fields.{}", field.name);
         if !seen.insert(&field.name) {
-            errors.add(key.clone(), "duplicate field name");
+            errors.add(key.clone(), msg!("entity-bundle-field-duplicate"));
         }
         if field.label.trim().is_empty() {
-            errors.add(format!("{key}.label"), "is required");
+            errors.add(format!("{key}.label"), msg!("entity-required"));
         }
         if let Some(old) = previous.and_then(|previous| previous.field(field.name.as_str()))
             && old.field_type != field.field_type
         {
             errors.add(
                 format!("{key}.field_type"),
-                "the type of an existing field cannot change; remove and re-add it",
+                msg!("entity-bundle-field-type-fixed"),
             );
         }
         let Some(field_type) = field_types.get(field.field_type.as_str()) else {
             errors.add(
                 format!("{key}.field_type"),
-                format!("unknown field type `{}`", field.field_type),
+                msg!(
+                    "entity-unknown-field-type",
+                    name = field.field_type.as_str()
+                ),
             );
             continue;
         };
-        for problem in field_type.validate_settings(&field.settings) {
+        for problem in field_type.validate_settings_text(&field.settings) {
             errors.add(format!("{key}.settings"), problem);
         }
         if let Some(target) = field_type.reference_target(&field.settings)
@@ -691,7 +713,10 @@ pub(crate) fn check_bundle(
         {
             errors.add(
                 format!("{key}.settings"),
-                format!("unknown target entity type `{}`", target.entity_type),
+                msg!(
+                    "entity-unknown-target-type",
+                    name = target.entity_type.as_str()
+                ),
             );
         }
     }
@@ -710,23 +735,36 @@ impl ConfigSchema for BundleSchema {
         "bundle."
     }
 
+    /// The bundle's own document and the reference settings of other bundles naming it are
+    /// moved by [`BundleStore::rename`] itself, in the same transaction.
+    fn rename_bundle(
+        &self,
+        _name: &str,
+        _data: &Value,
+        _rename: &crate::config::BundleRename,
+    ) -> Option<(String, Value)> {
+        None
+    }
+
     fn validate(&self, name: &str, data: &Value, current: Option<&Value>) -> ValidationErrors {
         let mut errors = ValidationErrors::new();
         let bundle: Bundle = match serde_json::from_value(data.clone()) {
             Ok(bundle) => bundle,
             Err(error) => {
-                errors.add("", format!("is not a bundle: {error}"));
+                errors.add(
+                    "",
+                    msg!("entity-bundle-malformed", error = error.to_string()),
+                );
                 return errors;
             }
         };
         if Bundle::config_name(&bundle.entity_type, &bundle.name) != name {
             errors.add(
                 "name",
-                format!(
-                    "a bundle named `{}.{}` must be stored as `{}`",
-                    bundle.entity_type,
-                    bundle.name,
-                    Bundle::config_name(&bundle.entity_type, &bundle.name)
+                msg!(
+                    "entity-bundle-stored-name",
+                    bundle = format!("{}.{}", bundle.entity_type, bundle.name),
+                    key = Bundle::config_name(&bundle.entity_type, &bundle.name)
                 ),
             );
         }
@@ -745,6 +783,43 @@ impl ConfigSchema for BundleSchema {
         }
         errors
     }
+
+    fn translatable(&self, _name: &str, data: &Value) -> Vec<crate::TranslatableText> {
+        bundle_translatable(data)
+    }
+}
+
+/// Longest translation of a bundle's or field's label.
+pub const MAX_LABEL_TRANSLATION_CHARS: usize = 255;
+/// Longest translation of a bundle's or field's description (its help text).
+pub const MAX_DESCRIPTION_TRANSLATION_CHARS: usize = 2_000;
+
+/// The translatable members of a bundle document (content types and term sets alike): its
+/// label and description, and each field's label and description (keyed by the field's machine
+/// name).
+pub fn bundle_translatable(data: &Value) -> Vec<crate::TranslatableText> {
+    use crate::config_translation::pointer;
+    let mut members = crate::Members::new(data);
+    members.line("label", pointer(&["label"]), MAX_LABEL_TRANSLATION_CHARS);
+    members.lines(
+        "description",
+        pointer(&["description"]),
+        MAX_DESCRIPTION_TRANSLATION_CHARS,
+    );
+    for (index, name) in members.named("/fields", "name") {
+        let at = index.to_string();
+        members.line(
+            format!("fields.{name}.label"),
+            pointer(&["fields", &at, "label"]),
+            MAX_LABEL_TRANSLATION_CHARS,
+        );
+        members.lines(
+            format!("fields.{name}.description"),
+            pointer(&["fields", &at, "description"]),
+            MAX_DESCRIPTION_TRANSLATION_CHARS,
+        );
+    }
+    members.finish()
 }
 
 fn parse_bundle(key: &str, data: Value) -> Result<Bundle> {
@@ -858,10 +933,7 @@ pub(crate) async fn import_problems(
                 .await?
                 .is_some()
         {
-            errors.add(
-                key.clone(),
-                "the bundle still has entities and cannot be deleted",
-            );
+            errors.add(key.clone(), msg!("entity-bundle-has-entities"));
         }
     }
     Ok(())

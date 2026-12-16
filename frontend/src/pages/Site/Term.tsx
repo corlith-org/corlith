@@ -4,6 +4,7 @@ import { Time } from "../../components/display";
 import { PageHead } from "../../components/PageHead";
 import { Pagination } from "../../components/Pagination";
 import { RenderTreeView } from "../../components/RenderTree";
+import { useT } from "../../hooks/useMessages";
 import { useShared } from "../../hooks/useShared";
 import { publicEntityUrl, publicTermUrl } from "../../lib/routes";
 import type { SiteTermProps, TermNode } from "../../types/contract";
@@ -27,13 +28,14 @@ function Children({ nodes, urls }: { nodes: TermNode[]; urls: Record<string, str
 
 /** A term: its own fields, the terms below it, and the published content filed under it. */
 export default function SiteTerm({ term_set, term, display, children, items, displays, markup, urls, media, layout }: SiteTermProps) {
+  const t = useT();
   const { site } = useShared();
   const context = { markup, urls, media };
   return (
     <article className="term">
       <PageHead
         layout={layout}
-        fallback={{ title: term.title, description: `${term_set.label}: ${term.title} on ${site.name}`, ogTitle: term.title, ogType: "website" }}
+        fallback={{ title: term.title, description: t("site-term-description", { set: term_set.label, term: term.title, site: site.name }), ogTitle: term.title, ogType: "website" }}
       />
       <Breadcrumbs crumbs={layout?.breadcrumbs ?? []} />
       <header className="entity__header">
@@ -42,14 +44,14 @@ export default function SiteTerm({ term_set, term, display, children, items, dis
       </header>
       <RenderTreeView tree={display} context={context} />
       {children.length > 0 && (
-        <nav aria-label={`Terms below ${term.title}`}>
+        <nav aria-label={t("site-term-below", { term: term.title })}>
           <Children nodes={children} urls={urls} />
         </nav>
       )}
       <section aria-labelledby="term-items">
-        <h2 id="term-items">Filed under {term.title}</h2>
+        <h2 id="term-items">{t("site-term-filed", { term: term.title })}</h2>
         {items.items.length === 0 ? (
-          <p className="empty-state">Nothing is filed under this term yet.</p>
+          <p className="empty-state">{t("site-term-empty")}</p>
         ) : (
           <ul className="teasers">
             {items.items.map((entity) => {

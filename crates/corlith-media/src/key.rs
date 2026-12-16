@@ -10,7 +10,7 @@
 use std::fmt;
 use std::path::{Path, PathBuf};
 
-use corlith_core::{Error, MachineName, Result};
+use corlith_core::{Error, MachineName, Result, msg};
 use uuid::Uuid;
 
 /// Longest key, in bytes (the `files.storage_key` column holds 512 characters).
@@ -26,7 +26,7 @@ pub struct StorageKey(String);
 impl StorageKey {
     /// Validate a key (e.g. one read back from the database).
     pub fn parse(value: &str) -> Result<Self> {
-        let invalid = || Error::invalid("storage_key", "not a valid storage key");
+        let invalid = || Error::invalid("storage_key", msg!("media-key-invalid"));
         if value.is_empty() || value.len() > MAX_KEY_BYTES {
             return Err(invalid());
         }

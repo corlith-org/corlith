@@ -31,7 +31,7 @@
 use chrono::{DateTime, Utc};
 use corlith_api::shape::TokenRecord;
 use corlith_api::token::{self, Presented, TokenKey, TokenText};
-use corlith_core::{Error, Result};
+use corlith_core::{Error, Message, Result, msg};
 use corlith_db::schema::{
     Column, ForeignKey, Index, Migration, OnDelete, Step, Table, Type, Unique,
 };
@@ -40,7 +40,7 @@ use corlith_db::{Db, Timestamp};
 use serde_json::json;
 use uuid::Uuid;
 
-use super::{Actor, Authority, GovernanceLock, NO_AUTHORITY, Plan, Target, authority};
+use super::{Actor, Authority, GovernanceLock, Plan, Target, authority, no_authority, said};
 use crate::context::AppContext;
 
 /// Who may make tokens for themselves (declared by the kernel's `api` module).
@@ -54,6 +54,11 @@ pub const TOKEN_REVOKE: &str = "api.token.revoke";
 /// Why a token is not made for another account.
 pub const OTHERS_ONLY_BY_ADMINS: &str =
     "Only administrators can make API tokens for another account.";
+
+/// The message of [`OTHERS_ONLY_BY_ADMINS`], shown in the language of the request.
+pub fn others_only_by_admins() -> Message {
+    msg!("kernel-api-tokens-others-only-by-admins")
+}
 
 /// The tokens table (an authority table).
 pub const TOKENS_TABLE: &str = "api_tokens";
@@ -261,28 +266,31 @@ fn record(row: Row, owner: Option<String>, last_used_at: Option<DateTime<Utc>>) 
 
 /// Make a token (see the module's rules). `actor` is who asks (audited).
 pub async fn create(ctx: &AppContext, actor: &Actor, new: NewToken) -> Result<Created> {
+    // A session alone mints no lasting credential (F10; sixteenth review G4).
+    super::require_step_up(actor)?;
     let name = token::check_name(&new.name)?;
     let now = Utc::now();
     let expires_at = token::expiry(now, new.expires_in_days)?;
     let key = token_key(ctx).await?;
     if actor.is_powerless() {
-        return Err(Error::access_denied(NO_AUTHORITY));
+        return Err(Error::access_denied(said(no_authority())));
     }
     let lock = ctx.governance.lock().await?;
     let plan = Plan::current(&lock).await?;
     let authority = authority(&lock, &plan, actor).await?;
     let for_self = actor.user_id() == Some(new.owner);
     match (&authority, for_self) {
-        (Authority::Nothing, _) => return Err(Error::access_denied(NO_AUTHORITY)),
+        (Authority::Nothing, _) => return Err(Error::access_denied(said(no_authority()))),
         (Authority::Full, _) => {}
         (Authority::Limited(held), true) if held.contains(API_TOKENS_OWN) => {}
         (Authority::Limited(_), true) => {
-            return Err(Error::access_denied(format!(
-                "Making API tokens needs the `{API_TOKENS_OWN}` permission."
-            )));
+            return Err(Error::access_denied(said(msg!(
+                "kernel-api-tokens-needs-permission",
+                permission = API_TOKENS_OWN
+            ))));
         }
         (Authority::Limited(_), false) => {
-            return Err(Error::access_denied(OTHERS_ONLY_BY_ADMINS));
+            return Err(Error::access_denied(said(others_only_by_admins())));
         }
     }
     let owner = match lock.users.get(new.owner).await {
@@ -290,7 +298,7 @@ pub async fn create(ctx: &AppContext, actor: &Actor, new: NewToken) -> Result<Cr
         Ok(_) | Err(Error::NotFound(_)) => {
             return Err(Error::invalid(
                 "owner",
-                "API tokens are made only for active accounts",
+                msg!("kernel-api-tokens-active-only"),
             ));
         }
         Err(error) => return Err(error),
@@ -321,9 +329,9 @@ pub async fn create(ctx: &AppContext, actor: &Actor, new: NewToken) -> Result<Cr
     if u64::try_from(active).unwrap_or(u64::MAX) >= token::MAX_ACTIVE_PER_ACCOUNT {
         return Err(Error::invalid(
             "name",
-            format!(
-                "an account may hold at most {} active API tokens; revoke one first",
-                token::MAX_ACTIVE_PER_ACCOUNT
+            msg!(
+                "kernel-api-tokens-too-many",
+                max = token::MAX_ACTIVE_PER_ACCOUNT
             ),
         ));
     }
@@ -408,7 +416,7 @@ pub async fn create(ctx: &AppContext, actor: &Actor, new: NewToken) -> Result<Cr
 /// Revoke token `id` (see the module's rules); revoking a revoked token changes nothing.
 pub async fn revoke(ctx: &AppContext, actor: &Actor, id: Uuid) -> Result<TokenRecord> {
     if actor.is_powerless() {
-        return Err(Error::access_denied(NO_AUTHORITY));
+        return Err(Error::access_denied(said(no_authority())));
     }
     let lock = ctx.governance.lock().await?;
     let db = lock.db();

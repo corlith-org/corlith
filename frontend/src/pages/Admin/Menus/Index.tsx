@@ -8,18 +8,20 @@ import { Field } from "../../../components/Field";
 import { TextInput } from "../../../components/inputs";
 import { PageHeader } from "../../../components/PageHeader";
 import { useAppForm } from "../../../hooks/useAppForm";
+import { useT } from "../../../hooks/useMessages";
 import { MENUS_URL, menuUrl } from "../../../lib/routes";
 import type { MenuSummary, MenusIndexProps } from "../../../types/contract";
 
 function CreateMenu() {
+  const t = useT();
   const form = useAppForm<{ name: string; label: string }>({ name: "", label: "" });
   const onSubmit = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
     form.submit("post", MENUS_URL);
   };
   return (
-    <form className="filters" aria-label="Add a menu" onSubmit={onSubmit}>
-      <Field id="menu-label" label="Name shown" errors={form.error("label")} required>
+    <form className="filters" aria-label={t("admin-menus-add")} onSubmit={onSubmit}>
+      <Field id="menu-label" label={t("admin-menus-name-shown")} errors={form.error("label")} required>
         {(control) => (
           <TextInput
             {...control}
@@ -32,8 +34,8 @@ function CreateMenu() {
       </Field>
       <Field
         id="menu-name"
-        label="Machine name"
-        description="Lower case letters, digits, underscores and hyphens. It cannot be changed later."
+        label={t("admin-menus-machine-name")}
+        description={t("admin-menus-machine-name-help")}
         errors={form.error("name")}
         required
       >
@@ -49,7 +51,7 @@ function CreateMenu() {
       </Field>
       <div className="filters__actions">
         <Button type="submit" variant="primary" disabled={form.processing}>
-          Add menu
+          {t("admin-menus-add-button")}
         </Button>
       </div>
     </form>
@@ -58,33 +60,34 @@ function CreateMenu() {
 
 /** The site's navigation menus. */
 export default function MenusIndex({ menus }: MenusIndexProps) {
+  const t = useT();
   return (
     <>
-      <PageHeader title="Menus" description="Navigation shown on the public site. The main menu is in the header, the footer menu in the footer." />
-      <h2>Add a menu</h2>
+      <PageHeader title={t("admin-menus-title")} description={t("admin-menus-description")} />
+      <h2>{t("admin-menus-add")}</h2>
       <CreateMenu />
-      <h2>Menus</h2>
+      <h2>{t("admin-menus-title")}</h2>
       <DataTable<MenuSummary>
-        caption="Menus"
+        caption={t("admin-menus-title")}
         rows={menus}
         rowKey={(row) => row.name}
-        empty="There are no menus."
+        empty={t("admin-menus-empty")}
         columns={[
-          { key: "label", header: "Menu", rowHeader: true, render: (row) => <Link href={menuUrl(row.name)}>{row.label}</Link> },
-          { key: "name", header: "Machine name", render: (row) => <code>{row.name}</code> },
-          { key: "links", header: "Links", render: (row) => row.links },
-          { key: "built_in", header: "Kind", render: (row) => (row.built_in ? <Badge tone="info">Built in</Badge> : "Custom") },
+          { key: "label", header: t("admin-menus-menu"), rowHeader: true, render: (row) => <Link href={menuUrl(row.name)}>{row.label}</Link> },
+          { key: "name", header: t("admin-menus-machine-name"), render: (row) => <code>{row.name}</code> },
+          { key: "links", header: t("admin-menus-links"), render: (row) => row.links },
+          { key: "built_in", header: t("admin-menus-kind"), render: (row) => (row.built_in ? <Badge tone="info">{t("admin-menus-built-in")}</Badge> : t("admin-menus-custom")) },
           {
             key: "actions",
-            header: <span className="visually-hidden">Actions</span>,
+            header: <span className="visually-hidden">{t("common-actions")}</span>,
             className: "table__actions",
             render: (row) =>
               row.built_in ? null : (
                 <ConfirmAction
-                  label="Delete"
-                  ariaLabel={`Delete the menu ${row.label}`}
-                  title={`Delete the menu ${row.label}?`}
-                  message="The menu and all its links are deleted for good."
+                  label={t("common-delete")}
+                  ariaLabel={t("admin-menus-delete", { label: row.label })}
+                  title={t("admin-menus-delete-title", { label: row.label })}
+                  message={t("admin-menus-delete-message")}
                   onConfirm={() => {
                     router.delete(menuUrl(row.name), { preserveScroll: true });
                   }}

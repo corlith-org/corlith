@@ -43,7 +43,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use corlith_auth::Principal;
 use corlith_cache::{CacheBin, Computed, Tag};
-use corlith_core::{Error, HookBus, MachineName, Result, ValidationErrors};
+use corlith_core::{Error, HookBus, MachineName, Result, Text, ValidationErrors, msg};
 use corlith_display::build::build;
 use corlith_display::document::{ENTRY_FORM_PREFIX, PRESENTATION_PREFIX, parse_name};
 use corlith_display::replies::{FormOffer, apply_form, apply_present, present_items};
@@ -147,6 +147,8 @@ struct Inner {
     /// The originals a translation's field access is decided on as well.
     entities: EntityService,
     bin: CacheBin,
+    /// The overlays translating labels and help texts into the request's language.
+    translations: crate::language::configuration::ConfigTranslations,
 }
 
 /// What [`DisplayService::new`] needs.
@@ -174,6 +176,62 @@ impl ConfigSchema for DisplaySchema {
         self.kind.prefix()
     }
 
+    /// A bundle's presentations and entry forms: named after the bundle, which they also
+    /// hold; they move with it.
+    fn rename_bundle(
+        &self,
+        name: &str,
+        data: &Value,
+        rename: &corlith_entity::BundleRename,
+    ) -> Option<(String, Value)> {
+        let prefix = format!(
+            "{}{}.{}.",
+            self.kind.prefix(),
+            rename.entity_type,
+            rename.from
+        );
+        let own = name.strip_prefix(&prefix)?;
+        let mut data = data.clone();
+        if let Value::Object(map) = &mut data {
+            map.insert("bundle".to_owned(), Value::String(rename.to.to_string()));
+        }
+        Some((
+            format!(
+                "{}{}.{}.{own}",
+                self.kind.prefix(),
+                rename.entity_type,
+                rename.to
+            ),
+            data,
+        ))
+    }
+
+    /// The document's label, its sections' labels (keyed by section name) and, in an entry
+    /// form, each component's help text (keyed by field name).
+    fn translatable(&self, _name: &str, data: &Value) -> Vec<corlith_entity::TranslatableText> {
+        use corlith_display::document::{MAX_HELP_CHARS, MAX_LABEL_CHARS};
+        use corlith_entity::config_translation::pointer;
+        let mut members = corlith_entity::Members::new(data);
+        members.line("label", pointer(&["label"]), MAX_LABEL_CHARS);
+        for (index, name) in members.named("/sections", "name") {
+            members.line(
+                format!("sections.{name}.label"),
+                pointer(&["sections", &index.to_string(), "label"]),
+                MAX_LABEL_CHARS,
+            );
+        }
+        if self.kind == Kind::EntryForm {
+            for (index, field) in members.named("/components", "field") {
+                members.lines(
+                    format!("components.{field}.help"),
+                    pointer(&["components", &index.to_string(), "help"]),
+                    MAX_HELP_CHARS,
+                );
+            }
+        }
+        members.finish()
+    }
+
     fn validate(&self, name: &str, data: &Value, _current: Option<&Value>) -> ValidationErrors {
         let mut errors = ValidationErrors::new();
         match parse_document(self.kind, name, data) {
@@ -199,29 +257,31 @@ pub enum Document {
 }
 
 /// Document `name` of `kind` from `data`: unknown keys refused, and named like its content.
-pub fn parse_document(
-    kind: Kind,
-    name: &str,
-    data: &Value,
-) -> std::result::Result<Document, String> {
+pub fn parse_document(kind: Kind, name: &str, data: &Value) -> std::result::Result<Document, Text> {
     let (document, own_name) = match kind {
         Kind::Presentation => {
-            let doc: Presentation = serde_json::from_value(data.clone())
-                .map_err(|error| format!("is not a presentation: {error}"))?;
+            let doc: Presentation = serde_json::from_value(data.clone()).map_err(|error| {
+                Text::from(msg!(
+                    "kernel-display-not-presentation",
+                    error = error.to_string()
+                ))
+            })?;
             let own = doc.document_name();
             (Document::Presentation(doc), own)
         }
         Kind::EntryForm => {
-            let doc: EntryForm = serde_json::from_value(data.clone())
-                .map_err(|error| format!("is not an entry form: {error}"))?;
+            let doc: EntryForm = serde_json::from_value(data.clone()).map_err(|error| {
+                Text::from(msg!(
+                    "kernel-display-not-entry-form",
+                    error = error.to_string()
+                ))
+            })?;
             let own = doc.document_name();
             (Document::EntryForm(doc), own)
         }
     };
     if own_name != name {
-        return Err(format!(
-            "describes `{own_name}`; the document must be named so"
-        ));
+        return Err(msg!("kernel-named-so", name = own_name).into());
     }
     Ok(document)
 }
@@ -254,6 +314,10 @@ impl DisplayService {
             inner: Arc::new(Inner {
                 registry,
                 context,
+                translations: crate::language::configuration::ConfigTranslations::new(
+                    wiring.config.clone(),
+                    wiring.bin.clone(),
+                ),
                 config: wiring.config,
                 bundles: wiring.bundles,
                 hooks: wiring.hooks,
@@ -591,7 +655,22 @@ impl DisplayService {
         visible: &BTreeSet<String>,
     ) -> Result<RenderTree> {
         let presentation = self.presentation(bundle, name).await?;
+        let presentation = self
+            .inner
+            .translations
+            .shown(&presentation.document_name(), presentation)
+            .await;
         self.render_presentation(ctx, principal, entity, bundle, &presentation, visible)
+            .await
+    }
+
+    /// `bundle` with its labels and descriptions in the task's language (configuration
+    /// translation). For what is shown; never saved.
+    pub async fn shown_bundle(&self, bundle: &Bundle) -> Bundle {
+        let document = Bundle::config_name(&bundle.entity_type, &bundle.name);
+        self.inner
+            .translations
+            .shown(&document, bundle.clone())
             .await
     }
 
@@ -607,6 +686,8 @@ impl DisplayService {
         presentation: &Presentation,
         visible: &BTreeSet<String>,
     ) -> Result<RenderTree> {
+        // Field labels in the page's language.
+        let bundle = &self.shown_bundle(bundle).await;
         let mut tree = build(
             presentation,
             bundle,
@@ -693,7 +774,15 @@ impl DisplayService {
         name: &str,
     ) -> Result<FormOffer> {
         let form = self.entry_form(bundle, name).await?;
-        let mut offer = FormOffer::new(form.effective(bundle, &self.inner.registry));
+        // Labels, help texts and section labels in the request's language: only what the form
+        // shows (the values it accepts are decided on the stored documents).
+        let form = self
+            .inner
+            .translations
+            .shown(&form.document_name(), form)
+            .await;
+        let mut offer =
+            FormOffer::new(form.effective(&self.shown_bundle(bundle).await, &self.inner.registry));
         let unsaved;
         let decided_on = match entity {
             Some(entity) => entity,
@@ -735,11 +824,11 @@ impl DisplayService {
             });
             let reply = self.inner.hooks.try_filter(hook, payload).await.map_err(|error| {
                 tracing::warn!(%hook, %error, "a prepare_form handler failed; the form is refused");
-                Error::plugin("this form cannot be offered right now (an extension refused it)")
+                Error::plugin(Text::from(msg!("kernel-display-form-refused")).current())
             })?;
             offer = apply_form(&offer, &reply).map_err(|error| {
                 tracing::warn!(%hook, %error, "a prepare_form reply was refused; the form is refused");
-                Error::plugin("this form cannot be offered right now (an extension changed it in a way that is not allowed)")
+                Error::plugin(Text::from(msg!("kernel-display-form-changed")).current())
             })?;
         }
         Ok(offer)
@@ -799,7 +888,7 @@ pub fn apply_offer(
     for name in &offered {
         let value = submitted.remove(name).unwrap_or(Value::Null);
         if offer.requires(name) && is_empty(&value) {
-            errors.add(format!("fields.{name}"), "is required");
+            errors.add(format!("fields.{name}"), msg!("display-required"));
         }
         out.insert(name.clone(), value);
     }
@@ -1056,7 +1145,7 @@ async fn room(ctx: &AppContext, kind: Kind, bundle: &Bundle, name: &str) -> Resu
     } else {
         Err(Error::invalid(
             "name",
-            format!("a content type has at most {MAX_DOCUMENTS_PER_BUNDLE} of these"),
+            msg!("kernel-display-too-many", max = MAX_DOCUMENTS_PER_BUNDLE),
         ))
     }
 }
@@ -1151,31 +1240,6 @@ pub async fn reset_document(
     write(ctx, actor, document, None, action).await
 }
 
-/// Inside a bundle rename (under the gate, `config` on its transaction): move the bundle's
-/// documents to the new name.
-pub(crate) async fn move_documents(
-    config: &ConfigStore,
-    entity_type: &MachineName,
-    from: &MachineName,
-    to: &MachineName,
-) -> Result<()> {
-    for kind in [Kind::Presentation, Kind::EntryForm] {
-        let prefix = format!("{}{entity_type}.{from}.", kind.prefix());
-        for (name, mut data) in config.list(&prefix).await? {
-            let Some(own) = name.strip_prefix(&prefix) else {
-                continue;
-            };
-            if let Value::Object(map) = &mut data {
-                map.insert("bundle".to_owned(), Value::String(to.to_string()));
-            }
-            let renamed = format!("{}{entity_type}.{to}.{own}", kind.prefix());
-            config.set(&renamed, &data).await?;
-            config.delete(&name).await?;
-        }
-    }
-    Ok(())
-}
-
 /// Inside a bundle deletion (under the gate): delete the bundle's documents.
 pub(crate) async fn delete_documents(
     config: &ConfigStore,
@@ -1219,7 +1283,7 @@ pub(crate) fn check_import(
             .or_else(|| stored.get(&bundle_document))
             .and_then(|data| serde_json::from_value::<Bundle>(data.clone()).ok());
         let Some(bundle) = found else {
-            errors.add(name.clone(), "describes a content type that does not exist");
+            errors.add(name.clone(), msg!("kernel-display-no-content-type"));
             continue;
         };
         let problems = match &document {
@@ -1232,7 +1296,10 @@ pub(crate) fn check_import(
         };
         for (key, messages) in problems.iter() {
             for message in messages {
-                errors.add(name.clone(), format!("{key}: {message}"));
+                errors.add(
+                    name.clone(),
+                    msg!("kernel-problem-at", key = key, problem = message.current()),
+                );
             }
         }
     }
@@ -1257,7 +1324,7 @@ pub(crate) fn check_import(
         if count > MAX_DOCUMENTS_PER_BUNDLE {
             errors.add(
                 format!("{prefix}{entity_type}.{bundle}"),
-                format!("a content type has at most {MAX_DOCUMENTS_PER_BUNDLE} of these"),
+                msg!("kernel-display-too-many", max = MAX_DOCUMENTS_PER_BUNDLE),
             );
         }
     }

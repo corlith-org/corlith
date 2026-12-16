@@ -1,6 +1,7 @@
 import { Link } from "@inertiajs/react";
 import type { SubmitEvent } from "react";
 import { useAppForm } from "../hooks/useAppForm";
+import { useT } from "../hooks/useMessages";
 import { isSensitiveField, visibleLabel } from "../lib/sensitive";
 import { resolvePluginHref } from "../lib/url";
 import type { UiDocument } from "../types/ui-document";
@@ -78,6 +79,7 @@ function Nodes({ nodes, pluginId, depth }: NodesProps) {
 }
 
 function UiNodeView({ node, pluginId, depth }: { node: unknown; pluginId: string; depth: number }) {
+  const t = useT();
   if (!isRecord(node)) {
     return null;
   }
@@ -104,7 +106,7 @@ function UiNodeView({ node, pluginId, depth }: { node: unknown; pluginId: string
       const rows = list(node.rows).map((row, index) => ({ index, cells: list(row).map(text) }));
       return (
         <DataTable
-          caption="Table"
+          caption={t("admin-plugins-ui-table")}
           columns={columns.map((header, column) => ({
             key: String(column),
             header,
@@ -112,7 +114,7 @@ function UiNodeView({ node, pluginId, depth }: { node: unknown; pluginId: string
           }))}
           rows={rows}
           rowKey={(row) => String(row.index)}
-          empty="No rows."
+          empty={t("admin-plugins-ui-no-rows")}
         />
       );
     }
@@ -127,7 +129,7 @@ function UiNodeView({ node, pluginId, depth }: { node: unknown; pluginId: string
     case "form": {
       const action = resolvePluginHref(pluginId, node.action);
       if (action === null) {
-        return <Notice level="warning">A form was blocked because it does not submit to this plugin.</Notice>;
+        return <Notice level="warning">{t("admin-plugins-ui-form-blocked-notice")}</Notice>;
       }
       return <UiFormView form={node} action={action} />;
     }
@@ -209,12 +211,13 @@ function fieldSpecs(fields: unknown): FieldSpec[] {
 }
 
 function UiFormView({ form: node, action }: { form: Untrusted; action: string }) {
+  const t = useT();
   const specs = fieldSpecs(node.fields);
   // Hidden fields are not typed by the visitor, so they cannot collect a secret.
   if (specs.some((spec) => spec.kind !== "hidden" && isSensitiveField(spec.name, spec.label))) {
     return (
-      <Notice level="error" title="Form blocked">
-        This plugin form asks for a password or another secret. Plugin pages may not ask for credentials, so it was not shown.
+      <Notice level="error" title={t("admin-plugins-ui-form-blocked-title")}>
+        {t("admin-plugins-ui-form-blocked-body")}
       </Notice>
     );
   }
@@ -222,6 +225,7 @@ function UiFormView({ form: node, action }: { form: Untrusted; action: string })
 }
 
 function UiFormFields({ node, action, specs }: { node: Untrusted; action: string; specs: FieldSpec[] }) {
+  const t = useT();
   const form = useAppForm<Record<string, InputValue>>(Object.fromEntries(specs.map((spec) => [spec.name, spec.value])));
   const method = node.method === "GET" ? "get" : "post";
   // A field that happens to be named like the form-level key shows the message itself.
@@ -286,7 +290,7 @@ function UiFormFields({ node, action, specs }: { node: Untrusted; action: string
                       value={stringValue}
                       onValueChange={set}
                       options={spec.options}
-                      placeholder={spec.required ? undefined : "- Select -"}
+                      placeholder={spec.required ? undefined : t("admin-plugins-ui-select")}
                     />
                   );
                 case "email":
@@ -301,7 +305,7 @@ function UiFormFields({ node, action, specs }: { node: Untrusted; action: string
       })}
       <div className="form__actions">
         <Button type="submit" variant="primary" disabled={form.processing}>
-          {text(node.submit_label) || "Submit"}
+          {text(node.submit_label) || t("admin-plugins-ui-submit")}
         </Button>
       </div>
     </form>
@@ -315,9 +319,10 @@ export interface UiDocumentViewProps {
 
 /** Renders a plugin's declarative UI document (`body` only; the page shows `title`). */
 export function UiDocumentView({ pluginId, document }: UiDocumentViewProps) {
+  const t = useT();
   const untrusted: unknown = document;
   if (!isRecord(untrusted) || untrusted.version !== UI_VERSION) {
-    return <Notice level="warning">This plugin page uses a document format this site cannot display.</Notice>;
+    return <Notice level="warning">{t("admin-plugins-ui-unsupported")}</Notice>;
   }
   return (
     <div className="ui-document">

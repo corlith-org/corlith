@@ -17,6 +17,8 @@
 //!   fields stay on the original. See `docs/ARCHITECTURE.md`, "Languages and translations".
 
 pub mod code;
+pub mod configuration;
+pub mod interface;
 pub mod resolve;
 pub mod translation;
 
@@ -25,7 +27,7 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use corlith_cache::CacheBin;
-use corlith_core::{Error, Permission, PermissionRegistry, Result, ValidationErrors};
+use corlith_core::{Error, Permission, PermissionRegistry, Result, ValidationErrors, msg};
 use corlith_db::Db;
 use corlith_db::sea_query::{Expr, ExprTrait, Query};
 use corlith_entity::{ConfigSchema, ConfigStore};
@@ -247,12 +249,12 @@ impl LanguageSettings {
     pub fn problems(&self) -> ValidationErrors {
         let mut errors = ValidationErrors::new();
         if self.languages.is_empty() {
-            errors.add("languages", "at least one language is needed");
+            errors.add("languages", msg!("kernel-language-at-least-one"));
         }
         if self.languages.len() > MAX_LANGUAGES {
             errors.add(
                 "languages",
-                format!("at most {MAX_LANGUAGES} languages may be configured"),
+                msg!("kernel-language-too-many", max = MAX_LANGUAGES),
             );
         }
         let mut codes = BTreeSet::new();
@@ -264,11 +266,11 @@ impl LanguageSettings {
             match code::parse(&language.code) {
                 Ok(canonical) if canonical == language.code => {
                     if !codes.insert(language.code.clone()) {
-                        errors.add(key("code"), "is configured twice");
+                        errors.add(key("code"), msg!("kernel-language-code-twice"));
                     }
                 }
                 Ok(_) => {
-                    errors.add(key("code"), "must be written in lower case");
+                    errors.add(key("code"), msg!("kernel-language-code-lower-case"));
                 }
                 Err(problem) => {
                     errors.add(key("code"), problem);
@@ -278,7 +280,7 @@ impl LanguageSettings {
             if length == 0 || length > MAX_NAME_CHARS || !plain(&language.name) {
                 errors.add(
                     key("name"),
-                    format!("must be 1 to {MAX_NAME_CHARS} characters of plain text"),
+                    msg!("kernel-language-name-length", max = MAX_NAME_CHARS),
                 );
             }
             let prefix = self.prefix_of(language);
@@ -292,51 +294,46 @@ impl LanguageSettings {
             {
                 errors.add(
                     key("prefix"),
-                    format!(
-                        "must be 1 to {MAX_PREFIX_CHARS} lower-case letters, digits and hyphens"
-                    ),
+                    msg!("kernel-language-prefix-form", max = MAX_PREFIX_CHARS),
                 );
             } else if !prefixes.insert(prefix.to_owned()) {
-                errors.add(key("prefix"), "is used by another language");
+                errors.add(key("prefix"), msg!("kernel-language-prefix-used"));
             }
             if let Some(domain) = &language.domain {
                 if !host_name(domain) {
-                    errors.add(
-                        key("domain"),
-                        "must be a lower-case host name without a port",
-                    );
+                    errors.add(key("domain"), msg!("kernel-language-domain-form"));
                 } else if !domains.insert(domain.clone()) {
-                    errors.add(key("domain"), "is used by another language");
+                    errors.add(key("domain"), msg!("kernel-language-domain-used"));
                 }
             }
         }
         if unprefixed > 1 {
-            errors.add("languages", "at most one language may have no URL prefix");
+            errors.add("languages", msg!("kernel-language-one-unprefixed"));
         }
         match self.language(&self.default) {
             None => {
-                errors.add("default", "must be one of the configured languages");
+                errors.add("default", msg!("kernel-language-default-unknown"));
             }
             Some(language) if !language.enabled => {
-                errors.add("default", "the site language cannot be disabled");
+                errors.add("default", msg!("kernel-language-default-disabled"));
             }
             Some(_) => {}
         }
         for (from, list) in &self.fallback {
             let key = format!("fallback.{from}");
             if self.language(from).is_none() {
-                errors.add(key.clone(), "is not a configured language");
+                errors.add(key.clone(), msg!("kernel-language-fallback-unknown"));
             }
             if list.len() > MAX_FALLBACKS {
-                errors.add(key.clone(), format!("at most {MAX_FALLBACKS} languages"));
+                errors.add(
+                    key.clone(),
+                    msg!("kernel-language-fallback-too-many", max = MAX_FALLBACKS),
+                );
             }
             let mut seen = BTreeSet::new();
             for to in list {
                 if to == from || self.language(to).is_none() || !seen.insert(to) {
-                    errors.add(
-                        key.clone(),
-                        "must list other configured languages, each once",
-                    );
+                    errors.add(key.clone(), msg!("kernel-language-fallback-list"));
                     break;
                 }
             }
@@ -344,25 +341,50 @@ impl LanguageSettings {
         errors
     }
 
-    /// The permissions translating into each configured language.
+    /// The permissions translating into each configured language: its content (with a
+    /// content type's translate permission) and, restricted, its configuration text
+    /// ([`configuration::permission`]).
     pub fn translate_permissions(&self) -> Vec<Permission> {
         self.languages
             .iter()
-            .map(|language| {
-                Permission::new(
-                    TRANSLATE_PROVIDER,
-                    crate::access::translate_permission(&language.code),
-                    format!("Translate into {}", language.name.trim()),
-                )
-                .description(format!(
-                    "With a content type's translate permission: add, change and delete \
-                     translations into {} (`{}`). Shared fields are never changed by a \
-                     translation.",
-                    language.name.trim(),
-                    language.code
-                ))
+            .flat_map(|language| {
+                [
+                    Permission::new(
+                        TRANSLATE_PROVIDER,
+                        crate::access::translate_permission(&language.code),
+                        msg!("kernel-language-translate", language = language.name.trim()),
+                    )
+                    .description(msg!(
+                        "kernel-language-translate-description",
+                        language = language.name.trim(),
+                        code = language.code.clone()
+                    )),
+                    Permission::new(
+                        TRANSLATE_PROVIDER,
+                        configuration::permission(&language.code),
+                        msg!(
+                            "config-translation-permission",
+                            language = language.name.trim()
+                        ),
+                    )
+                    .description(msg!(
+                        "config-translation-permission-description",
+                        language = language.name.trim(),
+                        code = language.code.clone()
+                    ))
+                    .restricted(),
+                ]
             })
             .collect()
+    }
+
+    /// The per-language permissions of `code` (its translate permission and its configuration
+    /// translation permission): retired with the language.
+    pub fn language_permissions(code: &str) -> [String; 2] {
+        [
+            crate::access::translate_permission(code),
+            configuration::permission(code),
+        ]
     }
 }
 
@@ -502,11 +524,10 @@ async fn removal_problems(
         if after.language(&language.code).is_none() && content_in(db, &language.code).await? {
             errors.add(
                 "languages",
-                format!(
-                    "{} (`{}`) still has content written in it: delete or move that content \
-                     first, or disable the language instead",
-                    language.name.trim(),
-                    language.code
+                msg!(
+                    "kernel-language-still-used",
+                    language = language.name.trim(),
+                    code = language.code.clone()
                 ),
             );
         }
@@ -527,7 +548,7 @@ fn route_problems(
         if !prefix.is_empty() && reserved.is_reserved(&format!("/{prefix}")) {
             errors.add(
                 format!("languages.{index}.prefix"),
-                "is the start of one of the site's own addresses",
+                msg!("kernel-language-prefix-reserved"),
             );
         }
     }
@@ -569,7 +590,7 @@ pub async fn save_settings(
         .languages
         .iter()
         .filter(|language| settings.language(&language.code).is_none())
-        .map(|language| crate::access::translate_permission(&language.code))
+        .flat_map(|language| LanguageSettings::language_permissions(&language.code))
         .collect();
     if !retired.is_empty() {
         lock.revoke_retired(
@@ -601,8 +622,16 @@ pub(crate) async fn check_import(
     };
     // An import that leaves the document out deletes it: the defaults apply again.
     let after: LanguageSettings = match documents.get(SETTINGS_DOCUMENT) {
-        Some(value) => serde_json::from_value(value.clone())
-            .map_err(|error| Error::invalid("archive", format!("{SETTINGS_DOCUMENT}: {error}")))?,
+        Some(value) => serde_json::from_value(value.clone()).map_err(|error| {
+            Error::invalid(
+                "archive",
+                msg!(
+                    "kernel-problem-at",
+                    key = SETTINGS_DOCUMENT,
+                    problem = error.to_string()
+                ),
+            )
+        })?,
         None if stored.contains_key(SETTINGS_DOCUMENT) => LanguageSettings::default(),
         None => return Ok(()),
     };
@@ -613,7 +642,11 @@ pub(crate) async fn check_import(
     }
     Err(Error::invalid(
         "archive",
-        format!("{SETTINGS_DOCUMENT}: {problems}"),
+        msg!(
+            "kernel-problem-at",
+            key = SETTINGS_DOCUMENT,
+            problem = problems.to_string()
+        ),
     ))
 }
 
@@ -637,7 +670,7 @@ pub(crate) fn retired_by_import(
         .languages
         .iter()
         .filter(|language| after.language(&language.code).is_none())
-        .map(|language| crate::access::translate_permission(&language.code))
+        .flat_map(|language| LanguageSettings::language_permissions(&language.code))
         .collect()
 }
 
@@ -651,16 +684,35 @@ impl ConfigSchema for SettingsSchema {
         "language."
     }
 
+    /// The language settings name no bundle (a bundle's translate permissions move with its
+    /// other permissions).
+    fn rename_bundle(
+        &self,
+        _name: &str,
+        _data: &Value,
+        _rename: &corlith_entity::BundleRename,
+    ) -> Option<(String, Value)> {
+        None
+    }
+
+    /// Each language is named in its own language: the names are not translated.
+    fn translatable(&self, _name: &str, _data: &Value) -> Vec<corlith_entity::TranslatableText> {
+        Vec::new()
+    }
+
     fn validate(&self, name: &str, data: &Value, _current: Option<&Value>) -> ValidationErrors {
         let mut errors = ValidationErrors::new();
         if name != SETTINGS_DOCUMENT {
-            errors.add("", "is not a configuration document this site knows");
+            errors.add("", msg!("kernel-language-unknown-document"));
             return errors;
         }
         match serde_json::from_value::<LanguageSettings>(data.clone()) {
             Ok(settings) => settings.problems(),
             Err(error) => {
-                errors.add("", format!("is not valid language settings: {error}"));
+                errors.add(
+                    "",
+                    msg!("kernel-language-not-settings", error = error.to_string()),
+                );
                 errors
             }
         }
@@ -691,18 +743,26 @@ impl Module for LanguageModule {
 
     fn permissions(&self) -> Vec<Permission> {
         vec![
-            Permission::new(LANGUAGE_MODULE, LANGUAGES_ADMINISTER, "Configure languages")
-                .description(
-                    "Add, change, enable and disable the site's languages, choose the site \
-                     language and how visitors' languages are chosen.",
-                )
-                .restricted(),
+            Permission::new(
+                LANGUAGE_MODULE,
+                LANGUAGES_ADMINISTER,
+                msg!("kernel-language-permission-administer"),
+            )
+            .description(msg!("kernel-language-permission-administer-description"))
+            .restricted(),
+            Permission::new(
+                LANGUAGE_MODULE,
+                interface::INTERFACE_OVERRIDE,
+                msg!("kernel-language-permission-override"),
+            )
+            .description(msg!("kernel-language-permission-override-description"))
+            .restricted(),
             Permission::new(
                 LANGUAGE_MODULE,
                 LANGUAGES_CHOOSE,
-                "Choose the admin's language",
+                msg!("kernel-language-permission-choose"),
             )
-            .description("Pick the language of the admin interface for one's own account."),
+            .description(msg!("kernel-language-permission-choose-description")),
         ]
     }
 
@@ -810,7 +870,22 @@ mod tests {
             .into_iter()
             .map(|permission| permission.id)
             .collect();
-        assert_eq!(ids, ["language.en.translate", "language.fr.translate"]);
+        assert_eq!(
+            ids,
+            [
+                "language.en.translate",
+                "language.en.translate_configuration",
+                "language.fr.translate",
+                "language.fr.translate_configuration"
+            ]
+        );
+        assert!(
+            two()
+                .translate_permissions()
+                .iter()
+                .filter(|permission| permission.id.ends_with(".translate_configuration"))
+                .all(|permission| permission.restricted)
+        );
         assert_eq!(
             crate::access::translated_language("language.pt_br.translate").as_deref(),
             Some("pt-br")

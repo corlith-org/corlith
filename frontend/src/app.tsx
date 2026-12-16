@@ -2,7 +2,9 @@ import type { GlobalEvent, HttpClientOptions, Page } from "@inertiajs/core";
 import { createInertiaApp, router } from "@inertiajs/react";
 import { StrictMode, type ComponentType, type ReactElement } from "react";
 import { createRoot, hydrateRoot } from "react-dom/client";
+import { MessagesProvider } from "./hooks/useMessages";
 import { layoutFor } from "./layouts";
+import { catalogueHref, fallbackMessages, loadMessages, setFallbackMessages, type Messages } from "./lib/messages";
 
 type PageModule = { default: ComponentType };
 type PageLoaders = Record<string, () => Promise<PageModule>>;
@@ -66,7 +68,7 @@ export function handleHttpException(event: GlobalEvent<"httpException">): void {
   event.preventDefault();
   router.replace({
     component: "Error",
-    props: (current) => ({ ...current, status, message: "The server could not complete this request. Please try again." }),
+    props: (current) => ({ ...current, status, message: fallbackMessages().format("app-error-server") }),
     preserveState: false,
   });
 }
@@ -86,18 +88,22 @@ export function handleNetworkError(event: GlobalEvent<"networkError">): void {
     props: (current) => ({
       ...current,
       status: NO_RESPONSE,
-      message:
-        "The server did not answer the request. If you were uploading a file, it may be larger than the site accepts; otherwise check your connection and try again.",
+      message: fallbackMessages().format("app-error-no-response"),
     }),
     preserveState: false,
   });
 }
 
-/** The element tree of the app (identical on the server and in the browser, so hydration matches). */
-export function appTree(App: ComponentType<object>, props: object): ReactElement {
+/**
+ * The element tree of the app (identical on the server and in the browser, so hydration
+ * matches): the page's catalogue around the app.
+ */
+export function appTree(App: ComponentType<object>, props: object, messages: Messages = fallbackMessages()): ReactElement {
   return (
     <StrictMode>
-      <App {...props} />
+      <MessagesProvider messages={messages}>
+        <App {...props} />
+      </MessagesProvider>
     </StrictMode>
   );
 }
@@ -114,8 +120,15 @@ export function mount(el: HTMLElement, tree: ReactElement): void {
   }
 }
 
-/** Mount the Inertia app on the `#app` element (hydrating it when it was rendered on the server). */
-export function boot(): Promise<void> {
+/**
+ * Mount the Inertia app on the `#app` element (hydrating it when it was rendered on the server),
+ * once the page's catalogue has arrived. The catalogue is named by the page head (and preloaded
+ * there); every page with another catalogue — another language, the admin's — is a full page
+ * load, because the server makes the catalogue part of the Inertia asset version.
+ */
+export async function boot(doc: Document = document): Promise<void> {
+  const messages = await loadMessages(catalogueHref(doc), doc.documentElement.lang || "en");
+  setFallbackMessages(messages);
   router.on("httpException", handleHttpException);
   router.on("networkError", handleNetworkError);
   return createInertiaApp({
@@ -126,7 +139,7 @@ export function boot(): Promise<void> {
     // The bar's CSS lives in our stylesheet (no injected <style>, which a strict CSP blocks).
     progress: { delay: 250, includeCSS: false, showSpinner: false },
     setup({ el, App, props }) {
-      mount(el, appTree(App as ComponentType<object>, props));
+      mount(el, appTree(App as ComponentType<object>, props, messages));
     },
   });
 }

@@ -3,22 +3,25 @@ import { DataTable } from "../../../components/DataTable";
 import { Badge, Time } from "../../../components/display";
 import { PageHeader } from "../../../components/PageHeader";
 import { StageName } from "../../../components/ReviewStages";
-import { moveText, OWN_WORK_TEXT } from "../../../lib/stages";
+import { useT, type Translate } from "../../../hooks/useMessages";
+import { moveText, OWN_WORK_ID } from "../../../lib/stages";
 import type { QueueItem, StagesQueueProps } from "../../../types/contract";
 
 /** User-visible text of the page, in one place. */
-export const QUEUE_TEXT = {
-  title: "Awaiting review",
-  description: "Items waiting for a move you may make. Open an item to review it and make the move.",
-  empty: "Nothing is awaiting review.",
-  pending: "Pending version",
-  pendingHelp: "The published version stays public while this one waits.",
-  translation: (langcode: string) => `Translation (${langcode})`,
-  review: "Review",
-};
+export const queueText = (t: Translate) => ({
+  title: t("admin-stages-queue"),
+  description: t("admin-stages-queue-description"),
+  empty: t("admin-stages-queue-empty"),
+  pending: t("admin-content-pending-version"),
+  pendingHelp: t("admin-stages-pending-help"),
+  translation: (langcode: string) => t("admin-stages-queue-translation", { langcode }),
+  review: t("admin-stages-review"),
+});
 
 /** The review queue: items in a stage with a move the user may make. */
 export default function StagesQueue({ items }: StagesQueueProps) {
+  const t = useT();
+  const QUEUE_TEXT = queueText(t);
   return (
     <>
       <PageHeader title={QUEUE_TEXT.title} description={QUEUE_TEXT.description} />
@@ -30,7 +33,7 @@ export default function StagesQueue({ items }: StagesQueueProps) {
         columns={[
           {
             key: "title",
-            header: "Title",
+            header: t("common-title"),
             rowHeader: true,
             render: (row) => (
               <>
@@ -39,10 +42,10 @@ export default function StagesQueue({ items }: StagesQueueProps) {
               </>
             ),
           },
-          { key: "bundle", header: "Content type", render: (row) => row.bundle },
+          { key: "bundle", header: t("admin-stages-content-type"), render: (row) => row.bundle },
           {
             key: "stage",
-            header: "Stage",
+            header: t("admin-content-stage"),
             render: (row) => (
               <>
                 <StageName stage={row.stage} />
@@ -56,16 +59,16 @@ export default function StagesQueue({ items }: StagesQueueProps) {
               </>
             ),
           },
-          { key: "updated", header: "Updated", render: (row) => <Time value={row.updated_at} /> },
+          { key: "updated", header: t("admin-content-updated"), render: (row) => <Time value={row.updated_at} /> },
           {
             key: "moves",
-            header: "Moves",
+            header: t("admin-stages-moves"),
             render: (row) => (
               <ul>
                 {row.moves.map((move) => (
                   <li key={`${move.version}-${move.name}`}>
                     {moveText(move)}
-                    {move.own_work && <> ({OWN_WORK_TEXT})</>}
+                    {move.own_work && <> ({t(OWN_WORK_ID)})</>}
                   </li>
                 ))}
               </ul>
@@ -73,10 +76,10 @@ export default function StagesQueue({ items }: StagesQueueProps) {
           },
           {
             key: "actions",
-            header: <span className="visually-hidden">Actions</span>,
+            header: <span className="visually-hidden">{t("common-actions")}</span>,
             className: "table__actions",
             render: (row) => (
-              <Link href={row.edit_url} aria-label={`Review ${row.title}`}>
+              <Link href={row.edit_url} aria-label={t("admin-stages-review-aria", { title: row.title })}>
                 {QUEUE_TEXT.review}
               </Link>
             ),

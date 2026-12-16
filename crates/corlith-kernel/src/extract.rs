@@ -6,7 +6,7 @@ use axum::body::Bytes;
 use axum::extract::{FromRequest, Request};
 use axum::http::HeaderMap;
 use axum::http::header::CONTENT_TYPE;
-use corlith_core::{Error, Result};
+use corlith_core::{Error, Result, msg};
 use corlith_http::HttpError;
 use serde::de::DeserializeOwned;
 
@@ -37,7 +37,7 @@ impl Input {
         if !is_json {
             return Err(Error::invalid(
                 FORM_FIELD,
-                "Expected request with `Content-Type: application/json`",
+                msg!("kernel-extract-content-type"),
             ));
         }
         Json::<T>::from_bytes(&self.body)

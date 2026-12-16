@@ -251,16 +251,26 @@ impl TestClient {
             .expect("router is infallible");
         let response = TestResponse::from_response(response).await;
         self.store_cookies(&response);
+        // The assets' part of the page's version only: a test client moves between pages
+        // shown with different catalogues (the admin's, the public site's, another language's)
+        // without the full page load a browser makes; the catalogue part is tested on its own.
+        let assets = |version: String| {
+            version
+                .split(crate::inertia::CATALOGUE_VERSION_SEPARATOR)
+                .next()
+                .unwrap_or_default()
+                .to_owned()
+        };
         if response.is_inertia()
             && let Ok(page) = serde_json::from_slice::<Page>(&response.body)
         {
-            self.version = Some(page.version);
+            self.version = Some(assets(page.version));
         } else if let Some(page) = response
             .header(CONTENT_TYPE.as_str())
             .filter(|ct| ct.starts_with("text/html"))
             .and_then(|_| page_from_html(&response.text()))
         {
-            self.version = Some(page.version);
+            self.version = Some(assets(page.version));
         }
         response
     }

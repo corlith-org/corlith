@@ -152,6 +152,31 @@ async fn a_pending_revision_leaves_the_row_as_it_is(db: Db) {
         )
         .await;
     assert!(matches!(wrong, Err(Error::Conflict(_))), "{wrong:?}");
+    // The row's title changed after the pending revision was saved: promoting it would undo
+    // that change silently, so it is a conflict (sixteenth review G5) until the pending
+    // revision is saved again over the row as it is now.
+    let undone = f
+        .entities
+        .promote(
+            live.id,
+            second.revision_id,
+            data("Draft 2", true, "three"),
+            Some("published".into()),
+            RevisionMeta::default(),
+        )
+        .await;
+    assert!(matches!(undone, Err(Error::Conflict(_))), "{undone:?}");
+    let second = f
+        .entities
+        .save_pending(
+            live.id,
+            second.revision_id,
+            data("Draft 2", false, "three"),
+            "draft".into(),
+            RevisionMeta::default(),
+        )
+        .await
+        .expect("saved again");
     let promoted = f
         .entities
         .promote(

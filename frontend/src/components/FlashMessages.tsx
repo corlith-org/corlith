@@ -1,12 +1,14 @@
 import { useState } from "react";
+import { useT } from "../hooks/useMessages";
+import { messageId } from "../lib/messages";
 import { useFlashMessages } from "../hooks/useShared";
 import type { FlashLevel, FlashMessage } from "../types/contract";
 
 const LEVEL_LABEL: Record<FlashLevel, string> = {
-  success: "Success",
-  info: "Information",
-  warning: "Warning",
-  error: "Error",
+  success: messageId("ui-flash-success"),
+  info: messageId("ui-flash-info"),
+  warning: messageId("ui-flash-warning"),
+  error: messageId("ui-flash-error"),
 };
 
 /**
@@ -14,6 +16,7 @@ const LEVEL_LABEL: Record<FlashLevel, string> = {
  * screen readers announce messages that arrive with a new page.
  */
 export function FlashMessages() {
+  const t = useT();
   const flash = useFlashMessages();
   const [dismissed, setDismissed] = useState<readonly FlashMessage[]>([]);
   const visible = flash.filter((message) => !dismissed.includes(message));
@@ -22,13 +25,13 @@ export function FlashMessages() {
       {visible.map((message, index) => (
         <div key={`${message.level}-${String(index)}`} className={`flash flash--${message.level}`}>
           <p className="flash__message">
-            <span className="visually-hidden">{LEVEL_LABEL[message.level]}: </span>
+            <span className="visually-hidden">{t(LEVEL_LABEL[message.level])}: </span>
             {message.message}
           </p>
           <button
             type="button"
             className="flash__dismiss"
-            aria-label="Dismiss message"
+            aria-label={t("ui-flash-dismiss")}
             onClick={() => {
               setDismissed([...dismissed, message]);
             }}

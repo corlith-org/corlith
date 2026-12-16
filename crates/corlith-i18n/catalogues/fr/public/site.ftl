@@ -1,0 +1,42 @@
+### Status: unreviewed machine translation.
+### Les pages du site public.
+
+site-by = Par { $owner }
+site-entity-description = { $bundle } sur { $site } : { $title }
+site-entity-description-owner = { $bundle } par { $owner } sur { $site } : { $title }
+site-home-description = Les derniers contenus de { $site }.
+site-home-empty = Rien n’a encore été publié.
+
+## Terms.
+site-term-description = { $set } : { $term } sur { $site }
+site-term-below = Termes sous { $term }
+site-term-filed = Classé sous { $term }
+site-term-empty = Rien n’est encore classé sous ce terme.
+
+## Listings.
+site-listing-filter = Filtrer { $title }
+site-listing-order = Ordre
+site-listing-default = Par défaut
+site-listing-any = Tous
+site-listing-several = Séparez plusieurs valeurs par des virgules.
+
+## Search.
+site-search-results = Résultats
+site-search-none = Aucun résultat. Essayez d’autres mots ou moins de mots.
+site-search-prompt = Saisissez un ou plusieurs mots de trois lettres ou plus ; chaque mot doit être trouvé.
+site-search-throttled = Vous avez fait de très nombreuses recherches. Veuillez attendre { $seconds ->
+    [one] { NUMBER($seconds, useGrouping: "false") } seconde
+   *[other] { NUMBER($seconds, useGrouping: "false") } secondes
+  }, puis recommencez.
+
+## Error pages.
+site-error-403 = Accès refusé
+site-error-404 = Page introuvable
+site-error-419 = Page expirée
+site-error-429 = Trop de requêtes
+site-error-500 = Erreur du serveur
+site-error-503 = Service indisponible
+site-error-other = Une erreur est survenue
+site-error-none = Aucune réponse du serveur
+site-error-status = Erreur { NUMBER($status, useGrouping: "false") }
+site-error-home = Aller à la page d’accueil

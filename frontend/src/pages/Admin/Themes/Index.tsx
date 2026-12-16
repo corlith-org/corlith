@@ -7,40 +7,19 @@ import { PageHeader } from "../../../components/PageHeader";
 import { ConsentDialog, PluginStatusBadge, TrustBadge, TrustWarning } from "../../../components/plugins";
 import { pluginAdminUrl, themeAdminUrl } from "../../../lib/routes";
 import type { ActivatePluginPayload, ApprovePluginPayload, EnablePluginPayload, ThemeRow, ThemesIndexProps } from "../../../types/contract";
-import { StagedUpdate, UploadForm, Versions } from "../Plugins/Index";
+import { StagedUpdate, UploadForm, Versions, type UploadText } from "../Plugins/Index";
+import { useT } from "../../../hooks/useMessages";
+import { messageId } from "../../../lib/messages";
 
-/** User-visible text of the page, in one place. */
-export const THEMES_TEXT = {
-  title: "Themes",
-  description:
-    "How the public pages look. A theme is a signed package of stylesheets, images and fonts that Corlith checks and serves itself: it cannot run code, reach data or style the administration or the sign-in form.",
-  upload: {
-    heading: "Install a theme",
-    label: "Theme package",
-    description: (limit: string) => `A .tar.gz package containing plugin.toml (kind = "theme"), its assets/ and its signature, at most ${limit}.`,
-  },
-  none: "No theme is installed. The site uses the built-in look.",
-  builtIn: "The site uses the built-in look.",
-  useBuiltIn: "Use the built-in look",
-  used: "Used by the site",
-  previewing: "Previewing",
-  endPreview: "End preview",
-  use: "Use on the site",
-  preview: "Preview",
-  settings: "Settings",
-  enable: "Review and enable",
-  enableTheme: "Enable theme",
-  disable: "Disable",
-  uninstall: "Uninstall",
-  uninstallMessage: "The theme's package is removed. If the site uses it, the built-in look takes its place.",
-  cannotUse: "This theme cannot be used",
-  zones: "Zones",
-  arrangement: "Item pages",
-  failed: "That did not work",
-  noPackages: "Installing, enabling and removing theme packages needs the plugin administration permission.",
+/** What the upload form says for a theme package (message ids). */
+const THEME_UPLOAD: UploadText = {
+  heading: messageId("admin-themes-install-heading"),
+  label: messageId("admin-themes-package-label"),
+  description: messageId("admin-themes-package-help"),
 };
 
 function ThemeCard({ row, canManage }: { row: ThemeRow; canManage: boolean }) {
+  const t = useT();
   const theme = row.package;
   const [consenting, setConsenting] = useState(false);
   const [reviewingUpdate, setReviewingUpdate] = useState(false);
@@ -88,24 +67,24 @@ function ThemeCard({ row, canManage }: { row: ThemeRow; canManage: boolean }) {
         <div className="plugin__badges">
           <PluginStatusBadge status={theme.status} />
           <TrustBadge trust={theme.trust} />
-          {row.used && <Badge tone="success">{THEMES_TEXT.used}</Badge>}
-          {row.previewing && <Badge tone="info">{THEMES_TEXT.previewing}</Badge>}
+          {row.used && <Badge tone="success">{t("admin-themes-used")}</Badge>}
+          {row.previewing && <Badge tone="info">{t("admin-themes-previewing")}</Badge>}
         </div>
       </header>
       <p>{theme.description}</p>
       <p className="plugin__meta">
-        <code>{theme.id}</code> · by {theme.author}
+        <code>{theme.id}</code> {t("admin-themes-author", { author: theme.author })}
       </p>
       <p className="plugin__meta">
-        {THEMES_TEXT.zones}: {row.zones.join(", ")} · {THEMES_TEXT.arrangement}: {row.arrangements.item}
+        {t("admin-themes-meta", { zones: row.zones.join(", "), item: row.arrangements.item })}
       </p>
       {problem !== null && (
-        <Notice level="error" title={THEMES_TEXT.failed}>
+        <Notice level="error" title={t("admin-plugins-failed")}>
           <p>{problem}</p>
         </Notice>
       )}
       {row.problems.length > 0 && (
-        <Notice level="error" title={THEMES_TEXT.cannotUse}>
+        <Notice level="error" title={t("admin-themes-cannot-use")}>
           <ul>
             {row.problems.map((reason) => (
               <li key={reason}>{reason}</li>
@@ -135,7 +114,7 @@ function ThemeCard({ row, canManage }: { row: ThemeRow; canManage: boolean }) {
               router.put(themeAdminUrl("site"), { theme: theme.id }, callbacks);
             }}
           >
-            {THEMES_TEXT.use}
+            {t("admin-themes-use")}
           </Button>
         )}
         {row.usable && !row.previewing && (
@@ -144,10 +123,10 @@ function ThemeCard({ row, canManage }: { row: ThemeRow; canManage: boolean }) {
               router.post(themeAdminUrl(theme.id, "preview"), {}, callbacks);
             }}
           >
-            {THEMES_TEXT.preview}
+            {t("admin-themes-preview")}
           </Button>
         )}
-        {row.usable && <Link href={themeAdminUrl(theme.id, "settings")}>{THEMES_TEXT.settings}</Link>}
+        {row.usable && <Link href={themeAdminUrl(theme.id, "settings")}>{t("common-settings")}</Link>}
         {canManage && !enabled && (
           <Button
             variant={row.used ? "primary" : "secondary"}
@@ -156,7 +135,7 @@ function ThemeCard({ row, canManage }: { row: ThemeRow; canManage: boolean }) {
               setConsenting(true);
             }}
           >
-            {THEMES_TEXT.enable}
+            {t("admin-plugins-review-enable")}
           </Button>
         )}
         {canManage && enabled && (
@@ -165,15 +144,15 @@ function ThemeCard({ row, canManage }: { row: ThemeRow; canManage: boolean }) {
               router.post(pluginAdminUrl(theme.id, "disable"), { confirm_restrictions: [] }, callbacks);
             }}
           >
-            {THEMES_TEXT.disable}
+            {t("admin-plugins-disable")}
           </Button>
         )}
         {canManage && (
           <ConfirmAction
-            label={THEMES_TEXT.uninstall}
-            ariaLabel={`${THEMES_TEXT.uninstall} ${theme.name}`}
-            title={`${THEMES_TEXT.uninstall} ${theme.name}?`}
-            message={THEMES_TEXT.uninstallMessage}
+            label={t("admin-plugins-uninstall")}
+            ariaLabel={t("admin-plugins-uninstall-aria", { name: theme.name })}
+            title={t("admin-plugins-uninstall-title", { name: theme.name })}
+            message={t("admin-themes-uninstall-message")}
             onConfirm={() => {
               router.delete(pluginAdminUrl(theme.id), { ...callbacks, data: { confirm_restrictions: [] } });
             }}
@@ -184,8 +163,8 @@ function ThemeCard({ row, canManage }: { row: ThemeRow; canManage: boolean }) {
         <ConsentDialog
           plugin={theme}
           open={consenting}
-          title={`Enable ${theme.name}?`}
-          confirmLabel={THEMES_TEXT.enableTheme}
+          title={t("admin-plugins-enable-title", { name: theme.name })}
+          confirmLabel={t("admin-themes-enable-theme")}
           onEnable={enable}
           onCancel={() => {
             setConsenting(false);
@@ -197,8 +176,8 @@ function ThemeCard({ row, canManage }: { row: ThemeRow; canManage: boolean }) {
           plugin={candidate}
           open={reviewingUpdate}
           reasons={candidate.reasons}
-          title={`Update ${theme.name} to ${candidate.version}?`}
-          confirmLabel="Approve update"
+          title={t("admin-plugins-update-title", { name: theme.name, version: candidate.version })}
+          confirmLabel={t("admin-plugins-approve-update")}
           onEnable={approve}
           onCancel={() => {
             setReviewingUpdate(false);
@@ -210,22 +189,23 @@ function ThemeCard({ row, canManage }: { row: ThemeRow; canManage: boolean }) {
 }
 
 export default function ThemesIndex({ themes, site_theme, previewing, can_manage_packages, allow_unsigned, max_upload_bytes }: ThemesIndexProps) {
+  const t = useT();
   return (
     <>
-      <PageHeader title={THEMES_TEXT.title} description={THEMES_TEXT.description} />
+      <PageHeader title={t("admin-themes-title")} description={t("admin-themes-description")} />
       {previewing !== null && (
-        <Notice level="info" title={`${THEMES_TEXT.previewing}: ${previewing}`}>
+        <Notice level="info" title={t("admin-themes-previewing-title", { name: previewing })}>
           <Button
             onClick={() => {
               router.delete(themeAdminUrl("preview"));
             }}
           >
-            {THEMES_TEXT.endPreview}
+            {t("admin-themes-end-preview")}
           </Button>
         </Notice>
       )}
       {site_theme === null ? (
-        <p>{THEMES_TEXT.builtIn}</p>
+        <p>{t("admin-themes-built-in")}</p>
       ) : (
         <p>
           <Button
@@ -233,18 +213,18 @@ export default function ThemesIndex({ themes, site_theme, previewing, can_manage
               router.put(themeAdminUrl("site"), { theme: null });
             }}
           >
-            {THEMES_TEXT.useBuiltIn}
+            {t("admin-themes-use-built-in")}
           </Button>
         </p>
       )}
       {allow_unsigned && (
-        <Notice level="warning" title="Unsigned packages are allowed">
-          This site accepts unsigned and untrusted packages. Use this only for development.
+        <Notice level="warning" title={t("admin-plugins-unsigned-title")}>
+          {t("admin-themes-unsigned-body")}
         </Notice>
       )}
-      {can_manage_packages ? <UploadForm maxBytes={max_upload_bytes} text={THEMES_TEXT.upload} /> : <p className="plugin__meta">{THEMES_TEXT.noPackages}</p>}
+      {can_manage_packages ? <UploadForm maxBytes={max_upload_bytes} text={THEME_UPLOAD} /> : <p className="plugin__meta">{t("admin-themes-no-packages")}</p>}
       {themes.length === 0 ? (
-        <p className="empty-state">{THEMES_TEXT.none}</p>
+        <p className="empty-state">{t("admin-themes-none")}</p>
       ) : (
         <div className="plugin-list">
           {themes.map((row) => (

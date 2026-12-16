@@ -6,7 +6,7 @@
 
 use axum::extract::{Path, Query, State};
 use axum::response::Response;
-use corlith_core::Error;
+use corlith_core::{Error, Text, msg};
 use corlith_entity::Entity;
 use corlith_http::session::Session;
 use corlith_http::{HttpError, Inertia, Props};
@@ -163,9 +163,10 @@ pub async fn new_form(
     // decision; the form needs a view of the original at least.
     let (_, rows) = translation::overview(&ctx, &principal, original.id).await?;
     if !rows.iter().any(|row| row.code == code && row.can_add) {
-        return Err(
-            Error::access_denied(format!("you may not translate this item into `{code}`")).into(),
-        );
+        return Err(Error::access_denied(
+            Text::from(msg!("admin-translations-forbidden", code = code)).current(),
+        )
+        .into());
     }
     let draft = unsaved(&ctx, &principal, &original, &code).await?;
     let bundle = ctx
@@ -243,9 +244,9 @@ pub async fn create(
     done(
         &inertia,
         &session,
-        format!(
-            "Added the translation \u{201c}{}\u{201d}.{address}",
-            created.title
+        crate::content_paths::with_address(
+            msg!("admin-translation-added", title = created.title),
+            address,
         ),
         &overview_url(original.entity_type.as_str(), original.id),
     )

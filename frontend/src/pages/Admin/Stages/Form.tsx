@@ -3,10 +3,12 @@ import { Button, ButtonLink } from "../../../components/Button";
 import { CheckboxField, Field, Fieldset } from "../../../components/Field";
 import { Select, TextArea, TextInput } from "../../../components/inputs";
 import { PageHeader } from "../../../components/PageHeader";
+import { TranslateLink } from "../../../components/TranslateLink";
 import { ReorderControls } from "../../../components/ReorderControls";
 import { Problems } from "../../../components/ReviewStages";
 import { useAppForm } from "../../../hooks/useAppForm";
 import { useListKeys } from "../../../hooks/useListKeys";
+import { useT, type Translate } from "../../../hooks/useMessages";
 import { moveItem, replaceItem } from "../../../lib/array";
 import { MACHINE_NAME_PATTERN, toMachineName } from "../../../lib/format";
 import { STAGES_URL, stageSetUrl } from "../../../lib/routes";
@@ -25,50 +27,51 @@ import {
 import type { StageDefinition, StageMoveDefinition, StagesFormProps } from "../../../types/contract";
 
 /** User-visible text of the page, in one place. */
-export const STAGE_FORM_TEXT = {
-  newTitle: "New stage set",
-  editTitle: (label: string) => `Stage set: ${label}`,
-  description:
-    "The stages items pass through and the moves between them. Items in a live stage are published; a newer version of a published item waits as a pending version while the published one stays public.",
-  back: "All stage sets",
-  basics: "The stage set",
-  label: "Name shown",
-  name: "Machine name",
-  nameHelp: "Lower case letters, digits and underscores. It cannot be changed later.",
-  about: "Description (for site builders)",
-  stages: "Stages",
-  stagesHelp: (max: number) => `In order. At least one live stage and one that is not. At most ${String(max)} stages.`,
-  stage: (n: number) => `Stage ${String(n)}`,
-  live: "Live (items in this stage are published)",
-  addStage: "Add a stage",
-  start: "Starting stage",
-  startHelp: "Where new items and new versions of published items begin. It is not live.",
-  moves: "Moves",
-  movesHelp: (max: number) => `Each move has its own permission. At most ${String(max)} moves.`,
-  move: (n: number) => `Move ${String(n)}`,
-  from: "From",
-  to: "To",
-  notByAuthor: "Authors of the version may not make this move (the own-work rule)",
-  noteRequired: "Needs a note",
-  addMove: "Add a move",
-  bundles: "Content types",
-  bundlesHelp: "Items of these content types pass through the stages. A content type uses at most one stage set.",
-  covered: (set: string) => `Uses the stage set ${set}.`,
-  noTypes: "There are no content types yet.",
-  schedule: "Schedules",
-  scheduledPublish: "Move a publish schedule makes",
-  scheduledUnpublish: "Move an unpublish schedule makes",
-  none: "None",
-  choose: "Choose…",
-  save: "Save the stage set",
-};
+export const stageFormText = (t: Translate) => ({
+  newTitle: t("admin-stages-new-title"),
+  editTitle: (label: string) => t("admin-stages-edit-title", { label }),
+  description: t("admin-stages-form-description"),
+  back: t("admin-stages-back"),
+  basics: t("admin-stages-basics"),
+  label: t("admin-stages-label"),
+  name: t("admin-stages-name"),
+  nameHelp: t("admin-stages-name-help"),
+  about: t("admin-stages-about"),
+  stages: t("admin-stages-stages"),
+  stagesHelp: (max: number) => t("admin-stages-stages-help", { max }),
+  stage: (n: number) => t("admin-stages-stage-n", { n }),
+  live: t("admin-stages-live-stage"),
+  addStage: t("admin-stages-add-stage"),
+  start: t("admin-stages-start"),
+  startHelp: t("admin-stages-start-help"),
+  moves: t("admin-stages-moves"),
+  movesHelp: (max: number) => t("admin-stages-moves-help", { max }),
+  move: (n: number) => t("admin-stages-move-n", { n }),
+  from: t("admin-stages-from"),
+  to: t("admin-stages-to"),
+  notByAuthor: t("admin-stages-not-by-author"),
+  noteRequired: t("admin-stages-note-required"),
+  addMove: t("admin-stages-add-move"),
+  bundles: t("admin-stages-bundles"),
+  bundlesHelp: t("admin-stages-bundles-help"),
+  covered: (set: string) => t("admin-stages-covered", { set }),
+  noTypes: t("admin-stages-no-types"),
+  schedule: t("admin-stages-schedule"),
+  scheduledPublish: t("admin-stages-scheduled-publish"),
+  scheduledUnpublish: t("admin-stages-scheduled-unpublish"),
+  none: t("common-none"),
+  choose: t("admin-stages-choose"),
+  save: t("admin-stages-save"),
+});
 
 const stageLabel = (stage: StageDefinition) => stage.label || stage.name;
 
 /** Create or change a stage set: its stages, starting stage, moves, content types and schedule moves. */
 export default function StageSetForm({ set, content_types, limits }: StagesFormProps) {
+  const t = useT();
+  const STAGE_FORM_TEXT = stageFormText(t);
   const existing = set !== null;
-  const form = useAppForm<StageSetDraft>(set === null ? emptyStageSet() : toDraft(set));
+  const form = useAppForm<StageSetDraft>(set === null ? emptyStageSet(t) : toDraft(set));
   form.transform(fromDraft);
   const data = form.data;
   const stageKeys = useListKeys(data.stages.length);
@@ -110,7 +113,12 @@ export default function StageSetForm({ set, content_types, limits }: StagesFormP
       <PageHeader
         title={existing ? STAGE_FORM_TEXT.editTitle(set.label) : STAGE_FORM_TEXT.newTitle}
         description={STAGE_FORM_TEXT.description}
-        actions={<ButtonLink href={STAGES_URL}>{STAGE_FORM_TEXT.back}</ButtonLink>}
+        actions={
+          <>
+            {existing && <TranslateLink document={`stage_set.${set.name}`} />}
+            <ButtonLink href={STAGES_URL}>{STAGE_FORM_TEXT.back}</ButtonLink>
+          </>
+        }
       />
       <Problems id="stage-set-problems" errors={form.errors} />
       <form className="form" onSubmit={onSubmit}>

@@ -9,6 +9,7 @@
 //!
 //! Cleaning is idempotent: a cleaned segment cleans to itself (a property test checks it).
 
+use corlith_core::{Message, Text, msg};
 use unicode_normalization::UnicodeNormalization;
 use unicode_normalization::char::is_combining_mark;
 
@@ -32,16 +33,21 @@ pub enum AliasError {
     Reserved(String),
 }
 
+impl AliasError {
+    /// What is wrong, as a message.
+    pub fn message(&self) -> Message {
+        match self {
+            Self::Empty => msg!("paths-alias-empty"),
+            Self::TooManySegments => msg!("paths-alias-too-many-segments", max = MAX_SEGMENTS),
+            Self::TooLong => msg!("paths-alias-too-long", max = MAX_PATH_CHARS),
+            Self::Reserved(prefix) => msg!("paths-alias-reserved", prefix = prefix.as_str()),
+        }
+    }
+}
+
 impl std::fmt::Display for AliasError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Empty => f.write_str("has no letters or digits"),
-            Self::TooManySegments => write!(f, "has more than {MAX_SEGMENTS} parts"),
-            Self::TooLong => write!(f, "is longer than {MAX_PATH_CHARS} characters"),
-            Self::Reserved(prefix) => {
-                write!(f, "starts with /{prefix}, which belongs to the site itself")
-            }
-        }
+        write!(f, "{}", Text::from(self.message()))
     }
 }
 

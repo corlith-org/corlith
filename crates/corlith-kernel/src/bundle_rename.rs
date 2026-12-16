@@ -14,7 +14,7 @@
 //! As with any grant change, a request that resolved its principal before the commit
 //! and checks access after it is judged by the grants it resolved.
 
-use corlith_core::{Error, MachineName, Result};
+use corlith_core::{Error, MachineName, Result, msg};
 use corlith_entity::Bundle;
 
 use crate::access::{BUNDLE_ACTIONS, bundle_permission, bundle_permissions};
@@ -58,12 +58,12 @@ async fn rename_locked(
     // Fail early (and change nothing) on an unknown bundle or a taken name.
     let current = bundles.get(entity_type, name).await?;
     if name == &new_name {
-        return Err(Error::invalid("name", "the new name is the current name"));
+        return Err(Error::invalid("name", msg!("kernel-bundle-rename-same")));
     }
     if bundles.get(entity_type, &new_name).await.is_ok() {
         return Err(Error::invalid(
             "name",
-            format!("a bundle named `{new_name}` already exists"),
+            msg!("kernel-bundle-rename-taken", name = new_name.as_str()),
         ));
     }
     // Plugin hooks bind to the literal bundle name: renaming it would silently lift every
@@ -107,14 +107,29 @@ async fn rename_locked(
     )
     .await?;
     let renamed = bundles.rename(entity_type, name, new_name).await?;
-    // Its presentations and entry forms move with it, through the same store and transaction.
-    crate::display::move_documents(bundles.config(), entity_type, name, &renamed.name).await?;
+    // Every configuration document that names it moves with it, through the same store and
+    // transaction: whatever decides by the name (review stages above all) keeps deciding the
+    // same way (sixteenth review G1). Each registered schema says what its documents name.
+    let rename = corlith_entity::BundleRename {
+        entity_type: entity_type.clone(),
+        from: name.clone(),
+        to: renamed.name.clone(),
+    };
+    let documents = bundles.config().rename_bundle(&rename).await?;
+    // The search index's documents follow the rows they index.
+    corlith_search::index::rename_bundle(
+        &lock.db(),
+        entity_type.as_str(),
+        name.as_str(),
+        renamed.name.as_str(),
+    )
+    .await?;
     drop(bundles);
     lock.record(
         actor,
         "bundle.rename",
         crate::governance::Target::bundle(entity_type.as_str(), name.as_str()),
-        serde_json::json!({ "to": renamed.name, "warnings": warnings }),
+        serde_json::json!({ "to": renamed.name, "warnings": warnings, "documents": documents }),
     )
     .await?;
     lock.release().await?;

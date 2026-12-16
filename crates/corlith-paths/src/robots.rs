@@ -1,5 +1,7 @@
 //! `robots.txt`: the operator's text (checked) and a safe default.
 
+use corlith_core::{Message, Text, msg};
+
 /// Largest accepted `robots.txt`, in bytes.
 pub const MAX_ROBOTS_BYTES: usize = 8 * 1024;
 
@@ -14,12 +16,19 @@ pub enum RobotsError {
     Characters,
 }
 
+impl RobotsError {
+    /// What is wrong, as a message.
+    pub fn message(&self) -> Message {
+        match self {
+            Self::TooLong => msg!("paths-robots-too-long", max = MAX_ROBOTS_BYTES),
+            Self::Characters => msg!("paths-robots-characters"),
+        }
+    }
+}
+
 impl std::fmt::Display for RobotsError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::TooLong => write!(f, "is longer than {MAX_ROBOTS_BYTES} bytes"),
-            Self::Characters => f.write_str("may only hold printable text, tabs and line breaks"),
-        }
+        write!(f, "{}", Text::from(self.message()))
     }
 }
 

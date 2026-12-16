@@ -9,7 +9,7 @@
 use std::collections::BTreeMap;
 
 use chrono::{TimeDelta, Utc};
-use corlith_core::{Error, MachineName, Result};
+use corlith_core::{Error, MachineName, Result, Text, msg};
 use corlith_entity::{Direction, Entity, EntityQuery, SortKey};
 use corlith_paths::config::{
     BundlePatterns, ItemMeta, PathSettings, SETTINGS_DOCUMENT, pattern_document,
@@ -128,20 +128,18 @@ pub async fn delete_alias(ctx: &AppContext, actor: &Actor, id: Uuid) -> Result<(
 /// A redirect source as typed: a path of this site, canonical, not reserved.
 fn redirect_source(reserved: &Reserved, source: &str) -> Result<String> {
     let source = source.trim();
-    let canonical = canonicalise(source).ok_or_else(|| {
-        Error::invalid(
-            "source",
-            "must be a path on this site starting with one / (no spaces, control characters, \
-             backslashes or . and .. parts)",
-        )
-    })?;
+    let canonical = canonicalise(source)
+        .ok_or_else(|| Error::invalid("source", msg!("kernel-paths-source-form")))?;
     if canonical == "/" {
-        return Err(Error::invalid("source", "cannot be the front page"));
+        return Err(Error::invalid(
+            "source",
+            msg!("kernel-paths-source-front-page"),
+        ));
     }
     if let Some(prefix) = reserved.reserved_by(&canonical) {
         return Err(Error::invalid(
             "source",
-            format!("starts with /{prefix}, which belongs to the site itself"),
+            msg!("paths-alias-reserved", prefix = prefix),
         ));
     }
     Ok(canonical)
@@ -151,7 +149,7 @@ fn redirect_source(reserved: &Reserved, source: &str) -> Result<String> {
 /// of this site's own origin counts as a path).
 fn redirect_target(ctx: &AppContext, target: &str) -> Result<StoredTarget> {
     let checked =
-        parse_target(target).map_err(|error| Error::invalid("target", error.to_string()))?;
+        parse_target(target).map_err(|error| Error::invalid("target", error.message()))?;
     Ok(match checked {
         LinkTargetCheck::Internal(path) => StoredTarget::Path { path },
         LinkTargetCheck::External(url) => {
@@ -180,7 +178,7 @@ pub async fn save_redirect(
     let source = redirect_source(ctx.paths.reserved(), source)?;
     let target = redirect_target(ctx, target)?;
     let status = Status::from_code(status)
-        .ok_or_else(|| Error::invalid("status", "must be 301, 302, 307 or 308"))?;
+        .ok_or_else(|| Error::invalid("status", msg!("kernel-paths-status")))?;
     let lock = ctx.governance.lock().await?;
     lock.require(actor, REDIRECTS_ADMINISTER).await?;
     if matches!(target, StoredTarget::Url { .. }) {
@@ -250,7 +248,10 @@ pub async fn delete_redirect(ctx: &AppContext, actor: &Actor, id: Uuid) -> Resul
 /// `unused_days`), as `actor` (`redirects.administer`). Audited `redirect.prune`.
 pub async fn prune_redirects(ctx: &AppContext, actor: &Actor, unused_days: u32) -> Result<u64> {
     if !(1..=3650).contains(&unused_days) {
-        return Err(Error::invalid("unused_days", "must be 1 to 3650"));
+        return Err(Error::invalid(
+            "unused_days",
+            msg!("kernel-paths-unused-days"),
+        ));
     }
     let cutoff = Utc::now() - TimeDelta::days(i64::from(unused_days));
     let lock = ctx.governance.lock().await?;
@@ -304,7 +305,7 @@ async fn write_documents(
 
 /// Why `patterns` cannot be used: an alias pattern whose output (with any values) starts
 /// with a reserved prefix.
-pub(crate) fn pattern_problem(reserved: &Reserved, patterns: &BundlePatterns) -> Option<String> {
+pub(crate) fn pattern_problem(reserved: &Reserved, patterns: &BundlePatterns) -> Option<Text> {
     if patterns.alias.is_empty() {
         return None;
     }
@@ -322,13 +323,13 @@ pub(crate) fn pattern_problem(reserved: &Reserved, patterns: &BundlePatterns) ->
     match fit_alias(&rendered, true) {
         Ok(alias) => reserved
             .reserved_by(&alias)
-            .map(|prefix| format!("starts with /{prefix}, which belongs to the site itself")),
+            .map(|prefix| msg!("paths-alias-reserved", prefix = prefix).into()),
         Err(_) => None,
     }
 }
 
 fn pattern(field: &str, source: &str) -> Result<Pattern> {
-    Pattern::parse(source.trim()).map_err(|error| Error::invalid(field, error.to_string()))
+    Pattern::parse(source.trim()).map_err(|error| Error::invalid(field, error.message()))
 }
 
 /// Save the patterns of content type `bundle` as `actor` (`paths.administer`). Errors keyed
@@ -447,20 +448,16 @@ pub(crate) async fn install_menus(ctx: &AppContext) -> Result<()> {
 /// Create an empty menu as `actor` (`menus.administer`). Errors keyed `name` and `label`.
 /// Audited `menu.create`.
 pub async fn create_menu(ctx: &AppContext, actor: &Actor, name: &str, label: &str) -> Result<Menu> {
-    let name = MachineName::new(name.trim()).map_err(|_| {
-        Error::invalid(
-            "name",
-            "must be lower-case letters, digits and underscores, starting with a letter",
-        )
-    })?;
+    let name = MachineName::new(name.trim())
+        .map_err(|_| Error::invalid("name", msg!("kernel-paths-menu-name-form")))?;
     let existing = ctx.paths.menus().await?;
     if existing.iter().any(|menu| menu.name == name) {
-        return Err(Error::invalid("name", "is already a menu"));
+        return Err(Error::invalid("name", msg!("kernel-paths-menu-exists")));
     }
     if existing.len() >= MAX_MENUS {
         return Err(Error::invalid(
             "name",
-            format!("a site has at most {MAX_MENUS} menus"),
+            msg!("kernel-paths-too-many-menus", max = MAX_MENUS),
         ));
     }
     let menu = Menu::new(name, label)
@@ -522,7 +519,7 @@ pub async fn save_menu(
 pub async fn delete_menu(ctx: &AppContext, actor: &Actor, name: &str) -> Result<()> {
     if BUILT_IN.iter().any(|(built_in, _)| *built_in == name) {
         return Err(Error::conflict(
-            "The main and footer menus cannot be deleted.",
+            Text::from(msg!("kernel-paths-built-in-menus")).current(),
         ));
     }
     let menu = ctx.paths.menu(name).await?;
@@ -633,7 +630,7 @@ async fn place_item(
                     .paths
                     .menu(&placement.menu)
                     .await
-                    .map_err(|_| Error::invalid("menu", "is not a menu"))?;
+                    .map_err(|_| Error::invalid("menu", msg!("kernel-paths-not-a-menu")))?;
                 (menu.clone(), menu)
             }
         };
@@ -641,13 +638,13 @@ async fn place_item(
         else {
             return Err(Error::invalid(
                 "menu",
-                "the parent link is not in that menu",
+                msg!("kernel-paths-parent-not-in-menu"),
             ));
         };
         if depth > MAX_DEPTH {
             return Err(Error::invalid(
                 "menu",
-                format!("menus are at most {MAX_DEPTH} levels deep"),
+                msg!("kernel-paths-menu-depth", max = MAX_DEPTH),
             ));
         }
         let weight = siblings
@@ -671,7 +668,7 @@ async fn place_item(
                 .iter()
                 .flat_map(|(_, messages)| messages.iter().cloned())
                 .next()
-                .unwrap_or_else(|| "is not valid".to_owned());
+                .unwrap_or_else(|| msg!("kernel-paths-menu-not-valid").into());
             Error::invalid("menu", message)
         })?;
         let document = menus::document(after.name.as_str());
@@ -763,27 +760,23 @@ pub async fn parse_form(
     };
     if let Some(Some(placement)) = &input.menu {
         if !principal.can(MENUS_ADMINISTER) {
-            return Err(Error::access_denied(
-                "Changing menus needs the `menus.administer` permission.",
-            ));
+            return Err(menus_need_permission());
         }
         let menu = ctx
             .paths
             .menu(&placement.menu)
             .await
-            .map_err(|_| Error::invalid("menu", "is not a menu"))?;
+            .map_err(|_| Error::invalid("menu", msg!("kernel-paths-not-a-menu")))?;
         if let Some(parent) = &placement.parent
             && !menu.flatten().iter().any(|(_, _, link)| &link.id == parent)
         {
             return Err(Error::invalid(
                 "menu",
-                "the parent link is not in that menu",
+                msg!("kernel-paths-parent-not-in-menu"),
             ));
         }
     } else if matches!(input.menu, Some(None)) && !principal.can(MENUS_ADMINISTER) {
-        return Err(Error::access_denied(
-            "Changing menus needs the `menus.administer` permission.",
-        ));
+        return Err(menus_need_permission());
     }
     Ok(FormPaths {
         alias,
@@ -798,6 +791,86 @@ pub async fn parse_form(
             })
         }),
     })
+}
+
+/// The answer when a save of a published item in review stages would change its public
+/// settings without publishing (sixteenth review G2).
+pub fn held_with_review() -> Text {
+    msg!("kernel-paths-held-with-review").into()
+}
+
+/// Before a save of stored item `id` (making move `request`, if any): refused when `form`
+/// would change what the public sees of it now — its address, page metadata (`noindex`
+/// included) or menu place — while the save does not publish it. An item in review stages
+/// whose row is live keeps its public settings until a version is published: a change to
+/// them waits for the same move as its content (sixteenth review G2: a pending version's
+/// manual alias or description would otherwise be public at once, without review). The one
+/// write path stays [`apply_form`], after the save.
+pub async fn check_held(
+    ctx: &AppContext,
+    id: Uuid,
+    form: &FormPaths,
+    request: Option<&crate::stages::items::MoveRequest>,
+) -> Result<()> {
+    let stored = ctx.entities.get_raw(id).await?;
+    if stored.entity_type.as_str() != crate::CONTENT || !stored.status {
+        return Ok(());
+    }
+    let Some(set) = ctx.entity_access.stage_set_of(&stored).await? else {
+        return Ok(());
+    };
+    let publishes = request
+        .and_then(|request| set.move_named(&request.name))
+        .and_then(|mv| set.stage(mv.to.as_str()))
+        .is_some_and(|stage| stage.live);
+    if publishes {
+        return Ok(());
+    }
+    let (item, slot) = if stored.is_translation() {
+        (stored.item_id(), stored.langcode.as_str())
+    } else {
+        (stored.id, NO_LANGUAGE)
+    };
+    if let Some(wanted) = &form.alias {
+        let current = ctx
+            .paths
+            .store()
+            .alias_of(crate::CONTENT, item, slot)
+            .await?;
+        let manual = current.as_ref().filter(|alias| alias.manual);
+        let changed = match wanted {
+            (false, _) => manual.is_some(),
+            (true, Some(path)) => manual.is_none_or(|alias| &alias.path != path),
+            (true, None) => manual.is_some(),
+        };
+        if changed {
+            return Err(Error::invalid("path.alias", held_with_review()));
+        }
+    }
+    if stored.is_translation() {
+        return Ok(());
+    }
+    if let Some(meta) = &form.meta
+        && *meta != ctx.paths.item_meta(stored.id).await?
+    {
+        return Err(Error::invalid("meta", held_with_review()));
+    }
+    if let Some(placement) = &form.menu {
+        let link = item_link(ctx, stored.id).await?;
+        let same = match (placement, &link) {
+            (None, None) => true,
+            (Some(placement), Some(link)) => {
+                link["menu"].as_str() == Some(placement.menu.as_str())
+                    && link["parent"].as_str() == placement.parent.as_deref()
+                    && link["title"].as_str() == Some(placement.title.as_str())
+            }
+            _ => false,
+        };
+        if !same {
+            return Err(Error::invalid("menu", held_with_review()));
+        }
+    }
+    Ok(())
 }
 
 /// Write what [`parse_form`] checked for the saved `entity`; returns its alias afterwards.
@@ -926,6 +999,11 @@ pub async fn regenerate_status(ctx: &AppContext) -> Result<Option<Value>> {
         .await
 }
 
+/// The refusal of a menu change by someone without `menus.administer`.
+fn menus_need_permission() -> Error {
+    Error::access_denied(Text::from(msg!("kernel-paths-menus-need-permission")).current())
+}
+
 /// Queue the regeneration as `actor` (`paths.administer`; `bundle` empty: every content type).
 /// Audited `paths.alias.regenerate`. Only one runs at a time.
 pub async fn enqueue_regenerate(ctx: &AppContext, actor: &Actor, bundle: &str) -> Result<()> {
@@ -933,11 +1011,11 @@ pub async fn enqueue_regenerate(ctx: &AppContext, actor: &Actor, bundle: &str) -
         "" => None,
         name => {
             let name = MachineName::new(name)
-                .map_err(|_| Error::invalid("bundle", "is not a content type"))?;
+                .map_err(|_| Error::invalid("bundle", msg!("kernel-paths-not-a-content-type")))?;
             ctx.bundles
                 .get(&content()?, &name)
                 .await
-                .map_err(|_| Error::invalid("bundle", "is not a content type"))?;
+                .map_err(|_| Error::invalid("bundle", msg!("kernel-paths-not-a-content-type")))?;
             Some(name.to_string())
         }
     };

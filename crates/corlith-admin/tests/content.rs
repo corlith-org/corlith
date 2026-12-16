@@ -5,7 +5,7 @@ mod common;
 
 use axum::http::{Method, StatusCode};
 use common::*;
-use corlith_admin::STALE_REVISION;
+use corlith_admin::stale_revision;
 use corlith_core::handler_fn;
 use corlith_db::Db;
 use corlith_http::testing::assert_inertia_component;
@@ -292,7 +292,7 @@ async fn edit_update_and_stale_revision(db: Db) {
     )
     .await;
     let errors = errors_after(&mut client, &response, &edit).await;
-    assert_eq!(errors, json!({ "revision_id": STALE_REVISION }));
+    assert_eq!(errors, json!({ "revision_id": stale_revision() }));
     assert_eq!(
         ctx.entities.get(entity.id).await.expect("exists").title,
         "Changed"

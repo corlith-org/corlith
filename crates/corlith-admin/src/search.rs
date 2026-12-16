@@ -12,6 +12,7 @@ use axum::Json;
 use axum::extract::{Query, State};
 use axum::http::StatusCode;
 use axum::response::Response;
+use corlith_core::msg;
 use corlith_http::session::Session;
 use corlith_http::{HttpError, Inertia, Props};
 use corlith_kernel::pages::{CacheMetadata, Context, PageRequest};
@@ -66,7 +67,7 @@ pub async fn page(
         let parts = inertia.parts();
         let client =
             corlith_kernel::client::request_client_ip(&ctx, &parts.extensions, &parts.headers);
-        if let Err(wait) = ctx.search.admit(&principal, client) {
+        if let Err(wait) = ctx.search.admit(&ctx, &principal, client) {
             throttled = Some(wait.as_secs().saturating_add(1));
         }
     }
@@ -193,7 +194,7 @@ pub async fn page(
         corlith_kernel::pages::apply_policy(&mut response, policy);
     }
     if throttled.is_some() {
-        *response.status_mut() = StatusCode::TOO_MANY_REQUESTS;
+        corlith_http::inertia::set_page_status(&mut response, StatusCode::TOO_MANY_REQUESTS);
     }
     Ok(response)
 }
@@ -268,7 +269,7 @@ pub async fn save(
     done(
         &inertia,
         &session,
-        "Saved the search settings; the index is being rebuilt.",
+        msg!("admin-search-settings-saved"),
         INDEX,
     )
     .await
@@ -283,13 +284,7 @@ pub async fn rebuild(
 ) -> Result<Response, HttpError> {
     admin(&principal, SEARCH_ADMINISTER)?;
     search::enqueue_rebuild(&ctx, &principal.actor()).await?;
-    done(
-        &inertia,
-        &session,
-        "The search index is being rebuilt.",
-        INDEX,
-    )
-    .await
+    done(&inertia, &session, msg!("admin-search-rebuilding"), INDEX).await
 }
 
 /// `GET /admin/search/status`: the index's status as JSON (the page polls it while a rebuild

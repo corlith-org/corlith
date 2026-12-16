@@ -7,11 +7,13 @@ import { Field } from "../../../components/Field";
 import { TextArea, TextInput } from "../../../components/inputs";
 import { PageHeader } from "../../../components/PageHeader";
 import { useAppForm } from "../../../hooks/useAppForm";
+import { useT } from "../../../hooks/useMessages";
 import { toMachineName } from "../../../lib/format";
 import { newContentUrl, structureUrl, TERMS_URL, termSetUrl } from "../../../lib/routes";
 import type { TermSetSummary, TermsIndexProps } from "../../../types/contract";
 
 function AddTermSet() {
+  const t = useT();
   const form = useAppForm<{ label: string; name: string; description: string }>({ label: "", name: "", description: "" });
   form.transform((data) => ({ ...data, name: data.name.trim() === "" ? toMachineName(data.label) : data.name.trim() }));
   const onSubmit = (event: SubmitEvent<HTMLFormElement>) => {
@@ -19,8 +21,8 @@ function AddTermSet() {
     form.submit("post", TERMS_URL);
   };
   return (
-    <form className="form" aria-label="Add a term set" onSubmit={onSubmit}>
-      <Field id="set-label" label="Name shown" errors={form.error("label")} required>
+    <form className="form" aria-label={t("admin-terms-add-set")} onSubmit={onSubmit}>
+      <Field id="set-label" label={t("admin-terms-name-shown")} errors={form.error("label")} required>
         {(control) => (
           <TextInput
             {...control}
@@ -31,7 +33,7 @@ function AddTermSet() {
           />
         )}
       </Field>
-      <Field id="set-name" label="Machine name" description="Lower case letters, digits and underscores; derived from the name when empty. It can be renamed later in Structure." errors={form.error("name")}>
+      <Field id="set-name" label={t("admin-terms-machine-name")} description={t("admin-terms-machine-name-help")} errors={form.error("name")}>
         {(control) => (
           <TextInput
             {...control}
@@ -42,7 +44,7 @@ function AddTermSet() {
           />
         )}
       </Field>
-      <Field id="set-description" label="Description" errors={form.error("description")}>
+      <Field id="set-description" label={t("admin-terms-description")} errors={form.error("description")}>
         {(control) => (
           <TextArea
             {...control}
@@ -56,7 +58,7 @@ function AddTermSet() {
       </Field>
       <div className="form__actions">
         <Button type="submit" variant="primary" disabled={form.processing || form.data.label.trim() === ""}>
-          Add term set
+          {t("admin-terms-add-set-button")}
         </Button>
       </div>
     </form>
@@ -65,27 +67,28 @@ function AddTermSet() {
 
 /** Term sets: the groups of terms content is filed under. */
 export default function TermsIndex({ term_sets, can_administer }: TermsIndexProps) {
+  const t = useT();
   return (
     <>
-      <PageHeader title="Terms" description="Term sets group the terms content is filed under (topics, tags, regions). Each set's terms form a tree." />
+      <PageHeader title={t("admin-terms-title")} description={t("admin-terms-page-description")} />
       <DataTable<TermSetSummary>
-        caption="Term sets"
+        caption={t("admin-terms-sets")}
         rows={term_sets}
         rowKey={(row) => row.name}
-        empty="There are no term sets yet."
+        empty={t("admin-terms-empty")}
         columns={[
-          { key: "label", header: "Term set", rowHeader: true, render: (row) => <Link href={termSetUrl(row.name)}>{row.label}</Link> },
-          { key: "name", header: "Machine name", render: (row) => <code>{row.name}</code> },
-          { key: "kind", header: "Kind", render: (row) => (row.hierarchical ? <Badge tone="info">Tree</Badge> : <Badge>Flat list</Badge>) },
-          { key: "description", header: "Description", render: (row) => row.description },
+          { key: "label", header: t("admin-terms-set"), rowHeader: true, render: (row) => <Link href={termSetUrl(row.name)}>{row.label}</Link> },
+          { key: "name", header: t("admin-terms-machine-name"), render: (row) => <code>{row.name}</code> },
+          { key: "kind", header: t("admin-terms-kind"), render: (row) => (row.hierarchical ? <Badge tone="info">{t("admin-terms-tree")}</Badge> : <Badge>{t("admin-terms-flat")}</Badge>) },
+          { key: "description", header: t("admin-terms-description"), render: (row) => row.description },
           {
             key: "actions",
-            header: <span className="visually-hidden">Actions</span>,
+            header: <span className="visually-hidden">{t("common-actions")}</span>,
             className: "table__actions",
             render: (row) => (
               <>
-                {row.can_create && <ButtonLink href={newContentUrl("term", row.name)}>Add a term to {row.label}</ButtonLink>}
-                {can_administer && <Link href={structureUrl("term", row.name, "edit")}>Fields of {row.label}</Link>}
+                {row.can_create && <ButtonLink href={newContentUrl("term", row.name)}>{t("admin-terms-add-term", { label: row.label })}</ButtonLink>}
+                {can_administer && <Link href={structureUrl("term", row.name, "edit")}>{t("admin-terms-fields-of", { label: row.label })}</Link>}
               </>
             ),
           },
@@ -93,7 +96,7 @@ export default function TermsIndex({ term_sets, can_administer }: TermsIndexProp
       />
       {can_administer && (
         <>
-          <h2>Add a term set</h2>
+          <h2>{t("admin-terms-add-set")}</h2>
           <AddTermSet />
         </>
       )}

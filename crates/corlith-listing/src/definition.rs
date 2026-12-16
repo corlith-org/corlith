@@ -8,7 +8,7 @@
 
 use std::collections::BTreeSet;
 
-use corlith_core::{MachineName, ValidationErrors};
+use corlith_core::{MachineName, Text, ValidationErrors, msg};
 use corlith_entity::{Bundle, Quantifier};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -335,9 +335,9 @@ pub struct PageSpec {
 }
 
 /// Plain one-line text of at most `max` characters, required unless `optional`.
-pub(crate) fn text_problem(text: &str, max: usize, optional: bool) -> Option<String> {
+pub(crate) fn text_problem(text: &str, max: usize, optional: bool) -> Option<Text> {
     match corlith_display::text::clean(text, max) {
-        Ok(cleaned) if cleaned.is_empty() && !optional => Some("is required".to_owned()),
+        Ok(cleaned) if cleaned.is_empty() && !optional => Some(msg!("listing-required").into()),
         Ok(_) => None,
         Err(problem) => Some(problem),
     }
@@ -392,34 +392,31 @@ impl Listing {
             errors.add("empty_text", problem);
         }
         if self.bundles.is_empty() || self.bundles.len() > MAX_BUNDLES {
-            errors.add("bundles", format!("name 1 to {MAX_BUNDLES} content types"));
+            errors.add("bundles", msg!("listing-bundles-count", max = MAX_BUNDLES));
         }
         if self.bundles.iter().collect::<BTreeSet<_>>().len() != self.bundles.len() {
-            errors.add("bundles", "names a content type twice");
+            errors.add("bundles", msg!("listing-bundles-twice"));
         }
         self.criteria_problems(&mut errors);
         sort_problems(&mut errors, "sort", &self.sort);
         if !(1..=MAX_PAGE_SIZE).contains(&self.page_size) {
-            errors.add("page_size", format!("must be 1 to {MAX_PAGE_SIZE}"));
+            errors.add("page_size", msg!("listing-page-size", max = MAX_PAGE_SIZE));
         }
         self.visitor_problems(&mut errors);
         if let Show::Fields { fields, .. } = &self.show {
             if fields.is_empty() || fields.len() > MAX_SHOWN_FIELDS {
                 errors.add(
                     "show.fields",
-                    format!("choose 1 to {MAX_SHOWN_FIELDS} fields"),
+                    msg!("listing-show-count", max = MAX_SHOWN_FIELDS),
                 );
             }
             if fields.iter().collect::<BTreeSet<_>>().len() != fields.len() {
-                errors.add("show.fields", "names a field twice");
+                errors.add("show.fields", msg!("listing-show-twice"));
             }
         }
         if let Some(page) = &self.page {
             if !page.path.starts_with('/') || page.path.chars().count() > MAX_PATH_CHARS {
-                errors.add(
-                    "page.path",
-                    format!("must start with `/` and be at most {MAX_PATH_CHARS} characters"),
-                );
+                errors.add("page.path", msg!("listing-path-form", max = MAX_PATH_CHARS));
             }
             if let Some(problem) = text_problem(&page.title, MAX_LABEL_CHARS, false) {
                 errors.add("page.title", problem);
@@ -429,10 +426,7 @@ impl Listing {
             }
         }
         if self.parameter.is_some() && self.page.is_none() {
-            errors.add(
-                "parameter",
-                "is read from the page address: give the listing a page",
-            );
+            errors.add("parameter", msg!("listing-parameter-needs-page"));
         }
         if self
             .page
@@ -443,10 +437,7 @@ impl Listing {
                 .as_ref()
                 .is_some_and(AddressParameter::required)
         {
-            errors.add(
-                "page.feed",
-                "a feed lists the page without a parameter: the parameter must be optional",
-            );
+            errors.add("page.feed", msg!("listing-feed-parameter"));
         }
         errors
     }
@@ -461,7 +452,10 @@ impl Listing {
             &mut count,
         );
         if count > MAX_CRITERIA {
-            errors.add("criteria", format!("at most {MAX_CRITERIA} criteria"));
+            errors.add(
+                "criteria",
+                msg!("listing-criteria-count", max = MAX_CRITERIA),
+            );
         }
     }
 
@@ -469,26 +463,26 @@ impl Listing {
         if self.visitor_filters.len() > MAX_VISITOR_FILTERS {
             errors.add(
                 "visitor_filters",
-                format!("at most {MAX_VISITOR_FILTERS} visitor filters"),
+                msg!("listing-filters-count", max = MAX_VISITOR_FILTERS),
             );
         }
         let mut keys = BTreeSet::new();
         for filter in &self.visitor_filters {
             let at = format!("visitor_filters.{}", filter.key);
             if RESERVED_KEYS.contains(&filter.key.as_str()) {
-                errors.add(&at, format!("`{}` is used by the page itself", filter.key));
+                errors.add(
+                    &at,
+                    msg!("listing-filter-reserved", key = filter.key.as_str()),
+                );
             }
             if !keys.insert(filter.key.as_str()) {
-                errors.add(&at, "is used twice");
+                errors.add(&at, msg!("listing-used-twice"));
             }
             if let Some(problem) = text_problem(&filter.label, MAX_LABEL_CHARS, false) {
                 errors.add(format!("{at}.label"), problem);
             }
             if (filter.on == On::Field) != filter.field.is_some() {
-                errors.add(
-                    format!("{at}.field"),
-                    "name a field exactly when the filter is on a field",
-                );
+                errors.add(format!("{at}.field"), msg!("listing-filter-field-exactly"));
             }
             if filter.on != On::Field
                 && let Some(problem) = compile::visitor_property_problem(filter.on, filter.op)
@@ -498,7 +492,7 @@ impl Listing {
             if filter.choices.len() > MAX_CHOICES {
                 errors.add(
                     format!("{at}.choices"),
-                    format!("at most {MAX_CHOICES} choices"),
+                    msg!("listing-choices-count", max = MAX_CHOICES),
                 );
             }
             for choice in &filter.choices {
@@ -513,20 +507,20 @@ impl Listing {
         if self.visitor_sorts.len() > MAX_VISITOR_SORTS {
             errors.add(
                 "visitor_sorts",
-                format!("at most {MAX_VISITOR_SORTS} visitor sorts"),
+                msg!("listing-sorts-count", max = MAX_VISITOR_SORTS),
             );
         }
         let mut sort_keys = BTreeSet::new();
         for choice in &self.visitor_sorts {
             let at = format!("visitor_sorts.{}", choice.key);
             if !sort_keys.insert(choice.key.as_str()) {
-                errors.add(&at, "is used twice");
+                errors.add(&at, msg!("listing-used-twice"));
             }
             if let Some(problem) = text_problem(&choice.label, MAX_LABEL_CHARS, false) {
                 errors.add(format!("{at}.label"), problem);
             }
             if choice.sort.is_empty() {
-                errors.add(format!("{at}.sort"), "name at least one sort key");
+                errors.add(format!("{at}.sort"), msg!("listing-sort-needs-key"));
             }
             sort_problems(errors, &format!("{at}.sort"), &choice.sort);
         }
@@ -551,7 +545,10 @@ impl Listing {
             if !covered.iter().any(|bundle| &bundle.name == name) {
                 errors.add(
                     "bundles",
-                    format!("`{}.{name}` is not a content type", self.entity_type),
+                    msg!(
+                        "listing-not-content-type",
+                        name = format!("{}.{name}", self.entity_type)
+                    ),
                 );
             }
         }
@@ -580,10 +577,10 @@ impl Listing {
                 if let Some(field) = &sort.field {
                     match fields.kind(field) {
                         None => {
-                            errors.add(&at, format!("`{field}` is not a field here"));
+                            errors.add(&at, msg!("listing-not-a-field", field = field.as_str()));
                         }
                         Some(kind) if !kind.sortable() => {
-                            errors.add(&at, format!("`{field}` cannot be sorted on"));
+                            errors.add(&at, msg!("listing-cannot-sort", field = field.as_str()));
                         }
                         Some(_) => {}
                     }
@@ -597,7 +594,7 @@ impl Listing {
                     None => {
                         errors.add(
                             format!("{at}.field"),
-                            format!("`{field}` is not a field here"),
+                            msg!("listing-not-a-field", field = field.as_str()),
                         );
                     }
                     Some(kind) => {
@@ -614,18 +611,24 @@ impl Listing {
                 Some(_) => {
                     errors.add(
                         "parameter.field",
-                        format!("`{field}` is not a reference field to terms"),
+                        msg!("listing-not-term-reference", field = field.as_str()),
                     );
                 }
                 None => {
-                    errors.add("parameter.field", format!("`{field}` is not a field here"));
+                    errors.add(
+                        "parameter.field",
+                        msg!("listing-not-a-field", field = field.as_str()),
+                    );
                 }
             }
         }
         if let Show::Fields { fields: shown, .. } = &self.show {
             for field in shown {
                 if fields.kind(field).is_none() {
-                    errors.add("show.fields", format!("`{field}` is not a field here"));
+                    errors.add(
+                        "show.fields",
+                        msg!("listing-not-a-field", field = field.as_str()),
+                    );
                 }
             }
         }
@@ -635,11 +638,11 @@ impl Listing {
 
 fn sort_problems(errors: &mut ValidationErrors, at: &str, sorts: &[SortSpec]) {
     if sorts.len() > MAX_SORTS {
-        errors.add(at, format!("at most {MAX_SORTS} sort keys"));
+        errors.add(at, msg!("listing-sort-keys-count", max = MAX_SORTS));
     }
     for sort in sorts {
         if (sort.by == SortBy::Field) != sort.field.is_some() {
-            errors.add(at, "name a field exactly when sorting by a field");
+            errors.add(at, msg!("listing-sort-field-exactly"));
         }
     }
 }
@@ -653,7 +656,7 @@ fn criteria_walk(
     count: &mut usize,
 ) {
     if depth > MAX_DEPTH {
-        errors.add(at, format!("groups nest at most {MAX_DEPTH} deep"));
+        errors.add(at, msg!("listing-groups-deep", max = MAX_DEPTH));
         return;
     }
     let probe = crate::compile::Context::probe();
@@ -671,7 +674,7 @@ fn criteria_walk(
                 if (*on == On::Field) != field.is_some() {
                     errors.add(
                         format!("{here}.field"),
-                        "name a field exactly when the condition is on a field",
+                        msg!("listing-condition-field-exactly"),
                     );
                     continue;
                 }
@@ -683,7 +686,7 @@ fn criteria_walk(
             }
             Criterion::Group { items, .. } => {
                 if items.is_empty() {
-                    errors.add(&here, "a group needs at least one criterion");
+                    errors.add(&here, msg!("listing-group-empty"));
                 }
                 criteria_walk(errors, &format!("{here}.items"), items, depth + 1, count);
             }
@@ -712,7 +715,7 @@ fn fields_walk(
                 None => {
                     errors.add(
                         format!("{here}.field"),
-                        format!("`{field}` is not a field here"),
+                        msg!("listing-not-a-field", field = field.as_str()),
                     );
                 }
                 Some(kind) => {

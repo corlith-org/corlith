@@ -1,4 +1,5 @@
 import type { ContentExtras } from "../lib/content-extras";
+import { useT } from "../hooks/useMessages";
 import type { ContentFormProps } from "../types/contract";
 import { CheckboxField, Field, Fieldset } from "./Field";
 import { Select, TextArea, TextInput } from "./inputs";
@@ -18,6 +19,7 @@ const INDENT = "  ";
 
 /** The "URL alias", "Page metadata" and "Add to menu" parts of the content form. */
 export function ContentPathFields({ extras, onChange, pattern, menus, menuLink, errors }: ContentPathFieldsProps) {
+  const t = useT();
   const { path, meta, menu } = extras;
   const chosen = menus?.find((candidate) => candidate.name === menu?.menu);
   const parents = (() => {
@@ -35,10 +37,10 @@ export function ContentPathFields({ extras, onChange, pattern, menus, menuLink, 
   return (
     <>
       {path !== null && (
-        <Fieldset id="path-fields" legend="URL alias" description="The address the page is reached at, besides /content/…. Old addresses keep working.">
+        <Fieldset id="path-fields" legend={t("admin-content-alias-legend")} description={t("admin-content-alias-description")}>
           <CheckboxField
             id="path-manual"
-            label="Set the alias by hand"
+            label={t("admin-content-alias-manual")}
             checked={path.manual}
             onCheckedChange={(manual) => {
               onChange({ ...extras, path: { ...path, manual } });
@@ -46,13 +48,13 @@ export function ContentPathFields({ extras, onChange, pattern, menus, menuLink, 
           />
           <Field
             id="path-alias"
-            label="Alias"
+            label={t("admin-content-alias")}
             description={
               path.manual
-                ? "Starts with /. Leave empty to remove the alias."
+                ? t("admin-content-alias-manual-help")
                 : pattern === ""
-                  ? "This content type has no alias pattern, so the item gets no generated alias."
-                  : `Generated from the pattern ${pattern}`
+                  ? t("admin-content-alias-no-pattern")
+                  : t("admin-content-alias-generated", { pattern })
             }
             errors={errors("path.alias")}
           >
@@ -70,8 +72,8 @@ export function ContentPathFields({ extras, onChange, pattern, menus, menuLink, 
         </Fieldset>
       )}
       {meta !== null && (
-        <Fieldset id="meta-fields" legend="Page metadata" description="What search engines and link previews show. Leave empty to use the item's own title.">
-          <Field id="meta-title" label="Page title" errors={errors("meta.title")}>
+        <Fieldset id="meta-fields" legend={t("admin-content-meta-legend")} description={t("admin-content-meta-description")}>
+          <Field id="meta-title" label={t("admin-content-meta-title")} errors={errors("meta.title")}>
             {(control) => (
               <TextInput
                 {...control}
@@ -82,7 +84,7 @@ export function ContentPathFields({ extras, onChange, pattern, menus, menuLink, 
               />
             )}
           </Field>
-          <Field id="meta-description" label="Description" errors={errors("meta.description")}>
+          <Field id="meta-description" label={t("admin-content-meta-description-label")} errors={errors("meta.description")}>
             {(control) => (
               <TextArea
                 {...control}
@@ -96,7 +98,7 @@ export function ContentPathFields({ extras, onChange, pattern, menus, menuLink, 
           </Field>
           <CheckboxField
             id="meta-noindex"
-            label="Hide from search engines"
+            label={t("admin-content-meta-noindex")}
             checked={meta.noindex}
             onCheckedChange={(noindex) => {
               onChange({ ...extras, meta: { ...meta, noindex } });
@@ -105,10 +107,10 @@ export function ContentPathFields({ extras, onChange, pattern, menus, menuLink, 
         </Fieldset>
       )}
       {menus !== null && menu !== null && menus.length > 0 && (
-        <Fieldset id="menu-fields" legend="Add to menu" errors={errors("menu")}>
+        <Fieldset id="menu-fields" legend={t("admin-content-menu-legend")} errors={errors("menu")}>
           <CheckboxField
             id="menu-enabled"
-            label="Show in a menu"
+            label={t("admin-content-menu-enabled")}
             checked={menu.enabled}
             onCheckedChange={(enabled) => {
               onChange({ ...extras, menu: { ...menu, enabled } });
@@ -116,7 +118,7 @@ export function ContentPathFields({ extras, onChange, pattern, menus, menuLink, 
           />
           {menu.enabled && (
             <>
-              <Field id="menu-choice" label="Menu">
+              <Field id="menu-choice" label={t("admin-content-menu")}>
                 {(control) => (
                   <Select
                     {...control}
@@ -128,12 +130,12 @@ export function ContentPathFields({ extras, onChange, pattern, menus, menuLink, 
                   />
                 )}
               </Field>
-              <Field id="menu-parent" label="Parent link">
+              <Field id="menu-parent" label={t("admin-content-menu-parent")}>
                 {(control) => (
                   <Select
                     {...control}
                     value={menu.parent}
-                    placeholder="Top level"
+                    placeholder={t("admin-content-menu-top")}
                     options={parents.map((link) => ({ value: link.id, label: `${INDENT.repeat(link.depth)}${link.title}` }))}
                     onValueChange={(parent) => {
                       onChange({ ...extras, menu: { ...menu, parent } });
@@ -141,7 +143,7 @@ export function ContentPathFields({ extras, onChange, pattern, menus, menuLink, 
                   />
                 )}
               </Field>
-              <Field id="menu-title" label="Link text" description="Leave empty to use the item's title.">
+              <Field id="menu-title" label={t("admin-content-menu-text")} description={t("admin-content-menu-text-description")}>
                 {(control) => (
                   <TextInput
                     {...control}

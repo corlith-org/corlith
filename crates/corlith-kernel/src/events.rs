@@ -12,14 +12,19 @@
 //!   strings replaced — and is bounded ([`MAX_MESSAGE_CHARS`], [`MAX_DETAIL_KEYS`],
 //!   [`MAX_DETAIL_CHARS`]). Request bodies are never recorded; details are a flat map of
 //!   strings. The frontend renders every stored string as text.
-//! * **Bounded.** At most [`PER_KEY_PER_MINUTE`] records per source and code, and
-//!   [`PER_MINUTE`] in all, per minute and process; what is held back is counted into one
-//!   summary record. The hourly prune keeps at most [`MAX_ROWS`] records, none older than
-//!   [`MAX_AGE`].
+//! * **Bounded, and a flood displaces only itself** (sixteenth review G6). At most
+//!   [`PER_KEY_PER_MINUTE`] records per source, code and (for captured logs) call site, and
+//!   [`PER_MINUTE`] warnings and [`ERRORS_PER_MINUTE`] errors in all, per minute and process;
+//!   what is held back is counted into one summary record. The hourly prune keeps at most
+//!   [`MAX_ROWS`] records of each source, none older than [`MAX_AGE`].
+//! * **Not the security record.** Visitors can make some sources say a lot; the bounds keep
+//!   that from displacing other records, but the audit log (and the process's own log output)
+//!   is what an investigation relies on.
 //! * **Captured from the logs.** [`CaptureLayer`] (installed by the command line's logging)
 //!   keeps warnings and errors of Corlith's own crates — their message and an allow-list of
-//!   fields ([`CAPTURED_FIELDS`]), never other fields — in a bounded queue that a running
-//!   server drains into the store ([`drain_captured`]).
+//!   fields ([`CAPTURED_FIELDS`]), never other fields — in a queue bounded per severity and per
+//!   call site (what is dropped is counted per call site) that a running server drains into
+//!   the store ([`drain_captured`]).
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -27,7 +32,7 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use corlith_core::{Error, HookBus, Permission, Result, handler_fn};
+use corlith_core::{Error, HookBus, Permission, Result, handler_fn, msg};
 use corlith_db::schema::{Column, Index, Migration, Step, Table, Type};
 use corlith_db::sea_query::{Expr, ExprTrait, Func, Order, Query};
 use corlith_db::{Db, Timestamp};
@@ -51,7 +56,8 @@ pub const MAX_MESSAGE_CHARS: usize = 1000;
 pub const MAX_DETAIL_KEYS: usize = 16;
 /// Most characters of one detail value.
 pub const MAX_DETAIL_CHARS: usize = 500;
-/// Records kept at most.
+/// Records kept at most per source (sources are Corlith's own: its crates, `jobs`, `mail`):
+/// what visitors can make one source say never evicts another's records (sixteenth review G6).
 pub const MAX_ROWS: u64 = 10_000;
 /// Records older than this are pruned.
 pub const MAX_AGE: Duration = Duration::from_secs(30 * 24 * 3600);
@@ -59,8 +65,16 @@ pub const MAX_AGE: Duration = Duration::from_secs(30 * 24 * 3600);
 pub const PER_KEY_PER_MINUTE: u32 = 30;
 /// Records a minute in all, per process.
 pub const PER_MINUTE: u32 = 600;
+/// Errors have a budget of their own beside [`PER_MINUTE`]: no volume of warnings (which
+/// visitors can cause) holds one back (sixteenth review G6).
+pub const ERRORS_PER_MINUTE: u32 = 300;
 /// Captured log events waiting to be stored, at most (older ones are dropped and counted).
 pub const MAX_CAPTURED: usize = 1000;
+/// Captured errors waiting for the store, beside [`MAX_CAPTURED`] warnings.
+pub const MAX_CAPTURED_ERRORS: usize = 500;
+/// Captured records of one origin (source, code and call site) waiting for the store: a
+/// flood from one call site fills its own share only (sixteenth review G6).
+pub const MAX_CAPTURED_PER_KEY: u32 = 50;
 /// The fields of a log event that are kept (every other field is dropped unread).
 pub const CAPTURED_FIELDS: [&str; 14] = [
     "error",
@@ -245,7 +259,7 @@ impl Event {
 
 /// Names whose `name=value` / `name: value` values are never kept (lower case; a name that
 /// ends in one of them counts too: `x_api_key`, `access_token`).
-const SECRET_NAMES: [&str; 17] = [
+const SECRET_NAMES: [&str; 18] = [
     "password",
     "passwd",
     "pass",
@@ -261,11 +275,17 @@ const SECRET_NAMES: [&str; 17] = [
     "signature",
     "sig",
     "code",
+    "codes",
     "credential",
     "otp",
 ];
 /// The shortest run of letters and digits (with `+/=_-`) taken for an opaque value.
 const OPAQUE_RUN: usize = 24;
+/// The shortest run taken for an opaque value when it mixes at least two of lower case, upper
+/// case and digits: session ids (22 characters) and other short tokens (sixteenth review G18).
+const MIXED_RUN: usize = 16;
+/// The symbols of recovery and enrolment codes (`corlith_auth`'s recovery alphabet).
+const CODE_SYMBOLS: &str = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 
 /// Whether `c` is a control character or an invisible formatting character (bidirectional
 /// overrides, zero-width characters, the byte order mark) that could disguise text.
@@ -297,7 +317,114 @@ fn redact_word(word: &str) -> String {
     if word.len() >= OPAQUE_RUN && has_letter && has_digit && !is_uuid(word) {
         return "[redacted]".to_owned();
     }
+    let classes = [
+        word.chars().any(|c| c.is_ascii_lowercase()),
+        word.chars().any(|c| c.is_ascii_uppercase()),
+        has_digit,
+    ]
+    .into_iter()
+    .filter(|class| *class)
+    .count();
+    if (word.len() >= MIXED_RUN && classes >= 2 && !is_uuid(word))
+        || is_code(word)
+        || (word.len() == 6 && word.chars().all(|c| c.is_ascii_digit()))
+    {
+        return "[redacted]".to_owned();
+    }
     word.to_owned()
+}
+
+/// Whether `word` has the shape of a recovery or enrolment code: sixteen code symbols, in
+/// groups of four joined by hyphens or not.
+fn is_code(word: &str) -> bool {
+    let compact: String = word.chars().filter(|c| *c != '-').collect();
+    let grouped = word.len() == 19
+        && word
+            .char_indices()
+            .all(|(index, c)| (index % 5 == 4) == (c == '-'));
+    (compact.len() == 16 && (grouped || compact.len() == word.len()))
+        && compact
+            .chars()
+            .all(|c| CODE_SYMBOLS.contains(c.to_ascii_uppercase()))
+}
+
+/// `text` with the value after every name of a secret replaced, whatever separates them:
+/// `name=value`, `name: value`, `name = value`, `"name":"value"`, a quoted value of several
+/// words, and `Authorization: Bearer x` (the scheme kept, its credential not).
+fn redact_named_values(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len());
+    let mut index = 0;
+    let is_name = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-';
+    while index < chars.len() {
+        if !is_name(chars[index]) || (index > 0 && is_name(chars[index - 1])) {
+            out.push(chars[index]);
+            index += 1;
+            continue;
+        }
+        let start = index;
+        while index < chars.len() && is_name(chars[index]) {
+            index += 1;
+        }
+        let name: String = chars[start..index].iter().collect();
+        out.push_str(&name);
+        if !secret_name(&name.to_ascii_lowercase()) {
+            continue;
+        }
+        // An optional closing quote, spaces, the separator, spaces.
+        let mut at = index;
+        if at < chars.len() && matches!(chars[at], '"' | '\'') {
+            at += 1;
+        }
+        while at < chars.len() && chars[at] == ' ' {
+            at += 1;
+        }
+        if at >= chars.len() || !matches!(chars[at], ':' | '=') {
+            continue;
+        }
+        at += 1;
+        // `://` is a URL's scheme, not a value.
+        if chars.get(at) == Some(&'/') {
+            continue;
+        }
+        while at < chars.len() && chars[at] == ' ' {
+            at += 1;
+        }
+        out.extend(&chars[index..at]);
+        index = at;
+        let Some(&first) = chars.get(index) else {
+            break;
+        };
+        if matches!(first, '"' | '\'') {
+            let close = chars[index + 1..]
+                .iter()
+                .position(|c| *c == first)
+                .map_or(chars.len(), |offset| index + 1 + offset);
+            out.push(first);
+            out.push_str("[redacted]");
+            index = close;
+            continue;
+        }
+        let end = chars[index..]
+            .iter()
+            .position(|c| c.is_whitespace() || matches!(c, ',' | '&' | ';' | '}' | ')' | ']'))
+            .map_or(chars.len(), |offset| index + offset);
+        let value: String = chars[index..end].iter().collect();
+        index = end;
+        if matches!(value.to_ascii_lowercase().as_str(), "bearer" | "basic") {
+            // The scheme is kept; the credential after it is not.
+            out.push_str(&value);
+            while index < chars.len() && chars[index].is_whitespace() {
+                out.push(chars[index]);
+                index += 1;
+            }
+            while index < chars.len() && !chars[index].is_whitespace() {
+                index += 1;
+            }
+        }
+        out.push_str("[redacted]");
+    }
+    out
 }
 
 /// Whether `name` (lower case) names a secret.
@@ -331,20 +458,24 @@ pub fn redact(text: &str) -> String {
     while let Some(at) = rest.find("://") {
         let (head, tail) = rest.split_at(at + 3);
         without_userinfo.push_str(head);
-        let authority_end = tail
-            .find(|c: char| c == '/' || c == '?' || c == '#' || c.is_whitespace())
-            .unwrap_or(tail.len());
-        let authority = &tail[..authority_end];
-        match authority.rfind('@') {
-            Some(index) => {
+        // A password may hold `/`, `?` or `#`: everything up to the last `@` before the end
+        // of the address is user information (sixteenth review G18).
+        let word_end = tail.find(char::is_whitespace).unwrap_or(tail.len());
+        let authority_end = match tail[..word_end].rfind('@') {
+            Some(at) => {
                 without_userinfo.push_str("[redacted]@");
-                without_userinfo.push_str(&authority[index + 1..]);
+                at + 1
             }
-            None => without_userinfo.push_str(authority),
-        }
-        rest = &tail[authority_end..];
+            None => 0,
+        };
+        let host_end = tail[authority_end..word_end]
+            .find(['/', '?', '#'])
+            .map_or(word_end, |offset| authority_end + offset);
+        without_userinfo.push_str(&tail[authority_end..host_end]);
+        rest = &tail[host_end..];
     }
     without_userinfo.push_str(rest);
+    let without_userinfo = redact_named_values(&without_userinfo);
     // Word by word: `Bearer x`, `name=value`, `name: value`, addresses, opaque runs.
     let mut out: Vec<String> = Vec::new();
     let mut hide_next = false;
@@ -370,6 +501,17 @@ pub fn redact(text: &str) -> String {
         {
             out.push(token.to_owned());
             hide_next = true;
+            continue;
+        }
+        // `user:password@host` without a scheme.
+        if let Some((user, host)) = token.split_once('@')
+            && let Some((name, secret)) = user.split_once(':')
+            && !name.is_empty()
+            && !secret.is_empty()
+            && !host.is_empty()
+            && !name.contains('/')
+        {
+            out.push(format!("{name}:[redacted]@{}", redact_word(host)));
             continue;
         }
         // `name=value` pairs, also inside query strings (`a=1&token=x`).
@@ -413,6 +555,8 @@ pub fn redact(text: &str) -> String {
 struct Flood {
     window: Option<Instant>,
     total: u32,
+    /// Errors stored in the window (their own budget, [`ERRORS_PER_MINUTE`]).
+    errors: u32,
     keys: HashMap<(String, String), u32>,
     /// Held back in the current window, per source and code.
     held: BTreeMap<(String, String), u64>,
@@ -427,7 +571,7 @@ enum Admission {
 }
 
 impl Flood {
-    fn admit(&mut self, key: &(String, String), now: Instant) -> Admission {
+    fn admit(&mut self, key: &(String, String), severity: Severity, now: Instant) -> Admission {
         let fresh = self
             .window
             .is_none_or(|start| now.saturating_duration_since(start) >= Duration::from_secs(60));
@@ -435,21 +579,37 @@ impl Flood {
         if fresh {
             self.window = Some(now);
             self.total = 0;
+            self.errors = 0;
             self.keys.clear();
             held = std::mem::take(&mut self.held);
         }
+        let (spent, budget) = match severity {
+            Severity::Error => (&mut self.errors, ERRORS_PER_MINUTE),
+            _ => (&mut self.total, PER_MINUTE),
+        };
         let count = self.keys.entry(key.clone()).or_default();
-        if *count >= PER_KEY_PER_MINUTE || self.total >= PER_MINUTE {
+        if *count >= PER_KEY_PER_MINUTE || *spent >= budget {
             *self.held.entry(key.clone()).or_default() += 1;
             return Admission::Hold;
         }
         *count += 1;
-        self.total += 1;
+        *spent += 1;
         if held.is_empty() {
             Admission::Store
         } else {
             Admission::StoreAfter(held)
         }
+    }
+}
+
+/// The code an event is admitted under: its code, and for a record captured from the logs the
+/// call site it was logged at (`log@corlith_http::csrf:92`), so one crate's warnings of one
+/// kind never use up the share of its others (sixteenth review G6).
+fn flood_code(event: &Event) -> String {
+    match (event.detail.get("target"), event.detail.get("line")) {
+        (Some(target), Some(line)) => format!("{}@{target}:{line}", event.code),
+        (Some(target), None) => format!("{}@{target}", event.code),
+        _ => event.code.clone(),
     }
 }
 
@@ -522,12 +682,12 @@ impl EventLog {
     /// logged (at a level the capture does not take, so it cannot loop).
     pub async fn record(&self, event: Event) {
         let event = event.cleaned();
-        let key = (event.source.clone(), event.code.clone());
+        let key = (event.source.clone(), flood_code(&event));
         let admission = self
             .flood
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .admit(&key, Instant::now());
+            .admit(&key, event.severity, Instant::now());
         let held = match admission {
             Admission::Hold => return,
             Admission::Store => BTreeMap::new(),
@@ -668,8 +828,8 @@ impl EventLog {
         Ok(rows.into_iter().map(|(source,)| source).collect())
     }
 
-    /// Delete records older than `max_age`, then all but the newest `max_rows`. Returns how
-    /// many were deleted.
+    /// Delete records older than `max_age`, then all but the newest `max_rows` of each source.
+    /// Returns how many were deleted.
     pub async fn prune(&self, max_age: Duration, max_rows: u64) -> Result<u64> {
         let cutoff =
             Utc::now() - chrono::Duration::from_std(max_age).unwrap_or(chrono::Duration::days(30));
@@ -682,6 +842,27 @@ impl EventLog {
                     .to_owned(),
             )
             .await?;
+        // Each source keeps its newest records on its own: a flood one source's records make
+        // (visitors can make some say a lot) evicts none of another's (G6). Sources are
+        // Corlith's own (its crates, jobs, mail), so their number is bounded.
+        let sources: Vec<(String,)> = self
+            .db
+            .fetch_all(
+                &Query::select()
+                    .distinct()
+                    .column("source")
+                    .from(TABLE)
+                    .to_owned(),
+            )
+            .await?;
+        for (source,) in sources {
+            deleted += self.prune_source(&source, max_rows).await?;
+        }
+        Ok(deleted)
+    }
+
+    /// Delete all but the newest `max_rows` records of `source`.
+    async fn prune_source(&self, source: &str, max_rows: u64) -> Result<u64> {
         // The newest record past the bound: it and everything older go.
         let edge: Option<(Timestamp, Uuid)> = self
             .db
@@ -689,6 +870,7 @@ impl EventLog {
                 &Query::select()
                     .columns(["at", "id"])
                     .from(TABLE)
+                    .and_where(Expr::col("source").eq(source))
                     .order_by("at", Order::Desc)
                     .order_by("id", Order::Desc)
                     .limit(1)
@@ -696,22 +878,22 @@ impl EventLog {
                     .to_owned(),
             )
             .await?;
-        if let Some((at, id)) = edge {
-            deleted += self
-                .db
-                .execute(
-                    &Query::delete()
-                        .from_table(TABLE)
-                        .and_where(
-                            Expr::col("at")
-                                .lt(at)
-                                .or(Expr::col("at").eq(at).and(Expr::col("id").lte(id))),
-                        )
-                        .to_owned(),
-                )
-                .await?;
-        }
-        Ok(deleted)
+        let Some((at, id)) = edge else {
+            return Ok(0);
+        };
+        self.db
+            .execute(
+                &Query::delete()
+                    .from_table(TABLE)
+                    .and_where(Expr::col("source").eq(source))
+                    .and_where(
+                        Expr::col("at")
+                            .lt(at)
+                            .or(Expr::col("at").eq(at).and(Expr::col("id").lte(id))),
+                    )
+                    .to_owned(),
+            )
+            .await
     }
 }
 
@@ -808,16 +990,53 @@ pub fn network_of(ip: std::net::IpAddr) -> String {
 // Capturing the logs
 // ---------------------------------------------------------------------------------------
 
+/// What the log capture holds until the next drain. Errors wait apart from warnings, and each
+/// origin (source, code and call site) fills at most [`MAX_CAPTURED_PER_KEY`] places: a flood
+/// from one place — such as the warnings any visitor can cause — drops its own newest records,
+/// counted per origin, and never another's (sixteenth review G6).
 #[derive(Debug, Default)]
 struct Captured {
-    queue: VecDeque<Event>,
-    dropped: u64,
+    errors: VecDeque<Event>,
+    warnings: VecDeque<Event>,
+    per_key: BTreeMap<(String, String), u32>,
+    dropped: BTreeMap<(String, String), u64>,
 }
 
-static CAPTURED: Mutex<Captured> = Mutex::new(Captured {
-    queue: VecDeque::new(),
-    dropped: 0,
-});
+impl Captured {
+    const fn new() -> Self {
+        Self {
+            errors: VecDeque::new(),
+            warnings: VecDeque::new(),
+            per_key: BTreeMap::new(),
+            dropped: BTreeMap::new(),
+        }
+    }
+
+    fn push(&mut self, event: Event) {
+        let key = (event.source.clone(), flood_code(&event));
+        let (queue, max) = match event.severity {
+            Severity::Error => (&mut self.errors, MAX_CAPTURED_ERRORS),
+            _ => (&mut self.warnings, MAX_CAPTURED),
+        };
+        let queued = self.per_key.entry(key.clone()).or_default();
+        if *queued >= MAX_CAPTURED_PER_KEY || queue.len() >= max {
+            *self.dropped.entry(key).or_default() += 1;
+            return;
+        }
+        *queued += 1;
+        queue.push_back(event);
+    }
+
+    /// Everything held (errors first) and what was dropped, emptying it.
+    fn take(&mut self) -> (Vec<Event>, BTreeMap<(String, String), u64>) {
+        let mut events: Vec<Event> = std::mem::take(&mut self.errors).into();
+        events.extend(std::mem::take(&mut self.warnings));
+        self.per_key.clear();
+        (events, std::mem::take(&mut self.dropped))
+    }
+}
+
+static CAPTURED: Mutex<Captured> = Mutex::new(Captured::new());
 
 /// A `tracing` layer keeping warnings and errors of Corlith's own crates (see the module
 /// documentation): their message and the [`CAPTURED_FIELDS`] only.
@@ -883,37 +1102,36 @@ impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for CaptureLayer {
         captured
             .detail
             .insert("target".to_owned(), target.to_owned());
+        if let Some(line) = metadata.line() {
+            captured.detail.insert("line".to_owned(), line.to_string());
+        }
         capture(captured);
     }
 }
 
-/// Queue `event` for the store (bounded: the oldest is dropped and counted).
+/// Queue `event` for the store (bounded per severity and per origin; see [`Captured`]).
 fn capture(event: Event) {
-    let mut captured = CAPTURED.lock().unwrap_or_else(PoisonError::into_inner);
-    if captured.queue.len() >= MAX_CAPTURED {
-        captured.queue.pop_front();
-        captured.dropped += 1;
-    }
-    captured.queue.push_back(event.cleaned());
+    CAPTURED
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .push(event.cleaned());
 }
 
 /// Store what was captured from the logs since the last call; returns how many.
 pub async fn drain_captured(log: &EventLog) -> usize {
-    let (events, dropped) = {
-        let mut captured = CAPTURED.lock().unwrap_or_else(PoisonError::into_inner);
-        (
-            std::mem::take(&mut captured.queue),
-            std::mem::take(&mut captured.dropped),
-        )
-    };
-    if dropped > 0 {
+    let (events, dropped) = CAPTURED
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .take();
+    for ((source, origin), count) in dropped {
         log.record(
             Event::warning(
-                "events",
+                source,
                 "events.dropped",
-                format!("{dropped} logged warning(s) or error(s) were dropped before they could be stored"),
+                format!("{count} logged warning(s) or error(s) from `{origin}` were dropped before they could be stored"),
             )
-            .with("count", dropped.to_string()),
+            .with("origin", origin)
+            .with("count", count.to_string()),
         )
         .await;
     }
@@ -992,12 +1210,8 @@ impl Module for EventsModule {
 /// The module's permissions.
 pub fn permissions() -> Vec<Permission> {
     vec![
-        Permission::new(EVENTS_MODULE, EVENTS_VIEW, "See operational events")
-            .description(
-                "See the events page: warnings and errors, failed jobs and mail, plugin faults \
-                 and throttled sign-ins, with their details. These can name accounts' networks, \
-                 plugins and the site's inner workings, so this is restricted.",
-            )
+        Permission::new(EVENTS_MODULE, EVENTS_VIEW, msg!("kernel-events-permission"))
+            .description(msg!("kernel-events-permission-description"))
             .restricted(),
     ]
 }
@@ -1029,6 +1243,32 @@ mod tests {
             ("cookie: corlith_session=abcdef", "abcdef"),
             ("x_access_token=zzz", "zzz"),
             ("sig=deadbeef", "deadbeef"),
+            // Sixteenth review G18: every separator, compact JSON, quoted values of several
+            // words, short tokens, codes, URL passwords with `/`, and `user:pass@host`.
+            ("password:hunter2 then", "hunter2"),
+            (r#"{"password":"hunter2","user":"ada"}"#, "hunter2"),
+            ("password = hunter2", "hunter2"),
+            (r#"password="correct horse battery" next"#, "battery"),
+            ("token: 'two words'", "words"),
+            (
+                "session id Xk3mT9qLpZ2vR8wNc4yHbA",
+                "Xk3mT9qLpZ2vR8wNc4yHbA",
+            ),
+            (
+                "recovery code ABCD-EF23-GH45-JKLM used",
+                "ABCD-EF23-GH45-JKLM",
+            ),
+            ("enrolment ABCDEF23GH45JKLM sent", "ABCDEF23GH45JKLM"),
+            ("the code 492817 was wrong", "492817"),
+            ("recovery_codes=AAAA-BBBB", "AAAA-BBBB"),
+            ("connect postgres://ada:pa/ss?w#rd@db:5432/x", "pa/ss"),
+            ("connect postgres://ada:pa/ss?w#rd@db:5432/x", "w#rd"),
+            ("rsync ada:s3cretpass@backup.example", "s3cretpass"),
+            (
+                "Authorization: Bearer crlt_abcdef0123456789",
+                "crlt_abcdef0123456789",
+            ),
+            ("authorization=Basic dXNlcjpwYXNz", "dXNlcjpwYXNz"),
         ];
         for (text, secret) in cases {
             let redacted = redact(text);
@@ -1084,15 +1324,27 @@ mod tests {
         let start = Instant::now();
         let key = ("plugin".to_owned(), "log".to_owned());
         for _ in 0..PER_KEY_PER_MINUTE {
-            assert!(matches!(flood.admit(&key, start), Admission::Store));
+            assert!(matches!(
+                flood.admit(&key, Severity::Warning, start),
+                Admission::Store
+            ));
         }
-        assert!(matches!(flood.admit(&key, start), Admission::Hold));
-        assert!(matches!(flood.admit(&key, start), Admission::Hold));
+        assert!(matches!(
+            flood.admit(&key, Severity::Warning, start),
+            Admission::Hold
+        ));
+        assert!(matches!(
+            flood.admit(&key, Severity::Warning, start),
+            Admission::Hold
+        ));
         // Another key has its own share.
         let other = ("jobs".to_owned(), "job.dead".to_owned());
-        assert!(matches!(flood.admit(&other, start), Admission::Store));
+        assert!(matches!(
+            flood.admit(&other, Severity::Warning, start),
+            Admission::Store
+        ));
         // A minute later: what was held back is summarised first.
-        match flood.admit(&key, start + Duration::from_secs(61)) {
+        match flood.admit(&key, Severity::Warning, start + Duration::from_secs(61)) {
             Admission::StoreAfter(held) => assert_eq!(held.get(&key), Some(&2)),
             _ => panic!("expected a summary"),
         }
@@ -1129,7 +1381,7 @@ mod tests {
         let captured: Vec<Event> = CAPTURED
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .queue
+            .warnings
             .iter()
             .filter(|event| event.detail.get("plugin").map(String::as_str) == Some("evil"))
             .cloned()
@@ -1140,5 +1392,68 @@ mod tests {
         assert_eq!(event.message, "plugin suspended");
         assert!(!event.detail.contains_key("password"));
         assert!(!format!("{event:?}").contains("hunter2"));
+    }
+
+    /// A captured warning from `target` at `line`, as the capture layer makes it.
+    fn logged(severity: Severity, target: &str, line: u32, message: &str) -> Event {
+        Event::new(severity, source_of(target), "log", message)
+            .with("target", target)
+            .with("line", line.to_string())
+            .cleaned()
+    }
+
+    /// G6 (sixteenth review): anonymous requests flooded the capture queue with CSRF warnings,
+    /// which dropped the oldest entries — a plugin fault among them.
+    #[test]
+    fn a_flood_of_csrf_warnings_never_drops_a_plugin_fault() {
+        let mut captured = Captured::new();
+        captured.push(logged(
+            Severity::Warning,
+            "corlith_plugin::guard",
+            40,
+            "plugin suspended",
+        ));
+        for _ in 0..1500 {
+            captured.push(logged(
+                Severity::Warning,
+                "corlith_http::csrf",
+                92,
+                "CSRF check failed",
+            ));
+        }
+        captured.push(logged(Severity::Error, "corlith_http::error", 10, "a 500"));
+        let (events, dropped) = captured.take();
+        assert!(
+            events
+                .iter()
+                .any(|event| event.message == "plugin suspended")
+        );
+        assert!(events.iter().any(|event| event.message == "a 500"));
+        let csrf = ("http".to_owned(), "log@corlith_http::csrf:92".to_owned());
+        assert_eq!(dropped.get(&csrf), Some(&1450));
+        assert_eq!(dropped.len(), 1, "{dropped:?}");
+    }
+
+    /// G6: warnings used up the store's admission for errors too.
+    #[test]
+    fn errors_have_an_admission_budget_of_their_own() {
+        let mut flood = Flood::default();
+        let start = Instant::now();
+        for index in 0..PER_MINUTE {
+            let key = ("http".to_owned(), format!("code{index}"));
+            assert!(!matches!(
+                flood.admit(&key, Severity::Warning, start),
+                Admission::Hold
+            ));
+        }
+        let warning = ("plugin".to_owned(), "log".to_owned());
+        assert!(matches!(
+            flood.admit(&warning, Severity::Warning, start),
+            Admission::Hold
+        ));
+        assert!(!matches!(
+            flood.admit(&warning, Severity::Error, start),
+            Admission::Hold
+        ));
     }
 }

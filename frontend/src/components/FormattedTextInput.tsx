@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { useT, type Translate } from "../hooks/useMessages";
 import { stringListSetting } from "../lib/fields";
 import { TEXT_PREVIEW_URL } from "../lib/routes";
 import { StreamError, postJson } from "../lib/stream";
@@ -26,12 +27,12 @@ export function offeredFormats(field: FieldDefinition, formats: readonly TextFor
 
 type Preview = { state: "idle" } | { state: "loading" } | { state: "shown"; html: SafeHtml } | { state: "failed"; message: string };
 
-function failure(error: unknown): string {
+function failure(error: unknown, t: Translate): string {
   if (error instanceof StreamError) {
     const field = error.fields.value?.[0] ?? error.fields.format?.[0];
     return field ?? error.message;
   }
-  return "The preview could not be loaded.";
+  return t("admin-editor-preview-failed");
 }
 
 export interface FormattedTextInputProps {
@@ -49,6 +50,7 @@ export interface FormattedTextInputProps {
  * and a preview the server renders and sanitises with the same rules as saving.
  */
 export function FormattedTextInput({ field, value, onChange, control, formats }: FormattedTextInputProps) {
+  const t = useT();
   const offered = offeredFormats(field, formats);
   const current = asFormatted(value);
   const format = current?.format ?? offered.find((choice) => choice.permitted)?.name ?? "";
@@ -58,7 +60,7 @@ export function FormattedTextInput({ field, value, onChange, control, formats }:
     .filter((choice) => choice.permitted || choice.name === format)
     .map((choice) => ({
       value: choice.name,
-      label: choice.permitted ? choice.label : `${choice.label} (you may not write in it)`,
+      label: choice.permitted ? choice.label : t("admin-editor-format-forbidden", { label: choice.label }),
     }));
   const change = (next: FormattedTextValue) => {
     onChange({ value: next.value, format: next.format });
@@ -71,9 +73,9 @@ export function FormattedTextInput({ field, value, onChange, control, formats }:
     try {
       const answer = (await postJson(TEXT_PREVIEW_URL, { format, value: text })) as { html?: unknown } | null;
       const html = answer?.html;
-      setPreview(isSafeHtml(html) ? { state: "shown", html } : { state: "failed", message: "The preview could not be loaded." });
+      setPreview(isSafeHtml(html) ? { state: "shown", html } : { state: "failed", message: t("admin-editor-preview-failed") });
     } catch (error) {
-      setPreview({ state: "failed", message: failure(error) });
+      setPreview({ state: "failed", message: failure(error, t) });
     }
   };
   const formatId = `${control.id}-format`;
@@ -88,7 +90,7 @@ export function FormattedTextInput({ field, value, onChange, control, formats }:
         }}
       />
       <div className="formatted-input__bar">
-        <label htmlFor={formatId}>Text format</label>
+        <label htmlFor={formatId}>{t("admin-editor-text-format")}</label>
         <Select
           id={formatId}
           value={format}
@@ -103,7 +105,7 @@ export function FormattedTextInput({ field, value, onChange, control, formats }:
             void showPreview();
           }}
         >
-          Preview
+          {t("common-preview")}
         </Button>
       </div>
       {preview.state === "failed" && (
@@ -112,7 +114,7 @@ export function FormattedTextInput({ field, value, onChange, control, formats }:
         </p>
       )}
       {preview.state === "shown" && (
-        <section className="formatted-input__preview" aria-label={`Preview of ${field.label}`}>
+        <section className="formatted-input__preview" aria-label={t("admin-editor-preview-of", { label: field.label })}>
           <FormattedText html={preview.html} />
         </section>
       )}

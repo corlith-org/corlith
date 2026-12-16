@@ -12,7 +12,7 @@ use axum::body::Bytes;
 use axum::extract::{FromRequest, Multipart, Request, State};
 use axum::http::header::{CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_TYPE};
 use axum::response::{IntoResponse, Response};
-use corlith_core::{Error, ValidationErrors};
+use corlith_core::{Error, Text, ValidationErrors, msg};
 use corlith_entity::ImportSummary;
 use corlith_http::session::Session;
 use corlith_http::{HttpError, Inertia, Props};
@@ -31,7 +31,9 @@ pub const PASSWORD_FIELD: &str = "password";
 /// Multipart field carrying the previewed digest on apply.
 pub const DIGEST_FIELD: &str = "digest";
 /// The `password` message of a failed step-up check.
-pub const WRONG_PASSWORD: &str = "This is not your current password.";
+pub fn wrong_password() -> Text {
+    msg!("admin-wrong-password").into()
+}
 
 /// `ImportPreview`.
 #[derive(Debug, Serialize)]
@@ -93,7 +95,7 @@ pub async fn save(
     admin(&principal, CONFIG_ADMINISTER)?;
     let input: SiteConfig = input.parse()?;
     ctx.save_site(input).await?;
-    done(&inertia, &session, "Configuration saved.", INDEX).await
+    done(&inertia, &session, msg!("admin-config-saved"), INDEX).await
 }
 
 /// `GET /admin/config/export`: the archive as a download.
@@ -182,22 +184,15 @@ pub async fn import(
     let upload = upload(request).await?;
     let mut errors = ValidationErrors::new();
     if upload.password.is_empty() {
-        errors.add(
-            PASSWORD_FIELD,
-            "Enter your current password to apply the import.",
-        );
+        errors.add(PASSWORD_FIELD, msg!("admin-config-import-password-needed"));
     }
     if upload.digest.is_empty() {
-        errors.add(FIELD, "Preview the import before applying it.");
+        errors.add(FIELD, msg!("admin-config-import-preview-needed"));
     }
     errors.into_result()?;
     let archive = config_transfer::read_archive(&upload.archive)?;
     if archive.digest() != upload.digest {
-        return Err(Error::invalid(
-            FIELD,
-            "This is not the archive that was previewed. Preview it again.",
-        )
-        .into());
+        return Err(Error::invalid(FIELD, msg!("admin-config-import-not-previewed")).into());
     }
     // Step-up: the acting user re-enters their password, under a budget of its own (not
     // the anonymous login throttle; see `corlith_kernel::step_up`).
@@ -205,7 +200,7 @@ pub async fn import(
     match step_up::confirm_password(&ctx, user, &upload.password).await? {
         StepUp::Confirmed => {}
         StepUp::WrongPassword => {
-            return Err(Error::invalid(PASSWORD_FIELD, WRONG_PASSWORD).into());
+            return Err(Error::invalid(PASSWORD_FIELD, wrong_password()).into());
         }
         StepUp::Throttled(retry_after) => {
             return Err(Error::invalid(PASSWORD_FIELD, crate::auth::throttled(retry_after)).into());
@@ -216,13 +211,13 @@ pub async fn import(
     let summary = governance::import_config(&ctx, &actor, documents, false).await?;
     let changed = summary.created.len() + summary.updated.len() + summary.deleted.len();
     let message = if changed == 0 {
-        "Nothing to import: the configuration already matches.".to_owned()
+        msg!("admin-config-import-nothing")
     } else {
-        format!(
-            "Configuration imported: {} created, {} updated, {} deleted.",
-            summary.created.len(),
-            summary.updated.len(),
-            summary.deleted.len()
+        msg!(
+            "admin-config-imported",
+            created = summary.created.len(),
+            updated = summary.updated.len(),
+            deleted = summary.deleted.len()
         )
     };
     done(&inertia, &session, message, INDEX).await

@@ -11,7 +11,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use corlith_core::{MachineName, ValidationErrors};
+use corlith_core::{MachineName, Text, ValidationErrors, msg};
 use corlith_entity::{Direction, FieldKind, Quantifier, Restriction, SortKey};
 use serde_json::Value;
 use uuid::Uuid;
@@ -46,21 +46,21 @@ pub struct Chosen {
 }
 
 /// One value of a visitor filter, typed (the JSON a condition takes).
-fn typed(filter: &VisitorFilter, kind: Option<FieldKind>, raw: &str) -> Result<Value, String> {
+fn typed(filter: &VisitorFilter, kind: Option<FieldKind>, raw: &str) -> Result<Value, Text> {
     let raw = raw.trim();
     if raw.chars().count() > MAX_VISITOR_VALUE_CHARS {
-        return Err(format!("is at most {MAX_VISITOR_VALUE_CHARS} characters"));
+        return Err(msg!("listing-value-too-long", max = MAX_VISITOR_VALUE_CHARS).into());
     }
     if raw.chars().any(char::is_control) {
-        return Err("must not contain control characters".to_owned());
+        return Err(msg!("listing-control-characters").into());
     }
     if !filter.choices.is_empty() && !filter.choices.iter().any(|choice| choice.value == raw) {
-        return Err("is not one of the choices".to_owned());
+        return Err(msg!("listing-not-a-choice").into());
     }
     let id = || {
         Uuid::try_parse(raw)
             .map(|id| Value::String(id.hyphenated().to_string()))
-            .map_err(|_| "is not an id".to_owned())
+            .map_err(|_| Text::from(msg!("listing-not-id")))
     };
     match (filter.on, kind) {
         (On::Title, _) => Ok(Value::String(raw.to_owned())),
@@ -71,32 +71,32 @@ fn typed(filter: &VisitorFilter, kind: Option<FieldKind>, raw: &str) -> Result<V
         }
         (On::Field, Some(FieldKind::Text)) => Ok(Value::String(raw.to_owned())),
         (On::Field, Some(FieldKind::Number { integer })) => {
-            number_from(raw, integer).ok_or_else(|| "is not a number".to_owned())
+            number_from(raw, integer).ok_or_else(|| msg!("listing-not-number").into())
         }
         (On::Field, Some(FieldKind::Boolean)) => match raw {
             "true" => Ok(Value::Bool(true)),
             "false" => Ok(Value::Bool(false)),
-            _ => Err("is `true` or `false`".to_owned()),
+            _ => Err(msg!("listing-boolean-form").into()),
         },
         (On::Field, Some(FieldKind::Reference)) => id(),
-        _ => Err("cannot be filtered on".to_owned()),
+        _ => Err(msg!("listing-cannot-filter").into()),
     }
 }
 
 /// A date (`YYYY-MM-DD`: the start of that day, or for `lte` its end, in UTC) or an RFC 3339
 /// time, as RFC 3339.
-fn moment(raw: &str, op: Op) -> Result<String, String> {
+fn moment(raw: &str, op: Op) -> Result<String, Text> {
     if let Ok(at) = chrono::DateTime::parse_from_rfc3339(raw) {
         return Ok(at.with_timezone(&chrono::Utc).to_rfc3339());
     }
     let date = chrono::NaiveDate::parse_from_str(raw, "%Y-%m-%d")
-        .map_err(|_| "is not a date (YYYY-MM-DD)".to_owned())?;
+        .map_err(|_| Text::from(msg!("listing-not-date")))?;
     let time = if op == Op::Lte {
         date.and_hms_micro_opt(23, 59, 59, 999_999)
     } else {
         date.and_hms_opt(0, 0, 0)
     }
-    .ok_or_else(|| "is not a date (YYYY-MM-DD)".to_owned())?;
+    .ok_or_else(|| Text::from(msg!("listing-not-date")))?;
     Ok(time.and_utc().to_rfc3339())
 }
 
@@ -112,7 +112,7 @@ impl VisitorInput {
     ) -> Result<Self, ValidationErrors> {
         let mut errors = ValidationErrors::new();
         if pairs.len() > MAX_PARAMS && strict {
-            errors.add("query", format!("at most {MAX_PARAMS} query parameters"));
+            errors.add("query", msg!("listing-params-count", max = MAX_PARAMS));
             return Err(errors);
         }
         let mut grouped: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
@@ -132,10 +132,10 @@ impl VisitorInput {
                     .iter()
                     .any(|filter| filter.key.as_str() == *key);
             if !known && strict {
-                errors.add(*key, "is not a parameter of this listing");
+                errors.add(*key, msg!("listing-unknown-param"));
             }
             if values.len() > 1 && known && strict {
-                errors.add(*key, "may be given only once");
+                errors.add(*key, msg!("listing-given-once"));
             }
         }
         let single = |key: &str| -> Option<&str> {
@@ -159,7 +159,7 @@ impl VisitorInput {
                     .filter(|part| !part.is_empty())
                     .collect();
                 if parts.is_empty() || parts.len() > MAX_VISITOR_VALUES {
-                    Err(format!("takes 1 to {MAX_VISITOR_VALUES} values"))
+                    Err(msg!("listing-takes-values", max = MAX_VISITOR_VALUES).into())
                 } else {
                     parts
                         .into_iter()
@@ -190,7 +190,7 @@ impl VisitorInput {
             {
                 Some(index) => input.sort = Some(index),
                 None if strict => {
-                    errors.add("sort", "is not one of this listing's sort orders");
+                    errors.add("sort", msg!("listing-unknown-sort"));
                 }
                 None => {}
             }
@@ -199,7 +199,7 @@ impl VisitorInput {
             match raw.parse::<u64>() {
                 Ok(page) if (1..=MAX_PAGES).contains(&page) => input.page = page - 1,
                 _ if strict => {
-                    errors.add("page", format!("is a page from 1 to {MAX_PAGES}"));
+                    errors.add("page", msg!("listing-page-range", max = MAX_PAGES));
                 }
                 _ => {}
             }
@@ -233,7 +233,7 @@ impl VisitorInput {
         listing: &Listing,
         fields: &FieldMap,
         cx: &Context<'_>,
-    ) -> Result<Option<Restriction>, String> {
+    ) -> Result<Option<Restriction>, Text> {
         let mut parts = Vec::new();
         for Chosen { index, value, .. } in &self.filters {
             let Some(filter) = listing.visitor_filters.get(*index) else {
@@ -241,9 +241,9 @@ impl VisitorInput {
             };
             parts.push(match (&filter.field, filter.on) {
                 (Some(field), On::Field) => {
-                    let kind = fields
-                        .kind(field)
-                        .ok_or_else(|| format!("`{field}` is not a field here"))?;
+                    let kind = fields.kind(field).ok_or_else(|| {
+                        Text::from(msg!("listing-not-a-field", field = field.as_str()))
+                    })?;
                     field_restriction(
                         field,
                         Quantifier::Any,

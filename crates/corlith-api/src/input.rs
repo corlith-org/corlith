@@ -65,7 +65,7 @@ pub fn known_fields(bundle: &Bundle, fields: &Map<String, Value>) -> Result<(), 
         {
             problems.insert(
                 format!("fields.{name}"),
-                vec!["is not a field of this content type".to_owned()],
+                vec![corlith_core::Text::from(corlith_core::msg!("api-not-a-field")).current()],
             );
         }
     }

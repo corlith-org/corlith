@@ -201,6 +201,16 @@ references or `foreignObject`), WOFF2, WOFF, TTF, OTF and `.txt` files. Each is 
 contents, not only its name. File names are letters, digits, `.`, `_` and `-`; at most 2 MiB a
 file, 256 files and 16 MiB a theme.
 
+## Languages
+
+A theme draws no text of its own: every word on a page comes from Corlith's components, in the
+page's language, and every page names its language and direction (`lang`, and `dir="rtl"` for
+right-to-left languages). Write stylesheets with logical properties (`margin-inline-start`,
+`padding-inline`, `inset-inline-end`, `text-align: start`) so a page reads correctly in both
+directions. A theme package may declare `[catalogues]` like a plugin (see the plugin authoring
+guide, "Translating a package"); they are checked the same way. Translating a theme's option
+labels through them is not built yet (roadmap open item).
+
 ## Checking, packing and signing
 
 ```sh

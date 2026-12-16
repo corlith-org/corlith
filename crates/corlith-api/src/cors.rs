@@ -6,6 +6,8 @@
 //! header), never with the visitor's session cookie. Origins are compared exactly in their
 //! serialised form (`scheme://host[:port]`, lower case, no path).
 
+use corlith_core::msg;
+
 use crate::error::{ApiError, Code};
 
 /// Methods a cross-origin request may use.
@@ -79,15 +81,13 @@ impl CorsPolicy {
             if origin.trim() == "*" {
                 return Err(ApiError::with_message(
                     Code::ValidationFailed,
-                    "api.cors_origins: `*` is not allowed; list each origin",
+                    msg!("api-cors-wildcard"),
                 ));
             }
             let normalised = normalise_origin(origin).ok_or_else(|| {
                 ApiError::with_message(
                     Code::ValidationFailed,
-                    format!(
-                        "api.cors_origins: `{origin}` is not an origin (scheme://host[:port], no path)"
-                    ),
+                    msg!("api-cors-not-an-origin", origin = origin.as_str()),
                 )
             })?;
             if !checked.contains(&normalised) {

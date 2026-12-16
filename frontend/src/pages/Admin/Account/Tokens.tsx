@@ -9,10 +9,20 @@ import { Checkbox, NumberInput, TextInput } from "../../../components/inputs";
 import { PageHeader } from "../../../components/PageHeader";
 import { SecondStepField } from "../../../components/SecondStepField";
 import { useAppForm } from "../../../hooks/useAppForm";
+import { useT } from "../../../hooks/useMessages";
+import { messageId } from "../../../lib/messages";
 import { API_TOKENS_URL, apiTokenUrl } from "../../../lib/routes";
 import type { ApiTokenPayload, ApiTokenRow, ApiTokensProps } from "../../../types/contract";
 
+/** The configuration key that turns the web API on (a name, not text). */
+const API_SETTING = "[api] enabled";
+
 const STATE_TONE = { active: "success", expired: "neutral", revoked: "danger" } as const;
+const STATE_LABEL = {
+  active: messageId("admin-account-state-active"),
+  expired: messageId("admin-account-state-expired"),
+  revoked: messageId("admin-account-state-revoked"),
+} as const;
 
 interface CreateFormProps {
   scopes: ApiTokensProps["scopes"];
@@ -26,6 +36,7 @@ interface CreateFormProps {
  * code of the account's authenticator, when it has one).
  */
 function CreateForm({ scopes, lifetime, secondStep }: CreateFormProps) {
+  const t = useT();
   const form = useAppForm<ApiTokenPayload>({ name: "", expires_in_days: lifetime.default_days, scopes: null, password: "", otp: "" });
   const narrowed = form.data.scopes !== null;
   const chosen = form.data.scopes ?? [];
@@ -43,8 +54,8 @@ function CreateForm({ scopes, lifetime, secondStep }: CreateFormProps) {
     form.set("scopes", on ? [...chosen, id] : chosen.filter((scope) => scope !== id));
   };
   return (
-    <form className="form" aria-label="Make a token" onSubmit={onSubmit}>
-      <Field id="token-name" label="Name" description="What the token is for, such as the program that uses it." errors={form.error("name")} required>
+    <form className="form" aria-label={t("admin-account-make-token")} onSubmit={onSubmit}>
+      <Field id="token-name" label={t("admin-account-name")} description={t("admin-account-name-description")} errors={form.error("name")} required>
         {(control) => (
           <TextInput
             {...control}
@@ -58,8 +69,8 @@ function CreateForm({ scopes, lifetime, secondStep }: CreateFormProps) {
       </Field>
       <Field
         id="token-days"
-        label="Expires after (days)"
-        description={`Every token expires: from 1 to ${String(lifetime.max_days)} days (${String(lifetime.default_days)} when left empty).`}
+        label={t("admin-account-days")}
+        description={t("admin-account-days-description", { max: lifetime.max_days, default: lifetime.default_days })}
         errors={form.error("expires_in_days")}
         required
       >
@@ -77,7 +88,7 @@ function CreateForm({ scopes, lifetime, secondStep }: CreateFormProps) {
         )}
       </Field>
       <fieldset className="fieldset">
-        <legend>What the token may do</legend>
+        <legend>{t("admin-account-scope-legend")}</legend>
         <label className="checkbox-label">
           <Checkbox
             checked={narrowed}
@@ -85,13 +96,13 @@ function CreateForm({ scopes, lifetime, secondStep }: CreateFormProps) {
               form.set("scopes", on ? [] : null);
             }}
           />{" "}
-          Only some of my permissions
+          {t("admin-account-scope-some")}
         </label>
         <p className="field__description">
-          Without this, the token may do everything your account may do. Either way it never does more than your account may at the time.
+          {t("admin-account-scope-description")}
         </p>
         {narrowed && (
-          <ul className="checklist" aria-label="Permissions of the token">
+          <ul className="checklist" aria-label={t("admin-account-scope-list")}>
             {scopes.map((scope) => (
               <li key={scope.id}>
                 <label className="checkbox-label">
@@ -113,7 +124,7 @@ function CreateForm({ scopes, lifetime, secondStep }: CreateFormProps) {
           </p>
         ))}
       </fieldset>
-      <Field id="token-password" label="Your current password" description="A token acts as you: confirm it is you." errors={form.error("password")} required>
+      <Field id="token-password" label={t("admin-account-your-password")} description={t("admin-account-password-description")} errors={form.error("password")} required>
         {(control) => (
           <TextInput
             {...control}
@@ -138,7 +149,7 @@ function CreateForm({ scopes, lifetime, secondStep }: CreateFormProps) {
       )}
       <div className="form__actions">
         <Button type="submit" variant="primary" disabled={form.processing || form.data.password === "" || (secondStep && !form.data.otp)}>
-          Make token
+          {t("admin-account-make")}
         </Button>
       </div>
     </form>
@@ -147,12 +158,13 @@ function CreateForm({ scopes, lifetime, secondStep }: CreateFormProps) {
 
 /** The token just made: shown this once, with a way to copy it. */
 function CreatedToken({ token, record }: NonNullable<ApiTokensProps["created"]>) {
+  const t = useT();
   const [copied, setCopied] = useState(false);
   return (
-    <Notice level="success" title={`Token “${record.name}” made`}>
-      <p>Copy it now: it is shown only this once. Anyone who has it can act as you until it expires or you revoke it.</p>
+    <Notice level="success" title={t("admin-account-made-title", { name: record.name })}>
+      <p>{t("admin-account-made-message")}</p>
       <p>
-        <code aria-label="The new token">{token}</code>
+        <code aria-label={t("admin-account-new-token")}>{token}</code>
       </p>
       <Button
         onClick={() => {
@@ -161,7 +173,7 @@ function CreatedToken({ token, record }: NonNullable<ApiTokensProps["created"]>)
           });
         }}
       >
-        {copied ? "Copied" : "Copy"}
+        {copied ? t("admin-account-copied") : t("admin-account-copy")}
       </Button>
     </Notice>
   );
@@ -169,55 +181,56 @@ function CreatedToken({ token, record }: NonNullable<ApiTokensProps["created"]>)
 
 /** The signed-in account's API tokens: make, list and revoke. */
 export default function ApiTokens({ tokens, scopes, can_create, api_enabled, lifetime, created, second_step }: ApiTokensProps) {
+  const t = useT();
   return (
     <>
-      <PageHeader title="API tokens" description="Tokens let programs use the web API as you. Each is shown once, when it is made." />
+      <PageHeader title={t("admin-account-tokens-title")} description={t("admin-account-tokens-description")} />
       {!api_enabled && (
-        <Notice level="warning" title="The web API is turned off">
-          This site does not answer the API at the moment (<code>[api] enabled</code>); tokens made here work once it is turned on.
+        <Notice level="warning" title={t("admin-account-api-off-title")}>
+          {t("admin-account-api-off-before")}<code>{API_SETTING}</code>{t("admin-account-api-off-after")}
         </Notice>
       )}
       {created !== null && <CreatedToken token={created.token} record={created.record} />}
       {can_create ? (
         <>
-          <h2>Make a token</h2>
+          <h2>{t("admin-account-make-token")}</h2>
           <CreateForm scopes={scopes} lifetime={lifetime} secondStep={second_step} />
         </>
       ) : (
-        <p>Your account may not make API tokens.</p>
+        <p>{t("admin-account-cannot-create")}</p>
       )}
-      <h2>Your tokens</h2>
+      <h2>{t("admin-account-your-tokens")}</h2>
       <DataTable<ApiTokenRow>
-        caption="Your tokens"
+        caption={t("admin-account-your-tokens")}
         rows={tokens}
         rowKey={(row) => row.id}
-        empty="You have no tokens."
+        empty={t("admin-account-no-tokens")}
         columns={[
-          { key: "name", header: "Name", rowHeader: true, render: (row) => row.name },
-          { key: "prefix", header: "Token", render: (row) => <code>{row.prefix}…</code> },
+          { key: "name", header: t("admin-account-name"), rowHeader: true, render: (row) => row.name },
+          { key: "prefix", header: t("admin-account-token"), render: (row) => <code>{row.prefix}…</code> },
           {
             key: "scopes",
-            header: "May do",
-            render: (row) => (row.scopes === null ? "Everything you may do" : row.scopes.join(", ")),
+            header: t("admin-account-may-do"),
+            render: (row) => (row.scopes === null ? t("admin-account-everything") : row.scopes.join(", ")),
           },
-          { key: "state", header: "State", render: (row) => <Badge tone={STATE_TONE[row.state]}>{row.state}</Badge> },
-          { key: "expires", header: "Expires", render: (row) => <Time value={row.expires_at} /> },
+          { key: "state", header: t("admin-account-state"), render: (row) => <Badge tone={STATE_TONE[row.state]}>{t(STATE_LABEL[row.state])}</Badge> },
+          { key: "expires", header: t("admin-account-expires"), render: (row) => <Time value={row.expires_at} /> },
           {
             key: "used",
-            header: "Last used",
-            render: (row) => (row.last_used_at === null ? "Never" : <Time value={row.last_used_at} />),
+            header: t("admin-account-last-used"),
+            render: (row) => (row.last_used_at === null ? t("admin-account-never") : <Time value={row.last_used_at} />),
           },
           {
             key: "actions",
-            header: <span className="visually-hidden">Actions</span>,
+            header: <span className="visually-hidden">{t("common-actions")}</span>,
             className: "table__actions",
             render: (row) =>
               row.state === "active" ? (
                 <ConfirmAction
-                  label="Revoke"
-                  ariaLabel={`Revoke the token ${row.name}`}
-                  title={`Revoke the token “${row.name}”?`}
-                  message="Programs using it stop working at once. This cannot be undone."
+                  label={t("admin-account-revoke")}
+                  ariaLabel={t("admin-account-revoke-label", { name: row.name })}
+                  title={t("admin-account-revoke-title", { name: row.name })}
+                  message={t("admin-account-revoke-message")}
                   onConfirm={() => {
                     router.delete(apiTokenUrl(row.id), { preserveScroll: true });
                   }}

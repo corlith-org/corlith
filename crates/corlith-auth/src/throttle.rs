@@ -49,6 +49,9 @@ pub(crate) const TWO_STEP_NETWORK: &str = "two_step_network";
 /// The `action` of wrong second steps per account over a day (never cleared by a success:
 /// the day's failures cap how many authenticator codes are checked, fifteenth review F8).
 pub(crate) const TWO_STEP_DAY: &str = "two_step_day";
+/// The `action` of wrong codes confirming a new authenticator, per account: past
+/// [`crate::two_step::MAX_SETUP_FAILURES`] the setup is void (sixteenth review G11).
+pub(crate) const TWO_STEP_SETUP: &str = "two_step_setup";
 
 const TABLE: &str = "login_attempts";
 

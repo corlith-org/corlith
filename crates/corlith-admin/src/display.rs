@@ -3,7 +3,7 @@
 
 use axum::extract::{Path, State};
 use axum::response::Response;
-use corlith_core::{Error, MachineName};
+use corlith_core::{Error, MachineName, msg};
 use corlith_display::document::Section;
 use corlith_display::{Component, EntryForm, FormComponent, Presentation, Registry};
 use corlith_entity::Bundle;
@@ -251,14 +251,8 @@ struct EntryFormInput {
 
 /// A new document's name from the path: a machine name (errors keyed `name`).
 fn document_name(name: &str) -> Result<MachineName, HttpError> {
-    MachineName::new(name.trim()).map_err(|_| {
-        Error::invalid(
-            "name",
-            "must start with a lowercase letter and contain only lowercase letters, digits and \
-             underscores",
-        )
-        .into()
-    })
+    MachineName::new(name.trim())
+        .map_err(|_| Error::invalid("name", msg!("admin-display-name-invalid")).into())
 }
 
 /// Save (or create) a presentation. Validation errors are keyed as the document's
@@ -295,7 +289,7 @@ pub async fn save_presentation(
     done(
         &inertia,
         &session,
-        format!("Saved the presentation \u{201c}{}\u{201d}.", saved.label),
+        msg!("admin-display-presentation-saved", label = saved.label),
         &format!(
             "{}/presentations/{}",
             base(&bundle.entity_type, &bundle.name),
@@ -338,7 +332,7 @@ pub async fn save_entry_form(
     done(
         &inertia,
         &session,
-        format!("Saved the entry form \u{201c}{}\u{201d}.", saved.label),
+        msg!("admin-display-entry-form-saved", label = saved.label),
         &format!(
             "{}/entry-forms/{}",
             base(&bundle.entity_type, &bundle.name),
@@ -359,14 +353,14 @@ async fn reset(
     let bundle = load_bundle(&ctx, &principal, &kind, &name).await?;
     let document = parse_name(&document)?;
     display::reset_document(&ctx, &principal.actor(), which, &bundle, document.as_str()).await?;
-    let what = match which {
-        Kind::Presentation => "presentation",
-        Kind::EntryForm => "entry form",
+    let message = match which {
+        Kind::Presentation => msg!("admin-display-presentation-reset", name = document.as_str()),
+        Kind::EntryForm => msg!("admin-display-entry-form-reset", name = document.as_str()),
     };
     done(
         &inertia,
         &session,
-        format!("Reset the {what} \u{201c}{document}\u{201d}."),
+        message,
         &format!("{}/display", base(&bundle.entity_type, &bundle.name)),
     )
     .await

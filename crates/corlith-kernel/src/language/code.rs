@@ -10,6 +10,8 @@
 //! are refused. Tags are case-insensitive in BCP 47; Corlith stores them in lower case
 //! (`pt-br`, `zh-hant`), which every browser and `hreflang` reader accepts.
 
+use corlith_core::{Message, msg};
+
 /// Longest accepted code (the `langcode` columns hold 12 characters).
 pub const MAX_CODE_CHARS: usize = 12;
 
@@ -17,26 +19,26 @@ pub const MAX_CODE_CHARS: usize = 12;
 const SPECIAL: [&str; 4] = ["und", "mul", "mis", "zxx"];
 
 /// `text` as a canonical language code (lower case), or why it is not one.
-pub fn parse(text: &str) -> Result<String, &'static str> {
+pub fn parse(text: &str) -> Result<String, Message> {
     let code = text.trim().to_ascii_lowercase();
     if code.is_empty() {
-        return Err("is required");
+        return Err(msg!("display-required"));
     }
     if code.len() > MAX_CODE_CHARS {
-        return Err("is longer than 12 characters");
+        return Err(msg!("kernel-language-code-too-long", max = MAX_CODE_CHARS));
     }
     if !code.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
-        return Err("may only hold letters, digits and hyphens");
+        return Err(msg!("kernel-language-code-characters"));
     }
     let mut subtags = code.split('-');
     let language = subtags.next().unwrap_or_default();
     let alpha = |subtag: &str| subtag.bytes().all(|b| b.is_ascii_alphabetic());
     let digits = |subtag: &str| subtag.bytes().all(|b| b.is_ascii_digit());
     if !(alpha(language) && matches!(language.len(), 2 | 3 | 5..=8)) {
-        return Err("does not start with a language subtag (such as `en` or `pt`)");
+        return Err(msg!("kernel-language-code-no-subtag"));
     }
     if SPECIAL.contains(&language) {
-        return Err("names no language (`und`, `mul`, `mis` and `zxx` are not allowed)");
+        return Err(msg!("kernel-language-code-special"));
     }
     // Script, region and variants, in that order, each at most once (variants repeat).
     let mut stage = 0;
@@ -57,9 +59,7 @@ pub fn parse(text: &str) -> Result<String, &'static str> {
             stage = 3;
             variants.push(subtag);
         } else {
-            return Err(
-                "is not a well-formed language tag (language, then script, region and variants)",
-            );
+            return Err(msg!("kernel-language-code-malformed"));
         }
     }
     Ok(code)

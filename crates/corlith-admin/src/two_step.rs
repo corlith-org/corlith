@@ -19,7 +19,7 @@ use axum::http::HeaderValue;
 use axum::http::header::REFERRER_POLICY;
 use axum::response::Response;
 use corlith_auth::{RecoveryCodes, TwoStepSetup};
-use corlith_core::{Error, ValidationErrors};
+use corlith_core::{Error, Message, ValidationErrors, msg};
 use corlith_http::session::{self, Flash, Session};
 use corlith_http::{HttpError, Inertia, Props};
 use corlith_kernel::two_step::{self as flow, CodeOutcome, ProofOutcome, SIGN_IN_AGAIN};
@@ -39,6 +39,12 @@ pub const SECURITY_TWO_STEP: &str = "/admin/account/security/two-step";
 pub const SECURITY_CONFIRM: &str = "/admin/account/security/two-step/confirm";
 pub const SECURITY_CANCEL: &str = "/admin/account/security/two-step/cancel";
 pub const SECURITY_CODES: &str = "/admin/account/security/recovery-codes";
+/// Confirm it is you before privileged changes (sixteenth review G4).
+pub const STEP_UP: &str = "/admin/account/step-up";
+/// The answer to a passed step-up, on the page that asked for it.
+pub fn stepped_up() -> Message {
+    msg!("admin-two-step-stepped-up")
+}
 const LOGIN: &str = "/login";
 
 /// `{ otp }`: an authenticator code or a recovery code.
@@ -125,7 +131,7 @@ fn qr(text: &str) -> Value {
 
 /// A missing or void pending sign-in: back to the login page, saying so.
 async fn sign_in_again(inertia: &Inertia, session: &Session) -> Result<Response, HttpError> {
-    session::flash(session, Flash::error(SIGN_IN_AGAIN)).await?;
+    session::flash(session, Flash::error(flow::sign_in_again())).await?;
     Ok(private(inertia.redirect(LOGIN)))
 }
 
@@ -172,7 +178,7 @@ pub async fn code(
 ) -> Result<Response, HttpError> {
     let input: CodeInput = input.parse()?;
     if input.otp.trim().is_empty() {
-        return Err(Error::invalid("otp", "is required").into());
+        return Err(Error::invalid("otp", crate::support::required()).into());
     }
     let ip = client_ip(&ctx, &inertia);
     let pending = match flow::pending(&ctx, &session, flow::Need::Code, ip).await {
@@ -187,10 +193,7 @@ pub async fn code(
             if let Some(left) = recovery_codes_left {
                 session::flash(
                     &session,
-                    Flash::warning(format!(
-                        "You signed in with a recovery code; {left} left. Set up new codes on \
-                         the sign-in security page."
-                    )),
+                    Flash::warning(msg!("admin-two-step-recovery-used", count = left)),
                 )
                 .await?;
             }
@@ -263,7 +266,7 @@ pub async fn setup(
 ) -> Result<Response, HttpError> {
     let input: CodeInput = input.parse()?;
     if input.otp.trim().is_empty() {
-        return Err(Error::invalid("otp", "is required").into());
+        return Err(Error::invalid("otp", crate::support::required()).into());
     }
     let ip = client_ip(&ctx, &inertia);
     let pending = match flow::pending_enrolment(&ctx, &session, ip).await {
@@ -418,7 +421,7 @@ pub async fn cancel_setup(
     done(
         &inertia,
         &session,
-        "The new authenticator was not set up.",
+        msg!("admin-two-step-setup-cancelled"),
         SECURITY,
     )
     .await
@@ -461,7 +464,56 @@ pub async fn remove(
         input.otp(),
     )
     .await?;
-    done(&inertia, &session, "Two-step sign-in is off.", SECURITY).await
+    done(&inertia, &session, msg!("admin-two-step-off"), SECURITY).await
+}
+
+/// The session's step-up (`{password, otp?}`): the password again and, while the account has
+/// an authenticator, a code of it or a recovery code, under the step-up and second-step
+/// budgets. For [`corlith_kernel::STEP_UP_WINDOW`] the session may then make the privileged
+/// changes that need it — creating and changing accounts, roles and grants, API tokens; the
+/// second factor of plugin approvals and configuration imports (sixteenth review G4). Back to
+/// the page it came from.
+pub async fn step_up(
+    State(ctx): State<AppContext>,
+    principal: Principal,
+    inertia: Inertia,
+    session: Session,
+    input: Input,
+) -> Result<Response, HttpError> {
+    // Any signed-in account may confirm it is itself: what the window allows is decided by
+    // each change's own permissions.
+    let user = principal.user_id().ok_or(Error::Unauthenticated)?;
+    let input: PasswordInput = input.parse()?;
+    let proof = corlith_kernel::governance::two_step::step_up(
+        &ctx,
+        &principal.actor(),
+        Some(&input.password),
+        input.otp(),
+    )
+    .await
+    .map_err(|error| match error {
+        // Keyed for the dialog that asked, which stays open (`step_up_password`,
+        // `step_up_otp`), not for the fields of the page behind it.
+        Error::Validation(errors) => {
+            let mut keyed = ValidationErrors::new();
+            keyed.add(
+                corlith_kernel::governance::STEP_UP_FIELD,
+                corlith_kernel::governance::step_up_needed(),
+            );
+            for (key, messages) in errors.iter() {
+                for message in messages {
+                    keyed.add(format!("step_up_{key}"), message.clone());
+                }
+            }
+            Error::Validation(keyed)
+        }
+        other => other,
+    })?;
+    corlith_kernel::record_step_up(&session, user, proof).await?;
+    // Said, not only implied by the dialog closing: the change is not made until it is sent
+    // again.
+    session::flash(&session, Flash::success(stepped_up())).await?;
+    Ok(private(inertia.back()))
 }
 
 // ---------------------------------------------------------------------------------------
@@ -481,10 +533,7 @@ pub async fn reset(
     let input: PasswordInput = input.parse()?;
     if input.password.is_empty() {
         let mut errors = ValidationErrors::new();
-        errors.add(
-            "password",
-            "Enter your current password to confirm this change.",
-        );
+        errors.add("password", msg!("admin-two-step-password-needed"));
         return Err(Error::Validation(errors).into());
     }
     let (account, had) = corlith_kernel::governance::two_step::reset(
@@ -496,9 +545,9 @@ pub async fn reset(
     )
     .await?;
     let message = if had {
-        format!("Two-step sign-in of {} was reset.", account.username)
+        msg!("admin-two-step-reset", name = account.username)
     } else {
-        format!("{} had no two-step sign-in.", account.username)
+        msg!("admin-two-step-none", name = account.username)
     };
     done(
         &inertia,

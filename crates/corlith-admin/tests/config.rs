@@ -185,7 +185,7 @@ async fn export_preview_and_apply(db: Db) {
     let errors = errors_after(&mut client, &response, CONFIG).await;
     assert_eq!(
         errors["password"],
-        json!(corlith_admin::CONFIG_WRONG_PASSWORD)
+        json!(corlith_admin::config_wrong_password())
     );
     let response = post(
         &mut client,
@@ -391,7 +391,7 @@ async fn step_up_has_its_own_budget_separate_from_the_login_throttle(db: Db) {
         let errors = errors_after(&mut client, &response, CONFIG).await;
         assert_eq!(
             errors["password"],
-            json!(corlith_admin::CONFIG_WRONG_PASSWORD)
+            json!(corlith_admin::config_wrong_password())
         );
     }
     let response = post(

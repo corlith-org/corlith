@@ -14,7 +14,8 @@
 //! may be attached by this entity's owner, and has an allowed type, size and dimensions
 //! is checked by the `entity.validate` handler in [`hooks`](crate::hooks).
 
-use corlith_entity::FieldType;
+use corlith_core::{Text, msg};
+use corlith_entity::{FieldType, english};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use uuid::Uuid;
@@ -61,12 +62,12 @@ impl Default for FileFieldSettings {
 
 impl FileFieldSettings {
     /// Parse settings (`null` means defaults).
-    pub fn parse(settings: &Value) -> Result<Self, String> {
+    pub fn parse(settings: &Value) -> Result<Self, Text> {
         if settings.is_null() {
             return Ok(Self::default());
         }
         serde_json::from_value(settings.clone())
-            .map_err(|error| format!("invalid settings: {error}"))
+            .map_err(|error| msg!("media-field-settings-invalid", error = error.to_string()).into())
     }
 
     /// Whether `mime` is allowed (an empty list allows every type the field kind takes).
@@ -117,21 +118,21 @@ fn text(
     object: &Map<String, Value>,
     key: &str,
     max: usize,
-    problems: &mut Vec<String>,
+    problems: &mut Vec<Text>,
 ) -> Option<String> {
     match object.get(key) {
         None | Some(Value::Null) => None,
         Some(Value::String(text)) => {
             if text.chars().count() > max {
-                problems.push(format!("{key} must be at most {max} characters"));
+                problems.push(msg!("media-field-text-too-long", key = key, max = max).into());
             }
             if text.chars().any(char::is_control) {
-                problems.push(format!("{key} must not contain control characters"));
+                problems.push(msg!("media-field-text-control", key = key).into());
             }
             Some(text.clone())
         }
         Some(_) => {
-            problems.push(format!("{key} must be a string"));
+            problems.push(msg!("media-field-text-not-string", key = key).into());
             None
         }
     }
@@ -153,6 +154,14 @@ impl FieldType for FileField {
     }
 
     fn validate_settings(&self, settings: &Value) -> Vec<String> {
+        english(self.validate_settings_text(settings))
+    }
+
+    fn validate_value(&self, value: &Value, settings: &Value) -> Vec<String> {
+        english(self.validate_value_text(value, settings))
+    }
+
+    fn validate_settings_text(&self, settings: &Value) -> Vec<Text> {
         let settings = match FileFieldSettings::parse(settings) {
             Ok(settings) => settings,
             Err(problem) => return vec![problem],
@@ -163,41 +172,43 @@ impl FieldType for FileField {
             if !supported
                 || (self.image && RasterFormat::from_mime(&sniff::canonical(mime)).is_none())
             {
-                problems.push(format!(
-                    "`{mime}` cannot be allowed in a {} field",
-                    self.name()
-                ));
+                problems.push(
+                    msg!(
+                        "media-field-type-not-allowed",
+                        mime = mime.as_str(),
+                        field = self.name()
+                    )
+                    .into(),
+                );
             }
         }
         if settings.max_size == Some(0) {
-            problems.push("max_size must be at least 1".to_owned());
+            problems.push(msg!("media-field-max-size-min").into());
         }
         if !self.image
             && (settings.max_width.is_some()
                 || settings.max_height.is_some()
                 || !settings.alt_required)
         {
-            problems.push(
-                "max_width, max_height and alt_required apply to image fields only".to_owned(),
-            );
+            problems.push(msg!("media-field-image-only").into());
         }
         if settings.max_width == Some(0) || settings.max_height == Some(0) {
-            problems.push("max_width and max_height must be at least 1".to_owned());
+            problems.push(msg!("media-field-dimensions-min").into());
         }
         problems
     }
 
-    fn validate_value(&self, value: &Value, settings: &Value) -> Vec<String> {
+    fn validate_value_text(&self, value: &Value, settings: &Value) -> Vec<Text> {
         let settings = match FileFieldSettings::parse(settings) {
             Ok(settings) => settings,
             Err(problem) => return vec![problem],
         };
         let Some(object) = value.as_object() else {
-            return vec!["must be an object with a file_id".to_owned()];
+            return vec![msg!("media-field-must-be-object").into()];
         };
         let mut problems = Vec::new();
         if Self::file_id(value).is_none() {
-            problems.push("file_id must be a file id".to_owned());
+            problems.push(msg!("media-field-file-id").into());
         }
         let allowed: &[&str] = if self.image {
             &["file_id", "alt", "title"]
@@ -205,15 +216,19 @@ impl FieldType for FileField {
             &["file_id", "description"]
         };
         if let Some(unknown) = object.keys().find(|key| !allowed.contains(&key.as_str())) {
-            problems.push(format!(
-                "`{unknown}` is not a property of a {} value",
-                self.name()
-            ));
+            problems.push(
+                msg!(
+                    "media-field-unknown-property",
+                    property = unknown.as_str(),
+                    field = self.name()
+                )
+                .into(),
+            );
         }
         if self.image {
             let alt = text(object, "alt", MAX_ALT_CHARS, &mut problems);
             if settings.alt_required && alt.is_none_or(|alt| alt.trim().is_empty()) {
-                problems.push("alt text is required".to_owned());
+                problems.push(msg!("media-field-alt-required").into());
             }
             text(object, "title", MAX_TEXT_CHARS, &mut problems);
         } else {

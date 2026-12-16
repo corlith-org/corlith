@@ -1,3 +1,5 @@
+import { useT } from "../hooks/useMessages";
+import { messageId } from "../lib/messages";
 import type { MenuLinkInput, MenuLinkTarget } from "../types/contract";
 import { CheckboxField, Field } from "./Field";
 import { Select, TextInput } from "./inputs";
@@ -7,9 +9,9 @@ import { ReferencePicker } from "./ReferencePicker";
 export type LinkDraft = Pick<MenuLinkInput, "title" | "target" | "enabled">;
 
 const KINDS = [
-  { value: "item", label: "A content item" },
-  { value: "path", label: "A page on this site" },
-  { value: "url", label: "A web address" },
+  { value: "item", label: messageId("admin-menus-kind-item") },
+  { value: "path", label: messageId("admin-menus-kind-path") },
+  { value: "url", label: messageId("admin-menus-kind-url") },
 ];
 
 const EMPTY_TARGETS: Record<MenuLinkTarget["kind"], MenuLinkTarget> = {
@@ -40,13 +42,14 @@ export interface MenuLinkFieldsProps {
 
 /** The inputs of one menu link: title, what it points at, and whether it is shown. */
 export function MenuLinkFields({ idPrefix, value, onChange, errors = [] }: MenuLinkFieldsProps) {
+  const t = useT();
   const { target } = value;
   return (
     <div className="menu-link-fields">
       <Field
         id={`${idPrefix}-title`}
-        label="Link text"
-        description={target.kind === "item" ? "Leave empty to show the item's title." : undefined}
+        label={t("admin-menus-link-text")}
+        description={target.kind === "item" ? t("admin-menus-link-text-help") : undefined}
         errors={errors}
       >
         {(control) => (
@@ -59,12 +62,12 @@ export function MenuLinkFields({ idPrefix, value, onChange, errors = [] }: MenuL
           />
         )}
       </Field>
-      <Field id={`${idPrefix}-kind`} label="Links to">
+      <Field id={`${idPrefix}-kind`} label={t("admin-menus-links-to")}>
         {(control) => (
           <Select
             {...control}
             value={target.kind}
-            options={KINDS}
+            options={KINDS.map((kind) => ({ value: kind.value, label: t(kind.label) }))}
             onValueChange={(kind) => {
               if (kind === "item" || kind === "path" || kind === "url") {
                 onChange({ ...value, target: EMPTY_TARGETS[kind] });
@@ -74,7 +77,7 @@ export function MenuLinkFields({ idPrefix, value, onChange, errors = [] }: MenuL
         )}
       </Field>
       {target.kind === "item" && (
-        <Field id={`${idPrefix}-item`} label="Content item">
+        <Field id={`${idPrefix}-item`} label={t("admin-menus-content-item")}>
           {(control) => (
             <ReferencePicker
               targetType="content"
@@ -89,7 +92,7 @@ export function MenuLinkFields({ idPrefix, value, onChange, errors = [] }: MenuL
         </Field>
       )}
       {target.kind === "path" && (
-        <Field id={`${idPrefix}-path`} label="Path" description="A path on this site, like /about.">
+        <Field id={`${idPrefix}-path`} label={t("admin-menus-path")} description={t("admin-menus-path-help")}>
           {(control) => (
             <TextInput
               {...control}
@@ -102,7 +105,7 @@ export function MenuLinkFields({ idPrefix, value, onChange, errors = [] }: MenuL
         </Field>
       )}
       {target.kind === "url" && (
-        <Field id={`${idPrefix}-url`} label="Web address" description="An http(s) address, or a mailto: or tel: link.">
+        <Field id={`${idPrefix}-url`} label={t("admin-menus-web-address")} description={t("admin-menus-web-address-help")}>
           {(control) => (
             <TextInput
               {...control}
@@ -116,7 +119,7 @@ export function MenuLinkFields({ idPrefix, value, onChange, errors = [] }: MenuL
       )}
       <CheckboxField
         id={`${idPrefix}-enabled`}
-        label="Show this link"
+        label={t("admin-menus-show-link")}
         checked={value.enabled}
         onCheckedChange={(enabled) => {
           onChange({ ...value, enabled });

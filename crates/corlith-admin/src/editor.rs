@@ -19,7 +19,7 @@ use axum::extract::{Path, Query, State};
 use axum::http::HeaderValue;
 use axum::http::header::CACHE_CONTROL;
 use axum::response::Response;
-use corlith_core::{Error, MachineName};
+use corlith_core::{Error, MachineName, msg};
 use corlith_entity::Bundle;
 use corlith_http::session::Session;
 use corlith_http::{HttpError, Inertia, Props};
@@ -479,7 +479,10 @@ pub async fn save_schedule(
         (effective(Action::Publish), effective(Action::Unpublish))
         && unpublish <= publish
     {
-        errors.add("unpublish_at", "must be after the publish time");
+        errors.add(
+            "unpublish_at",
+            msg!("admin-schedule-unpublish-after-publish"),
+        );
     }
     errors.into_result()?;
     let actor = principal.actor();
@@ -492,7 +495,8 @@ pub async fn save_schedule(
         .map(str::trim)
         .filter(|text| !text.is_empty())
         .map(|text| {
-            Uuid::parse_str(text).map_err(|_| Error::invalid("revision_id", "is not a revision"))
+            Uuid::parse_str(text)
+                .map_err(|_| Error::invalid("revision_id", msg!("admin-not-a-revision")))
         })
         .transpose()?;
     for (action, at) in wanted {
@@ -510,7 +514,7 @@ pub async fn save_schedule(
     done(
         &inertia,
         &session,
-        "Saved the schedule.".to_owned(),
+        msg!("admin-schedule-saved"),
         &format!("/admin/content/{entity_type}/{id}/edit"),
     )
     .await
@@ -581,7 +585,7 @@ pub async fn save_settings(
     done(
         &inertia,
         &session,
-        "Saved the publishing time zone.".to_owned(),
+        msg!("admin-schedule-time-zone-saved"),
         SCHEDULED_URL,
     )
     .await

@@ -4,6 +4,7 @@ import { Notice, Time } from "../../components/display";
 import { PageHead } from "../../components/PageHead";
 import { RenderTreeView } from "../../components/RenderTree";
 import { Select } from "../../components/inputs";
+import { useT } from "../../hooks/useMessages";
 import { humanize } from "../../lib/format";
 import type { SitePreviewProps } from "../../types/contract";
 
@@ -16,18 +17,19 @@ export const PREVIEW_POLL_MS = 4000;
  * follows the editor. The server answers it `no-store` and `noindex`.
  */
 export default function SitePreview({ bundle, entity, display, markup, urls, media, layout, preview }: SitePreviewProps) {
+  const t = useT();
   usePoll(PREVIEW_POLL_MS, { only: ["entity", "display", "markup", "urls", "media"] });
   return (
     <article className="entity entity--preview">
-      <PageHead layout={layout} fallback={{ title: `Preview: ${entity.title}`, description: "", ogTitle: entity.title, ogType: "article" }} />
-      <Notice level="warning" title="Preview">
+      <PageHead layout={layout} fallback={{ title: t("admin-content-preview-title", { title: entity.title }), description: "", ogTitle: entity.title, ogType: "article" }} />
+      <Notice level="warning" title={t("common-preview")}>
         <p>
-          This is your unsaved draft of this {bundle.label.toLowerCase()}: nobody else can see it. <Link href={preview.edit_url}>Back to editing</Link>
+          {t("admin-content-preview-body", { type: bundle.label.toLowerCase() })} <Link href={preview.edit_url}>{t("admin-content-preview-back")}</Link>
         </p>
         {preview.presentations.length > 1 && (
           <Select
             id="preview-presentation"
-            aria-label="Presentation"
+            aria-label={t("admin-content-presentation")}
             value={preview.presentation}
             options={preview.presentations.map(({ name }) => ({ value: name, label: humanize(name) }))}
             onValueChange={(presentation) => {
@@ -41,7 +43,7 @@ export default function SitePreview({ bundle, entity, display, markup, urls, med
         <h1>{entity.title}</h1>
         <p className="teaser__meta">
           {bundle.label}
-          {entity.owner !== null && <> · By {entity.owner}</>} · <Time value={entity.updated_at} />
+          {entity.owner !== null && <> · {t("admin-content-by", { owner: entity.owner })}</>} · <Time value={entity.updated_at} />
         </p>
       </header>
       <RenderTreeView tree={display} context={{ markup, urls, media }} />

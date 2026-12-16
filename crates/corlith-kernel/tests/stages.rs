@@ -21,7 +21,7 @@ use corlith_kernel::editorial::schedule::{self, Action};
 use corlith_kernel::editorial::{PUBLISHING_SCHEDULE, SCHEDULES};
 use corlith_kernel::governance::{self, Actor, AuditQuery, audit_log};
 use corlith_kernel::stages::items::{MoveRequest, Version};
-use corlith_kernel::stages::{self, NEEDS_A_MOVE, StageSet};
+use corlith_kernel::stages::{self, StageSet, needs_a_move};
 use corlith_kernel::{App, AppBuilder, AppContext, EntityEdit};
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
@@ -240,7 +240,7 @@ impl Site {
 
 fn is_needs_a_move(error: &Error) -> bool {
     matches!(error, Error::Validation(errors)
-        if errors.iter().any(|(_, messages)| messages.iter().any(|m| m == NEEDS_A_MOVE)))
+        if errors.iter().any(|(_, messages)| messages.iter().any(|m| m.as_str() == needs_a_move().as_str())))
 }
 
 // -- no path publishes or unpublishes without the move's permission -----------------------
@@ -411,7 +411,7 @@ async fn a_hooks_nested_save_does_not_inherit_the_ticket_of_an_authorised_move(d
         .expect("an authorised create into the live stage");
     assert!(outer.status);
     let recorded = nested.lock().expect("lock").clone().expect("the hook ran");
-    assert!(recorded.contains(NEEDS_A_MOVE), "{recorded}");
+    assert!(recorded.contains(needs_a_move().as_str()), "{recorded}");
     let smuggled = ctx
         .entities
         .query(&corlith_entity::EntityQuery::new(name("content")).title_contains("Smuggled"))

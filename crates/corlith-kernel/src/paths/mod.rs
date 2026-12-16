@@ -35,7 +35,9 @@ use std::time::{Duration, Instant};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use corlith_cache::{Cache, CacheBin, Computed, Tag};
-use corlith_core::{Error, HookBus, MachineName, Permission, Result, ValidationErrors, handler_fn};
+use corlith_core::{
+    Error, HookBus, MachineName, Permission, Result, ValidationErrors, handler_fn, msg,
+};
 use corlith_db::{Db, Tx};
 use corlith_entity::{BundleStore, ConfigSchema, ConfigStore, Entity, EntityHook, hook_depth};
 use corlith_jobs::Producer;
@@ -57,10 +59,10 @@ use crate::module::{Module, Registrar};
 use crate::routes::Routes;
 
 pub use changes::{
-    FormPaths, MenuPlacement, RegenerateAliases, apply_form, create_menu, delete_alias,
-    delete_menu, delete_redirect, enqueue_regenerate, item_link, item_link_id, parse_form,
-    prune_redirects, regenerate, regenerate_status, save_menu, save_pattern, save_redirect,
-    save_settings, set_alias,
+    FormPaths, MenuPlacement, RegenerateAliases, apply_form, check_held, create_menu, delete_alias,
+    delete_menu, delete_redirect, enqueue_regenerate, held_with_review, item_link, item_link_id,
+    parse_form, prune_redirects, regenerate, regenerate_status, save_menu, save_pattern,
+    save_redirect, save_settings, set_alias,
 };
 pub use layout::{LayoutPage, home_urls, layout, resolved_menus};
 pub(crate) use resolve::fallback;
@@ -249,30 +251,31 @@ impl Module for PathsModule {
 /// The module's permissions.
 pub fn permissions() -> Vec<Permission> {
     vec![
-        Permission::new(PATHS_MODULE, PATHS_ADMINISTER, "Administer URL aliases").description(
-            "Change and delete any page's alias, regenerate aliases, edit the alias and \
-                 page title patterns of content types, the sitemap and robots.txt, also through \
-                 configuration import and export (`paths.*`).",
-        ),
-        Permission::new(PATHS_MODULE, REDIRECTS_ADMINISTER, "Administer redirects").description(
-            "Create, change and delete redirects from paths of this site to other paths of \
-                 this site, and delete unused automatic redirects.",
-        ),
+        Permission::new(
+            PATHS_MODULE,
+            PATHS_ADMINISTER,
+            msg!("kernel-paths-permission-aliases"),
+        )
+        .description(msg!("kernel-paths-permission-aliases-description")),
+        Permission::new(
+            PATHS_MODULE,
+            REDIRECTS_ADMINISTER,
+            msg!("kernel-paths-permission-redirects"),
+        )
+        .description(msg!("kernel-paths-permission-redirects-description")),
         Permission::new(
             PATHS_MODULE,
             REDIRECTS_EXTERNAL,
-            "Redirect visitors to other sites",
+            msg!("kernel-paths-permission-external"),
         )
-        .description(
-            "Make redirects whose target is another site: visitors following a link to this \
-             site end up elsewhere, which phishing relies on. Needs redirects administration \
-             too.",
-        )
+        .description(msg!("kernel-paths-permission-external-description"))
         .restricted(),
-        Permission::new(PATHS_MODULE, MENUS_ADMINISTER, "Administer menus").description(
-            "Create, change and delete menus and their links (also from the content form), \
-                 also through configuration import and export (`menu.*`).",
-        ),
+        Permission::new(
+            PATHS_MODULE,
+            MENUS_ADMINISTER,
+            msg!("kernel-paths-permission-menus"),
+        )
+        .description(msg!("kernel-paths-permission-menus-description")),
     ]
 }
 
@@ -776,11 +779,11 @@ impl PathsService {
     pub async fn check_alias(&self, text: &str, field: &str) -> Result<String> {
         let settings = self.settings().await?;
         let cleaned = clean_alias(text, settings.transliterate)
-            .map_err(|error| Error::invalid(field, error.to_string()))?;
+            .map_err(|error| Error::invalid(field, error.message()))?;
         if let Some(prefix) = self.inner.reserved.reserved_by(&cleaned) {
             return Err(Error::invalid(
                 field,
-                AliasError::Reserved(prefix).to_string(),
+                AliasError::Reserved(prefix).message(),
             ));
         }
         Ok(cleaned)
@@ -1076,6 +1079,31 @@ impl ConfigSchema for PathsSchema {
         "paths."
     }
 
+    /// A bundle's patterns: named like the bundle, which they also hold.
+    fn rename_bundle(
+        &self,
+        name: &str,
+        data: &Value,
+        rename: &corlith_entity::BundleRename,
+    ) -> Option<(String, Value)> {
+        let old = pattern_document(rename.entity_type.as_str(), rename.from.as_str());
+        (name == old).then(|| {
+            let mut data = data.clone();
+            if data.get("bundle").is_some() {
+                data["bundle"] = Value::String(rename.to.to_string());
+            }
+            (
+                pattern_document(rename.entity_type.as_str(), rename.to.as_str()),
+                data,
+            )
+        })
+    }
+
+    /// Patterns, the sitemap's and robots.txt's settings: tokens and addresses, no text to translate.
+    fn translatable(&self, _name: &str, _data: &Value) -> Vec<corlith_entity::TranslatableText> {
+        Vec::new()
+    }
+
     fn validate(&self, name: &str, data: &Value, _current: Option<&Value>) -> ValidationErrors {
         let mut errors = ValidationErrors::new();
         if name == SETTINGS_DOCUMENT {
@@ -1090,7 +1118,10 @@ impl ConfigSchema for PathsSchema {
                     }
                 }
                 Err(error) => {
-                    errors.add("", format!("is not valid path settings: {error}"));
+                    errors.add(
+                        "",
+                        msg!("kernel-paths-not-settings", error = error.to_string()),
+                    );
                 }
             }
         } else if name.starts_with(PATTERN_PREFIX) {
@@ -1099,18 +1130,21 @@ impl ConfigSchema for PathsSchema {
                     if pattern_document(patterns.entity_type.as_str(), patterns.bundle.as_str())
                         != name
                     {
-                        errors.add("", "names another content type than its document");
+                        errors.add("", msg!("kernel-paths-other-type"));
                     }
                     if let Some(problem) = changes::pattern_problem(&self.reserved, &patterns) {
                         errors.add("alias", problem);
                     }
                 }
                 Err(error) => {
-                    errors.add("", format!("is not valid patterns: {error}"));
+                    errors.add(
+                        "",
+                        msg!("kernel-paths-not-patterns", error = error.to_string()),
+                    );
                 }
             }
         } else {
-            errors.add("", "is not a configuration document this site knows");
+            errors.add("", msg!("kernel-language-unknown-document"));
         }
         errors
     }
@@ -1121,9 +1155,60 @@ impl ConfigSchema for PathsSchema {
 #[derive(Debug)]
 struct MenuSchema;
 
+/// The translatable members of a menu document: its label and each link's title (keyed by
+/// the link's id, at any depth).
+fn menu_translatable(data: &Value) -> Vec<corlith_entity::TranslatableText> {
+    use corlith_entity::config_translation::pointer;
+    fn visit(
+        members: &mut corlith_entity::Members<'_>,
+        at: &mut Vec<String>,
+        links: &[(usize, String)],
+    ) {
+        for (index, id) in links {
+            at.push(index.to_string());
+            let mut title = at.clone();
+            title.push("title".to_owned());
+            members.line(
+                format!("links.{id}.title"),
+                pointer(&title),
+                corlith_paths::menu::MAX_TITLE_CHARS,
+            );
+            at.push("children".to_owned());
+            let children = members.named(&pointer(at.as_slice()), "id");
+            visit(members, at, &children);
+            at.pop();
+            at.pop();
+        }
+    }
+    let mut members = corlith_entity::Members::new(data);
+    members.line(
+        "label",
+        pointer(&["label"]),
+        corlith_paths::menu::MAX_TITLE_CHARS,
+    );
+    let mut at = vec!["links".to_owned()];
+    let links = members.named("/links", "id");
+    visit(&mut members, &mut at, &links);
+    members.finish()
+}
+
 impl ConfigSchema for MenuSchema {
     fn prefix(&self) -> &str {
         MENU_PREFIX
+    }
+
+    /// Menus link items by id and paths by address: they name no bundle.
+    fn rename_bundle(
+        &self,
+        _name: &str,
+        _data: &Value,
+        _rename: &corlith_entity::BundleRename,
+    ) -> Option<(String, Value)> {
+        None
+    }
+
+    fn translatable(&self, _name: &str, data: &Value) -> Vec<corlith_entity::TranslatableText> {
+        menu_translatable(data)
     }
 
     fn validate(&self, name: &str, data: &Value, _current: Option<&Value>) -> ValidationErrors {
@@ -1131,7 +1216,7 @@ impl ConfigSchema for MenuSchema {
         match serde_json::from_value::<Menu>(data.clone()) {
             Ok(menu) => {
                 if corlith_paths::menu::document(menu.name.as_str()) != name {
-                    errors.add("", "names another menu than its document");
+                    errors.add("", msg!("kernel-paths-other-menu"));
                 }
                 if let Err(problems) = menu.normalised() {
                     for (field, messages) in problems.iter() {
@@ -1142,7 +1227,13 @@ impl ConfigSchema for MenuSchema {
                 }
             }
             Err(error) => {
-                errors.add("", format!("is not a menu: {error}"));
+                errors.add(
+                    "",
+                    msg!(
+                        "kernel-paths-not-a-menu-document",
+                        error = error.to_string()
+                    ),
+                );
             }
         }
         errors

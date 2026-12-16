@@ -7,6 +7,8 @@ import { ConfirmAction } from "../../../components/Dialog";
 import { PublishedBadge, Time } from "../../../components/display";
 import { Field } from "../../../components/Field";
 import { Select, TextInput } from "../../../components/inputs";
+import { useT } from "../../../hooks/useMessages";
+import { messageId } from "../../../lib/messages";
 import { PageHeader } from "../../../components/PageHeader";
 import { Pagination } from "../../../components/Pagination";
 import { humanize } from "../../../lib/format";
@@ -15,11 +17,12 @@ import { buildUrl } from "../../../lib/url";
 import type { ContentIndexProps, EntitySummary } from "../../../types/contract";
 
 const STATUS_OPTIONS = [
-  { value: "published", label: "Published" },
-  { value: "unpublished", label: "Unpublished" },
+  { value: "published", label: messageId("common-published") },
+  { value: "unpublished", label: messageId("common-unpublished") },
 ];
 
 export default function ContentIndex({ entity_type, bundles, items, filters, stages = [] }: ContentIndexProps) {
+  const t = useT();
   const [draft, setDraft] = useState({ ...filters, text: filters.text ?? "" });
   const path = contentUrl(entity_type);
   const bundleLabel = (name: string) => bundles.find((bundle) => bundle.name === name)?.label ?? name;
@@ -40,13 +43,13 @@ export default function ContentIndex({ entity_type, bundles, items, filters, sta
         actions={bundles.map((bundle) => (
           <Can key={bundle.name} permission={`${entity_type}.${bundle.name}.create`}>
             <ButtonLink variant="primary" href={newContentUrl(entity_type, bundle.name)}>
-              Add {bundle.label}
+              {t("admin-content-add", { type: bundle.label })}
             </ButtonLink>
           </Can>
         ))}
       />
-      <form className="filters" role="search" aria-label="Filter content" onSubmit={applyFilters}>
-        <Field id="filter-q" label="Search titles">
+      <form className="filters" role="search" aria-label={t("admin-content-filter")} onSubmit={applyFilters}>
+        <Field id="filter-q" label={t("admin-content-search-titles")}>
           {(control) => (
             <TextInput
               {...control}
@@ -58,7 +61,7 @@ export default function ContentIndex({ entity_type, bundles, items, filters, sta
             />
           )}
         </Field>
-        <Field id="filter-text" label="Search text" description="Words found in the title or the searched fields, most relevant first.">
+        <Field id="filter-text" label={t("admin-content-search-text")} description={t("admin-content-search-text-description")}>
           {(control) => (
             <TextInput
               {...control}
@@ -70,12 +73,12 @@ export default function ContentIndex({ entity_type, bundles, items, filters, sta
             />
           )}
         </Field>
-        <Field id="filter-bundle" label="Type">
+        <Field id="filter-bundle" label={t("common-type")}>
           {(control) => (
             <Select
               {...control}
               value={draft.bundle}
-              placeholder="All types"
+              placeholder={t("admin-content-all-types")}
               options={bundles.map((bundle) => ({ value: bundle.name, label: bundle.label }))}
               onValueChange={(bundle) => {
                 setDraft({ ...draft, bundle });
@@ -83,13 +86,13 @@ export default function ContentIndex({ entity_type, bundles, items, filters, sta
             />
           )}
         </Field>
-        <Field id="filter-status" label="Status">
+        <Field id="filter-status" label={t("common-status")}>
           {(control) => (
             <Select
               {...control}
               value={draft.status}
-              placeholder="Any status"
-              options={STATUS_OPTIONS}
+              placeholder={t("admin-content-any-status")}
+              options={STATUS_OPTIONS.map((option) => ({ ...option, label: t(option.label) }))}
               onValueChange={(status) => {
                 setDraft({ ...draft, status });
               }}
@@ -97,12 +100,12 @@ export default function ContentIndex({ entity_type, bundles, items, filters, sta
           )}
         </Field>
         {stages.length > 0 && (
-          <Field id="filter-stage" label="Stage">
+          <Field id="filter-stage" label={t("admin-content-stage")}>
             {(control) => (
               <Select
                 {...control}
                 value={draft.stage ?? ""}
-                placeholder="Any stage"
+                placeholder={t("admin-content-any-stage")}
                 options={stages.map((stage) => ({ value: stage.name, label: stage.label }))}
                 onValueChange={(stage) => {
                   setDraft({ ...draft, stage });
@@ -112,44 +115,44 @@ export default function ContentIndex({ entity_type, bundles, items, filters, sta
           </Field>
         )}
         <div className="filters__actions">
-          <Button type="submit">Filter</Button>
+          <Button type="submit">{t("common-filter")}</Button>
           {hasFilters && (
             <Link href={path} className="btn btn--ghost">
-              Reset
+              {t("admin-content-reset")}
             </Link>
           )}
         </div>
       </form>
       <DataTable<EntitySummary>
-        caption={`${humanize(entity_type)} items`}
+        caption={t("admin-content-items-caption", { type: humanize(entity_type) })}
         rows={items.items}
         rowKey={(row) => row.id}
-        empty={hasFilters ? "No content matches these filters." : "No content yet."}
+        empty={hasFilters ? t("admin-content-empty-filtered") : t("admin-content-empty")}
         columns={[
           {
             key: "title",
-            header: "Title",
+            header: t("common-title"),
             rowHeader: true,
             render: (row) => <Link href={contentUrl(entity_type, row.id, "edit")}>{row.title}</Link>,
           },
-          { key: "bundle", header: "Type", render: (row) => bundleLabel(row.bundle) },
-          { key: "status", header: "Status", render: (row) => <PublishedBadge published={row.published} /> },
-          { key: "owner", header: "Author", render: (row) => row.owner ?? "—" },
-          { key: "updated", header: "Updated", render: (row) => <Time value={row.updated_at} /> },
+          { key: "bundle", header: t("common-type"), render: (row) => bundleLabel(row.bundle) },
+          { key: "status", header: t("common-status"), render: (row) => <PublishedBadge published={row.published} /> },
+          { key: "owner", header: t("admin-content-author"), render: (row) => row.owner ?? "—" },
+          { key: "updated", header: t("admin-content-updated"), render: (row) => <Time value={row.updated_at} /> },
           {
             key: "actions",
-            header: <span className="visually-hidden">Actions</span>,
+            header: <span className="visually-hidden">{t("common-actions")}</span>,
             className: "table__actions",
             render: (row) => (
               <>
-                <Link href={contentUrl(entity_type, row.id, "revisions")} aria-label={`Revisions of ${row.title}`}>
-                  Revisions
+                <Link href={contentUrl(entity_type, row.id, "revisions")} aria-label={t("admin-content-revisions-of", { title: row.title })}>
+                  {t("common-revisions")}
                 </Link>
                 <ConfirmAction
-                  label="Delete"
-                  ariaLabel={`Delete ${row.title}`}
-                  title={`Delete “${row.title}”?`}
-                  message="The item and all of its revisions will be permanently deleted."
+                  label={t("common-delete")}
+                  ariaLabel={t("admin-content-delete-aria", { title: row.title })}
+                  title={t("admin-content-delete-title", { title: row.title })}
+                  message={t("admin-content-delete-message")}
                   onConfirm={() => {
                     router.delete(contentUrl(entity_type, row.id), { preserveScroll: true });
                   }}

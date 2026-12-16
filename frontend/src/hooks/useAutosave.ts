@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { fallbackMessages } from "../lib/messages";
 import { StreamError, postJson } from "../lib/stream";
 import type { WorkingCopySaved } from "../types/contract";
 
@@ -58,7 +59,7 @@ export function useAutosave(url: string, payload: unknown, enabled: boolean, del
       const message =
         error instanceof StreamError
           ? (Object.values(error.fields).flat()[0] ?? error.message)
-          : "Your changes could not be saved as a draft; they are still in this page.";
+          : fallbackMessages().format("admin-content-draft-failed");
       setProblem(message);
       setStatus("failed");
       return false;

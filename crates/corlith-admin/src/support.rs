@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 
 use axum::response::Response;
-use corlith_core::{Error, MachineName, Result};
+use corlith_core::{Error, MachineName, Result, Text, msg};
 use corlith_entity::Bundle;
 use corlith_http::session::{self, Flash, Session};
 use corlith_http::{HttpError, Inertia};
@@ -66,9 +66,14 @@ pub fn offset(params: &Params) -> u64 {
 pub async fn done(
     inertia: &Inertia,
     session: &Session,
-    message: impl Into<String>,
+    message: impl Into<corlith_core::Text>,
     to: &str,
 ) -> Result<Response, HttpError> {
     session::flash(session, Flash::success(message)).await?;
     Ok(inertia.redirect(to))
+}
+
+/// The problem of a required field left empty.
+pub fn required() -> Text {
+    msg!("admin-is-required").into()
 }

@@ -4,12 +4,15 @@ import { Notice } from "../../../components/display";
 import { Field } from "../../../components/Field";
 import { TextInput } from "../../../components/inputs";
 import { PageHeader } from "../../../components/PageHeader";
+import { TranslateLink } from "../../../components/TranslateLink";
 import { useAppForm } from "../../../hooks/useAppForm";
 import { formatBytes, MACHINE_NAME_PATTERN, tooLargeMessage } from "../../../lib/format";
 import { CONFIG_EXPORT_URL, CONFIG_IMPORT_PREVIEW_URL, CONFIG_IMPORT_URL, CONFIG_URL } from "../../../lib/routes";
 import type { ConfigPayload, ConfigProps, ImportPreview } from "../../../types/contract";
+import { useT } from "../../../hooks/useMessages";
 
 function SiteForm({ site }: { site: ConfigProps["site_settings"] }) {
+  const t = useT();
   const form = useAppForm<ConfigPayload>({ name: site.name, front_page_bundle: site.front_page_bundle });
   const onSubmit = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -17,7 +20,7 @@ function SiteForm({ site }: { site: ConfigProps["site_settings"] }) {
   };
   return (
     <form className="form" onSubmit={onSubmit}>
-      <Field id="name" label="Site name" errors={form.error("name")} required>
+      <Field id="name" label={t("admin-config-site-name")} errors={form.error("name")} required>
         {(control) => (
           <TextInput
             {...control}
@@ -30,8 +33,8 @@ function SiteForm({ site }: { site: ConfigProps["site_settings"] }) {
       </Field>
       <Field
         id="front_page_bundle"
-        label="Front page content type"
-        description="Machine name of the bundle whose published items are listed on the home page."
+        label={t("admin-config-front-page")}
+        description={t("admin-config-front-page-description")}
         errors={form.error("front_page_bundle")}
       >
         {(control) => (
@@ -48,7 +51,7 @@ function SiteForm({ site }: { site: ConfigProps["site_settings"] }) {
       </Field>
       <div className="form__actions">
         <Button type="submit" variant="primary" disabled={form.processing}>
-          Save configuration
+          {t("admin-config-save")}
         </Button>
       </div>
     </form>
@@ -56,13 +59,14 @@ function SiteForm({ site }: { site: ConfigProps["site_settings"] }) {
 }
 
 function ChangeList({ title, names }: { title: string; names: string[] }) {
+  const t = useT();
   if (names.length === 0) {
     return null;
   }
   return (
     <section aria-label={title}>
       <h3>
-        {title} ({names.length})
+        {title} {t("admin-config-count", { count: names.length })}
       </h3>
       <ul className="config-diff">
         {names.map((name) => (
@@ -88,9 +92,10 @@ function previewOf(page: { props: Record<string, unknown> }): ImportPreview | nu
 }
 
 function ImportForm({ maxBytes }: { maxBytes: number }) {
+  const t = useT();
   const form = useAppForm<ImportData>({ archive: null, digest: "", password: "" });
   const [inputKey, setInputKey] = useState(0);
-  const tooLarge = tooLargeMessage(form.data.archive, maxBytes);
+  const tooLarge = tooLargeMessage(form.data.archive, maxBytes, t);
   // A preview belongs to the file it was made from; choosing another file needs a new one.
   // It is kept here (not only as a prop) so a refused apply still shows it with the error.
   const [shown, setShown] = useState<{ file: File; preview: ImportPreview } | null>(null);
@@ -133,16 +138,13 @@ function ImportForm({ maxBytes }: { maxBytes: number }) {
   };
   return (
     <div className="card" aria-labelledby="import-heading" role="region">
-      <h2 id="import-heading">Import configuration</h2>
-      <p>
-        An import makes this site&apos;s configuration match the archive exactly: documents missing from it are
-        deleted. Preview the changes first; nothing changes until you apply them.
-      </p>
+      <h2 id="import-heading">{t("admin-config-import")}</h2>
+      <p>{t("admin-config-import-description")}</p>
       <form className="form" onSubmit={onPreview}>
         <Field
           id="archive"
-          label="Configuration archive"
-          description={`A .tar.gz exported from a site, at most ${formatBytes(maxBytes)}.`}
+          label={t("admin-config-archive")}
+          description={t("admin-config-archive-description", { size: formatBytes(maxBytes, t) })}
           errors={tooLarge === null ? form.error("archive") : [tooLarge]}
           required
         >
@@ -161,24 +163,24 @@ function ImportForm({ maxBytes }: { maxBytes: number }) {
         </Field>
         <div className="form__actions">
           <Button type="submit" disabled={form.processing || form.data.archive === null || tooLarge !== null}>
-            Preview import
+            {t("admin-config-preview")}
           </Button>
         </div>
       </form>
       {preview && current && (
         <div className="config-preview" aria-live="polite">
-          <h3>Changes</h3>
+          <h3>{t("admin-config-changes")}</h3>
           {changes === 0 ? (
-            <p>Nothing would change: the configuration already matches this archive.</p>
+            <p>{t("admin-config-no-changes")}</p>
           ) : (
             <>
-              <ChangeList title="Created" names={preview.created} />
-              <ChangeList title="Updated" names={preview.updated} />
-              <ChangeList title="Deleted" names={preview.deleted} />
+              <ChangeList title={t("admin-config-created")} names={preview.created} />
+              <ChangeList title={t("admin-config-updated")} names={preview.updated} />
+              <ChangeList title={t("admin-config-deleted")} names={preview.deleted} />
               <Field
                 id="password"
-                label="Your current password"
-                description="Importing replaces site configuration; confirm it is you."
+                label={t("admin-account-your-password")}
+                description={t("admin-config-password-description")}
                 errors={form.error("password")}
                 required
               >
@@ -200,7 +202,7 @@ function ImportForm({ maxBytes }: { maxBytes: number }) {
                   disabled={form.processing || form.data.password === ""}
                   onClick={apply}
                 >
-                  Apply import
+                  {t("admin-config-apply")}
                 </Button>
               </div>
             </>
@@ -212,25 +214,26 @@ function ImportForm({ maxBytes }: { maxBytes: number }) {
 }
 
 export default function ConfigIndex({ site_settings, export_available, max_archive_bytes }: ConfigProps) {
+  const t = useT();
   return (
     <>
-      <PageHeader title="Configuration" />
+      <PageHeader title={t("admin-config-title")} actions={<TranslateLink document="system.site" />} />
       <SiteForm site={site_settings} />
       {export_available && (
         <>
           <div className="card" role="region" aria-labelledby="export-heading">
-            <h2 id="export-heading">Export configuration</h2>
-            <p>Download structure and settings as YAML files, to import into another environment.</p>
+            <h2 id="export-heading">{t("admin-config-export")}</h2>
+            <p>{t("admin-config-export-description")}</p>
             <a className="btn" href={CONFIG_EXPORT_URL} download>
-              Download configuration
+              {t("admin-config-download")}
             </a>
           </div>
           <ImportForm maxBytes={max_archive_bytes} />
         </>
       )}
       {!export_available && (
-        <Notice level="info" title="Configuration export">
-          Export and import are not available on this site.
+        <Notice level="info" title={t("admin-config-export-title")}>
+          {t("admin-config-unavailable")}
         </Notice>
       )}
     </>

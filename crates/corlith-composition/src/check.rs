@@ -11,6 +11,7 @@
 
 use std::collections::{BTreeSet, HashSet};
 
+use corlith_core::{Message, Text, msg};
 use corlith_display::tree::{Mark, Run};
 use serde_json::Value;
 
@@ -87,15 +88,44 @@ fn clean_text(text: &str, allow_tab: bool) -> bool {
         .any(|c| c.is_control() && c != '\n' && !(allow_tab && c == '\t'))
 }
 
+/// What is wrong with one piece of inline text. Ordered as the English wording is, which is
+/// the order problems are reported in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum InlineProblem {
+    ControlCharacters,
+    LinkKind,
+    LinkAddress,
+    RunTooLong,
+    TooManyRuns,
+    MarkRepeated,
+    MarkForbidden,
+}
+
+impl InlineProblem {
+    /// The message that names it; its arguments `index` (of the part, from 1) and `kind`
+    /// are added by whoever knows the part.
+    fn message(self) -> Message {
+        match self {
+            Self::ControlCharacters => msg!("composition-part-control"),
+            Self::LinkKind => msg!("composition-part-link-kind"),
+            Self::LinkAddress => msg!("composition-part-link-address"),
+            Self::RunTooLong => msg!("composition-part-run-long"),
+            Self::TooManyRuns => msg!("composition-part-runs-many"),
+            Self::MarkRepeated => msg!("composition-part-mark-repeated"),
+            Self::MarkForbidden => msg!("composition-part-mark-forbidden"),
+        }
+    }
+}
+
 /// Why `href` may not be a run's link under `rules`, if it may not.
-pub fn check_link(href: &str, rules: &InlineRules) -> Option<&'static str> {
+pub fn check_link(href: &str, rules: &InlineRules) -> Option<InlineProblem> {
     if href.is_empty()
         || href.chars().count() > Limits::LINK_CHARS
         || href
             .chars()
             .any(|c| c.is_whitespace() || c.is_control() || invisible(c) || c == '\\')
     {
-        return Some("has a link that is not a valid address");
+        return Some(InlineProblem::LinkAddress);
     }
     let lower = href.to_ascii_lowercase();
     let scheme = if lower.starts_with("https://") {
@@ -108,43 +138,42 @@ pub fn check_link(href: &str, rules: &InlineRules) -> Option<&'static str> {
         None
     };
     match scheme {
-        Some(scheme) if !rules.schemes.contains(scheme) => {
-            Some("has a link of a kind its text format does not allow")
-        }
+        Some(scheme) if !rules.schemes.contains(scheme) => Some(InlineProblem::LinkKind),
         Some("mailto") => {
             let address = &href["mailto:".len()..];
             let valid = address.contains('@') && !address.contains(['/', '<', '>', '"']);
-            (!valid).then_some("has a link that is not a valid address")
+            (!valid).then_some(InlineProblem::LinkAddress)
         }
-        Some(_) => (!corlith_display::registry::is_web_address(href))
-            .then_some("has a link that is not a valid address"),
+        Some(_) => {
+            (!corlith_display::registry::is_web_address(href)).then_some(InlineProblem::LinkAddress)
+        }
         None if href.starts_with('/') && !href.starts_with("//") => {
-            (!rules.relative).then_some("has a link of a kind its text format does not allow")
+            (!rules.relative).then_some(InlineProblem::LinkKind)
         }
-        None => Some("has a link that is not a valid address"),
+        None => Some(InlineProblem::LinkAddress),
     }
 }
 
 /// The problems of one piece of inline text under `rules` (empty when it is fine).
-pub fn inline_problems(runs: &[Run], rules: &InlineRules) -> Vec<&'static str> {
+pub fn inline_problems(runs: &[Run], rules: &InlineRules) -> Vec<InlineProblem> {
     let mut problems = Vec::new();
     if runs.len() > Limits::RUNS {
-        problems.push("has too many pieces of text");
+        problems.push(InlineProblem::TooManyRuns);
     }
     for run in runs {
         if run.text.chars().count() > Limits::RUN_CHARS {
-            problems.push("has a piece of text that is too long");
+            problems.push(InlineProblem::RunTooLong);
         }
         if !clean_text(&run.text, false) {
-            problems.push("contains control characters");
+            problems.push(InlineProblem::ControlCharacters);
         }
         let mut seen = BTreeSet::new();
         for mark in &run.marks {
             if !seen.insert(*mark) {
-                problems.push("repeats a mark");
+                problems.push(InlineProblem::MarkRepeated);
             }
             if !rules.allows(*mark) {
-                problems.push("uses a mark its text format does not allow");
+                problems.push(InlineProblem::MarkForbidden);
             }
         }
         if let Some(problem) = run.link.as_deref().and_then(|href| check_link(href, rules)) {
@@ -158,12 +187,18 @@ pub fn inline_problems(runs: &[Run], rules: &InlineRules) -> Vec<&'static str> {
 
 /// The marks and links of every run of `composition` checked again under `rules` (the
 /// kernel's check of the field's text format): problems keyed by part position.
-pub fn check_links(composition: &Composition, rules: &InlineRules) -> Vec<String> {
+pub fn check_links(composition: &Composition, rules: &InlineRules) -> Vec<Text> {
     let mut out = Vec::new();
     for (index, (part, _)) in composition.walk().into_iter().enumerate() {
         for runs in part.inline() {
             for problem in inline_problems(runs, rules) {
-                out.push(format!("part {} ({}): {problem}", index + 1, part.kind()));
+                out.push(
+                    problem
+                        .message()
+                        .arg("index", index + 1)
+                        .arg("kind", part.kind())
+                        .into(),
+                );
             }
         }
     }
@@ -189,133 +224,132 @@ pub fn check(
     value: &Value,
     settings: &CompositionSettings,
     rules: &InlineRules,
-) -> Result<Composition, Vec<String>> {
+) -> Result<Composition, Vec<Text>> {
     if json_depth_exceeds(value, MAX_JSON_DEPTH) {
-        return Err(vec!["is nested too deeply".to_owned()]);
+        return Err(vec![msg!("composition-too-deep").into()]);
     }
     let bytes = serde_json::to_vec(value)
         .map(|bytes| bytes.len())
         .unwrap_or(usize::MAX);
     if bytes > settings.max_bytes as usize {
-        return Err(vec![format!("is larger than {} bytes", settings.max_bytes)]);
+        return Err(vec![
+            msg!("composition-too-large", max = settings.max_bytes).into(),
+        ]);
     }
     let Some(parts) = value.get("parts").and_then(Value::as_array) else {
-        return Err(vec![
-            "must be an object with the composition's parts as `parts`".to_owned(),
-        ]);
+        return Err(vec![msg!("composition-not-object").into()]);
     };
     // Each top-level part on its own, so the problem can say which one.
     let mut problems = Vec::new();
     for (index, part) in parts.iter().enumerate() {
         if serde_json::from_value::<Part>(part.clone()).is_err() {
-            problems.push(format!(
-                "part {}: is not a valid part (an unknown kind or attribute, or a value of the \
-                 wrong type)",
-                index + 1
-            ));
+            problems.push(msg!("composition-bad-part", index = index + 1).into());
         }
     }
     if !problems.is_empty() {
         return Err(problems);
     }
     let Some(composition) = Composition::from_value(value) else {
-        return Err(vec![
-            "is not a valid composition (an unknown key beside `parts`)".to_owned(),
-        ]);
+        return Err(vec![msg!("composition-unknown-key").into()]);
     };
     let walked = composition.walk();
     if walked.len() > settings.max_parts as usize {
-        return Err(vec![format!("has more than {} parts", settings.max_parts)]);
+        return Err(vec![
+            msg!("composition-too-many-parts", max = settings.max_parts).into(),
+        ]);
     }
     let mut ids = HashSet::new();
     for (index, (part, depth)) in walked.into_iter().enumerate() {
-        let at = format!("part {} ({})", index + 1, part.kind());
-        let mut say = |problem: &str| problems.push(format!("{at}: {problem}"));
+        let mut say = |problem: Message| {
+            problems.push(
+                problem
+                    .arg("index", index + 1)
+                    .arg("kind", part.kind())
+                    .into(),
+            );
+        };
         if depth > settings.max_depth {
-            say(&format!(
-                "is nested deeper than {} levels",
-                settings.max_depth
-            ));
+            say(msg!("composition-part-nested", max = settings.max_depth));
         }
         if !id_ok(part.id()) {
-            say("has an id that is not 1 to 32 lower-case letters, digits, `_` or `-`");
+            say(msg!("composition-part-id-shape"));
         } else if !ids.insert(part.id()) {
-            say("has the same id as another part");
+            say(msg!("composition-part-id-twice"));
         }
         let Some(options) = settings.kind(part.kind()) else {
-            say("is not a kind of part this field offers");
+            say(msg!("composition-part-kind-not-offered"));
             continue;
         };
         for runs in part.inline() {
             for problem in inline_problems(runs, rules) {
-                say(problem);
+                say(problem.message());
             }
         }
         match (part, options) {
             (Part::Heading { level, .. }, KindOptions::Heading(heading)) => {
                 if !heading.levels.contains(level) {
-                    say("has a heading level this field does not offer");
+                    say(msg!("composition-part-heading-level"));
                 }
             }
             (Part::List { items, .. }, KindOptions::List(list)) => {
                 if items.is_empty() || items.len() > usize::from(list.max_items) {
-                    say(&format!("must have 1 to {} items", list.max_items));
+                    say(msg!("composition-part-list-items", max = list.max_items));
                 }
             }
             (Part::Quote { citation, .. }, _) => {
                 if citation.as_deref().is_some_and(|text| !short_ok(text)) {
-                    say("has a citation that is too long or contains control characters");
+                    say(msg!("composition-part-citation"));
                 }
             }
             (Part::Code { text, language, .. }, KindOptions::Code(code)) => {
                 if text.len() > Limits::CODE_BYTES || !clean_text(text, true) {
-                    say("has code that is too long or contains control characters");
+                    say(msg!("composition-part-code"));
                 }
                 if let Some(language) = language
                     && !code.languages.is_empty()
                     && !code.languages.contains(language)
                 {
-                    say("names a language this field does not offer");
+                    say(msg!("composition-part-code-language"));
                 }
             }
             (Part::Image { alt, .. }, _) => {
                 if alt.trim().is_empty() || !short_ok(alt) {
-                    say("needs a short text alternative (1 to 512 characters)");
+                    say(msg!("composition-part-image-alt"));
                 }
             }
             (Part::File { description, .. }, _) => {
                 if description.as_deref().is_some_and(|text| !short_ok(text)) {
-                    say("has a description that is too long or contains control characters");
+                    say(msg!("composition-part-file-description"));
                 }
             }
             (Part::Embed { entity_type, .. }, KindOptions::Embed(embed)) => {
                 if !embed.types.contains(entity_type) {
-                    say("embeds an item of a type this field does not offer");
+                    say(msg!("composition-part-embed-type"));
                 }
             }
             (Part::Table { rows, .. }, KindOptions::Table(table)) => {
                 if rows.is_empty() || rows.len() > usize::from(table.max_rows) {
-                    say(&format!("must have 1 to {} rows", table.max_rows));
+                    say(msg!("composition-part-table-rows", max = table.max_rows));
                 }
                 if rows
                     .iter()
                     .any(|row| row.is_empty() || row.len() > usize::from(table.max_columns))
                 {
-                    say(&format!(
-                        "must have 1 to {} cells in every row",
-                        table.max_columns
+                    say(msg!(
+                        "composition-part-table-cells",
+                        max = table.max_columns
                     ));
                 }
             }
             (Part::Columns { columns, .. }, KindOptions::Columns(options)) => {
                 if columns.len() < 2 || columns.len() > usize::from(options.max) {
-                    say(&format!("must have 2 to {} columns", options.max));
+                    say(msg!("composition-part-columns", max = options.max));
                 }
             }
             (Part::Group { label, .. }, _)
                 if label.as_deref().is_some_and(|text| !short_ok(text)) =>
             {
-                say("has a label that is too long or contains control characters");
+                say(msg!("composition-part-group-label"));
             }
             _ => {}
         }
@@ -339,7 +373,7 @@ mod tests {
         CompositionSettings::parse(&Value::Null).expect("defaults")
     }
 
-    fn problems(value: Value) -> Vec<String> {
+    fn problems(value: Value) -> Vec<Text> {
         check(&value, &defaults(), &InlineRules::all()).expect_err("refused")
     }
 

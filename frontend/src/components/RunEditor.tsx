@@ -1,13 +1,15 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import { linkProblem, plainText, readRuns, renderRuns, replaceRange, select, selectionIn, setLink, sliceRuns, toggleMark } from "../lib/composition";
+import { useT } from "../hooks/useMessages";
+import { messageId } from "../lib/messages";
 import type { CompositionRules, Mark, Run } from "../types/contract";
 import { Button } from "./Button";
 import { TextInput } from "./inputs";
 
-const MARK_BUTTONS: { mark: Mark; label: string; key: string; text: string }[] = [
-  { mark: "strong", label: "Strong", key: "b", text: "B" },
-  { mark: "emphasis", label: "Emphasis", key: "i", text: "I" },
-  { mark: "code", label: "Code", key: "e", text: "</>" },
+const MARK_BUTTONS: { mark: Mark; label: string; key: string; text: string | null }[] = [
+  { mark: "strong", label: messageId("admin-editor-mark-strong"), key: "b", text: messageId("admin-editor-mark-strong-letter") },
+  { mark: "emphasis", label: messageId("admin-editor-mark-emphasis"), key: "i", text: messageId("admin-editor-mark-emphasis-letter") },
+  { mark: "code", label: messageId("admin-editor-mark-code"), key: "e", text: null },
 ];
 
 export interface RunEditorProps {
@@ -36,6 +38,7 @@ export interface RunEditorProps {
  * own formatting commands, and only those the field's text format allows.
  */
 export function RunEditor({ id, label, runs, onChange, rules, onEnter, onBackspaceEmpty, onSlash, announce, placeholder }: RunEditorProps) {
+  const t = useT();
   const ref = useRef<HTMLDivElement>(null);
   const shown = useRef<string | null>(null);
   const [linking, setLinking] = useState<{ start: number; end: number; href: string; problem: string | null } | null>(null);
@@ -92,7 +95,7 @@ export function RunEditor({ id, label, runs, onChange, rules, onEnter, onBackspa
     }
     const range = selectionIn(element);
     if (range === null || range.start === range.end) {
-      announce?.("Select some text first.");
+      announce?.(t("admin-editor-select-text"));
       return;
     }
     apply(toggleMark(runs, range.start, range.end, mark), range.start, range.end);
@@ -105,7 +108,7 @@ export function RunEditor({ id, label, runs, onChange, rules, onEnter, onBackspa
     }
     const range = selectionIn(element);
     if (range === null || range.start === range.end) {
-      announce?.("Select the text to link first.");
+      announce?.(t("admin-editor-select-link-text"));
       return;
     }
     setLinking({ ...range, href: "", problem: null });
@@ -116,7 +119,7 @@ export function RunEditor({ id, label, runs, onChange, rules, onEnter, onBackspa
       return;
     }
     if (href !== null) {
-      const problem = linkProblem(href, rules.links);
+      const problem = linkProblem(href, rules.links, t);
       if (problem !== null) {
         setLinking({ ...linking, href, problem });
         return;
@@ -125,7 +128,7 @@ export function RunEditor({ id, label, runs, onChange, rules, onEnter, onBackspa
     apply(setLink(runs, linking.start, linking.end, href === null ? null : href.trim()), linking.start, linking.end);
     setLinking(null);
     ref.current?.focus();
-    announce?.(href === null ? "Link removed." : "Link added.");
+    announce?.(href === null ? t("admin-editor-link-removed") : t("admin-editor-link-added"));
   };
 
   const insertPlain = (text: string) => {
@@ -190,12 +193,12 @@ export function RunEditor({ id, label, runs, onChange, rules, onEnter, onBackspa
 
   return (
     <div className="composer__inline">
-      <div className="composer__marks" role="toolbar" aria-label={`Text of ${label}`}>
+      <div className="composer__marks" role="toolbar" aria-label={t("admin-editor-text-of", { label })}>
         {MARK_BUTTONS.map(({ mark, label: name, text, key }) => (
           <Button
             key={mark}
             variant="ghost"
-            aria-label={`${name} (Ctrl+${key.toUpperCase()})`}
+            aria-label={t("admin-editor-mark-shortcut", { name: t(name), key: key.toUpperCase() })}
             disabled={!rules.marks[mark]}
             onMouseDown={(event) => {
               // Keep the selection in the text.
@@ -205,19 +208,19 @@ export function RunEditor({ id, label, runs, onChange, rules, onEnter, onBackspa
               markSelection(mark);
             }}
           >
-            {text}
+            {text === null ? "</>" : t(text)}
           </Button>
         ))}
         <Button
           variant="ghost"
-          aria-label="Link (Ctrl+K)"
+          aria-label={t("admin-editor-link-shortcut")}
           disabled={!linksAllowed}
           onMouseDown={(event) => {
             event.preventDefault();
           }}
           onClick={startLink}
         >
-          Link
+          {t("admin-editor-link")}
         </Button>
       </div>
       <div
@@ -252,11 +255,11 @@ export function RunEditor({ id, label, runs, onChange, rules, onEnter, onBackspa
         }}
       />
       {linking !== null && (
-        <div className="composer__link-form" role="group" aria-label="Link address">
+        <div className="composer__link-form" role="group" aria-label={t("admin-editor-link-address")}>
           <TextInput
             id={`${id}-link`}
-            aria-label="Link address"
-            placeholder="https://… or /path"
+            aria-label={t("admin-editor-link-address")}
+            placeholder={t("admin-editor-link-placeholder")}
             value={linking.href}
             onValueChange={(href) => {
               setLinking({ ...linking, href, problem: null });
@@ -277,7 +280,7 @@ export function RunEditor({ id, label, runs, onChange, rules, onEnter, onBackspa
               finishLink(linking.href);
             }}
           >
-            Apply link
+            {t("admin-editor-apply-link")}
           </Button>
           <Button
             variant="ghost"
@@ -285,7 +288,7 @@ export function RunEditor({ id, label, runs, onChange, rules, onEnter, onBackspa
               finishLink(null);
             }}
           >
-            Remove link
+            {t("admin-editor-remove-link")}
           </Button>
           {linking.problem !== null && (
             <p className="field__error" role="alert">

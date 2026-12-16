@@ -21,7 +21,7 @@ use std::net::IpAddr;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use corlith_core::{Error, MachineName, Result, ValidationErrors};
+use corlith_core::{Error, MachineName, Result, ValidationErrors, msg};
 use serde_json::Value;
 
 use crate::capability::HostName;
@@ -51,7 +51,11 @@ impl Manifest {
             .ok_or_else(|| {
                 Error::invalid(
                     "config",
-                    format!("`{key}` is not a setting of plugin `{}`", self.id),
+                    msg!(
+                        "plugin-config-unknown",
+                        key = key,
+                        plugin = self.id.as_str()
+                    ),
                 )
             })?;
         if field.accepts(value) {
@@ -59,7 +63,11 @@ impl Manifest {
         } else {
             Err(Error::invalid(
                 "config",
-                format!("`{key}` must be of type {:?}", field.kind).to_lowercase(),
+                msg!(
+                    "plugin-config-type",
+                    key = key.to_lowercase(),
+                    kind = format!("{:?}", field.kind).to_lowercase()
+                ),
             ))
         }
     }
@@ -106,10 +114,7 @@ pub(crate) async fn check_required(host: &dyn Host, manifest: &Manifest) -> Resu
     }
     let mut errors = ValidationErrors::new();
     for key in missing {
-        errors.add(
-            "config",
-            format!("required setting `{key}` has no valid value"),
-        );
+        errors.add("config", msg!("plugin-config-required", key = key.as_str()));
     }
     errors.into_result()
 }

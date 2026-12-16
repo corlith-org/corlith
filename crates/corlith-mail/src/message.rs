@@ -2,7 +2,7 @@ use std::fmt;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use corlith_core::{Error, Result, ValidationErrors};
+use corlith_core::{Error, Result, ValidationErrors, msg};
 use lettre::message::header::{ContentType, HeaderName, HeaderValue};
 use lettre::message::{Attachment as LettreAttachment, MultiPart, SinglePart};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -141,45 +141,42 @@ impl Email {
         let mut errors = ValidationErrors::new();
         let recipients = self.recipient_count();
         if recipients == 0 {
-            errors.add("to", "at least one recipient is required");
+            errors.add("to", msg!("mail-recipients-none"));
         }
         if recipients > MAX_RECIPIENTS {
-            errors.add("to", format!("at most {MAX_RECIPIENTS} recipients"));
+            errors.add("to", msg!("mail-recipients-many", max = MAX_RECIPIENTS));
         }
         let subject_chars = self.subject.chars().count();
         if self.subject.trim().is_empty() || subject_chars > MAX_SUBJECT_CHARS {
             errors.add(
                 "subject",
-                format!("must be 1 to {MAX_SUBJECT_CHARS} characters"),
+                msg!("mail-subject-length", max = MAX_SUBJECT_CHARS),
             );
         }
         if self.subject.chars().any(is_forbidden) {
-            errors.add(
-                "subject",
-                "must not contain control or line-break characters",
-            );
+            errors.add("subject", msg!("mail-subject-control"));
         }
         if self.subject.chars().any(is_deceptive) || has_encoded_word(&self.subject) {
-            errors.add(
-                "subject",
-                "must not contain invisible formatting characters or encoded words",
-            );
+            errors.add("subject", msg!("mail-subject-deceptive"));
         }
         if self.text.is_none() && self.html.is_none() {
-            errors.add("body", "a text or HTML body is required");
+            errors.add("body", msg!("mail-body-required"));
         }
         for (field, body) in [("text", &self.text), ("html", &self.html)] {
             if let Some(body) = body {
                 if body.len() > MAX_BODY_BYTES {
-                    errors.add(field, format!("must be at most {MAX_BODY_BYTES} bytes"));
+                    errors.add(field, msg!("mail-body-long", max = MAX_BODY_BYTES));
                 }
                 if body.contains('\0') {
-                    errors.add(field, "must not contain NUL characters");
+                    errors.add(field, msg!("mail-body-nul"));
                 }
             }
         }
         if self.attachments.len() > MAX_ATTACHMENTS {
-            errors.add("attachments", format!("at most {MAX_ATTACHMENTS}"));
+            errors.add(
+                "attachments",
+                msg!("mail-attachments-many", max = MAX_ATTACHMENTS),
+            );
         }
         for attachment in &self.attachments {
             let name = &attachment.filename;
@@ -189,42 +186,39 @@ impl Email {
                     .chars()
                     .any(|c| is_forbidden(c) || matches!(c, '/' | '\\' | '"'))
             {
-                errors.add("attachments", "a file name is empty, too long or unsafe");
+                errors.add("attachments", msg!("mail-attachment-name"));
             }
             if ContentType::parse(&attachment.content_type).is_err()
                 || attachment.content_type.chars().any(is_forbidden)
             {
-                errors.add("attachments", "a content type is invalid");
+                errors.add("attachments", msg!("mail-attachment-type"));
             }
         }
         if self.size() > MAX_MESSAGE_BYTES {
             errors.add(
                 "attachments",
-                format!("the message exceeds {MAX_MESSAGE_BYTES} bytes"),
+                msg!("mail-message-long", max = MAX_MESSAGE_BYTES),
             );
         }
         if self.headers.len() > MAX_HEADERS {
-            errors.add("headers", format!("at most {MAX_HEADERS}"));
+            errors.add("headers", msg!("mail-headers-many", max = MAX_HEADERS));
         }
         for (name, value) in &self.headers {
             if !valid_header_name(name) {
-                errors.add(
-                    "headers",
-                    "custom header names must be `X-` followed by letters, digits or `-`",
-                );
+                errors.add("headers", msg!("mail-header-name"));
             }
             if value.len() > MAX_HEADER_VALUE_BYTES
                 || value.chars().any(|c| is_forbidden(c) || is_deceptive(c))
                 || has_encoded_word(value)
             {
-                errors.add(
-                    "headers",
-                    "a header value is too long or contains a control or line-break character",
-                );
+                errors.add("headers", msg!("mail-header-value"));
             }
         }
         if !valid_message_id(&self.message_id) {
-            errors.add("message_id", "must look like <unique@domain>");
+            errors.add(
+                "message_id",
+                msg!("mail-message-id", format = "<unique@domain>"),
+            );
         }
         errors.into_result()
     }

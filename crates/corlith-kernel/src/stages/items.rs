@@ -33,8 +33,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use corlith_auth::Principal;
-use corlith_core::{Error, MachineName, Result};
-use corlith_entity::{Entity, EntityQuery, Restriction, Revision, RevisionMeta};
+use corlith_core::{Error, MachineName, Message, Result, Text, msg};
+use corlith_entity::{Entity, EntityData, EntityQuery, Restriction, Revision, RevisionMeta};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use uuid::Uuid;
@@ -260,7 +260,8 @@ fn same_values(
 }
 
 /// The revisions of `stored`'s pending version that are not part of its current one: the
-/// pending revision and those it was made from, back to the current revision or a live one.
+/// pending revision and those it was made from, back to the current revision or a live one
+/// (every revision but the current one when that walk is longer than [`MAX_WALK`]).
 fn pending_chain(stored: &Entity, revisions: &[Revision]) -> BTreeSet<Uuid> {
     let mut chain = BTreeSet::new();
     let Some(pending) = &stored.pending else {
@@ -269,8 +270,17 @@ fn pending_chain(stored: &Entity, revisions: &[Revision]) -> BTreeSet<Uuid> {
     let by_id: BTreeMap<Uuid, &Revision> = revisions.iter().map(|r| (r.id, r)).collect();
     let mut next = Some(pending.revision_id);
     while let Some(id) = next {
-        if id == stored.revision_id || chain.len() > MAX_WALK || !chain.insert(id) {
+        if id == stored.revision_id || !chain.insert(id) {
             break;
+        }
+        // Past the bound, fail closed: every revision but the current one is hidden
+        // (sixteenth review G13).
+        if chain.len() > MAX_WALK {
+            return revisions
+                .iter()
+                .map(|revision| revision.id)
+                .filter(|id| *id != stored.revision_id)
+                .collect();
         }
         next = by_id
             .get(&id)
@@ -280,17 +290,17 @@ fn pending_chain(stored: &Entity, revisions: &[Revision]) -> BTreeSet<Uuid> {
     chain
 }
 
-fn note_problem(mv: &StageMove, note: &str) -> Option<&'static str> {
+fn note_problem(mv: &StageMove, note: &str) -> Option<Message> {
     if note.chars().count() > MAX_NOTE_CHARS {
-        return Some("is too long");
+        return Some(msg!("kernel-stages-note-too-long"));
     }
     if note
         .chars()
         .any(|c| c.is_control() && c != '\n' && c != '\t')
     {
-        return Some("may not contain control characters");
+        return Some(msg!("kernel-stages-control-characters"));
     }
-    (mv.note_required && note.trim().is_empty()).then_some("is required for this move")
+    (mv.note_required && note.trim().is_empty()).then(|| msg!("kernel-stages-note-required"))
 }
 
 /// Whether `principal` may make `mv` from `from` (permission, the stage it starts from), not
@@ -314,12 +324,10 @@ impl EntityAccess {
             .await
     }
 
-    /// The stage set of `entity`'s content type, if it has one.
+    /// The stage set of `entity`'s content type, if it has one (an item with a pending version
+    /// and no set is an error: [`EntityAccess::staged_item`]).
     pub async fn stage_set_of(&self, entity: &Entity) -> Result<Option<StageSet>> {
-        match self.stages() {
-            Some(stages) => stages.for_bundle(&entity.entity_type, &entity.bundle).await,
-            None => Ok(None),
-        }
+        self.staged_item(entity).await
     }
 
     /// The moves `principal` may make on `stored` now, for `version`.
@@ -401,6 +409,12 @@ impl EntityAccess {
         let Some(set) = self.stage_set_of(stored).await? else {
             return Ok(None);
         };
+        // What is shown of it in the request's language: its labels translated (the decisions
+        // below read names, never labels).
+        let set = match self.stages() {
+            Some(stages) => stages.shown(set).await,
+            None => set,
+        };
         let current = set
             .effective(stored.stage.as_deref(), stored.status)
             .ok_or_else(|| Error::internal("a stored stage set has no starting or live stage"))?;
@@ -471,9 +485,7 @@ impl EntityAccess {
             return Ok((stored.clone(), stored));
         }
         if !self.may_view_unpublished(principal, &stored).await? {
-            return Err(Error::access_denied(
-                "this item has a newer version you may not see",
-            ));
+            return Err(newer_version_hidden());
         }
         let latest = self.entity_service().latest(&stored).await?;
         Ok((stored, latest))
@@ -543,32 +555,32 @@ impl EntityAccess {
     ) -> Result<(&'s StageMove, &'s Stage)> {
         let mv = set
             .move_named(request.name.trim())
-            .ok_or_else(|| Error::invalid("move", "is not one of this item's moves"))?;
+            .ok_or_else(|| Error::invalid("move", msg!("kernel-stages-not-this-items-move")))?;
         let to = set
             .stage(mv.to.as_str())
             .ok_or_else(|| Error::internal("a stored move leads to no stage"))?;
         if !mv.from.contains(&from.name) {
             return Err(Error::invalid(
                 "move",
-                format!(
-                    "\u{201c}{}\u{201d} cannot be made from \u{201c}{}\u{201d}",
-                    mv.label.trim(),
-                    from.label.trim()
+                msg!(
+                    "kernel-stages-cannot-from",
+                    step = mv.label.trim(),
+                    from = from.label.trim()
                 ),
             ));
         }
         if version == Version::Live && to.live {
-            return Err(Error::invalid(
-                "move",
-                "a move into a live stage is made on the latest version",
-            ));
+            return Err(Error::invalid("move", msg!("kernel-stages-live-on-latest")));
         }
         if !principal.can(&move_permission(set.name.as_str(), mv.name.as_str())) {
             return Err(if principal.is_authenticated() {
-                Error::access_denied(format!(
-                    "you may not make the move \u{201c}{}\u{201d}",
-                    mv.label.trim()
-                ))
+                Error::access_denied(
+                    Text::from(msg!(
+                        "kernel-stages-may-not-make-move",
+                        step = mv.label.trim()
+                    ))
+                    .current(),
+                )
             } else {
                 Error::Unauthenticated
             });
@@ -585,13 +597,58 @@ impl EntityAccess {
                     account.is_some_and(|account| authors.contains(&account))
                 });
             if own {
-                return Err(Error::access_denied(format!(
-                    "you changed this version, so someone else must make the move \u{201c}{}\u{201d}",
-                    mv.label.trim()
-                )));
+                return Err(Error::access_denied(
+                    Text::from(msg!(
+                        "kernel-stages-someone-else-moves",
+                        step = mv.label.trim()
+                    ))
+                    .current(),
+                ));
             }
         }
         Ok((mv, to))
+    }
+
+    /// A save no principal makes (a plugin's host write) of stored item `current`, edited at
+    /// `expected` (its row's or its latest revision), to `data`. An item of a staged content
+    /// type whose row is live is not changed: the title and fields of `data` over its latest
+    /// version become a pending version in the set's starting stage, which waits for review
+    /// like any other change (sixteenth review G5). `None` for every other item: the caller
+    /// saves it as usual (the save guard keeps its stage and published state).
+    pub(crate) async fn save_unattended(
+        &self,
+        current: &Entity,
+        expected: Uuid,
+        data: EntityData,
+        meta: RevisionMeta,
+    ) -> Result<Option<Entity>> {
+        let Some(set) = self.staged_item(current).await? else {
+            return Ok(None);
+        };
+        if !current.status {
+            return Ok(None);
+        }
+        let latest_id = current.latest_revision_id();
+        if expected != current.revision_id && expected != latest_id {
+            return Err(Error::conflict(
+                Text::from(msg!("kernel-stages-changed", id = current.id.to_string())).current(),
+            ));
+        }
+        let start = set
+            .stage(set.start.as_str())
+            .ok_or_else(|| Error::internal("a stage set has its starting stage"))?;
+        let mut next = self.entity_service().latest(current).await?.data();
+        next.title = data.title;
+        next.fields = data.fields;
+        next.status = start.live;
+        let write = self.entity_service().save_pending(
+            current.id,
+            latest_id,
+            next,
+            start.name.to_string(),
+            meta,
+        );
+        with_ticket(Some(current.id), start, write).await.map(Some)
     }
 
     /// Save `edit` of item `stored` (loaded for update by `principal`) whose content type uses
@@ -610,15 +667,12 @@ impl EntityAccess {
         log: &str,
     ) -> Result<Entity> {
         if expected_latest != stored.latest_revision_id() {
-            return Err(Error::conflict(format!(
-                "entity {} was changed by someone else",
-                stored.id
-            )));
+            return Err(Error::conflict(
+                Text::from(msg!("kernel-stages-changed", id = stored.id.to_string())).current(),
+            ));
         }
         if stored.pending.is_some() && !self.may_view_unpublished(principal, &stored).await? {
-            return Err(Error::access_denied(
-                "this item has a newer version you may not see",
-            ));
+            return Err(newer_version_hidden());
         }
         let latest = self.entity_service().latest(&stored).await?;
         let bundle = self
@@ -707,7 +761,7 @@ impl EntityAccess {
             .ok_or_else(|| Error::internal("a stored stage set has no starting stage"))?;
         let mut new = new;
         if new.data.status && request.is_none() {
-            return Err(Error::invalid("published", super::NEEDS_A_MOVE));
+            return Err(Error::invalid("published", super::needs_a_move()));
         }
         let (mv, to) = match request {
             None => (None, start),
@@ -785,7 +839,7 @@ impl EntityAccess {
         let set = self
             .stage_set_of(&stored)
             .await?
-            .ok_or_else(|| Error::invalid("move", "this item's content type has no stages"))?;
+            .ok_or_else(|| Error::invalid("move", msg!("kernel-stages-no-stages")))?;
         match version {
             Version::Latest => {
                 let latest = self.entity_service().latest(&stored).await?;
@@ -799,9 +853,9 @@ impl EntityAccess {
             }
             Version::Live => {
                 if expected != stored.revision_id {
-                    return Err(Error::conflict(format!(
-                        "entity {id} was changed by someone else"
-                    )));
+                    return Err(Error::conflict(
+                        Text::from(msg!("kernel-stages-changed", id = id.to_string())).current(),
+                    ));
                 }
                 let from = from_stage(&set, &stored, Version::Live)?;
                 let (mv, to) = self
@@ -971,6 +1025,11 @@ impl EntityAccess {
     }
 }
 
+/// The refusal of a save whose newer version the principal may not see.
+fn newer_version_hidden() -> Error {
+    Error::access_denied(Text::from(msg!("kernel-stages-newer-hidden")).current())
+}
+
 /// The log message of a staged save: the note, else for a move "Moved to <stage>", else `log`.
 fn revision_log(
     log: &str,
@@ -1050,6 +1109,36 @@ mod tests {
         }
     }
 
+    /// G13 (sixteenth review): past the walk's bound, the pending chain fails closed — every
+    /// revision but the current one is hidden, not just the newest thousand.
+    #[test]
+    fn hidden_revisions_fail_closed_on_long_chains() {
+        let current = Uuid::now_v7();
+        let mut revisions = vec![revision(current, None, "published", true, "Live", None)];
+        let mut parent = current;
+        for _ in 0..(MAX_WALK + 2) {
+            let id = Uuid::now_v7();
+            revisions.push(revision(id, Some(parent), "draft", false, "Pending", None));
+            parent = id;
+        }
+        let mut stored: Entity = serde_json::from_value(json!({
+            "id": Uuid::nil(), "entity_type": "content", "bundle": "report", "title": "Live",
+            "status": true, "owner_id": null, "langcode": "en", "fields": {},
+            "revision_id": current, "created_at": chrono::Utc::now(),
+            "updated_at": chrono::Utc::now(), "stage": "published",
+        }))
+        .expect("entity");
+        stored.pending = Some(corlith_entity::Pending {
+            revision_id: parent,
+            stage: "draft".into(),
+        });
+        let hidden = pending_chain(&stored, &revisions);
+        assert_eq!(hidden.len(), revisions.len() - 1);
+        assert!(!hidden.contains(&current));
+        // The first pending revision, the furthest from the newest, is hidden too.
+        assert!(hidden.contains(&revisions[1].id));
+    }
+
     #[test]
     fn empty_values_are_no_change() {
         let stored: Map<String, serde_json::Value> =
@@ -1100,13 +1189,19 @@ mod tests {
         let set = super::super::tests::editorial();
         let retire = set.move_named("retire").expect("retire");
         let submit = set.move_named("submit").expect("submit");
-        assert_eq!(note_problem(retire, " "), Some("is required for this move"));
+        assert_eq!(
+            note_problem(retire, " "),
+            Some(msg!("kernel-stages-note-required"))
+        );
         assert_eq!(note_problem(retire, "why"), None);
         assert_eq!(note_problem(submit, ""), None);
-        assert_eq!(note_problem(submit, &"x".repeat(2001)), Some("is too long"));
+        assert_eq!(
+            note_problem(submit, &"x".repeat(2001)),
+            Some(msg!("kernel-stages-note-too-long"))
+        );
         assert_eq!(
             note_problem(submit, "a\u{1b}b"),
-            Some("may not contain control characters")
+            Some(msg!("kernel-stages-control-characters"))
         );
         assert_eq!(note_problem(submit, "line\nline"), None);
         assert_eq!(Version::parse("live"), Some(Version::Live));

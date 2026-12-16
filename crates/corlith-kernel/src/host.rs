@@ -154,16 +154,32 @@ pub struct KernelHost {
     config: ConfigStore,
     kv: KvStore,
     logs: Arc<LogLimiter>,
+    /// The review stages a write of a live staged item waits in (sixteenth review G5).
+    access: Option<crate::EntityAccess>,
 }
 
 impl KernelHost {
     /// `kv` carries the plugin quota ([`PLUGIN_KV_LIMITS`] unless configured otherwise).
+    /// Without [`with_access`](Self::with_access), a write that would change a live item of a
+    /// staged content type is refused by the save guard instead of waiting for review.
     pub fn new(entities: EntityService, config: ConfigStore, kv: KvStore) -> Arc<Self> {
+        Self::with_access(entities, config, kv, None)
+    }
+
+    /// [`new`](Self::new), with the entity access whose review stages a write of a live
+    /// staged item goes through: its change waits for review as a pending version.
+    pub fn with_access(
+        entities: EntityService,
+        config: ConfigStore,
+        kv: KvStore,
+        access: Option<crate::EntityAccess>,
+    ) -> Arc<Self> {
         Arc::new(Self {
             entities,
             config,
             kv,
             logs: Arc::default(),
+            access,
         })
     }
 
@@ -335,9 +351,23 @@ impl Host for KernelHost {
                 }
                 let data: EntityData = serde_json::from_value(Value::Object(data))
                     .map_err(|error| malformed("entity", error))?;
-                self.entities
-                    .update(current.id, expected, data, Self::meta(plugin))
-                    .await?
+                // A live item of a staged content type: the change waits for review.
+                let held = match &self.access {
+                    Some(access) => {
+                        access
+                            .save_unattended(&current, expected, data.clone(), Self::meta(plugin))
+                            .await?
+                    }
+                    None => None,
+                };
+                match held {
+                    Some(pending) => pending,
+                    None => {
+                        self.entities
+                            .update(current.id, expected, data, Self::meta(plugin))
+                            .await?
+                    }
+                }
             }
             None => {
                 input.insert("entity_type".to_owned(), to_json(entity_type)?);

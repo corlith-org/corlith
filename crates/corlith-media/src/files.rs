@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use corlith_cache::Clock;
-use corlith_core::{Error, MachineName, Result};
+use corlith_core::{Error, MachineName, Result, msg};
 use corlith_db::sea_query::{Asterisk, Cond, Expr, ExprTrait, Func, Order, Query};
 use corlith_db::{Db, Timestamp, Tx, insert_ignore};
 use serde::{Deserialize, Serialize};
@@ -425,17 +425,25 @@ impl FileStore {
             } else {
                 (quotas.user_bytes, quotas.user_files)
             };
-            let whose = if scope == SITE { "the site's" } else { "your" };
+            let site = scope == SITE;
             if max_files.is_some_and(|max| usage.files >= max) {
                 return Err(Error::invalid(
                     "file",
-                    format!("{whose} file quota is used up"),
+                    if site {
+                        msg!("media-quota-files-site")
+                    } else {
+                        msg!("media-quota-files-user")
+                    },
                 ));
             }
             if max_bytes.is_some_and(|max| usage.bytes.saturating_add(record.size) > max) {
                 return Err(Error::invalid(
                     "file",
-                    format!("{whose} storage quota does not have room for this file"),
+                    if site {
+                        msg!("media-quota-bytes-site")
+                    } else {
+                        msg!("media-quota-bytes-user")
+                    },
                 ));
             }
         }

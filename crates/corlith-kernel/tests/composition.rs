@@ -209,7 +209,7 @@ async fn create(
 
 fn errors_of(error: &Error, field: &str) -> Vec<String> {
     match error {
-        Error::Validation(errors) => errors.get(field).to_vec(),
+        Error::Validation(errors) => errors.get(field).iter().map(ToString::to_string).collect(),
         other => panic!("expected validation errors on {field}, got {other:?}"),
     }
 }

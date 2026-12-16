@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use corlith_core::permission::is_valid_permission_id;
-use corlith_core::{Error, MachineName, Permission, Result, ValidationErrors};
+use corlith_core::{Error, MachineName, Permission, Result, ValidationErrors, msg};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -84,7 +84,17 @@ pub struct Manifest {
     /// A theme's declaration (`[theme]`); only, and always, in a theme package.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub theme: Option<corlith_theme::ThemeSpec>,
+    /// Interface catalogues, by language: `catalogues = { fr = "locales/fr.ftl" }`, paths of
+    /// the package's assets. Each is a Fluent catalogue whose message ids start with
+    /// `pkg-<id>-`, checked when the package is read ([`crate::package::Package`]): it
+    /// translates the package's own texts (permission titles and descriptions, a theme's
+    /// setting labels), never Corlith's.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub catalogues: BTreeMap<String, String>,
 }
+
+/// Most catalogues (languages) a package may ship.
+pub const MAX_CATALOGUES: usize = 32;
 
 /// The kinds of package. Both are signed, installed, reviewed, staged, activated and rolled
 /// back by the same [`crate::manager::PluginManager`]; only a plugin runs code.
@@ -263,11 +273,11 @@ impl Manifest {
         if bytes.len() > MAX_MANIFEST_BYTES {
             return Err(Error::invalid(
                 "manifest",
-                format!("plugin.toml exceeds {MAX_MANIFEST_BYTES} bytes"),
+                msg!("plugin-manifest-too-large", max = MAX_MANIFEST_BYTES),
             ));
         }
         let text = std::str::from_utf8(bytes)
-            .map_err(|_| Error::invalid("manifest", "plugin.toml is not UTF-8"))?;
+            .map_err(|_| Error::invalid("manifest", msg!("plugin-manifest-not-utf8")))?;
         let manifest: Self = toml::from_str(text)
             .map_err(|error| Error::invalid("manifest", error.message().to_owned()))?;
         manifest.validate()?;
@@ -294,14 +304,39 @@ impl Manifest {
         self.capabilities.iter().cloned().collect()
     }
 
-    /// Declared permissions in registry form.
+    /// The id of the message translating one of this package's texts:
+    /// `pkg-<id>-<what>-<key>`, the key's dots and underscores written as hyphens
+    /// (`pkg-acme-permission-acme-edit-own` for the title of `acme.edit_own`).
+    pub fn message_id(&self, what: &str, key: &str) -> String {
+        format!(
+            "{}{what}-{}",
+            corlith_i18n::package_prefix(self.id.as_str()),
+            key.replace(['.', '_'], "-")
+        )
+    }
+
+    /// Declared permissions in registry form: their titles and descriptions translated by the
+    /// package's catalogues where they have `pkg-<id>-permission-<permission>` and
+    /// `pkg-<id>-permission-<permission>-description`, as declared otherwise.
     pub fn declared_permissions(&self) -> Vec<Permission> {
         let provider = self.provider();
         self.permissions
             .iter()
             .map(|spec| {
-                let mut permission = Permission::new(&provider, &spec.id, &spec.title)
-                    .description(&spec.description);
+                let title = self.message_id("permission", &spec.id);
+                let description = format!("{title}-description");
+                let mut permission = Permission::new(
+                    &provider,
+                    &spec.id,
+                    corlith_core::Text::translatable(
+                        corlith_core::Message::new(title),
+                        &spec.title,
+                    ),
+                )
+                .description(corlith_core::Text::translatable(
+                    corlith_core::Message::new(description),
+                    &spec.description,
+                ));
                 permission.restricted = spec.restricted;
                 permission
             })
@@ -343,7 +378,7 @@ impl Manifest {
     fn validate(&self) -> Result<()> {
         let mut errors = ValidationErrors::new();
         if self.id.as_str().len() > MAX_ID_LEN {
-            errors.add("id", format!("must be at most {MAX_ID_LEN} characters"));
+            errors.add("id", msg!("plugin-id-too-long", max = MAX_ID_LEN));
         }
         text(&mut errors, "name", &self.name, MAX_SHORT_TEXT, true);
         text(
@@ -359,6 +394,7 @@ impl Manifest {
             errors.add("api_version", message);
         }
         self.validate_dependencies(&mut errors);
+        self.validate_catalogues(&mut errors);
         self.validate_capabilities(&mut errors);
         self.validate_hooks(&mut errors);
         self.validate_permissions(&mut errors);
@@ -379,15 +415,12 @@ impl Manifest {
         match self.kind {
             PackageKind::Plugin => {
                 if self.theme.is_some() {
-                    errors.add(
-                        "theme",
-                        "only a package of `kind = \"theme\"` declares `[theme]`",
-                    );
+                    errors.add("theme", msg!("plugin-theme-only"));
                 }
             }
             PackageKind::Theme => {
                 let Some(theme) = &self.theme else {
-                    errors.add("theme", "a theme package declares `[theme]`");
+                    errors.add("theme", msg!("plugin-theme-needs-spec"));
                     return;
                 };
                 for (field, declared) in [
@@ -400,11 +433,7 @@ impl Manifest {
                     ("security_critical", self.security_critical),
                 ] {
                     if declared {
-                        errors.add(
-                            field,
-                            "a theme package runs no code: it cannot declare capabilities, hooks, \
-                             routes, permissions, settings, dependencies or security_critical",
-                        );
+                        errors.add(field, msg!("plugin-theme-no-code"));
                     }
                 }
                 theme.validate(errors);
@@ -412,14 +441,51 @@ impl Manifest {
         }
     }
 
+    fn validate_catalogues(&self, errors: &mut ValidationErrors) {
+        if self.catalogues.len() > MAX_CATALOGUES {
+            errors.add(
+                "catalogues",
+                msg!("plugin-catalogues-count", max = MAX_CATALOGUES),
+            );
+        }
+        for (language, path) in &self.catalogues {
+            let code_ok = !language.is_empty()
+                && language.len() <= 12
+                && language
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+            if !code_ok {
+                errors.add(
+                    format!("catalogues.{language}"),
+                    msg!("plugin-catalogue-language"),
+                );
+            }
+            let path_ok = path.ends_with(".ftl")
+                && path.len() <= 256
+                && !path.starts_with('/')
+                && !path
+                    .split('/')
+                    .any(|segment| segment.is_empty() || segment == ".." || segment == ".")
+                && path
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'.' | b'_' | b'-'));
+            if !path_ok {
+                errors.add(
+                    format!("catalogues.{language}"),
+                    msg!("plugin-catalogue-path"),
+                );
+            }
+        }
+    }
+
     fn validate_dependencies(&self, errors: &mut ValidationErrors) {
         if self.dependencies.contains_key(&self.id) {
-            errors.add("dependencies", "a package cannot depend on itself");
+            errors.add("dependencies", msg!("plugin-dependency-self"));
         }
         if self.dependencies.len() > MAX_DEPENDENCIES {
             errors.add(
                 "dependencies",
-                format!("at most {MAX_DEPENDENCIES} dependencies"),
+                msg!("plugin-dependencies-count", max = MAX_DEPENDENCIES),
             );
         }
     }
@@ -428,13 +494,19 @@ impl Manifest {
         let mut seen = BTreeSet::new();
         for capability in &self.capabilities {
             if !seen.insert(capability) {
-                errors.add("capabilities", format!("`{capability}` is listed twice"));
+                errors.add(
+                    "capabilities",
+                    msg!(
+                        "plugin-capability-twice",
+                        capability = capability.to_string()
+                    ),
+                );
             }
         }
         if self.capabilities.len() > MAX_ENTRIES {
             errors.add(
                 "capabilities",
-                format!("at most {MAX_ENTRIES} capabilities"),
+                msg!("plugin-capabilities-count", max = MAX_ENTRIES),
             );
         }
     }
@@ -443,25 +515,31 @@ impl Manifest {
         let mut seen = BTreeSet::new();
         for hook in &self.hooks {
             if !is_valid_permission_id(&hook.name) {
-                errors.add("hooks", format!("`{}` is not a valid hook name", hook.name));
+                errors.add(
+                    "hooks",
+                    msg!("plugin-hook-name-invalid", hook = hook.name.as_str()),
+                );
             }
             if !seen.insert(hook.name.as_str()) {
-                errors.add("hooks", format!("`{}` is listed twice", hook.name));
+                errors.add(
+                    "hooks",
+                    msg!("plugin-hook-twice", hook = hook.name.as_str()),
+                );
             }
             if !PRIORITY_RANGE.contains(&hook.priority) {
                 errors.add(
                     "hooks",
-                    format!(
-                        "priority of `{}` must be within {}..={}",
-                        hook.name,
-                        PRIORITY_RANGE.start(),
-                        PRIORITY_RANGE.end()
+                    msg!(
+                        "plugin-hook-priority",
+                        hook = hook.name.as_str(),
+                        min = PRIORITY_RANGE.start().to_string(),
+                        max = PRIORITY_RANGE.end().to_string()
                     ),
                 );
             }
         }
         if self.hooks.len() > MAX_ENTRIES {
-            errors.add("hooks", format!("at most {MAX_ENTRIES} hooks"));
+            errors.add("hooks", msg!("plugin-hooks-count", max = MAX_ENTRIES));
         }
     }
 
@@ -472,16 +550,17 @@ impl Manifest {
             if !permission.id.starts_with(&prefix) || !is_valid_permission_id(&permission.id) {
                 errors.add(
                     "permissions",
-                    format!(
-                        "`{}` must be a valid permission id starting with `{prefix}`",
-                        permission.id
+                    msg!(
+                        "plugin-permission-id",
+                        id = permission.id.as_str(),
+                        prefix = prefix.as_str()
                     ),
                 );
             }
             if !seen.insert(permission.id.as_str()) {
                 errors.add(
                     "permissions",
-                    format!("`{}` is declared twice", permission.id),
+                    msg!("plugin-permission-twice", id = permission.id.as_str()),
                 );
             }
             text(
@@ -500,7 +579,10 @@ impl Manifest {
             );
         }
         if self.permissions.len() > MAX_ENTRIES {
-            errors.add("permissions", format!("at most {MAX_ENTRIES} permissions"));
+            errors.add(
+                "permissions",
+                msg!("plugin-permissions-count", max = MAX_ENTRIES),
+            );
         }
     }
 
@@ -509,38 +591,52 @@ impl Manifest {
         let mut seen = BTreeSet::new();
         for route in &self.routes {
             if let Err(why) = check_route_path(&route.path) {
-                errors.add("routes", format!("path `{}`: {why}", route.path));
+                errors.add(
+                    "routes",
+                    msg!("plugin-route-path", path = route.path.as_str(), why = why),
+                );
             }
             if !seen.insert((route.method, route.path.as_str())) {
                 errors.add(
                     "routes",
-                    format!("`{} {}` is declared twice", route.method, route.path),
+                    msg!(
+                        "plugin-route-twice",
+                        method = route.method.to_string(),
+                        path = route.path.as_str()
+                    ),
                 );
             }
             if route.permission.is_empty() {
                 errors.add(
                     "routes",
-                    format!("`{} {}` must name a permission", route.method, route.path),
+                    msg!(
+                        "plugin-route-needs-permission",
+                        method = route.method.to_string(),
+                        path = route.path.as_str()
+                    ),
                 );
             } else if !is_valid_permission_id(&route.permission) {
                 errors.add(
                     "routes",
-                    format!("`{}` is not a valid permission id", route.permission),
+                    msg!(
+                        "plugin-route-permission-invalid",
+                        id = route.permission.as_str()
+                    ),
                 );
             } else if route.permission.starts_with("plugin.")
                 && !own.contains(route.permission.as_str())
             {
                 errors.add(
                     "routes",
-                    format!(
-                        "`{}` is a plugin permission this plugin does not declare",
-                        route.permission
+                    msg!(
+                        "plugin-route-permission-foreign",
+                        id = route.permission.as_str()
                     ),
                 );
             }
         }
         if self.routes.len() > MAX_ENTRIES {
-            errors.add("routes", format!("at most {MAX_ENTRIES} routes"));
+            errors.add("routes", msg!("plugin-routes-count", max = MAX_ENTRIES));
         }
     }
 
@@ -553,12 +649,15 @@ impl Manifest {
             {
                 errors.add(
                     "config",
-                    format!("default of `{key}` does not match its type"),
+                    msg!("plugin-config-default-type", key = key.as_str()),
                 );
             }
         }
         if self.config.len() > MAX_ENTRIES {
-            errors.add("config", format!("at most {MAX_ENTRIES} config entries"));
+            errors.add(
+                "config",
+                msg!("plugin-config-entries-count", max = MAX_ENTRIES),
+            );
         }
     }
 }
@@ -588,7 +687,7 @@ pub fn kv_namespace(id: &MachineName) -> Result<MachineName> {
     if id.as_str().len() > MAX_ID_LEN {
         return Err(Error::invalid(
             "id",
-            format!("plugin ids are at most {MAX_ID_LEN} characters"),
+            msg!("plugin-id-too-long-for-namespace", max = MAX_ID_LEN),
         ));
     }
     MachineName::new(format!("{KV_NAMESPACE_PREFIX}{id}"))
@@ -601,10 +700,10 @@ pub fn config_prefix(id: &MachineName) -> String {
 
 fn text(errors: &mut ValidationErrors, field: &str, value: &str, max: usize, required: bool) {
     if required && value.trim().is_empty() {
-        errors.add(field, "must not be empty");
+        errors.add(field, msg!("plugin-text-empty"));
     }
     if value.len() > max {
-        errors.add(field, format!("must be at most {max} bytes"));
+        errors.add(field, msg!("plugin-text-too-long", max = max));
     }
     // Control characters (newlines, bidi overrides) could spoof the consent screen.
     if value.chars().any(|c| {
@@ -612,10 +711,7 @@ fn text(errors: &mut ValidationErrors, field: &str, value: &str, max: usize, req
             || ('\u{202a}'..='\u{202e}').contains(&c)
             || ('\u{2066}'..='\u{2069}').contains(&c)
     }) {
-        errors.add(
-            field,
-            "must not contain control or bidirectional-override characters",
-        );
+        errors.add(field, msg!("plugin-text-control"));
     }
 }
 

@@ -8,6 +8,7 @@ use std::collections::BTreeSet;
 use axum::extract::{Path, State};
 use axum::response::Response;
 use corlith_auth::{NewRole, Role, RoleUpdate};
+use corlith_core::msg;
 use corlith_http::session::Session;
 use corlith_http::{HttpError, Inertia, Props};
 use corlith_kernel::governance;
@@ -154,7 +155,7 @@ pub async fn create(
     done(
         &inertia,
         &session,
-        format!("Created role {}.", created.label),
+        msg!("admin-roles-created", label = created.label),
         INDEX,
     )
     .await
@@ -186,7 +187,7 @@ pub async fn update(
     done(
         &inertia,
         &session,
-        format!("Saved role {}.", updated.label),
+        msg!("admin-roles-saved", label = updated.label),
         INDEX,
     )
     .await
@@ -205,7 +206,7 @@ pub async fn delete(
     done(
         &inertia,
         &session,
-        format!("Deleted role {}.", deleted.label),
+        msg!("admin-roles-deleted", label = deleted.label),
         INDEX,
     )
     .await

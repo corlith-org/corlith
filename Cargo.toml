@@ -46,6 +46,7 @@ corlith-composition = { path = "crates/corlith-composition" }
 corlith-theme = { path = "crates/corlith-theme" }
 corlith-listing = { path = "crates/corlith-listing" }
 corlith-search = { path = "crates/corlith-search" }
+corlith-i18n = { path = "crates/corlith-i18n" }
 
 # Shared third-party crates: every crate takes versions from here (`dep.workspace = true`).
 argon2 = "0.6"
@@ -116,6 +117,11 @@ html5ever = "0.40.1"
 pulldown-cmark = { version = "0.13.6", default-features = false, features = ["html"] }
 # A second, independent tree for corlith-text's tests to check sanitised output with.
 markup5ever_rcdom = "0.40.1"
+# Project Fluent: the interface catalogues' parser and the server's formatter (corlith-i18n).
+fluent-bundle = "0.16.0"
+fluent-syntax = "0.12.0"
+intl-memoizer = "0.5.3"
+unic-langid = "0.9.6"
 
 [profile.dev.package."*"]
 opt-level = 1

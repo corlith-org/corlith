@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use axum::extract::{Path, Query, State};
 use axum::response::Response;
 use corlith_auth::{AUTHENTICATED_ROLE, RequestOutcome, SignUp, UserQuery, UserStatus};
+use corlith_core::{Text, msg};
 use corlith_http::session::Session;
 use corlith_http::{HttpError, Inertia, Props};
 use corlith_kernel::governance::{self, UserChange, assignable, grant_refusal};
@@ -166,7 +167,7 @@ pub async fn create(
     done(
         &inertia,
         &session,
-        format!("Created {}.", user.username),
+        msg!("admin-people-created", name = user.username),
         INDEX,
     )
     .await
@@ -188,7 +189,7 @@ pub async fn update(
     done(
         &inertia,
         &session,
-        format!("Saved {}.", user.username),
+        msg!("admin-people-saved", name = user.username),
         INDEX,
     )
     .await
@@ -206,7 +207,7 @@ pub async fn delete(
     done(
         &inertia,
         &session,
-        format!("Deleted {}.", target.username),
+        msg!("admin-people-deleted", name = target.username),
         INDEX,
     )
     .await
@@ -229,10 +230,16 @@ pub async fn permissions(
         .iter()
         .map(|p| {
             // Role name -> why this permission can never be granted to it.
-            let unavailable: BTreeMap<&str, &str> = matrix
+            let unavailable: BTreeMap<&str, String> = matrix
                 .roles
                 .iter()
-                .filter_map(|role| Some((role.name.as_str(), grant_refusal(&role.name, p)?)))
+                .filter_map(|role| {
+                    let refusal = grant_refusal(&role.name, p)?;
+                    Some((
+                        role.name.as_str(),
+                        corlith_core::Text::from(refusal).current(),
+                    ))
+                })
                 .collect();
             json!({
                 "id": p.id, "title": p.title, "description": p.description,
@@ -270,7 +277,13 @@ pub async fn save_permissions(
         &KEEP,
     )
     .await?;
-    done(&inertia, &session, "Permissions saved.", PERMISSIONS).await
+    done(
+        &inertia,
+        &session,
+        msg!("admin-people-permissions-saved"),
+        PERMISSIONS,
+    )
+    .await
 }
 
 /// Send a pending sign-up a fresh verification link, through the same request path as the
@@ -286,13 +299,14 @@ pub async fn resend_verification(
     admin(&principal, USER_ADMINISTER)?;
     let user = ctx.users.get(parse_id(&id)?).await?;
     if user.status != UserStatus::Pending {
-        return Err(
-            corlith_core::Error::conflict("only a pending sign-up has a link to send").into(),
-        );
+        return Err(corlith_core::Error::conflict(
+            Text::from(msg!("admin-people-link-pending-only")).current(),
+        )
+        .into());
     }
     if !ctx.mail.registration_open() {
         return Err(corlith_core::Error::conflict(
-            "public sign-up is closed (accounts.registration), so no verification link is sent",
+            Text::from(msg!("admin-people-link-sign-up-closed")).current(),
         )
         .into());
     }
@@ -310,10 +324,8 @@ pub async fn resend_verification(
     )
     .await?;
     let message = match outcome {
-        RequestOutcome::Throttled { .. } => {
-            "Too many requests for this address or from here: try again later.".to_owned()
-        }
-        _ => format!("A new verification link will be sent to {}.", user.email),
+        RequestOutcome::Throttled { .. } => msg!("admin-people-link-throttled"),
+        _ => msg!("admin-people-link-sent", email = user.email),
     };
     done(&inertia, &session, message, INDEX).await
 }

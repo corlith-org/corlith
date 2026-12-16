@@ -46,8 +46,8 @@ use corlith_auth::{AUTHENTICATED_ROLE, Principal};
 use corlith_cache::{CacheBin, Computed, Tag};
 use corlith_core::settings::TextSettings;
 use corlith_core::{
-    Error, HookBus, MachineName, Permission, PermissionRegistry, Result, Settings,
-    ValidationErrors, handler_fn,
+    Error, HookBus, MachineName, Permission, PermissionRegistry, Result, Settings, Text,
+    ValidationErrors, handler_fn, msg,
 };
 use corlith_entity::{
     Bundle, BundleStore, Cardinality, ConfigSchema, ConfigStore, EntityHook, FORMATTED_TEXT,
@@ -73,17 +73,15 @@ pub const FORMAT_PREFIX: &str = "text.format.";
 /// Audit actions.
 pub const FORMAT_UPDATE: &str = "text.format.update";
 pub const FORMAT_INSTALL: &str = "text.format.install";
-/// Why a limited actor may not make a format more permissive.
-pub const LOOSEN_BY_ADMINS: &str = "Only administrators can let a text format keep more markup \
-     (new elements, attributes, URL schemes or image hosts, larger limits, or markup that is \
-     no longer escaped).";
+/// Why a limited actor may not make a format more permissive, in the request's language.
+pub fn loosen_by_admins() -> String {
+    Text::from(msg!("kernel-text-loosen-by-admins")).current()
+}
 /// Characters of a teaser ([`TextService::teaser`]).
 pub const TEASER_CHARS: usize = 300;
 /// Previews per account: a burst, then one per this many milliseconds.
 pub const PREVIEW_BURST: f64 = 10.0;
 pub const PREVIEW_INTERVAL_MS: f64 = 2_000.0;
-/// The message of a refused preview.
-pub const PREVIEW_THROTTLED: &str = "Too many previews in a short time; wait a moment.";
 /// The bin rendered text is cached in.
 const RENDER_BIN: &str = "text";
 /// Rendered text kept in this process's memory, in bytes of markup (ninth review Z7): a page
@@ -152,13 +150,13 @@ impl Module for TextModule {
 }
 
 fn administer_permission() -> Permission {
-    Permission::new(TEXT_MODULE, TEXT_ADMINISTER, "Administer text formats")
-        .description(
-            "Change what each text format keeps (its filters, elements, attributes, image \
-             hosts and limits) and who may use it, also through configuration import and \
-             export (`text.format.*`). Letting a format keep more needs an administrator.",
-        )
-        .restricted()
+    Permission::new(
+        TEXT_MODULE,
+        TEXT_ADMINISTER,
+        msg!("kernel-text-permission-administer"),
+    )
+    .description(msg!("kernel-text-permission-administer-description"))
+    .restricted()
 }
 
 /// The permission of `format`: restricted unless it keeps nothing beyond basic HTML.
@@ -166,16 +164,13 @@ pub fn format_permission(format: &TextFormat) -> Permission {
     let permission = Permission::new(
         TEXT_MODULE,
         format.permission_name(),
-        format!("Use the text format \u{201c}{}\u{201d}", format.label),
+        msg!("kernel-text-permission-use", label = format.label.clone()),
     );
     if format.policy.within_basic() {
-        permission.description("Write formatted text in this format.")
+        permission.description(msg!("kernel-text-permission-use-description"))
     } else {
         permission
-            .description(
-                "Write formatted text in this format, which keeps more than basic HTML (for \
-                 example images or tables).",
-            )
+            .description(msg!("kernel-text-permission-use-wide-description"))
             .restricted()
     }
 }
@@ -195,7 +190,7 @@ pub fn plan(settings: &Settings) -> Result<()> {
 
 /// Problems with `format` beyond its own validation: images from a host the site does not
 /// allow (`text.image_hosts`).
-fn site_problems(format: &TextFormat, settings: &TextSettings) -> Option<String> {
+fn site_problems(format: &TextFormat, settings: &TextSettings) -> Option<Text> {
     let outside: Vec<&str> = format
         .policy
         .images
@@ -204,12 +199,8 @@ fn site_problems(format: &TextFormat, settings: &TextSettings) -> Option<String>
         .filter(|host| !settings.image_hosts.contains(host))
         .map(String::as_str)
         .collect();
-    (!outside.is_empty()).then(|| {
-        format!(
-            "images from {} are not allowed by this site (text.image_hosts)",
-            outside.join(", ")
-        )
-    })
+    (!outside.is_empty())
+        .then(|| msg!("kernel-text-image-hosts", hosts = outside.join(", ")).into())
 }
 
 // ---------------------------------------------------------------------------------------
@@ -865,18 +856,24 @@ impl TextService {
         let compiled = match self.format(format).await {
             Ok(compiled) => compiled,
             Err(Error::NotFound(_)) => {
-                return Err(Error::invalid("format", "is not a text format"));
+                return Err(Error::invalid("format", msg!("kernel-text-not-a-format")));
             }
             Err(error) => return Err(error),
         };
         if !principal.can(&compiled.permission_name()) {
-            return Err(Error::access_denied(format!(
-                "you may not use the text format \u{201c}{}\u{201d}",
-                compiled.format().label
-            )));
+            return Err(Error::access_denied(
+                Text::from(msg!(
+                    "kernel-text-may-not-use",
+                    label = compiled.format().label.clone()
+                ))
+                .current(),
+            ));
         }
         if !self.inner.previews.admit(account, Instant::now()) {
-            return Err(Error::invalid("value", PREVIEW_THROTTLED));
+            return Err(Error::invalid(
+                "value",
+                msg!("kernel-text-previews-throttled"),
+            ));
         }
         compiled
             .render(value)
@@ -939,7 +936,12 @@ impl TextService {
                     errors.add(
                         key.clone(),
                         if multiple {
-                            format!("item {}: {problem}", index + 1)
+                            msg!(
+                                "kernel-text-item-problem",
+                                item = index + 1,
+                                problem = problem.current()
+                            )
+                            .into()
                         } else {
                             problem
                         },
@@ -957,36 +959,35 @@ impl TextService {
         author: Option<&AuthorKind>,
         text: &FormattedText,
         stored: &[FormattedText],
-    ) -> Option<String> {
+    ) -> Option<Text> {
         // Kept as it was: someone allowed to wrote it.
         if stored.contains(text) {
             return None;
         }
         let Some(format) = table.formats.get(text.format.as_str()) else {
-            return Some(format!("the text format `{}` does not exist", text.format));
+            return Some(msg!("kernel-text-no-format", format = text.format.as_str()).into());
         };
         match author {
             None => {
-                return Some(
-                    "formatted text can only be written by a signed-in author or the site \
-                     itself"
-                        .to_owned(),
-                );
+                return Some(msg!("kernel-text-author").into());
             }
             Some(author) if !may_use(author, format.format()) => {
-                return Some(format!(
-                    "you may not use the text format \u{201c}{}\u{201d}",
-                    format.format().label
-                ));
+                return Some(
+                    msg!(
+                        "kernel-text-format-not-allowed",
+                        label = format.format().label.clone()
+                    )
+                    .into(),
+                );
             }
             Some(_) => {}
         }
         match format.render(&text.value) {
             Ok(_) => None,
-            Err(error) if error.is_input_error() => Some(error.to_string()),
+            Err(error) if error.is_input_error() => Some(error.message().into()),
             Err(error) => {
                 tracing::error!(format = %text.format, %error, "a text format failed while validating");
-                Some("could not be rendered by its text format".to_owned())
+                Some(msg!("kernel-text-render-failed").into())
             }
         }
     }
@@ -1022,7 +1023,7 @@ fn values(value: Option<&Value>) -> Vec<FormattedText> {
 /// sizes, never the text); anything else is the site's.
 fn text_error(field: &str, error: &TextError) -> Error {
     if error.is_input_error() {
-        Error::invalid(field, error.to_string())
+        Error::invalid(field, error.message())
     } else {
         Error::from(error.clone())
     }
@@ -1035,15 +1036,20 @@ fn digest_documents(documents: &BTreeMap<String, Value>) -> Result<String> {
 
 /// The format document `name` (`text.format.<name>`) as a [`TextFormat`]: unknown keys
 /// refused, and its name must be the document's.
-fn parse_document(document: &str, data: &Value) -> std::result::Result<TextFormat, String> {
-    let format: TextFormat = serde_json::from_value(data.clone())
-        .map_err(|error| format!("is not a text format: {error}"))?;
+fn parse_document(document: &str, data: &Value) -> std::result::Result<TextFormat, Text> {
+    let format: TextFormat = serde_json::from_value(data.clone()).map_err(|error| {
+        Text::from(msg!(
+            "kernel-text-not-a-text-format",
+            error = error.to_string()
+        ))
+    })?;
     if document.strip_prefix(FORMAT_PREFIX) != Some(format.name.as_str()) {
-        return Err(format!(
-            "names the format `{}`; the document must be `{}`",
-            format.name,
-            format_document(format.name.as_str())
-        ));
+        return Err(msg!(
+            "kernel-text-document-name",
+            format = format.name.as_str(),
+            document = format_document(format.name.as_str())
+        )
+        .into());
     }
     Ok(format)
 }
@@ -1061,6 +1067,21 @@ impl ConfigSchema for FormatSchema {
         FORMAT_PREFIX
     }
 
+    /// Formats are offered by role, not by bundle: they name none.
+    fn rename_bundle(
+        &self,
+        _name: &str,
+        _data: &Value,
+        _rename: &corlith_entity::BundleRename,
+    ) -> Option<(String, Value)> {
+        None
+    }
+
+    /// A format's label is not translated yet (docs/ROADMAP.md, open items).
+    fn translatable(&self, _name: &str, _data: &Value) -> Vec<corlith_entity::TranslatableText> {
+        Vec::new()
+    }
+
     fn validate(&self, name: &str, data: &Value, _current: Option<&Value>) -> ValidationErrors {
         let mut errors = ValidationErrors::new();
         let problem = parse_document(name, data).and_then(|format| {
@@ -1070,7 +1091,7 @@ impl ConfigSchema for FormatSchema {
             format
                 .compile(&self.filters)
                 .map(|_| ())
-                .map_err(|error| error.to_string())
+                .map_err(|error| Text::from(error.message()))
         });
         if let Err(problem) = problem {
             errors.add("", problem);
@@ -1125,7 +1146,7 @@ pub struct SavedFormat {
 /// Replace the stored format `format.name` with `format` (its label, filters, policy,
 /// limits and marker; the version moves on by one when anything changed) as `actor`, under
 /// the authority gate: `text.administer` is needed, and full authority when the change
-/// widens the format ([`LOOSEN_BY_ADMINS`]). Audited as `text.format.update` with the
+/// widens the format ([`loosen_by_admins`]). Audited as `text.format.update` with the
 /// format before and after and the widening. Errors of the format itself are keyed
 /// `format`.
 pub async fn save_format(
@@ -1141,7 +1162,9 @@ pub async fn save_format(
     let authority = lock.require(actor, TEXT_ADMINISTER).await?;
     let config = ctx.config.on(lock.db());
     let before = match config.get(&document).await? {
-        Some(data) => parse_document(&document, &data).map_err(Error::config)?,
+        Some(data) => {
+            parse_document(&document, &data).map_err(|error| Error::config(error.to_string()))?
+        }
         None => return Err(Error::not_found("text format")),
     };
     let mut after = format;
@@ -1157,10 +1180,10 @@ pub async fn save_format(
     after.version = before.version.saturating_add(1);
     after
         .compile(&ctx.text.inner.filters)
-        .map_err(|error| Error::invalid("format", error.to_string()))?;
+        .map_err(|error| Error::invalid("format", error.message()))?;
     let widening = after.widening(&before);
     if !widening.is_empty() && authority != Authority::Full {
-        return Err(Error::access_denied(LOOSEN_BY_ADMINS));
+        return Err(Error::access_denied(loosen_by_admins()));
     }
     config
         .set(
@@ -1209,7 +1232,7 @@ pub(crate) async fn after_change(ctx: &AppContext, documents: &[String]) {
 /// A configuration import's text formats (see [`crate::config_transfer`]): a document that
 /// widens the stored format of its name, or adds a format that keeps more than plain text
 /// (any filter, policy or limit beyond [`TextFormat::plain`]), needs full authority
-/// ([`LOOSEN_BY_ADMINS`]), as [`save_format`] does.
+/// ([`loosen_by_admins`]), as [`save_format`] does.
 pub(crate) fn check_import(
     authority: &Authority,
     documents: &BTreeMap<String, Value>,
@@ -1235,7 +1258,14 @@ pub(crate) fn check_import(
             None => !after.widening(&TextFormat::plain()?).is_empty(),
         };
         if wider {
-            return Err(Error::access_denied(format!("{name}: {LOOSEN_BY_ADMINS}")));
+            return Err(Error::access_denied(
+                Text::from(msg!(
+                    "kernel-problem-at",
+                    key = name.as_str(),
+                    problem = loosen_by_admins()
+                ))
+                .current(),
+            ));
         }
     }
     Ok(())

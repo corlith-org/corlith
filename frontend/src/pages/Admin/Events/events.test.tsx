@@ -38,6 +38,7 @@ describe("Admin/Events/Index", () => {
     const { container } = renderPage(EventsIndex, props());
     expect(document.title).toBe("Events");
     expect(screen.getByRole("link", { name: "audit log" })).toHaveAttribute("href", "/admin/audit");
+    expect(screen.getByText(/the audit log is the security record/)).toBeInTheDocument();
     const table = within(screen.getByRole("table", { name: "Events" }));
     expect(table.getByText("job.dead")).toBeInTheDocument();
     expect(table.getByText("error")).toBeInTheDocument();

@@ -247,3 +247,75 @@ async fn a_password_change_through_the_gate_sends_the_notice_only_where_mail_is_
         .expect("runs");
     assert_eq!(transport.sent().len(), 1);
 }
+
+#[corlith_db::test]
+async fn account_mail_follows_the_language_of_the_request_that_caused_it(db: Db) {
+    let transport = MemoryTransport::new();
+    let app = AppBuilder::testing(db)
+        .mail_transport(Arc::new(transport.clone()))
+        .build()
+        .await
+        .expect("builds");
+    let ctx = app.context();
+    let user = alice(ctx).await;
+    let french = ctx.interface.built("fr", false).await.expect("builds");
+    corlith_i18n::within(french.messages.clone(), async {
+        governance::set_password(
+            ctx,
+            &Actor::system(),
+            user.id,
+            "yet another good passphrase 2",
+        )
+        .await
+        .expect("changed");
+        ctx.mail
+            .two_step_changed(
+                &user,
+                corlith_core::msg!("kernel-two-step-change-new-codes"),
+                None,
+            )
+            .await;
+    })
+    .await;
+    // A request in no language (English) is mailed in English.
+    ctx.mail
+        .two_step_changed(
+            &user,
+            corlith_core::msg!("kernel-two-step-change-new-codes"),
+            None,
+        )
+        .await;
+    InlineRunner::new(ctx.jobs.jobs().clone())
+        .run_due()
+        .await
+        .expect("runs");
+    let mails = transport.sent();
+    assert_eq!(mails.len(), 3);
+    let by_subject = |part: &str| mails.iter().find(|mail| mail.subject.contains(part));
+    let changed = by_subject("a été modifié").expect("the password notice is in French");
+    assert!(
+        changed
+            .text
+            .as_deref()
+            .unwrap_or_default()
+            .contains("Bonjour")
+    );
+    let two_step = by_subject("Connexion en deux étapes").expect("the two-step notice is French");
+    assert!(
+        two_step
+            .text
+            .as_deref()
+            .unwrap_or_default()
+            .contains("De nouveaux codes de récupération ont été créés"),
+        "{:?}",
+        two_step.text
+    );
+    let english = by_subject("Two-step sign-in on").expect("the English one");
+    assert!(
+        english
+            .text
+            .as_deref()
+            .unwrap_or_default()
+            .contains("New recovery codes were made for your account")
+    );
+}

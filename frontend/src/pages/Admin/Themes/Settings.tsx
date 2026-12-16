@@ -5,44 +5,33 @@ import { CheckboxField, Field, FieldErrors } from "../../../components/Field";
 import { Select, TextInput } from "../../../components/inputs";
 import { PageHeader } from "../../../components/PageHeader";
 import { useAppForm } from "../../../hooks/useAppForm";
+import { useT, type Translate } from "../../../hooks/useMessages";
+import { messageId } from "../../../lib/messages";
 import { themeAdminUrl } from "../../../lib/routes";
 import { contrast, isColour } from "../../../lib/theme";
 import type { ThemeSettingsPayload, ThemeSettingsProps } from "../../../types/contract";
 
-/** User-visible text of the page, in one place. */
-export const SETTINGS_TEXT = {
-  title: (id: string) => `Settings of ${id}`,
-  description: "Colours and fonts are checked when you save: text that would be hard to read (below WCAG AA contrast) is refused.",
-  back: "Back to themes",
-  colours: "Colours",
-  fonts: "Fonts",
-  options: "Options",
-  logo: "Logo",
-  noLogo: "No logo",
-  logoHelp: "A public image of the media library, shown beside the site's name.",
-  contrast: "Contrast",
-  pair: (foreground: string, background: string) => `${TOKEN_LABELS[foreground] ?? foreground} on ${TOKEN_LABELS[background] ?? background}`,
-  ratio: (ratio: number | null) => (ratio === null ? "not a colour" : `${ratio.toFixed(2)}:1`),
-  tooLow: "too low",
-  enough: "enough",
-  save: "Save settings",
-  defaultValue: (value: string) => `Default: ${value}`,
+/** Messages of the design tokens' labels. */
+const TOKEN_LABELS: Record<string, string> = {
+  text: messageId("admin-themes-token-text"),
+  muted: messageId("admin-themes-token-muted"),
+  background: messageId("admin-themes-token-background"),
+  surface: messageId("admin-themes-token-surface"),
+  accent: messageId("admin-themes-token-accent"),
+  accent_text: messageId("admin-themes-token-accent-text"),
+  link: messageId("admin-themes-token-link"),
+  body_font: messageId("admin-themes-token-body-font"),
+  heading_font: messageId("admin-themes-token-heading-font"),
 };
 
-/** Labels of the design tokens. */
-export const TOKEN_LABELS: Record<string, string> = {
-  text: "Text",
-  muted: "Secondary text",
-  background: "Background",
-  surface: "Surfaces",
-  accent: "Accent",
-  accent_text: "Text on the accent",
-  link: "Links",
-  body_font: "Body text",
-  heading_font: "Headings",
-};
+/** The label of design token `name` (its machine name when it has none). */
+function tokenLabel(name: string, t: Translate): string {
+  const id = TOKEN_LABELS[name];
+  return id === undefined ? name : t(id);
+}
 
 export default function ThemeSettings({ package: theme, tokens, fonts, options, pairs, minimum_contrast, logo, images }: ThemeSettingsProps) {
+  const t = useT();
   const form = useAppForm<ThemeSettingsPayload>({
     tokens: Object.fromEntries(tokens.map((token) => [token.name, token.value])),
     options: Object.fromEntries(options.map((option) => [option.name, option.value])),
@@ -62,20 +51,20 @@ export default function ThemeSettings({ package: theme, tokens, fonts, options, 
   const fontTokens = tokens.filter((token) => token.kind === "font");
   return (
     <>
-      <PageHeader title={SETTINGS_TEXT.title(theme.id)} description={SETTINGS_TEXT.description} />
+      <PageHeader title={t("admin-themes-settings-title", { id: theme.id })} description={t("admin-themes-settings-description")} />
       <p>
-        <Link href={themeAdminUrl()}>{SETTINGS_TEXT.back}</Link>
+        <Link href={themeAdminUrl()}>{t("admin-themes-settings-back")}</Link>
       </p>
       <form className="form card" onSubmit={onSubmit}>
-        <h2>{SETTINGS_TEXT.colours}</h2>
+        <h2>{t("admin-themes-colours")}</h2>
         {colours.map((token) => {
           const value = form.data.tokens[token.name] ?? token.value;
           return (
             <Field
               key={token.name}
               id={`token-${token.name}`}
-              label={TOKEN_LABELS[token.name] ?? token.name}
-              description={SETTINGS_TEXT.defaultValue(token.default)}
+              label={tokenLabel(token.name, t)}
+              description={t("admin-themes-default", { value: token.default })}
               errors={form.error(`tokens.${token.name}`)}
             >
               {(control) => (
@@ -102,7 +91,7 @@ export default function ThemeSettings({ package: theme, tokens, fonts, options, 
             </Field>
           );
         })}
-        <h3>{SETTINGS_TEXT.contrast}</h3>
+        <h3>{t("admin-themes-contrast")}</h3>
         <FieldErrors id="tokens-error" errors={form.error("tokens")} />
         <ul className="contrast-list">
           {pairs.map((pair) => {
@@ -110,14 +99,15 @@ export default function ThemeSettings({ package: theme, tokens, fonts, options, 
             const low = ratio === null || ratio < minimum_contrast;
             return (
               <li key={`${pair.foreground}-${pair.background}`} className={low ? "text-danger" : undefined}>
-                {SETTINGS_TEXT.pair(pair.foreground, pair.background)}: {SETTINGS_TEXT.ratio(ratio)} ({low ? SETTINGS_TEXT.tooLow : SETTINGS_TEXT.enough})
+                {t("admin-themes-pair", { foreground: tokenLabel(pair.foreground, t), background: tokenLabel(pair.background, t) })}:{" "}
+                {ratio === null ? t("admin-themes-ratio-none") : `${ratio.toFixed(2)}:1`} ({low ? t("admin-themes-too-low") : t("admin-themes-enough")})
               </li>
             );
           })}
         </ul>
-        <h2>{SETTINGS_TEXT.fonts}</h2>
+        <h2>{t("admin-themes-fonts")}</h2>
         {fontTokens.map((token) => (
-          <Field key={token.name} id={`token-${token.name}`} label={TOKEN_LABELS[token.name] ?? token.name} errors={form.error(`tokens.${token.name}`)}>
+          <Field key={token.name} id={`token-${token.name}`} label={tokenLabel(token.name, t)} errors={form.error(`tokens.${token.name}`)}>
             {(control) => (
               <Select
                 {...control}
@@ -130,7 +120,7 @@ export default function ThemeSettings({ package: theme, tokens, fonts, options, 
             )}
           </Field>
         ))}
-        {options.length > 0 && <h2>{SETTINGS_TEXT.options}</h2>}
+        {options.length > 0 && <h2>{t("admin-themes-options")}</h2>}
         {options.map((option) =>
           option.kind === "boolean" ? (
             <CheckboxField
@@ -159,13 +149,13 @@ export default function ThemeSettings({ package: theme, tokens, fonts, options, 
             </Field>
           ),
         )}
-        <h2>{SETTINGS_TEXT.logo}</h2>
-        <Field id="logo" label={SETTINGS_TEXT.logo} description={SETTINGS_TEXT.logoHelp} errors={form.error("logo")}>
+        <h2>{t("admin-themes-logo")}</h2>
+        <Field id="logo" label={t("admin-themes-logo")} description={t("admin-themes-logo-help")} errors={form.error("logo")}>
           {(control) => (
             <Select
               {...control}
               value={form.data.logo ?? ""}
-              placeholder={SETTINGS_TEXT.noLogo}
+              placeholder={t("admin-themes-no-logo")}
               options={images.map((image) => ({ value: image.id, label: image.filename }))}
               onValueChange={(next) => {
                 form.set("logo", next === "" ? null : next);
@@ -175,7 +165,7 @@ export default function ThemeSettings({ package: theme, tokens, fonts, options, 
         </Field>
         <div className="form__actions">
           <Button type="submit" variant="primary" disabled={form.processing}>
-            {SETTINGS_TEXT.save}
+            {t("admin-plugins-settings-save")}
           </Button>
         </div>
       </form>

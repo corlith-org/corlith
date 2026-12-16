@@ -1,5 +1,6 @@
 import { useSyncExternalStore, type ReactNode } from "react";
 import { cx } from "../lib/cx";
+import { useMessages, useT } from "../hooks/useMessages";
 import { formatDate, formatDateTime, formatDateTimeUtc, formatDateUtc, formatRelative } from "../lib/format";
 
 export type Tone = "neutral" | "success" | "info" | "warning" | "danger";
@@ -11,7 +12,8 @@ export function Badge({ tone = "neutral", children }: { tone?: Tone; children: R
 
 /** Published / unpublished status of an entity. */
 export function PublishedBadge({ published }: { published: boolean }) {
-  return <Badge tone={published ? "success" : "neutral"}>{published ? "Published" : "Unpublished"}</Badge>;
+  const t = useT();
+  return <Badge tone={published ? "success" : "neutral"}>{published ? t("common-published") : t("common-unpublished")}</Badge>;
 }
 
 const subscribeNever = () => () => undefined;
@@ -30,18 +32,19 @@ export function useHydrated(): boolean {
 
 /**
  * A `<time>` element showing a local, human-readable timestamp (`style`: date and time, the
- * date only, or relative to now). Server-rendered markup shows UTC (identical on both sides, so
+ * date only, or relative to now), in the page's language. Server-rendered markup shows UTC (identical on both sides, so
  * hydration matches) and switches to local (or relative) time once hydrated.
  */
 export function Time({ value, style = "date_time" }: { value: string; style?: "date" | "date_time" | "relative" }) {
   const hydrated = useHydrated();
+  const { lang } = useMessages();
   let text: string;
   if (style === "date") {
-    text = hydrated ? formatDate(value) : formatDateUtc(value);
+    text = hydrated ? formatDate(value, lang) : formatDateUtc(value, lang);
   } else if (style === "relative" && hydrated) {
-    text = formatRelative(value);
+    text = formatRelative(value, new Date(), lang);
   } else {
-    text = hydrated ? formatDateTime(value) : formatDateTimeUtc(value);
+    text = hydrated ? formatDateTime(value, lang) : formatDateTimeUtc(value, lang);
   }
   return <time dateTime={value}>{text}</time>;
 }

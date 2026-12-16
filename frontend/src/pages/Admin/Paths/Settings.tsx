@@ -5,18 +5,21 @@ import { Select, TextArea } from "../../../components/inputs";
 import { PageHeader } from "../../../components/PageHeader";
 import { PathsNav } from "../../../components/PathsNav";
 import { useAppForm } from "../../../hooks/useAppForm";
+import { useT } from "../../../hooks/useMessages";
+import { messageId } from "../../../lib/messages";
 import { PATHS_SETTINGS_URL } from "../../../lib/routes";
 import type { PathsSettingsProps } from "../../../types/contract";
 
 type SettingsPayload = PathsSettingsProps["settings"];
 
 const CASES = [
-  { value: "redirect", label: "Redirect to the stored spelling" },
-  { value: "not_found", label: "Answer not found" },
+  { value: "redirect", label: messageId("admin-paths-case-redirect") },
+  { value: "not_found", label: messageId("admin-paths-case-not-found") },
 ];
 
 /** Address cleaning, the sitemap and robots.txt. */
 export default function PathsSettings({ settings, default_robots, sitemap_url, robots_url }: PathsSettingsProps) {
+  const t = useT();
   const form = useAppForm<SettingsPayload>(settings);
   const onSubmit = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -24,12 +27,12 @@ export default function PathsSettings({ settings, default_robots, sitemap_url, r
   };
   return (
     <>
-      <PageHeader title="Address settings" description="How addresses are written, and what search engines are told." />
+      <PageHeader title={t("admin-paths-settings-title")} description={t("admin-paths-settings-description")} />
       <PathsNav current={PATHS_SETTINGS_URL} />
       <form className="form" onSubmit={onSubmit}>
         <CheckboxField
           id="settings-transliterate"
-          label="Turn accented and non-Latin letters into plain ones in generated addresses"
+          label={t("admin-paths-transliterate")}
           checked={form.data.transliterate}
           errors={form.error("transliterate")}
           onCheckedChange={(value) => {
@@ -38,15 +41,15 @@ export default function PathsSettings({ settings, default_robots, sitemap_url, r
         />
         <Field
           id="settings-case"
-          label="An address in the wrong letter case"
-          description="What a visitor gets who types an address with different upper and lower case letters than the stored one."
+          label={t("admin-paths-case")}
+          description={t("admin-paths-case-help")}
           errors={form.error("case")}
         >
           {(control) => (
             <Select
               {...control}
               value={form.data.case}
-              options={CASES}
+              options={CASES.map((option) => ({ value: option.value, label: t(option.label) }))}
               onValueChange={(value) => {
                 form.set("case", value === "not_found" ? "not_found" : "redirect");
               }}
@@ -55,15 +58,15 @@ export default function PathsSettings({ settings, default_robots, sitemap_url, r
         </Field>
         <CheckboxField
           id="settings-sitemap"
-          label="Publish a sitemap"
-          description="Lists the front page and every item a visitor who is not signed in may view, except those hidden from search engines."
+          label={t("admin-paths-sitemap")}
+          description={t("admin-paths-sitemap-help")}
           checked={form.data.sitemap}
           errors={form.error("sitemap")}
           onCheckedChange={(value) => {
             form.set("sitemap", value);
           }}
         />
-        <Field id="settings-robots" label="robots.txt" errors={form.error("robots")}>
+        <Field id="settings-robots" label={t("admin-paths-robots")} errors={form.error("robots")}>
           {(control) => (
             <TextArea
               {...control}
@@ -81,15 +84,15 @@ export default function PathsSettings({ settings, default_robots, sitemap_url, r
               form.set("robots", default_robots);
             }}
           >
-            Restore the default robots.txt
+            {t("admin-paths-robots-restore")}
           </Button>
         </div>
         <p>
-          View <a href={sitemap_url}>the sitemap</a> and <a href={robots_url}>robots.txt</a> as visitors and search engines see them.
+          {t("admin-paths-view")} <a href={sitemap_url}>{t("admin-paths-the-sitemap")}</a> {t("admin-paths-and")} <a href={robots_url}>{t("admin-paths-robots")}</a> {t("admin-paths-as-seen")}
         </p>
         <div className="form__actions">
           <Button type="submit" variant="primary" disabled={form.processing}>
-            Save
+            {t("common-save")}
           </Button>
         </div>
       </form>

@@ -1,0 +1,237 @@
+### Status: unreviewed machine translation.
+### Tableau de bord et pages d’exploitation du site : configuration, caches, tâches de fond, courrier,
+### événements, journal d’audit et langues.
+
+## Tableau de bord.
+admin-dashboard-title = Tableau de bord
+admin-dashboard-warning = Avertissement de configuration
+admin-dashboard-glance = En un coup d’œil
+admin-dashboard-content = Contenus
+admin-dashboard-users = Utilisateurs
+admin-dashboard-plugins = Extensions
+admin-dashboard-recent = Modifiés récemment
+admin-dashboard-recent-caption = Contenus modifiés récemment
+admin-dashboard-empty = Aucun contenu pour l’instant.
+admin-dashboard-updated = Modifié
+
+## Configuration.
+admin-config-title = Configuration
+admin-config-site-name = Nom du site
+admin-config-front-page = Type de contenu de la page d’accueil
+admin-config-front-page-description = Nom technique du type dont les éléments publiés sont listés sur la page d’accueil.
+admin-config-save = Enregistrer la configuration
+admin-config-count = ({ NUMBER($count, useGrouping: "false") })
+admin-config-import = Importer la configuration
+admin-config-import-description = Un import rend la configuration de ce site identique à l’archive : les documents qui en sont absents sont supprimés. Prévisualisez d’abord les changements ; rien ne change tant que vous ne les appliquez pas.
+admin-config-archive = Archive de configuration
+admin-config-archive-description = Un fichier .tar.gz exporté depuis un site, de { $size } au plus.
+admin-config-preview = Prévisualiser l’import
+admin-config-changes = Changements
+admin-config-no-changes = Rien ne changerait : la configuration correspond déjà à cette archive.
+admin-config-created = Créés
+admin-config-updated = Modifiés
+admin-config-deleted = Supprimés
+admin-config-password-description = L’import remplace la configuration du site ; confirmez que c’est bien vous.
+admin-config-apply = Appliquer l’import
+admin-config-export = Exporter la configuration
+admin-config-export-description = Téléchargez la structure et les réglages sous forme de fichiers YAML, à importer dans un autre environnement.
+admin-config-download = Télécharger la configuration
+admin-config-export-title = Export de la configuration
+admin-config-unavailable = L’export et l’import ne sont pas disponibles sur ce site.
+
+## Caches.
+admin-caches-backend-none = Rien n’est mis en cache
+admin-caches-backend-memory = Mémoire de ce serveur uniquement
+admin-caches-backend-database = La base de données partagée
+admin-caches-backend-chain = La mémoire devant la base de données partagée
+admin-caches-title = Caches
+admin-caches-description = Les pages des visiteurs non connectés sont conservées jusqu’à ce que le contenu ou les permissions dont elles dépendent changent.
+admin-caches-clear = Vider les caches
+admin-caches-clear-title = Vider tous les caches ?
+admin-caches-clear-message = Chaque page et valeur en cache est supprimée sur tous les serveurs. Le site est plus lent jusqu’à ce que les caches se remplissent de nouveau.
+admin-caches-pending-title = Des invalidations du cache sont en attente
+admin-caches-pending-full = Une invalidation complète a échoué et sera retentée. D’ici là, rien n’est servi depuis le cache.
+admin-caches-pending-some = { NUMBER($count, useGrouping: "false") } invalidation(s) ont échoué et seront retentées. D’ici là, rien n’est servi depuis le cache.
+admin-caches-storage = Stockage
+admin-caches-public = Pages publiques
+admin-caches-ttl = En cache pendant { NUMBER($seconds, useGrouping: "false") } secondes au plus
+admin-caches-not-cached = Non mises en cache
+admin-caches-browsers = Navigateurs et proxys
+admin-caches-always-ask = Toujours redemander à ce serveur
+admin-caches-reuse = Peuvent réutiliser une page pendant { NUMBER($seconds, useGrouping: "false") } secondes (privé)
+admin-caches-hits = Pages servies depuis le cache
+admin-caches-misses = Pages générées et mises en cache
+admin-caches-bypassed = Pages générées sans le cache
+
+## Tâches de fond.
+admin-jobs-state-pending = en attente
+admin-jobs-state-running = en cours
+admin-jobs-state-succeeded = réussies
+admin-jobs-state-dead = mortes
+admin-jobs-state-cancelled = annulées
+admin-jobs-title = Tâches de fond
+admin-jobs-metrics = Ce serveur : { NUMBER($succeeded, useGrouping: "false") } réussies, { NUMBER($retried, useGrouping: "false") } retentées, { NUMBER($dead, useGrouping: "false") } mortes, { NUMBER($fired, useGrouping: "false") } exécutions planifiées depuis son démarrage.
+admin-jobs-queues = Files
+admin-jobs-jobs = Tâches
+admin-jobs-counts-caption = Tâches par file et par état
+admin-jobs-queue = File
+admin-jobs-state = État
+admin-jobs-every-queue = Toutes les files
+admin-jobs-every-state = Tous les états
+admin-jobs-job-type = Type de tâche
+admin-jobs-reset = Réinitialiser
+admin-jobs-filter-label = Filtrer les tâches
+admin-jobs-no-match = Aucune tâche ne correspond à ces filtres.
+admin-jobs-empty = Aucune tâche pour l’instant.
+admin-jobs-created = Créée
+admin-jobs-attempts = Tentatives
+admin-jobs-details = Détails
+admin-jobs-erased = effacée à la fin de la tâche
+admin-jobs-from = Depuis
+admin-jobs-payload = , charge utile de { NUMBER($bytes, useGrouping: "false") } octets (jamais affichée).
+admin-jobs-retry = Réessayer
+admin-jobs-retry-label = Réessayer la tâche { $type }
+admin-jobs-cancel-confirm = Annuler la tâche
+admin-jobs-cancel-label = Annuler la tâche { $type }
+admin-jobs-cancel-title = Annuler cette tâche ?
+admin-jobs-cancel-running = La tâche est en cours : son exécutant reçoit la demande de l’arrêter.
+admin-jobs-cancel-pending = La tâche ne sera pas exécutée.
+admin-jobs-schedules = Planifications
+admin-jobs-no-schedules = Aucune planification.
+admin-jobs-schedule = Planification
+admin-jobs-timing = Fréquence
+admin-jobs-next-run = Prochaine exécution
+admin-jobs-last-run = Dernière exécution
+admin-jobs-never = Jamais
+admin-jobs-active = Active
+admin-jobs-not-registered = Non enregistrée
+admin-jobs-purge-heading = Supprimer les tâches terminées
+admin-jobs-purge-option = Tâches { $state }
+admin-jobs-purge-hours = Terminées depuis au moins (heures)
+admin-jobs-purge-queue = Seulement dans la file
+admin-jobs-purge-button = Supprimer…
+admin-jobs-purge-label = Supprimer les tâches choisies
+admin-jobs-purge-title = Supprimer les tâches { $state } ?
+admin-jobs-purge-message = Chaque tâche { $state } terminée depuis au moins { NUMBER($hours, useGrouping: "false") } heure(s) est supprimée définitivement.
+admin-jobs-purge-message-queue = Chaque tâche { $state } de la file { $queue } terminée depuis au moins { NUMBER($hours, useGrouping: "false") } heure(s) est supprimée définitivement.
+
+## Courrier.
+admin-mail-transport-smtp = SMTP
+admin-mail-transport-log = Journal uniquement (rien n’est envoyé)
+admin-mail-transport-custom = Fourni par l’application
+admin-mail-stop = Arrêter le courrier vers une adresse
+admin-mail-stop-address = Adresse vers laquelle arrêter le courrier
+admin-mail-suppress = Supprimer
+admin-mail-title = Courrier
+admin-mail-description = Le courrier des comptes (liens d’inscription, réinitialisations de mot de passe et avis) quitte le site par ce transport.
+admin-mail-off-title = Le courrier n’est pas envoyé
+admin-mail-off-before = Le transport « log » écrit seulement les messages dans le journal ; l’inscription et la réinitialisation du mot de passe sont donc désactivées. Réglez
+admin-mail-off-to = sur
+admin-mail-off-after = pour envoyer du courrier.
+admin-mail-transport = Transport
+admin-mail-server = Serveur
+admin-mail-from = Expéditeur
+admin-mail-signup = Inscription publique
+admin-mail-open = Ouverte
+admin-mail-closed = Fermée
+admin-mail-reset = Réinitialisation du mot de passe
+admin-mail-waiting = En attente d’envoi
+admin-mail-failed = Échecs définitifs
+admin-mail-jobs-link = Afficher sur la page des tâches
+admin-mail-suppressed = Adresses supprimées
+admin-mail-suppressed-description = Aucun courrier n’est envoyé à ces adresses : l’envoi est ignoré.
+admin-mail-none = Aucune adresse n’est supprimée.
+admin-mail-address = Adresse
+admin-mail-reason = Raison
+admin-mail-since = Depuis
+admin-mail-allow = Autoriser de nouveau
+admin-mail-allow-label = Autoriser de nouveau le courrier vers { $address }
+admin-mail-allow-title = Envoyer de nouveau du courrier à { $address } ?
+admin-mail-allow-message = Le courrier vers cette adresse n’est plus ignoré.
+
+## Événements.
+admin-events-severity-info = info
+admin-events-severity-warning = avertissement
+admin-events-severity-error = erreur
+admin-events-range-1h = La dernière heure
+admin-events-range-24h = Le dernier jour
+admin-events-range-7d = La dernière semaine
+admin-events-range-30d = Les 30 derniers jours
+admin-events-title = Événements
+admin-events-description = Ce que le site a signalé pendant son fonctionnement, du plus récent au plus ancien. Conservés 30 jours au maximum.
+admin-events-audit-before = Les changements de qui peut faire quoi (comptes, rôles, extensions, configuration) se trouvent dans le
+admin-events-audit-link = journal d’audit
+admin-events-audit-after = , pas ici.
+admin-events-not-security-record = Les visiteurs peuvent faire apparaître certains types d’événements en grand nombre : cette page sert à faire fonctionner le site, le journal d’audit est le registre de sécurité.
+admin-events-filter-label = Filtrer les événements
+admin-events-severity = Gravité
+admin-events-any-severity = Toute gravité
+admin-events-source = Source
+admin-events-any-source = Toute source
+admin-events-when = Quand
+admin-events-any-time = À tout moment
+admin-events-text = Texte
+admin-events-no-match = Aucun événement ne correspond à ces filtres.
+admin-events-empty = Aucun événement enregistré.
+admin-events-what = Quoi
+admin-events-message = Message
+admin-events-show-title = Événement : { $code }
+admin-events-all = Tous les événements
+admin-events-audit-log = Journal d’audit
+admin-events-audit-note = (changements de qui peut faire quoi)
+admin-events-details = Détails
+admin-events-no-details = Aucun détail n’a été enregistré.
+
+## Journal d’audit.
+admin-audit-action-user = Comptes
+admin-audit-action-role = Rôles et permissions
+admin-audit-action-config = Configuration
+admin-audit-action-plugin = Extensions et clés d’éditeur
+admin-audit-action-bundle = Structure du contenu
+admin-audit-action-job = Tâches de fond
+admin-audit-action-cache = Caches
+admin-audit-title = Journal d’audit
+admin-audit-intact = Le journal d’audit est intact
+admin-audit-verified = { NUMBER($count, useGrouping: "false") } { $count ->
+    [one] enregistrement chaîné vérifié
+   *[other] enregistrements chaînés vérifiés
+}
+admin-audit-unchained = ({ NUMBER($count, useGrouping: "false") } écrits avant l’existence de la chaîne)
+admin-audit-head = Tête : enregistrement { NUMBER($seq, useGrouping: "false") },
+admin-audit-tampered = Le journal d’audit a été altéré
+admin-audit-filter-label = Filtrer le journal d’audit
+admin-audit-change = Changement
+admin-audit-every-change = Tous les changements
+admin-audit-made-from = Effectué depuis
+admin-audit-anywhere = N’importe où
+admin-audit-who-or-what = Qui ou quoi
+admin-audit-recorded = Changements enregistrés
+admin-audit-no-match = Aucun changement enregistré ne correspond à ces filtres.
+admin-audit-empty = Aucun changement enregistré pour l’instant.
+admin-audit-who = Qui
+admin-audit-from = Depuis
+admin-audit-session = session
+admin-audit-of = De
+
+## Langues.
+admin-languages-title = Langues
+admin-languages-description = Les langues dans lesquelles le contenu et le site sont proposés.
+admin-languages-site = Langue du site
+admin-languages-site-description = Adresses sans préfixe, nouveaux éléments et dernier recours.
+admin-languages-numbered = Langue { NUMBER($number, useGrouping: "false") }
+admin-languages-code = Code
+admin-languages-code-description = Une balise de langue BCP 47, comme fr, pt-br ou ar.
+admin-languages-name = Nom
+admin-languages-name-description = Dans la langue elle-même (Français, العربية).
+admin-languages-direction = Sens d’écriture
+admin-languages-ltr = De gauche à droite
+admin-languages-rtl = De droite à gauche
+admin-languages-prefix = Préfixe d’adresse
+admin-languages-prefix-description = Vide : le code (aucun pour la langue du site).
+admin-languages-enabled = Activée
+admin-languages-this = cette langue
+admin-languages-add = Ajouter une langue
+admin-languages-resolution = Comment la langue d’un visiteur est choisie
+admin-languages-resolution-description = Le préfixe d’adresse décide toujours en premier.
+admin-languages-by-host = Par nom d’hôte
+admin-languages-by-browser = Par les langues préférées du navigateur

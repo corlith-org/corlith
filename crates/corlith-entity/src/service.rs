@@ -5,14 +5,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use corlith_core::{Error, HookBus, MachineName, Result, ValidationErrors};
+use corlith_core::{Error, HookBus, MachineName, Message, Result, Text, ValidationErrors, msg};
 use corlith_db::Db;
 use serde::Serialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::bundle::{Bundle, BundleStore};
-use crate::entity::{Entity, EntityData, NewEntity, Revision, RevisionMeta, now};
+use crate::entity::{Entity, EntityData, NewEntity, Pending, Revision, RevisionMeta, now};
 use crate::field_type::{FieldTypeRegistry, ReferenceTarget};
 use crate::hooks::{self, EntityHook};
 use crate::query::{EntityQuery, MAX_RESTRICTION_SIZE, Page, Restriction};
@@ -27,9 +27,23 @@ pub const HOOK_PRESAVE: &str = EntityHook::Presave.name();
 pub const HOOK_SAVED: &str = EntityHook::Saved.name();
 /// `entity.deleted`; see [`crate::hooks`].
 pub const HOOK_DELETED: &str = EntityHook::Deleted.name();
+/// Notification, in process only (no plugin may subscribe: it is not an entity event plugins
+/// are classified for): the item's pending version was saved, or its row was saved while it
+/// has one. The payload is the row, with `pending_version` the pending version as an entity —
+/// so what a pending version references counts as used by the item (file usage; sixteenth
+/// review G3) without the pending values reaching any `saved` subscriber.
+pub const HOOK_PENDING_SAVED: &str = "entity.pending_saved";
 
 /// Longest accepted title, in characters.
 pub const MAX_TITLE_CHARS: usize = 255;
+/// Revisions walked back to find what the row was when its pending version was saved (a
+/// longer history fails closed: the promotion is a conflict).
+pub const MAX_PENDING_WALK: usize = 1000;
+/// The conflict of a promotion of entity `id` whose item changed since its pending version
+/// was written.
+pub fn pending_base_moved(id: Uuid) -> Message {
+    msg!("entity-pending-base-moved", id = id.to_string())
+}
 const MAX_LANGCODE_CHARS: usize = 12;
 /// Entities per batch when rebuilding the reference index.
 const SCAN_BATCH: u32 = 200;
@@ -254,15 +268,28 @@ impl EntityService {
                     current.revision_id,
                     expected_pending,
                     &meta,
+                    &prepared.index,
                 )
                 .await?
             {
                 return Err(stale(id));
             }
             tx.commit().await?;
+            let mut row = current;
+            row.pending = Some(Pending {
+                revision_id: prepared.entity.revision_id,
+                stage: prepared.entity.stage.clone().unwrap_or_default(),
+            });
+            self.notify_pending(&row, &prepared.entity).await;
             Ok(prepared.entity)
         })
         .await
+    }
+
+    /// [`HOOK_PENDING_SAVED`] for `row` and its pending version `pending`.
+    async fn notify_pending(&self, row: &Entity, pending: &Entity) {
+        let payload = with_keys(to_json(row), [("pending_version", to_json(pending))]);
+        hooks::notify(&self.hooks, &[HOOK_PENDING_SAVED.to_owned()], &payload).await;
     }
 
     /// Make entity `id`'s pending revision (`expected_pending`) current, with `data` in
@@ -283,6 +310,18 @@ impl EntityService {
             if current.pending.as_ref().map(|pending| pending.revision_id) != Some(expected_pending)
             {
                 return Err(stale(id));
+            }
+            // The pending version replaces the row's content: only if that content is still
+            // what it was written over (sixteenth review G5). A change made to the row since
+            // (a plugin's write, a delete's removal of references) is a conflict for whoever
+            // promotes, never silently undone.
+            if !self
+                .pending_base_holds(&current, expected_pending, &data)
+                .await?
+            {
+                return Err(Error::conflict(
+                    Text::from(pending_base_moved(id)).current(),
+                ));
             }
             let bundle = match self.bundle_for(&current.entity_type, &current.bundle).await {
                 Err(Error::Validation(_)) => return Err(stale(id)),
@@ -321,6 +360,48 @@ impl EntityService {
             Ok(prepared.entity)
         })
         .await
+    }
+
+    /// Whether promoting `data` (the pending version `pending` of `current`) keeps every change
+    /// made to the row since that version was last saved: the row's revision current at that
+    /// time is the base, and a title or field the row changed since must be what `data` holds
+    /// (a move that changed only the stage or the published state changes neither). Saving the
+    /// pending version again bases it on the row as it is then. Fails closed past
+    /// [`MAX_PENDING_WALK`] revisions.
+    async fn pending_base_holds(
+        &self,
+        current: &Entity,
+        pending: Uuid,
+        data: &EntityData,
+    ) -> Result<bool> {
+        let revisions = self.storage.revisions(current.id).await?;
+        let by_id: BTreeMap<Uuid, &Revision> = revisions.iter().map(|r| (r.id, r)).collect();
+        let Some(saved_at) = by_id.get(&pending).map(|revision| revision.created_at) else {
+            return Ok(false);
+        };
+        let mut next = Some(current.revision_id);
+        for _ in 0..=MAX_PENDING_WALK {
+            let Some(base) = next.and_then(|id| by_id.get(&id)) else {
+                return Ok(false);
+            };
+            if base.created_at > saved_at {
+                next = base.parent_id;
+                continue;
+            }
+            let kept = |before: Option<&Value>, now: Option<&Value>, promoted: Option<&Value>| {
+                before == now || promoted == now
+            };
+            let keys: BTreeSet<&String> = base.fields.keys().chain(current.fields.keys()).collect();
+            return Ok((base.title == current.title || data.title == current.title)
+                && keys.into_iter().all(|key| {
+                    kept(
+                        base.fields.get(key),
+                        current.fields.get(key),
+                        data.fields.get(key),
+                    )
+                }));
+        }
+        Ok(false)
     }
 
     /// Change an entity starting from its stored data (never a `load`-filtered copy):
@@ -362,7 +443,7 @@ impl EntityService {
             let mut prepared = Vec::with_capacity(changes.len());
             for (id, expected_revision, data) in changes {
                 if !seen.insert(id) {
-                    return Err(Error::invalid("entities", "an entity is changed twice"));
+                    return Err(Error::invalid("entities", msg!("entity-changed-twice")));
                 }
                 let current = self.load_raw(id).await?;
                 if current.revision_id != expected_revision {
@@ -518,7 +599,10 @@ impl EntityService {
             }
             next.revision_id = Uuid::now_v7();
             next.updated_at = now();
-            let prepared = match self.prepare(next, Some(original), &bundle).await {
+            let prepared = match self
+                .prepare_as(next, Some(original), &bundle, Check::Detach)
+                .await
+            {
                 Err(Error::Validation(errors)) => {
                     return Err(Error::conflict(format!(
                         "deleting entity {id} would leave entity {} invalid: {errors}",
@@ -624,6 +708,7 @@ impl EntityService {
             for referrer in &found {
                 if !deleting.contains(&referrer.source_id)
                     && !cascade.contains(&referrer.source_id)
+                    && !referrer.pending
                     && self.policy(&mut bundles, referrer).await? == Some(OnDelete::Cascade)
                 {
                     cascade.push(referrer.source_id);
@@ -669,6 +754,20 @@ impl EntityService {
             match self.policy(&mut bundles, &referrer).await? {
                 // Held inside a structured value: left dangling (twelfth review C7).
                 None => {}
+                // A pending version is not changed by someone else's delete, and a version
+                // under review never deletes its item: what it references stays until the
+                // version is published or changed (sixteenth review G15).
+                Some(_) if referrer.pending => {
+                    return Err(Error::conflict(
+                        Text::from(msg!(
+                            "entity-referenced-by-pending",
+                            target = referrer.target_id.to_string(),
+                            source = referrer.source_id.to_string(),
+                            field = referrer.field.as_str()
+                        ))
+                        .current(),
+                    ));
+                }
                 Some(OnDelete::Restrict) => {
                     return Err(Error::conflict(format!(
                         "entity {} is referenced by entity {} (field `{}`); remove the \
@@ -757,7 +856,7 @@ impl EntityService {
         match entity.translation_of {
             Some(original_id) => {
                 if stored.is_some_and(|stored| stored.translation_of != entity.translation_of) {
-                    errors.add("translation_of", "a translation's original cannot change");
+                    errors.add("translation_of", msg!("entity-translation-original-fixed"));
                     return Ok(());
                 }
                 let original = self.storage.load(original_id).await?;
@@ -769,18 +868,18 @@ impl EntityService {
                 }) else {
                     errors.add(
                         "translation_of",
-                        "must name an existing original item of the same content type",
+                        msg!("entity-translation-original-missing"),
                     );
                     return Ok(());
                 };
                 if let Some(stored) = stored
                     && stored.langcode != entity.langcode
                 {
-                    errors.add("langcode", "a translation's language cannot change");
+                    errors.add("langcode", msg!("entity-translation-language-fixed"));
                     return Ok(());
                 }
                 if original.langcode == entity.langcode {
-                    errors.add("langcode", "is the language of the original");
+                    errors.add("langcode", msg!("entity-translation-language-of-original"));
                     return Ok(());
                 }
                 let taken = self
@@ -788,10 +887,7 @@ impl EntityService {
                     .query(&siblings(original_id).langcodes([entity.langcode.clone()]))
                     .await?;
                 if taken.items.iter().any(|other| other.id != entity.id) {
-                    errors.add(
-                        "langcode",
-                        "the item already has a translation in this language",
-                    );
+                    errors.add("langcode", msg!("entity-translation-language-taken"));
                 }
             }
             None => {
@@ -803,10 +899,7 @@ impl EntityService {
                         .query(&siblings(entity.id).langcodes([entity.langcode.clone()]))
                         .await?;
                     if taken.total > 0 {
-                        errors.add(
-                            "langcode",
-                            "the item has a translation in this language; delete it first",
-                        );
+                        errors.add("langcode", msg!("entity-translation-language-in-use"));
                     }
                 }
             }
@@ -1221,9 +1314,20 @@ impl EntityService {
     /// Presave, field normalisation, validation and the validate hook.
     async fn prepare(
         &self,
+        entity: Entity,
+        original: Option<&Entity>,
+        bundle: &Bundle,
+    ) -> Result<Prepared> {
+        self.prepare_as(entity, original, bundle, Check::Save).await
+    }
+
+    /// [`prepare`](Self::prepare), checked as `check` ([`Check::Save`] or [`Check::Detach`]).
+    async fn prepare_as(
+        &self,
         mut entity: Entity,
         original: Option<&Entity>,
         bundle: &Bundle,
+        check: Check,
     ) -> Result<Prepared> {
         // What the writer submitted, before any handler altered it (eleventh review B1).
         let submitted = entity.fields.clone();
@@ -1246,7 +1350,7 @@ impl EntityService {
         );
 
         let (errors, references) = self
-            .validate_values(&mut entity, original, bundle, Check::Save, &introduced)
+            .validate_values(&mut entity, original, bundle, check, &introduced)
             .await?;
         errors.into_result()?;
         let index = references::index_rows(&entity, bundle, self.bundles.field_types());
@@ -1280,8 +1384,7 @@ impl EntityService {
         for field in introduced {
             errors.add(
                 format!("fields.{field}"),
-                "was changed by an extension's hook to a value that was neither submitted nor \
-                 stored; such a field may only keep a submitted or stored value",
+                msg!("entity-hook-introduced-value"),
             );
         }
         let ids: Vec<Uuid> = references.iter().map(|reference| reference.id).collect();
@@ -1392,8 +1495,10 @@ impl EntityService {
                 ("errors", to_json(&*errors)),
             ],
         );
-        if check == Check::Draft {
-            payload = with_keys(payload, [("draft", Value::Bool(true))]);
+        match check {
+            Check::Draft => payload = with_keys(payload, [("draft", Value::Bool(true))]),
+            Check::Detach => payload = with_keys(payload, [("detaching", Value::Bool(true))]),
+            Check::Save => {}
         }
         for reply in hooks::collect(&self.hooks, &names, &payload).await? {
             merge_errors(errors, &reply)?;
@@ -1463,6 +1568,14 @@ impl EntityService {
         }
         let names = EntityHook::Saved.scoped(entity_type, bundle);
         hooks::notify(&self.hooks, &names, &plain).await;
+        if entity.pending.is_some() {
+            match self.latest(entity).await {
+                Ok(pending) => self.notify_pending(entity, &pending).await,
+                Err(error) => {
+                    tracing::error!(entity = %entity.id, %error, "could not read the pending version after a save");
+                }
+            }
+        }
 
         let revision = Revision {
             id: entity.revision_id,
@@ -1565,17 +1678,30 @@ fn reference_errors(
 }
 
 /// What a reference field accepts, as its one error message.
-fn reference_message(target: &ReferenceTarget) -> String {
-    let mut message = format!("must reference an existing `{}` entity", target.entity_type);
-    if !target.bundles.is_empty() {
-        let allowed: Vec<&str> = target.bundles.iter().map(MachineName::as_str).collect();
-        message.push_str(&format!(" of one of these bundles: {}", allowed.join(", ")));
+fn reference_message(target: &ReferenceTarget) -> Message {
+    if target.bundles.is_empty() {
+        return msg!(
+            "entity-reference-must-exist",
+            entity_type = target.entity_type.as_str()
+        );
     }
-    message
+    let allowed: Vec<&str> = target.bundles.iter().map(MachineName::as_str).collect();
+    msg!(
+        "entity-reference-must-exist-bundles",
+        entity_type = target.entity_type.as_str(),
+        bundles = allowed.join(", ")
+    )
 }
 
 fn unknown_bundle(entity_type: &MachineName, bundle: &MachineName) -> Error {
-    Error::invalid("bundle", format!("unknown bundle `{entity_type}.{bundle}`"))
+    Error::invalid(
+        "bundle",
+        msg!(
+            "entity-unknown-bundle",
+            entity_type = entity_type.as_str(),
+            bundle = bundle.as_str()
+        ),
+    )
 }
 
 fn missing(id: Uuid) -> Error {
@@ -1588,12 +1714,15 @@ fn stale(id: Uuid) -> Error {
     ))
 }
 
-/// What values are checked for: a save, or a draft (an unsaved edit, which need not be
-/// complete: no `required` rule).
+/// What values are checked for: a save, a draft (an unsaved edit, which need not be
+/// complete: no `required` rule), or a delete's removal of references to what it deletes (a
+/// save whose `validate` payload says `"detaching": true`: the only change it makes is taking
+/// those references out, which no review can hold back; sixteenth review G5).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Check {
     Save,
     Draft,
+    Detach,
 }
 
 /// A reference value that needs an existence check.
@@ -1650,7 +1779,7 @@ fn is_empty_value(value: &Value) -> bool {
 /// item for a multi-valued field) and the references still to be checked against storage.
 struct CheckedField {
     value: Option<Value>,
-    problems: Vec<String>,
+    problems: Vec<Text>,
     references: Vec<Reference>,
 }
 
@@ -1666,12 +1795,18 @@ fn check_field(
         let Value::Array(items) = value else {
             return CheckedField {
                 value: None,
-                problems: vec!["must be a list of values".to_owned()],
+                problems: vec![msg!("entity-must-be-list").into()],
                 references,
             };
         };
         if !definition.cardinality.allows(items.len()) {
-            problems.push(format!("allows at most {} values", definition.cardinality));
+            problems.push(
+                msg!(
+                    "entity-allows-at-most",
+                    count = definition.cardinality.to_string()
+                )
+                .into(),
+            );
         }
         items
     } else {
@@ -1681,9 +1816,9 @@ fn check_field(
     for (index, item) in items.into_iter().enumerate() {
         let item = field_type.normalize(item, settings);
         let found = if item.is_null() {
-            vec!["must not be empty".to_owned()]
+            vec![msg!("entity-must-not-be-empty").into()]
         } else {
-            field_type.validate_value(&item, settings)
+            field_type.validate_value_text(&item, settings)
         };
         if found.is_empty()
             && let (Some(target), Some(id)) = (
@@ -1711,7 +1846,12 @@ fn check_field(
         }
         for problem in found {
             problems.push(if definition.cardinality.is_multiple() {
-                format!("item {}: {problem}", index + 1)
+                msg!(
+                    "entity-item-problem",
+                    number = index + 1,
+                    problem = problem.current()
+                )
+                .into()
             } else {
                 problem
             });
@@ -1887,18 +2027,15 @@ fn check_entity(
 ) -> (ValidationErrors, Vec<Reference>) {
     let mut errors = ValidationErrors::new();
     let mut references = Vec::new();
-    let required = check == Check::Save;
+    let required = check != Check::Draft;
 
     entity.title = entity.title.trim().to_owned();
     if entity.title.is_empty() {
         if required {
-            errors.add("title", "is required");
+            errors.add("title", msg!("entity-required"));
         }
     } else if entity.title.chars().count() > MAX_TITLE_CHARS {
-        errors.add(
-            "title",
-            format!("must be at most {MAX_TITLE_CHARS} characters"),
-        );
+        errors.add("title", msg!("entity-too-long", max = MAX_TITLE_CHARS));
     }
     let langcode_ok = !entity.langcode.is_empty()
         && entity.langcode.len() <= MAX_LANGCODE_CHARS
@@ -1907,10 +2044,7 @@ fn check_entity(
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '-');
     if !langcode_ok {
-        errors.add(
-            "langcode",
-            "must be a language code such as `en` or `pt-br`",
-        );
+        errors.add("langcode", msg!("entity-langcode-invalid"));
     }
 
     // A translation holds the per-language fields only: the shared ones are the original's,
@@ -1924,24 +2058,23 @@ fn check_entity(
             .filter(|value| !is_empty_value(value));
         if translation && !definition.per_language {
             if value.is_some() {
-                errors.add(
-                    key,
-                    "is shared by every language: it is changed on the original, never on a \
-                     translation",
-                );
+                errors.add(key, msg!("entity-field-shared"));
             }
             continue;
         }
         let Some(value) = value else {
             if definition.required && required {
-                errors.add(key, "is required");
+                errors.add(key, msg!("entity-required"));
             }
             continue;
         };
         let Some(field_type) = field_types.get(definition.field_type.as_str()) else {
             errors.add(
                 key,
-                format!("field type `{}` is not available", definition.field_type),
+                msg!(
+                    "entity-field-type-unavailable",
+                    field_type = definition.field_type.as_str()
+                ),
             );
             continue;
         };
@@ -1956,7 +2089,7 @@ fn check_entity(
         entity.fields.insert(definition.name.to_string(), stored);
     }
     for unknown in incoming.keys() {
-        errors.add(format!("fields.{unknown}"), "is not a field of this bundle");
+        errors.add(format!("fields.{unknown}"), msg!("entity-unknown-field"));
     }
     (errors, references)
 }

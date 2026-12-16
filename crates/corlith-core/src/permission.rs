@@ -8,17 +8,18 @@ use std::sync::RwLock;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Error, Result};
+use crate::{Error, Result, msg};
 
 /// A declared permission.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Permission {
     /// Unique id, e.g. `content.article.create`.
     pub id: String,
-    /// Label shown on the permissions screen.
-    pub title: String,
+    /// Label shown on the permissions screen: in the viewer's language when it is a message
+    /// (`msg!`), as written otherwise (a plugin's manifest).
+    pub title: crate::Text,
     #[serde(default)]
-    pub description: String,
+    pub description: crate::Text,
     /// Restricted permissions carry security implications and are flagged in the admin UI.
     #[serde(default)]
     pub restricted: bool,
@@ -30,18 +31,18 @@ impl Permission {
     pub fn new(
         provider: impl Into<String>,
         id: impl Into<String>,
-        title: impl Into<String>,
+        title: impl Into<crate::Text>,
     ) -> Self {
         Self {
             id: id.into(),
             title: title.into(),
-            description: String::new(),
+            description: crate::Text::default(),
             restricted: false,
             provider: provider.into(),
         }
     }
 
-    pub fn description(mut self, description: impl Into<String>) -> Self {
+    pub fn description(mut self, description: impl Into<crate::Text>) -> Self {
         self.description = description.into();
         self
     }
@@ -81,7 +82,7 @@ impl PermissionRegistry {
         if !is_valid_permission_id(&permission.id) {
             return Err(Error::invalid(
                 "permission",
-                format!("`{}` is not a valid permission id", permission.id),
+                msg!("core-permission-id-invalid", id = permission.id.as_str()),
             ));
         }
         let mut permissions = self.write();
@@ -106,7 +107,7 @@ impl PermissionRegistry {
             if !is_valid_permission_id(&permission.id) {
                 return Err(Error::invalid(
                     "permission",
-                    format!("`{}` is not a valid permission id", permission.id),
+                    msg!("core-permission-id-invalid", id = permission.id.as_str()),
                 ));
             }
             if permission.provider != provider {

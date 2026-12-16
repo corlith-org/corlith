@@ -6,7 +6,7 @@ use std::num::NonZeroU32;
 
 use chrono::{DateTime, Utc};
 use corlith_auth::User;
-use corlith_core::{Error, MachineName, Result, ValidationErrors};
+use corlith_core::{Error, MachineName, Result, ValidationErrors, msg};
 use corlith_entity::{Bundle, Cardinality, Entity, FieldDefinition, Page};
 use corlith_kernel::AppContext;
 use serde::{Deserialize, Serialize};
@@ -119,31 +119,25 @@ impl BundleView {
     pub fn into_bundle(self, entity_type: MachineName, name: &str) -> Result<Bundle> {
         let mut errors = ValidationErrors::new();
         let name = MachineName::new(name.trim()).map_err(|_| {
-            errors.add(
-                "name",
-                "must start with a lowercase letter and contain only lowercase letters, digits and underscores",
-            );
+            errors.add("name", msg!("admin-display-name-invalid"));
         });
         let mut fields = Vec::with_capacity(self.fields.len());
         for (index, field) in self.fields.into_iter().enumerate() {
             let key = |prop: &str| format!("fields.{index}.{prop}");
             let field_name = MachineName::new(field.name.trim());
             if field_name.is_err() {
-                errors.add(
-                    key("name"),
-                    "must be a machine name (lowercase letters, digits, underscores)",
-                );
+                errors.add(key("name"), msg!("admin-view-field-name-invalid"));
             }
             let field_type = MachineName::new(field.field_type.trim());
             if field_type.is_err() {
-                errors.add(key("field_type"), "is not a field type");
+                errors.add(key("field_type"), msg!("admin-view-field-type-unknown"));
             }
             let cardinality = match field.cardinality {
                 None => Some(Cardinality::Unlimited),
                 Some(count) => NonZeroU32::new(count).map(Cardinality::Limited),
             };
             if cardinality.is_none() {
-                errors.add(key("cardinality"), "must be at least 1, or unlimited");
+                errors.add(key("cardinality"), msg!("admin-view-cardinality-invalid"));
             }
             let settings = match field.settings {
                 Value::Null => Some(Value::Null),
@@ -152,7 +146,7 @@ impl BundleView {
                 _ => None,
             };
             if settings.is_none() {
-                errors.add(key("settings"), "must be an object");
+                errors.add(key("settings"), msg!("admin-view-settings-not-object"));
             }
             if let (Ok(field_name), Ok(field_type), Some(cardinality), Some(settings)) =
                 (field_name, field_type, cardinality, settings)
@@ -179,15 +173,20 @@ impl BundleView {
     }
 }
 
-/// Rewrite the keys of a validation error; other errors pass through.
+/// Rewrite the keys of a validation error; other errors pass through. A message `map` leaves
+/// as it is stays the message it was (and so is shown in the viewer's language).
 pub fn rekey(error: Error, map: impl Fn(&str, &str) -> (String, String)) -> Error {
     match error {
         Error::Validation(errors) => {
             let mut rekeyed = ValidationErrors::new();
             for (field, messages) in errors.iter() {
                 for message in messages {
-                    let (field, message) = map(field, message);
-                    rekeyed.add(field, message);
+                    let (field, rewritten) = map(field, message);
+                    if *message == rewritten {
+                        rekeyed.add(field, message.clone());
+                    } else {
+                        rekeyed.add(field, rewritten);
+                    }
                 }
             }
             Error::Validation(rekeyed)

@@ -8,17 +8,24 @@ import { Field } from "../../../components/Field";
 import { TextInput } from "../../../components/inputs";
 import { PageHeader } from "../../../components/PageHeader";
 import { useAppForm } from "../../../hooks/useAppForm";
+import { useT } from "../../../hooks/useMessages";
+import { messageId } from "../../../lib/messages";
 import { JOBS_URL, MAIL_SUPPRESS_URL, MAIL_UNSUPPRESS_URL, MAIL_URL } from "../../../lib/routes";
 import { buildUrl } from "../../../lib/url";
 import type { MailAddressPayload, MailIndexProps, MailSuppression } from "../../../types/contract";
 
+/** The configuration key and value that send mail (names, not text). */
+const TRANSPORT_SETTING = "mail.transport";
+const SMTP_VALUE = " smtp";
+
 const TRANSPORTS: Record<MailIndexProps["transport"]["kind"], string> = {
-  smtp: "SMTP",
-  log: "Log only (nothing is sent)",
-  custom: "Supplied by the application",
+  smtp: messageId("admin-mail-transport-smtp"),
+  log: messageId("admin-mail-transport-log"),
+  custom: messageId("admin-mail-transport-custom"),
 };
 
 function AddSuppression() {
+  const t = useT();
   const form = useAppForm<MailAddressPayload>({ email: "" });
   const onSubmit = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -29,8 +36,8 @@ function AddSuppression() {
     });
   };
   return (
-    <form className="filters" aria-label="Stop mail to an address" onSubmit={onSubmit}>
-      <Field id="suppress-email" label="Address to stop mail to" errors={form.error("email")}>
+    <form className="filters" aria-label={t("admin-mail-stop")} onSubmit={onSubmit}>
+      <Field id="suppress-email" label={t("admin-mail-stop-address")} errors={form.error("email")}>
         {(control) => (
           <TextInput
             {...control}
@@ -44,7 +51,7 @@ function AddSuppression() {
       </Field>
       <div className="filters__actions">
         <Button type="submit" disabled={form.processing || form.data.email.trim() === ""}>
-          Suppress
+          {t("admin-mail-suppress")}
         </Button>
       </div>
     </form>
@@ -53,62 +60,63 @@ function AddSuppression() {
 
 /** How outbound mail is set up, the mail queue, and the addresses mail is not sent to. */
 export default function MailIndex({ transport, accounts, queue, suppressions, paging }: MailIndexProps) {
+  const t = useT();
   return (
     <>
-      <PageHeader title="Mail" description="Account mail (sign-up links, password resets and notices) leaves the site through this transport." />
+      <PageHeader title={t("admin-mail-title")} description={t("admin-mail-description")} />
       {!transport.configured && (
-        <Notice level="warning" title="Mail is not being sent">
+        <Notice level="warning" title={t("admin-mail-off-title")}>
           <p>
-            The log transport only writes messages to the log, so sign-up and password reset are off. Set <code>mail.transport</code> to
-            <code> smtp</code> to send mail.
+            {t("admin-mail-off-before")} <code>{TRANSPORT_SETTING}</code> {t("admin-mail-off-to")}
+            <code>{SMTP_VALUE}</code> {t("admin-mail-off-after")}
           </p>
         </Notice>
       )}
       <dl className="key-value">
-        <dt>Transport</dt>
-        <dd>{TRANSPORTS[transport.kind]}</dd>
+        <dt>{t("admin-mail-transport")}</dt>
+        <dd>{t(TRANSPORTS[transport.kind])}</dd>
         {transport.host !== null && (
           <>
-            <dt>Server</dt>
+            <dt>{t("admin-mail-server")}</dt>
             <dd>{`${transport.host}:${transport.port ?? ""} (${transport.tls ?? "start_tls"})`}</dd>
           </>
         )}
-        <dt>Sent from</dt>
+        <dt>{t("admin-mail-from")}</dt>
         <dd>{transport.from}</dd>
-        <dt>Public sign-up</dt>
-        <dd>{accounts.registration ? "Open" : "Closed"}</dd>
-        <dt>Password reset</dt>
-        <dd>{accounts.password_reset ? "On" : "Off"}</dd>
-        <dt>Waiting to be sent</dt>
+        <dt>{t("admin-mail-signup")}</dt>
+        <dd>{accounts.registration ? t("admin-mail-open") : t("admin-mail-closed")}</dd>
+        <dt>{t("admin-mail-reset")}</dt>
+        <dd>{accounts.password_reset ? t("admin-account-on") : t("admin-account-off")}</dd>
+        <dt>{t("admin-mail-waiting")}</dt>
         <dd>{queue.pending + queue.running}</dd>
-        <dt>Failed for good</dt>
+        <dt>{t("admin-mail-failed")}</dt>
         <dd>
           {queue.dead}{" "}
-          <Link href={buildUrl(JOBS_URL, { queue: queue.queue, state: "dead" })}>Show on the jobs page</Link>
+          <Link href={buildUrl(JOBS_URL, { queue: queue.queue, state: "dead" })}>{t("admin-mail-jobs-link")}</Link>
         </dd>
       </dl>
-      <h2>Suppressed addresses</h2>
-      <p>No mail is sent to these addresses: delivery to them is skipped.</p>
+      <h2>{t("admin-mail-suppressed")}</h2>
+      <p>{t("admin-mail-suppressed-description")}</p>
       <AddSuppression />
       <DataTable<MailSuppression>
-        caption="Suppressed addresses"
+        caption={t("admin-mail-suppressed")}
         rows={suppressions}
         rowKey={(row) => row.address}
-        empty="No address is suppressed."
+        empty={t("admin-mail-none")}
         columns={[
-          { key: "address", header: "Address", rowHeader: true, render: (row) => row.address },
-          { key: "reason", header: "Reason", render: (row) => row.reason },
-          { key: "created", header: "Since", render: (row) => <Time value={row.created_at} /> },
+          { key: "address", header: t("admin-mail-address"), rowHeader: true, render: (row) => row.address },
+          { key: "reason", header: t("admin-mail-reason"), render: (row) => row.reason },
+          { key: "created", header: t("admin-mail-since"), render: (row) => <Time value={row.created_at} /> },
           {
             key: "actions",
-            header: <span className="visually-hidden">Actions</span>,
+            header: <span className="visually-hidden">{t("common-actions")}</span>,
             className: "table__actions",
             render: (row) => (
               <ConfirmAction
-                label="Allow again"
-                ariaLabel={`Allow mail to ${row.address} again`}
-                title={`Send mail to ${row.address} again?`}
-                message="Mail to this address is no longer skipped."
+                label={t("admin-mail-allow")}
+                ariaLabel={t("admin-mail-allow-label", { address: row.address })}
+                title={t("admin-mail-allow-title", { address: row.address })}
+                message={t("admin-mail-allow-message")}
                 onConfirm={() => {
                   router.post(MAIL_UNSUPPRESS_URL, { email: row.address }, { preserveScroll: true });
                 }}
@@ -118,11 +126,11 @@ export default function MailIndex({ transport, accounts, queue, suppressions, pa
         ]}
       />
       {(paging.offset > 0 || paging.more) && (
-        <nav className="pagination" aria-label="Pagination">
+        <nav className="pagination" aria-label={t("ui-pagination")}>
           {paging.offset > 0 && (
-            <Link href={buildUrl(MAIL_URL, { offset: Math.max(0, paging.offset - paging.page_size) || undefined })}>Previous</Link>
+            <Link href={buildUrl(MAIL_URL, { offset: Math.max(0, paging.offset - paging.page_size) || undefined })}>{t("common-previous")}</Link>
           )}
-          {paging.more && <Link href={buildUrl(MAIL_URL, { offset: paging.offset + paging.page_size })}>Next</Link>}
+          {paging.more && <Link href={buildUrl(MAIL_URL, { offset: paging.offset + paging.page_size })}>{t("common-next")}</Link>}
         </nav>
       )}
     </>

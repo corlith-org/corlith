@@ -394,6 +394,21 @@ async fn custom_schemas_validate_their_documents(db: Db) {
             }
             errors
         }
+        fn rename_bundle(
+            &self,
+            _name: &str,
+            _data: &serde_json::Value,
+            _rename: &corlith_entity::BundleRename,
+        ) -> Option<(String, serde_json::Value)> {
+            None
+        }
+        fn translatable(
+            &self,
+            _name: &str,
+            _data: &serde_json::Value,
+        ) -> Vec<corlith_entity::TranslatableText> {
+            Vec::new()
+        }
     }
     let config = store(db).await;
     config.register_schema(std::sync::Arc::new(SiteSchema));

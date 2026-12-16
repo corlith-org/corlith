@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
+import { t } from "../test/messages";
 import { emptyStageSet, fromDraft, moveText, newMove, newStage, removeMove, removeStage, renameMove, renameStage, toDraft, type StageSetDraft } from "./stages";
 
 function draft(overrides: Partial<StageSetDraft> = {}): StageSetDraft {
-  return { ...emptyStageSet(), name: "editorial", label: "Editorial", ...overrides };
+  return { ...emptyStageSet(t), name: "editorial", label: "Editorial", ...overrides };
 }
 
 describe("stage set helpers", () => {
@@ -36,7 +37,7 @@ describe("stage set helpers", () => {
       [[], "published"],
       [["published"], ""],
     ]);
-    const twice = draft({ stages: [...emptyStageSet().stages, { name: "draft", label: "Again", live: false }] });
+    const twice = draft({ stages: [...emptyStageSet(t).stages, { name: "draft", label: "Again", live: false }] });
     expect(removeStage(twice, 0).start).toBe("draft");
     expect(removeStage(draft(), 9).stages).toHaveLength(2);
   });

@@ -11,7 +11,8 @@ use serde::Serialize;
 pub struct MenuItem {
     /// Unique id, referenced by children through [`MenuItem::parent`].
     pub id: String,
-    pub label: String,
+    /// Shown in the viewer's language when it is a message.
+    pub label: corlith_core::Text,
     pub href: String,
     pub icon: Option<String>,
     /// Every one of these is required to see the item.
@@ -19,10 +20,18 @@ pub struct MenuItem {
     /// Lower comes first; ties keep registration order.
     pub weight: i32,
     pub parent: Option<String>,
+    /// When set, `(prefix, suffix)`: the viewer must also hold one permission starting with the
+    /// prefix and ending with the suffix (for permissions declared per language or per set,
+    /// such as `language.<key>.translate_configuration`).
+    pub any_permission: Option<(&'static str, &'static str)>,
 }
 
 impl MenuItem {
-    pub fn new(id: impl Into<String>, label: impl Into<String>, href: impl Into<String>) -> Self {
+    pub fn new(
+        id: impl Into<String>,
+        label: impl Into<corlith_core::Text>,
+        href: impl Into<String>,
+    ) -> Self {
         Self {
             id: id.into(),
             label: label.into(),
@@ -31,7 +40,16 @@ impl MenuItem {
             permissions: Vec::new(),
             weight: 0,
             parent: None,
+            any_permission: None,
         }
+    }
+
+    /// Shown only to viewers holding a permission that starts with `prefix` and ends with
+    /// `suffix` (administrators hold all).
+    #[must_use]
+    pub fn requires_any(mut self, prefix: &'static str, suffix: &'static str) -> Self {
+        self.any_permission = Some((prefix, suffix));
+        self
     }
 
     #[must_use]
@@ -117,6 +135,15 @@ impl MenuRegistry {
             .iter()
             .map(|(_, item)| item.clone())
             .filter(|item| item.permissions.iter().all(|p| principal.can(p)))
+            .filter(|item| {
+                item.any_permission.is_none_or(|(prefix, suffix)| {
+                    principal.is_admin
+                        || principal
+                            .permissions
+                            .iter()
+                            .any(|p| p.starts_with(prefix) && p.ends_with(suffix))
+                })
+            })
             .collect();
         items.sort_by_key(|item| item.weight);
         build(&items, None)
@@ -128,7 +155,7 @@ fn build(items: &[MenuItem], parent: Option<&str>) -> Vec<MenuLink> {
         .iter()
         .filter(|item| item.parent.as_deref() == parent)
         .map(|item| MenuLink {
-            label: item.label.clone(),
+            label: item.label.current(),
             href: item.href.clone(),
             icon: item.icon.clone(),
             children: build(items, Some(&item.id)),

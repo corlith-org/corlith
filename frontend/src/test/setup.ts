@@ -1,7 +1,9 @@
 import "@testing-library/jest-dom/vitest";
 import { cleanup } from "@testing-library/react";
 import { afterEach, vi } from "vitest";
+import { setFallbackMessages } from "../lib/messages";
 import { resetHarness } from "./harness";
+import { ENGLISH } from "./messages";
 
 import type * as InertiaReactModule from "@inertiajs/react";
 
@@ -33,7 +35,12 @@ vi.mock("@inertiajs/react", async (importOriginal) => {
   return { ...actual, usePage: harness.usePageStub, Head: harness.HeadStub };
 });
 
+// Components format with the page's catalogue; outside a provider (every unit test) that is
+// the English catalogue compiled from the Fluent sources (`cargo xtask catalogues`).
+setFallbackMessages(ENGLISH);
+
 afterEach(() => {
   cleanup();
   resetHarness();
+  setFallbackMessages(ENGLISH);
 });

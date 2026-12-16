@@ -116,7 +116,8 @@ pub use crate::module::{
 pub use crate::plugins::Plugins;
 pub(crate) use crate::principal::sign_in;
 pub use crate::principal::{
-    CREDENTIAL_EPOCH_KEY, Principal, cache_layer, resolve as resolve_principal,
+    CREDENTIAL_EPOCH_KEY, Principal, STEP_UP_WINDOW, cache_layer, record_step_up,
+    resolve as resolve_principal,
 };
 pub use crate::routes::{RouteMethod, Routes};
 pub use crate::shared::{HOOK_PAGE_PROPS, KernelSharedProps};

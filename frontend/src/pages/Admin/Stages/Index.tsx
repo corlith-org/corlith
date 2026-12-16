@@ -4,26 +4,28 @@ import { ConfirmAction } from "../../../components/Dialog";
 import { Badge } from "../../../components/display";
 import { PageHeader } from "../../../components/PageHeader";
 import { Problems } from "../../../components/ReviewStages";
+import { useT, type Translate } from "../../../hooks/useMessages";
 import { useShared } from "../../../hooks/useShared";
 import { NEW_STAGE_SET_URL, REVIEW_URL, stageSetUrl } from "../../../lib/routes";
 import type { StageSet, StagesIndexProps } from "../../../types/contract";
 
 /** User-visible text of the page, in one place. */
-export const STAGES_TEXT = {
-  title: "Review stages",
-  description:
-    "Stage sets: the stages items of a content type pass through before they are published, and the moves between them. Items in a live stage are published.",
-  add: "New stage set",
-  full: (max: number) => `A site has at most ${String(max)} stage sets.`,
-  empty: "There are no stage sets yet: content is published with its Published checkbox.",
-  queue: "Awaiting review",
-  live: "Live",
-  none: "None",
-  moves: (count: number) => (count === 1 ? "1 move" : `${String(count)} moves`),
-};
+export const stagesText = (t: Translate) => ({
+  title: t("admin-stages-title"),
+  description: t("admin-stages-description"),
+  add: t("admin-stages-add"),
+  full: (max: number) => t("admin-stages-full", { max }),
+  empty: t("admin-stages-empty"),
+  queue: t("admin-stages-queue"),
+  live: t("admin-stages-live"),
+  none: t("common-none"),
+  moves: (count: number) => t("admin-stages-move-count", { count }),
+});
 
 /** The site's stage sets. */
 export default function StagesIndex({ sets, max_sets }: StagesIndexProps) {
+  const t = useT();
+  const STAGES_TEXT = stagesText(t);
   const { errors } = useShared();
   const full = sets.length >= max_sets;
   return (
@@ -40,16 +42,16 @@ export default function StagesIndex({ sets, max_sets }: StagesIndexProps) {
         </p>
       )}
       <DataTable<StageSet>
-        caption="Stage sets"
+        caption={t("admin-stages-sets")}
         rows={sets}
         rowKey={(row) => row.name}
         empty={STAGES_TEXT.empty}
         columns={[
-          { key: "label", header: "Stage set", rowHeader: true, render: (row) => <Link href={stageSetUrl(row.name)}>{row.label}</Link> },
-          { key: "name", header: "Machine name", render: (row) => <code>{row.name}</code> },
+          { key: "label", header: t("admin-stages-set"), rowHeader: true, render: (row) => <Link href={stageSetUrl(row.name)}>{row.label}</Link> },
+          { key: "name", header: t("admin-stages-name"), render: (row) => <code>{row.name}</code> },
           {
             key: "stages",
-            header: "Stages",
+            header: t("admin-stages-stages"),
             render: (row) => (
               <ol>
                 {row.stages.map((stage) => (
@@ -60,18 +62,18 @@ export default function StagesIndex({ sets, max_sets }: StagesIndexProps) {
               </ol>
             ),
           },
-          { key: "bundles", header: "Content types", render: (row) => (row.bundles.length === 0 ? STAGES_TEXT.none : row.bundles.join(", ")) },
-          { key: "moves", header: "Moves", render: (row) => STAGES_TEXT.moves(row.moves.length) },
+          { key: "bundles", header: t("admin-stages-bundles"), render: (row) => (row.bundles.length === 0 ? STAGES_TEXT.none : row.bundles.join(", ")) },
+          { key: "moves", header: t("admin-stages-moves"), render: (row) => STAGES_TEXT.moves(row.moves.length) },
           {
             key: "actions",
-            header: <span className="visually-hidden">Actions</span>,
+            header: <span className="visually-hidden">{t("common-actions")}</span>,
             className: "table__actions",
             render: (row) => (
               <ConfirmAction
-                label="Delete"
-                ariaLabel={`Delete the stage set ${row.label}`}
-                title={`Delete the stage set ${row.label}?`}
-                message="Its content types are then published with their Published checkbox again. Items keep whether they are published now."
+                label={t("common-delete")}
+                ariaLabel={t("admin-stages-delete-aria", { label: row.label })}
+                title={t("admin-stages-delete-title", { label: row.label })}
+                message={t("admin-stages-delete-message")}
                 onConfirm={() => {
                   router.delete(stageSetUrl(row.name), { preserveScroll: true });
                 }}

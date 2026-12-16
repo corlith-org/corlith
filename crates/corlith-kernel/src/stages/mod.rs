@@ -32,8 +32,8 @@ use std::sync::{Arc, Mutex};
 
 use corlith_cache::{CacheBin, Computed};
 use corlith_core::{
-    Error, HookBus, MachineName, Permission, PermissionRegistry, Result, ValidationErrors,
-    handler_fn,
+    Error, HookBus, MachineName, Permission, PermissionRegistry, Result, Text, ValidationErrors,
+    handler_fn, msg,
 };
 use corlith_entity::{ConfigSchema, ConfigStore, Entity, EntityHook, hook_depth};
 use serde::{Deserialize, Serialize};
@@ -68,8 +68,21 @@ pub const MAX_DESCRIPTION_CHARS: usize = 1000;
 pub const MAX_NOTE_CHARS: usize = 2000;
 
 /// The message of a save that would change the stage or the published state without a move.
-pub const NEEDS_A_MOVE: &str = "the published state of this item follows its review stage: \
-                                 publish or unpublish it with a move";
+pub fn needs_a_move() -> Text {
+    msg!("kernel-stages-needs-a-move").into()
+}
+
+/// The message of a save without a move that would change what the public sees of a live
+/// item (its title or fields): such a change waits for review (sixteenth review G5).
+pub fn live_needs_review() -> Text {
+    msg!("kernel-stages-live-needs-review").into()
+}
+
+/// The answer for an item with a pending version whose content type no stage set covers: it
+/// is never treated as unstaged (sixteenth review G1).
+pub fn no_set_for_pending() -> Text {
+    msg!("kernel-stages-no-set-for-pending").into()
+}
 
 /// One stage of a set.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -131,11 +144,11 @@ pub fn move_permission(set: &str, name: &str) -> String {
 fn label_problems(errors: &mut ValidationErrors, key: &str, label: &str) {
     let length = label.trim().chars().count();
     if length == 0 {
-        errors.add(key, "is required");
+        errors.add(key, msg!("display-required"));
     } else if label.chars().count() > MAX_LABEL_CHARS {
-        errors.add(key, format!("is longer than {MAX_LABEL_CHARS} characters"));
+        errors.add(key, msg!("kernel-stages-too-long", max = MAX_LABEL_CHARS));
     } else if label.chars().any(char::is_control) {
-        errors.add(key, "may not contain control characters");
+        errors.add(key, msg!("kernel-stages-control-characters"));
     }
 }
 
@@ -195,68 +208,74 @@ impl StageSet {
         if self.description.chars().count() > MAX_DESCRIPTION_CHARS {
             errors.add(
                 "description",
-                format!("is longer than {MAX_DESCRIPTION_CHARS} characters"),
+                msg!("kernel-stages-too-long", max = MAX_DESCRIPTION_CHARS),
             );
         }
         if self.stages.is_empty() || self.stages.len() > MAX_STAGES {
-            errors.add("stages", format!("needs 2 to {MAX_STAGES} stages"));
+            errors.add("stages", msg!("kernel-stages-count", max = MAX_STAGES));
         }
         let mut names = BTreeSet::new();
         for (index, stage) in self.stages.iter().enumerate() {
             if !names.insert(stage.name.as_str()) {
-                errors.add(format!("stages.{index}.name"), "is used by another stage");
+                errors.add(
+                    format!("stages.{index}.name"),
+                    msg!("kernel-stages-name-used"),
+                );
             }
             label_problems(&mut errors, &format!("stages.{index}.label"), &stage.label);
         }
         if !self.stages.iter().any(|stage| stage.live) {
-            errors.add("stages", "needs a live stage (where items are published)");
+            errors.add("stages", msg!("kernel-stages-needs-live"));
         }
         if !self.stages.iter().any(|stage| !stage.live) {
-            errors.add("stages", "needs a stage that is not live");
+            errors.add("stages", msg!("kernel-stages-needs-not-live"));
         }
         match self.start_stage() {
             None => {
-                errors.add("start", "is not one of the stages");
+                errors.add("start", msg!("kernel-stages-not-a-stage"));
             }
             Some(stage) if stage.live => {
-                errors.add("start", "may not be a live stage");
+                errors.add("start", msg!("kernel-stages-start-live"));
             }
             Some(_) => {}
         }
         if self.moves.len() > MAX_MOVES {
-            errors.add("moves", format!("at most {MAX_MOVES} moves"));
+            errors.add(
+                "moves",
+                msg!("kernel-stages-too-many-moves", max = MAX_MOVES),
+            );
         }
         let mut moves = BTreeSet::new();
         for (index, mv) in self.moves.iter().enumerate() {
             let key = format!("moves.{index}");
             if !moves.insert(mv.name.as_str()) {
-                errors.add(format!("{key}.name"), "is used by another move");
+                errors.add(format!("{key}.name"), msg!("kernel-stages-move-name-used"));
             }
             label_problems(&mut errors, &format!("{key}.label"), &mv.label);
             let to = self.stage(mv.to.as_str());
             if to.is_none() {
-                errors.add(format!("{key}.to"), "is not one of the stages");
+                errors.add(format!("{key}.to"), msg!("kernel-stages-not-a-stage"));
             }
             if mv.from.is_empty() {
-                errors.add(format!("{key}.from"), "names no stage");
+                errors.add(format!("{key}.from"), msg!("kernel-stages-names-no-stage"));
             }
             let mut seen = BTreeSet::new();
             for from in &mv.from {
                 if self.stage(from.as_str()).is_none() {
                     errors.add(
                         format!("{key}.from"),
-                        format!("`{from}` is not one of the stages"),
+                        msg!("kernel-stages-from-unknown", stage = from.as_str()),
                     );
                 }
                 if !seen.insert(from.as_str()) {
-                    errors.add(format!("{key}.from"), format!("names `{from}` twice"));
+                    errors.add(
+                        format!("{key}.from"),
+                        msg!("kernel-stages-from-twice", stage = from.as_str()),
+                    );
                 }
                 // Staying in a stage that is not live is an ordinary save, never a move.
                 if from == &mv.to && to.is_some_and(|stage| !stage.live) {
-                    errors.add(
-                        format!("{key}.from"),
-                        "a move may stay in its stage only when that stage is live",
-                    );
+                    errors.add(format!("{key}.from"), msg!("kernel-stages-stay-live-only"));
                 }
             }
         }
@@ -267,16 +286,16 @@ impl StageSet {
             let Some(name) = chosen else { continue };
             match self.move_named(name.as_str()) {
                 None => {
-                    errors.add(key, "is not one of the moves");
+                    errors.add(key, msg!("kernel-stages-not-a-move"));
                 }
                 Some(mv) => {
                     if self.stage(mv.to.as_str()).is_some_and(|to| to.live != live) {
                         errors.add(
                             key,
                             if live {
-                                "must be a move into a live stage"
+                                msg!("kernel-stages-into-live")
                             } else {
-                                "must be a move into a stage that is not live"
+                                msg!("kernel-stages-into-not-live")
                             },
                         );
                     }
@@ -284,12 +303,18 @@ impl StageSet {
             }
         }
         if self.bundles.len() > MAX_BUNDLES {
-            errors.add("bundles", format!("at most {MAX_BUNDLES} content types"));
+            errors.add(
+                "bundles",
+                msg!("kernel-stages-too-many-bundles", max = MAX_BUNDLES),
+            );
         }
         let mut bundles = BTreeSet::new();
         for bundle in &self.bundles {
             if !bundles.insert(bundle.as_str()) {
-                errors.add("bundles", format!("names `{bundle}` twice"));
+                errors.add(
+                    "bundles",
+                    msg!("kernel-stages-bundle-twice", bundle = bundle.as_str()),
+                );
             }
         }
         errors
@@ -297,12 +322,12 @@ impl StageSet {
 }
 
 /// Stage set `name` from `data`: unknown keys refused, named like its content.
-pub fn parse(name: &str, data: &Value) -> std::result::Result<StageSet, String> {
+pub fn parse(name: &str, data: &Value) -> std::result::Result<StageSet, Text> {
     let set: StageSet = serde_json::from_value(data.clone())
-        .map_err(|error| format!("is not a stage set: {error}"))?;
+        .map_err(|error| Text::from(msg!("kernel-stages-not-a-set", error = error.to_string())))?;
     let own = set.document_name();
     if own != name {
-        return Err(format!("describes `{own}`; the document must be named so"));
+        return Err(msg!("kernel-named-so", name = own).into());
     }
     Ok(set)
 }
@@ -314,6 +339,44 @@ pub struct StageSetSchema;
 impl ConfigSchema for StageSetSchema {
     fn prefix(&self) -> &str {
         DOCUMENT_PREFIX
+    }
+
+    /// The content types a set covers: a renamed one stays covered (sixteenth review G1).
+    fn rename_bundle(
+        &self,
+        name: &str,
+        data: &Value,
+        rename: &corlith_entity::BundleRename,
+    ) -> Option<(String, Value)> {
+        if rename.entity_type.as_str() != STAGED_TYPE {
+            return None;
+        }
+        rename
+            .in_list_at(data, "bundles")
+            .map(|data| (name.to_owned(), data))
+    }
+
+    /// The set's label and description, and the labels of its stages and moves (keyed by
+    /// their names).
+    fn translatable(&self, _name: &str, data: &Value) -> Vec<corlith_entity::TranslatableText> {
+        use corlith_entity::config_translation::pointer;
+        let mut members = corlith_entity::Members::new(data);
+        members.line("label", pointer(&["label"]), MAX_LABEL_CHARS);
+        members.lines(
+            "description",
+            pointer(&["description"]),
+            MAX_DESCRIPTION_CHARS,
+        );
+        for (list, key) in [("stages", "stages"), ("moves", "moves")] {
+            for (index, name) in members.named(&format!("/{list}"), "name") {
+                members.line(
+                    format!("{key}.{name}.label"),
+                    pointer(&[list, &index.to_string(), "label"]),
+                    MAX_LABEL_CHARS,
+                );
+            }
+        }
+        members.finish()
     }
 
     fn validate(&self, name: &str, data: &Value, _current: Option<&Value>) -> ValidationErrors {
@@ -354,14 +417,13 @@ impl Module for StagesModule {
 /// The module's permissions (the move permissions are generated from the stored sets).
 pub fn permissions() -> Vec<Permission> {
     vec![
-        Permission::new(STAGES_MODULE, STAGES_ADMINISTER, "Define review stages")
-            .description(
-                "Create, change and delete stage sets — the review stages of content types, the \
-                 moves between them and which content types use them — also through \
-                 configuration import and export (`stage_set.*`). A stage set decides which \
-                 moves publish and unpublish content, so this is restricted.",
-            )
-            .restricted(),
+        Permission::new(
+            STAGES_MODULE,
+            STAGES_ADMINISTER,
+            msg!("kernel-stages-permission"),
+        )
+        .description(msg!("kernel-stages-permission-description"))
+        .restricted(),
     ]
 }
 
@@ -373,17 +435,27 @@ pub fn move_permissions(sets: &[StageSet]) -> Vec<Permission> {
                 let to = set
                     .stage(mv.to.as_str())
                     .map_or(mv.to.as_str(), |stage| stage.label.as_str());
-                Permission::new(
+                let permission = Permission::new(
                     MOVE_PROVIDER,
                     move_permission(set.name.as_str(), mv.name.as_str()),
-                    format!("{}: {}", set.label.trim(), mv.label.trim()),
+                    msg!(
+                        "kernel-stages-move-permission",
+                        set = set.label.trim(),
+                        step = mv.label.trim()
+                    ),
                 )
-                .description(format!(
-                    "Move items of the content types using \u{201c}{}\u{201d} to \u{201c}{}\u{201d}, \
-                     for the items one may edit.",
-                    set.label.trim(),
-                    to.trim()
-                ))
+                .description(msg!(
+                    "kernel-stages-move-permission-description",
+                    set = set.label.trim(),
+                    to = to.trim()
+                ));
+                // A move into a live stage publishes: authority only full authority confers
+                // (sixteenth review G14).
+                if set.stage(mv.to.as_str()).is_some_and(|stage| stage.live) {
+                    permission.restricted()
+                } else {
+                    permission
+                }
             })
         })
         .collect()
@@ -401,6 +473,7 @@ pub struct StageService {
     bin: CacheBin,
     permissions: Arc<PermissionRegistry>,
     declared: Arc<Mutex<Vec<String>>>,
+    translations: crate::language::configuration::ConfigTranslations,
 }
 
 impl StageService {
@@ -410,11 +483,23 @@ impl StageService {
         permissions: Arc<PermissionRegistry>,
     ) -> Self {
         Self {
+            translations: crate::language::configuration::ConfigTranslations::new(
+                config.clone(),
+                bin.clone(),
+            ),
             config,
             bin,
             permissions,
             declared: Arc::default(),
         }
+    }
+
+    /// `set` with its labels in the task's language (configuration translation): for what is
+    /// shown (an item's stage and moves, the review queue). Never saved, and never what a
+    /// decision reads.
+    pub async fn shown(&self, set: StageSet) -> StageSet {
+        let document = set.document_name();
+        self.translations.shown(&document, set).await
     }
 
     /// The sets stored on `config` that parse (a malformed one is logged and left out).
@@ -485,7 +570,12 @@ impl StageService {
         let permissions = move_permissions(sets);
         let key: Vec<String> = permissions
             .iter()
-            .map(|permission| format!("{}:{}", permission.id, permission.title))
+            .map(|permission| {
+                format!(
+                    "{}:{}:{}",
+                    permission.id, permission.title, permission.restricted
+                )
+            })
             .collect();
         let mut declared = self
             .declared
@@ -494,13 +584,15 @@ impl StageService {
         if *declared == key {
             return;
         }
-        self.permissions.remove_provider(MOVE_PROVIDER);
-        for permission in permissions {
-            if let Err(error) = self.permissions.register(permission) {
-                tracing::warn!(%error, "could not declare a move permission");
-            }
+        // One atomic replacement: a concurrent check never sees no moves at all, and a
+        // declaration that failed is not recorded as made (sixteenth review G25).
+        match self
+            .permissions
+            .replace_provider(MOVE_PROVIDER, permissions)
+        {
+            Ok(()) => *declared = key,
+            Err(error) => tracing::warn!(%error, "could not declare the move permissions"),
         }
-        *declared = key;
     }
 
     /// Register the save guard ([`guard`]) on `entity.validate`.
@@ -579,12 +671,6 @@ async fn guard(service: &StageService, ticket: Option<Ticket>, payload: &Value) 
     let entity: Entity = serde_json::from_value(payload.clone()).map_err(|error| {
         Error::internal(format!("a validate payload is not an entity: {error}"))
     })?;
-    let Some(set) = service
-        .for_bundle(&entity.entity_type, &entity.bundle)
-        .await?
-    else {
-        return Ok(Value::Null);
-    };
     let original: Option<Entity> = match payload.get("original") {
         None | Some(Value::Null) => None,
         Some(original) => Some(serde_json::from_value(original.clone()).map_err(|error| {
@@ -592,6 +678,20 @@ async fn guard(service: &StageService, ticket: Option<Ticket>, payload: &Value) 
                 "a validate payload's original is not an entity: {error}"
             ))
         })?),
+    };
+    let Some(set) = service
+        .for_bundle(&entity.entity_type, &entity.bundle)
+        .await?
+    else {
+        // An item with a pending version is staged whatever its type is called now: no save
+        // treats it as unstaged (sixteenth review G1).
+        if original
+            .as_ref()
+            .is_some_and(|original| original.pending.is_some())
+        {
+            return Ok(json!({ "errors": { "status": [no_set_for_pending()] } }));
+        }
+        return Ok(Value::Null);
     };
     let ticket = ticket.filter(|ticket| match ticket.entity {
         Some(id) => id == entity.id && original.is_some(),
@@ -615,13 +715,23 @@ async fn guard(service: &StageService, ticket: Option<Ticket>, payload: &Value) 
             let after = set
                 .effective(entity.stage.as_deref(), entity.status)
                 .map(|stage| stage.name.as_str());
+            // Without a move nothing changes what the public sees of a live item: its title and
+            // fields wait for review in a pending version (sixteenth review G5: a plugin's
+            // host write, a nested save, any raw save). A delete's removal of references to
+            // what it deletes is the one exception: no review can hold it back.
+            if original.status
+                && payload.get("detaching") != Some(&Value::Bool(true))
+                && (entity.title != original.title || entity.fields != original.fields)
+            {
+                return Ok(json!({ "errors": { "status": [live_needs_review()] } }));
+            }
             entity.status == original.status && before == after
         }
     };
     if allowed {
         return Ok(Value::Null);
     }
-    Ok(json!({ "errors": { "status": [NEEDS_A_MOVE] } }))
+    Ok(json!({ "errors": { "status": [needs_a_move()] } }))
 }
 
 #[cfg(test)]

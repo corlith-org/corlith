@@ -4,6 +4,9 @@
  * assistant). The session cookie and the CSRF header are sent exactly as Inertia sends them,
  * so no server rule is relaxed for it.
  */
+import { fallbackMessages } from "./messages";
+
+// Errors are raised outside components: their text is in the page's language by `fallbackMessages()`.
 
 export const XSRF_COOKIE = "XSRF-TOKEN";
 export const XSRF_HEADER = "X-XSRF-TOKEN";
@@ -87,7 +90,7 @@ export function fieldsOf(value: unknown): Record<string, string[]> {
 
 async function refusal(response: Response): Promise<StreamError> {
   if (response.type === "opaqueredirect" || response.status === 401) {
-    return new StreamError("Your session has ended. Reload the page and log in again.", response.status);
+    return new StreamError(fallbackMessages().format("admin-editor-session-ended"), response.status);
   }
   let body: ErrorBody = {};
   try {
@@ -95,7 +98,7 @@ async function refusal(response: Response): Promise<StreamError> {
   } catch {
     // Not a JSON error report.
   }
-  const message = typeof body.error?.message === "string" ? body.error.message : `The server answered ${String(response.status)}.`;
+  const message = typeof body.error?.message === "string" ? body.error.message : fallbackMessages().format("admin-editor-server-answered", { status: response.status });
   return new StreamError(message, response.status, fieldsOf(body.error?.fields));
 }
 
@@ -151,7 +154,7 @@ export async function postStream(
     throw await refusal(response);
   }
   if (!(response.headers.get("Content-Type") ?? "").startsWith(NDJSON) || response.body === null) {
-    throw new StreamError("The server did not answer with progress events.", response.status);
+    throw new StreamError(fallbackMessages().format("admin-editor-no-progress"), response.status);
   }
   for await (const event of ndjsonLines(response.body)) {
     onEvent(event);

@@ -38,8 +38,12 @@ enum Task {
         /// The backend; all four when omitted.
         backend: Option<DbBackend>,
     },
-    /// Run the frontend unit tests.
+    /// Run the frontend unit tests (after writing the English catalogues they use).
     TestFrontend,
+    /// Write the browser's English catalogues the frontend's unit tests format with
+    /// (`frontend/src/test/catalogues/`), compiled from `crates/corlith-i18n/catalogues`.
+    /// The `corlith-i18n` tests fail while the written files are stale.
+    Catalogues,
     /// Run the browser end-to-end tests against the full Docker stack, which is torn down
     /// afterwards even when a step fails: Postgres (compose.e2e.yaml) or the single-container
     /// SQLite install (compose.e2e.sqlite.yaml).
@@ -111,6 +115,14 @@ const fn step(dir: &'static str, program: &'static str, args: &'static [&'static
 }
 
 const FRONTEND: &str = "frontend";
+
+/// Writes the frontend's test catalogues (`cargo xtask catalogues`).
+const CATALOGUES: Step = Step {
+    dir: ".",
+    program: "cargo",
+    args: &["test", "-p", "corlith-i18n", "--test", "client_catalogues"],
+    env: &[("CORLITH_WRITE_CATALOGUES", "1")],
+};
 const GUESTS: &str = "examples/plugins";
 
 // `objectstore` serves the media crate's S3 tests and `mail` the mail crate's SMTP tests
@@ -171,7 +183,13 @@ const SQLITE_URL: &str = "sqlite:";
 /// gains a database test (the `corlith_db::test` attribute); every other workspace crate
 /// runs on every backend.
 #[cfg(test)]
-const NO_DATABASE_TESTS: &[&str] = &["corlith-core", "corlith-plugin", "corlith-ai", "xtask"];
+const NO_DATABASE_TESTS: &[&str] = &[
+    "corlith-core",
+    "corlith-i18n",
+    "corlith-plugin",
+    "corlith-ai",
+    "xtask",
+];
 /// Every crate's database tests (the whole workspace but [`NO_DATABASE_TESTS`]), against
 /// the backend `$url` names.
 macro_rules! test_db {
@@ -185,6 +203,8 @@ macro_rules! test_db {
                 "--all-features",
                 "--exclude",
                 "corlith-core",
+                "--exclude",
+                "corlith-i18n",
                 "--exclude",
                 "corlith-plugin",
                 "--exclude",
@@ -615,7 +635,8 @@ impl Task {
             Self::TestDb {
                 backend: Some(DbBackend::Sqlite),
             } => vec![UP, PLUGINS, TEST_DB_SQLITE],
-            Self::TestFrontend => vec![FRONTEND_TEST],
+            Self::TestFrontend => vec![CATALOGUES, FRONTEND_TEST],
+            Self::Catalogues => vec![CATALOGUES],
             Self::E2e {
                 db: E2eDb::Postgres,
             } => vec![
@@ -653,6 +674,7 @@ impl Task {
                 PLUGINS,
                 TEST_RUST,
                 TEST_SMTP,
+                CATALOGUES,
                 FRONTEND_TEST,
                 FRONTEND_BUILD,
                 KEYGEN,

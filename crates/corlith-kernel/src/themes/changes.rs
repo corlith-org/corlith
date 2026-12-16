@@ -3,7 +3,7 @@
 //! the decision epoch and invalidates `kernel:authority`, so no cached page, layout or theme
 //! document outlives the change on any instance).
 
-use corlith_core::{Error, MachineName, Result};
+use corlith_core::{Error, MachineName, Result, msg};
 use corlith_theme::settings::ThemeSettings;
 use serde_json::json;
 
@@ -23,15 +23,16 @@ pub(crate) async fn usable(
         Ok(compiled) => Ok(compiled),
         Err(Error::NotFound(_)) => Err(Error::invalid(
             "theme",
-            format!("`{theme}` is not an installed and enabled theme"),
+            msg!("kernel-themes-not-installed", theme = theme.as_str()),
         )),
         Err(Error::Validation(errors)) => Err(Error::invalid(
             "theme",
-            format!(
-                "`{theme}` cannot be used: {}",
-                errors
+            msg!(
+                "kernel-themes-cannot-be-used",
+                theme = theme.as_str(),
+                problems = errors
                     .iter()
-                    .flat_map(|(_, messages)| messages.iter().cloned())
+                    .flat_map(|(_, messages)| messages.iter().map(corlith_core::Text::current))
                     .collect::<Vec<_>>()
                     .join("; ")
             ),
@@ -104,7 +105,7 @@ pub async fn save_settings(
             Err(_) => false,
         };
         if !public_image {
-            errors.add("logo", "must be a public image of the media library");
+            errors.add("logo", msg!("kernel-themes-logo"));
         }
     }
     errors.into_result()?;

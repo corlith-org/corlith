@@ -1,0 +1,4845 @@
+{
+  "lang": "en",
+  "m": {
+    "admin-account-api-off-after": "); tokens made here work once it is turned on.",
+    "admin-account-api-off-before": "This site does not answer the API at the moment (",
+    "admin-account-api-off-title": "The web API is turned off",
+    "admin-account-begin-description": "Confirm it is you before a new authenticator is made. Any authenticator you have stays in force until the new one is confirmed.",
+    "admin-account-cancel-setup": "Cancel setup",
+    "admin-account-cannot-create": "Your account may not make API tokens.",
+    "admin-account-codes-confirm-message": "The recovery codes you have now stop working at once.",
+    "admin-account-codes-confirm-title": "Make new recovery codes?",
+    "admin-account-codes-description": "The codes you have now stop working.",
+    "admin-account-codes-heading": "Make new recovery codes",
+    "admin-account-codes-left": [
+      ". Recovery codes left: ",
+      {
+        "f": "NUMBER",
+        "o": {
+          "useGrouping": {
+            "s": "false"
+          }
+        },
+        "p": [
+          {
+            "v": "count"
+          }
+        ]
+      },
+      "."
+    ],
+    "admin-account-codes-submit": "Make new codes",
+    "admin-account-copied": "Copied",
+    "admin-account-copy": "Copy",
+    "admin-account-days": "Expires after (days)",
+    "admin-account-days-description": [
+      "Every token expires: from 1 to ",
+      {
+        "f": "NUMBER",
+        "o": {
+          "useGrouping": {
+            "s": "false"
+          }
+        },
+        "p": [
+          {
+            "v": "max"
+          }
+        ]
+      },
+      " days (",
+      {
+        "f": "NUMBER",
+        "o": {
+          "useGrouping": {
+            "s": "false"
+          }
+        },
+        "p": [
+          {
+            "v": "default"
+          }
+        ]
+      },
+      " when left empty)."
+    ],
+    "admin-account-everything": "Everything you may do",
+    "admin-account-expires": "Expires",
+    "admin-account-last-used": "Last used",
+    "admin-account-made-message": "Copy it now: it is shown only this once. Anyone who has it can act as you until it expires or you revoke it.",
+    "admin-account-made-title": [
+      "Token “",
+      {
+        "v": "name"
+      },
+      "” made"
+    ],
+    "admin-account-make": "Make token",
+    "admin-account-make-token": "Make a token",
+    "admin-account-may-do": "May do",
+    "admin-account-name": "Name",
+    "admin-account-name-description": "What the token is for, such as the program that uses it.",
+    "admin-account-never": "Never",
+    "admin-account-new-token": "The new token",
+    "admin-account-no-tokens": "You have no tokens.",
+    "admin-account-off": "Off",
+    "admin-account-on": "On",
+    "admin-account-password-description": "A token acts as you: confirm it is you.",
+    "admin-account-remove": "Remove authenticator",
+    "admin-account-remove-confirm-message": "Signing in will need only your password, and your recovery codes stop working.",
+    "admin-account-remove-confirm-title": "Remove the authenticator?",
+    "admin-account-remove-description": "Sign-in goes back to the password alone.",
+    "admin-account-remove-heading": "Remove the authenticator",
+    "admin-account-replace": "Replace authenticator",
+    "admin-account-replace-heading": "Replace the authenticator",
+    "admin-account-required-message": "One of your roles requires two-step sign-in, so you cannot do without it: you can replace your authenticator, not remove it.",
+    "admin-account-required-title": "Required by your role",
+    "admin-account-revoke": "Revoke",
+    "admin-account-revoke-label": [
+      "Revoke the token ",
+      {
+        "v": "name"
+      }
+    ],
+    "admin-account-revoke-message": "Programs using it stop working at once. This cannot be undone.",
+    "admin-account-revoke-title": [
+      "Revoke the token “",
+      {
+        "v": "name"
+      },
+      "”?"
+    ],
+    "admin-account-scope-description": "Without this, the token may do everything your account may do. Either way it never does more than your account may at the time.",
+    "admin-account-scope-legend": "What the token may do",
+    "admin-account-scope-list": "Permissions of the token",
+    "admin-account-scope-some": "Only some of my permissions",
+    "admin-account-security-description": "Two-step sign-in asks for a code from an authenticator app as well as your password.",
+    "admin-account-security-title": "Sign-in security",
+    "admin-account-set-up": "Authenticator set up",
+    "admin-account-setup": "Set up authenticator",
+    "admin-account-setup-heading": "Set up an authenticator",
+    "admin-account-state": "State",
+    "admin-account-state-active": "active",
+    "admin-account-state-expired": "expired",
+    "admin-account-state-revoked": "revoked",
+    "admin-account-status": "Status:",
+    "admin-account-token": "Token",
+    "admin-account-tokens-description": "Tokens let programs use the web API as you. Each is shown once, when it is made.",
+    "admin-account-tokens-title": "API tokens",
+    "admin-account-turn-on": "Turn on",
+    "admin-account-two-step": "Two-step sign-in",
+    "admin-account-your-password": "Your current password",
+    "admin-account-your-tokens": "Your tokens",
+    "admin-assistant-added": "Added",
+    "admin-assistant-cancelled-body": "Nothing was generated. Change the request and try again.",
+    "admin-assistant-cancelled-title": "Generation cancelled",
+    "admin-assistant-changes": "Capability changes from the original",
+    "admin-assistant-connection-ended": "The connection ended before the draft was finished. Try again.",
+    "admin-assistant-connection-failed": "The connection to the server failed. Check your connection and try again.",
+    "admin-assistant-dependencies": "Dependencies",
+    "admin-assistant-description": "Describe a plugin and get a draft to review. Drafts are never installed automatically.",
+    "admin-assistant-draft": "Draft plugin",
+    "admin-assistant-failed-title": "The draft could not be generated",
+    "admin-assistant-features": [
+      "(features: ",
+      {
+        "v": "list"
+      },
+      ")"
+    ],
+    "admin-assistant-files": "Files",
+    "admin-assistant-generate": "Generate draft",
+    "admin-assistant-generating-button": "Generating…",
+    "admin-assistant-instructions": "What should the plugin do?",
+    "admin-assistant-kept": "Kept",
+    "admin-assistant-no-files": "The draft contains no files.",
+    "admin-assistant-none": "None.",
+    "admin-assistant-not-configured-body": "An AI provider has not been set up in the server settings, so drafts cannot be generated.",
+    "admin-assistant-not-configured-title": "The assistant is not configured",
+    "admin-assistant-output": "Model output",
+    "admin-assistant-plugin-id": "Plugin id",
+    "admin-assistant-plugin-id-help": "Machine name for the new plugin.",
+    "admin-assistant-progress": "Generating",
+    "admin-assistant-rejected": [
+      "The draft of round ",
+      {
+        "f": "NUMBER",
+        "o": {
+          "useGrouping": {
+            "s": "false"
+          }
+        },
+        "p": [
+          {
+            "v": "round"
+          }
+        ]
+      },
+      " had ",
+      {
+        "d": 1,
+        "k": [
+          [
+            "one",
+            [
+              {
+                "f": "NUMBER",
+                "o": {
+                  "useGrouping": {
+                    "s": "false"
+                  }
+                },
+                "p": [
+                  {
+                    "v": "problems"
+                  }
+                ]
+              },
+              " problem"
+            ]
+          ],
+          [
+            "other",
+            [
+              {
+                "f": "NUMBER",
+                "o": {
+                  "useGrouping": {
+                    "s": "false"
+                  }
+                },
+                "p": [
+                  {
+                    "v": "problems"
+                  }
+                ]
+              },
+              " problems"
+            ]
+          ]
+        ],
+        "sel": {
+          "v": "problems"
+        }
+      },
+      "; the model is fixing them…"
+    ],
+    "admin-assistant-removed": "Removed",
+    "admin-assistant-request-legend": "Plugin request",
+    "admin-assistant-requested": "Requested capabilities",
+    "admin-assistant-revising": [
+      "The model is revising the draft (round ",
+      {
+        "f": "NUMBER",
+        "o": {
+          "useGrouping": {
+            "s": "false"
+          }
+        },
+        "p": [
+          {
+            "v": "round"
+          }
+        ]
+      },
+      ")…"
+    ],
+    "admin-assistant-sdk-only": "Only the plugin SDK.",
+    "admin-assistant-sending": "Sending the request…",
+    "admin-assistant-submitting": "The model is submitting the draft for checking…",
+    "admin-assistant-title": "Plugin assistant",
+    "admin-assistant-warnings": "Check before using this draft",
+    "admin-assistant-working": "The model is working on the draft…",
+    "admin-audit-action-bundle": "Content structure",
+    "admin-audit-action-cache": "Caches",
+    "admin-audit-action-config": "Configuration",
+    "admin-audit-action-job": "Background jobs",
+    "admin-audit-action-plugin": "Plugins and publisher keys",
+    "admin-audit-action-role": "Roles and permissions",
+    "admin-audit-action-user": "Accounts",
+    "admin-audit-anywhere": "Anywhere",
+    "admin-audit-change": "Change",
+    "admin-audit-empty": "No changes recorded yet.",
+    "admin-audit-every-change": "Every change",
+    "admin-audit-filter-label": "Filter the audit log",
+    "admin-audit-from": "From",
+    "admin-audit-head": [
+      "Head: record ",
+      {
+        "f": "NUMBER",
+        "o": {
+          "useGrouping": {
+            "s": "false"
+          }
+        },
+        "p": [
+          {
+            "v": "seq"
+          }
+        ]
+      },
+      ","
+    ],
+    "admin-audit-intact": "The audit log is intact",
+    "admin-audit-made-from": "Made from",
+    "admin-audit-no-match": "No recorded change matches these filters.",
+    "admin-audit-of": "Of",
+    "admin-audit-recorded": "Recorded changes",
+    "admin-audit-session": "session",
+    "admin-audit-tampered": "The audit log was tampered with",
+    "admin-audit-title": "Audit log",
+    "admin-audit-unchained": [
+      "(",
+      {
+        "f": "NUMBER",
+        "o": {
+          "useGrouping": {
+            "s": "false"
+          }
+        },
+        "p": [
+          {
+            "v": "count"
+          }
+        ]
+      },
+      " written before the chain existed)"
+    ],
+    "admin-audit-verified": [
+      {
+        "f": "NUMBER",
+        "o": {
+          "useGrouping": {
+            "s": "false"
+          }
+        },
+        "p": [
+          {
+            "v": "count"
+          }
+        ]
+      },
+      " chained ",
+      {
+        "d": 1,
+        "k": [
+          [
+            "one",
+            "record"
+          ],
+          [
+            "other",
+            "records"
+          ]
+        ],
+        "sel": {
+          "v": "count"
+        }
+      },
+      " verified"
+    ],
+    "admin-audit-who": "Who",
+    "admin-audit-who-or-what": "Who or what",
+    "admin-caches-always-ask": "Always ask this server again",
+    "admin-caches-backend-chain": "Memory in front of the shared database",
+    "admin-caches-backend-database": "The shared database",
+    "admin-caches-backend-memory": "Memory of this server only",
+    "admin-caches-backend-none": "Nothing is cached",
+    "admin-caches-browsers": "Browsers and proxies",
+    "admin-caches-bypassed": "Pages rendered without the cache",
+    "admin-caches-clear": "Clear caches",
+    "admin-caches-clear-message": "Every cached page and value is dropped on every server. The site is slower until the caches fill again.",
+    "admin-caches-clear-title": "Clear every cache?",
+    "admin-caches-description": "Pages for visitors who are not signed in are kept until the content or the permissions behind them change.",
+    "admin-caches-hits": "Pages served from the cache",
+    "admin-caches-misses": "Pages rendered and cached",
+    "admin-caches-not-cached": "Not cached",
+    "admin-caches-pending-full": "A full invalidation failed and will be retried. Until then nothing is served from the cache.",
+    "admin-caches-pending-some": [
+      {
+        "f": "NUMBER",
+        "o": {
+          "useGrouping": {
+            "s": "false"
+          }
+        },
+        "p": [
+          {
+            "v": "count"
+          }
+        ]
+      },
+      " invalidation(s) failed and will be retried. Until then nothing is served from the cache."
+    ],
+    "admin-caches-pending-title": "Cache invalidations are waiting",
+    "admin-caches-public": "Public pages",
+    "admin-caches-reuse": [
+      "May reuse a page for ",
+      {
+        "f": "NUMBER",
+        "o": {
+          "useGrouping": {
+            "s": "false"
+          }
+        },
+        "p": [
+          {
+            "v": "seconds"
+          }
+        ]
+      },
+      " seconds (private)"
+    ],
+    "admin-caches-storage": "Storage",
+    "admin-caches-title": "Caches",
+    "admin-caches-ttl": [
+      "Cached for up to ",
+      {
+        "f": "NUMBER",
+        "o": {
+          "useGrouping": {
+            "s": "false"
+          }
+        },
+        "p": [
+          {
+            "v": "seconds"
+          }
+        ]
+      },
+      " seconds"
+    ],
+    "admin-config-apply": "Apply import",
+    "admin-config-archive": "Configuration archive",
+    "admin-config-archive-description": [
+      "A .tar.gz exported from a site, at most ",
+      {
+        "v": "size"
+      },
+      "."
+    ],
+    "admin-config-changes": "Changes",
+    "admin-config-count": [
+      "(",
+      {
+        "f": "NUMBER",
+        "o": {
+          "useGrouping": {
+            "s": "false"
+          }
+        },
+        "p": [
+          {
+            "v": "count"
+          }
+        ]
+      },
+      ")"
+    ],
+    "admin-config-created": "Created",
+    "admin-config-deleted": "Deleted",
+    "admin-config-download": "Download configuration",
+    "admin-config-export": "Export configuration",
+    "admin-config-export-description": "Download structure and settings as YAML files, to import into another environment.",
+    "admin-config-export-title": "Configuration export",
+    "admin-config-front-page": "Front page content type",
+    "admin-config-front-page-description": "Machine name of the bundle whose published items are listed on the home page.",
+    "admin-config-import": "Import configuration",
+    "admin-config-import-description": "An import makes this site's configuration match the archive exactly: documents missing from it are deleted. Preview the changes first; nothing changes until you apply them.",
+    "admin-config-no-changes": "Nothing would change: the configuration already matches this archive.",
+    "admin-config-password-description": "Importing replaces site configuration; confirm it is you.",
+    "admin-config-preview": "Preview import",
+    "admin-config-save": "Save configuration",
+    "admin-config-site-name": "Site name",
+    "admin-config-title": "Configuration",
+    "admin-config-translation-actions": "Actions",
+    "admin-config-translation-back": "All configuration",
+    "admin-config-translation-choose-language": "Choose the language to translate into",
+    "admin-config-translation-count": [
+      {
+        "v": "translated"
+      },
+      " of ",
+      {
+        "v": "texts"
+      },
+      " translated"
+    ],
+    "admin-config-translation-description": [
+      "The labels, titles, help texts and text pieces of the site's configuration, in another language. The originals are written in ",
+      {
+        "v": "source"
+      },
+      "; a text left empty shows the original."
+    ],
+    "admin-config-translation-document": "Document",
+    "admin-config-translation-documents": [
+      "Configuration to translate into ",
+      {
+        "v": "language"
+      }
+    ],
+    "admin-config-translation-edit-description": [
+      {
+        "v": "kind"
+      },
+      ": ",
+      {
+        "v": "document"
+      },
+      ". Only text is translated; everything else stays as configured."
+    ],
+    "admin-config-translation-edit-title": [
+      {
+        "v": "title"
+      },
+      " in ",
+      {
+        "v": "language"
+      }
+    ],
+    "admin-config-translation-family-bundle": "Content types and term sets",
+    "admin-config-translation-family-entry-form": "Entry forms",
+    "admin-config-translation-family-listing": "Listings",
+    "admin-config-translation-family-menu": "Menus",
+    "admin-config-translation-family-other": "Other configuration",
+    "admin-config-translation-family-presentation": "Presentations",
+    "admin-config-translation-family-stage-set": "Review stages",
+    "admin-config-translation-family-system": "Site settings",
+    "admin-config-translation-family-theme": "Placements",
+    "admin-config-translation-format": [
+      "Format: ",
+      {
+        "v": "format"
+      }
+    ],
+    "admin-config-translation-kind": "Kind",
+    "admin-config-translation-language": "Language",
+    "admin-config-translation-limit": [
+      "At most ",
+      {
+        "v": "limit"
+      },
+      " characters. Leave empty to show the original."
+    ],
+    "admin-config-translation-no-documents": "No configuration has text to translate.",
+    "admin-config-translation-original": [
+      "Original (",
+      {
+        "v": "language"
+      },
+      ")"
+    ],
+    "admin-config-translation-progress": "Translated",
+    "admin-config-translation-save": "Save translation",
+    "admin-config-translation-show": "Show",
+    "admin-config-translation-title": "Configuration translation",
+    "admin-config-translation-translate": "Translate",
+    "admin-config-translation-translate-named": [
+      "Translate “",
+      {
+        "v": "title"
+      },
+      "” into ",
+      {
+        "v": "language"
+      }
+    ],
+    "admin-config-translation-translation": [
+      "Translation into ",
+      {
+        "v": "language"
+      }
+    ],
+    "admin-config-unavailable": "Export and import are not available on this site.",
+    "admin-config-updated": "Updated",
+    "admin-content-action-publish": "Publish",
+    "admin-content-action-unpublish": "Unpublish",
+    "admin-content-add": [
+      "Add ",
+      {
+        "v": "type"
+      }
+    ],
+    "admin-content-alias": "Alias",
+    "admin-content-alias-description": "The address the page is reached at, besides /content/…. Old addresses keep working.",
+    "admin-content-alias-generated": [
+      "Generated from the pattern ",
+      {
+        "v": "pattern"
+      }
+    ],
+    "admin-content-alias-legend": "URL alias",
+    "admin-content-alias-manual": "Set the alias by hand",
+    "admin-content-alias-manual-help": "Starts with /. Leave empty to remove the alias.",
+    "admin-content-alias-no-pattern": "This content type has no alias pattern, so the item gets no generated alias.",
+    "admin-content-all-types": "All types",
+    "admin-content-any-stage": "Any stage",
+    "admin-content-any-status": "Any status",
+    "admin-content-author": "Author",
+    "admin-content-back": "Back to the list",
+    "admin-content-by": [
+      "By ",
+      {
+        "v": "owner"
+      }
+    ],
+    "admin-content-changed-body": "Your draft is kept, but saving will be refused until you reload the latest version.",
+    "admin-content-changed-title": "This item was changed by someone else",
+    "admin-content-copy-after": "were kept as a draft that only you can see.",
+    "admin-content-copy-before": "Your changes from",
+    "admin-content-copy-conflict": "Someone saved this item after you made those changes. Restoring them and saving replaces the newer version's values with yours.",
+    "admin-content-create-heading": [
+      "Create ",
+      {
+        "v": "type"
+      }
+    ],
+    "admin-content-current": "Current",
+    "admin-content-delete-aria": [
+      "Delete ",
+      {
+        "v": "title"
+      }
+    ],
+    "admin-content-delete-message": "The item and all of its revisions will be permanently deleted.",
+    "admin-content-delete-title": [
+      "Delete “",
+      {
+        "v": "title"
+      },
+      "”?"
+    ],
+    "admin-content-delete-translation-aria": [
+      "Delete the ",
+      {
+        "v": "language"
+      },
+      " translation"
+    ],
+    "admin-content-delete-translation-message": "The original and the other translations stay.",
+    "admin-content-delete-translation-title": [
+      "Delete the ",
+      {
+        "v": "language"
+      },
+      " translation?"
+    ],
+    "admin-content-disabled": "disabled",
+    "admin-content-discard": "Discard them",
+    "admin-content-draft-failed": "Your changes could not be saved as a draft; they are still in this page.",
+    "admin-content-draft-saved": "Draft saved",
+    "admin-content-draft-saving": "Saving draft…",
+    "admin-content-edit-heading": [
+      "Edit ",
+      {
+        "v": "title"
+      }
+    ],
+    "admin-content-edit-original": "Edit the original",
+    "admin-content-edit-translation-heading": [
+      "Edit the ",
+      {
+        "v": "language"
+      },
+      " translation of “",
+      {
+        "v": "title"
+      },
+      "”"
+    ],
+    "admin-content-empty": "No content yet.",
+    "admin-content-empty-filtered": "No content matches these filters.",
+    "admin-content-entry-form": "Entry form",
+    "admin-content-entry-form-description": "Changing it reloads the form: save your changes first.",
+    "admin-content-field": "Field",
+    "admin-content-filter": "Filter content",
+    "admin-content-item": "Item",
+    "admin-content-items-caption": [
+      {
+        "v": "type"
+      },
+      " items"
+    ],
+    "admin-content-keep-outdated": "Keep it marked as outdated",
+    "admin-content-language": "Language",
+    "admin-content-languages": "Languages",
+    "admin-content-languages-empty": "No languages are configured.",
+    "admin-content-log-message": "Log message",
+    "admin-content-menu": "Menu",
+    "admin-content-menu-enabled": "Show in a menu",
+    "admin-content-menu-legend": "Add to menu",
+    "admin-content-menu-parent": "Parent link",
+    "admin-content-menu-text": "Link text",
+    "admin-content-menu-text-description": "Leave empty to use the item's title.",
+    "admin-content-menu-top": "Top level",
+    "admin-content-meta-description": "What search engines and link previews show. Leave empty to use the item's own title.",
+    "admin-content-meta-description-label": "Description",
+    "admin-content-meta-legend": "Page metadata",
+    "admin-content-meta-noindex": "Hide from search engines",
+    "admin-content-meta-title": "Page title",
+    "admin-content-not-translated": "Not translated",
+    "admin-content-original": "original",
+    "admin-content-outdated": "outdated",
+    "admin-content-outdated-body": "Check the translation against the original. Saving marks it as current unless you keep it marked.",
+    "admin-content-outdated-title": "The original changed since this translation was saved",
+    "admin-content-pending-version": "Pending version",
+    "admin-content-presentation": "Presentation",
+    "admin-content-preview-back": "Back to editing",
+    "admin-content-preview-body": [
+      "This is your unsaved draft of this ",
+      {
+        "v": "type"
+      },
+      ": nobody else can see it."
+    ],
+    "admin-content-preview-title": [
+      "Preview: ",
+      {
+        "v": "title"
+      }
+    ],
+    "admin-content-publish-at": "Publish at",
+    "admin-content-references-after": "While a reference refuses deletion, remove it from the item (or delete the item) first.",
+    "admin-content-references-before": "These items refer to",
+    "admin-content-references-caption": "Referencing items",
+    "admin-content-references-hidden": [
+      {
+        "d": 1,
+        "k": [
+          [
+            "one",
+            "1 more item references it"
+          ],
+          [
+            "other",
+            [
+              {
+                "f": "NUMBER",
+                "o": {
+                  "useGrouping": {
+                    "s": "false"
+                  }
+                },
+                "p": [
+                  {
+                    "v": "count"
+                  }
+                ]
+              },
+              " more items reference it"
+            ]
+          ]
+        ],
+        "sel": {
+          "v": "count"
+        }
+      },
+      " that you do not have access to. Ask someone who can see ",
+      {
+        "d": 1,
+        "k": [
+          [
+            "one",
+            "it"
+          ],
+          [
+            "other",
+            "them"
+          ]
+        ],
+        "sel": {
+          "v": "count"
+        }
+      },
+      "."
+    ],
+    "admin-content-references-none": "Nothing references it any more.",
+    "admin-content-references-none-visible": "None that you can see.",
+    "admin-content-references-title": [
+      "What references ",
+      {
+        "v": "title"
+      }
+    ],
+    "admin-content-reload": "Reload latest version",
+    "admin-content-reset": "Reset",
+    "admin-content-restore": "Restore my changes",
+    "admin-content-restore-over": "Restore my changes over the newer version",
+    "admin-content-revert": "Revert",
+    "admin-content-revert-aria": [
+      "Revert to the revision saved ",
+      {
+        "v": "date"
+      }
+    ],
+    "admin-content-revert-message": "A new revision will be created with the content of this one. Later revisions are kept.",
+    "admin-content-revert-title": "Revert to this revision?",
+    "admin-content-revisions-caption": "Revisions, newest first",
+    "admin-content-revisions-empty": "No revisions.",
+    "admin-content-revisions-of": [
+      "Revisions of ",
+      {
+        "v": "title"
+      }
+    ],
+    "admin-content-revisions-title": [
+      "Revisions of ",
+      {
+        "v": "title"
+      }
+    ],
+    "admin-content-saved": "Saved",
+    "admin-content-schedule": "Schedule",
+    "admin-content-schedule-help-after": "Leave a time empty to cancel it. A scheduled publish publishes the item as it was when the schedule was saved: if someone else changes it, or it is unpublished, the publish is skipped until the schedule is saved again.",
+    "admin-content-schedule-help-before": "Publishing and unpublishing happen at these times with your rights as they are then.",
+    "admin-content-schedule-save": "Save schedule",
+    "admin-content-schedule-stale": "The item changed since this publish was scheduled. Save the schedule again to publish the current version.",
+    "admin-content-schedule-zone": [
+      "Time zone: ",
+      {
+        "v": "zone"
+      },
+      "."
+    ],
+    "admin-content-scheduled-by": "Scheduled by",
+    "admin-content-scheduled-caption": "Scheduled changes",
+    "admin-content-scheduled-change": "Change",
+    "admin-content-scheduled-description": [
+      "Changes waiting for their time, shown in the site's time zone (",
+      {
+        "v": "zone"
+      },
+      ")."
+    ],
+    "admin-content-scheduled-empty": "Nothing is scheduled.",
+    "admin-content-scheduled-title": "Scheduled",
+    "admin-content-scheduled-when": [
+      "When (",
+      {
+        "v": "zone"
+      },
+      ")"
+    ],
+    "admin-content-search-text": "Search text",
+    "admin-content-search-text-description": "Words found in the title or the searched fields, most relevant first.",
+    "admin-content-search-titles": "Search titles",
+    "admin-content-show-description": [
+      {
+        "v": "type"
+      },
+      ", shown as the presentation “",
+      {
+        "v": "presentation"
+      },
+      "”."
+    ],
+    "admin-content-show-empty": "This presentation shows nothing of this item to you.",
+    "admin-content-stage": "Stage",
+    "admin-content-stale-body": "Your changes have not been saved. Copy anything you need, then reload to edit the latest version.",
+    "admin-content-stale-title": "This content was changed by someone else",
+    "admin-content-translate-heading": [
+      "Translate “",
+      {
+        "v": "title"
+      },
+      "” into ",
+      {
+        "v": "language"
+      }
+    ],
+    "admin-content-translated-from": "Translated from",
+    "admin-content-translating-body": "Only the fields that differ per language are translated here. Shared fields are changed on the original, and every language shows them.",
+    "admin-content-translating-title": [
+      "Translating into ",
+      {
+        "v": "language"
+      }
+    ],
+    "admin-content-translations-title": [
+      "Translations of “",
+      {
+        "v": "title"
+      },
+      "”"
+    ],
+    "admin-content-unpublish-at": "Unpublish at",
+    "admin-content-unsaved-title": "You have unsaved changes",
+    "admin-content-updated": "Updated",
+    "admin-content-version": "Version",
+    "admin-content-zone": "Site time zone",
+    "admin-content-zone-description": "An IANA zone name, such as Europe/Berlin or America/New_York.",
+    "admin-content-zone-save": "Save time zone",
+    "admin-dashboard-content": "Content items",
+    "admin-dashboard-empty": "No content yet.",
+    "admin-dashboard-glance": "At a glance",
+    "admin-dashboard-plugins": "Plugins",
+    "admin-dashboard-recent": "Recently updated",
+    "admin-dashboard-recent-caption": "Recently updated content",
+    "admin-dashboard-title": "Dashboard",
+    "admin-dashboard-updated": "Updated",
+    "admin-dashboard-users": "Users",
+    "admin-dashboard-warning": "Configuration warning",
+    "admin-display-add-label": "Add a presentation or entry form",
+    "admin-display-add-one": "Add one",
+    "admin-display-add-section": "Add section",
+    "admin-display-all": "All presentations and forms",
+    "admin-display-built-in-changed": "Built in, changed",
+    "admin-display-built-in-default": "Built in, default",
+    "admin-display-custom": "Custom",
+    "admin-display-delete-aria": [
+      {
+        "d": 1,
+        "k": [
+          [
+            "presentation",
+            [
+              "Delete the presentation ",
+              {
+                "v": "name"
+              }
+            ]
+          ],
+          [
+            "other",
+            [
+              "Delete the entry form ",
+              {
+                "v": "name"
+              }
+            ]
+          ]
+        ],
+        "sel": {
+          "v": "kind"
+        }
+      }
+    ],
+    "admin-display-delete-message": "It is deleted for good.",
+    "admin-display-delete-title": [
+      {
+        "d": 1,
+        "k": [
+          [
+            "presentation",
+            [
+              "Delete the presentation ",
+              {
+                "v": "name"
+              },
+              "?"
+            ]
+          ],
+          [
+            "other",
+            [
+              "Delete the entry form ",
+              {
+                "v": "name"
+              },
+              "?"
+            ]
+          ]
+        ],
+        "sel": {
+          "v": "kind"
+        }
+      }
+    ],
+    "admin-display-description": [
+      "How items of this content type are shown and edited (up to ",
+      {
+        "f": "NUMBER",
+        "o": {
+          "useGrouping": {
+            "s": "false"
+          }
+        },
+        "p": [
+          {
+            "v": "max"
+          }
+        ]
+      },
+      " of each)."
+    ],
+    "admin-display-edited-with": "Edited with",
+    "admin-display-entry-description": [
+      "How ",
+      {
+        "v": "label"
+      },
+      " items are edited. Machine name ",
+      {
+        "v": "name"
+      },
+      "."
+    ],
+    "admin-display-entry-description-built-in": [
+      "How ",
+      {
+        "v": "label"
+      },
+      " items are edited unless another form is chosen. Machine name ",
+      {
+        "v": "name"
+      },
+      "."
+    ],
+    "admin-display-entry-forms": "Entry forms",
+    "admin-display-entry-title": [
+      "Entry form: ",
+      {
+        "v": "label"
+      }
+    ],
+    "admin-display-fields": "Fields",
+    "admin-display-fields-offered": "Fields offered",
+    "admin-display-fields-shown": "Fields shown",
+    "admin-display-help-text": "Help text",
+    "admin-display-help-text-help": "Replaces the field's description in this form.",
+    "admin-display-hidden": "Hidden",
+    "admin-display-hidden-announce": [
+      {
+        "v": "label"
+      },
+      " hidden."
+    ],
+    "admin-display-hint-create-new": "create_new (true or false): editors who may add terms to the set can add one by typing its name.",
+    "admin-display-hint-date-time": "style: \"date\", \"date_time\" or \"relative\".",
+    "admin-display-hint-formatted-summary": "max_chars (50–5000, default 300).",
+    "admin-display-hint-image": "style: one of the site's image styles.",
+    "admin-display-hint-link": "text: the link text (up to 128 characters; default the address).",
+    "admin-display-hint-number": "decimals (0–10), thousands (true or false), prefix and suffix (up to 16 characters).",
+    "admin-display-hint-placeholder": "placeholder (up to 128 characters).",
+    "admin-display-hint-plain": "max_chars (1–10000): shorten at a word.",
+    "admin-display-hint-reference-label": "link (true or false): link to the item's page.",
+    "admin-display-hint-rows": "rows (2–40).",
+    "admin-display-hint-yes-no": "true_label and false_label (up to 64 characters).",
+    "admin-display-image-styles": [
+      "Image styles: ",
+      {
+        "v": "styles"
+      },
+      "."
+    ],
+    "admin-display-kind": "Kind",
+    "admin-display-kind-entry-form": "Entry form (how items are edited)",
+    "admin-display-kind-presentation": "Presentation (how items are shown)",
+    "admin-display-label": "Label",
+    "admin-display-label-beside": "Beside the value",
+    "admin-display-label-none": "Not shown",
+    "admin-display-label-screen-reader": "For screen readers only",
+    "admin-display-label-top": "Above the value",
+    "admin-display-locked": [
+      {
+        "v": "label"
+      },
+      " is required and cannot be hidden."
+    ],
+    "admin-display-machine-name": "Machine name",
+    "admin-display-machine-name-help": "Lower case letters, digits and underscores; derived from the name when empty.",
+    "admin-display-moved": [
+      {
+        "v": "label"
+      },
+      " moved to position ",
+      {
+        "v": "position"
+      },
+      " of ",
+      {
+        "v": "count"
+      },
+      "."
+    ],
+    "admin-display-name": "Name",
+    "admin-display-name-shown": "Name shown",
+    "admin-display-new-section": "New section",
+    "admin-display-no-sections": "No sections: every field is shown on its own.",
+    "admin-display-none-empty": "None.",
+    "admin-display-none-option": "- None -",
+    "admin-display-presentation-description": [
+      "How ",
+      {
+        "v": "label"
+      },
+      " items are shown. Machine name ",
+      {
+        "v": "name"
+      },
+      "."
+    ],
+    "admin-display-presentation-description-full": [
+      "How ",
+      {
+        "v": "label"
+      },
+      " items are shown on their own page. Machine name ",
+      {
+        "v": "name"
+      },
+      "."
+    ],
+    "admin-display-presentation-description-listings": [
+      "How ",
+      {
+        "v": "label"
+      },
+      " items are shown in listings. Machine name ",
+      {
+        "v": "name"
+      },
+      "."
+    ],
+    "admin-display-presentation-title": [
+      "Presentation: ",
+      {
+        "v": "label"
+      }
+    ],
+    "admin-display-presentations": "Presentations",
+    "admin-display-remove-section": [
+      "Remove section ",
+      {
+        "v": "label"
+      }
+    ],
+    "admin-display-required-by-field": "The field itself is required.",
+    "admin-display-required-in-form": "Required in this form",
+    "admin-display-reset": "Reset",
+    "admin-display-reset-aria": [
+      {
+        "d": 1,
+        "k": [
+          [
+            "presentation",
+            [
+              "Reset the presentation ",
+              {
+                "v": "name"
+              }
+            ]
+          ],
+          [
+            "other",
+            [
+              "Reset the entry form ",
+              {
+                "v": "name"
+              }
+            ]
+          ]
+        ],
+        "sel": {
+          "v": "kind"
+        }
+      }
+    ],
+    "admin-display-reset-message": "It goes back to showing every field with its default.",
+    "admin-display-reset-title": [
+      {
+        "d": 1,
+        "k": [
+          [
+            "presentation",
+            [
+              "Reset the presentation ",
+              {
+                "v": "name"
+              },
+              "?"
+            ]
+          ],
+          [
+            "other",
+            [
+              "Reset the entry form ",
+              {
+                "v": "name"
+              },
+              "?"
+            ]
+          ]
+        ],
+        "sel": {
+          "v": "kind"
+        }
+      }
+    ],
+    "admin-display-section-label": "Section",
+    "admin-display-section-name": [
+      "Section ",
+      {
+        "v": "name"
+      }
+    ],
+    "admin-display-sections": "Sections",
+    "admin-display-settings": "Settings (JSON)",
+    "admin-display-show": [
+      "Show ",
+      {
+        "v": "label"
+      }
+    ],
+    "admin-display-shown": [
+      {
+        "v": "label"
+      },
+      " shown, at the end."
+    ],
+    "admin-display-shown-as": "Shown as",
+    "admin-display-state": "State",
+    "admin-display-title": [
+      "Display of ",
+      {
+        "v": "label"
+      }
+    ],
+    "admin-editor-accepts-any": "Accepts any number of values.",
+    "admin-editor-accepts-up-to": [
+      "Accepts up to ",
+      {
+        "v": "max"
+      },
+      " values."
+    ],
+    "admin-editor-add-another": [
+      "Add another ",
+      {
+        "v": "label"
+      }
+    ],
+    "admin-editor-add-column": "Add column",
+    "admin-editor-add-item": "Add item",
+    "admin-editor-add-new-term": "Or add a new term",
+    "admin-editor-add-part": "Add part",
+    "admin-editor-add-row": "Add row",
+    "admin-editor-add-term": "Add term",
+    "admin-editor-alt": "Alternative text",
+    "admin-editor-alt-of": [
+      "Alternative text of ",
+      {
+        "v": "label"
+      }
+    ],
+    "admin-editor-apply-link": "Apply link",
+    "admin-editor-caption-of": [
+      "Caption of ",
+      {
+        "v": "name"
+      }
+    ],
+    "admin-editor-cell": [
+      "Row ",
+      {
+        "v": "row"
+      },
+      ", column ",
+      {
+        "v": "column"
+      },
+      " of ",
+      {
+        "v": "name"
+      }
+    ],
+    "admin-editor-change-to": "Change to",
+    "admin-editor-changed-to": [
+      "Changed to ",
+      {
+        "v": "label"
+      },
+      "."
+    ],
+    "admin-editor-choose-kind": [
+      {
+        "v": "label"
+      },
+      ": choose a kind of part"
+    ],
+    "admin-editor-citation": "Citation",
+    "admin-editor-clear": "Clear",
+    "admin-editor-code-of": [
+      "Code of ",
+      {
+        "v": "name"
+      }
+    ],
+    "admin-editor-column": [
+      "Column ",
+      {
+        "v": "n"
+      },
+      " of ",
+      {
+        "v": "name"
+      }
+    ],
+    "admin-editor-current-above": "The current file is shown above.",
+    "admin-editor-description": "Description",
+    "admin-editor-description-of": [
+      "Description of ",
+      {
+        "v": "label"
+      }
+    ],
+    "admin-editor-file-id": [
+      "File ",
+      {
+        "v": "id"
+      }
+    ],
+    "admin-editor-format-forbidden": [
+      {
+        "v": "label"
+      },
+      " (you may not write in it)"
+    ],
+    "admin-editor-found": [
+      {
+        "f": "NUMBER",
+        "o": {
+          "useGrouping": {
+            "s": "false"
+          }
+        },
+        "p": [
+          {
+            "v": "count"
+          }
+        ]
+      },
+      " found."
+    ],
+    "admin-editor-group-label": "Group label",
+    "admin-editor-header-row": "First row is a header",
+    "admin-editor-heading-level": "Heading level",
+    "admin-editor-history-of": [
+      "History of ",
+      {
+        "v": "label"
+      }
+    ],
+    "admin-editor-item-kind": "Kind of item",
+    "admin-editor-item-label": [
+      {
+        "v": "label"
+      },
+      " item ",
+      {
+        "v": "n"
+      }
+    ],
+    "admin-editor-item-removed": "Item removed.",
+    "admin-editor-item-shown": [
+      "Item shown in ",
+      {
+        "v": "name"
+      }
+    ],
+    "admin-editor-kind-paragraph": "Paragraph",
+    "admin-editor-label-optional": "Label (optional)",
+    "admin-editor-language": "Language",
+    "admin-editor-language-optional": "Language (optional)",
+    "admin-editor-level": [
+      "Level ",
+      {
+        "v": "level"
+      }
+    ],
+    "admin-editor-link": "Link",
+    "admin-editor-link-added": "Link added.",
+    "admin-editor-link-address": "Link address",
+    "admin-editor-link-placeholder": "https://… or /path",
+    "admin-editor-link-removed": "Link removed.",
+    "admin-editor-link-shortcut": "Link (Ctrl+K)",
+    "admin-editor-list-item": [
+      "Item ",
+      {
+        "v": "n"
+      },
+      " of ",
+      {
+        "v": "name"
+      }
+    ],
+    "admin-editor-mark-code": "Code",
+    "admin-editor-mark-emphasis": "Emphasis",
+    "admin-editor-mark-emphasis-letter": "I",
+    "admin-editor-mark-shortcut": [
+      {
+        "v": "name"
+      },
+      " (Ctrl+",
+      {
+        "v": "key"
+      },
+      ")"
+    ],
+    "admin-editor-mark-strong": "Strong",
+    "admin-editor-mark-strong-letter": "B",
+    "admin-editor-max-parts": [
+      "This field holds at most ",
+      {
+        "v": "max"
+      },
+      " parts."
+    ],
+    "admin-editor-move-down": "Move down",
+    "admin-editor-move-down-short": "Move down",
+    "admin-editor-move-into": "Move into the container above",
+    "admin-editor-move-into-short": "Move into",
+    "admin-editor-move-out": "Move out of its container",
+    "admin-editor-move-out-short": "Move out",
+    "admin-editor-move-up": "Move up",
+    "admin-editor-move-up-short": "Move up",
+    "admin-editor-moved": "moved",
+    "admin-editor-moved-down": "moved down",
+    "admin-editor-moved-into": "moved into the container above",
+    "admin-editor-moved-out": "moved out of its container",
+    "admin-editor-moved-up": "moved up",
+    "admin-editor-new-paragraph": "New paragraph.",
+    "admin-editor-new-term": "New term:",
+    "admin-editor-no-kind": [
+      "No kind of part matches “",
+      {
+        "v": "filter"
+      },
+      "”."
+    ],
+    "admin-editor-no-progress": "The server did not answer with progress events.",
+    "admin-editor-no-upload": "You may not upload files.",
+    "admin-editor-none": "- None -",
+    "admin-editor-not-image": [
+      {
+        "v": "name"
+      },
+      " is not an image, so it was not attached."
+    ],
+    "admin-editor-not-permitted": [
+      "You may not write in this field's text format (",
+      {
+        "v": "format"
+      },
+      "): changes cannot be saved."
+    ],
+    "admin-editor-nothing-found": "Nothing found.",
+    "admin-editor-nothing-redo": "Nothing to redo.",
+    "admin-editor-nothing-selected": "Nothing selected.",
+    "admin-editor-nothing-undo": "Nothing to undo.",
+    "admin-editor-numbered": "Numbered",
+    "admin-editor-paragraph-placeholder": "Type, or press / to add a part",
+    "admin-editor-part-action": [
+      {
+        "v": "action"
+      },
+      ": ",
+      {
+        "v": "name"
+      }
+    ],
+    "admin-editor-part-added": [
+      {
+        "v": "label"
+      },
+      " added."
+    ],
+    "admin-editor-part-moved": [
+      {
+        "v": "name"
+      },
+      " ",
+      {
+        "v": "done"
+      },
+      ": now ",
+      {
+        "v": "index"
+      },
+      " of ",
+      {
+        "v": "count"
+      },
+      "."
+    ],
+    "admin-editor-part-position": [
+      {
+        "v": "name"
+      },
+      ", part ",
+      {
+        "v": "n"
+      },
+      " of ",
+      {
+        "v": "count"
+      }
+    ],
+    "admin-editor-part-removed": [
+      {
+        "v": "name"
+      },
+      " removed."
+    ],
+    "admin-editor-parts-count": [
+      {
+        "v": "total"
+      },
+      " of ",
+      {
+        "v": "max"
+      },
+      " parts"
+    ],
+    "admin-editor-preview-failed": "The preview could not be loaded.",
+    "admin-editor-preview-of": [
+      "Preview of ",
+      {
+        "v": "label"
+      }
+    ],
+    "admin-editor-redo": "Redo",
+    "admin-editor-redo-shortcut": "Redo (Ctrl+Shift+Z)",
+    "admin-editor-redone": "Redone.",
+    "admin-editor-reference-hint": [
+      "Search for a ",
+      {
+        "v": "type"
+      },
+      " item by title."
+    ],
+    "admin-editor-reference-unpublished": "unpublished",
+    "admin-editor-remove-column": "Remove last column",
+    "admin-editor-remove-file": "Remove file",
+    "admin-editor-remove-file-from": [
+      "Remove the file from ",
+      {
+        "v": "label"
+      }
+    ],
+    "admin-editor-remove-link": "Remove link",
+    "admin-editor-remove-row": "Remove last row",
+    "admin-editor-search-failed": "The search failed. Try again.",
+    "admin-editor-search-placeholder": [
+      "Search ",
+      {
+        "v": "type"
+      },
+      " by title"
+    ],
+    "admin-editor-searching": "Searching…",
+    "admin-editor-select": "- Select -",
+    "admin-editor-select-link-text": "Select the text to link first.",
+    "admin-editor-select-text": "Select some text first.",
+    "admin-editor-selected": "Selected:",
+    "admin-editor-selected-hidden": "an item you cannot see, or a missing one",
+    "admin-editor-server-answered": [
+      "The server answered ",
+      {
+        "v": "status"
+      },
+      "."
+    ],
+    "admin-editor-session-ended": "Your session has ended. Reload the page and log in again.",
+    "admin-editor-term-unpublished": [
+      {
+        "v": "label"
+      },
+      " (unpublished)"
+    ],
+    "admin-editor-text-format": "Text format",
+    "admin-editor-text-of": [
+      "Text of ",
+      {
+        "v": "label"
+      }
+    ],
+    "admin-editor-undo": "Undo",
+    "admin-editor-undo-shortcut": "Undo (Ctrl+Z)",
+    "admin-editor-undone": "Undone.",
+    "admin-editor-uploading-aria": [
+      "Uploading ",
+      {
+        "v": "name"
+      }
+    ],
+    "admin-events-all": "All events",
+    "admin-events-any-severity": "Any severity",
+    "admin-events-any-source": "Any source",
+    "admin-events-any-time": "Any time",
+    "admin-events-audit-after": ", not here.",
+    "admin-events-audit-before": "Changes of who may do what (accounts, roles, plugins, configuration) are in the",
+    "admin-events-audit-link": "audit log",
+    "admin-events-audit-log": "Audit log",
+    "admin-events-audit-note": "(changes of who may do what)",
+    "admin-events-description": "What the site reported while it ran, newest first. Kept for 30 days at most.",
+    "admin-events-details": "Details",
+    "admin-events-empty": "No events recorded.",
+    "admin-events-filter-label": "Filter the events",
+    "admin-events-message": "Message",
+    "admin-events-no-details": "No details were recorded.",
+    "admin-events-no-match": "No event matches these filters.",
+    "admin-events-not-security-record": "Visitors can make some kinds of event appear in large numbers, so this page is for running the site: the audit log is the security record.",
+    "admin-events-range-1h": "The last hour",
+    "admin-events-range-24h": "The last day",
+    "admin-events-range-30d": "The last 30 days",
+    "admin-events-range-7d": "The last week",
+    "admin-events-severity": "Severity",
+    "admin-events-severity-error": "error",
+    "admin-events-severity-info": "info",
+    "admin-events-severity-warning": "warning",
+    "admin-events-show-title": [
+      "Event: ",
+      {
+        "v": "code"
+      }
+    ],
+    "admin-events-source": "Source",
+    "admin-events-text": "Text",
+    "admin-events-title": "Events",
+    "admin-events-what": "What",
+    "admin-events-when": "When",
+    "admin-formats-admin-badge": "Administrator roles hold every permission",
+    "admin-formats-admins-only": "Administrators only",
+    "admin-formats-all": "All text formats",
+    "admin-formats-attribute-on": [
+      {
+        "v": "attribute"
+      },
+      " on ",
+      {
+        "v": "element"
+      }
+    ],
+    "admin-formats-blank": "Links may open a new window",
+    "admin-formats-confirm": "I understand that every signed-in user will be able to use this format",
+    "admin-formats-description": "A text format decides what an author's text becomes: which markup is kept, which is removed. Everything else is removed by the sanitiser, whatever the format.",
+    "admin-formats-elements": [
+      {
+        "d": 1,
+        "k": [
+          [
+            "one",
+            [
+              {
+                "f": "NUMBER",
+                "o": {
+                  "useGrouping": {
+                    "s": "false"
+                  }
+                },
+                "p": [
+                  {
+                    "v": "count"
+                  }
+                ]
+              },
+              " element"
+            ]
+          ],
+          [
+            "other",
+            [
+              {
+                "f": "NUMBER",
+                "o": {
+                  "useGrouping": {
+                    "s": "false"
+                  }
+                },
+                "p": [
+                  {
+                    "v": "count"
+                  }
+                ]
+              },
+              " elements"
+            ]
+          ]
+        ],
+        "sel": {
+          "v": "count"
+        }
+      }
+    ],
+    "admin-formats-elements-kept": "Elements kept",
+    "admin-formats-elements-kept-help": "Anything else is removed; its text is kept.",
+    "admin-formats-empty": "No text formats.",
+    "admin-formats-filter-auto-link": "Links for bare web and email addresses",
+    "admin-formats-filter-escape-text": "Escape all markup (plain text)",
+    "admin-formats-filter-heading-ids": "Anchors on headings",
+    "admin-formats-filter-line-breaks": "Paragraphs and line breaks from blank lines and new lines",
+    "admin-formats-filter-markdown": "Markdown",
+    "admin-formats-filters": "Filters",
+    "admin-formats-filters-help": "Applied in this order, before the sanitiser (which always runs last).",
+    "admin-formats-form-description": [
+      "Text format ",
+      {
+        "v": "name"
+      },
+      ", version ",
+      {
+        "v": "version"
+      },
+      ". Changes are recorded in the audit log."
+    ],
+    "admin-formats-form-label": "Text format",
+    "admin-formats-format": "Format",
+    "admin-formats-global-attributes": "Attributes kept on every element",
+    "admin-formats-image-host": [
+      "Images from https://",
+      {
+        "v": "host"
+      }
+    ],
+    "admin-formats-keep-heading-ids": "Keep anchors on headings",
+    "admin-formats-keeps": "Keeps",
+    "admin-formats-limit-depth": "Deepest nesting of elements",
+    "admin-formats-limit-elements": "Most elements",
+    "admin-formats-limit-input": "Largest text (bytes)",
+    "admin-formats-limit-output": "Largest rendered output (bytes)",
+    "admin-formats-limits": "Limits",
+    "admin-formats-links": "Links and images",
+    "admin-formats-machine-name": "Machine name",
+    "admin-formats-max-dimension": "Largest image width or height (pixels)",
+    "admin-formats-max-dimension-help": "Larger sizes are removed. Images are always loaded lazily and without a referrer.",
+    "admin-formats-more-than-basic": "More than basic HTML",
+    "admin-formats-name-shown": "Name shown to authors",
+    "admin-formats-no-image-hosts": "Images come only from this site (no other image hosts are allowed by the site's settings).",
+    "admin-formats-nofollow": "Tell search engines not to follow links",
+    "admin-formats-raw-html": "HTML written inside Markdown",
+    "admin-formats-raw-html-escape": "Shown as text",
+    "admin-formats-raw-html-sanitise": "Kept where this format allows it",
+    "admin-formats-relative": "Addresses on this site (relative addresses)",
+    "admin-formats-restricted-text": "Only administrators can let people use it, and never visitors who are not signed in.",
+    "admin-formats-restricted-title": "This format keeps more than basic HTML",
+    "admin-formats-save": "Save format",
+    "admin-formats-save-who": "Save who may use it",
+    "admin-formats-scheme": [
+      {
+        "v": "scheme"
+      },
+      ": addresses"
+    ],
+    "admin-formats-stricter-text": "Letting it keep more (elements, attributes, link kinds, image hosts, larger limits) needs an administrator.",
+    "admin-formats-stricter-title": "You can make this format stricter",
+    "admin-formats-title": "Text formats",
+    "admin-formats-trusted-only": "Meant for trusted roles only",
+    "admin-formats-trusted-only-help": "A marker for administrators; who may use the format is decided below.",
+    "admin-formats-version": "Version",
+    "admin-formats-who": "Who may use it",
+    "admin-formats-who-form": "Who may use this format",
+    "admin-formats-who-help": "Administrator roles may always use it.",
+    "admin-interface-count": [
+      {
+        "d": 1,
+        "k": [
+          [
+            "one",
+            [
+              {
+                "v": "count"
+              },
+              " message"
+            ]
+          ],
+          [
+            "other",
+            [
+              {
+                "v": "count"
+              },
+              " messages"
+            ]
+          ]
+        ],
+        "sel": {
+          "v": "count"
+        }
+      }
+    ],
+    "admin-interface-description": "Every message of the interface, in each language. An override replaces a message's wording for everyone; it is plain text, with placeholders such as { $name } where the message has them.",
+    "admin-interface-english": "English",
+    "admin-interface-language": "Language",
+    "admin-interface-overridden-only": "Only overridden messages",
+    "admin-interface-override": "Override",
+    "admin-interface-override-description": "Leave empty to use the catalogue's wording.",
+    "admin-interface-override-shown": "Override (hidden characters written out)",
+    "admin-interface-remove-override": "Remove override",
+    "admin-interface-save-override": "Save override",
+    "admin-interface-scope": [
+      "(",
+      {
+        "v": "scope"
+      },
+      ")"
+    ],
+    "admin-interface-search": "Search",
+    "admin-interface-search-description": "Part of a message's id or of its wording.",
+    "admin-interface-title": "Interface text",
+    "admin-interface-translation": "Translation",
+    "admin-interface-untranslated": "Not translated: the English is shown.",
+    "admin-jobs-active": "Active",
+    "admin-jobs-attempts": "Attempts",
+    "admin-jobs-cancel-confirm": "Cancel job",
+    "admin-jobs-cancel-label": [
+      "Cancel ",
+      {
+        "v": "type"
+      },
+      " job"
+    ],
+    "admin-jobs-cancel-pending": "The job will not run.",
+    "admin-jobs-cancel-running": "The job is running: its worker is asked to stop it.",
+    "admin-jobs-cancel-title": "Cancel this job?",
+    "admin-jobs-counts-caption": "Jobs per queue and state",
+    "admin-jobs-created": "Created",
+    "admin-jobs-details": "Details",
+    "admin-jobs-empty": "No jobs yet.",
+    "admin-jobs-erased": "erased when the job finished",
+    "admin-jobs-every-queue": "Every queue",
+    "admin-jobs-every-state": "Every state",
+    "admin-jobs-filter-label": "Filter the jobs",
+    "admin-jobs-from": "From",
+    "admin-jobs-job-type": "Job type",
+    "admin-jobs-jobs": "Jobs",
+    "admin-jobs-last-run": "Last run",
+    "admin-jobs-metrics": [
+      "This server: ",
+      {
+        "f": "NUMBER",
+        "o": {
+          "useGrouping": {
+            "s": "false"
+          }
+        },
+        "p": [
+          {
+            "v": "succeeded"
+          }
+        ]
+      },
+      " succeeded, ",
+      {
+        "f": "NUMBER",
+        "o": {
+          "useGrouping": {
+            "s": "false"
+          }
+        },
+        "p": [
+          {
+            "v": "retried"
+          }
+        ]
+      },
+      " retried, ",
+      {
+        "f": "NUMBER",
+        "o": {
+          "useGrouping": {
+            "s": "false"
+          }
+        },
+        "p": [
+          {
+            "v": "dead"
+          }
+        ]
+      },
+      " dead, ",
+      {
+        "f": "NUMBER",
+        "o": {
+          "useGrouping": {
+            "s": "false"
+          }
+        },
+        "p": [
+          {
+            "v": "fired"
+          }
+        ]
+      },
+      " schedule runs since it started."
+    ],
+    "admin-jobs-never": "Never",
+    "admin-jobs-next-run": "Next run",
+    "admin-jobs-no-match": "No job matches these filters.",
+    "admin-jobs-no-schedules": "No schedules.",
+    "admin-jobs-not-registered": "Not registered",
+    "admin-jobs-payload": [
+      ", ",
+      {
+        "f": "NUMBER",
+        "o": {
+          "useGrouping": {
+            "s": "false"
+          }
+        },
+        "p": [
+          {
+            "v": "bytes"
+          }
+        ]
+      },
+      " byte payload (never shown)."
+    ],
+    "admin-jobs-purge-button": "Delete…",
+    "admin-jobs-purge-heading": "Delete finished jobs",
+    "admin-jobs-purge-hours": "Finished at least (hours) ago",
+    "admin-jobs-purge-label": "Delete the chosen jobs",
+    "admin-jobs-purge-message": [
+      "Every ",
+      {
+        "v": "state"
+      },
+      " job that finished at least ",
+      {
+        "f": "NUMBER",
+        "o": {
+          "useGrouping": {
+            "s": "false"
+          }
+        },
+        "p": [
+          {
+            "v": "hours"
+          }
+        ]
+      },
+      " hour(s) ago is deleted for good."
+    ],
+    "admin-jobs-purge-message-queue": [
+      "Every ",
+      {
+        "v": "state"
+      },
+      " job of the ",
+      {
+        "v": "queue"
+      },
+      " queue that finished at least ",
+      {
+        "f": "NUMBER",
+        "o": {
+          "useGrouping": {
+            "s": "false"
+          }
+        },
+        "p": [
+          {
+            "v": "hours"
+          }
+        ]
+      },
+      " hour(s) ago is deleted for good."
+    ],
+    "admin-jobs-purge-option": [
+      {
+        "v": "state"
+      },
+      " jobs"
+    ],
+    "admin-jobs-purge-queue": "Only in queue",
+    "admin-jobs-purge-title": [
+      "Delete ",
+      {
+        "v": "state"
+      },
+      " jobs?"
+    ],
+    "admin-jobs-queue": "Queue",
+    "admin-jobs-queues": "Queues",
+    "admin-jobs-reset": "Reset",
+    "admin-jobs-retry": "Retry",
+    "admin-jobs-retry-label": [
+      "Retry ",
+      {
+        "v": "type"
+      },
+      " job"
+    ],
+    "admin-jobs-schedule": "Schedule",
+    "admin-jobs-schedules": "Schedules",
+    "admin-jobs-state": "State",
+    "admin-jobs-state-cancelled": "cancelled",
+    "admin-jobs-state-dead": "dead",
+    "admin-jobs-state-pending": "pending",
+    "admin-jobs-state-running": "running",
+    "admin-jobs-state-succeeded": "succeeded",
+    "admin-jobs-timing": "Timing",
+    "admin-jobs-title": "Background jobs",
+    "admin-languages-add": "Add a language",
+    "admin-languages-by-browser": "By the browser's preferred languages",
+    "admin-languages-by-host": "By host name",
+    "admin-languages-code": "Code",
+    "admin-languages-code-description": "A BCP 47 language tag, such as fr, pt-br or ar.",
+    "admin-languages-description": "The languages content and the site are offered in.",
+    "admin-languages-direction": "Writing direction",
+    "admin-languages-enabled": "Enabled",
+    "admin-languages-ltr": "Left to right",
+    "admin-languages-name": "Name",
+    "admin-languages-name-description": "In the language itself (Français, العربية).",
+    "admin-languages-numbered": [
+      "Language ",
+      {
+        "f": "NUMBER",
+        "o": {
+          "useGrouping": {
+            "s": "false"
+          }
+        },
+        "p": [
+          {
+            "v": "number"
+          }
+        ]
+      }
+    ],
+    "admin-languages-prefix": "Address prefix",
+    "admin-languages-prefix-description": "Empty: the code (none for the site language).",
+    "admin-languages-resolution": "How a visitor's language is chosen",
+    "admin-languages-resolution-description": "The address prefix always decides first.",
+    "admin-languages-rtl": "Right to left",
+    "admin-languages-site": "Site language",
+    "admin-languages-site-description": "Unprefixed addresses, new items and the last fallback.",
+    "admin-languages-this": "this language",
+    "admin-languages-title": "Languages",
+    "admin-listings-add": "New listing",
+    "admin-listings-api": "Web API",
+    "admin-listings-content-types": "Content types",
+    "admin-listings-delete": [
+      "Delete the listing ",
+      {
+        "v": "label"
+      }
+    ],
+    "admin-listings-delete-message": "Its page, feed and pieces stop showing anything. Placements naming it leave it out.",
+    "admin-listings-delete-title": [
+      "Delete the listing ",
+      {
+        "v": "label"
+      },
+      "?"
+    ],
+    "admin-listings-description": "Saved queries over content, each with its own page, feed, pieces and web API reads. Every visitor sees only the items they may view.",
+    "admin-listings-editor-add-condition": "Add a condition",
+    "admin-listings-editor-add-condition-to": [
+      "Add a condition to group ",
+      {
+        "v": "group"
+      }
+    ],
+    "admin-listings-editor-add-filter": "Add a visitor filter",
+    "admin-listings-editor-add-group": "Add a group",
+    "admin-listings-editor-add-group-to": [
+      "Add a group to group ",
+      {
+        "v": "group"
+      }
+    ],
+    "admin-listings-editor-add-sort": "Add a sort key",
+    "admin-listings-editor-add-visitor-sort": "Add a visitor sort",
+    "admin-listings-editor-all": "All of them",
+    "admin-listings-editor-any": "Any of them",
+    "admin-listings-editor-choices": "Choices (one a line: value, or value: label)",
+    "admin-listings-editor-choose": "Choose…",
+    "admin-listings-editor-condition": [
+      "Condition ",
+      {
+        "v": "number"
+      }
+    ],
+    "admin-listings-editor-days": "Days",
+    "admin-listings-editor-default-filter-label": "Search",
+    "admin-listings-editor-default-sort-label": "Newest",
+    "admin-listings-editor-descending": "Descending",
+    "admin-listings-editor-field": "Field",
+    "admin-listings-editor-filter-key": "Address key",
+    "admin-listings-editor-filter-label": "Label",
+    "admin-listings-editor-full": [
+      "At most ",
+      {
+        "f": "NUMBER",
+        "o": {
+          "useGrouping": {
+            "s": "false"
+          }
+        },
+        "p": [
+          {
+            "v": "max"
+          }
+        ]
+      },
+      " criteria."
+    ],
+    "admin-listings-editor-group": [
+      "Group ",
+      {
+        "v": "number"
+      }
+    ],
+    "admin-listings-editor-match": "Which must hold",
+    "admin-listings-editor-on": "About",
+    "admin-listings-editor-op": "Comparison",
+    "admin-listings-editor-page-language": "The page's language",
+    "admin-listings-editor-remove": "Remove",
+    "admin-listings-editor-remove-condition": [
+      "Remove condition ",
+      {
+        "v": "number"
+      }
+    ],
+    "admin-listings-editor-remove-filter": [
+      "Remove the filter ",
+      {
+        "v": "key"
+      }
+    ],
+    "admin-listings-editor-remove-group": [
+      "Remove group ",
+      {
+        "v": "number"
+      }
+    ],
+    "admin-listings-editor-remove-sort": [
+      "Remove sort key ",
+      {
+        "v": "number"
+      }
+    ],
+    "admin-listings-editor-remove-visitor-sort": [
+      "Remove the sort ",
+      {
+        "v": "key"
+      }
+    ],
+    "admin-listings-editor-sort-by": "Order by",
+    "admin-listings-editor-sort-key": [
+      "Sort key ",
+      {
+        "v": "number"
+      }
+    ],
+    "admin-listings-editor-value": "Value",
+    "admin-listings-editor-value-list": "Values (comma-separated)",
+    "admin-listings-empty": "There are no listings yet.",
+    "admin-listings-feed-atom": "Atom",
+    "admin-listings-feed-rss": "RSS",
+    "admin-listings-form-about": "Description (for site builders)",
+    "admin-listings-form-api": "Readable through the web API",
+    "admin-listings-form-back": "All listings",
+    "admin-listings-form-basics": "The listing",
+    "admin-listings-form-bundles": "Content types",
+    "admin-listings-form-choose": "Choose…",
+    "admin-listings-form-criteria": "Criteria",
+    "admin-listings-form-description": "What the listing selects, how it orders and pages, what visitors may change and where it is shown.",
+    "admin-listings-form-edit-title": [
+      "Listing: ",
+      {
+        "v": "label"
+      }
+    ],
+    "admin-listings-form-empty-text": "Text when nothing matches",
+    "admin-listings-form-entity-type": "Items of",
+    "admin-listings-form-feed": "Feed",
+    "admin-listings-form-feed-none": "None",
+    "admin-listings-form-fields": "Fields",
+    "admin-listings-form-has-page": "The listing has a page",
+    "admin-listings-form-label": "Name shown",
+    "admin-listings-form-layout": "Layout",
+    "admin-listings-form-list": "List",
+    "admin-listings-form-name": "Machine name",
+    "admin-listings-form-name-help": "Lower case letters, digits and underscores. It cannot be changed later.",
+    "admin-listings-form-new-title": "New listing",
+    "admin-listings-form-noindex": "Ask search engines not to index it",
+    "admin-listings-form-order": "Order and pages",
+    "admin-listings-form-page": "Public page",
+    "admin-listings-form-page-description": "Page description",
+    "admin-listings-form-page-size": "Results a page",
+    "admin-listings-form-page-title": "Page title",
+    "admin-listings-form-paging": "Pages",
+    "admin-listings-form-paging-none": "One page only",
+    "admin-listings-form-paging-pages": "Numbered pages",
+    "admin-listings-form-parameter": "Value from the page address",
+    "admin-listings-form-parameter-author": "An author (an account id after the page path)",
+    "admin-listings-form-parameter-field": "Term field",
+    "admin-listings-form-parameter-none": "None",
+    "admin-listings-form-parameter-term": "A term (its id after the page path)",
+    "admin-listings-form-path": "Path",
+    "admin-listings-form-presentation": "Presentation",
+    "admin-listings-form-problems": "Problems",
+    "admin-listings-form-required": "Required (the page without a value is not found)",
+    "admin-listings-form-save": "Save the listing",
+    "admin-listings-form-show": "How results are shown",
+    "admin-listings-form-style": "Each result",
+    "admin-listings-form-style-fields": "As chosen fields",
+    "admin-listings-form-style-presentation": "Through a presentation",
+    "admin-listings-form-table": "Table",
+    "admin-listings-form-visitor-filters": "Visitor filters",
+    "admin-listings-form-visitor-sorts": "Visitor sort orders",
+    "admin-listings-form-visitors": "What visitors may change",
+    "admin-listings-full": [
+      "A site has at most ",
+      {
+        "f": "NUMBER",
+        "o": {
+          "useGrouping": {
+            "s": "false"
+          }
+        },
+        "p": [
+          {
+            "v": "max"
+          }
+        ]
+      },
+      " listings."
+    ],
+    "admin-listings-listing": "Listing",
+    "admin-listings-machine-name": "Machine name",
+    "admin-listings-no-page": "No page",
+    "admin-listings-on-author": "Author",
+    "admin-listings-on-created": "Created",
+    "admin-listings-on-field": "A field",
+    "admin-listings-on-language": "Language",
+    "admin-listings-on-published": "Published",
+    "admin-listings-on-title": "Title",
+    "admin-listings-on-updated": "Changed",
+    "admin-listings-op-contains": "contains",
+    "admin-listings-op-eq": "is",
+    "admin-listings-op-gt": "after / more than",
+    "admin-listings-op-gte": "from / at least",
+    "admin-listings-op-in": "is one of",
+    "admin-listings-op-is-not-null": "is not empty",
+    "admin-listings-op-is-null": "is empty",
+    "admin-listings-op-lt": "before / less than",
+    "admin-listings-op-lte": "until / at most",
+    "admin-listings-op-ne": "is not",
+    "admin-listings-op-within-days": "within the last days",
+    "admin-listings-page": "Page",
+    "admin-listings-preview-checked": "No total is shown: access rules decide item by item.",
+    "admin-listings-preview-count": [
+      {
+        "d": 1,
+        "k": [
+          [
+            "one",
+            "1 result"
+          ],
+          [
+            "other",
+            [
+              {
+                "f": "NUMBER",
+                "o": {
+                  "useGrouping": {
+                    "s": "false"
+                  }
+                },
+                "p": [
+                  {
+                    "v": "total"
+                  }
+                ]
+              },
+              " results"
+            ]
+          ]
+        ],
+        "sel": {
+          "v": "total"
+        }
+      }
+    ],
+    "admin-listings-preview-failed": "The preview could not be loaded.",
+    "admin-listings-preview-heading": "Preview",
+    "admin-listings-preview-intro": "The first page as you would see it.",
+    "admin-listings-preview-loading": "Loading the preview…",
+    "admin-listings-preview-more": "More results follow on later pages.",
+    "admin-listings-preview-none": "Nothing matches.",
+    "admin-listings-preview-problems": "Fix these to see results:",
+    "admin-listings-preview-unavailable": [
+      "This listing shows nothing: ",
+      {
+        "v": "why"
+      },
+      "."
+    ],
+    "admin-listings-title": "Listings",
+    "admin-mail-address": "Address",
+    "admin-mail-allow": "Allow again",
+    "admin-mail-allow-label": [
+      "Allow mail to ",
+      {
+        "v": "address"
+      },
+      " again"
+    ],
+    "admin-mail-allow-message": "Mail to this address is no longer skipped.",
+    "admin-mail-allow-title": [
+      "Send mail to ",
+      {
+        "v": "address"
+      },
+      " again?"
+    ],
+    "admin-mail-closed": "Closed",
+    "admin-mail-description": "Account mail (sign-up links, password resets and notices) leaves the site through this transport.",
+    "admin-mail-failed": "Failed for good",
+    "admin-mail-from": "Sent from",
+    "admin-mail-jobs-link": "Show on the jobs page",
+    "admin-mail-none": "No address is suppressed.",
+    "admin-mail-off-after": "to send mail.",
+    "admin-mail-off-before": "The log transport only writes messages to the log, so sign-up and password reset are off. Set",
+    "admin-mail-off-title": "Mail is not being sent",
+    "admin-mail-off-to": "to",
+    "admin-mail-open": "Open",
+    "admin-mail-reason": "Reason",
+    "admin-mail-reset": "Password reset",
+    "admin-mail-server": "Server",
+    "admin-mail-signup": "Public sign-up",
+    "admin-mail-since": "Since",
+    "admin-mail-stop": "Stop mail to an address",
+    "admin-mail-stop-address": "Address to stop mail to",
+    "admin-mail-suppress": "Suppress",
+    "admin-mail-suppressed": "Suppressed addresses",
+    "admin-mail-suppressed-description": "No mail is sent to these addresses: delivery to them is skipped.",
+    "admin-mail-title": "Mail",
+    "admin-mail-transport": "Transport",
+    "admin-mail-transport-custom": "Supplied by the application",
+    "admin-mail-transport-log": "Log only (nothing is sent)",
+    "admin-mail-transport-smtp": "SMTP",
+    "admin-mail-waiting": "Waiting to be sent",
+    "admin-media-all": "Every uploaded file.",
+    "admin-media-back": "Back to the media library",
+    "admin-media-choose-file": "Choose a file to upload.",
+    "admin-media-delete-aria": [
+      "Delete ",
+      {
+        "v": "name"
+      }
+    ],
+    "admin-media-delete-message": "The file is deleted permanently.",
+    "admin-media-delete-title": [
+      "Delete “",
+      {
+        "v": "name"
+      },
+      "”?"
+    ],
+    "admin-media-dimensions": "Dimensions",
+    "admin-media-dimensions-value": [
+      {
+        "f": "NUMBER",
+        "o": {
+          "useGrouping": {
+            "s": "false"
+          }
+        },
+        "p": [
+          {
+            "v": "width"
+          }
+        ]
+      },
+      " × ",
+      {
+        "f": "NUMBER",
+        "o": {
+          "useGrouping": {
+            "s": "false"
+          }
+        },
+        "p": [
+          {
+            "v": "height"
+          }
+        ]
+      },
+      " pixels"
+    ],
+    "admin-media-empty": "No files have been uploaded yet.",
+    "admin-media-field-use": [
+      "(field ",
+      {
+        "v": "field"
+      },
+      ")"
+    ],
+    "admin-media-file": "File",
+    "admin-media-hidden-use": [
+      "An item you may not view (",
+      {
+        "v": "type"
+      },
+      ", field ",
+      {
+        "v": "field"
+      },
+      ")"
+    ],
+    "admin-media-in-use": "This file cannot be deleted while content uses it. Remove it from the items listed below first.",
+    "admin-media-kind-refused": [
+      "Files of this kind are not accepted. Accepted: ",
+      {
+        "v": "list"
+      },
+      "."
+    ],
+    "admin-media-library": "Media library",
+    "admin-media-name": "Name",
+    "admin-media-no-upload": "You may not upload files; you can view the library.",
+    "admin-media-own": "The files you uploaded.",
+    "admin-media-permanent": "Permanent",
+    "admin-media-preview-alt": [
+      "Preview of ",
+      {
+        "v": "name"
+      }
+    ],
+    "admin-media-private": "private",
+    "admin-media-progress": "Upload progress",
+    "admin-media-public": "public",
+    "admin-media-sha": "SHA-256",
+    "admin-media-size": "Size",
+    "admin-media-temporary": "Temporary: not used by any content yet",
+    "admin-media-title": "Media",
+    "admin-media-unused": "Nothing uses this file.",
+    "admin-media-up-to": [
+      "Up to ",
+      {
+        "v": "size"
+      },
+      "."
+    ],
+    "admin-media-upload": "Upload",
+    "admin-media-upload-failed": "The upload failed.",
+    "admin-media-upload-form": "Upload a file",
+    "admin-media-upload-unsent": "The upload could not be sent. Check your connection and try again.",
+    "admin-media-uploaded": [
+      "Uploaded ",
+      {
+        "v": "name"
+      },
+      "."
+    ],
+    "admin-media-uploaded-at": "Uploaded",
+    "admin-media-uploading": [
+      "Uploading ",
+      {
+        "v": "name"
+      },
+      "."
+    ],
+    "admin-media-usage": "Where it is used",
+    "admin-media-used": "Used",
+    "admin-media-used-times": [
+      {
+        "f": "NUMBER",
+        "o": {
+          "useGrouping": {
+            "s": "false"
+          }
+        },
+        "p": [
+          {
+            "v": "count"
+          }
+        ]
+      },
+      " ",
+      {
+        "d": 1,
+        "k": [
+          [
+            "one",
+            "time"
+          ],
+          [
+            "other",
+            "times"
+          ]
+        ],
+        "sel": {
+          "v": "count"
+        }
+      }
+    ],
+    "admin-media-visibility": "Visibility",
+    "admin-media-visibility-private": "Private: only people who may see the content that uses it",
+    "admin-media-visibility-public": "Public: anyone with the link",
+    "admin-menus-add": "Add a menu",
+    "admin-menus-add-button": "Add menu",
+    "admin-menus-add-link": "Add a link",
+    "admin-menus-add-link-button": "Add link",
+    "admin-menus-added": [
+      {
+        "v": "name"
+      },
+      " added at the end of the top level."
+    ],
+    "admin-menus-address": [
+      "Address: ",
+      {
+        "v": "url"
+      }
+    ],
+    "admin-menus-back": "Back to the menus",
+    "admin-menus-built-in": "Built in",
+    "admin-menus-content-item": "Content item",
+    "admin-menus-count": [
+      {
+        "f": "NUMBER",
+        "o": {
+          "useGrouping": {
+            "s": "false"
+          }
+        },
+        "p": [
+          {
+            "v": "total"
+          }
+        ]
+      },
+      " of ",
+      {
+        "f": "NUMBER",
+        "o": {
+          "useGrouping": {
+            "s": "false"
+          }
+        },
+        "p": [
+          {
+            "v": "max"
+          }
+        ]
+      },
+      " links, up to ",
+      {
+        "f": "NUMBER",
+        "o": {
+          "useGrouping": {
+            "s": "false"
+          }
+        },
+        "p": [
+          {
+            "v": "depth"
+          }
+        ]
+      },
+      " levels deep."
+    ],
+    "admin-menus-custom": "Custom",
+    "admin-menus-delete": [
+      "Delete the menu ",
+      {
+        "v": "label"
+      }
+    ],
+    "admin-menus-delete-message": "The menu and all its links are deleted for good.",
+    "admin-menus-delete-title": [
+      "Delete the menu ",
+      {
+        "v": "label"
+      },
+      "?"
+    ],
+    "admin-menus-description": "Navigation shown on the public site. The main menu is in the header, the footer menu in the footer.",
+    "admin-menus-edit-link": [
+      "Edit: ",
+      {
+        "v": "name"
+      }
+    ],
+    "admin-menus-empty": "There are no menus.",
+    "admin-menus-form-description": [
+      "Machine name ",
+      {
+        "v": "name"
+      },
+      ". Links are shown in this order, nested links below their parent."
+    ],
+    "admin-menus-form-title": [
+      "Menu: ",
+      {
+        "v": "label"
+      }
+    ],
+    "admin-menus-hidden": "Hidden",
+    "admin-menus-item": [
+      "Item: ",
+      {
+        "v": "title"
+      }
+    ],
+    "admin-menus-item-missing": "an item you cannot see, or a missing one",
+    "admin-menus-kind": "Kind",
+    "admin-menus-kind-item": "A content item",
+    "admin-menus-kind-path": "A page on this site",
+    "admin-menus-kind-url": "A web address",
+    "admin-menus-link": "Link",
+    "admin-menus-link-text": "Link text",
+    "admin-menus-link-text-help": "Leave empty to show the item's title.",
+    "admin-menus-links": "Links",
+    "admin-menus-links-to": "Links to",
+    "admin-menus-machine-name": "Machine name",
+    "admin-menus-machine-name-help": "Lower case letters, digits, underscores and hyphens. It cannot be changed later.",
+    "admin-menus-menu": "Menu",
+    "admin-menus-name-shown": "Name shown",
+    "admin-menus-no-item": "No item chosen",
+    "admin-menus-no-links": "This menu has no links yet.",
+    "admin-menus-page": [
+      "Page: ",
+      {
+        "v": "path"
+      }
+    ],
+    "admin-menus-path": "Path",
+    "admin-menus-path-help": "A path on this site, like /about.",
+    "admin-menus-remove-link": [
+      "Remove: ",
+      {
+        "v": "name"
+      }
+    ],
+    "admin-menus-remove-message": [
+      {
+        "d": 1,
+        "k": [
+          [
+            "one",
+            [
+              "The ",
+              {
+                "f": "NUMBER",
+                "o": {
+                  "useGrouping": {
+                    "s": "false"
+                  }
+                },
+                "p": [
+                  {
+                    "v": "count"
+                  }
+                ]
+              },
+              " link below it is removed too."
+            ]
+          ],
+          [
+            "other",
+            [
+              "The ",
+              {
+                "f": "NUMBER",
+                "o": {
+                  "useGrouping": {
+                    "s": "false"
+                  }
+                },
+                "p": [
+                  {
+                    "v": "count"
+                  }
+                ]
+              },
+              " links below it are removed too."
+            ]
+          ]
+        ],
+        "sel": {
+          "v": "count"
+        }
+      }
+    ],
+    "admin-menus-remove-title": [
+      "Remove ",
+      {
+        "v": "name"
+      },
+      "?"
+    ],
+    "admin-menus-removed": [
+      {
+        "v": "name"
+      },
+      " removed."
+    ],
+    "admin-menus-show-link": "Show this link",
+    "admin-menus-title": "Menus",
+    "admin-menus-tree-down": "Move down",
+    "admin-menus-tree-indent": "Indent",
+    "admin-menus-tree-move-label": [
+      {
+        "v": "verb"
+      },
+      ": ",
+      {
+        "v": "label"
+      }
+    ],
+    "admin-menus-tree-moved": [
+      {
+        "v": "name"
+      },
+      " moved ",
+      {
+        "d": 3,
+        "k": [
+          [
+            "up",
+            "up"
+          ],
+          [
+            "down",
+            "down"
+          ],
+          [
+            "in",
+            "in"
+          ],
+          [
+            "other",
+            "out"
+          ]
+        ],
+        "sel": {
+          "v": "direction"
+        }
+      },
+      ": now ",
+      {
+        "v": "where"
+      },
+      "."
+    ],
+    "admin-menus-tree-outdent": "Outdent",
+    "admin-menus-tree-up": "Move up",
+    "admin-menus-tree-where-below": [
+      "position ",
+      {
+        "v": "position"
+      },
+      " of ",
+      {
+        "v": "count"
+      },
+      " below ",
+      {
+        "v": "parent"
+      }
+    ],
+    "admin-menus-tree-where-top": [
+      "position ",
+      {
+        "v": "position"
+      },
+      " of ",
+      {
+        "v": "count"
+      },
+      " at the top level"
+    ],
+    "admin-menus-untitled": "Untitled link",
+    "admin-menus-web-address": "Web address",
+    "admin-menus-web-address-help": "An http(s) address, or a mailto: or tel: link.",
+    "admin-paths-address": "Address",
+    "admin-paths-all-types": "all content types",
+    "admin-paths-all-types-option": "All content types",
+    "admin-paths-and": "and",
+    "admin-paths-as-seen": "as visitors and search engines see them.",
+    "admin-paths-case": "An address in the wrong letter case",
+    "admin-paths-case-help": "What a visitor gets who types an address with different upper and lower case letters than the stored one.",
+    "admin-paths-case-not-found": "Answer not found",
+    "admin-paths-case-redirect": "Redirect to the stored spelling",
+    "admin-paths-changed": "Changed",
+    "admin-paths-content": "Content",
+    "admin-paths-delete": [
+      "Delete the address ",
+      {
+        "v": "path"
+      }
+    ],
+    "admin-paths-delete-message": "The address then redirects to the content, so links to it keep working.",
+    "admin-paths-delete-title": [
+      "Delete the address ",
+      {
+        "v": "path"
+      },
+      "?"
+    ],
+    "admin-paths-deleted-item": "(deleted item)",
+    "admin-paths-description": "The addresses (aliases) content is reached at, how they are generated and what happens to old ones.",
+    "admin-paths-edit-address": [
+      "Edit the address ",
+      {
+        "v": "path"
+      }
+    ],
+    "admin-paths-empty": "No content has an address yet.",
+    "admin-paths-empty-search": "No address matches this search.",
+    "admin-paths-generated": "Generated",
+    "admin-paths-manual": "Manual",
+    "admin-paths-nav": "Addresses",
+    "admin-paths-nav-aliases": "Aliases",
+    "admin-paths-nav-patterns": "Patterns",
+    "admin-paths-nav-redirects": "Redirects",
+    "admin-paths-no-tokens": "No tokens are available.",
+    "admin-paths-no-types": "There are no content types.",
+    "admin-paths-pattern-alias": "Address pattern",
+    "admin-paths-pattern-description": "Description pattern",
+    "admin-paths-pattern-title": "Page title pattern",
+    "admin-paths-patterns-description": "A pattern is text with tokens in braces. Leave a pattern empty for none. Generated addresses follow the pattern when content is saved.",
+    "admin-paths-patterns-for": [
+      "Patterns for ",
+      {
+        "v": "label"
+      }
+    ],
+    "admin-paths-patterns-title": "Address patterns",
+    "admin-paths-progress": [
+      {
+        "v": "state"
+      },
+      ": ",
+      {
+        "f": "NUMBER",
+        "o": {
+          "useGrouping": {
+            "s": "false"
+          }
+        },
+        "p": [
+          {
+            "v": "done"
+          }
+        ]
+      },
+      " of ",
+      {
+        "f": "NUMBER",
+        "o": {
+          "useGrouping": {
+            "s": "false"
+          }
+        },
+        "p": [
+          {
+            "v": "total"
+          }
+        ]
+      },
+      " items checked, ",
+      {
+        "f": "NUMBER",
+        "o": {
+          "useGrouping": {
+            "s": "false"
+          }
+        },
+        "p": [
+          {
+            "v": "changed"
+          }
+        ]
+      },
+      " changed."
+    ],
+    "admin-paths-progress-label": "Regeneration progress",
+    "admin-paths-regenerate": "Regenerate aliases",
+    "admin-paths-regenerate-help": "Rewrites the generated aliases from the patterns. Aliases set by hand are kept; old addresses redirect.",
+    "admin-paths-regenerate-of": "Regenerate aliases of",
+    "admin-paths-regeneration": [
+      "Regeneration of ",
+      {
+        "v": "scope"
+      }
+    ],
+    "admin-paths-reset": "Reset",
+    "admin-paths-robots": "robots.txt",
+    "admin-paths-robots-restore": "Restore the default robots.txt",
+    "admin-paths-search": "Search the addresses",
+    "admin-paths-search-label": "Search addresses and titles",
+    "admin-paths-set": "Set",
+    "admin-paths-settings-description": "How addresses are written, and what search engines are told.",
+    "admin-paths-settings-title": "Address settings",
+    "admin-paths-sitemap": "Publish a sitemap",
+    "admin-paths-sitemap-help": "Lists the front page and every item a visitor who is not signed in may view, except those hidden from search engines.",
+    "admin-paths-state-done": "Finished",
+    "admin-paths-state-failed": "Failed",
+    "admin-paths-state-queued": "Waiting to start",
+    "admin-paths-state-running": "Running",
+    "admin-paths-the-sitemap": "the sitemap",
+    "admin-paths-title": "Addresses",
+    "admin-paths-tokens": "Tokens",
+    "admin-paths-tokens-help": [
+      "Tokens: ",
+      {
+        "v": "tokens"
+      }
+    ],
+    "admin-paths-transliterate": "Turn accented and non-Latin letters into plain ones in generated addresses",
+    "admin-paths-view": "View",
+    "admin-people-add": "Add user",
+    "admin-people-admin-hint": "Holds every permission, including restricted ones.",
+    "admin-people-admin-locked": "Built-in roles keep their administrator setting.",
+    "admin-people-admin-only": "Only administrators can change this.",
+    "admin-people-admin-role": "Administrator role",
+    "admin-people-administrator": "Administrator",
+    "admin-people-built-in": "Built in",
+    "admin-people-delete-label": [
+      "Delete ",
+      {
+        "v": "username"
+      }
+    ],
+    "admin-people-delete-message": "The account is deleted permanently. Content they created is kept.",
+    "admin-people-delete-title": [
+      "Delete the account “",
+      {
+        "v": "username"
+      },
+      "”?"
+    ],
+    "admin-people-edit-title": [
+      "Edit ",
+      {
+        "v": "username"
+      }
+    ],
+    "admin-people-email": "Email",
+    "admin-people-empty": "No users yet.",
+    "admin-people-grant-label": [
+      {
+        "v": "role"
+      },
+      ": ",
+      {
+        "v": "permission"
+      }
+    ],
+    "admin-people-keep-password": "Leave empty to keep the current password.",
+    "admin-people-kind": "Kind",
+    "admin-people-last-login": "Last login",
+    "admin-people-machine-name": "Machine name",
+    "admin-people-machine-name-fixed": "The machine name cannot be changed.",
+    "admin-people-machine-name-hint": "Lowercase letters, digits and underscores.",
+    "admin-people-never": "Never",
+    "admin-people-new-password": "New password",
+    "admin-people-no-match": "No users match this search.",
+    "admin-people-not-required": "Not required",
+    "admin-people-off": "off",
+    "admin-people-on": "on",
+    "admin-people-password": "Password",
+    "admin-people-pending-note": "waiting for the address to be confirmed",
+    "admin-people-permission": "Permission",
+    "admin-people-permissions": "Permissions",
+    "admin-people-permissions-by-role": "Permissions by role",
+    "admin-people-permissions-description": "Administrator roles have every permission. Restricted permissions give significant control over the site; grant them only to trusted roles.",
+    "admin-people-require-two-step": "Require two-step sign-in",
+    "admin-people-require-two-step-hint": "Members must sign in with an authenticator app as well as their password; members without one set it up at their next sign-in.",
+    "admin-people-resend": "Resend link",
+    "admin-people-resend-label": [
+      "Send ",
+      {
+        "v": "email"
+      },
+      " a new verification link"
+    ],
+    "admin-people-reset": "Reset",
+    "admin-people-reset-two-step": "Reset two-step sign-in",
+    "admin-people-reset-two-step-message": [
+      "This removes the authenticator and the recovery codes, and signs ",
+      {
+        "v": "username"
+      },
+      " out everywhere. Enter your own password to confirm."
+    ],
+    "admin-people-reset-two-step-title": [
+      "Reset two-step sign-in for ",
+      {
+        "v": "username"
+      },
+      "?"
+    ],
+    "admin-people-restricted": "Restricted",
+    "admin-people-restricted-confirm": "Grant to everyone signed in",
+    "admin-people-restricted-message": [
+      "Every account on this site, including any created later, will be able to: ",
+      {
+        "v": "list"
+      },
+      ". Grant restricted permissions to a dedicated role instead unless you are sure."
+    ],
+    "admin-people-restricted-title": "Grant restricted permissions to every signed-in user?",
+    "admin-people-role": "Role",
+    "admin-people-role-add": "Add role",
+    "admin-people-role-delete-label": [
+      "Delete role ",
+      {
+        "v": "label"
+      }
+    ],
+    "admin-people-role-delete-message": "People lose the role and the permissions it gave them. This cannot be undone.",
+    "admin-people-role-delete-title": [
+      "Delete the role “",
+      {
+        "v": "label"
+      },
+      "”?"
+    ],
+    "admin-people-role-edit": [
+      "Edit role ",
+      {
+        "v": "label"
+      }
+    ],
+    "admin-people-role-label": "Label",
+    "admin-people-role-save": "Save role",
+    "admin-people-roles": "Roles",
+    "admin-people-roles-description": "Roles group permissions. Assign them to people; grant them permissions on the permissions page. Built-in roles cannot be deleted.",
+    "admin-people-roles-empty": "No roles.",
+    "admin-people-save-permissions": "Save permissions",
+    "admin-people-search": "Search people",
+    "admin-people-status-active": "Active",
+    "admin-people-status-blocked": "Blocked",
+    "admin-people-status-pending": "Pending",
+    "admin-people-title": "People",
+    "admin-people-two-step-heading": "Two-step sign-in",
+    "admin-people-two-step-label": "Two-step sign-in:",
+    "admin-people-username": "Username",
+    "admin-people-username-or-email": "Username or email",
+    "admin-people-users": "Users",
+    "admin-people-weight": "Weight",
+    "admin-people-weight-hint": "Lower weights are listed first.",
+    "admin-placements-add": "Add a piece",
+    "admin-placements-add-button": "Add",
+    "admin-placements-added": [
+      {
+        "v": "kind"
+      },
+      " added to ",
+      {
+        "v": "zone"
+      },
+      "."
+    ],
+    "admin-placements-badge-not-in-theme": "Not in the theme",
+    "admin-placements-block-unpublished": [
+      {
+        "v": "title"
+      },
+      " (unpublished)"
+    ],
+    "admin-placements-bundles": "Content types of item pages",
+    "admin-placements-choose": "Choose…",
+    "admin-placements-conditions": "Show only on",
+    "admin-placements-description": "What the public pages show in each zone of the theme, in order, and on which pages. A piece shows content only to visitors who may see it.",
+    "admin-placements-empty": "Nothing placed: the zone shows its default.",
+    "admin-placements-enabled": "Shown",
+    "admin-placements-exclude-paths": "Every page but those",
+    "admin-placements-heading": "Heading",
+    "admin-placements-item": "Custom content piece (an item of the block type)",
+    "admin-placements-kind": "Kind of piece",
+    "admin-placements-kind-branding": "Site name and logo",
+    "admin-placements-kind-content": "Custom content",
+    "admin-placements-kind-listing": "Listing",
+    "admin-placements-kind-menu": "Menu",
+    "admin-placements-kind-plugin": "Plugin piece",
+    "admin-placements-kind-search": "Search form",
+    "admin-placements-kind-terms": "Term list",
+    "admin-placements-kind-text": "Text",
+    "admin-placements-languages": "Languages",
+    "admin-placements-limit": "How many terms",
+    "admin-placements-limit-reached": [
+      "A site has at most ",
+      {
+        "f": "NUMBER",
+        "o": {
+          "useGrouping": {
+            "s": "false"
+          }
+        },
+        "p": [
+          {
+            "v": "max"
+          }
+        ]
+      },
+      " pieces."
+    ],
+    "admin-placements-listing": "Listing",
+    "admin-placements-listing-limit": "How many results",
+    "admin-placements-menu": "Menu",
+    "admin-placements-moved": [
+      {
+        "v": "id"
+      },
+      " moved to ",
+      {
+        "v": "zone"
+      },
+      "."
+    ],
+    "admin-placements-not-in-theme": "Not in the site's theme: pieces here are not shown until a theme has this zone.",
+    "admin-placements-noun": "Piece",
+    "admin-placements-off": "Hidden",
+    "admin-placements-page-kinds": "Kinds of page",
+    "admin-placements-paths": "Pages (one path a line: /about, /blog/*)",
+    "admin-placements-piece-name": "The plugin's piece",
+    "admin-placements-plugin": "Plugin",
+    "admin-placements-remove": [
+      "Remove ",
+      {
+        "v": "name"
+      }
+    ],
+    "admin-placements-remove-label": "Remove",
+    "admin-placements-removed": [
+      {
+        "v": "id"
+      },
+      " removed."
+    ],
+    "admin-placements-roles": "Visitors with one of these roles",
+    "admin-placements-save": "Save the pieces",
+    "admin-placements-search-note": "A search box that sends visitors to the search page. It has no options.",
+    "admin-placements-set": "Term set",
+    "admin-placements-show-logo": "Show the logo",
+    "admin-placements-text": "Text",
+    "admin-placements-theme-built-in": "The site uses the built-in look.",
+    "admin-placements-theme-named": [
+      "The site uses the theme ",
+      {
+        "v": "theme"
+      },
+      "."
+    ],
+    "admin-placements-title": "Pieces",
+    "admin-placements-zone": "Zone",
+    "admin-plugins-acknowledge-help": "Tick each one to acknowledge it. All are required.",
+    "admin-plugins-acknowledge-legend": "Restrictions this change removes:",
+    "admin-plugins-activate": "Activate",
+    "admin-plugins-activate-aria": [
+      "Activate ",
+      {
+        "v": "name"
+      },
+      " ",
+      {
+        "v": "version"
+      }
+    ],
+    "admin-plugins-activate-title": [
+      "Activate ",
+      {
+        "v": "name"
+      },
+      " ",
+      {
+        "v": "version"
+      },
+      "?"
+    ],
+    "admin-plugins-active": "Active",
+    "admin-plugins-approve-update": "Approve update",
+    "admin-plugins-asks-help": "Tick each capability to grant it. All are required to enable the plugin.",
+    "admin-plugins-asks-legend": "This plugin asks to:",
+    "admin-plugins-capabilities": "Capabilities",
+    "admin-plugins-consent-password-help": "Granting capabilities gives this plugin authority on the site; confirm it is you.",
+    "admin-plugins-deprecated": "Deprecated",
+    "admin-plugins-description": [
+      "Sandboxed extensions. A plugin reaches site data only through the capabilities you grant, receives only the hooks its grant covers, and serves pages only under ",
+      {
+        "v": "path"
+      },
+      " to holders of its permissions."
+    ],
+    "admin-plugins-disable": "Disable",
+    "admin-plugins-disable-first": "Disable these enabled plugins first:",
+    "admin-plugins-disable-title": [
+      "Disable ",
+      {
+        "v": "name"
+      },
+      "?"
+    ],
+    "admin-plugins-discard-aria": [
+      "Discard the ",
+      {
+        "v": "name"
+      },
+      " ",
+      {
+        "v": "version"
+      },
+      " update"
+    ],
+    "admin-plugins-discard-message": [
+      "The update is removed; ",
+      {
+        "v": "name"
+      },
+      " ",
+      {
+        "v": "version"
+      },
+      " keeps running."
+    ],
+    "admin-plugins-discard-title": [
+      "Discard ",
+      {
+        "v": "name"
+      },
+      " ",
+      {
+        "v": "version"
+      },
+      "?"
+    ],
+    "admin-plugins-discard-update": "Discard update",
+    "admin-plugins-empty": "No plugins are installed.",
+    "admin-plugins-enable": "Enable",
+    "admin-plugins-enable-plugin": "Enable plugin",
+    "admin-plugins-enable-title": [
+      "Enable ",
+      {
+        "v": "name"
+      },
+      "?"
+    ],
+    "admin-plugins-failed": "That did not work",
+    "admin-plugins-granted": "(granted)",
+    "admin-plugins-held-body": "It is not running, but its restrictions keep denying in its place until an administrator enables, disables or uninstalls it.",
+    "admin-plugins-held-title": "Held — still denying",
+    "admin-plugins-install-heading": "Install a plugin",
+    "admin-plugins-key-changed-body": "This version is signed by a different key than the version it replaced, so it inherited nothing. Make sure the new key really belongs to the same publisher.",
+    "admin-plugins-key-changed-title": "The publisher's signing key changed",
+    "admin-plugins-key-hex-help": "The publisher's public key: 64 hexadecimal digits. It need not be listed above.",
+    "admin-plugins-key-hex-invalid": "Enter 64 hexadecimal digits.",
+    "admin-plugins-key-hex-label": "Key to revoke",
+    "admin-plugins-key-new": "New key",
+    "admin-plugins-key-not-trusted": "Not trusted",
+    "admin-plugins-key-previous": "Previous key",
+    "admin-plugins-key-revoke": "Revoke",
+    "admin-plugins-key-revoke-any": "Revoke a key",
+    "admin-plugins-key-revoke-aria": [
+      "Revoke key ",
+      {
+        "v": "fingerprint"
+      }
+    ],
+    "admin-plugins-key-revoke-this": "Revoke this key",
+    "admin-plugins-key-revoked": "Revoked",
+    "admin-plugins-key-revoked-reason": [
+      "Revoked: ",
+      {
+        "v": "reason"
+      }
+    ],
+    "admin-plugins-key-scope": [
+      "Trusted for plugins: ",
+      {
+        "v": "scope"
+      },
+      "."
+    ],
+    "admin-plugins-key-scope-any": "Trusted for any plugin.",
+    "admin-plugins-key-trusted": "Trusted",
+    "admin-plugins-key-unsigned": "unsigned",
+    "admin-plugins-keys-description": "Packages signed by a trusted key install as trusted. A revoked key is refused for good: nothing it signed installs or runs.",
+    "admin-plugins-keys-empty": "No publisher keys are trusted or revoked.",
+    "admin-plugins-keys-heading": "Publisher keys",
+    "admin-plugins-ledger-open-1": "Nothing outside the database vouches for the record of which publisher keys are trusted for which plugins, so whoever can write to the database can inject a pin or an exemption. Set",
+    "admin-plugins-ledger-open-2": "in the settings (",
+    "admin-plugins-ledger-open-3": "makes one). If it is set and this still shows, the ledger was tampered with: affected plugins are held until an administrator reviews them.",
+    "admin-plugins-ledger-open-title": "The publisher ledger is not authenticated",
+    "admin-plugins-ledger-pending-1": "The ledger has entries beyond the head last exported outside the database, so the new",
+    "admin-plugins-ledger-pending-2": "was not adopted and the plugins that depend on the ledger are held. An operator reviews those entries and decides on each with",
+    "admin-plugins-ledger-pending-title": "The publisher ledger key waits for your decision",
+    "admin-plugins-lifts-default": "This plugin is security-critical: its restrictions stop applying.",
+    "admin-plugins-lifts-legend": "These restrictions stop applying:",
+    "admin-plugins-lifts-title": "This lifts security restrictions",
+    "admin-plugins-locked": "Only administrators can disable, uninstall or change the settings of a plugin that restricts access.",
+    "admin-plugins-meta": [
+      "· by ",
+      {
+        "v": "author"
+      },
+      " · interface ",
+      {
+        "v": "version"
+      }
+    ],
+    "admin-plugins-no-capabilities": "This plugin requests no capabilities: it can only respond to the hooks and routes it declares.",
+    "admin-plugins-not-granted": "(not granted)",
+    "admin-plugins-not-running-body": "This plugin is enabled but could not be started on this server. The site log has the reason.",
+    "admin-plugins-not-running-title": "Not running",
+    "admin-plugins-package-help": [
+      "A .tar.gz package containing plugin.toml, plugin.wasm and its signature, at most ",
+      {
+        "v": "limit"
+      },
+      "."
+    ],
+    "admin-plugins-package-label": "Plugin package",
+    "admin-plugins-page-aria": [
+      "Content from the ",
+      {
+        "v": "name"
+      },
+      " plugin"
+    ],
+    "admin-plugins-page-description": [
+      "Provided by the ",
+      {
+        "v": "name"
+      },
+      " plugin."
+    ],
+    "admin-plugins-page-origin-body": [
+      "Everything below comes from the ",
+      {
+        "v": "name"
+      },
+      " plugin, not from this site. Never enter a password or other secret here."
+    ],
+    "admin-plugins-page-origin-title": "Third-party content",
+    "admin-plugins-pages-aria": [
+      {
+        "v": "name"
+      },
+      " pages"
+    ],
+    "admin-plugins-password-label": "Your current password",
+    "admin-plugins-reason-label": "Reason",
+    "admin-plugins-recover-accept-help": "Tick each one to accept it. All are required.",
+    "admin-plugins-recover-accept-legend": [
+      "Restrictions running ",
+      {
+        "v": "version"
+      },
+      " removes:"
+    ],
+    "admin-plugins-recover-choose": "Choose the version to run again:",
+    "admin-plugins-recover-confirm": "Recover this version",
+    "admin-plugins-recover-current": "(the version held now)",
+    "admin-plugins-recover-digest": "· contents digest",
+    "admin-plugins-recover-open": "Recover an earlier version",
+    "admin-plugins-recover-password-help": "Recovering a version changes what runs on the site; confirm it is you.",
+    "admin-plugins-recover-reason-help": "Recorded in the audit log.",
+    "admin-plugins-recover-restrictions": [
+      "Restrictions: ",
+      {
+        "v": "list"
+      }
+    ],
+    "admin-plugins-recover-restrictions-none": "Restrictions: none",
+    "admin-plugins-recover-title": [
+      "Recover ",
+      {
+        "v": "name"
+      }
+    ],
+    "admin-plugins-recover-warning-body": "Its key was revoked, so this site refuses it. Recovering it is your decision for exactly this version, named by the contents digest below; nothing else that key signed runs. The decision is recorded in the audit log.",
+    "admin-plugins-recover-warning-title": "This runs a version signed by a revoked key",
+    "admin-plugins-removal-bound": ": if the plugin changes before you confirm, the request is refused.",
+    "admin-plugins-removal-digest": "(consent digest",
+    "admin-plugins-removal-password-help": "Removing a restriction takes the same authority as adding one; confirm it is you.",
+    "admin-plugins-removal-version": "This is version",
+    "admin-plugins-removed-label": "This change removes these restrictions:",
+    "admin-plugins-removed-note": "The plugin that enforced them will no longer apply them once this goes ahead.",
+    "admin-plugins-removed-title": "This change removes security restrictions",
+    "admin-plugins-removes-confirm": [
+      "This change removes these restrictions: ",
+      {
+        "v": "items"
+      },
+      ". ",
+      {
+        "v": "name"
+      },
+      " stops applying them."
+    ],
+    "admin-plugins-removes-list": [
+      "This change removes these restrictions: ",
+      {
+        "v": "items"
+      },
+      "."
+    ],
+    "admin-plugins-required-by": "Required by enabled plugins:",
+    "admin-plugins-requirement-met": "met",
+    "admin-plugins-requirement-missing": "not installed",
+    "admin-plugins-requirement-not-enabled": [
+      {
+        "v": "version"
+      },
+      " installed, not enabled"
+    ],
+    "admin-plugins-requirement-out-of-range": [
+      {
+        "v": "version"
+      },
+      " installed, out of range"
+    ],
+    "admin-plugins-requires": "Requires",
+    "admin-plugins-review-digest": "Consent digest",
+    "admin-plugins-review-digest-package": "(the package and its signer; manifest",
+    "admin-plugins-review-enable": "Review and enable",
+    "admin-plugins-review-holders": "for holders of",
+    "admin-plugins-review-hooks": "Hooks",
+    "admin-plugins-review-hooks-heading": "Hooks it receives",
+    "admin-plugins-review-no-sbom": "The package carries no software bill of materials.",
+    "admin-plugins-review-pages": "Pages",
+    "admin-plugins-review-pages-heading": "Pages it serves",
+    "admin-plugins-review-permissions": "Permissions",
+    "admin-plugins-review-permissions-heading": "Permissions it declares",
+    "admin-plugins-review-read-only": "(read only)",
+    "admin-plugins-review-refused": [
+      "Refused: ",
+      {
+        "v": "problem"
+      }
+    ],
+    "admin-plugins-review-required-body": "This plugin changed what it asks for since it was last enabled. It stays off until you review and grant its capabilities again.",
+    "admin-plugins-review-required-title": "Review required",
+    "admin-plugins-review-restricted": "(restricted)",
+    "admin-plugins-review-sbom": [
+      "Software bill of materials: ",
+      {
+        "f": "NUMBER",
+        "o": {
+          "useGrouping": {
+            "s": "false"
+          }
+        },
+        "p": [
+          {
+            "v": "count"
+          }
+        ]
+      },
+      " components."
+    ],
+    "admin-plugins-review-setting-set": "(set)",
+    "admin-plugins-review-setting-unset": "(not set: it will not start)",
+    "admin-plugins-review-settings": "Required settings",
+    "admin-plugins-review-update": "Review update",
+    "admin-plugins-revoke-1": "Nothing this key signed installs or runs on this site again.",
+    "admin-plugins-revoke-2": "Every plugin it signed stops now.",
+    "admin-plugins-revoke-3": "Security-critical plugins it signed are held: their restrictions keep denying until you disable or uninstall them.",
+    "admin-plugins-revoke-confirm": "Revoke permanently",
+    "admin-plugins-revoke-key-label": "Publisher key",
+    "admin-plugins-revoke-password-help": "Revoking a key stops plugins site-wide; confirm it is you.",
+    "admin-plugins-revoke-reason-help": "Recorded in the audit log and shown beside the key.",
+    "admin-plugins-revoke-title": "Revoke this publisher key?",
+    "admin-plugins-revoke-warning-title": "This cannot be undone",
+    "admin-plugins-rollback": "Roll back",
+    "admin-plugins-rollback-aria": [
+      "Roll back ",
+      {
+        "v": "name"
+      },
+      " to ",
+      {
+        "v": "version"
+      }
+    ],
+    "admin-plugins-rollback-title": [
+      "Roll back ",
+      {
+        "v": "name"
+      },
+      " ",
+      {
+        "v": "version"
+      },
+      "?"
+    ],
+    "admin-plugins-rolled-back": [
+      "Rolled back automatically: ",
+      {
+        "v": "reason"
+      }
+    ],
+    "admin-plugins-rolled-back-title": "Rolled back automatically",
+    "admin-plugins-security-critical": "Security-critical",
+    "admin-plugins-security-critical-body": "It restricts who may access, list, save or delete site data. Once enabled, disabling or uninstalling it lifts those restrictions, so that asks you to confirm each one.",
+    "admin-plugins-security-critical-title": "Security-critical plugin",
+    "admin-plugins-sensitive": "Sensitive",
+    "admin-plugins-settings-aria": [
+      {
+        "v": "name"
+      },
+      " settings"
+    ],
+    "admin-plugins-settings-locked": "Only administrators can change the settings of a plugin that restricts access.",
+    "admin-plugins-settings-password-help": "This plugin restricts access; its settings can lift that, so saving them needs your password.",
+    "admin-plugins-settings-save": "Save settings",
+    "admin-plugins-soak-1": "Waiting to soak until",
+    "admin-plugins-soak-2": ": the site only activates a release on its own once it is old enough, and then only if nothing else needs your review. You can approve it earlier.",
+    "admin-plugins-soak-title": "Waiting to soak",
+    "admin-plugins-status-disabled": "Disabled",
+    "admin-plugins-status-enabled": "Enabled",
+    "admin-plugins-status-installed": "Installed",
+    "admin-plugins-status-needs-review": "Needs review",
+    "admin-plugins-storage": [
+      "Stored data: ",
+      {
+        "f": "NUMBER",
+        "o": {
+          "useGrouping": {
+            "s": "false"
+          }
+        },
+        "p": [
+          {
+            "v": "keys"
+          }
+        ]
+      },
+      " of ",
+      {
+        "f": "NUMBER",
+        "o": {
+          "useGrouping": {
+            "s": "false"
+          }
+        },
+        "p": [
+          {
+            "v": "maxKeys"
+          }
+        ]
+      },
+      " keys, ",
+      {
+        "v": "bytes"
+      },
+      " of ",
+      {
+        "v": "maxBytes"
+      }
+    ],
+    "admin-plugins-suspended-body": "This plugin failed repeatedly and was paused; it is retried after a cool-down. The site log has the reason.",
+    "admin-plugins-suspended-title": "Suspended",
+    "admin-plugins-tick-confirm": "Tick each one to confirm. All are required.",
+    "admin-plugins-title": "Plugins",
+    "admin-plugins-trust-modified": "Locally modified",
+    "admin-plugins-trust-modified-body": "This plugin's files changed on the server after they were installed and verified, so they no longer match what was signed. They will not run. Install a fresh copy of the package.",
+    "admin-plugins-trust-modified-title": "Installed files were modified",
+    "admin-plugins-trust-trusted": "Signed by a trusted key",
+    "admin-plugins-trust-unsigned": "Unsigned",
+    "admin-plugins-trust-unsigned-title": "This package is not signed",
+    "admin-plugins-trust-untrusted-key": "Signed by an unknown key",
+    "admin-plugins-trust-untrusted-title": "This package's signing key is not trusted",
+    "admin-plugins-trust-warning-body": "Nobody this site trusts vouches for its code. Enable it only if you know where it came from and have reviewed it.",
+    "admin-plugins-ui-form-blocked-body": "This plugin form asks for a password or another secret. Plugin pages may not ask for credentials, so it was not shown.",
+    "admin-plugins-ui-form-blocked-notice": "A form was blocked because it does not submit to this plugin.",
+    "admin-plugins-ui-form-blocked-title": "Form blocked",
+    "admin-plugins-ui-no-rows": "No rows.",
+    "admin-plugins-ui-select": "- Select -",
+    "admin-plugins-ui-submit": "Submit",
+    "admin-plugins-ui-table": "Table",
+    "admin-plugins-ui-unsupported": "This plugin page uses a document format this site cannot display.",
+    "admin-plugins-uninstall": "Uninstall",
+    "admin-plugins-uninstall-aria": [
+      "Uninstall ",
+      {
+        "v": "name"
+      }
+    ],
+    "admin-plugins-uninstall-message": "The plugin and the data it stored are removed. This cannot be undone.",
+    "admin-plugins-uninstall-title": [
+      "Uninstall ",
+      {
+        "v": "name"
+      },
+      "?"
+    ],
+    "admin-plugins-unsigned-body": "This site accepts unsigned and untrusted plugin packages. Use this only for development.",
+    "admin-plugins-unsigned-title": "Unsigned packages are allowed",
+    "admin-plugins-update-aria": [
+      {
+        "v": "name"
+      },
+      " ",
+      {
+        "v": "version"
+      },
+      " update"
+    ],
+    "admin-plugins-update-keeps-running": [
+      {
+        "v": "name"
+      },
+      " ",
+      {
+        "v": "version"
+      },
+      " keeps running until you approve or discard this update."
+    ],
+    "admin-plugins-update-other-key": "It is signed by a different key than the running version.",
+    "admin-plugins-update-title": [
+      "Update ",
+      {
+        "v": "name"
+      },
+      " to ",
+      {
+        "v": "version"
+      },
+      "?"
+    ],
+    "admin-plugins-update-waits": [
+      "Update ",
+      {
+        "v": "version"
+      },
+      " waits for review"
+    ],
+    "admin-plugins-upload": "Upload",
+    "admin-plugins-versions": "Installed versions",
+    "admin-plugins-versions-help": "A version that would get back capabilities you no longer grant, or that adds hooks, routes or permissions, needs your review again before it runs.",
+    "admin-plugins-why-review": "Why this needs review",
+    "admin-redirects-add": "Add a redirect",
+    "admin-redirects-add-button": "Add redirect",
+    "admin-redirects-automatic": "Automatic",
+    "admin-redirects-by-hand": "By hand",
+    "admin-redirects-clean-up": "Clean up",
+    "admin-redirects-delete": [
+      "Delete the redirect from ",
+      {
+        "v": "source"
+      }
+    ],
+    "admin-redirects-delete-message": "Visitors who use the old address will get a not found page.",
+    "admin-redirects-delete-title": [
+      "Delete the redirect from ",
+      {
+        "v": "source"
+      },
+      "?"
+    ],
+    "admin-redirects-description": "Send visitors from an old address to a new one. Changing an address also makes a redirect on its own.",
+    "admin-redirects-edit": [
+      "Edit the redirect from ",
+      {
+        "v": "source"
+      }
+    ],
+    "admin-redirects-empty": "No redirects yet.",
+    "admin-redirects-empty-search": "No redirect matches this search.",
+    "admin-redirects-goes-to": "Goes to",
+    "admin-redirects-goes-to-external": "A path on this site, or an http(s) address elsewhere.",
+    "admin-redirects-goes-to-local": "A path on this site. An address elsewhere needs the restricted permission to create redirects to other sites.",
+    "admin-redirects-hits": "Hits",
+    "admin-redirects-kind": "Kind",
+    "admin-redirects-last-used": "Last used",
+    "admin-redirects-made": "Made",
+    "admin-redirects-never": "Never",
+    "admin-redirects-old": "Old address",
+    "admin-redirects-old-help": "A path on this site, like /old-page.",
+    "admin-redirects-prune": "Delete unused automatic redirects",
+    "admin-redirects-prune-button": "Delete unused…",
+    "admin-redirects-prune-message": [
+      "Every automatic redirect that has not been used for ",
+      {
+        "f": "NUMBER",
+        "o": {
+          "useGrouping": {
+            "s": "false"
+          }
+        },
+        "p": [
+          {
+            "v": "days"
+          }
+        ]
+      },
+      " days is deleted for good."
+    ],
+    "admin-redirects-prune-title": "Delete unused automatic redirects?",
+    "admin-redirects-reset": "Reset",
+    "admin-redirects-search": "Search the redirects",
+    "admin-redirects-search-label": "Search addresses",
+    "admin-redirects-title": "Redirects",
+    "admin-redirects-unused": "Unused for at least (days)",
+    "admin-redirects-unused-help": "Only redirects made automatically, and not used for that long, are deleted.",
+    "admin-search-at-most": [
+      "At most ",
+      {
+        "f": "NUMBER",
+        "o": {
+          "useGrouping": {
+            "s": "false"
+          }
+        },
+        "p": [
+          {
+            "v": "max"
+          }
+        ]
+      },
+      " fields."
+    ],
+    "admin-search-description": "Which content types visitors can search, and which of their fields' text is searched beside the title.",
+    "admin-search-fields": "Text searched beside the title",
+    "admin-search-index": [
+      "Index: ",
+      {
+        "v": "name"
+      },
+      ". Entries: ",
+      {
+        "f": "NUMBER",
+        "o": {
+          "useGrouping": {
+            "s": "false"
+          }
+        },
+        "p": [
+          {
+            "v": "documents"
+          }
+        ]
+      },
+      "."
+    ],
+    "admin-search-never": "The index has not been rebuilt yet.",
+    "admin-search-no-fields": "This content type has no text fields; only its titles are searched.",
+    "admin-search-page-size": "Results per page",
+    "admin-search-progress": "Rebuild progress",
+    "admin-search-progress-status": [
+      {
+        "v": "state"
+      },
+      ": ",
+      {
+        "f": "NUMBER",
+        "o": {
+          "useGrouping": {
+            "s": "false"
+          }
+        },
+        "p": [
+          {
+            "v": "done"
+          }
+        ]
+      },
+      " of ",
+      {
+        "f": "NUMBER",
+        "o": {
+          "useGrouping": {
+            "s": "false"
+          }
+        },
+        "p": [
+          {
+            "v": "total"
+          }
+        ]
+      },
+      " items indexed."
+    ],
+    "admin-search-rebuild": "Rebuild the index",
+    "admin-search-save": "Save",
+    "admin-search-searched": "Searched",
+    "admin-search-settings": "Search settings",
+    "admin-search-state-done": "Finished",
+    "admin-search-state-failed": "Failed",
+    "admin-search-state-queued": "Waiting to start",
+    "admin-search-state-running": "Running",
+    "admin-search-status-title": "The index",
+    "admin-search-title": "Search",
+    "admin-search-title-only": "Only titles are matched here: a module or plugin decides who sees which of these fields (or changes items as they are read), so their text never finds, ranks or quotes a result.",
+    "admin-shell-language": "Admin language",
+    "admin-shell-log-out": "Log out",
+    "admin-shell-menu": "Menu",
+    "admin-shell-nav": "Administration",
+    "admin-shell-second-step-description": "Or one of your recovery codes.",
+    "admin-shell-second-step-label": "Code from your authenticator app",
+    "admin-shell-signed-in-as": "Signed in as",
+    "admin-shell-skip": "Skip to main content",
+    "admin-stages-about": "Description (for site builders)",
+    "admin-stages-add": "New stage set",
+    "admin-stages-add-move": "Add a move",
+    "admin-stages-add-stage": "Add a stage",
+    "admin-stages-back": "All stage sets",
+    "admin-stages-basics": "The stage set",
+    "admin-stages-begins-in": "A new item begins in",
+    "admin-stages-bundles": "Content types",
+    "admin-stages-bundles-help": "Items of these content types pass through the stages. A content type uses at most one stage set.",
+    "admin-stages-choose": "Choose…",
+    "admin-stages-content-type": "Content type",
+    "admin-stages-covered": [
+      "Uses the stage set ",
+      {
+        "v": "set"
+      },
+      "."
+    ],
+    "admin-stages-created-in": [
+      "created in ",
+      {
+        "v": "stage"
+      }
+    ],
+    "admin-stages-current-version": "Current version",
+    "admin-stages-default-draft": "Draft",
+    "admin-stages-default-publish": "Publish",
+    "admin-stages-default-unpublish": "Unpublish",
+    "admin-stages-delete-aria": [
+      "Delete the stage set ",
+      {
+        "v": "label"
+      }
+    ],
+    "admin-stages-delete-message": "Its content types are then published with their Published checkbox again. Items keep whether they are published now.",
+    "admin-stages-delete-title": [
+      "Delete the stage set ",
+      {
+        "v": "label"
+      },
+      "?"
+    ],
+    "admin-stages-description": "Stage sets: the stages items of a content type pass through before they are published, and the moves between them. Items in a live stage are published.",
+    "admin-stages-edit-title": [
+      "Stage set: ",
+      {
+        "v": "label"
+      }
+    ],
+    "admin-stages-editing-pending": "You are editing a pending version",
+    "admin-stages-empty": "There are no stage sets yet: content is published with its Published checkbox.",
+    "admin-stages-form-description": "The stages items pass through and the moves between them. Items in a live stage are published; a newer version of a published item waits as a pending version while the published one stays public.",
+    "admin-stages-from": "From",
+    "admin-stages-full": [
+      "A site has at most ",
+      {
+        "v": "max"
+      },
+      " stage sets."
+    ],
+    "admin-stages-history": "History",
+    "admin-stages-history-empty": "No history yet.",
+    "admin-stages-label": "Name shown",
+    "admin-stages-live": "Live",
+    "admin-stages-live-move-down": "The published version is taken down. A pending version stays as it is.",
+    "admin-stages-live-move-live": "The published version moves to another live stage.",
+    "admin-stages-live-move-title": [
+      {
+        "v": "label"
+      },
+      ": move the published version to ",
+      {
+        "v": "to"
+      },
+      "?"
+    ],
+    "admin-stages-live-moves-help": "These moves act on the version visitors see now, without saving the form.",
+    "admin-stages-live-stage": "Live (items in this stage are published)",
+    "admin-stages-live-version": "Live version:",
+    "admin-stages-move": "Move",
+    "admin-stages-move-blocked": [
+      {
+        "v": "move"
+      },
+      " (",
+      {
+        "v": "reason"
+      },
+      ")"
+    ],
+    "admin-stages-move-count": [
+      {
+        "d": 1,
+        "k": [
+          [
+            "one",
+            "1 move"
+          ],
+          [
+            "other",
+            [
+              {
+                "f": "NUMBER",
+                "o": {
+                  "useGrouping": {
+                    "s": "false"
+                  }
+                },
+                "p": [
+                  {
+                    "v": "count"
+                  }
+                ]
+              },
+              " moves"
+            ]
+          ]
+        ],
+        "sel": {
+          "v": "count"
+        }
+      }
+    ],
+    "admin-stages-move-n": [
+      "Move ",
+      {
+        "v": "n"
+      }
+    ],
+    "admin-stages-moved-to": [
+      "moved to ",
+      {
+        "v": "stage"
+      }
+    ],
+    "admin-stages-moves": "Moves",
+    "admin-stages-moves-help": [
+      "Each move has its own permission. At most ",
+      {
+        "v": "max"
+      },
+      " moves."
+    ],
+    "admin-stages-name": "Machine name",
+    "admin-stages-name-help": "Lower case letters, digits and underscores. It cannot be changed later.",
+    "admin-stages-new-title": "New stage set",
+    "admin-stages-no-types": "There are no content types yet.",
+    "admin-stages-not-by-author": "Authors of the version may not make this move (the own-work rule)",
+    "admin-stages-note": "Note",
+    "admin-stages-note-kept": "Kept in the item's history.",
+    "admin-stages-note-missing": "Write a note for this move.",
+    "admin-stages-note-needed": "This move needs a note.",
+    "admin-stages-note-needed-kept": "This move needs a note. It is kept in the item's history.",
+    "admin-stages-note-required": "Needs a note",
+    "admin-stages-own-work": "you changed this version, so someone else must make this move",
+    "admin-stages-own-work-choose": [
+      "A move you may not make is shown but cannot be chosen: ",
+      {
+        "v": "reason"
+      },
+      "."
+    ],
+    "admin-stages-own-work-disabled": [
+      "A move you may not make is shown disabled: ",
+      {
+        "v": "reason"
+      },
+      "."
+    ],
+    "admin-stages-pending-after": "Saving changes the pending version; a move into a live stage publishes it.",
+    "admin-stages-pending-before": "The published version stays public while this newer version waits in the stage",
+    "admin-stages-pending-help": "The published version stays public while this one waits.",
+    "admin-stages-problems": "Problems",
+    "admin-stages-published-version": "The published version",
+    "admin-stages-queue": "Awaiting review",
+    "admin-stages-queue-description": "Items waiting for a move you may make. Open an item to review it and make the move.",
+    "admin-stages-queue-empty": "Nothing is awaiting review.",
+    "admin-stages-queue-translation": [
+      "Translation (",
+      {
+        "v": "langcode"
+      },
+      ")"
+    ],
+    "admin-stages-review": "Review",
+    "admin-stages-review-aria": [
+      "Review ",
+      {
+        "v": "title"
+      }
+    ],
+    "admin-stages-review-stage": "Review stage",
+    "admin-stages-save": "Save the stage set",
+    "admin-stages-save-without-moving": "Save without moving",
+    "admin-stages-saved-in": [
+      "saved in ",
+      {
+        "v": "stage"
+      }
+    ],
+    "admin-stages-schedule": "Schedules",
+    "admin-stages-scheduled-publish": "Move a publish schedule makes",
+    "admin-stages-scheduled-unpublish": "Move an unpublish schedule makes",
+    "admin-stages-set": "Stage set",
+    "admin-stages-sets": "Stage sets",
+    "admin-stages-someone": "someone",
+    "admin-stages-stage-colon": "Stage:",
+    "admin-stages-stage-n": [
+      "Stage ",
+      {
+        "v": "n"
+      }
+    ],
+    "admin-stages-stages": "Stages",
+    "admin-stages-stages-help": [
+      "In order. At least one live stage and one that is not. At most ",
+      {
+        "v": "max"
+      },
+      " stages."
+    ],
+    "admin-stages-start": "Starting stage",
+    "admin-stages-start-help": "Where new items and new versions of published items begin. It is not live.",
+    "admin-stages-title": "Review stages",
+    "admin-stages-to": "To",
+    "admin-step-up-code": "Code from your authenticator app",
+    "admin-step-up-code-description": "Only if you use two-step sign-in: a current code, or one of your recovery codes.",
+    "admin-step-up-confirm": "Confirm",
+    "admin-step-up-then": [
+      {
+        "v": "message"
+      },
+      " Then make the change again."
+    ],
+    "admin-step-up-title": "Confirm it is you",
+    "admin-structure-add": [
+      "Add ",
+      {
+        "v": "type"
+      },
+      " bundle"
+    ],
+    "admin-structure-add-bundle": [
+      "Add ",
+      {
+        "v": "type"
+      },
+      " bundle"
+    ],
+    "admin-structure-add-field": "Add field",
+    "admin-structure-allowed-types": "Allowed types",
+    "admin-structure-allowed-types-help": "One media type per line, such as image/png; leave empty for the site's list.",
+    "admin-structure-allowed-values": "Allowed values",
+    "admin-structure-allowed-values-help": "One value per line.",
+    "admin-structure-alt-required": "Alternative text is required",
+    "admin-structure-caption": [
+      {
+        "v": "type"
+      },
+      " bundles"
+    ],
+    "admin-structure-cardinality": "Number of values",
+    "admin-structure-cardinality-limit": "Maximum number of values",
+    "admin-structure-cardinality-limited": "Limited number of values",
+    "admin-structure-cardinality-single": "Single value",
+    "admin-structure-cardinality-unlimited": "Unlimited",
+    "admin-structure-delete": [
+      "Delete ",
+      {
+        "v": "label"
+      }
+    ],
+    "admin-structure-delete-message": "The bundle and its field definitions will be deleted. This cannot be undone.",
+    "admin-structure-delete-title": [
+      "Delete the ",
+      {
+        "v": "label"
+      },
+      " bundle?"
+    ],
+    "admin-structure-description": "Description",
+    "admin-structure-description-page": "Entity types, their bundles and fields.",
+    "admin-structure-display-of": [
+      "Display of ",
+      {
+        "v": "label"
+      }
+    ],
+    "admin-structure-edit": [
+      "Edit ",
+      {
+        "v": "label"
+      }
+    ],
+    "admin-structure-empty": [
+      "No ",
+      {
+        "v": "type"
+      },
+      " bundles yet."
+    ],
+    "admin-structure-field-item": [
+      "field ",
+      {
+        "v": "name"
+      }
+    ],
+    "admin-structure-fields": "Fields",
+    "admin-structure-help-text": "Help text",
+    "admin-structure-label": "Label",
+    "admin-structure-machine-name": "Machine name",
+    "admin-structure-machine-name-fixed": "Cannot be changed.",
+    "admin-structure-machine-name-new": "Lowercase letters, digits and underscores.",
+    "admin-structure-machine-name-rename": "Change it with Rename below.",
+    "admin-structure-max-height": "Maximum height (pixels)",
+    "admin-structure-max-length": "Maximum length",
+    "admin-structure-max-size": "Maximum size (bytes)",
+    "admin-structure-max-width": "Maximum width (pixels)",
+    "admin-structure-maximum": "Maximum",
+    "admin-structure-minimum": "Minimum",
+    "admin-structure-name": "Name",
+    "admin-structure-new-field": "New field",
+    "admin-structure-new-name": "New machine name",
+    "admin-structure-no-fields": "This bundle has no fields yet.",
+    "admin-structure-on-delete": "When the referenced item is deleted",
+    "admin-structure-on-delete-help": "Deleting is refused, the reference is removed (a new revision), or this item is deleted with it.",
+    "admin-structure-ondelete-cascade": "Delete this item too",
+    "admin-structure-ondelete-restrict": "Refuse to delete the referenced item",
+    "admin-structure-ondelete-set-null": "Remove the reference",
+    "admin-structure-per-language": "Translated per language",
+    "admin-structure-per-language-help": "Each translation has its own value. Otherwise one value is shared by every language and changed on the original only.",
+    "admin-structure-remove-message": "When you save, its values are deleted from every item of this bundle.",
+    "admin-structure-remove-title": [
+      "Remove the ",
+      {
+        "v": "label"
+      },
+      " field?"
+    ],
+    "admin-structure-rename": "Rename",
+    "admin-structure-rename-after": "a new machine name. Its content, its permissions and every role’s grants of them move with it; reference fields that target it are updated.",
+    "admin-structure-rename-before": "Gives",
+    "admin-structure-rename-button": "Rename bundle",
+    "admin-structure-reorder-down": [
+      "Move ",
+      {
+        "v": "item"
+      },
+      " down"
+    ],
+    "admin-structure-reorder-group": [
+      "Arrange ",
+      {
+        "v": "item"
+      }
+    ],
+    "admin-structure-reorder-remove": [
+      "Remove ",
+      {
+        "v": "item"
+      }
+    ],
+    "admin-structure-reorder-up": [
+      "Move ",
+      {
+        "v": "item"
+      },
+      " up"
+    ],
+    "admin-structure-save": "Save bundle",
+    "admin-structure-settings-json": "Settings (JSON object)",
+    "admin-structure-target-bundles": "Target bundles",
+    "admin-structure-target-bundles-help": "Comma-separated; leave empty for any.",
+    "admin-structure-target-type": "Target entity type",
+    "admin-structure-title": "Structure",
+    "admin-terms-add-set": "Add a term set",
+    "admin-terms-add-set-button": "Add term set",
+    "admin-terms-add-term": [
+      "Add a term to ",
+      {
+        "v": "label"
+      }
+    ],
+    "admin-terms-all": "All term sets",
+    "admin-terms-count": [
+      {
+        "f": "NUMBER",
+        "o": {
+          "useGrouping": {
+            "s": "false"
+          }
+        },
+        "p": [
+          {
+            "v": "total"
+          }
+        ]
+      },
+      " terms."
+    ],
+    "admin-terms-count-depth": [
+      {
+        "f": "NUMBER",
+        "o": {
+          "useGrouping": {
+            "s": "false"
+          }
+        },
+        "p": [
+          {
+            "v": "total"
+          }
+        ]
+      },
+      " terms, up to ",
+      {
+        "f": "NUMBER",
+        "o": {
+          "useGrouping": {
+            "s": "false"
+          }
+        },
+        "p": [
+          {
+            "v": "max"
+          }
+        ]
+      },
+      " levels deep."
+    ],
+    "admin-terms-description": "Description",
+    "admin-terms-edit-term": [
+      "Edit the term ",
+      {
+        "v": "title"
+      }
+    ],
+    "admin-terms-empty": "There are no term sets yet.",
+    "admin-terms-fields-of": [
+      "Fields of ",
+      {
+        "v": "label"
+      }
+    ],
+    "admin-terms-flat": "Flat list",
+    "admin-terms-kind": "Kind",
+    "admin-terms-machine-name": "Machine name",
+    "admin-terms-machine-name-help": "Lower case letters, digits and underscores; derived from the name when empty. It can be renamed later in Structure.",
+    "admin-terms-name-shown": "Name shown",
+    "admin-terms-noun": "Term",
+    "admin-terms-page-description": "Term sets group the terms content is filed under (topics, tags, regions). Each set's terms form a tree.",
+    "admin-terms-save": "Save the arrangement",
+    "admin-terms-set": "Term set",
+    "admin-terms-sets": "Term sets",
+    "admin-terms-title": "Terms",
+    "admin-terms-tree": "Tree",
+    "admin-terms-tree-empty": "This term set has no terms you can see yet.",
+    "admin-terms-tree-title": [
+      "Terms: ",
+      {
+        "v": "label"
+      }
+    ],
+    "admin-terms-view-page": [
+      "View the page of ",
+      {
+        "v": "title"
+      }
+    ],
+    "admin-themes-author": [
+      "· by ",
+      {
+        "v": "author"
+      }
+    ],
+    "admin-themes-built-in": "The site uses the built-in look.",
+    "admin-themes-cannot-use": "This theme cannot be used",
+    "admin-themes-colours": "Colours",
+    "admin-themes-contrast": "Contrast",
+    "admin-themes-default": [
+      "Default: ",
+      {
+        "v": "value"
+      }
+    ],
+    "admin-themes-description": "How the public pages look. A theme is a signed package of stylesheets, images and fonts that Corlith checks and serves itself: it cannot run code, reach data or style the administration or the sign-in form.",
+    "admin-themes-enable-theme": "Enable theme",
+    "admin-themes-end-preview": "End preview",
+    "admin-themes-enough": "enough",
+    "admin-themes-fonts": "Fonts",
+    "admin-themes-install-heading": "Install a theme",
+    "admin-themes-logo": "Logo",
+    "admin-themes-logo-help": "A public image of the media library, shown beside the site's name.",
+    "admin-themes-meta": [
+      "Zones: ",
+      {
+        "v": "zones"
+      },
+      " · Item pages: ",
+      {
+        "v": "item"
+      }
+    ],
+    "admin-themes-no-logo": "No logo",
+    "admin-themes-no-packages": "Installing, enabling and removing theme packages needs the plugin administration permission.",
+    "admin-themes-none": "No theme is installed. The site uses the built-in look.",
+    "admin-themes-options": "Options",
+    "admin-themes-package-help": [
+      "A .tar.gz package containing plugin.toml (kind = \"theme\"), its assets/ and its signature, at most ",
+      {
+        "v": "limit"
+      },
+      "."
+    ],
+    "admin-themes-package-label": "Theme package",
+    "admin-themes-pair": [
+      {
+        "v": "foreground"
+      },
+      " on ",
+      {
+        "v": "background"
+      }
+    ],
+    "admin-themes-preview": "Preview",
+    "admin-themes-previewing": "Previewing",
+    "admin-themes-previewing-title": [
+      "Previewing: ",
+      {
+        "v": "name"
+      }
+    ],
+    "admin-themes-ratio-none": "not a colour",
+    "admin-themes-settings-back": "Back to themes",
+    "admin-themes-settings-description": "Colours and fonts are checked when you save: text that would be hard to read (below WCAG AA contrast) is refused.",
+    "admin-themes-settings-title": [
+      "Settings of ",
+      {
+        "v": "id"
+      }
+    ],
+    "admin-themes-title": "Themes",
+    "admin-themes-token-accent": "Accent",
+    "admin-themes-token-accent-text": "Text on the accent",
+    "admin-themes-token-background": "Background",
+    "admin-themes-token-body-font": "Body text",
+    "admin-themes-token-heading-font": "Headings",
+    "admin-themes-token-link": "Links",
+    "admin-themes-token-muted": "Secondary text",
+    "admin-themes-token-surface": "Surfaces",
+    "admin-themes-token-text": "Text",
+    "admin-themes-too-low": "too low",
+    "admin-themes-uninstall-message": "The theme's package is removed. If the site uses it, the built-in look takes its place.",
+    "admin-themes-unsigned-body": "This site accepts unsigned and untrusted packages. Use this only for development.",
+    "admin-themes-use": "Use on the site",
+    "admin-themes-use-built-in": "Use the built-in look",
+    "admin-themes-used": "Used by the site",
+    "app-error-no-response": "The server did not answer the request. If you were uploading a file, it may be larger than the site accepts; otherwise check your connection and try again.",
+    "app-error-server": "The server could not complete this request. Please try again.",
+    "auth-back-to-login": "Back to log in",
+    "auth-cancel-start-over": "Cancel and start over",
+    "auth-code": "Code",
+    "auth-continue": "Continue",
+    "auth-create-account": "Create an account",
+    "auth-email": "Email",
+    "auth-enrol-code-description": "Enter the six-digit code the app shows now.",
+    "auth-enrol-confirm": "Confirm the authenticator",
+    "auth-enrol-key": "Setup key",
+    "auth-enrol-label": "Set up an authenticator",
+    "auth-enrol-manual": [
+      "Cannot scan it? Enter this key by hand for ",
+      {
+        "v": "issuer"
+      },
+      " (",
+      {
+        "v": "account"
+      },
+      "):"
+    ],
+    "auth-enrol-once": "The key is shown only this once.",
+    "auth-enrol-password": "Your current password",
+    "auth-enrol-password-description": "Confirm it is you before the new authenticator is turned on.",
+    "auth-enrol-pending": "Its key was shown once, when the setup started. If you added it to your app, enter the code the app shows now. Otherwise start again.",
+    "auth-enrol-pending-title": "A new authenticator is being set up",
+    "auth-enrol-scan": "Open an authenticator app on your phone or computer and add an account by scanning this code.",
+    "auth-forgot-description": "Enter the email address of your account and we will mail you a link to choose a new password.",
+    "auth-forgot-title": "Forgot your password?",
+    "auth-link-new": "Ask for a new one",
+    "auth-link-not-now": [
+      "This link ",
+      {
+        "v": "reason"
+      },
+      "."
+    ],
+    "auth-link-not-now-title": "Not right now",
+    "auth-link-unusable": "The link is invalid or has expired.",
+    "auth-link-unusable-title": "This link cannot be used",
+    "auth-login-identifier": "Username or email",
+    "auth-login-title": "Log in",
+    "auth-new-password": "New password",
+    "auth-password": "Password",
+    "auth-register-description": "We will mail a link to confirm your address; there you choose your username and password.",
+    "auth-repeat-password": "Repeat the password",
+    "auth-reset-submit": "Change password",
+    "auth-reset-title": "Choose a new password",
+    "auth-send-link": "Send the link",
+    "auth-setup-ask-admin": "Ask an administrator of this site for an enrolment code. It works once.",
+    "auth-setup-enrolment-code": "Enrolment code",
+    "auth-setup-mailed": "We sent a code to your email address. It works once, for 15 minutes.",
+    "auth-setup-proof": "Confirm it is you",
+    "auth-setup-required": "This site requires two-step sign-in for your account. Set up an authenticator app to finish signing in.",
+    "auth-setup-submit": "Turn on and sign in",
+    "auth-setup-title": "Set up two-step sign-in",
+    "auth-twostep-code-description": "The six-digit code from your authenticator app, or one of your recovery codes.",
+    "auth-twostep-codes-description": "You are signed in.",
+    "auth-twostep-codes-title": "Two-step sign-in is on",
+    "auth-twostep-description": "Your password was right. One more step to sign in.",
+    "auth-twostep-title": "Two-step sign-in",
+    "auth-username": "Username",
+    "auth-verify-submit": "Confirm and set password",
+    "auth-verify-title": "Choose your username and password",
+    "common-actions": "Actions",
+    "common-add": "Add",
+    "common-cancel": "Cancel",
+    "common-close": "Close",
+    "common-delete": "Delete",
+    "common-edit": "Edit",
+    "common-file-too-large": [
+      "This file is ",
+      {
+        "v": "size"
+      },
+      "; the site accepts files up to ",
+      {
+        "v": "limit"
+      },
+      "."
+    ],
+    "common-filter": "Filter",
+    "common-next": "Next",
+    "common-no": "No",
+    "common-none": "None",
+    "common-owner": "Owner",
+    "common-preview": "Preview",
+    "common-previous": "Previous",
+    "common-published": "Published",
+    "common-remove": "Remove",
+    "common-required": "Required",
+    "common-revisions": "Revisions",
+    "common-save": "Save",
+    "common-search": "Search",
+    "common-settings": "Settings",
+    "common-show": "Show",
+    "common-size-bytes": [
+      {
+        "f": "NUMBER",
+        "o": {
+          "useGrouping": {
+            "s": "false"
+          }
+        },
+        "p": [
+          {
+            "v": "count"
+          }
+        ]
+      },
+      " bytes"
+    ],
+    "common-size-kilobytes": [
+      {
+        "f": "NUMBER",
+        "o": {
+          "useGrouping": {
+            "s": "false"
+          }
+        },
+        "p": [
+          {
+            "v": "value"
+          }
+        ]
+      },
+      " KB"
+    ],
+    "common-size-megabytes": [
+      {
+        "f": "NUMBER",
+        "o": {
+          "maximumFractionDigits": {
+            "n": 1.0
+          },
+          "useGrouping": {
+            "s": "false"
+          }
+        },
+        "p": [
+          {
+            "v": "value"
+          }
+        ]
+      },
+      " MB"
+    ],
+    "common-status": "Status",
+    "common-title": "Title",
+    "common-translations": "Translations",
+    "common-type": "Type",
+    "common-unpublished": "Unpublished",
+    "common-view": "View",
+    "common-yes": "Yes",
+    "site-by": [
+      "By ",
+      {
+        "v": "owner"
+      }
+    ],
+    "site-entity-description": [
+      {
+        "v": "bundle"
+      },
+      " on ",
+      {
+        "v": "site"
+      },
+      ": ",
+      {
+        "v": "title"
+      }
+    ],
+    "site-entity-description-owner": [
+      {
+        "v": "bundle"
+      },
+      " by ",
+      {
+        "v": "owner"
+      },
+      " on ",
+      {
+        "v": "site"
+      },
+      ": ",
+      {
+        "v": "title"
+      }
+    ],
+    "site-error-403": "Access denied",
+    "site-error-404": "Page not found",
+    "site-error-419": "Page expired",
+    "site-error-429": "Too many requests",
+    "site-error-500": "Server error",
+    "site-error-503": "Service unavailable",
+    "site-error-home": "Go to the home page",
+    "site-error-none": "No response from the server",
+    "site-error-other": "Something went wrong",
+    "site-error-status": [
+      "Error ",
+      {
+        "f": "NUMBER",
+        "o": {
+          "useGrouping": {
+            "s": "false"
+          }
+        },
+        "p": [
+          {
+            "v": "status"
+          }
+        ]
+      }
+    ],
+    "site-home-description": [
+      "The latest content from ",
+      {
+        "v": "site"
+      },
+      "."
+    ],
+    "site-home-empty": "Nothing has been published yet.",
+    "site-listing-any": "Any",
+    "site-listing-default": "Default",
+    "site-listing-filter": [
+      "Filter ",
+      {
+        "v": "title"
+      }
+    ],
+    "site-listing-order": "Order",
+    "site-listing-several": "Separate several values with commas.",
+    "site-search-none": "Nothing was found. Try other or fewer words.",
+    "site-search-prompt": "Type one or more words of three letters or more; every word must be found.",
+    "site-search-results": "Results",
+    "site-search-throttled": [
+      "You searched very often. Please wait ",
+      {
+        "d": 1,
+        "k": [
+          [
+            "one",
+            [
+              {
+                "f": "NUMBER",
+                "o": {
+                  "useGrouping": {
+                    "s": "false"
+                  }
+                },
+                "p": [
+                  {
+                    "v": "seconds"
+                  }
+                ]
+              },
+              " second"
+            ]
+          ],
+          [
+            "other",
+            [
+              {
+                "f": "NUMBER",
+                "o": {
+                  "useGrouping": {
+                    "s": "false"
+                  }
+                },
+                "p": [
+                  {
+                    "v": "seconds"
+                  }
+                ]
+              },
+              " seconds"
+            ]
+          ]
+        ],
+        "sel": {
+          "v": "seconds"
+        }
+      },
+      ", then search again."
+    ],
+    "site-term-below": [
+      "Terms below ",
+      {
+        "v": "term"
+      }
+    ],
+    "site-term-description": [
+      {
+        "v": "set"
+      },
+      ": ",
+      {
+        "v": "term"
+      },
+      " on ",
+      {
+        "v": "site"
+      }
+    ],
+    "site-term-empty": "Nothing is filed under this term yet.",
+    "site-term-filed": [
+      "Filed under ",
+      {
+        "v": "term"
+      }
+    ],
+    "ui-breadcrumb": "Breadcrumb",
+    "ui-flash-dismiss": "Dismiss message",
+    "ui-flash-error": "Error",
+    "ui-flash-info": "Information",
+    "ui-flash-success": "Success",
+    "ui-flash-warning": "Warning",
+    "ui-json-invalid": [
+      "Invalid JSON: ",
+      {
+        "v": "reason"
+      }
+    ],
+    "ui-json-object": "Must be a JSON object.",
+    "ui-languages": "Languages",
+    "ui-link-invalid": "Enter a valid address.",
+    "ui-link-invalid-email": "Enter a valid email address.",
+    "ui-link-invalid-web": "Enter a valid web address.",
+    "ui-link-relative": "Links to pages of this site are not allowed here.",
+    "ui-link-scheme": [
+      "Links to ",
+      {
+        "v": "scheme"
+      },
+      ": addresses are not allowed here."
+    ],
+    "ui-link-unknown": "Use a web address (https://…), an email address (mailto:…) or a path of this site (/…).",
+    "ui-listing-count": [
+      {
+        "d": 1,
+        "k": [
+          [
+            "one",
+            [
+              {
+                "f": "NUMBER",
+                "o": {
+                  "useGrouping": {
+                    "s": "false"
+                  }
+                },
+                "p": [
+                  {
+                    "v": "count"
+                  }
+                ]
+              },
+              " result"
+            ]
+          ],
+          [
+            "other",
+            [
+              {
+                "f": "NUMBER",
+                "o": {
+                  "useGrouping": {
+                    "s": "false"
+                  }
+                },
+                "p": [
+                  {
+                    "v": "count"
+                  }
+                ]
+              },
+              " results"
+            ]
+          ]
+        ],
+        "sel": {
+          "v": "count"
+        }
+      }
+    ],
+    "ui-listing-empty": "Nothing to show here yet.",
+    "ui-listing-feed": "Feed",
+    "ui-listing-first": "First page",
+    "ui-listing-more": "More",
+    "ui-pagination": "Pagination",
+    "ui-pagination-page": [
+      "Page ",
+      {
+        "f": "NUMBER",
+        "o": {
+          "useGrouping": {
+            "s": "false"
+          }
+        },
+        "p": [
+          {
+            "v": "page"
+          }
+        ]
+      },
+      " of ",
+      {
+        "f": "NUMBER",
+        "o": {
+          "useGrouping": {
+            "s": "false"
+          }
+        },
+        "p": [
+          {
+            "v": "pages"
+          }
+        ]
+      }
+    ],
+    "ui-pagination-page-only": [
+      "Page ",
+      {
+        "f": "NUMBER",
+        "o": {
+          "useGrouping": {
+            "s": "false"
+          }
+        },
+        "p": [
+          {
+            "v": "page"
+          }
+        ]
+      }
+    ],
+    "ui-pagination-showing": [
+      "Showing ",
+      {
+        "f": "NUMBER",
+        "o": {
+          "useGrouping": {
+            "s": "false"
+          }
+        },
+        "p": [
+          {
+            "v": "first"
+          }
+        ]
+      },
+      "–",
+      {
+        "f": "NUMBER",
+        "o": {
+          "useGrouping": {
+            "s": "false"
+          }
+        },
+        "p": [
+          {
+            "v": "last"
+          }
+        ]
+      },
+      " of ",
+      {
+        "f": "NUMBER",
+        "o": {
+          "useGrouping": {
+            "s": "false"
+          }
+        },
+        "p": [
+          {
+            "v": "total"
+          }
+        ]
+      }
+    ],
+    "ui-qr-code": "QR code for your authenticator app",
+    "ui-recovery-copied": "Copied",
+    "ui-recovery-copy": "Copy all",
+    "ui-recovery-intro": "Keep these somewhere safe, such as a password manager. They are shown only this once. Each works once, in place of an authenticator code, if you lose your device.",
+    "ui-recovery-list": "Recovery codes",
+    "ui-recovery-title": "Your recovery codes",
+    "ui-search-again": "Search again",
+    "ui-search-field": "Search for",
+    "ui-search-site": "Search the site",
+    "ui-shell-account": "Account",
+    "ui-shell-administration": "Administration",
+    "ui-shell-end-preview": "End preview",
+    "ui-shell-footer-menu": "Footer",
+    "ui-shell-log-in": "Log in",
+    "ui-shell-log-out": "Log out",
+    "ui-shell-main-menu": "Main",
+    "ui-shell-previewing": [
+      "You are previewing the theme ",
+      {
+        "v": "theme"
+      },
+      ". Only you see it, in this session."
+    ],
+    "ui-shell-skip": "Skip to main content",
+    "ui-shell-zone-after-content": "After content",
+    "ui-shell-zone-announcement": "Announcement",
+    "ui-shell-zone-before-content": "Before content",
+    "ui-shell-zone-feature": "Feature",
+    "ui-shell-zone-sidebar-end": "End sidebar",
+    "ui-shell-zone-sidebar-start": "Start sidebar"
+  },
+  "rtl": false
+}

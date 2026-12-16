@@ -3,7 +3,7 @@
 
 use axum::extract::{Path, State};
 use axum::response::Response;
-use corlith_core::MachineName;
+use corlith_core::{MachineName, msg};
 use corlith_http::session::Session;
 use corlith_http::{HttpError, Inertia, Props};
 use corlith_kernel::{AppContext, Input, Principal, bundle_rename};
@@ -104,14 +104,14 @@ pub async fn create(
         .await
         .map_err(|error| match error {
             corlith_core::Error::Conflict(_) => {
-                corlith_core::Error::invalid("name", "is already in use")
+                corlith_core::Error::invalid("name", msg!("admin-already-in-use"))
             }
             other => bundle_errors(other, &bundle),
         })?;
     done(
         &inertia,
         &session,
-        format!("Created {}.", created.label),
+        msg!("admin-structure-created", label = created.label),
         INDEX,
     )
     .await
@@ -138,7 +138,7 @@ pub async fn update(
     done(
         &inertia,
         &session,
-        format!("Saved {}.", updated.label),
+        msg!("admin-structure-saved", label = updated.label),
         INDEX,
     )
     .await
@@ -160,7 +160,7 @@ pub async fn delete(
     done(
         &inertia,
         &session,
-        format!("Deleted {}.", bundle.label),
+        msg!("admin-structure-deleted", label = bundle.label),
         INDEX,
     )
     .await
@@ -212,9 +212,10 @@ pub async fn rename(
     done(
         &inertia,
         &session,
-        format!(
-            "Renamed {} to `{}`; its content, permissions and role grants moved with it.",
-            renamed.label, renamed.name
+        msg!(
+            "admin-structure-renamed",
+            label = renamed.label,
+            name = renamed.name.as_str()
         ),
         &format!("{INDEX}/{entity_type}/{}/edit", renamed.name),
     )

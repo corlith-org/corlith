@@ -61,7 +61,7 @@ impl ArchivePolicy {
         self
     }
 
-    fn invalid(&self, message: impl Into<String>) -> Error {
+    fn invalid(&self, message: impl Into<corlith_core::Text>) -> Error {
         Error::invalid(self.noun, message)
     }
 }

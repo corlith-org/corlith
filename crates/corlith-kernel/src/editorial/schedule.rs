@@ -62,7 +62,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::{DateTime, TimeDelta, Utc};
 use corlith_auth::Principal;
-use corlith_core::{Error, MachineName, Result};
+use corlith_core::{Error, MachineName, Result, Text, msg};
 use corlith_db::Timestamp;
 use corlith_db::sea_query::{Expr, ExprTrait, Order, Query};
 use serde::{Deserialize, Serialize};
@@ -245,7 +245,9 @@ pub async fn set(
     seen_revision: Option<Uuid>,
 ) -> Result<Option<Scheduled>> {
     if !principal.can(PUBLISHING_SCHEDULE) {
-        return Err(Error::access_denied("you may not schedule publishing"));
+        return Err(Error::access_denied(
+            Text::from(msg!("kernel-editorial-may-not-schedule")).current(),
+        ));
     }
     let account = principal.user_id().ok_or(Error::Unauthenticated)?;
     let (stored, _) = ctx.entity_access.load_latest(principal, id).await?;
@@ -261,13 +263,13 @@ pub async fn set(
         (Some(_), None) => {
             return Err(Error::invalid(
                 "revision_id",
-                "is required: a schedule is set on the version you saw",
+                msg!("kernel-editorial-revision-required"),
             ));
         }
         (Some(_), Some(seen)) if seen != stored.latest_revision_id() => {
             return Err(Error::invalid(
                 "revision_id",
-                "the item changed since you opened it; reload it and set the schedule again",
+                msg!("kernel-editorial-item-changed"),
             ));
         }
         (Some(_), Some(seen)) => seen,
@@ -276,10 +278,16 @@ pub async fn set(
     let field = format!("{}_at", action.as_str());
     if let Some(at) = run_at {
         if at <= now {
-            return Err(Error::invalid(field, "must be in the future"));
+            return Err(Error::invalid(
+                field,
+                msg!("kernel-editorial-must-be-future"),
+            ));
         }
         if at > now + TimeDelta::days(MAX_AHEAD_DAYS) {
-            return Err(Error::invalid(field, "must be within ten years"));
+            return Err(Error::invalid(
+                field,
+                msg!("kernel-editorial-within-ten-years"),
+            ));
         }
     }
     let now_stamp = Timestamp::saturating(now);
@@ -382,7 +390,7 @@ async fn scheduled_move(
     let name = chosen.as_ref().ok_or_else(|| {
         Error::invalid(
             format!("{}_at", action.as_str()),
-            "this content type's review stages name no move for this schedule",
+            msg!("kernel-editorial-no-stage-move"),
         )
     })?;
     Ok(Some((name.to_string(), version)))
@@ -411,7 +419,7 @@ async fn staged_schedule_problem(
     } else {
         Err(Error::invalid(
             format!("{}_at", action.as_str()),
-            "you may not make the move this schedule would make, from the stage the item is in",
+            msg!("kernel-editorial-may-not-move"),
         ))
     }
 }
@@ -425,7 +433,7 @@ async fn staged_schedule_problem(
 pub async fn pending_unpublish_notice(
     ctx: &AppContext,
     entity: &corlith_entity::Entity,
-) -> Result<Option<String>> {
+) -> Result<Option<Text>> {
     if !entity.status {
         return Ok(None);
     }
@@ -437,12 +445,14 @@ pub async fn pending_unpublish_notice(
         return Ok(None);
     };
     let settings = super::settings(ctx).await?;
-    Ok(Some(format!(
-        "It is still scheduled to be unpublished at {} ({}): that schedule stands and will take \
-         it offline; cancel it in the schedule section to keep it published.",
-        settings.local(unpublish.run_at).replace('T', " "),
-        settings.time_zone
-    )))
+    Ok(Some(
+        msg!(
+            "kernel-editorial-pending-unpublish",
+            time = settings.local(unpublish.run_at).replace('T', " "),
+            zone = settings.time_zone
+        )
+        .into(),
+    ))
 }
 
 /// The pending schedules of item `id`, soonest first.

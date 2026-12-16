@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { t } from "../test/messages";
 import type { Part, Run } from "../types/contract";
 import {
   asComposition,
@@ -67,23 +68,23 @@ describe("runs", () => {
 
   it("allow only safe links of the kinds the format keeps", () => {
     const all = { schemes: ["http", "https", "mailto"], relative: true };
-    expect(linkProblem("https://example.com/a?b=1", all)).toBeNull();
-    expect(linkProblem("/about", all)).toBeNull();
-    expect(linkProblem("mailto:a@example.com", all)).toBeNull();
+    expect(linkProblem("https://example.com/a?b=1", all, t)).toBeNull();
+    expect(linkProblem("/about", all, t)).toBeNull();
+    expect(linkProblem("mailto:a@example.com", all, t)).toBeNull();
     for (const bad of ["javascript:alert(1)", "JAVASCRIPT:alert(1)", "data:text/html,x", "//evil.example", "/\\evil", "https://", "https://a b", "mailto:x", "#top", "", "https://example.com/‮gpj"]) {
-      expect(linkProblem(bad, all), bad).not.toBeNull();
+      expect(linkProblem(bad, all, t), bad).not.toBeNull();
     }
-    expect(linkProblem("/about", { schemes: ["https"], relative: false })).not.toBeNull();
-    expect(linkProblem("http://example.com", { schemes: ["https"], relative: false })).not.toBeNull();
+    expect(linkProblem("/about", { schemes: ["https"], relative: false }, t)).not.toBeNull();
+    expect(linkProblem("http://example.com", { schemes: ["https"], relative: false }, t)).not.toBeNull();
   });
 
   it("refuse C1 control characters, as the server does (twelfth review C15)", () => {
     const all = { schemes: ["http", "https", "mailto"], relative: true };
     for (const code of [0x80, 0x85, 0x9b, 0x9f]) {
       const bad = `https://example.com/${String.fromCodePoint(code)}x`;
-      expect(linkProblem(bad, all), code.toString(16)).not.toBeNull();
+      expect(linkProblem(bad, all, t), code.toString(16)).not.toBeNull();
     }
-    expect(linkProblem("https://example.com/é", all)).toBeNull();
+    expect(linkProblem("https://example.com/é", all, t)).toBeNull();
   });
 });
 

@@ -10,6 +10,7 @@
 use std::fmt;
 
 use chrono::{DateTime, Utc};
+use corlith_core::{Message, Text, msg};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 /// Longest pattern, in characters.
@@ -38,47 +39,47 @@ pub enum Token {
 }
 
 impl Token {
-    /// Every token, as written in a pattern, with what it stands for (the admin lists them).
-    pub const ALL: [(Token, &'static str, &'static str); 9] = [
-        (Token::Title, "title", "the title"),
-        (Token::Type, "type", "the content type's machine name"),
-        (Token::TypeLabel, "type_label", "the content type's label"),
-        (Token::Id, "id", "the item's id"),
-        (
-            Token::CreatedDate,
-            "created",
-            "the creation date (2026-12-14)",
-        ),
-        (
-            Token::CreatedYear,
-            "created_year",
-            "the year it was created",
-        ),
-        (
-            Token::CreatedMonth,
-            "created_month",
-            "the month it was created (01-12)",
-        ),
-        (
-            Token::CreatedDay,
-            "created_day",
-            "the day it was created (01-31)",
-        ),
-        (Token::Site, "site", "the site's name"),
+    /// Every token, as written in a pattern (the admin lists them with
+    /// [`description`](Self::description)).
+    pub const ALL: [(Token, &'static str); 9] = [
+        (Token::Title, "title"),
+        (Token::Type, "type"),
+        (Token::TypeLabel, "type_label"),
+        (Token::Id, "id"),
+        (Token::CreatedDate, "created"),
+        (Token::CreatedYear, "created_year"),
+        (Token::CreatedMonth, "created_month"),
+        (Token::CreatedDay, "created_day"),
+        (Token::Site, "site"),
     ];
+
+    /// What the token stands for.
+    pub fn description(self) -> Message {
+        match self {
+            Self::Title => msg!("paths-token-title"),
+            Self::Type => msg!("paths-token-type"),
+            Self::TypeLabel => msg!("paths-token-type-label"),
+            Self::Id => msg!("paths-token-id"),
+            Self::CreatedDate => msg!("paths-token-created"),
+            Self::CreatedYear => msg!("paths-token-created-year"),
+            Self::CreatedMonth => msg!("paths-token-created-month"),
+            Self::CreatedDay => msg!("paths-token-created-day"),
+            Self::Site => msg!("paths-token-site"),
+        }
+    }
 
     pub fn name(self) -> &'static str {
         Self::ALL
             .iter()
-            .find(|(token, _, _)| *token == self)
-            .map_or("", |(_, name, _)| name)
+            .find(|(token, _)| *token == self)
+            .map_or("", |(_, name)| name)
     }
 
     fn from_name(name: &str) -> Option<Self> {
         Self::ALL
             .iter()
-            .find(|(_, known, _)| *known == name)
-            .map(|(token, _, _)| *token)
+            .find(|(_, known)| *known == name)
+            .map(|(token, _)| *token)
     }
 }
 
@@ -93,26 +94,33 @@ pub enum PatternError {
     Forbidden,
 }
 
-impl fmt::Display for PatternError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl PatternError {
+    /// What is wrong, as a message.
+    pub fn message(&self) -> Message {
         match self {
-            Self::TooLong => write!(f, "is longer than {MAX_PATTERN_CHARS} characters"),
-            Self::TooManyTokens => write!(f, "has more than {MAX_TOKENS} tokens"),
+            Self::TooLong => msg!("paths-pattern-too-long", max = MAX_PATTERN_CHARS),
+            Self::TooManyTokens => msg!("paths-pattern-too-many-tokens", max = MAX_TOKENS),
             Self::Unknown(name) => {
                 let known: Vec<String> = Token::ALL
                     .iter()
-                    .map(|(_, name, _)| format!("{{{name}}}"))
+                    .map(|(_, name)| format!("{{{name}}}"))
                     .collect();
-                write!(
-                    f,
-                    "uses the unknown token {{{name}}} (known: {})",
-                    known.join(", ")
+                msg!(
+                    "paths-pattern-unknown-token",
+                    name = name.as_str(),
+                    known = known.join(", ")
                 )
             }
-            Self::Unclosed => f.write_str("has a `{` without its `}` (write `{{` for a brace)"),
-            Self::StrayBrace => f.write_str("has a `}` without its `{` (write `}}` for a brace)"),
-            Self::Forbidden => f.write_str("contains control or invisible characters"),
+            Self::Unclosed => msg!("paths-pattern-unclosed"),
+            Self::StrayBrace => msg!("paths-pattern-stray-brace"),
+            Self::Forbidden => msg!("paths-pattern-forbidden"),
         }
+    }
+}
+
+impl fmt::Display for PatternError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", Text::from(self.message()))
     }
 }
 

@@ -35,7 +35,7 @@
 use std::collections::{HashMap, HashSet};
 
 use chrono::{DateTime, Utc};
-use corlith_core::{Error, Result};
+use corlith_core::{Error, Result, Text, msg};
 use corlith_db::sea_query::{Cond, Expr, ExprTrait, Func, Order, Query, SelectStatement};
 use corlith_db::{Db, Dialect, Timestamp, Tx, frag_with, upsert};
 use serde::{Deserialize, Serialize};
@@ -875,22 +875,18 @@ fn covered_select(
 
 /// The problems of `claim` with what `found` (the first alias and the first redirect
 /// [`covered_select`] read) holds.
-fn covered_problems(claim: &Claim, alias: Option<String>, redirect: Option<String>) -> Vec<String> {
+fn covered_problems(claim: &Claim, alias: Option<String>, redirect: Option<String>) -> Vec<Text> {
     let mut problems = Vec::new();
     match alias.filter(|path| claim.covers(path)) {
-        Some(path) if path == claim.path => problems.push("is the address of an item".to_owned()),
-        Some(path) => problems.push(format!(
-            "would answer `{path}`, the address of an item, instead of it"
-        )),
+        Some(path) if path == claim.path => problems.push(msg!("paths-claim-is-alias").into()),
+        Some(path) => problems.push(msg!("paths-claim-shadows-alias", path = path).into()),
         None => {}
     }
     match redirect.filter(|source| claim.covers(source)) {
         Some(source) if source == claim.path => {
-            problems.push("is the source of a redirect".to_owned());
+            problems.push(msg!("paths-claim-is-redirect").into());
         }
-        Some(source) => problems.push(format!(
-            "would answer `{source}`, the source of a redirect, instead of it"
-        )),
+        Some(source) => problems.push(msg!("paths-claim-shadows-redirect", source = source).into()),
         None => {}
     }
     problems
@@ -898,7 +894,7 @@ fn covered_problems(claim: &Claim, alias: Option<String>, redirect: Option<Strin
 
 impl PathStore {
     /// Why `claim` would shadow a stored alias or redirect (see [`claim_paths`]), if it would.
-    pub async fn claim_problems(&self, claim: &Claim) -> Result<Vec<String>> {
+    pub async fn claim_problems(&self, claim: &Claim) -> Result<Vec<Text>> {
         let dialect = self.db.dialect();
         let alias: Option<(String,)> = self
             .db
@@ -918,7 +914,7 @@ impl PathStore {
 
 /// Why `claim` cannot be `owner`'s, if it cannot: an alias or redirect (any slot: a claim
 /// answers in every language) at a path it covers, or another owner's claim it overlaps.
-async fn claim_problems(tx: &mut Tx, owner: &str, claim: &Claim) -> Result<Vec<String>> {
+async fn claim_problems(tx: &mut Tx, owner: &str, claim: &Claim) -> Result<Vec<Text>> {
     let dialect = tx.dialect();
     let alias: Option<(String,)> = tx
         .fetch_optional(&covered_select(dialect, claim, ALIASES, "path")?)
@@ -948,13 +944,15 @@ async fn claim_problems(tx: &mut Tx, owner: &str, claim: &Claim) -> Result<Vec<S
         })
     });
     if overlaps {
-        problems.push(OVERLAPS_A_LISTING.to_owned());
+        problems.push(overlaps_a_listing());
     }
     Ok(problems)
 }
 
 /// Why a claim overlapping another listing's is refused.
-pub const OVERLAPS_A_LISTING: &str = "is or overlaps another listing's page";
+pub fn overlaps_a_listing() -> Text {
+    msg!("paths-claim-overlaps-listing").into()
+}
 
 /// Store `claim` as `owner`'s, replacing its previous one (`None`: release it), under the path
 /// write lock taken here: refused, keyed `page.path`, when [`claim_problems`] has any.
@@ -1179,10 +1177,7 @@ pub async fn assign_alias(tx: &mut Tx, request: &AliasRequest) -> Result<AliasCh
         start = end + 1;
     }
     let Some(path) = chosen else {
-        return Err(Error::invalid(
-            "path.alias",
-            "is used by too many other pages already; choose another",
-        ));
+        return Err(Error::invalid("path.alias", msg!("paths-alias-exhausted")));
     };
     // An automatic redirect at the chosen path stops: the path is a page again.
     tx.execute(
@@ -1346,7 +1341,7 @@ pub async fn check_chain(
     let mut next = hop_path(path);
     loop {
         walk.step(&next)
-            .map_err(|error: ChainError| Error::invalid("target", error.to_string()))?;
+            .map_err(|error: ChainError| Error::invalid("target", error.message()))?;
         let hop: Option<RedirectRow> = tx
             .fetch_optional(&redirect_at_query(langcode, &next))
             .await?;
@@ -1374,19 +1369,13 @@ pub async fn save_redirect(tx: &mut Tx, write: &RedirectWrite) -> Result<Redirec
     in_reaching(&mut aliases, &write.langcode);
     let alias: Option<AliasRow> = tx.fetch_optional(&aliases).await?;
     if alias.is_some() {
-        return Err(Error::invalid(
-            "source",
-            "is the address of a page; change that page's alias instead",
-        ));
+        return Err(Error::invalid("source", msg!("paths-source-is-alias")));
     }
     if !claimed(tx, std::slice::from_ref(&write.source), None)
         .await?
         .is_empty()
     {
-        return Err(Error::invalid(
-            "source",
-            "is answered by a listing's page; change the listing instead",
-        ));
+        return Err(Error::invalid("source", msg!("paths-source-is-listing")));
     }
     let existing: Option<RedirectRow> = tx
         .fetch_optional(&redirect_at_query(&write.langcode, &write.source))
@@ -1394,7 +1383,7 @@ pub async fn save_redirect(tx: &mut Tx, write: &RedirectWrite) -> Result<Redirec
     if let Some(existing) = existing.map(redirect).transpose()?
         && Some(existing.id) != write.id
     {
-        return Err(Error::invalid("source", "already redirects somewhere"));
+        return Err(Error::invalid("source", msg!("paths-source-redirects")));
     }
     check_chain(tx, &write.langcode, &write.source, &write.target).await?;
     let id = match write.id {

@@ -5,6 +5,8 @@ import { Field } from "../../../components/Field";
 import { FieldDefinitionEditor } from "../../../components/FieldDefinitionEditor";
 import { TextArea, TextInput } from "../../../components/inputs";
 import { PageHeader } from "../../../components/PageHeader";
+import { TranslateLink } from "../../../components/TranslateLink";
+import { useT } from "../../../hooks/useMessages";
 import { useAppForm } from "../../../hooks/useAppForm";
 import { cleanSettings, toEditable, type EditableField } from "../../../lib/field-settings";
 import { humanize, MACHINE_NAME_PATTERN, toMachineName } from "../../../lib/format";
@@ -20,6 +22,7 @@ interface BundleFormData {
 }
 
 export default function StructureForm({ entity_type, bundle, field_types }: StructureFormProps) {
+  const t = useT();
   const form = useAppForm<BundleFormData>({
     entity_type,
     name: bundle?.name ?? "",
@@ -42,9 +45,12 @@ export default function StructureForm({ entity_type, bundle, field_types }: Stru
   };
   return (
     <>
-      <PageHeader title={bundle ? `Edit ${bundle.label}` : `Add ${humanize(entity_type)} bundle`} />
+      <PageHeader
+        title={bundle ? t("admin-structure-edit", { label: bundle.label }) : t("admin-structure-add", { type: humanize(entity_type) })}
+        actions={bundle ? <TranslateLink document={`bundle.${entity_type}.${bundle.name}`} /> : undefined}
+      />
       <form className="form" onSubmit={onSubmit}>
-        <Field id="label" label="Name" errors={form.error("label")} required>
+        <Field id="label" label={t("admin-structure-name")} errors={form.error("label")} required>
           {(control) => (
             <TextInput
               {...control}
@@ -57,10 +63,10 @@ export default function StructureForm({ entity_type, bundle, field_types }: Stru
         </Field>
         <Field
           id="name"
-          label="Machine name"
+          label={t("admin-structure-machine-name")}
           errors={form.error("name")}
           required
-          description={bundle ? "Change it with Rename below." : "Lowercase letters, digits and underscores."}
+          description={bundle ? t("admin-structure-machine-name-rename") : t("admin-structure-machine-name-new")}
         >
           {(control) => (
             <TextInput
@@ -76,7 +82,7 @@ export default function StructureForm({ entity_type, bundle, field_types }: Stru
             />
           )}
         </Field>
-        <Field id="description" label="Description" errors={form.error("description")}>
+        <Field id="description" label={t("admin-structure-description")} errors={form.error("description")}>
           {(control) => (
             <TextArea
               {...control}
@@ -89,7 +95,7 @@ export default function StructureForm({ entity_type, bundle, field_types }: Stru
           )}
         </Field>
         <section aria-labelledby="fields-heading">
-          <h2 id="fields-heading">Fields</h2>
+          <h2 id="fields-heading">{t("admin-structure-fields")}</h2>
           <FieldDefinitionEditor
             fields={form.data.fields}
             fieldTypes={field_types}
@@ -101,9 +107,9 @@ export default function StructureForm({ entity_type, bundle, field_types }: Stru
         </section>
         <div className="form__actions">
           <Button type="submit" variant="primary" disabled={form.processing}>
-            Save bundle
+            {t("admin-structure-save")}
           </Button>
-          <Link href={structureUrl()}>Cancel</Link>
+          <Link href={structureUrl()}>{t("common-cancel")}</Link>
         </div>
       </form>
       {bundle && <RenameBundle entityType={entity_type} bundle={bundle} />}
@@ -116,6 +122,7 @@ export default function StructureForm({ entity_type, bundle, field_types }: Stru
  * bundle in one step, so it is a separate, explicit action.
  */
 function RenameBundle({ entityType, bundle }: { entityType: string; bundle: Bundle }) {
+  const t = useT();
   const form = useAppForm({ new_name: "" });
   const onSubmit = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -123,18 +130,17 @@ function RenameBundle({ entityType, bundle }: { entityType: string; bundle: Bund
   };
   return (
     <section aria-labelledby="rename-heading" className="form">
-      <h2 id="rename-heading">Rename</h2>
+      <h2 id="rename-heading">{t("admin-structure-rename")}</h2>
       <p>
-        Gives <code>{bundle.name}</code> a new machine name. Its content, its permissions and every role&rsquo;s grants
-        of them move with it; reference fields that target it are updated.
+        {t("admin-structure-rename-before")} <code>{bundle.name}</code> {t("admin-structure-rename-after")}
       </p>
       <form onSubmit={onSubmit}>
         <Field
           id="new_name"
-          label="New machine name"
+          label={t("admin-structure-new-name")}
           errors={form.error("new_name")}
           required
-          description="Lowercase letters, digits and underscores."
+          description={t("admin-structure-machine-name-new")}
         >
           {(control) => (
             <TextInput
@@ -150,7 +156,7 @@ function RenameBundle({ entityType, bundle }: { entityType: string; bundle: Bund
         </Field>
         <div className="form__actions">
           <Button type="submit" disabled={form.processing || form.data.new_name === ""}>
-            Rename bundle
+            {t("admin-structure-rename-button")}
           </Button>
         </div>
       </form>

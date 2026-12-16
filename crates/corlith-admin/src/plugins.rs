@@ -8,7 +8,7 @@ use axum::extract::{FromRequest, Multipart, Path, Request, State};
 use axum::http::header::CONTENT_TYPE;
 use axum::http::{HeaderName, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
-use corlith_core::{Error, MachineName};
+use corlith_core::{Error, MachineName, Text, msg};
 use corlith_http::session::{self as flash, Flash, Session};
 use corlith_http::{HttpError, Inertia, Props};
 use corlith_kernel::governance;
@@ -305,9 +305,9 @@ fn hook_views(review: &PluginReview) -> Vec<HookView> {
         .iter()
         .map(|hook| HookView {
             name: hook.name.clone(),
-            description: hook.description.clone(),
+            description: hook.description.current(),
             influences: hook.influences,
-            problem: hook.problem.clone(),
+            problem: hook.problem.as_ref().map(corlith_core::Text::current),
         })
         .collect()
 }
@@ -361,7 +361,7 @@ impl CandidateView {
                 .iter()
                 .map(|capability| CapabilityView {
                     id: capability.capability.to_string(),
-                    description: capability.description.clone(),
+                    description: capability.description.current(),
                     sensitive: capability.sensitive,
                     granted: plugin.granted.contains(&capability.capability),
                 })
@@ -439,7 +439,7 @@ impl PluginInfo {
                 .iter()
                 .map(|capability| CapabilityView {
                     id: capability.to_string(),
-                    description: capability.description(),
+                    description: capability.description().current(),
                     sensitive: review
                         .capabilities
                         .iter()
@@ -602,7 +602,7 @@ pub async fn index(
 }
 
 /// A problem with the uploaded package, shown on the `package` field.
-fn package_error(message: impl Into<String>) -> Error {
+fn package_error(message: impl Into<corlith_core::Text>) -> Error {
     Error::invalid(PACKAGE_FIELD, message)
 }
 
@@ -633,7 +633,7 @@ pub async fn install(
             );
         }
     }
-    let package = package.ok_or_else(|| package_error("choose a plugin package to upload"))?;
+    let package = package.ok_or_else(|| package_error(msg!("admin-plugins-choose-package")))?;
     let installed = governance::plugins::install(&ctx, &principal.actor(), &package)
         .await
         .map_err(|error| match error {
@@ -653,9 +653,10 @@ pub async fn install(
         // Staged beside the running version, which keeps running until it is approved.
         flash::flash(
             &session,
-            Flash::warning(format!(
-                "{} {} needs review before it replaces the running version: review the update.",
-                installed.manifest.name, installed.version
+            Flash::warning(msg!(
+                "admin-plugins-needs-review",
+                name = &installed.manifest.name,
+                version = installed.version.to_string()
             )),
         )
         .await?;
@@ -664,9 +665,10 @@ pub async fn install(
     done(
         &inertia,
         &session,
-        format!(
-            "Installed {} {}.",
-            installed.manifest.name, installed.version
+        msg!(
+            "admin-plugins-installed",
+            name = &installed.manifest.name,
+            version = installed.version.to_string()
         ),
         index_for(&installed.manifest),
     )
@@ -681,7 +683,7 @@ fn granted(capabilities: &[String]) -> Result<BTreeSet<Capability>, Error> {
             capability.parse().map_err(|_| {
                 Error::invalid(
                     "capabilities",
-                    format!("`{capability}` is not a capability"),
+                    msg!("admin-plugins-unknown-capability", capability = capability),
                 )
             })
         })
@@ -740,7 +742,11 @@ pub async fn approve(
     done(
         &inertia,
         &session,
-        format!("{} {} is now active.", plugin.manifest.name, plugin.version),
+        msg!(
+            "admin-plugins-active-notice",
+            name = &plugin.manifest.name,
+            version = plugin.version.to_string()
+        ),
         index_for(&plugin.manifest),
     )
     .await
@@ -766,7 +772,7 @@ pub async fn reject(
     done(
         &inertia,
         &session,
-        format!("Discarded the update to {id}."),
+        msg!("admin-plugins-update-discarded", id = id.as_str()),
         back,
     )
     .await
@@ -814,7 +820,13 @@ pub async fn enable(
     )
     .await
     .map_err(|error| refused(rekey(error, keep_password)))?;
-    done(&inertia, &session, format!("Enabled {id}."), back).await
+    done(
+        &inertia,
+        &session,
+        msg!("admin-plugins-enabled", id = id.as_str()),
+        back,
+    )
+    .await
 }
 
 /// `{ confirm_version, confirm_consent_sha256, confirm_restrictions, password }`: for a
@@ -847,10 +859,7 @@ impl RemovalInput {
             return Ok(None);
         }
         let version = semver::Version::parse(self.confirm_version.trim()).map_err(|_| {
-            Error::invalid(
-                "confirm_version",
-                "Confirm the version shown with the restrictions.",
-            )
+            Error::invalid("confirm_version", msg!("admin-plugins-confirm-version"))
         })?;
         Ok(Some(RemovalConfirmation {
             version,
@@ -882,7 +891,13 @@ pub async fn disable(
     )
     .await
     .map_err(refused)?;
-    done(&inertia, &session, format!("Disabled {id}."), back).await
+    done(
+        &inertia,
+        &session,
+        msg!("admin-plugins-disabled", id = id.as_str()),
+        back,
+    )
+    .await
 }
 
 pub async fn uninstall(
@@ -907,7 +922,13 @@ pub async fn uninstall(
     )
     .await
     .map_err(refused)?;
-    done(&inertia, &session, format!("Uninstalled {id}."), back).await
+    done(
+        &inertia,
+        &session,
+        msg!("admin-plugins-uninstalled", id = id.as_str()),
+        back,
+    )
+    .await
 }
 
 /// `{ key, reason, password }`: revoke a publisher key (administrators only, with their
@@ -943,15 +964,15 @@ pub async fn revoke_key(
     )
     .await?;
     let message = if stopped.is_empty() {
-        format!(
-            "Revoked key {}. Nothing it signed will install or run.",
-            key_fingerprint(input.key.trim())
+        msg!(
+            "admin-plugins-key-revoked-notice",
+            fingerprint = key_fingerprint(input.key.trim())
         )
     } else {
-        format!(
-            "Revoked key {}. Stopped: {}. Security-critical ones keep denying until you disable or uninstall them.",
-            key_fingerprint(input.key.trim()),
-            stopped
+        msg!(
+            "admin-plugins-key-revoked-stopped",
+            fingerprint = key_fingerprint(input.key.trim()),
+            stopped = stopped
                 .iter()
                 .map(ToString::to_string)
                 .collect::<Vec<_>>()
@@ -1014,14 +1035,19 @@ pub async fn recover(
     done(
         &inertia,
         &session,
-        format!(
-            "Recovered {id} {}: it runs again with its restrictions, although {} signed it.",
-            record.version,
-            record
-                .signer
-                .as_deref()
-                .map_or_else(|| "no key".to_owned(), key_fingerprint)
-        ),
+        match record.signer.as_deref() {
+            Some(signer) => msg!(
+                "admin-plugins-recovered",
+                id = id.as_str(),
+                version = record.version.to_string(),
+                signer = key_fingerprint(signer)
+            ),
+            None => msg!(
+                "admin-plugins-recovered-unsigned",
+                id = id.as_str(),
+                version = record.version.to_string()
+            ),
+        },
         INDEX,
     )
     .await
@@ -1063,7 +1089,7 @@ pub async fn save_settings(
     done(
         &inertia,
         &session,
-        format!("Saved the settings of {id}."),
+        msg!("admin-plugins-settings-saved", id = id.as_str()),
         INDEX,
     )
     .await
@@ -1147,17 +1173,23 @@ async fn switched(
 ) -> Result<Response, HttpError> {
     let name = &plugin.manifest.name;
     let message = if plugin.staged {
-        Flash::warning(format!(
-            "{name} {} needs review before it replaces the running version: review the update.",
-            plugin.version
+        Flash::warning(msg!(
+            "admin-plugins-needs-review",
+            name = name,
+            version = plugin.version.to_string()
         ))
     } else if plugin.status == PluginStatus::NeedsReview {
-        Flash::warning(format!(
-            "{name} {} is active but needs review: grant its capabilities to enable it.",
-            plugin.version
+        Flash::warning(msg!(
+            "admin-plugins-active-needs-review",
+            name = name,
+            version = plugin.version.to_string()
         ))
     } else {
-        Flash::success(format!("{name} {} is now active.", plugin.version))
+        Flash::success(msg!(
+            "admin-plugins-active-notice",
+            name = name,
+            version = plugin.version.to_string()
+        ))
     };
     flash::flash(session, message).await?;
     Ok(inertia.redirect(index_for(&plugin.manifest)))
@@ -1267,7 +1299,7 @@ pub async fn route(
                     .value("document", document),
             )
             .await?;
-        *page.status_mut() = document_status(response.status);
+        corlith_http::inertia::set_page_status(&mut page, document_status(response.status));
         return Ok(page);
     }
     let mut raw = Response::new(Body::from(response.body));
@@ -1325,7 +1357,7 @@ pub async fn asset(
         .collect();
     if !principal.can_any(permissions.iter().copied()) {
         return Err(if principal.is_authenticated() {
-            Error::access_denied("you may not view this plugin's files")
+            Error::access_denied(Text::from(msg!("admin-plugins-files-forbidden")).current())
         } else {
             Error::Unauthenticated
         }

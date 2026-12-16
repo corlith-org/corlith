@@ -7,7 +7,7 @@ use argon2::{
     ARGON2ID_IDENT, Algorithm, Argon2, Params, PasswordHash, PasswordHasher, PasswordVerifier,
     Version,
 };
-use corlith_core::{Error, Result, ValidationErrors};
+use corlith_core::{Error, Result, ValidationErrors, msg};
 
 use crate::fair::{self, FairShare, HashClaim, Ledger};
 
@@ -437,21 +437,25 @@ pub(crate) fn check_password(
     if length < PASSWORD_MIN_LEN {
         errors.add(
             "password",
-            format!("must be at least {PASSWORD_MIN_LEN} characters"),
+            msg!("auth-password-too-short", min = PASSWORD_MIN_LEN),
         );
     }
     if length > PASSWORD_MAX_LEN {
         errors.add(
             "password",
-            format!("must be at most {PASSWORD_MAX_LEN} characters"),
+            msg!("auth-password-too-long", max = PASSWORD_MAX_LEN),
         );
     }
     let candidate = password.trim().to_lowercase();
-    for (identity, what) in [(username, "username"), (email, "email address")] {
+    let same = |identity: &str| {
         let identity = identity.trim();
-        if !identity.is_empty() && candidate == identity.to_lowercase() {
-            errors.add("password", format!("must not be the same as your {what}"));
-        }
+        !identity.is_empty() && candidate == identity.to_lowercase()
+    };
+    if same(username) {
+        errors.add("password", msg!("auth-password-same-username"));
+    }
+    if same(email) {
+        errors.add("password", msg!("auth-password-same-email"));
     }
 }
 

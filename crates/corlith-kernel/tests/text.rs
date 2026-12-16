@@ -15,7 +15,7 @@ use corlith_entity::{
 };
 use corlith_kernel::config_transfer::Documents;
 use corlith_kernel::governance::{self, Actor, AuditQuery, audit_log};
-use corlith_kernel::text::{self, FORMAT_UPDATE, LOOSEN_BY_ADMINS, TEXT_ADMINISTER};
+use corlith_kernel::text::{self, FORMAT_UPDATE, TEXT_ADMINISTER, loosen_by_admins};
 use corlith_kernel::{App, AppBuilder, AppContext, EntityEdit};
 use corlith_text::TextFormat;
 use html5ever::tendril::TendrilSink;
@@ -126,7 +126,7 @@ fn edit(fields: Value) -> EntityEdit {
 
 fn field_errors(error: &Error, key: &str) -> Vec<String> {
     match error {
-        Error::Validation(errors) => errors.get(key).to_vec(),
+        Error::Validation(errors) => errors.get(key).iter().map(ToString::to_string).collect(),
         other => panic!("expected a validation error, got {other:?}"),
     }
 }
@@ -749,7 +749,7 @@ async fn format_changes_go_through_the_gate_and_widening_needs_full_authority(db
         .await
         .expect_err("widening");
     assert!(
-        matches!(&refused, Error::AccessDenied(message) if message == LOOSEN_BY_ADMINS),
+        matches!(&refused, Error::AccessDenied(message) if *message == loosen_by_admins()),
         "{refused:?}"
     );
     assert_eq!(

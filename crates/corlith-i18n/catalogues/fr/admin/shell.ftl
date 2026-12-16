@@ -1,0 +1,11 @@
+### Status: unreviewed machine translation.
+### L’enveloppe de l’administration et les composants d’administration partagés.
+
+admin-shell-skip = Aller au contenu principal
+admin-shell-menu = Menu
+admin-shell-signed-in-as = Connecté en tant que
+admin-shell-language = Langue de l’administration
+admin-shell-log-out = Se déconnecter
+admin-shell-nav = Administration
+admin-shell-second-step-label = Code de votre application d’authentification
+admin-shell-second-step-description = Ou l’un de vos codes de récupération.

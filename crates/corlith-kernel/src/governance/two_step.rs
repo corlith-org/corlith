@@ -47,13 +47,13 @@ use corlith_auth::{
     EnrolmentCode, EnrolmentSource, MAX_AUTHENTICATOR_FAILURES_PER_DAY, RecoveryCodes, SecondStep,
     SecondStepProof, TWO_STEP_RESET, TwoStepKey, TwoStepSetup, User,
 };
-use corlith_core::{Error, Result};
+use corlith_core::{Error, Message, Result, Text, msg};
 use serde_json::json;
 use uuid::Uuid;
 
 use super::{
-    Actor, Authority, GovernanceLock, NO_AUTHORITY, Plan, Source, Target, authority, guard_account,
-    refuse_nothing,
+    Actor, Authority, GovernanceLock, Plan, Source, Target, authority, guard_account, no_authority,
+    refuse_nothing, said,
 };
 use crate::context::AppContext;
 
@@ -79,6 +79,36 @@ pub const OTP_FIELD: &str = "otp";
 /// What a step-up of an account with an authenticator is missing.
 pub const CODE_REQUIRED: &str =
     "Enter a code from your authenticator app, or one of your recovery codes.";
+/// The message of [`ONLY_YOUR_OWN`], shown in the language of the request.
+/// The message of a throttled attempt (a sign-in, its second step, a step-up or confirming a
+/// new authenticator): the same for every account, so it reveals nothing about which exist.
+pub fn throttled(retry_after: std::time::Duration) -> Text {
+    let seconds = retry_after.as_secs().max(1);
+    if seconds < 60 {
+        msg!("admin-login-throttled-seconds", count = seconds).into()
+    } else {
+        msg!(
+            "admin-login-throttled-minutes",
+            count = seconds.div_ceil(60)
+        )
+        .into()
+    }
+}
+
+pub fn only_your_own() -> Message {
+    msg!("kernel-governance-only-your-own")
+}
+
+/// The message of [`REQUIRED_STAYS`], shown in the language of the request.
+pub fn required_stays() -> Message {
+    msg!("kernel-governance-required-stays")
+}
+
+/// The message of [`CODE_REQUIRED`], shown in the language of the request.
+pub fn code_required() -> Message {
+    msg!("kernel-governance-code-required")
+}
+
 /// Wrong second steps after which the account is told (and again at the day's limit).
 pub const NOTIFY_AFTER_FAILURES: i64 = 3;
 
@@ -109,11 +139,36 @@ fn client_ip(actor: &Actor) -> Option<IpAddr> {
 /// The account `actor` acts on when it changes its own two-step sign-in: itself, active.
 async fn own_account(g: &GovernanceLock, actor: &Actor) -> Result<User> {
     let Some(id) = actor.user_id() else {
-        return Err(Error::access_denied(NO_AUTHORITY));
+        return Err(Error::access_denied(said(no_authority())));
     };
     let plan = Plan::current(g).await?;
     refuse_nothing(&authority(g, &plan, actor).await?)?;
     g.users.get(id).await
+}
+
+/// Proof that the acting account passed [`step_up`] (made by nothing else): what
+/// [`Actor::with_step_up`] takes.
+#[derive(Debug, Clone, Copy)]
+pub struct SteppedUp(());
+
+/// For a change that asks for the password itself: while the acting account has an
+/// authenticator in force, the session's recent step-up must also have taken a code of it
+/// (sixteenth review G4: no privileged change on the password alone). Errors keyed
+/// [`super::STEP_UP_FIELD`].
+pub async fn require_second_factor(ctx: &AppContext, actor: &Actor) -> Result<()> {
+    let Some(user) = actor.user_id() else {
+        return Ok(());
+    };
+    if actor.origin().session.is_none() || actor.origin().stepped_up {
+        return Ok(());
+    }
+    if ctx.users.two_step_status(user).await?.enrolled() {
+        return Err(Error::invalid(
+            super::STEP_UP_FIELD,
+            super::step_up_needed(),
+        ));
+    }
+    Ok(())
 }
 
 /// The step-up of a signed-in `actor` before a change of credentials: its password (the
@@ -125,48 +180,46 @@ pub async fn step_up(
     actor: &Actor,
     password: Option<&str>,
     otp: Option<&str>,
-) -> Result<()> {
+) -> Result<SteppedUp> {
     super::plugins::step_up(ctx, actor, password).await?;
     let Some(user) = actor.user_id() else {
-        return Ok(());
+        return Ok(SteppedUp(()));
     };
     if !ctx.users.two_step_status(user).await?.enrolled() {
-        return Ok(());
+        return Ok(SteppedUp(()));
     }
     let Some(otp) = otp.map(str::trim).filter(|otp| !otp.is_empty()) else {
-        return Err(Error::invalid(OTP_FIELD, CODE_REQUIRED));
+        return Err(Error::invalid(OTP_FIELD, code_required()));
     };
     let key = two_step_key(ctx).await?;
     let ip = client_ip(actor);
     match ctx.users.check_second_step(user, otp, &key, ip).await? {
         SecondStep::Verified(SecondStepProof::RecoveryCode { left }) => {
-            recovery_code_used(ctx, actor, user, left).await
+            recovery_code_used(ctx, actor, user, left).await?;
+            Ok(SteppedUp(()))
         }
-        SecondStep::Verified(_) => Ok(()),
+        SecondStep::Verified(_) => Ok(SteppedUp(())),
         SecondStep::Failed => {
             second_step_failed(ctx, actor, user).await?;
             Err(Error::invalid(
                 OTP_FIELD,
-                corlith_auth::TWO_STEP_INVALID_CODE,
+                corlith_auth::two_step_invalid_code(),
             ))
         }
         SecondStep::AuthenticatorLocked => Err(Error::invalid(
             OTP_FIELD,
-            corlith_auth::TWO_STEP_AUTHENTICATOR_LOCKED,
+            corlith_auth::two_step_authenticator_locked(),
         )),
         SecondStep::Throttled { retry_after } => Err(Error::invalid(
             OTP_FIELD,
-            format!(
-                "Too many attempts. Try again in {} seconds.",
-                retry_after.as_secs().max(1)
-            ),
+            crate::step_up::throttled(retry_after),
         )),
     }
 }
 
 /// Tell the owner of account `user` about `change` (mail to its confirmed address; a failure
 /// is logged, the change stands).
-async fn notify(ctx: &AppContext, actor: &Actor, user: Uuid, change: &str) {
+async fn notify(ctx: &AppContext, actor: &Actor, user: Uuid, change: Message) {
     let account = match ctx.users.get(user).await {
         Ok(account) => account,
         Err(error) => {
@@ -189,7 +242,7 @@ pub async fn start(
     otp: Option<&str>,
 ) -> Result<TwoStepSetup> {
     if actor.user_id().is_none() {
-        return Err(Error::access_denied(NO_AUTHORITY));
+        return Err(Error::access_denied(said(no_authority())));
     }
     step_up(ctx, actor, Some(password), otp).await?;
     start_locked(ctx, actor).await
@@ -226,10 +279,34 @@ pub async fn confirm(
     code: &str,
 ) -> Result<RecoveryCodes> {
     if actor.user_id().is_none() {
-        return Err(Error::access_denied(NO_AUTHORITY));
+        return Err(Error::access_denied(said(no_authority())));
     }
     super::plugins::step_up(ctx, actor, Some(password)).await?;
-    confirm_locked(ctx, actor, binding, code).await
+    // The code is checked under the second-step budget first, outside the gate's lock so a
+    // wrong one is counted whatever happens next; too many void the setup (G11).
+    let user = actor
+        .user_id()
+        .ok_or_else(|| Error::access_denied(said(no_authority())))?;
+    let key = two_step_key(ctx).await?;
+    match ctx
+        .users
+        .check_setup_code(user, binding, code, &key, client_ip(actor))
+        .await?
+    {
+        corlith_auth::SetupCheck::Right => confirm_locked(ctx, actor, binding, code).await,
+        corlith_auth::SetupCheck::Wrong { void } => {
+            if void {
+                cancel(ctx, actor).await?;
+            }
+            Err(Error::invalid(
+                OTP_FIELD,
+                corlith_auth::two_step_invalid_code(),
+            ))
+        }
+        corlith_auth::SetupCheck::Throttled { retry_after } => {
+            Err(Error::invalid(OTP_FIELD, throttled(retry_after)))
+        }
+    }
 }
 
 async fn confirm_locked(
@@ -255,9 +332,9 @@ async fn confirm_locked(
     .await?;
     lock.release().await?;
     let change = if replaced {
-        "The authenticator app of your account was replaced, and new recovery codes were made."
+        msg!("kernel-two-step-change-replaced")
     } else {
-        "Two-step sign-in was turned on for your account: an authenticator app was set up."
+        msg!("kernel-two-step-change-turned-on")
     };
     notify(ctx, actor, user.id, change).await;
     Ok(codes)
@@ -284,7 +361,7 @@ pub async fn replace_recovery_codes(
     otp: Option<&str>,
 ) -> Result<RecoveryCodes> {
     if actor.user_id().is_none() {
-        return Err(Error::access_denied(NO_AUTHORITY));
+        return Err(Error::access_denied(said(no_authority())));
     }
     step_up(ctx, actor, Some(password), otp).await?;
     let key = two_step_key(ctx).await?;
@@ -301,7 +378,7 @@ pub async fn replace_recovery_codes(
         ctx,
         actor,
         user.id,
-        "New recovery codes were made for your account; the old ones no longer work.",
+        msg!("kernel-two-step-change-new-codes"),
     )
     .await;
     Ok(codes)
@@ -317,17 +394,17 @@ pub async fn remove(
     otp: Option<&str>,
 ) -> Result<bool> {
     let Some(id) = actor.user_id() else {
-        return Err(Error::access_denied(NO_AUTHORITY));
+        return Err(Error::access_denied(said(no_authority())));
     };
     // Refused before the step-up spends anything.
     if ctx.users.two_step_required(id).await? {
-        return Err(Error::invalid(OTP_FIELD, REQUIRED_STAYS));
+        return Err(Error::invalid(OTP_FIELD, required_stays()));
     }
     step_up(ctx, actor, Some(password), otp).await?;
     let lock = ctx.governance.lock().await?;
     let user = own_account(&lock, actor).await?;
     if lock.users.two_step_required(user.id).await? {
-        return Err(Error::invalid(OTP_FIELD, REQUIRED_STAYS));
+        return Err(Error::invalid(OTP_FIELD, required_stays()));
     }
     let had = lock.users.remove_two_step(&lock.witness(), user.id).await?;
     lock.record(actor, REMOVE, Target::user(&user), json!({ "had": had }))
@@ -338,8 +415,7 @@ pub async fn remove(
             ctx,
             actor,
             user.id,
-            "Two-step sign-in was turned off for your account: its authenticator app and \
-             recovery codes were removed.",
+            msg!("kernel-two-step-change-turned-off"),
         )
         .await;
     }
@@ -351,12 +427,12 @@ pub async fn remove(
 /// by someone refused anyway.
 async fn may_act_for_others(ctx: &AppContext, actor: &Actor) -> Result<()> {
     if actor.is_powerless() {
-        return Err(Error::access_denied(NO_AUTHORITY));
+        return Err(Error::access_denied(said(no_authority())));
     }
     match super::authority_now(ctx, actor).await? {
-        Authority::Nothing => Err(Error::access_denied(NO_AUTHORITY)),
+        Authority::Nothing => Err(Error::access_denied(said(no_authority()))),
         Authority::Limited(held) if !held.contains(TWO_STEP_RESET) => Err(Error::access_denied(
-            format!("This change needs the `{TWO_STEP_RESET}` permission."),
+            said(super::needs_permission(TWO_STEP_RESET)),
         )),
         _ => Ok(()),
     }
@@ -394,14 +470,7 @@ pub async fn reset(
         .await?;
     lock.release().await?;
     if had {
-        notify(
-            ctx,
-            actor,
-            account.id,
-            "An administrator reset the two-step sign-in of your account: its authenticator \
-             app and recovery codes were removed.",
-        )
-        .await;
+        notify(ctx, actor, account.id, msg!("kernel-two-step-change-reset")).await;
     }
     Ok((account, had))
 }
@@ -535,7 +604,7 @@ async fn recovery_code_used(ctx: &AppContext, actor: &Actor, user: Uuid, left: u
         ctx,
         actor,
         user,
-        &format!("One of the recovery codes of your account was used; {left} are left."),
+        msg!("kernel-two-step-change-code-used", left = left),
     )
     .await;
     Ok(())
@@ -558,20 +627,16 @@ pub async fn second_step_failed(ctx: &AppContext, actor: &Actor, user: Uuid) -> 
     .await?;
     lock.release().await?;
     let change = if failures == NOTIFY_AFTER_FAILURES {
-        format!(
-            "Your password was used to sign in, but {failures} wrong two-step codes were \
-             entered after it today."
-        )
+        msg!("kernel-two-step-change-wrong-codes", failures = failures)
     } else if failures == MAX_AUTHENTICATOR_FAILURES_PER_DAY {
-        format!(
-            "Your password was used to sign in, but {failures} wrong two-step codes were \
-             entered after it today: until tomorrow your account signs in only with a \
-             recovery code."
+        msg!(
+            "kernel-two-step-change-wrong-codes-locked",
+            failures = failures
         )
     } else {
         return Ok(());
     };
-    notify(ctx, actor, user, &change).await;
+    notify(ctx, actor, user, change).await;
     Ok(())
 }
 

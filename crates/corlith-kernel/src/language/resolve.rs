@@ -23,7 +23,7 @@ use axum::http::request::Parts;
 use axum::http::{HeaderMap, Uri};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
-use corlith_core::{Error, MachineName, Result};
+use corlith_core::{Error, MachineName, Result, msg};
 use corlith_http::{DocumentLanguage, HttpError};
 use serde::Serialize;
 
@@ -332,9 +332,10 @@ pub async fn resolve(State(ctx): State<AppContext>, mut request: Request, next: 
     }
     request.extensions_mut().insert(language.document());
     request.extensions_mut().insert(language.clone());
+    let admin = super::interface::admin_path(request.uri().path());
     // The page cache keys every page by this language itself (`crate::pages`), so no page
     // can be served in another language than the one asked for.
-    super::translation::within(language, next.run(request)).await
+    super::interface::enter(&ctx, language, admin, request, next).await
 }
 
 /// `path` (as the visitor asked for it) without `language`'s URL prefix, when the prefix
@@ -416,7 +417,7 @@ pub async fn set_preference(
             if !settings.enabled().any(|language| language.code == code) {
                 return Err(Error::invalid(
                     "language",
-                    "is not one of the site's languages",
+                    msg!("kernel-language-not-a-site-language"),
                 ));
             }
             kv.set(&preference_key(account), &serde_json::json!(code))
@@ -449,7 +450,7 @@ pub async fn apply_preference(
         let chosen = RequestLanguage::of(&settings, language, LanguageSource::Preference);
         parts.extensions.insert(chosen.document());
         parts.extensions.insert(chosen.clone());
-        return super::translation::within(chosen, next.run(Request::from_parts(parts, body)))
+        return super::interface::enter(&ctx, chosen, true, Request::from_parts(parts, body), next)
             .await;
     }
     next.run(Request::from_parts(parts, body)).await

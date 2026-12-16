@@ -2,6 +2,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use corlith_core::msg;
+
 use crate::error::TextError;
 
 /// Bounds on the work one rendering may do. Every limit is enforced with a typed
@@ -60,15 +62,15 @@ impl Limits {
         ];
         for (name, value, ceiling) in checks {
             if value == 0 || value > ceiling {
-                return Err(TextError::InvalidFormat(format!(
-                    "limits.{name} must be between 1 and {ceiling}"
+                return Err(TextError::InvalidFormat(msg!(
+                    "text-limits-range",
+                    name = name,
+                    ceiling = ceiling
                 )));
             }
         }
         if self.max_output_bytes < self.max_input_bytes {
-            return Err(TextError::InvalidFormat(
-                "limits.max_output_bytes must be at least limits.max_input_bytes".into(),
-            ));
+            return Err(TextError::InvalidFormat(msg!("text-limits-output")));
         }
         Ok(())
     }

@@ -15,7 +15,7 @@ use axum::Json;
 use axum::extract::{FromRequest, Multipart, Path, Query, Request, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use corlith_core::Error;
+use corlith_core::{Error, msg};
 use corlith_http::session::{Flash, Session};
 use corlith_http::{HttpError, Inertia, Props, session};
 use corlith_kernel::media::{
@@ -165,7 +165,7 @@ pub async fn show(
 }
 
 /// A problem with the upload request itself, shown on the `file` field.
-fn file_error(message: impl Into<String>) -> Error {
+fn file_error(message: impl Into<corlith_core::Text>) -> Error {
     Error::invalid(FILE_FIELD, message)
 }
 
@@ -199,9 +199,11 @@ pub async fn upload(
                     "public" => Visibility::Public,
                     "private" => Visibility::Private,
                     _ => {
-                        return Err(
-                            Error::invalid(VISIBILITY_FIELD, "must be public or private").into(),
-                        );
+                        return Err(Error::invalid(
+                            VISIBILITY_FIELD,
+                            msg!("admin-media-visibility-invalid"),
+                        )
+                        .into());
                     }
                 };
             }
@@ -225,7 +227,7 @@ pub async fn upload(
             _ => {}
         }
     }
-    Err(file_error("choose a file to upload").into())
+    Err(file_error(msg!("admin-media-choose-file-notice")).into())
 }
 
 pub async fn delete(
@@ -246,7 +248,7 @@ pub async fn delete(
             done(
                 &inertia,
                 &session,
-                format!("Deleted \u{201c}{}\u{201d}.", file.filename),
+                msg!("admin-media-deleted", name = file.filename),
                 INDEX,
             )
             .await

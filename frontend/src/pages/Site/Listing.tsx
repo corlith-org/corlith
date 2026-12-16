@@ -4,29 +4,19 @@ import { Breadcrumbs } from "../../components/Breadcrumbs";
 import { Button } from "../../components/Button";
 import { Field } from "../../components/Field";
 import { Select, TextInput } from "../../components/inputs";
-import { LISTING_TEXT, ListingPager, ListingResults } from "../../components/ListingResults";
+import { ListingPager, ListingResults } from "../../components/ListingResults";
 import { PageHead } from "../../components/PageHead";
+import { useT } from "../../hooks/useMessages";
 import type { ListingDescription, SiteListingProps } from "../../types/contract";
-
-/** User-visible text of the page, in one place. */
-export const SITE_LISTING_TEXT = {
-  filters: (title: string) => `Filter ${title}`,
-  sort: "Order",
-  defaultSort: "Default",
-  apply: "Show",
-  any: "Any",
-  yes: "Yes",
-  no: "No",
-  several: "Separate several values with commas.",
-};
 
 type Filter = ListingDescription["visitor_filters"][number];
 
 /** One visitor filter's control, by how its value is entered. */
 function FilterControl({ filter, value, onChange }: { filter: Filter; value: string; onChange: (value: string) => void }) {
+  const t = useT();
   const id = `filter-${filter.key}`;
   return (
-    <Field id={id} label={filter.label} description={filter.multiple ? SITE_LISTING_TEXT.several : undefined}>
+    <Field id={id} label={filter.label} description={filter.multiple ? t("site-listing-several") : undefined}>
       {(control) => {
         switch (filter.input) {
           case "choice":
@@ -34,7 +24,7 @@ function FilterControl({ filter, value, onChange }: { filter: Filter; value: str
               <Select
                 {...control}
                 value={value}
-                placeholder={SITE_LISTING_TEXT.any}
+                placeholder={t("site-listing-any")}
                 options={filter.choices.map((choice) => ({ value: choice.value, label: choice.label }))}
                 onValueChange={onChange}
               />
@@ -44,10 +34,10 @@ function FilterControl({ filter, value, onChange }: { filter: Filter; value: str
               <Select
                 {...control}
                 value={value}
-                placeholder={SITE_LISTING_TEXT.any}
+                placeholder={t("site-listing-any")}
                 options={[
-                  { value: "true", label: SITE_LISTING_TEXT.yes },
-                  { value: "false", label: SITE_LISTING_TEXT.no },
+                  { value: "true", label: t("common-yes") },
+                  { value: "false", label: t("common-no") },
                 ]}
                 onValueChange={onChange}
               />
@@ -76,6 +66,7 @@ function FilterControl({ filter, value, onChange }: { filter: Filter; value: str
 
 /** What a visitor may choose: the listing's filters and sort orders, applied with a visit. */
 function Choices({ listing, base, chosen }: { listing: ListingDescription; base: string; chosen: SiteListingProps["chosen"] }) {
+  const t = useT();
   const [filters, setFilters] = useState<Record<string, string>>(chosen.filters);
   const [sort, setSort] = useState(chosen.sort ?? "");
   const onSubmit = (event: SubmitEvent<HTMLFormElement>) => {
@@ -93,7 +84,7 @@ function Choices({ listing, base, chosen }: { listing: ListingDescription; base:
     router.get(base, query, { preserveScroll: true });
   };
   return (
-    <form className="filters" role="search" aria-label={SITE_LISTING_TEXT.filters(listing.title)} onSubmit={onSubmit}>
+    <form className="filters" role="search" aria-label={t("site-listing-filter", { title: listing.title })} onSubmit={onSubmit}>
       {listing.visitor_filters.map((filter) => (
         <FilterControl
           key={filter.key}
@@ -105,12 +96,12 @@ function Choices({ listing, base, chosen }: { listing: ListingDescription; base:
         />
       ))}
       {listing.visitor_sorts.length > 0 && (
-        <Field id="listing-sort" label={SITE_LISTING_TEXT.sort}>
+        <Field id="listing-sort" label={t("site-listing-order")}>
           {(control) => (
             <Select
               {...control}
               value={sort}
-              placeholder={SITE_LISTING_TEXT.defaultSort}
+              placeholder={t("site-listing-default")}
               options={listing.visitor_sorts.map((choice) => ({ value: choice.key, label: choice.label }))}
               onValueChange={setSort}
             />
@@ -119,7 +110,7 @@ function Choices({ listing, base, chosen }: { listing: ListingDescription; base:
       )}
       <div className="filters__actions">
         <Button type="submit" variant="primary">
-          {SITE_LISTING_TEXT.apply}
+          {t("common-show")}
         </Button>
       </div>
     </form>
@@ -128,6 +119,7 @@ function Choices({ listing, base, chosen }: { listing: ListingDescription; base:
 
 /** A listing's page: its results as the visitor may see them, filters, order and pages. */
 export default function SiteListing({ listing, parameter, chosen, results, displays, markup, media, urls, layout }: SiteListingProps) {
+  const t = useT();
   const title = parameter?.kind === "term" ? `${listing.title}: ${parameter.title}` : listing.title;
   const base = `${listing.path ?? ""}${parameter === null ? "" : `/${parameter.id}`}`;
   const query = { ...chosen.filters, sort: chosen.sort ?? undefined };
@@ -148,7 +140,7 @@ export default function SiteListing({ listing, parameter, chosen, results, displ
       {listing.feed !== null && (
         <p className="listing__feed">
           <a href={listing.feed}>
-            {LISTING_TEXT.feed}
+            {t("ui-listing-feed")}
           </a>
         </p>
       )}

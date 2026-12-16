@@ -10,7 +10,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use corlith_core::{MachineName, ValidationErrors};
+use corlith_core::{MachineName, Text, ValidationErrors, msg};
 use corlith_entity::{Bundle, FieldDefinition};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -153,7 +153,7 @@ fn common_problems(
 ) {
     match crate::text::clean(label, MAX_LABEL_CHARS) {
         Ok(cleaned) if cleaned.is_empty() => {
-            errors.add("label", "is required");
+            errors.add("label", msg!("display-required"));
         }
         Ok(_) => {}
         Err(problem) => {
@@ -161,17 +161,20 @@ fn common_problems(
         }
     }
     if sections.len() > MAX_SECTIONS {
-        errors.add("sections", format!("at most {MAX_SECTIONS} sections"));
+        errors.add(
+            "sections",
+            msg!("display-sections-too-many", max = MAX_SECTIONS),
+        );
     }
     let mut names = BTreeSet::new();
     for section in sections {
         let key = format!("sections.{}", section.name);
         if !names.insert(&section.name) {
-            errors.add(key.clone(), "is listed twice");
+            errors.add(key.clone(), msg!("display-section-twice"));
         }
         match crate::text::clean(&section.label, MAX_LABEL_CHARS) {
             Ok(cleaned) if cleaned.is_empty() => {
-                errors.add(format!("{key}.label"), "is required");
+                errors.add(format!("{key}.label"), msg!("display-required"));
             }
             Ok(_) => {}
             Err(problem) => {
@@ -180,12 +183,15 @@ fn common_problems(
         }
     }
     if fields.len() > MAX_COMPONENTS {
-        errors.add("components", format!("at most {MAX_COMPONENTS} fields"));
+        errors.add(
+            "components",
+            msg!("display-fields-too-many", max = MAX_COMPONENTS),
+        );
     }
     let mut seen = BTreeSet::new();
     for field in fields.iter().copied().chain(hidden) {
         if !seen.insert(field) {
-            errors.add(format!("components.{field}"), "is listed more than once");
+            errors.add(format!("components.{field}"), msg!("display-field-twice"));
         }
     }
 }
@@ -201,12 +207,12 @@ fn section_problem(
     {
         errors.add(
             format!("components.{field}.section"),
-            format!("there is no section `{section}`"),
+            msg!("display-no-section", section = section.as_str()),
         );
     }
 }
 
-fn settings_problems(errors: &mut ValidationErrors, field: &MachineName, found: Vec<String>) {
+fn settings_problems(errors: &mut ValidationErrors, field: &MachineName, found: Vec<Text>) {
     for problem in found {
         errors.add(format!("components.{field}.settings"), problem);
     }
@@ -251,7 +257,10 @@ impl Presentation {
                 None => {
                     errors.add(
                         format!("{key}.presenter"),
-                        format!("there is no presenter `{}`", component.presenter),
+                        msg!(
+                            "display-no-presenter",
+                            presenter = component.presenter.as_str()
+                        ),
                     );
                 }
                 Some(presenter) => settings_problems(
@@ -274,21 +283,18 @@ impl Presentation {
     ) -> ValidationErrors {
         let mut errors = self.problems(registry, context);
         if bundle.entity_type != self.entity_type || bundle.name != self.bundle {
-            errors.add("bundle", "names another content type");
+            errors.add("bundle", msg!("display-other-content-type"));
             return errors;
         }
         for field in self.hidden.iter() {
             if bundle.field(field.as_str()).is_none() {
-                errors.add(
-                    format!("hidden.{field}"),
-                    "is not a field of this content type",
-                );
+                errors.add(format!("hidden.{field}"), msg!("display-not-a-field"));
             }
         }
         for component in &self.components {
             let key = format!("components.{}", component.field);
             let Some(definition) = bundle.field(component.field.as_str()) else {
-                errors.add(key, "is not a field of this content type");
+                errors.add(key, msg!("display-not-a-field"));
                 continue;
             };
             if let Some(presenter) = registry.presenter(component.presenter.as_str())
@@ -296,9 +302,10 @@ impl Presentation {
             {
                 errors.add(
                     format!("{key}.presenter"),
-                    format!(
-                        "`{}` cannot show a `{}` field",
-                        component.presenter, definition.field_type
+                    msg!(
+                        "display-presenter-cannot-show",
+                        presenter = component.presenter.as_str(),
+                        field_type = definition.field_type.as_str()
                     ),
                 );
             }
@@ -481,7 +488,7 @@ impl EntryForm {
                 None => {
                     errors.add(
                         format!("{key}.input"),
-                        format!("there is no input `{}`", component.input),
+                        msg!("display-no-input", input = component.input.as_str()),
                     );
                 }
                 Some(input) => settings_problems(
@@ -505,21 +512,18 @@ impl EntryForm {
     ) -> ValidationErrors {
         let mut errors = self.problems(registry, context);
         if bundle.entity_type != self.entity_type || bundle.name != self.bundle {
-            errors.add("bundle", "names another content type");
+            errors.add("bundle", msg!("display-other-content-type"));
             return errors;
         }
         for field in &self.hidden {
             match bundle.field(field.as_str()) {
                 None => {
-                    errors.add(
-                        format!("hidden.{field}"),
-                        "is not a field of this content type",
-                    );
+                    errors.add(format!("hidden.{field}"), msg!("display-not-a-field"));
                 }
                 Some(definition) if definition.required => {
                     errors.add(
                         format!("hidden.{field}"),
-                        "is required and cannot be hidden from a form",
+                        msg!("display-required-cannot-hide"),
                     );
                 }
                 Some(_) => {}
@@ -528,7 +532,7 @@ impl EntryForm {
         for component in &self.components {
             let key = format!("components.{}", component.field);
             let Some(definition) = bundle.field(component.field.as_str()) else {
-                errors.add(key, "is not a field of this content type");
+                errors.add(key, msg!("display-not-a-field"));
                 continue;
             };
             if let Some(input) = registry.input(component.input.as_str())
@@ -536,9 +540,10 @@ impl EntryForm {
             {
                 errors.add(
                     format!("{key}.input"),
-                    format!(
-                        "`{}` cannot edit a `{}` field",
-                        component.input, definition.field_type
+                    msg!(
+                        "display-input-cannot-edit",
+                        input = component.input.as_str(),
+                        field_type = definition.field_type.as_str()
                     ),
                 );
             }

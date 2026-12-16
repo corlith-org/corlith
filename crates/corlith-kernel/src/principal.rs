@@ -49,17 +49,53 @@ where
     async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, HttpError> {
         let ctx = AppContext::from_ref(state);
         let principal = resolve(&ctx, parts).await?;
+        let session = parts.extensions.get::<Session>();
+        let stepped_up = match (session, principal.user_id()) {
+            (Some(session), Some(user)) => stepped_up(session, user).await?,
+            _ => false,
+        };
         let origin = Origin {
             ip: crate::client::request_client_ip(&ctx, &parts.extensions, &parts.headers)
                 .map(|ip| ip.to_string()),
-            session: parts
-                .extensions
-                .get::<Session>()
+            session: session
                 .and_then(Session::id)
                 .map(|id| Origin::session_digest(&id.to_string())),
+            stepped_up,
         };
         Ok(Self(principal, origin))
     }
+}
+
+/// Session key of the session's last step-up: the account and when (seconds).
+const STEPPED_UP_KEY: &str = "kernel.stepped_up";
+/// How long a step-up counts for the privileged changes made through its session
+/// ([`crate::governance::require_step_up`]; sixteenth review G4).
+pub const STEP_UP_WINDOW: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+
+/// Record on `session` that `user` passed its step-up now
+/// ([`crate::governance::two_step::step_up`], whose proof this takes).
+pub async fn record_step_up(
+    session: &Session,
+    user: uuid::Uuid,
+    _proof: crate::governance::two_step::SteppedUp,
+) -> Result<()> {
+    session
+        .insert(STEPPED_UP_KEY, (user, chrono::Utc::now().timestamp()))
+        .await
+        .map_err(|error| Error::internal(format!("session: {error}")))
+}
+
+/// Whether `user` passed its step-up on `session` within [`STEP_UP_WINDOW`].
+async fn stepped_up(session: &Session, user: uuid::Uuid) -> Result<bool> {
+    let recorded: Option<(uuid::Uuid, i64)> = session
+        .get(STEPPED_UP_KEY)
+        .await
+        .map_err(|error| Error::internal(format!("session: {error}")))?;
+    let window = i64::try_from(STEP_UP_WINDOW.as_secs()).unwrap_or(i64::MAX);
+    let now = chrono::Utc::now().timestamp();
+    Ok(recorded.is_some_and(|(account, at)| {
+        account == user && at <= now && now.saturating_sub(at) < window
+    }))
 }
 
 /// Session key holding the account's credential epoch at sign-in (kernel-owned).

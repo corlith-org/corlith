@@ -88,8 +88,33 @@ pub async fn visitor(app: &App) -> TestClient {
     client
 }
 
-/// A client logged in as `username`.
+/// A client logged in as `username`, which has confirmed it is the account (see [`sign_in`]
+/// for one that has only signed in).
 pub async fn login(app: &App, username: &str) -> TestClient {
+    let (mut client, response) = signed_in(app, username).await;
+    // Signed in (not waiting for a second step): confirm it is the account, as the admin asks
+    // before privileged changes. A page is then shown, as the browser does, so its "Confirmed"
+    // message is not left for the test's next page: the account's own security page, which
+    // every account reaches (the redirect itself goes to `/`, which would count as a page
+    // request of the site).
+    if !response
+        .location()
+        .is_some_and(|location| location.starts_with("/login"))
+    {
+        let confirmed = step_up(&mut client).await;
+        assert_eq!(confirmed.status, StatusCode::FOUND, "step-up of {username}");
+        client.inertia_get(corlith_admin::two_step::SECURITY).await;
+    }
+    client
+}
+
+/// A client that has signed in as `username` and done nothing since: its next page is the
+/// first one after the sign-in.
+pub async fn sign_in(app: &App, username: &str) -> TestClient {
+    signed_in(app, username).await.0
+}
+
+async fn signed_in(app: &App, username: &str) -> (TestClient, TestResponse) {
     let mut client = visitor(app).await;
     let response = client
         .inertia_json(
@@ -103,7 +128,19 @@ pub async fn login(app: &App, username: &str) -> TestClient {
         StatusCode::FOUND,
         "login of {username} failed"
     );
+    (client, response)
+}
+
+/// Confirm it is the signed-in account (its password again), as the admin asks before a
+/// privileged change (sixteenth review G4).
+pub async fn step_up(client: &mut TestClient) -> TestResponse {
     client
+        .inertia_json(
+            Method::POST,
+            "/admin/account/step-up",
+            &json!({ "password": PASSWORD }),
+        )
+        .await
 }
 
 /// An Inertia `GET` that must render `component` with 200.

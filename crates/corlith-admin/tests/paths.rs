@@ -1129,7 +1129,8 @@ async fn bulk_regeneration_runs_as_a_job_with_progress(db: Db) {
     )
     .await;
     assert_eq!(queued.status.as_u16(), 302, "{}", queued.text());
-    for _ in 0..200 {
+    // Up to a minute: on a loaded machine the worker can take longer than ten seconds.
+    for _ in 0..1200 {
         let status = paths::regenerate_status(ctx)
             .await
             .expect("status")

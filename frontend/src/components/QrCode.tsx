@@ -1,9 +1,11 @@
+import { useT } from "../hooks/useMessages";
+
 const QUIET_ZONE = 4;
 
 export interface QrCodeProps {
   /** The rows of the symbol: "1" is a dark module, anything else light. */
   modules: readonly string[];
-  /** The accessible name. */
+  /** The accessible name (the page's own text when omitted). */
   label?: string;
 }
 
@@ -26,10 +28,11 @@ export function qrPath(modules: readonly string[]): string {
  * content security policy allows none). Dark modules on white, with the four-module quiet
  * zone scanners need, so it reads in both colour themes.
  */
-export function QrCode({ modules, label = "QR code for your authenticator app" }: QrCodeProps) {
+export function QrCode({ modules, label }: QrCodeProps) {
+  const t = useT();
   const size = Math.max(modules.length, ...modules.map((row) => row.length)) + QUIET_ZONE * 2;
   return (
-    <svg className="qr" viewBox={`0 0 ${String(size)} ${String(size)}`} role="img" aria-label={label} shapeRendering="crispEdges">
+    <svg className="qr" viewBox={`0 0 ${String(size)} ${String(size)}`} role="img" aria-label={label ?? t("ui-qr-code")} shapeRendering="crispEdges">
       <rect width={size} height={size} fill="#ffffff" />
       <path d={qrPath(modules)} fill="#000000" />
     </svg>

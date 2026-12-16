@@ -3,6 +3,7 @@
 use std::collections::BTreeSet;
 use std::fmt;
 
+use corlith_core::{Message, Text, msg};
 use serde::{Deserialize, Serialize};
 
 /// Most redirects one request may be sent through before reaching a page. A redirect whose
@@ -64,16 +65,25 @@ pub enum ChainError {
     TooLong(Vec<String>),
 }
 
+impl ChainError {
+    /// What is wrong, as a message.
+    pub fn message(&self) -> Message {
+        match self {
+            Self::Loop(path) => msg!("paths-chain-loop", path = path.join(" → ")),
+            Self::TooLong(path) => {
+                msg!(
+                    "paths-chain-too-long",
+                    max = MAX_HOPS,
+                    path = path.join(" → ")
+                )
+            }
+        }
+    }
+}
+
 impl fmt::Display for ChainError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Loop(path) => write!(f, "would make a redirect loop: {}", path.join(" → ")),
-            Self::TooLong(path) => write!(
-                f,
-                "would make a chain of more than {MAX_HOPS} redirects: {}",
-                path.join(" → ")
-            ),
-        }
+        write!(f, "{}", Text::from(self.message()))
     }
 }
 

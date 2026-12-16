@@ -31,7 +31,7 @@ use corlith_api::query::{ListRequest, Selection};
 use corlith_api::shape::{self, ItemView};
 use corlith_api::{ApiError, Code, body, etag, query};
 use corlith_auth::{Principal, UserQuery};
-use corlith_core::{Error, MachineName};
+use corlith_core::{Error, MachineName, msg};
 use corlith_db::Timestamp;
 use corlith_db::sea_query::{Expr, ExprTrait, Query as Sql};
 use corlith_entity::{Bundle, Entity};
@@ -97,7 +97,10 @@ impl Call {
     fn no_query(&self) -> std::result::Result<(), ApiError> {
         match self.query.first() {
             None => Ok(()),
-            Some((key, _)) => Err(ApiError::query(format!("unknown query parameter `{key}`"))),
+            Some((key, _)) => Err(ApiError::query(msg!(
+                "kernel-api-unknown-parameter",
+                key = key
+            ))),
         }
     }
 }
@@ -153,7 +156,7 @@ async fn prepare(
         BTreeMap::new()
     };
     let Query(query): Query<Vec<(String, String)>> = Query::try_from_uri(&parts.uri)
-        .map_err(|_| ApiError::query("the query string is not valid"))?;
+        .map_err(|_| ApiError::query(msg!("kernel-api-query-string-invalid")))?;
     let max = state.settings().max_body_bytes;
     let declared = parts
         .headers
@@ -179,7 +182,7 @@ async fn prepare(
     } else if !bytes.iter().all(u8::is_ascii_whitespace) {
         return Err(ApiError::with_message(
             Code::InvalidBody,
-            "This operation takes no body.",
+            msg!("kernel-api-no-body"),
         ));
     }
     let client = crate::client::request_client_ip(&state.ctx, &parts.extensions, &parts.headers);
@@ -316,7 +319,7 @@ async fn revoke_current_token(call: &Call) -> Outcome {
     let Credential::Token { id, .. } = &call.caller.credential else {
         return Err(ApiError::with_message(
             Code::Forbidden,
-            "Only a request made with an API token can revoke it.",
+            msg!("kernel-api-revoke-needs-token"),
         ));
     };
     let owner = call.principal().user_id().ok_or(Code::Unauthenticated)?;
@@ -374,14 +377,14 @@ async fn list_users(call: &Call) -> Outcome {
     if search.is_some() && !principal.can(USER_ADMINISTER) {
         return Err(ApiError::with_message(
             Code::Forbidden,
-            "Searching accounts needs the permission to administer users.",
+            msg!("kernel-api-search-accounts-permission"),
         ));
     }
     if search
         .as_ref()
         .is_some_and(|q| q.chars().count() > query::MAX_VALUE_CHARS)
     {
-        return Err(ApiError::query("`q` is too long"));
+        return Err(ApiError::query(msg!("kernel-api-q-too-long")));
     }
     let ctx = call.ctx();
     let list = ctx
@@ -757,10 +760,7 @@ async fn list_items(call: &Call) -> Outcome {
     let bundle = visible_type(call).await?;
     let request = ListRequest::parse(&bundle, &call.query)?;
     if request.uses_fields() && ctx.display.field_access_hooked(&bundle) {
-        return Err(ApiError::query(
-            "this content type hides fields from some callers: its fields cannot be filtered \
-             or sorted on",
-        ));
+        return Err(ApiError::query(msg!("kernel-api-fields-hidden")));
     }
     // Restricted in the database to what the principal may view: the total counts only those.
     let page = ctx
@@ -815,11 +815,20 @@ async fn list_listing_items(call: &Call) -> Outcome {
         &["cursor", "param"],
     )
     .map_err(|errors| {
-        let message = errors
-            .iter()
-            .next()
-            .map(|(key, messages)| format!("`{key}` {}", messages.join("; ")))
-            .unwrap_or_else(|| "the query is not valid".to_owned());
+        let message = errors.iter().next().map_or_else(
+            || msg!("kernel-api-query-invalid"),
+            |(key, messages)| {
+                msg!(
+                    "kernel-api-query-problem",
+                    key = key,
+                    problem = messages
+                        .iter()
+                        .map(corlith_core::Text::current)
+                        .collect::<Vec<_>>()
+                        .join("; ")
+                )
+            },
+        );
         ApiError::query(message)
     })?;
     let single = |key: &str| -> std::result::Result<Option<&str>, ApiError> {
@@ -827,17 +836,18 @@ async fn list_listing_items(call: &Call) -> Outcome {
         match (values.next(), values.next()) {
             (None, _) => Ok(None),
             (Some((_, value)), None) => Ok(Some(value.as_str())),
-            (Some(_), Some(_)) => Err(ApiError::query(format!("`{key}` may be given only once"))),
+            (Some(_), Some(_)) => Err(ApiError::query(msg!("kernel-api-given-once", key = key))),
         }
     };
     let parameter = match (single("param")?, &prepared.listing.parameter) {
         (None, Some(parameter)) if parameter.required() => {
-            return Err(ApiError::query("`param` is required by this listing"));
+            return Err(ApiError::query(msg!("kernel-api-param-required")));
         }
         (None, _) => None,
-        (Some(_), None) => return Err(ApiError::query("this listing takes no `param`")),
+        (Some(_), None) => return Err(ApiError::query(msg!("kernel-api-param-unused"))),
         (Some(raw), Some(parameter)) => {
-            let id = Uuid::try_parse(raw).map_err(|_| ApiError::query("`param` is an id"))?;
+            let id = Uuid::try_parse(raw)
+                .map_err(|_| ApiError::query(msg!("kernel-api-param-is-id")))?;
             match parameter {
                 corlith_listing::AddressParameter::Term { .. } => {
                     // A term the caller may not view is not found, like the term itself.
@@ -923,20 +933,21 @@ async fn search(call: &Call) -> Outcome {
             "type" => &mut entity_type,
             "cursor" => &mut cursor,
             other => {
-                return Err(ApiError::query(format!(
-                    "unknown query parameter `{other}`"
+                return Err(ApiError::query(msg!(
+                    "kernel-api-unknown-parameter",
+                    key = other
                 )));
             }
         };
         if slot.replace(value.as_str()).is_some() {
-            return Err(ApiError::query(format!("`{key}` may be given only once")));
+            return Err(ApiError::query(msg!("kernel-api-given-once", key = key)));
         }
     }
-    let q = q.ok_or_else(|| ApiError::query("`q` is required"))?;
+    let q = q.ok_or_else(|| ApiError::query(msg!("kernel-api-q-required")))?;
     if let Some(wanted) = entity_type
         && !corlith_search::settings::SEARCHED_TYPES.contains(&wanted)
     {
-        return Err(ApiError::query("`type` is `content` or `term`"));
+        return Err(ApiError::query(msg!("kernel-api-type-values")));
     }
     let fingerprint = corlith_api::cursor::fingerprint(&call.query);
     let page = match cursor {
@@ -950,7 +961,7 @@ async fn search(call: &Call) -> Outcome {
         None => 0,
     };
     ctx.search
-        .admit(principal, call.client)
+        .admit(ctx, principal, call.client)
         .map_err(|wait| ApiError::rate_limited(wait.as_secs().saturating_add(1)))?;
     let (code, _) = crate::language::translation::now(ctx)
         .await
@@ -1063,7 +1074,7 @@ fn idempotency_key(headers: &HeaderMap) -> std::result::Result<Option<String>, A
     {
         return Err(ApiError::field(
             "Idempotency-Key",
-            "1 to 64 letters, digits, `-`, `_`, `.` or `:`",
+            msg!("kernel-api-idempotency-key"),
         ));
     }
     Ok(Some(key.to_owned()))
@@ -1322,7 +1333,7 @@ fn may_write(principal: &Principal) -> std::result::Result<(), ApiError> {
     } else {
         Err(ApiError::with_message(
             Code::Forbidden,
-            "Changing content needs the permission to use the administration interface.",
+            msg!("kernel-api-write-permission"),
         ))
     }
 }
@@ -1377,7 +1388,7 @@ async fn update_item(call: &Call) -> Outcome {
         {
             return Err(framework_error(Error::invalid(
                 "published",
-                crate::stages::NEEDS_A_MOVE,
+                crate::stages::needs_a_move(),
             )));
         }
         ctx.entity_access
@@ -1433,10 +1444,9 @@ async fn delete_item(call: &Call) -> Outcome {
         .await
         .map_err(|error| match error {
             // The entity crate's message may name referrers the caller cannot see.
-            Error::Conflict(_) => ApiError::with_message(
-                Code::Conflict,
-                "Something references this item, so it cannot be deleted while it does.",
-            ),
+            Error::Conflict(_) => {
+                ApiError::with_message(Code::Conflict, msg!("kernel-api-referenced"))
+            }
             Error::AccessDenied(message) => ApiError::with_message(Code::Forbidden, message),
             other => framework_error(other),
         })?;
@@ -1578,7 +1588,9 @@ async fn move_item(call: &Call) -> Outcome {
     let expected = if_match(&call.headers, true)?.ok_or(Code::PreconditionRequired)?;
     let body: MoveBody = body::decode(&call.body)?;
     let version = crate::stages::items::Version::parse(body.version.as_deref().unwrap_or(""))
-        .ok_or_else(|| framework_error(Error::invalid("version", "is `latest` or `live`")))?;
+        .ok_or_else(|| {
+            framework_error(Error::invalid("version", msg!("kernel-api-version-values")))
+        })?;
     let request =
         crate::stages::items::MoveRequest::new(body.stage_move, body.note.unwrap_or_default());
     let moved = ctx
@@ -1655,15 +1667,18 @@ async fn resolve_path(call: &Call) -> Outcome {
     for (key, value) in &call.query {
         match (key.as_str(), &path) {
             ("path", None) => path = Some(value.clone()),
-            ("path", Some(_)) => return Err(ApiError::query("`path` may be given only once")),
-            _ => return Err(ApiError::query(format!("unknown query parameter `{key}`"))),
+            ("path", Some(_)) => return Err(ApiError::query(msg!("kernel-api-path-once"))),
+            _ => {
+                return Err(ApiError::query(msg!(
+                    "kernel-api-unknown-parameter",
+                    key = key
+                )));
+            }
         }
     }
-    let path = path.ok_or_else(|| ApiError::query("`path` is required"))?;
+    let path = path.ok_or_else(|| ApiError::query(msg!("kernel-api-path-required")))?;
     if path.chars().count() > 2048 || !path.starts_with('/') {
-        return Err(ApiError::query(
-            "`path` is a path on this site, starting with `/`",
-        ));
+        return Err(ApiError::query(msg!("kernel-api-path-shape")));
     }
     let canonical =
         corlith_paths::canonical::canonicalise(&path).ok_or_else(ApiError::not_found)?;

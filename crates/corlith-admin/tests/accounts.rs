@@ -260,7 +260,7 @@ async fn sign_up_verify_and_log_in(db: Db) {
     assert_redirect(&response, 302, "/login");
     assert_eq!(
         flash_after(&mut client, &response).await,
-        [corlith_admin::account::REGISTRATION_REQUESTED]
+        [corlith_admin::account::registration_requested().to_string()]
     );
     assert!(sent.sent().is_empty(), "the request path sends nothing");
     deliver(ctx).await;
@@ -285,7 +285,7 @@ async fn sign_up_verify_and_log_in(db: Db) {
     .await;
     assert_eq!(
         errors_after(&mut client, &attempt, "/").await["identifier"],
-        json!(corlith_admin::LOGIN_FAILED)
+        json!(corlith_admin::login_failed())
     );
 
     // The link's page: the token fills the form; the page is never cached and sends no Referer.
@@ -322,7 +322,7 @@ async fn sign_up_verify_and_log_in(db: Db) {
         .clone();
     assert_eq!(
         errors["password_confirmation"],
-        json!(corlith_admin::account::MISMATCH)
+        json!(corlith_admin::account::mismatch())
     );
     let weak = post(&mut client, "/verify", body("short", "short")).await;
     let errors = client
@@ -358,7 +358,7 @@ async fn sign_up_verify_and_log_in(db: Db) {
     assert_redirect(&done, 302, "/login");
     assert_eq!(
         flash_after(&mut client, &done).await,
-        [corlith_admin::account::VERIFIED]
+        [corlith_admin::account::verified().to_string()]
     );
     let me = client.inertia_get("/login").await.page();
     assert_eq!(
@@ -510,7 +510,10 @@ async fn reset_requests_answer_and_write_the_same_for_known_and_unknown_addresse
     )
     .await;
     assert_eq!(known, unknown, "the same answer and the same writes");
-    assert_eq!(known.0.2, [corlith_admin::account::RESET_REQUESTED]);
+    assert_eq!(
+        known.0.2,
+        [corlith_admin::account::reset_requested().to_string()]
+    );
     assert!(known.1["jobs"] > 0, "the request was queued: {known:?}");
     assert_eq!(
         known.1["user_tokens"], 0,
@@ -555,7 +558,10 @@ async fn sign_up_requests_answer_and_write_the_same_for_taken_and_free_addresses
     )
     .await;
     assert_eq!(taken, free);
-    assert_eq!(taken.0.2, [corlith_admin::account::REGISTRATION_REQUESTED]);
+    assert_eq!(
+        taken.0.2,
+        [corlith_admin::account::registration_requested().to_string()]
+    );
 
     deliver(ctx).await;
     // The existing account's owner is told, the free address gets a link: what differs is
@@ -652,7 +658,7 @@ async fn a_reset_ends_every_session_and_tells_the_owner(db: Db) {
     assert_redirect(&done, 302, "/login");
     assert_eq!(
         flash_after(&mut visitor, &done).await,
-        [corlith_admin::account::PASSWORD_RESET]
+        [corlith_admin::account::password_changed().to_string()]
     );
     assert_eq!(
         visitor.inertia_get("/login").await.page().props["auth"]["user"],
@@ -877,13 +883,16 @@ async fn the_client_key_is_the_proxy_aware_address_never_a_raw_header(db: Db) {
     let (first, second) = (again("d1@example.com"), again("d1@example.com"));
     let admitted = client.send(first).await;
     let admitted = flash_after(&mut client, &admitted).await;
-    assert_eq!(admitted, [corlith_admin::account::RESET_REQUESTED]);
+    assert_eq!(
+        admitted,
+        [corlith_admin::account::reset_requested().to_string()]
+    );
     let before = snapshot(ctx).await;
     let refused = client.send(second).await;
     assert_eq!(refused.status, StatusCode::FOUND);
     let refused = flash_after(&mut client, &refused).await;
     assert!(
-        refused[0].starts_with(corlith_admin::account::RESET_REQUESTED),
+        refused[0].starts_with(&*corlith_admin::account::reset_requested()),
         "{refused:?}"
     );
     assert!(refused[0].contains("wait about"), "{refused:?}");

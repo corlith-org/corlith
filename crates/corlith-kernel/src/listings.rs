@@ -47,7 +47,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use chrono::Utc;
 use corlith_auth::Principal;
 use corlith_cache::{Computed, Tag};
-use corlith_core::{Error, MachineName, Permission, Result, ValidationErrors};
+use corlith_core::{Error, MachineName, Permission, Result, Text, ValidationErrors, msg};
 use corlith_display::{Component, LabelPlacement, Presentation};
 use corlith_entity::{Bundle, ConfigSchema, Entity, EntityQuery};
 use corlith_listing::{
@@ -111,15 +111,13 @@ impl Module for ListingsModule {
 /// The module's permissions.
 pub fn permissions() -> Vec<Permission> {
     vec![
-        Permission::new(LISTINGS_MODULE, LISTINGS_ADMINISTER, "Define listings")
-            .description(
-                "Create, change and delete listings — saved queries over content with their own \
-                 public pages, feeds, pieces and web API reads — also through configuration \
-                 import and export (`listing.*`). A listing shows every visitor only what they \
-                 may view, but its page takes a site path and its criteria decide what is \
-                 published together, so this is restricted.",
-            )
-            .restricted(),
+        Permission::new(
+            LISTINGS_MODULE,
+            LISTINGS_ADMINISTER,
+            msg!("kernel-listings-permission"),
+        )
+        .description(msg!("kernel-listings-permission-description"))
+        .restricted(),
     ]
 }
 
@@ -128,12 +126,16 @@ pub fn permissions() -> Vec<Permission> {
 // ---------------------------------------------------------------------------------------
 
 /// Listing `name` from `data`: unknown keys refused, named like its content.
-pub fn parse(name: &str, data: &Value) -> std::result::Result<Listing, String> {
-    let listing: Listing = serde_json::from_value(data.clone())
-        .map_err(|error| format!("is not a listing: {error}"))?;
+pub fn parse(name: &str, data: &Value) -> std::result::Result<Listing, Text> {
+    let listing: Listing = serde_json::from_value(data.clone()).map_err(|error| {
+        Text::from(msg!(
+            "kernel-listings-not-a-listing",
+            error = error.to_string()
+        ))
+    })?;
     let own = listing.document_name();
     if own != name {
-        return Err(format!("describes `{own}`; the document must be named so"));
+        return Err(msg!("kernel-named-so", name = own).into());
     }
     Ok(listing)
 }
@@ -144,7 +146,11 @@ fn alone(listing: &Listing) -> ValidationErrors {
     if !LISTED_TYPES.contains(&listing.entity_type.as_str()) {
         errors.add(
             "entity_type",
-            format!("listings cover {}", LISTED_TYPES.join(" or ")),
+            msg!(
+                "kernel-listings-cover",
+                first = LISTED_TYPES[0],
+                second = LISTED_TYPES[1]
+            ),
         );
     }
     errors
@@ -154,9 +160,86 @@ fn alone(listing: &Listing) -> ValidationErrors {
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ListingSchema;
 
+/// The translatable members of a listing document: its label, description and empty text,
+/// its page's title and description, and the labels of its visitor filters (keyed by key),
+/// their choices (keyed by value) and its visitor sorts. Values, keys, paths and criteria are
+/// never translatable.
+fn listing_translatable(data: &Value) -> Vec<corlith_entity::TranslatableText> {
+    use corlith_entity::config_translation::pointer;
+    use corlith_listing::{MAX_DESCRIPTION_CHARS, MAX_LABEL_CHARS};
+    let mut members = corlith_entity::Members::new(data);
+    members.line("label", pointer(&["label"]), MAX_LABEL_CHARS);
+    members.line(
+        "description",
+        pointer(&["description"]),
+        MAX_DESCRIPTION_CHARS,
+    );
+    members.line(
+        "empty_text",
+        pointer(&["empty_text"]),
+        MAX_DESCRIPTION_CHARS,
+    );
+    members.line("page.title", pointer(&["page", "title"]), MAX_LABEL_CHARS);
+    members.line(
+        "page.description",
+        pointer(&["page", "description"]),
+        MAX_DESCRIPTION_CHARS,
+    );
+    for (index, key) in members.named("/visitor_filters", "key") {
+        let at = index.to_string();
+        members.line(
+            format!("visitor_filters.{key}.label"),
+            pointer(&["visitor_filters", &at, "label"]),
+            MAX_LABEL_CHARS,
+        );
+        for (choice, value) in
+            members.named(&pointer(&["visitor_filters", &at, "choices"]), "value")
+        {
+            members.line(
+                format!("visitor_filters.{key}.choices.{value}.label"),
+                pointer(&[
+                    "visitor_filters",
+                    &at,
+                    "choices",
+                    &choice.to_string(),
+                    "label",
+                ]),
+                MAX_LABEL_CHARS,
+            );
+        }
+    }
+    for (index, key) in members.named("/visitor_sorts", "key") {
+        members.line(
+            format!("visitor_sorts.{key}.label"),
+            pointer(&["visitor_sorts", &index.to_string(), "label"]),
+            MAX_LABEL_CHARS,
+        );
+    }
+    members.finish()
+}
+
 impl ConfigSchema for ListingSchema {
     fn prefix(&self) -> &str {
         DOCUMENT_PREFIX
+    }
+
+    /// The bundles a listing covers.
+    fn rename_bundle(
+        &self,
+        name: &str,
+        data: &Value,
+        rename: &corlith_entity::BundleRename,
+    ) -> Option<(String, Value)> {
+        if data.get("entity_type").and_then(Value::as_str) != Some(rename.entity_type.as_str()) {
+            return None;
+        }
+        rename
+            .in_list_at(data, "bundles")
+            .map(|data| (name.to_owned(), data))
+    }
+
+    fn translatable(&self, _name: &str, data: &Value) -> Vec<corlith_entity::TranslatableText> {
+        listing_translatable(data)
     }
 
     fn validate(&self, name: &str, data: &Value, _current: Option<&Value>) -> ValidationErrors {
@@ -252,24 +335,22 @@ async fn path_problems(
     rules: &PathRules,
     listing: &Listing,
     listings: &[Listing],
-) -> Result<Vec<String>> {
+) -> Result<Vec<Text>> {
     let Some(claim) = claim_of(listing) else {
         return Ok(Vec::new());
     };
     let path = claim.path.as_str();
     let cleaned = match corlith_paths::slug::clean_alias(path, rules.transliterate) {
         Ok(cleaned) => cleaned,
-        Err(error) => return Ok(vec![error.to_string()]),
+        Err(error) => return Ok(vec![error.message().into()]),
     };
     let mut problems = Vec::new();
     if cleaned != path {
-        problems.push(format!("write it as `{cleaned}`"));
+        problems.push(msg!("kernel-listings-write-it-as", path = cleaned).into());
         return Ok(problems);
     }
     if let Some(prefix) = ctx.paths.reserved().reserved_by(path) {
-        problems.push(format!(
-            "starts with `{prefix}`, which the site's own pages use"
-        ));
+        problems.push(msg!("kernel-listings-reserved-prefix", prefix = prefix).into());
         return Ok(problems);
     }
     problems.extend(
@@ -283,7 +364,7 @@ async fn path_problems(
         .filter_map(claim_of)
         .any(|other| other.overlaps(&claim));
     if overlaps {
-        problems.push(corlith_paths::store::OVERLAPS_A_LISTING.to_owned());
+        problems.push(corlith_paths::store::overlaps_a_listing());
     }
     Ok(problems)
 }
@@ -317,7 +398,11 @@ pub async fn check_site(
                 Err(Error::NotFound(_)) => {
                     errors.add(
                         "show.presentation",
-                        format!("`{}` has no presentation `{name}`", bundle.name),
+                        msg!(
+                            "kernel-listings-no-presentation",
+                            bundle = bundle.name.as_str(),
+                            presentation = name
+                        ),
                     );
                 }
                 Err(error) => return Err(error),
@@ -353,7 +438,7 @@ pub async fn save(
     let config = ctx.config.on(lock.db());
     let before = config.get(&name).await?;
     match (&before, create) {
-        (Some(_), true) => return Err(Error::invalid("name", "is used by another listing")),
+        (Some(_), true) => return Err(Error::invalid("name", msg!("kernel-listings-name-used"))),
         (None, false) => return Err(Error::not_found("listing")),
         _ => {}
     }
@@ -368,7 +453,7 @@ pub async fn save(
     if create && others.len() >= MAX_LISTINGS {
         return Err(Error::invalid(
             "name",
-            format!("a site has at most {MAX_LISTINGS} listings"),
+            msg!("kernel-listings-too-many", max = MAX_LISTINGS),
         ));
     }
     // Its paths, claimed under the paths' write lock: checked again there against the stored
@@ -383,7 +468,7 @@ pub async fn save(
     if overlaps {
         return Err(Error::invalid(
             "page.path",
-            corlith_paths::store::OVERLAPS_A_LISTING,
+            corlith_paths::store::overlaps_a_listing(),
         ));
     }
     let mut tx = lock.db().begin_write().await?;
@@ -510,7 +595,11 @@ pub(crate) async fn check_import(
                 if !documents.contains_key(&document) && !stored.contains_key(&document) {
                     problems.add(
                         "show.presentation",
-                        format!("`{}` has no presentation `{presentation}`", bundle.name),
+                        msg!(
+                            "kernel-listings-no-presentation",
+                            bundle = bundle.name.as_str(),
+                            presentation = presentation
+                        ),
                     );
                 }
             }
@@ -523,14 +612,17 @@ pub(crate) async fn check_import(
         }
         for (key, messages) in problems.iter() {
             for message in messages {
-                errors.add(name.clone(), format!("{key}: {message}"));
+                errors.add(
+                    name.clone(),
+                    msg!("kernel-problem-at", key = key, problem = message.current()),
+                );
             }
         }
     }
     if imported.len() > MAX_LISTINGS {
         errors.add(
             DOCUMENT_PREFIX.trim_end_matches('.'),
-            format!("a site has at most {MAX_LISTINGS} listings"),
+            msg!("kernel-listings-too-many", max = MAX_LISTINGS),
         );
     }
     errors
@@ -801,7 +893,7 @@ pub struct Prepared {
     pub bundles: Vec<Bundle>,
     pub fields: FieldMap,
     /// Why it shows nothing, if it does not run.
-    pub unavailable: Option<String>,
+    pub unavailable: Option<Text>,
     /// Whether access hooks decide on its items (rows are then checked one by one).
     pub checked: bool,
 }
@@ -824,7 +916,7 @@ pub async fn prepare(ctx: &AppContext, listing: &Listing) -> Result<Prepared> {
         checked: false,
     };
     if bundles.is_empty() || !LISTED_TYPES.contains(&listing.entity_type.as_str()) {
-        prepared.unavailable = Some("its content types no longer exist".to_owned());
+        prepared.unavailable = Some(msg!("kernel-listings-types-gone").into());
         return Ok(prepared);
     }
     let fields = match FieldMap::of(&bundles) {
@@ -847,11 +939,7 @@ pub async fn prepare(ctx: &AppContext, listing: &Listing) -> Result<Prepared> {
             .any(|holder| hooked.contains(holder))
     };
     if listing.fixed_fields().iter().any(hidable) {
-        prepared.unavailable = Some(
-            "it selects or sorts on fields some visitors may not see (field access handlers \
-             are subscribed for its content types)"
-                .to_owned(),
-        );
+        prepared.unavailable = Some(msg!("kernel-listings-fields-hidden").into());
     }
     prepared
         .listing
@@ -941,7 +1029,7 @@ fn query(
         language: code,
         site_language,
     };
-    let invalid = |problem: String| Error::invalid("listing", problem);
+    let invalid = |problem: corlith_core::Text| Error::invalid("listing", problem);
     let mut query = EntityQuery::new(listing.entity_type.clone())
         .bundles(prepared.bundles.iter().map(|bundle| bundle.name.clone()))
         .restrict(
@@ -1489,13 +1577,43 @@ pub fn tags(listing: &Listing, items: &[Entity]) -> Result<Vec<Tag>> {
 }
 
 /// How the frontend shows a listing's results and what a visitor may choose (the
-/// `listing` page prop and the piece's `listing`).
-pub fn describe(
+/// `listing` page prop and the piece's `listing`), its text in `language`: the listing's own
+/// labels, titles and empty text and the shown fields' labels translated by that language's
+/// overlays (configuration translation).
+pub async fn describe(
+    ctx: &AppContext,
     prepared: &Prepared,
     language: &str,
     languages: &crate::language::LanguageSettings,
 ) -> Value {
-    let listing = &prepared.listing;
+    let listing = &ctx
+        .config_translations
+        .localized(
+            Some(language),
+            &format!("{DOCUMENT_PREFIX}{}", prepared.listing.name),
+            prepared.listing.clone(),
+        )
+        .await;
+    // The shown fields' labels as the covered bundles have them in `language`.
+    let mut labels: BTreeMap<String, String> = BTreeMap::new();
+    if let Show::Fields { fields, .. } = &listing.show {
+        for bundle in &listing.bundles {
+            let Ok(found) = ctx
+                .bundles
+                .get_in(&listing.entity_type, bundle, Some(language))
+                .await
+            else {
+                continue;
+            };
+            for field in fields {
+                if let Some(definition) = found.field(field.as_str()) {
+                    labels
+                        .entry(field.to_string())
+                        .or_insert_with(|| definition.label.clone());
+                }
+            }
+        }
+    }
     let show = match &listing.show {
         Show::Presentation { .. } => json!({
             "style": "presentation",
@@ -1507,10 +1625,12 @@ pub fn describe(
             "fields": fields
                 .iter()
                 .map(|field| {
-                    let label = prepared
-                        .fields
-                        .definition(field)
-                        .map_or_else(|| field.to_string(), |definition| definition.label.clone());
+                    let label = labels.get(field.as_str()).cloned().unwrap_or_else(|| {
+                        prepared.fields.definition(field).map_or_else(
+                            || field.to_string(),
+                            |definition| definition.label.clone(),
+                        )
+                    });
                     json!({ "name": field, "label": label })
                 })
                 .collect::<Vec<_>>(),
@@ -1634,9 +1754,19 @@ pub async fn feed(ctx: &AppContext, name: &str) -> Result<Option<(&'static str, 
             ctx.paths.origin(),
             languages.localized_path(&code, &corlith_paths::encode(&page.path))
         );
+        // The feed's title and description in its language (configuration translation).
+        let shown = ctx
+            .config_translations
+            .localized(
+                Some(&code),
+                &format!("{DOCUMENT_PREFIX}{}", listing.name),
+                listing.clone(),
+            )
+            .await;
+        let shown_page = shown.page.as_ref().unwrap_or(&page);
         let channel = corlith_listing::feed::Channel {
-            title: page.title.clone(),
-            description: page.description.clone(),
+            title: shown_page.title.clone(),
+            description: shown_page.description.clone(),
             feed_url: format!("{page_url}/{FEED_SEGMENT}"),
             page_url,
             language: code.clone(),

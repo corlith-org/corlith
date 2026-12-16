@@ -120,7 +120,7 @@ impl KernelSharedProps {
     /// The shared props of a page of `component` (when known).
     async fn build(&self, parts: &Parts, component: Option<&str>) -> Result<Map<String, Value>> {
         let principal = principal::resolve(&self.ctx, parts).await?;
-        let site = self.ctx.site().await?;
+        let site = self.ctx.site_shown().await?;
         let mut core = Map::new();
         core.insert("site".to_owned(), json!({ "name": site.name }));
         core.insert("menu".to_owned(), json!(self.ctx.menu.tree(&principal)));

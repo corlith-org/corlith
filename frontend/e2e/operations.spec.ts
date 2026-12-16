@@ -62,7 +62,7 @@ test.describe("jobs and caches", () => {
     await form.getByRole("combobox", { name: "Delete" }).selectOption("succeeded");
     await form.getByRole("spinbutton").fill("0");
     await confirm(page, "Delete the chosen jobs", "Delete…");
-    await expect(page.getByText(/Deleted \d+ succeeded job\(s\)\./)).toBeVisible();
+    await expect(page.getByText(/Deleted \d+ succeeded jobs?\./)).toBeVisible();
 
     await page.goto("/admin/audit");
     await page.getByRole("combobox", { name: "Change" }).selectOption("job.");

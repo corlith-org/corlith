@@ -10,6 +10,7 @@ import { PageHeader } from "../../../components/PageHeader";
 import { RecoveryCodes } from "../../../components/RecoveryCodes";
 import { SecondStepField } from "../../../components/SecondStepField";
 import { useAppForm, type SubmitMethod } from "../../../hooks/useAppForm";
+import { useT } from "../../../hooks/useMessages";
 import {
   ACCOUNT_RECOVERY_CODES_URL,
   ACCOUNT_TWO_STEP_CANCEL_URL,
@@ -37,6 +38,7 @@ interface StepUpFormProps {
  * code of it — (optionally behind a confirmation).
  */
 function StepUpForm({ id, heading, description, submitLabel, method, url, variant = "secondary", confirm, secondStep }: StepUpFormProps) {
+  const t = useT();
   const form = useAppForm<Required<PasswordPayload>>({ password: "", otp: "" });
   const [asking, setAsking] = useState(false);
   const send = () => {
@@ -61,7 +63,7 @@ function StepUpForm({ id, heading, description, submitLabel, method, url, varian
     <>
       <h2>{heading}</h2>
       <form className="form" aria-label={heading} onSubmit={onSubmit}>
-        <Field id={`${id}-password`} label="Your current password" description={description} errors={form.error("password")} required>
+        <Field id={`${id}-password`} label={t("admin-account-your-password")} description={description} errors={form.error("password")} required>
           {(control) => (
             <TextInput
               {...control}
@@ -112,31 +114,32 @@ function StepUpForm({ id, heading, description, submitLabel, method, url, varian
 
 /** The signed-in account's sign-in security: its authenticator app and recovery codes. */
 export default function AccountSecurity({ two_step, enrolment, recovery_codes }: AccountSecurityProps) {
+  const t = useT();
   const { enrolled, enrolled_at, recovery_codes_left, required, setup_in_progress } = two_step;
   return (
     <>
-      <PageHeader title="Sign-in security" description="Two-step sign-in asks for a code from an authenticator app as well as your password." />
+      <PageHeader title={t("admin-account-security-title")} description={t("admin-account-security-description")} />
       {recovery_codes !== null && <RecoveryCodes codes={recovery_codes} />}
-      <h2>Two-step sign-in</h2>
+      <h2>{t("admin-account-two-step")}</h2>
       <p>
-        Status: <Badge tone={enrolled ? "success" : "neutral"}>{enrolled ? "On" : "Off"}</Badge>
+        {t("admin-account-status")} <Badge tone={enrolled ? "success" : "neutral"}>{enrolled ? t("admin-account-on") : t("admin-account-off")}</Badge>
       </p>
       {enrolled && enrolled_at !== null && (
         <p>
-          Authenticator set up <Time value={enrolled_at} />. Recovery codes left: {recovery_codes_left}.
+          {t("admin-account-set-up")} <Time value={enrolled_at} />{t("admin-account-codes-left", { count: recovery_codes_left })}
         </p>
       )}
       {required && (
-        <Notice level="info" title="Required by your role">
-          One of your roles requires two-step sign-in, so you cannot do without it: you can replace your authenticator, not remove it.
+        <Notice level="info" title={t("admin-account-required-title")}>
+          {t("admin-account-required-message")}
         </Notice>
       )}
       {enrolment === null && !setup_in_progress ? (
         <StepUpForm
           id="begin"
-          heading={enrolled ? "Replace the authenticator" : "Set up an authenticator"}
-          description="Confirm it is you before a new authenticator is made. Any authenticator you have stays in force until the new one is confirmed."
-          submitLabel={enrolled ? "Replace authenticator" : "Set up authenticator"}
+          heading={enrolled ? t("admin-account-replace-heading") : t("admin-account-setup-heading")}
+          description={t("admin-account-begin-description")}
+          submitLabel={enrolled ? t("admin-account-replace") : t("admin-account-setup")}
           method="post"
           url={ACCOUNT_TWO_STEP_URL}
           variant="primary"
@@ -146,7 +149,7 @@ export default function AccountSecurity({ two_step, enrolment, recovery_codes }:
         <EnrolmentPanel
           enrolment={enrolment}
           action={ACCOUNT_TWO_STEP_CONFIRM_URL}
-          submitLabel="Turn on"
+          submitLabel={t("admin-account-turn-on")}
           askPassword
           actions={
             <Button
@@ -154,7 +157,7 @@ export default function AccountSecurity({ two_step, enrolment, recovery_codes }:
                 router.post(ACCOUNT_TWO_STEP_CANCEL_URL);
               }}
             >
-              Cancel setup
+              {t("admin-account-cancel-setup")}
             </Button>
           }
         />
@@ -163,26 +166,26 @@ export default function AccountSecurity({ two_step, enrolment, recovery_codes }:
         <>
           <StepUpForm
             id="codes"
-            heading="Make new recovery codes"
-            description="The codes you have now stop working."
-            submitLabel="Make new codes"
+            heading={t("admin-account-codes-heading")}
+            description={t("admin-account-codes-description")}
+            submitLabel={t("admin-account-codes-submit")}
             method="post"
             url={ACCOUNT_RECOVERY_CODES_URL}
-            confirm={{ title: "Make new recovery codes?", message: "The recovery codes you have now stop working at once." }}
+            confirm={{ title: t("admin-account-codes-confirm-title"), message: t("admin-account-codes-confirm-message") }}
             secondStep
           />
           {!required && (
             <StepUpForm
               id="remove"
-              heading="Remove the authenticator"
-              description="Sign-in goes back to the password alone."
-              submitLabel="Remove authenticator"
+              heading={t("admin-account-remove-heading")}
+              description={t("admin-account-remove-description")}
+              submitLabel={t("admin-account-remove")}
               method="delete"
               url={ACCOUNT_TWO_STEP_URL}
               variant="danger"
               confirm={{
-                title: "Remove the authenticator?",
-                message: "Signing in will need only your password, and your recovery codes stop working.",
+                title: t("admin-account-remove-confirm-title"),
+                message: t("admin-account-remove-confirm-message"),
               }}
               secondStep
             />

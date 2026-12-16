@@ -1,14 +1,14 @@
 //! Storage helpers shared by the services in this crate.
 
 use chrono::{DateTime, Utc};
-use corlith_core::Error;
+use corlith_core::{Error, Message};
 use corlith_db::{Timestamp, unique_violation};
 
 /// A unique constraint that should surface as a form-field error.
 pub(crate) struct UniqueField {
     pub constraint: &'static str,
     pub field: &'static str,
-    pub message: &'static str,
+    pub message: Message,
 }
 
 /// Turn a unique violation on one of `fields` into a validation error on that field; any
@@ -18,7 +18,7 @@ pub(crate) fn map_unique(error: Error, fields: &[UniqueField]) -> Error {
     if let Some(constraint) = unique_violation(&error)
         && let Some(field) = fields.iter().find(|f| f.constraint == constraint)
     {
-        return Error::invalid(field.field, field.message);
+        return Error::invalid(field.field, field.message.clone());
     }
     error
 }
@@ -48,7 +48,7 @@ mod tests {
         let fields = [UniqueField {
             constraint: "users_email_key",
             field: "email",
-            message: "is already in use",
+            message: corlith_core::msg!("auth-already-in-use"),
         }];
         let mapped = map_unique(Error::conflict("users_email_key already exists"), &fields);
         assert!(matches!(&mapped, Error::Validation(e) if e.get("email") == ["is already in use"]));

@@ -4,7 +4,7 @@
 //! The descriptions state each permission's real reach, configuration import and export
 //! included (see `corlith_kernel::config_transfer` for which namespace each one owns).
 
-use corlith_core::Permission;
+use corlith_core::{Permission, msg};
 
 use crate::PROVIDER;
 
@@ -30,61 +30,54 @@ pub fn declared() -> Vec<Permission> {
         Permission::new(
             PROVIDER,
             STRUCTURE_ADMINISTER,
-            "Administer content structure",
+            msg!("admin-permission-structure-administer"),
         )
-        .description(
-            "Create, change, rename and delete bundles and their fields — which deletes the \
-             values of removed fields and the grants of deleted bundles — also through \
-             configuration import and export (`bundle.*`).",
-        )
+        .description(msg!("admin-permission-structure-administer-description"))
         .restricted(),
-        Permission::new(PROVIDER, CONFIG_ADMINISTER, "Administer site configuration")
-            .description(
-                "Change the site name and front page, and use configuration export and \
-                 import (`system.site`). Content structure and plugin settings in an archive \
-                 also need their own permissions.",
-            )
-            .restricted(),
+        Permission::new(
+            PROVIDER,
+            CONFIG_ADMINISTER,
+            msg!("admin-permission-config-administer"),
+        )
+        .description(msg!("admin-permission-config-administer-description"))
+        .restricted(),
         Permission::new(
             PROVIDER,
             ASSISTANT_USE,
-            "Use the plugin-authoring assistant",
+            msg!("admin-permission-assistant-use"),
         )
-        .description("Send instructions to the configured AI model provider (incurs cost).")
+        .description(msg!("admin-permission-assistant-use-description"))
         .restricted(),
-        Permission::new(PROVIDER, PLUGIN_ADMINISTER, "Administer plugins")
-            .description(
-                "Install, enable (granting capabilities), disable and uninstall plugins, and \
-                 change plugin settings — including secrets such as API tokens — also through \
-                 configuration import and export (`plugin.*`).",
-            )
-            .restricted(),
-        Permission::new(PROVIDER, JOBS_ADMINISTER, "Administer background jobs")
-            .description(
-                "See every queued, running and finished background job (its type, queue, \
-                 attempts, error and summary — never its payload), retry, cancel and delete \
-                 jobs, and see the schedules. Jobs send email and run maintenance, so this \
-                 reaches everything they do.",
-            )
-            .restricted(),
-        Permission::new(PROVIDER, CACHE_ADMINISTER, "Administer the cache")
-            .description(
-                "See what the cache holds and clear every cache on every instance: the \
-                 site is slower until it warms up again.",
-            )
-            .restricted(),
-        Permission::new(PROVIDER, MAIL_ADMINISTER, "Administer outbound mail")
-            .description(
-                "See how mail is sent and the state of the mail queue, and stop or allow mail to \
-                 an address (the suppression list). Mail carries account links, so this \
-                 reaches every address the site writes to.",
-            )
-            .restricted(),
-        Permission::new(PROVIDER, AUDIT_VIEW, "View the audit log")
-            .description(
-                "Read every recorded change of accounts, credentials, roles, permissions and \
-                 configuration: who made it, from where, and what changed.",
-            )
+        Permission::new(
+            PROVIDER,
+            PLUGIN_ADMINISTER,
+            msg!("admin-permission-plugin-administer"),
+        )
+        .description(msg!("admin-permission-plugin-administer-description"))
+        .restricted(),
+        Permission::new(
+            PROVIDER,
+            JOBS_ADMINISTER,
+            msg!("admin-permission-jobs-administer"),
+        )
+        .description(msg!("admin-permission-jobs-administer-description"))
+        .restricted(),
+        Permission::new(
+            PROVIDER,
+            CACHE_ADMINISTER,
+            msg!("admin-permission-cache-administer"),
+        )
+        .description(msg!("admin-permission-cache-administer-description"))
+        .restricted(),
+        Permission::new(
+            PROVIDER,
+            MAIL_ADMINISTER,
+            msg!("admin-permission-mail-administer"),
+        )
+        .description(msg!("admin-permission-mail-administer-description"))
+        .restricted(),
+        Permission::new(PROVIDER, AUDIT_VIEW, msg!("admin-permission-audit-view"))
+            .description(msg!("admin-permission-audit-view-description"))
             .restricted(),
     ]
 }

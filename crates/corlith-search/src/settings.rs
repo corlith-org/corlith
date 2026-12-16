@@ -12,7 +12,7 @@
 
 use std::collections::BTreeMap;
 
-use corlith_core::{MachineName, ValidationErrors};
+use corlith_core::{MachineName, ValidationErrors, msg};
 use serde::{Deserialize, Serialize};
 
 /// The configuration document.
@@ -103,32 +103,35 @@ impl SearchSettings {
     pub fn problems(&self) -> ValidationErrors {
         let mut errors = ValidationErrors::new();
         if !(1..=MAX_PAGE_SIZE).contains(&self.page_size) {
-            errors.add("page_size", format!("must be 1 to {MAX_PAGE_SIZE}"));
+            errors.add("page_size", msg!("search-page-size", max = MAX_PAGE_SIZE));
         }
         if self.fields.len() > MAX_BUNDLES {
-            errors.add("fields", format!("at most {MAX_BUNDLES} content types"));
+            errors.add("fields", msg!("search-types-count", max = MAX_BUNDLES));
         }
         if self.excluded.len() > MAX_BUNDLES {
-            errors.add("excluded", format!("at most {MAX_BUNDLES} content types"));
+            errors.add("excluded", msg!("search-types-count", max = MAX_BUNDLES));
         }
         for (key, fields) in &self.fields {
             let at = format!("fields.{key}");
             if parse_key(key).is_none() {
                 errors.add(
                     at.clone(),
-                    format!(
-                        "must name a content type as `<{}>.<bundle>`",
-                        SEARCHED_TYPES.join(" or ")
+                    msg!(
+                        "search-key-form",
+                        pattern = format!("<{}>.<bundle>", SEARCHED_TYPES.join(" or "))
                     ),
                 );
             }
             if fields.len() > MAX_FIELDS {
-                errors.add(at.clone(), format!("at most {MAX_FIELDS} fields"));
+                errors.add(at.clone(), msg!("search-fields-count", max = MAX_FIELDS));
             }
             let mut seen = Vec::new();
             for field in fields {
                 if seen.contains(&field) {
-                    errors.add(at.clone(), format!("names `{field}` twice"));
+                    errors.add(
+                        at.clone(),
+                        msg!("search-field-twice", field = field.as_str()),
+                    );
                 }
                 seen.push(field);
             }
@@ -137,7 +140,7 @@ impl SearchSettings {
             if parse_key(key).is_none() {
                 errors.add(
                     format!("excluded.{index}"),
-                    "must name a content type as `<type>.<bundle>`",
+                    msg!("search-key-form", pattern = "<type>.<bundle>"),
                 );
             }
         }
@@ -157,7 +160,7 @@ impl SearchSettings {
             let at = format!("fields.{key}");
             let Some(bundle) = find(key) else {
                 if parse_key(key).is_some() {
-                    errors.add(at, "names no content type of this site");
+                    errors.add(at, msg!("search-no-such-type"));
                 }
                 continue;
             };
@@ -168,14 +171,19 @@ impl SearchSettings {
                     .find(|(name, _)| name == field.as_str())
                 {
                     None => {
-                        errors.add(at.clone(), format!("`{field}` is not a field of it"));
+                        errors.add(
+                            at.clone(),
+                            msg!("search-not-a-field", field = field.as_str()),
+                        );
                     }
                     Some((_, field_type)) if !TEXT_TYPES.contains(&field_type.as_str()) => {
                         errors.add(
                             at.clone(),
-                            format!(
-                                "`{field}` holds no text ({field_type}); text fields are {}",
-                                TEXT_TYPES.join(", ")
+                            msg!(
+                                "search-no-text",
+                                field = field.as_str(),
+                                field_type = field_type.as_str(),
+                                text_types = TEXT_TYPES.join(", ")
                             ),
                         );
                     }
@@ -185,10 +193,7 @@ impl SearchSettings {
         }
         for (index, key) in self.excluded.iter().enumerate() {
             if parse_key(key).is_some() && find(key).is_none() {
-                errors.add(
-                    format!("excluded.{index}"),
-                    "names no content type of this site",
-                );
+                errors.add(format!("excluded.{index}"), msg!("search-no-such-type"));
             }
         }
         errors

@@ -1,9 +1,11 @@
 import { useState } from "react";
 import { useListKeys } from "../hooks/useListKeys";
+import { useT } from "../hooks/useMessages";
 import { moveItem, removeItem, replaceItem } from "../lib/array";
 import { errorList } from "../lib/errors";
 import { newField, ON_DELETE_OPTIONS, settingsKind, type EditableField } from "../lib/field-settings";
 import { MACHINE_NAME_PATTERN, toMachineName } from "../lib/format";
+import { messageId } from "../lib/messages";
 import type { FieldTypeOption, ValidationErrors } from "../types/contract";
 import type { JsonValue } from "../types/json";
 import { Button } from "./Button";
@@ -14,9 +16,9 @@ import { ReorderControls } from "./ReorderControls";
 type CardinalityMode = "single" | "limited" | "unlimited";
 
 const CARDINALITY_OPTIONS = [
-  { value: "single", label: "Single value" },
-  { value: "limited", label: "Limited number of values" },
-  { value: "unlimited", label: "Unlimited" },
+  { value: "single", label: messageId("admin-structure-cardinality-single") },
+  { value: "limited", label: messageId("admin-structure-cardinality-limited") },
+  { value: "unlimited", label: messageId("admin-structure-cardinality-unlimited") },
 ];
 
 function cardinalityMode(cardinality: number | null): CardinalityMode {
@@ -40,6 +42,7 @@ interface SettingsEditorProps {
 
 /** Per-type settings: max length, min/max, allowed values, reference target, or raw JSON. */
 function SettingsEditor({ field, id, onChange, errors }: SettingsEditorProps) {
+  const t = useT();
   const s = field.settings;
   const set = (key: string, value: JsonValue) => {
     onChange({ ...s, [key]: value });
@@ -50,7 +53,7 @@ function SettingsEditor({ field, id, onChange, errors }: SettingsEditorProps) {
   }
   if (kind === "json") {
     return (
-      <Field id={`${id}-settings`} label="Settings (JSON object)" errors={errors}>
+      <Field id={`${id}-settings`} label={t("admin-structure-settings-json")} errors={errors}>
         {(control) => (
           <JsonInput
             {...control}
@@ -83,20 +86,20 @@ function SettingsEditor({ field, id, onChange, errors }: SettingsEditorProps) {
   let body;
   switch (field.field_type) {
     case "text":
-      body = numberField("max_length", "Maximum length", true);
+      body = numberField("max_length", t("admin-structure-max-length"), true);
       break;
     case "integer":
     case "decimal":
       body = (
         <>
-          {numberField("min", "Minimum", field.field_type === "integer")}
-          {numberField("max", "Maximum", field.field_type === "integer")}
+          {numberField("min", t("admin-structure-minimum"), field.field_type === "integer")}
+          {numberField("max", t("admin-structure-maximum"), field.field_type === "integer")}
         </>
       );
       break;
     case "list":
       body = (
-        <Field id={`${id}-allowed_values`} label="Allowed values" description="One value per line." required>
+        <Field id={`${id}-allowed_values`} label={t("admin-structure-allowed-values")} description={t("admin-structure-allowed-values-help")} required>
           {(control) => (
             <TextArea
               {...control}
@@ -115,8 +118,8 @@ function SettingsEditor({ field, id, onChange, errors }: SettingsEditorProps) {
         <>
           <Field
             id={`${id}-allowed_types`}
-            label="Allowed types"
-            description="One media type per line, such as image/png; leave empty for the site's list."
+            label={t("admin-structure-allowed-types")}
+            description={t("admin-structure-allowed-types-help")}
           >
             {(control) => (
               <TextArea
@@ -128,14 +131,14 @@ function SettingsEditor({ field, id, onChange, errors }: SettingsEditorProps) {
               />
             )}
           </Field>
-          {numberField("max_size", "Maximum size (bytes)", true)}
+          {numberField("max_size", t("admin-structure-max-size"), true)}
           {field.field_type === "image" && (
             <>
-              {numberField("max_width", "Maximum width (pixels)", true)}
-              {numberField("max_height", "Maximum height (pixels)", true)}
+              {numberField("max_width", t("admin-structure-max-width"), true)}
+              {numberField("max_height", t("admin-structure-max-height"), true)}
               <CheckboxField
                 id={`${id}-alt_required`}
-                label="Alternative text is required"
+                label={t("admin-structure-alt-required")}
                 checked={s.alt_required !== false}
                 onCheckedChange={(checked) => {
                   set("alt_required", checked);
@@ -149,7 +152,7 @@ function SettingsEditor({ field, id, onChange, errors }: SettingsEditorProps) {
     default:
       body = (
         <>
-          <Field id={`${id}-target_type`} label="Target entity type" required>
+          <Field id={`${id}-target_type`} label={t("admin-structure-target-type")} required>
             {(control) => (
               <TextInput
                 {...control}
@@ -161,7 +164,7 @@ function SettingsEditor({ field, id, onChange, errors }: SettingsEditorProps) {
               />
             )}
           </Field>
-          <Field id={`${id}-target_bundles`} label="Target bundles" description="Comma-separated; leave empty for any.">
+          <Field id={`${id}-target_bundles`} label={t("admin-structure-target-bundles")} description={t("admin-structure-target-bundles-help")}>
             {(control) => (
               <TextInput
                 {...control}
@@ -174,14 +177,14 @@ function SettingsEditor({ field, id, onChange, errors }: SettingsEditorProps) {
           </Field>
           <Field
             id={`${id}-on_delete`}
-            label="When the referenced item is deleted"
-            description="Deleting is refused, the reference is removed (a new revision), or this item is deleted with it."
+            label={t("admin-structure-on-delete")}
+            description={t("admin-structure-on-delete-help")}
           >
             {(control) => (
               <Select
                 {...control}
                 value={str(s.on_delete) || "restrict"}
-                options={ON_DELETE_OPTIONS}
+                options={ON_DELETE_OPTIONS.map((option) => ({ value: option.value, label: t(option.label) }))}
                 onValueChange={(value) => {
                   set("on_delete", value);
                 }}
@@ -209,6 +212,7 @@ export interface FieldDefinitionEditorProps {
 
 /** Inline editor for a bundle's ordered field definitions. */
 export function FieldDefinitionEditor({ fields, onChange, fieldTypes, errors }: FieldDefinitionEditorProps) {
+  const t = useT();
   const list = useListKeys(fields.length);
   // Fields added in this session: their machine name is editable (existing names are fixed,
   // since renaming would orphan stored values).
@@ -222,22 +226,22 @@ export function FieldDefinitionEditor({ fields, onChange, fieldTypes, errors }: 
   };
   return (
     <div className="field-editor">
-      {fields.length === 0 && <p className="empty-state">This bundle has no fields yet.</p>}
+      {fields.length === 0 && <p className="empty-state">{t("admin-structure-no-fields")}</p>}
       <ol className="field-editor__list">
         {fields.map((field, index) => {
           const key = list.keys[index] ?? String(index);
           const isNew = added.has(key);
           const id = `def-${String(index)}`;
           const at = (property: string) => errorList(errors, `fields.${String(index)}.${property}`);
-          const itemLabel = `field ${field.label || String(index + 1)}`;
+          const itemLabel = t("admin-structure-field-item", { name: field.label || String(index + 1) });
           const mode = cardinalityMode(field.cardinality);
           return (
             <li key={key} className="field-editor__item">
               <fieldset className="card">
-                <legend>{field.label || "New field"}</legend>
+                <legend>{field.label || t("admin-structure-new-field")}</legend>
                 <FieldErrors id={undefined} errors={errorList(errors, `fields.${String(index)}`)} />
                 <div className="grid">
-                  <Field id={`${id}-label`} label="Label" errors={at("label")} required>
+                  <Field id={`${id}-label`} label={t("admin-structure-label")} errors={at("label")} required>
                     {(control) => (
                       <TextInput
                         {...control}
@@ -251,10 +255,10 @@ export function FieldDefinitionEditor({ fields, onChange, fieldTypes, errors }: 
                   </Field>
                   <Field
                     id={`${id}-name`}
-                    label="Machine name"
+                    label={t("admin-structure-machine-name")}
                     errors={at("name")}
                     required
-                    description={isNew ? "Lowercase letters, digits and underscores." : "Cannot be changed."}
+                    description={isNew ? t("admin-structure-machine-name-new") : t("admin-structure-machine-name-fixed")}
                   >
                     {(control) => (
                       <TextInput
@@ -269,7 +273,7 @@ export function FieldDefinitionEditor({ fields, onChange, fieldTypes, errors }: 
                       />
                     )}
                   </Field>
-                  <Field id={`${id}-type`} label="Type" errors={at("field_type")} required>
+                  <Field id={`${id}-type`} label={t("common-type")} errors={at("field_type")} required>
                     {(control) => (
                       <Select
                         {...control}
@@ -281,12 +285,12 @@ export function FieldDefinitionEditor({ fields, onChange, fieldTypes, errors }: 
                       />
                     )}
                   </Field>
-                  <Field id={`${id}-cardinality`} label="Number of values" errors={at("cardinality")}>
+                  <Field id={`${id}-cardinality`} label={t("admin-structure-cardinality")} errors={at("cardinality")}>
                     {(control) => (
                       <Select
                         {...control}
                         value={mode}
-                        options={CARDINALITY_OPTIONS}
+                        options={CARDINALITY_OPTIONS.map((option) => ({ value: option.value, label: t(option.label) }))}
                         onValueChange={(next) => {
                           update(index, { cardinality: next === "single" ? 1 : next === "unlimited" ? null : 2 });
                         }}
@@ -294,7 +298,7 @@ export function FieldDefinitionEditor({ fields, onChange, fieldTypes, errors }: 
                     )}
                   </Field>
                   {mode === "limited" && (
-                    <Field id={`${id}-limit`} label="Maximum number of values" required>
+                    <Field id={`${id}-limit`} label={t("admin-structure-cardinality-limit")} required>
                       {(control) => (
                         <NumberInput
                           {...control}
@@ -309,7 +313,7 @@ export function FieldDefinitionEditor({ fields, onChange, fieldTypes, errors }: 
                     </Field>
                   )}
                 </div>
-                <Field id={`${id}-description`} label="Help text" errors={at("description")}>
+                <Field id={`${id}-description`} label={t("admin-structure-help-text")} errors={at("description")}>
                   {(control) => (
                     <TextInput
                       {...control}
@@ -322,7 +326,7 @@ export function FieldDefinitionEditor({ fields, onChange, fieldTypes, errors }: 
                 </Field>
                 <CheckboxField
                   id={`${id}-required`}
-                  label="Required"
+                  label={t("common-required")}
                   errors={at("required")}
                   checked={field.required}
                   onCheckedChange={(required) => {
@@ -331,8 +335,8 @@ export function FieldDefinitionEditor({ fields, onChange, fieldTypes, errors }: 
                 />
                 <CheckboxField
                   id={`${id}-per_language`}
-                  label="Translated per language"
-                  description="Each translation has its own value. Otherwise one value is shared by every language and changed on the original only."
+                  label={t("admin-structure-per-language")}
+                  description={t("admin-structure-per-language-help")}
                   errors={at("per_language")}
                   checked={field.per_language === true}
                   onCheckedChange={(per_language) => {
@@ -363,8 +367,8 @@ export function FieldDefinitionEditor({ fields, onChange, fieldTypes, errors }: 
                     isNew
                       ? undefined
                       : {
-                          title: `Remove the ${field.label} field?`,
-                          message: "When you save, its values are deleted from every item of this bundle.",
+                          title: t("admin-structure-remove-title", { label: field.label }),
+                          message: t("admin-structure-remove-message"),
                         }
                   }
                 />
@@ -380,7 +384,7 @@ export function FieldDefinitionEditor({ fields, onChange, fieldTypes, errors }: 
           onChange([...fields, newField()]);
         }}
       >
-        Add field
+        {t("admin-structure-add-field")}
       </Button>
     </div>
   );

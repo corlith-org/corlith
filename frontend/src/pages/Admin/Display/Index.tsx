@@ -8,6 +8,7 @@ import { Field } from "../../../components/Field";
 import { Select, TextInput } from "../../../components/inputs";
 import { PageHeader } from "../../../components/PageHeader";
 import { useAppForm } from "../../../hooks/useAppForm";
+import { useT } from "../../../hooks/useMessages";
 import { humanize, toMachineName } from "../../../lib/format";
 import { entryFormUrl, presentationUrl, structureUrl } from "../../../lib/routes";
 import type { DisplayDocumentRef, DisplayIndexProps } from "../../../types/contract";
@@ -18,6 +19,7 @@ type Kind = "presentation" | "entry_form";
 
 /** Add a presentation or an entry form: a label, its machine name, then the editor. */
 function AddDocument({ entityType, bundle }: { entityType: string; bundle: string }) {
+  const t = useT();
   const form = useAppForm<{ kind: Kind; label: string; name: string }>({ kind: "presentation", label: "", name: "" });
   const url = (data: { kind: Kind; name: string }) =>
     data.kind === "presentation" ? presentationUrl(entityType, bundle, data.name) : entryFormUrl(entityType, bundle, data.name);
@@ -27,15 +29,15 @@ function AddDocument({ entityType, bundle }: { entityType: string; bundle: strin
     form.submit("put", url({ kind: form.data.kind, name: form.data.name.trim() === "" ? toMachineName(form.data.label) : form.data.name.trim() }));
   };
   return (
-    <form className="filters" aria-label="Add a presentation or entry form" onSubmit={onSubmit}>
-      <Field id="document-kind" label="Kind">
+    <form className="filters" aria-label={t("admin-display-add-label")} onSubmit={onSubmit}>
+      <Field id="document-kind" label={t("admin-display-kind")}>
         {(control) => (
           <Select
             {...control}
             value={form.data.kind}
             options={[
-              { value: "presentation", label: "Presentation (how items are shown)" },
-              { value: "entry_form", label: "Entry form (how items are edited)" },
+              { value: "presentation", label: t("admin-display-kind-presentation") },
+              { value: "entry_form", label: t("admin-display-kind-entry-form") },
             ]}
             onValueChange={(kind) => {
               form.set("kind", kind === "entry_form" ? "entry_form" : "presentation");
@@ -43,7 +45,7 @@ function AddDocument({ entityType, bundle }: { entityType: string; bundle: strin
           />
         )}
       </Field>
-      <Field id="document-label" label="Name shown" errors={form.error("label")} required>
+      <Field id="document-label" label={t("admin-display-name-shown")} errors={form.error("label")} required>
         {(control) => (
           <TextInput
             {...control}
@@ -56,8 +58,8 @@ function AddDocument({ entityType, bundle }: { entityType: string; bundle: strin
       </Field>
       <Field
         id="document-name"
-        label="Machine name"
-        description="Lower case letters, digits and underscores; derived from the name when empty."
+        label={t("admin-display-machine-name")}
+        description={t("admin-display-machine-name-help")}
         errors={form.error("name")}
       >
         {(control) => (
@@ -72,7 +74,7 @@ function AddDocument({ entityType, bundle }: { entityType: string; bundle: strin
       </Field>
       <div className="filters__actions">
         <Button type="submit" variant="primary" disabled={form.processing || form.data.label.trim() === ""}>
-          Add
+          {t("common-add")}
         </Button>
       </div>
     </form>
@@ -81,39 +83,47 @@ function AddDocument({ entityType, bundle }: { entityType: string; bundle: strin
 
 /** A content type's presentations (how its items are shown) and entry forms (how they are edited). */
 export default function DisplayIndex({ bundle, presentations, entry_forms, max_documents }: DisplayIndexProps) {
+  const t = useT();
   const table = (kind: Kind, rows: DisplayDocumentRef[]) => {
     const url = (name: string) => (kind === "presentation" ? presentationUrl(bundle.entity_type, bundle.name, name) : entryFormUrl(bundle.entity_type, bundle.name, name));
-    const noun = kind === "presentation" ? "presentation" : "entry form";
     return (
       <DataTable<DisplayDocumentRef>
-        caption={kind === "presentation" ? "Presentations" : "Entry forms"}
+        caption={kind === "presentation" ? t("admin-display-presentations") : t("admin-display-entry-forms")}
         rows={rows}
         rowKey={(row) => row.name}
-        empty="None."
+        empty={t("admin-display-none-empty")}
         columns={[
-          { key: "name", header: "Name", rowHeader: true, render: (row) => <Link href={url(row.name)}>{humanize(row.name)}</Link> },
-          { key: "machine", header: "Machine name", render: (row) => <code>{row.name}</code> },
+          { key: "name", header: t("admin-display-name"), rowHeader: true, render: (row) => <Link href={url(row.name)}>{humanize(row.name)}</Link> },
+          { key: "machine", header: t("admin-display-machine-name"), render: (row) => <code>{row.name}</code> },
           {
             key: "state",
-            header: "State",
+            header: t("admin-display-state"),
             render: (row) =>
               BUILT_IN.includes(row.name) ? (
-                row.customised ? <Badge tone="info">Built in, changed</Badge> : <Badge>Built in, default</Badge>
+                row.customised ? <Badge tone="info">{t("admin-display-built-in-changed")}</Badge> : <Badge>{t("admin-display-built-in-default")}</Badge>
               ) : (
-                <Badge tone="info">Custom</Badge>
+                <Badge tone="info">{t("admin-display-custom")}</Badge>
               ),
           },
           {
             key: "actions",
-            header: <span className="visually-hidden">Actions</span>,
+            header: <span className="visually-hidden">{t("common-actions")}</span>,
             className: "table__actions",
             render: (row) =>
               row.customised ? (
                 <ConfirmAction
-                  label={BUILT_IN.includes(row.name) ? "Reset" : "Delete"}
-                  ariaLabel={`${BUILT_IN.includes(row.name) ? "Reset" : "Delete"} the ${noun} ${humanize(row.name)}`}
-                  title={BUILT_IN.includes(row.name) ? `Reset the ${noun} ${humanize(row.name)}?` : `Delete the ${noun} ${humanize(row.name)}?`}
-                  message={BUILT_IN.includes(row.name) ? "It goes back to showing every field with its default." : "It is deleted for good."}
+                  label={BUILT_IN.includes(row.name) ? t("admin-display-reset") : t("common-delete")}
+                  ariaLabel={
+                    BUILT_IN.includes(row.name)
+                      ? t("admin-display-reset-aria", { kind, name: humanize(row.name) })
+                      : t("admin-display-delete-aria", { kind, name: humanize(row.name) })
+                  }
+                  title={
+                    BUILT_IN.includes(row.name)
+                      ? t("admin-display-reset-title", { kind, name: humanize(row.name) })
+                      : t("admin-display-delete-title", { kind, name: humanize(row.name) })
+                  }
+                  message={BUILT_IN.includes(row.name) ? t("admin-display-reset-message") : t("admin-display-delete-message")}
                   onConfirm={() => {
                     router.delete(url(row.name), { preserveScroll: true });
                   }}
@@ -127,15 +137,15 @@ export default function DisplayIndex({ bundle, presentations, entry_forms, max_d
   return (
     <>
       <PageHeader
-        title={`Display of ${bundle.label}`}
-        description={`How items of this content type are shown and edited (up to ${String(max_documents)} of each).`}
-        actions={<Link href={structureUrl(bundle.entity_type, bundle.name, "edit")}>Fields</Link>}
+        title={t("admin-display-title", { label: bundle.label })}
+        description={t("admin-display-description", { max: max_documents })}
+        actions={<Link href={structureUrl(bundle.entity_type, bundle.name, "edit")}>{t("admin-display-fields")}</Link>}
       />
-      <h2>Presentations</h2>
+      <h2>{t("admin-display-presentations")}</h2>
       {table("presentation", presentations)}
-      <h2>Entry forms</h2>
+      <h2>{t("admin-display-entry-forms")}</h2>
       {table("entry_form", entry_forms)}
-      <h2>Add one</h2>
+      <h2>{t("admin-display-add-one")}</h2>
       <AddDocument entityType={bundle.entity_type} bundle={bundle.name} />
     </>
   );

@@ -5,15 +5,16 @@
 //! |---|---|
 //! | `entity.validate` | claims the referenced temporary files (those of `file`/`image` fields and those held inside structured values, such as a composition's image and file parts) for the save (not for a draft, `"draft": true`, which saves nothing; their garbage-collection grace period restarts, so collection cannot delete them before `entity.saved` records the references); every referenced file exists; a file not already referenced by this entity must be one the *writer* may use ([`Writer`]), so nobody can attach — and so publish — someone else's upload; type, size and dimensions are within the field's settings |
 //! | `entity.saved` | records which fields reference which files ([`FileStore::sync_references`]): referenced files become permanent, files that lost their last reference temporary |
+//! | `entity.pending_saved` | the same, for an entity with a pending version: the files of its row and of its pending version (`entity.saved` leaves such an entity to it) |
 //! | `entity.deleted` | removes the entity's references the same way |
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use corlith_core::hooks::{HookHandler, handler_fn};
-use corlith_core::{HookBus, MachineName, Result};
+use corlith_core::{HookBus, MachineName, Result, Text, msg};
 use corlith_entity::hooks::EntityHook;
-use corlith_entity::{Bundle, BundleStore, FieldTypeRegistry};
+use corlith_entity::{Bundle, BundleStore, FieldTypeRegistry, HOOK_PENDING_SAVED};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -136,19 +137,19 @@ fn check(
     writer: Writer,
     owner: Option<Uuid>,
     already_referenced: bool,
-) -> Vec<String> {
+) -> Vec<Text> {
     let Some(file) = file else {
-        return vec!["references a file that does not exist".to_owned()];
+        return vec![msg!("media-reference-missing").into()];
     };
     let mut problems = Vec::new();
     if !already_referenced && !may_newly_reference(writer, file, owner) {
-        problems.push("references a file that belongs to someone else".to_owned());
+        problems.push(msg!("media-reference-not-yours").into());
     }
     if !settings.allows(&file.mime, image) {
-        problems.push(format!("does not accept files of type {}", file.mime));
+        problems.push(msg!("media-reference-type", mime = file.mime.as_str()).into());
     }
     if let Some(max) = settings.max_size.filter(|max| file.size > *max) {
-        problems.push(format!("accepts files of at most {max} bytes"));
+        problems.push(msg!("media-reference-size", max = max).into());
     }
     if image {
         let too_wide = settings
@@ -160,7 +161,7 @@ fn check(
             .zip(file.height)
             .is_some_and(|(max, h)| h > max);
         if too_wide || too_tall {
-            problems.push("the image is larger than this field allows".to_owned());
+            problems.push(msg!("media-reference-dimensions").into());
         }
     }
     problems
@@ -229,6 +230,8 @@ async fn validate(
         let already = before.contains(&(reference.field.clone(), reference.id))
             && file.is_some_and(|f| f.status == FileStatus::Permanent);
         for problem in check(file, &settings, reference.image, writer, owner, already) {
+            // The reply is JSON text: written in the language of the saving request.
+            let problem = problem.current();
             let messages = errors
                 .entry(format!("fields.{}", reference.field))
                 .or_default();
@@ -240,18 +243,35 @@ async fn validate(
     Ok(json!({ "errors": errors }))
 }
 
+/// Record the files the saved entity (`payload`) uses: those of its row and, when it has one, of
+/// its pending version (`pending_version`, on [`HOOK_PENDING_SAVED`]): a file a version under
+/// review names is in use from that save until the version is promoted, replaced or gone
+/// (sixteenth review G3). A row save of an entity with a pending version is followed by that
+/// notification, which records both, so `entity.saved` leaves it alone.
 async fn saved(files: &FileStore, bundles: &BundleStore, payload: &Value) -> Result<()> {
     let (Some(entity_type), Some(id)) = (machine(&payload["entity_type"]), uuid(&payload["id"]))
     else {
         return Ok(());
     };
+    let pending = payload.get("pending_version");
+    if pending.is_none() && !payload["pending"].is_null() {
+        return Ok(());
+    }
     let Some(bundle) = bundle_of(bundles, payload).await? else {
         return Ok(());
     };
-    let uses: Vec<(MachineName, Uuid)> = references(&bundle, bundles.field_types(), payload)
+    let types = bundles.field_types();
+    let mut uses: Vec<(MachineName, Uuid)> = references(&bundle, types, payload)
         .into_iter()
         .map(|reference| (reference.field, reference.id))
         .collect();
+    if let Some(pending) = pending {
+        uses.extend(
+            references(&bundle, types, pending)
+                .into_iter()
+                .map(|reference| (reference.field, reference.id)),
+        );
+    }
     files.sync_references(&entity_type, id, &uses).await
 }
 
@@ -294,7 +314,8 @@ pub fn hook_handlers(
     });
     vec![
         (EntityHook::Validate.name(), validate),
-        (EntityHook::Saved.name(), saved),
+        (EntityHook::Saved.name(), Arc::clone(&saved)),
+        (HOOK_PENDING_SAVED, saved),
         (EntityHook::Deleted.name(), deleted),
     ]
 }

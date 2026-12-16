@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { useT } from "../hooks/useMessages";
 import { cx } from "../lib/cx";
 import { Button, type ButtonVariant } from "./Button";
 
@@ -10,13 +11,15 @@ export interface DialogProps {
   children: ReactNode;
   footer: ReactNode;
   className?: string;
+  /** Id of the element in `children` that explains the dialog, read out with its title. */
+  describedBy?: string;
 }
 
 /**
  * A modal built on the native `<dialog>`: the browser provides the focus trap, Escape to
  * close, the inert background and focus return.
  */
-export function Dialog({ open, title, onClose, children, footer, className }: DialogProps) {
+export function Dialog({ open, title, onClose, children, footer, className, describedBy }: DialogProps) {
   const ref = useRef<HTMLDialogElement>(null);
   const titleId = useId();
   useEffect(() => {
@@ -31,7 +34,7 @@ export function Dialog({ open, title, onClose, children, footer, className }: Di
     }
   }, [open]);
   return (
-    <dialog ref={ref} className={cx("dialog", className)} aria-labelledby={titleId} onClose={onClose}>
+    <dialog ref={ref} className={cx("dialog", className)} aria-labelledby={titleId} aria-describedby={describedBy} onClose={onClose}>
       <h2 id={titleId} className="dialog__title">
         {title}
       </h2>
@@ -53,6 +56,7 @@ export interface ConfirmDialogProps {
 
 /** Asks before a destructive action. Cancel comes first, so it receives initial focus. */
 export function ConfirmDialog({ open, title, message, confirmLabel, onConfirm, onCancel, tone = "danger" }: ConfirmDialogProps) {
+  const t = useT();
   return (
     <Dialog
       open={open}
@@ -60,7 +64,7 @@ export function ConfirmDialog({ open, title, message, confirmLabel, onConfirm, o
       onClose={onCancel}
       footer={
         <>
-          <Button onClick={onCancel}>Cancel</Button>
+          <Button onClick={onCancel}>{t("common-cancel")}</Button>
           <Button variant={tone} onClick={onConfirm}>
             {confirmLabel}
           </Button>

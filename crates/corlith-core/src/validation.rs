@@ -1,22 +1,25 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
+use corlith_i18n::Text;
 use serde::Serialize;
 
 /// Field-keyed validation messages.
 ///
-/// Keys are field paths (`title`, `fields.body`). The serialized form is the shape the
-/// frontend expects for form errors: `{ "field": ["message", ...] }`.
+/// Keys are field paths (`title`, `fields.body`). A message is a [`Text`]: a message of the
+/// interface catalogue ([`crate::msg!`]) or plain text. The serialized form is the shape the
+/// frontend expects for form errors, `{ "field": ["message", ...] }`, each message written in
+/// the language of the request being served.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 #[serde(transparent)]
-pub struct ValidationErrors(BTreeMap<String, Vec<String>>);
+pub struct ValidationErrors(BTreeMap<String, Vec<Text>>);
 
 impl ValidationErrors {
     pub fn new() -> Self {
         Self::default()
     }
 
-    pub fn add(&mut self, field: impl Into<String>, message: impl Into<String>) -> &mut Self {
+    pub fn add(&mut self, field: impl Into<String>, message: impl Into<Text>) -> &mut Self {
         self.0.entry(field.into()).or_default().push(message.into());
         self
     }
@@ -35,11 +38,11 @@ impl ValidationErrors {
         self.0.is_empty()
     }
 
-    pub fn get(&self, field: &str) -> &[String] {
+    pub fn get(&self, field: &str) -> &[Text] {
         self.0.get(field).map(Vec::as_slice).unwrap_or_default()
     }
 
-    pub fn iter(&self) -> impl Iterator<Item = (&str, &[String])> {
+    pub fn iter(&self) -> impl Iterator<Item = (&str, &[Text])> {
         self.0
             .iter()
             .map(|(field, messages)| (field.as_str(), messages.as_slice()))

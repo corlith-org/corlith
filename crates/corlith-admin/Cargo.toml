@@ -12,6 +12,7 @@ workspace = true
 
 [dependencies]
 corlith-core.workspace = true
+corlith-i18n.workspace = true
 corlith-entity.workspace = true
 corlith-auth.workspace = true
 corlith-http.workspace = true

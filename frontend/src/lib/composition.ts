@@ -5,6 +5,7 @@
  * elements built with `createElement`, and the DOM is read back as text plus those elements
  * only (anything else contributes its text). The server checks every value again on save.
  */
+import type { Translate } from "../hooks/useMessages";
 import type { CompositionValue, Mark, Part, PartKindName, Run } from "../types/contract";
 import type { JsonValue } from "../types/json";
 import { locateNode, removeNode, updateNode, type TreeNodeLike } from "./tree";
@@ -413,27 +414,27 @@ function unsafeInAddress(char: string): boolean {
 }
 
 /** Why `href` cannot be a link under `rules`, if it cannot (the server checks it again). */
-export function linkProblem(href: string, rules: { readonly schemes: readonly string[]; readonly relative: boolean }): string | null {
+export function linkProblem(href: string, rules: { readonly schemes: readonly string[]; readonly relative: boolean }, t: Translate): string | null {
   const text = href.trim();
   if (text === "" || text.length > 2048 || Array.from(text).some(unsafeInAddress)) {
-    return "Enter a valid address.";
+    return t("ui-link-invalid");
   }
   const lower = text.toLowerCase();
   for (const scheme of ["https", "http", "mailto"]) {
     if (lower.startsWith(`${scheme}:`)) {
       if (!rules.schemes.includes(scheme)) {
-        return `Links to ${scheme}: addresses are not allowed here.`;
+        return t("ui-link-scheme", { scheme });
       }
       if (scheme === "mailto") {
-        return /^mailto:[^/<>"]+@[^/<>"]+$/i.test(text) ? null : "Enter a valid email address.";
+        return /^mailto:[^/<>"]+@[^/<>"]+$/i.test(text) ? null : t("ui-link-invalid-email");
       }
-      return /^https?:\/\/[^/?#@:]+/i.test(text) ? null : "Enter a valid web address.";
+      return /^https?:\/\/[^/?#@:]+/i.test(text) ? null : t("ui-link-invalid-web");
     }
   }
   if (text.startsWith("/") && !text.startsWith("//")) {
-    return rules.relative ? null : "Links to pages of this site are not allowed here.";
+    return rules.relative ? null : t("ui-link-relative");
   }
-  return "Use a web address (https://…), an email address (mailto:…) or a path of this site (/…).";
+  return t("ui-link-unknown");
 }
 
 // ---------------------------------------------------------------------------------------

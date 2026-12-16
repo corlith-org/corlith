@@ -33,24 +33,28 @@ import type {
   RecoverPluginPayload,
   RemovePluginPayload,
 } from "../../../types/contract";
+import { useMessages, useT, type Translate } from "../../../hooks/useMessages";
+import { messageId } from "../../../lib/messages";
 
-/** What the upload form says (the themes page installs theme packages through it too). */
+/** What the upload form says, as message ids (the themes page installs theme packages through it too). */
 export interface UploadText {
   heading: string;
   label: string;
-  description: (limit: string) => string;
+  /** Takes `{ $limit }`. */
+  description: string;
 }
 
 const PLUGIN_UPLOAD: UploadText = {
-  heading: "Install a plugin",
-  label: "Plugin package",
-  description: (limit) => `A .tar.gz package containing plugin.toml, plugin.wasm and its signature, at most ${limit}.`,
+  heading: messageId("admin-plugins-install-heading"),
+  label: messageId("admin-plugins-package-label"),
+  description: messageId("admin-plugins-package-help"),
 };
 
 export function UploadForm({ maxBytes, text = PLUGIN_UPLOAD }: { maxBytes: number; text?: UploadText }) {
+  const t = useT();
   const form = useAppForm<{ package: File | null }>({ package: null });
   const [inputKey, setInputKey] = useState(0);
-  const tooLarge = tooLargeMessage(form.data.package, maxBytes);
+  const tooLarge = tooLargeMessage(form.data.package, maxBytes, t);
   const onSubmit = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (tooLarge !== null) {
@@ -66,11 +70,11 @@ export function UploadForm({ maxBytes, text = PLUGIN_UPLOAD }: { maxBytes: numbe
   };
   return (
     <form className="form card" onSubmit={onSubmit} aria-labelledby="upload-heading">
-      <h2 id="upload-heading">{text.heading}</h2>
+      <h2 id="upload-heading">{t(text.heading)}</h2>
       <Field
         id="package"
-        label={text.label}
-        description={text.description(formatBytes(maxBytes))}
+        label={t(text.label)}
+        description={t(text.description, { limit: formatBytes(maxBytes, t) })}
         errors={tooLarge === null ? form.error("package") : [tooLarge]}
         required
       >
@@ -89,21 +93,23 @@ export function UploadForm({ maxBytes, text = PLUGIN_UPLOAD }: { maxBytes: numbe
       </Field>
       <div className="form__actions">
         <Button type="submit" variant="primary" disabled={form.processing || form.data.package === null || tooLarge !== null}>
-          Upload
+          {t("admin-plugins-upload")}
         </Button>
       </div>
     </form>
   );
 }
 
-function requirementState(requirement: PluginRequirement): string {
+function requirementState(requirement: PluginRequirement, t: Translate): string {
   if (requirement.satisfied) {
-    return "met";
+    return t("admin-plugins-requirement-met");
   }
   if (requirement.installed === null) {
-    return "not installed";
+    return t("admin-plugins-requirement-missing");
   }
-  return requirement.enabled ? `${requirement.installed} installed, out of range` : `${requirement.installed} installed, not enabled`;
+  return requirement.enabled
+    ? t("admin-plugins-requirement-out-of-range", { version: requirement.installed })
+    : t("admin-plugins-requirement-not-enabled", { version: requirement.installed });
 }
 
 /** What the page returned after a request shows `id` waiting for: the review of its own
@@ -121,35 +127,45 @@ export function waitingReview(props: Record<string, unknown>, id: string): "plug
 }
 
 export function Versions({ plugin, onSwitch }: { plugin: PluginInfo; onSwitch: (action: "activate" | "rollback", version: string) => void }) {
+  const t = useT();
   if (plugin.versions.length < 2) {
     return null;
   }
   return (
     <section aria-labelledby={`plugin-${plugin.id}-versions`}>
-      <h3 id={`plugin-${plugin.id}-versions`}>Installed versions</h3>
+      <h3 id={`plugin-${plugin.id}-versions`}>{t("admin-plugins-versions")}</h3>
       <ul className="plugin__versions">
         {plugin.versions.map((version) => (
           <li key={version.version}>
-            <span className="plugin__version">{version.version}</span> {version.current && <Badge tone="success">Active</Badge>}{" "}
+            <span className="plugin__version">{version.version}</span> {version.current && <Badge tone="success">{t("admin-plugins-active")}</Badge>}{" "}
             {version.trust !== "trusted" && <TrustBadge trust={version.trust} />}{" "}
             {!version.current && version.removes.length === 0 && (
               <Button
                 onClick={() => {
                   onSwitch(version.previous ? "rollback" : "activate", version.version);
                 }}
-                aria-label={version.previous ? `Roll back ${plugin.name} to ${version.version}` : `Activate ${plugin.name} ${version.version}`}
+                aria-label={t(version.previous ? "admin-plugins-rollback-aria" : "admin-plugins-activate-aria", {
+                  name: plugin.name,
+                  version: version.version,
+                })}
               >
-                {version.previous ? "Roll back" : "Activate"}
+                {version.previous ? t("admin-plugins-rollback") : t("admin-plugins-activate")}
               </Button>
             )}
             {!version.current && version.removes.length > 0 && (
               <>
-                <strong className="text-danger">This change removes these restrictions: {version.removes.join(", ")}.</strong>{" "}
+                <strong className="text-danger">{t("admin-plugins-removes-list", { items: version.removes.join(", ") })}</strong>{" "}
                 <ConfirmAction
-                  label={version.previous ? "Roll back" : "Activate"}
-                  ariaLabel={version.previous ? `Roll back ${plugin.name} to ${version.version}` : `Activate ${plugin.name} ${version.version}`}
-                  title={`${version.previous ? "Roll back" : "Activate"} ${plugin.name} ${version.version}?`}
-                  message={`This change removes these restrictions: ${version.removes.join(", ")}. ${plugin.name} stops applying them.`}
+                  label={version.previous ? t("admin-plugins-rollback") : t("admin-plugins-activate")}
+                  ariaLabel={t(version.previous ? "admin-plugins-rollback-aria" : "admin-plugins-activate-aria", {
+                    name: plugin.name,
+                    version: version.version,
+                  })}
+                  title={t(version.previous ? "admin-plugins-rollback-title" : "admin-plugins-activate-title", {
+                    name: plugin.name,
+                    version: version.version,
+                  })}
+                  message={t("admin-plugins-removes-confirm", { items: version.removes.join(", "), name: plugin.name })}
                   onConfirm={() => {
                     onSwitch(version.previous ? "rollback" : "activate", version.version);
                   }}
@@ -159,10 +175,7 @@ export function Versions({ plugin, onSwitch }: { plugin: PluginInfo; onSwitch: (
           </li>
         ))}
       </ul>
-      <p className="field__description">
-        A version that would get back capabilities you no longer grant, or that adds hooks, routes or permissions, needs your
-        review again before it runs.
-      </p>
+      <p className="field__description">{t("admin-plugins-versions-help")}</p>
     </section>
   );
 }
@@ -179,44 +192,43 @@ export function StagedUpdate({
   onReview: () => void;
   onDiscard: () => void;
 }) {
+  const t = useT();
+  const { lang } = useMessages();
   return (
-    <section className="plugin__candidate" aria-label={`${plugin.name} ${candidate.version} update`}>
-      <Notice level="warning" title={`Update ${candidate.version} waits for review`}>
-        <p>
-          {plugin.name} {plugin.version} keeps running until you approve or discard this update.
-        </p>
+    <section className="plugin__candidate" aria-label={t("admin-plugins-update-aria", { name: plugin.name, version: candidate.version })}>
+      <Notice level="warning" title={t("admin-plugins-update-waits", { version: candidate.version })}>
+        <p>{t("admin-plugins-update-keeps-running", { name: plugin.name, version: plugin.version })}</p>
         <ul>
           {candidate.reasons.map((reason) => (
             <li key={reason}>{reason}</li>
           ))}
         </ul>
-        {candidate.publisher_change !== null && <p>It is signed by a different key than the running version.</p>}
+        {candidate.publisher_change !== null && <p>{t("admin-plugins-update-other-key")}</p>}
       </Notice>
       {candidate.soak_until !== null && (
-        <Notice level="info" title="Waiting to soak">
+        <Notice level="info" title={t("admin-plugins-soak-title")}>
           <p>
-            Waiting to soak until <time dateTime={candidate.soak_until}>{formatDateTimeUtc(candidate.soak_until)}</time>: the
-            site only activates a release on its own once it is old enough, and then only if nothing else needs your review.
-            You can approve it earlier.
+            {t("admin-plugins-soak-1")} <time dateTime={candidate.soak_until}>{formatDateTimeUtc(candidate.soak_until, lang)}</time>
+            {t("admin-plugins-soak-2")}
           </p>
         </Notice>
       )}
       {candidate.rolled_back !== null && (
-        <Notice level="error" title="Rolled back automatically">
-          <p>Rolled back automatically: {candidate.rolled_back}</p>
+        <Notice level="error" title={t("admin-plugins-rolled-back-title")}>
+          <p>{t("admin-plugins-rolled-back", { reason: candidate.rolled_back })}</p>
         </Notice>
       )}
       <RemovedRestrictions items={candidate.removed_restrictions} />
       <TrustWarning trust={candidate.trust} />
       <div className="plugin__actions">
         <Button variant="primary" aria-haspopup="dialog" onClick={onReview}>
-          Review update
+          {t("admin-plugins-review-update")}
         </Button>
         <ConfirmAction
-          label="Discard update"
-          ariaLabel={`Discard the ${plugin.name} ${candidate.version} update`}
-          title={`Discard ${plugin.name} ${candidate.version}?`}
-          message={`The update is removed; ${plugin.name} ${plugin.version} keeps running.`}
+          label={t("admin-plugins-discard-update")}
+          ariaLabel={t("admin-plugins-discard-aria", { name: plugin.name, version: candidate.version })}
+          title={t("admin-plugins-discard-title", { name: plugin.name, version: candidate.version })}
+          message={t("admin-plugins-discard-message", { name: plugin.name, version: plugin.version })}
           onConfirm={onDiscard}
         />
       </div>
@@ -224,9 +236,9 @@ export function StagedUpdate({
   );
 }
 
-const UNINSTALL_MESSAGE = "The plugin and the data it stored are removed. This cannot be undone.";
-
 function PluginCard({ plugin }: { plugin: PluginInfo }) {
+  const t = useT();
+  const uninstallMessage = t("admin-plugins-uninstall-message");
   const [consenting, setConsenting] = useState(false);
   const [reviewingUpdate, setReviewingUpdate] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
@@ -352,21 +364,21 @@ function PluginCard({ plugin }: { plugin: PluginInfo }) {
       </header>
       <p>{plugin.description}</p>
       <p className="plugin__meta">
-        <code>{plugin.id}</code> · by {plugin.author} · interface {plugin.api_version}
+        <code>{plugin.id}</code> {t("admin-plugins-meta", { author: plugin.author, version: plugin.api_version })}
       </p>
       {problem !== null && (
-        <Notice level="error" title="That did not work">
+        <Notice level="error" title={t("admin-plugins-failed")}>
           <p>{problem}</p>
           {plugin.dependents.length > 0 && (
             <p>
-              Disable these enabled plugins first: <strong>{plugin.dependents.join(", ")}</strong>.
+              {t("admin-plugins-disable-first")} <strong>{plugin.dependents.join(", ")}</strong>.
             </p>
           )}
         </Notice>
       )}
       {plugin.suspended && (
-        <Notice level="warning" title="Suspended">
-          This plugin failed repeatedly and was paused; it is retried after a cool-down. The site log has the reason.
+        <Notice level="warning" title={t("admin-plugins-suspended-title")}>
+          {t("admin-plugins-suspended-body")}
         </Notice>
       )}
       {candidate !== null && (
@@ -382,18 +394,14 @@ function PluginCard({ plugin }: { plugin: PluginInfo }) {
         />
       )}
       {plugin.status === "needs_review" && (
-        <Notice level="warning" title="Review required">
-          This plugin changed what it asks for since it was last enabled. It stays off until you review and grant its
-          capabilities again.
+        <Notice level="warning" title={t("admin-plugins-review-required-title")}>
+          {t("admin-plugins-review-required-body")}
         </Notice>
       )}
       {plugin.held !== null && (
-        <Notice level="warning" title="Held — still denying">
+        <Notice level="warning" title={t("admin-plugins-held-title")}>
           <p>{plugin.held}</p>
-          <p>
-            It is not running, but its restrictions keep denying in its place until an administrator enables, disables or
-            uninstalls it.
-          </p>
+          <p>{t("admin-plugins-held-body")}</p>
           {auth.is_admin && plugin.recoverable.length > 0 && (
             <div className="plugin__actions">
               <Button
@@ -404,20 +412,20 @@ function PluginCard({ plugin }: { plugin: PluginInfo }) {
                   setRecovering(true);
                 }}
               >
-                Recover an earlier version
+                {t("admin-plugins-recover-open")}
               </Button>
             </div>
           )}
         </Notice>
       )}
       {enabled && !plugin.active && plugin.held === null && plugin.trust !== "modified" && (
-        <Notice level="warning" title="Not running">
-          This plugin is enabled but could not be started on this server. The site log has the reason.
+        <Notice level="warning" title={t("admin-plugins-not-running-title")}>
+          {t("admin-plugins-not-running-body")}
         </Notice>
       )}
       {(!enabled || plugin.trust === "modified") && <TrustWarning trust={plugin.trust} />}
       {plugin.deprecations.length > 0 && (
-        <Notice level="info" title="Deprecated">
+        <Notice level="info" title={t("admin-plugins-deprecated")}>
           <ul>
             {plugin.deprecations.map((notice) => (
               <li key={notice}>{notice}</li>
@@ -427,12 +435,16 @@ function PluginCard({ plugin }: { plugin: PluginInfo }) {
       )}
       {plugin.capabilities.length > 0 && (
         <>
-          <h3>Capabilities</h3>
+          <h3>{t("admin-plugins-capabilities")}</h3>
           <ul className="plugin__capabilities">
             {plugin.capabilities.map((capability) => (
               <li key={capability.id}>
                 <code>{capability.id}</code> {capability.description}{" "}
-                {capability.granted ? <span className="text-success">(granted)</span> : <span>(not granted)</span>}
+                {capability.granted ? (
+                  <span className="text-success">{t("admin-plugins-granted")}</span>
+                ) : (
+                  <span>{t("admin-plugins-not-granted")}</span>
+                )}
               </li>
             ))}
           </ul>
@@ -440,12 +452,12 @@ function PluginCard({ plugin }: { plugin: PluginInfo }) {
       )}
       {plugin.requires.length > 0 && (
         <>
-          <h3>Requires</h3>
+          <h3>{t("admin-plugins-requires")}</h3>
           <ul className="plugin__requires">
             {plugin.requires.map((requirement) => (
               <li key={requirement.id}>
                 <code>{requirement.id}</code> {requirement.requirement}{" "}
-                <span className={requirement.satisfied ? "text-success" : undefined}>({requirementState(requirement)})</span>
+                <span className={requirement.satisfied ? "text-success" : undefined}>({requirementState(requirement, t)})</span>
               </li>
             ))}
           </ul>
@@ -453,19 +465,23 @@ function PluginCard({ plugin }: { plugin: PluginInfo }) {
       )}
       {plugin.storage !== null && (
         <p className="plugin__meta">
-          Stored data: {plugin.storage.keys} of {plugin.storage.max_keys} keys, {formatBytes(plugin.storage.bytes)} of{" "}
-          {formatBytes(plugin.storage.max_bytes)}
+          {t("admin-plugins-storage", {
+            keys: plugin.storage.keys,
+            maxKeys: plugin.storage.max_keys,
+            bytes: formatBytes(plugin.storage.bytes, t),
+            maxBytes: formatBytes(plugin.storage.max_bytes, t),
+          })}
         </p>
       )}
       {plugin.dependents.length > 0 && (
         <p className="plugin__meta">
-          Required by enabled plugins: <strong>{plugin.dependents.join(", ")}</strong>
+          {t("admin-plugins-required-by")} <strong>{plugin.dependents.join(", ")}</strong>
         </p>
       )}
       <Versions plugin={plugin} onSwitch={switchVersion} />
       {plugin.settings.length > 0 && <PluginSettingsForm plugin={plugin} />}
       {enabled && routes.length > 0 && (
-        <nav aria-label={`${plugin.name} pages`}>
+        <nav aria-label={t("admin-plugins-pages-aria", { name: plugin.name })}>
           <ul className="plugin__routes">
             {routes.map((route) => (
               <li key={route.href}>
@@ -476,9 +492,7 @@ function PluginCard({ plugin }: { plugin: PluginInfo }) {
         </nav>
       )}
       {locked && (
-        <p className="plugin__meta">
-          Only administrators can disable, uninstall or change the settings of a plugin that restricts access.
-        </p>
+        <p className="plugin__meta">{t("admin-plugins-locked")}</p>
       )}
       <div className="plugin__actions">
         {enabled ? (
@@ -493,7 +507,7 @@ function PluginCard({ plugin }: { plugin: PluginInfo }) {
               }
             }}
           >
-            Disable
+            {t("admin-plugins-disable")}
           </Button>
         ) : (
           <Button
@@ -503,27 +517,27 @@ function PluginCard({ plugin }: { plugin: PluginInfo }) {
               setConsenting(true);
             }}
           >
-            {plugin.status === "needs_review" ? "Review and enable" : "Enable"}
+            {plugin.status === "needs_review" ? t("admin-plugins-review-enable") : t("admin-plugins-enable")}
           </Button>
         )}
         {itemised ? (
           <Button
             variant="danger"
-            aria-label={`Uninstall ${plugin.name}`}
+            aria-label={t("admin-plugins-uninstall-aria", { name: plugin.name })}
             aria-haspopup="dialog"
             disabled={locked}
             onClick={() => {
               setRemoving("uninstall");
             }}
           >
-            Uninstall
+            {t("admin-plugins-uninstall")}
           </Button>
         ) : (
           <ConfirmAction
-            label="Uninstall"
-            ariaLabel={`Uninstall ${plugin.name}`}
-            title={`Uninstall ${plugin.name}?`}
-            message={UNINSTALL_MESSAGE}
+            label={t("admin-plugins-uninstall")}
+            ariaLabel={t("admin-plugins-uninstall-aria", { name: plugin.name })}
+            title={t("admin-plugins-uninstall-title", { name: plugin.name })}
+            message={uninstallMessage}
             onConfirm={() => {
               remove("uninstall", []);
             }}
@@ -533,11 +547,15 @@ function PluginCard({ plugin }: { plugin: PluginInfo }) {
       {itemised && (
         <RemovalDialog
           open={removing !== null}
-          title={removing === "uninstall" ? `Uninstall ${plugin.name}?` : `Disable ${plugin.name}?`}
-          confirmLabel={removing === "uninstall" ? "Uninstall" : "Disable"}
+          title={
+            removing === "uninstall"
+              ? t("admin-plugins-uninstall-title", { name: plugin.name })
+              : t("admin-plugins-disable-title", { name: plugin.name })
+          }
+          confirmLabel={removing === "uninstall" ? t("admin-plugins-uninstall") : t("admin-plugins-disable")}
           warning={
             removing === "uninstall"
-              ? `${plugin.disable_warning ?? ""} ${UNINSTALL_MESSAGE}`.trim()
+              ? `${plugin.disable_warning ?? ""} ${uninstallMessage}`.trim()
               : plugin.disable_warning
           }
           items={plugin.removal}
@@ -580,8 +598,8 @@ function PluginCard({ plugin }: { plugin: PluginInfo }) {
           plugin={candidate}
           open={reviewingUpdate}
           reasons={candidate.reasons}
-          title={`Update ${plugin.name} to ${candidate.version}?`}
-          confirmLabel="Approve update"
+          title={t("admin-plugins-update-title", { name: plugin.name, version: candidate.version })}
+          confirmLabel={t("admin-plugins-approve-update")}
           onEnable={approve}
           onCancel={() => {
             setReviewingUpdate(false);
@@ -592,36 +610,39 @@ function PluginCard({ plugin }: { plugin: PluginInfo }) {
   );
 }
 
+// Setting and commands the notices name: not translated.
+const LEDGER_KEY = "plugins.ledger_key";
+const LEDGER_ADOPT = "corlith plugin ledger-adopt";
+const LEDGER_KEY_GENERATE = "corlith plugin ledger-key generate";
+
 export default function PluginsIndex({ plugins, allow_unsigned, max_upload_bytes, publisher_keys, ledger_authenticated, ledger_adoption_pending }: PluginsIndexProps) {
+  const t = useT();
   return (
     <>
       <PageHeader
-        title="Plugins"
-        description="Sandboxed extensions. A plugin reaches site data only through the capabilities you grant, receives only the hooks its grant covers, and serves pages only under /plugins/<id>/ to holders of its permissions."
+        title={t("admin-plugins-title")}
+        description={t("admin-plugins-description", { path: "/plugins/<id>/" })}
       />
       {ledger_adoption_pending && (
-        <Notice level="warning" title="The publisher ledger key waits for your decision">
-          The ledger has entries beyond the head last exported outside the database, so the new <code>plugins.ledger_key</code> was not
-          adopted and the plugins that depend on the ledger are held. An operator reviews those entries and decides on each with{" "}
-          <code>corlith plugin ledger-adopt</code>.
+        <Notice level="warning" title={t("admin-plugins-ledger-pending-title")}>
+          {t("admin-plugins-ledger-pending-1")} <code>{LEDGER_KEY}</code> {t("admin-plugins-ledger-pending-2")}{" "}
+          <code>{LEDGER_ADOPT}</code>{"."}
         </Notice>
       )}
       {!ledger_authenticated && (
-        <Notice level="warning" title="The publisher ledger is not authenticated">
-          Nothing outside the database vouches for the record of which publisher keys are trusted for which plugins, so whoever can
-          write to the database can inject a pin or an exemption. Set <code>plugins.ledger_key</code> in the settings
-          (<code>corlith plugin ledger-key generate</code> makes one). If it is set and this still shows, the ledger was tampered with:
-          affected plugins are held until an administrator reviews them.
+        <Notice level="warning" title={t("admin-plugins-ledger-open-title")}>
+          {t("admin-plugins-ledger-open-1")} <code>{LEDGER_KEY}</code> {t("admin-plugins-ledger-open-2")}
+          <code>{LEDGER_KEY_GENERATE}</code> {t("admin-plugins-ledger-open-3")}
         </Notice>
       )}
       {allow_unsigned && (
-        <Notice level="warning" title="Unsigned packages are allowed">
-          This site accepts unsigned and untrusted plugin packages. Use this only for development.
+        <Notice level="warning" title={t("admin-plugins-unsigned-title")}>
+          {t("admin-plugins-unsigned-body")}
         </Notice>
       )}
       <UploadForm maxBytes={max_upload_bytes} />
       {plugins.length === 0 ? (
-        <p className="empty-state">No plugins are installed.</p>
+        <p className="empty-state">{t("admin-plugins-empty")}</p>
       ) : (
         <div className="plugin-list">
           {plugins.map((plugin) => (

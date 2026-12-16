@@ -35,6 +35,11 @@ pub fn child_case() -> Option<String> {
 
 /// Start measuring in a child: arm the ceiling, return the bytes allocated so far.
 pub fn start(allocator: &Cap<System>) -> usize {
+    // The message catalogue loads on its first use (a refusal says why in words): a one-time
+    // cost of the process, not of the case measured.
+    drop(corlith_core::Text::from(corlith_core::msg!(
+        "media-too-slow"
+    )));
     let base = allocator.allocated();
     allocator
         .set_limit(base + CEILING)

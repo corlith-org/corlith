@@ -16,6 +16,7 @@ testing = []
 
 [dependencies]
 corlith-core.workspace = true
+corlith-i18n.workspace = true
 corlith-db.workspace = true
 async-trait.workspace = true
 axum.workspace = true

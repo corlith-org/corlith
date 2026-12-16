@@ -3,6 +3,7 @@
 
 use axum::extract::State;
 use axum::response::Response;
+use corlith_core::msg;
 use corlith_http::session::Session;
 use corlith_http::{HttpError, Inertia, Props};
 use corlith_kernel::governance::{self, CACHE_CLEAR};
@@ -59,5 +60,5 @@ pub async fn clear(
         |()| json!({}),
     )
     .await?;
-    done(&inertia, &session, "Every cache was cleared.", INDEX).await
+    done(&inertia, &session, msg!("admin-caches-cleared"), INDEX).await
 }

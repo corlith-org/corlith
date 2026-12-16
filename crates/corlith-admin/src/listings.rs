@@ -13,7 +13,7 @@ use axum::extract::{Path, Query, State};
 use axum::http::HeaderValue;
 use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE, VARY};
 use axum::response::{IntoResponse, Response};
-use corlith_core::{Error, MachineName};
+use corlith_core::{Error, MachineName, msg};
 use corlith_entity::FieldKind;
 use corlith_http::session::Session;
 use corlith_http::{HttpError, Inertia, Props};
@@ -202,7 +202,7 @@ pub async fn create(
     done(
         &inertia,
         &session,
-        format!("Created the listing {}.", saved.label),
+        msg!("admin-listings-created", label = saved.label),
         &format!("{INDEX}/{}", saved.name),
     )
     .await
@@ -221,13 +221,13 @@ pub async fn update(
     let name = parse_name(&name)?;
     let listing: Listing = input.parse()?;
     if listing.name != name {
-        return Err(Error::invalid("name", "cannot be changed").into());
+        return Err(Error::invalid("name", msg!("admin-cannot-be-changed")).into());
     }
     let saved = listings::save(&ctx, &principal.actor(), listing, false).await?;
     done(
         &inertia,
         &session,
-        format!("Saved the listing {}.", saved.label),
+        msg!("admin-listings-saved", label = saved.label),
         &format!("{INDEX}/{}", saved.name),
     )
     .await
@@ -244,7 +244,7 @@ pub async fn delete(
     admin(&principal, LISTINGS_ADMINISTER)?;
     let name = parse_name(&name)?;
     listings::delete(&ctx, &principal.actor(), name.as_str()).await?;
-    done(&inertia, &session, "Deleted the listing.", INDEX).await
+    done(&inertia, &session, msg!("admin-listings-deleted"), INDEX).await
 }
 
 /// `POST /admin/listings/preview` with a listing (saved or not): its first page as the editing
@@ -264,13 +264,13 @@ pub async fn preview(
         let bundles = ctx.bundles.list(&listing.entity_type).await?;
         problems = listing.problems_against(&bundles);
     } else {
-        problems.add("entity_type", "is not a type listings cover");
+        problems.add("entity_type", msg!("admin-listings-type-not-covered"));
     }
     if !problems.is_empty() {
         let first: Map<String, Value> = problems
             .iter()
             .filter_map(|(key, messages)| {
-                Some((key.to_owned(), Value::String(messages.first()?.clone())))
+                Some((key.to_owned(), Value::String(messages.first()?.current())))
             })
             .collect();
         return Ok(Json(
@@ -381,7 +381,17 @@ async fn render(
     inertia: Inertia,
 ) -> Result<Response, HttpError> {
     let listing = with_page(ctx, name).await?;
-    let Some(spec) = listing.page.clone() else {
+    // The page's title and description in the request's language (configuration translation;
+    // its path is never translated).
+    let Some(spec) = ctx
+        .config_translations
+        .shown(
+            &format!("{}{}", corlith_listing::DOCUMENT_PREFIX, listing.name),
+            listing.clone(),
+        )
+        .await
+        .page
+    else {
         return Err(not_found());
     };
     let here = match value {
@@ -542,7 +552,7 @@ async fn render(
     page.props.insert("urls".to_owned(), urls);
     page.props.insert(
         "listing".to_owned(),
-        listings::describe(&prepared, &code, &languages),
+        listings::describe(ctx, &prepared, &code, &languages).await,
     );
     page.props.insert("parameter".to_owned(), parameter_prop);
     page.props.insert(

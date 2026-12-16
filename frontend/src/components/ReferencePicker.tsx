@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { useT } from "../hooks/useMessages";
 import type { ReferenceCandidate } from "../types/contract";
 import { Button } from "./Button";
 import type { ControlProps } from "./Field";
@@ -54,6 +55,7 @@ type Status = "idle" | "searching" | "done" | "failed";
  * every list). The current value is shown by title once resolved.
  */
 export function ReferencePicker({ targetType, targetBundles, value, onChange, control }: ReferencePickerProps) {
+  const t = useT();
   const [query, setQuery] = useState("");
   const [results, setResults] = useState<ReferenceCandidate[]>([]);
   const [status, setStatus] = useState<Status>("idle");
@@ -117,20 +119,20 @@ export function ReferencePicker({ targetType, targetBundles, value, onChange, co
   if (term === "") {
     message = "";
   } else if (status === "searching") {
-    message = "Searching…";
+    message = t("admin-editor-searching");
   } else if (status === "failed") {
-    message = "The search failed. Try again.";
+    message = t("admin-editor-search-failed");
   } else if (status === "done") {
-    message = shown.length === 0 ? "Nothing found." : `${shown.length} found.`;
+    message = shown.length === 0 ? t("admin-editor-nothing-found") : t("admin-editor-found", { count: shown.length });
   }
   return (
     <div className="reference-picker">
       <p className="reference-picker__current">
         {value === "" ? (
-          "Nothing selected."
+          t("admin-editor-nothing-selected")
         ) : (
           <>
-            Selected: <strong>{selected?.id === value ? selected.title : "an item you cannot see, or a missing one"}</strong>{" "}
+            {t("admin-editor-selected")} <strong>{selected?.id === value ? selected.title : t("admin-editor-selected-hidden")}</strong>{" "}
             <Button
               variant="secondary"
               onClick={() => {
@@ -138,7 +140,7 @@ export function ReferencePicker({ targetType, targetBundles, value, onChange, co
                 setSelected(null);
               }}
             >
-              Clear
+              {t("admin-editor-clear")}
             </Button>
           </>
         )}
@@ -148,7 +150,7 @@ export function ReferencePicker({ targetType, targetBundles, value, onChange, co
         type="search"
         className="input"
         autoComplete="off"
-        placeholder={`Search ${targetType} by title`}
+        placeholder={t("admin-editor-search-placeholder", { type: targetType })}
         aria-controls={resultsId}
         value={query}
         onChange={(event) => {
@@ -174,7 +176,7 @@ export function ReferencePicker({ targetType, targetBundles, value, onChange, co
             </Button>{" "}
             <span className="reference-picker__meta">
               {candidate.bundle}
-              {candidate.published ? "" : " · unpublished"}
+              {candidate.published ? "" : ` · ${t("admin-editor-reference-unpublished")}`}
             </span>
           </li>
         ))}

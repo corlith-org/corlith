@@ -4,6 +4,7 @@ import { renderToString } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ANONYMOUS } from "./test/harness";
 import { entity } from "./test/fixtures";
+import { ENGLISH } from "./test/messages";
 
 // The real Inertia client (the test setup stubs `usePage` and `<Head>` for page tests).
 vi.unmock("@inertiajs/react");
@@ -51,11 +52,23 @@ async function serverRenderedDocument(): Promise<HTMLElement> {
   // Parsed exactly as the browser parses the server's document (the markup is our own).
   el.append(document.createRange().createContextualFragment(markup));
   document.body.replaceChildren(data, el);
+  // The catalogue the server rendered with, named (and preloaded) by the head.
+  const link = document.createElement("link");
+  link.rel = "preload";
+  link.setAttribute("href", "/interface/en/public.0123456789abcdef.json");
+  link.setAttribute("data-messages", "");
+  document.head.replaceChildren(link);
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(() => Promise.resolve(new Response(JSON.stringify(ENGLISH.data), { status: 200 }))),
+  );
   return el;
 }
 
 afterEach(() => {
   document.body.replaceChildren();
+  document.head.replaceChildren();
+  vi.unstubAllGlobals();
 });
 
 describe("hydration of server-rendered pages", () => {
