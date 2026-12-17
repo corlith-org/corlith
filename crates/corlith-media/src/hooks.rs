@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use corlith_core::hooks::{HookHandler, handler_fn};
-use corlith_core::{HookBus, MachineName, Result, Text, msg};
+use corlith_core::{HookBus, Identifier, Result, Text, msg};
 use corlith_entity::hooks::EntityHook;
 use corlith_entity::{FieldTypeRegistry, HOOK_PENDING_SAVED, Subtype, SubtypeStore};
 use serde_json::{Value, json};
@@ -66,7 +66,7 @@ fn items(value: &Value) -> Vec<&Value> {
 /// checked with the default settings of its kind (`image` or `file`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct FileUse {
-    field: MachineName,
+    field: Identifier,
     id: Uuid,
     image: bool,
     nested: bool,
@@ -112,8 +112,8 @@ fn references(subtype: &Subtype, types: &FieldTypeRegistry, entity: &Value) -> V
     found
 }
 
-fn machine(value: &Value) -> Option<MachineName> {
-    value.as_str().and_then(|text| MachineName::new(text).ok())
+fn machine(value: &Value) -> Option<Identifier> {
+    value.as_str().and_then(|text| Identifier::new(text).ok())
 }
 
 fn uuid(value: &Value) -> Option<Uuid> {
@@ -199,7 +199,7 @@ async fn validate(
     // usable in that same field only (thirteenth review D7: a file moved from a field the
     // writer cannot see — which no write of theirs changes — into one they can is a new use
     // of it, judged for them).
-    let before: BTreeSet<(MachineName, Uuid)> = references(&subtype, types, &payload["original"])
+    let before: BTreeSet<(Identifier, Uuid)> = references(&subtype, types, &payload["original"])
         .into_iter()
         .map(|reference| (reference.field, reference.id))
         .collect();
@@ -261,7 +261,7 @@ async fn saved(files: &FileStore, subtypes: &SubtypeStore, payload: &Value) -> R
         return Ok(());
     };
     let types = subtypes.field_types();
-    let mut uses: Vec<(MachineName, Uuid)> = references(&subtype, types, payload)
+    let mut uses: Vec<(Identifier, Uuid)> = references(&subtype, types, payload)
         .into_iter()
         .map(|reference| (reference.field, reference.id))
         .collect();

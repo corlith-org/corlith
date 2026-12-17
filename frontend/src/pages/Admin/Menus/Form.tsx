@@ -8,7 +8,7 @@ import { PageHeader } from "../../../components/PageHeader";
 import { TranslateLink } from "../../../components/TranslateLink";
 import { useAppForm } from "../../../hooks/useAppForm";
 import { useT } from "../../../hooks/useMessages";
-import { withWeights } from "../../../lib/menu-tree";
+import { withPositions } from "../../../lib/menu-tree";
 import { MENUS_URL, menuUrl } from "../../../lib/routes";
 import type { MenuLinkInput, MenusFormProps } from "../../../types/contract";
 
@@ -21,7 +21,7 @@ interface MenuFormData {
 export default function MenusForm({ menu_definition: menu, limits, items }: MenusFormProps) {
   const t = useT();
   const form = useAppForm<MenuFormData>({ label: menu.label, links: menu.links });
-  form.transform((data): MenuFormData => ({ label: data.label, links: withWeights(data.links) }));
+  form.transform((data): MenuFormData => ({ label: data.label, links: withPositions(data.links) }));
   const onSubmit = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
     form.submit("put", menuUrl(menu.name));

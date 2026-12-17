@@ -6,7 +6,7 @@
 
 use std::collections::BTreeSet;
 
-use corlith_core::{Error, MachineName};
+use corlith_core::{Error, Identifier};
 use corlith_db::Db;
 use corlith_entity::{EntityData, FieldDefinition, NewEntity, RevisionMeta, Subtype};
 use corlith_kernel::governance::{self, Actor, AuditQuery};
@@ -18,8 +18,8 @@ use corlith_plugin::testing::example_guest;
 use corlith_plugin::{Capability, Package};
 use serde_json::json;
 
-fn name(value: &str) -> MachineName {
-    MachineName::new(value).expect("machine name")
+fn name(value: &str) -> Identifier {
+    Identifier::new(value).expect("identifier")
 }
 
 /// A module declaring a second entity type, `note`.

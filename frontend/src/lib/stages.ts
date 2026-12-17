@@ -90,12 +90,12 @@ export function removeMove(draft: StageSetDraft, index: number): StageSetDraft {
   };
 }
 
-/** A new stage: its machine name follows the label until it is changed by hand. */
+/** A new stage: its key follows the label until it is changed by hand. */
 export function newStage(): StageDefinition {
   return { name: "", label: "", live: false };
 }
 
-/** A new move: its machine name follows the label until it is changed by hand. */
+/** A new move: its key follows the label until it is changed by hand. */
 export function newMove(): StageMoveDefinition {
   return { name: "", label: "", from: [], to: "", not_by_author: false, note_required: false };
 }

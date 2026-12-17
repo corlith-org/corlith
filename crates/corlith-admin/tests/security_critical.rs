@@ -11,7 +11,7 @@ use std::collections::BTreeSet;
 
 use axum::http::{Method, StatusCode};
 use common::*;
-use corlith_core::MachineName;
+use corlith_core::Identifier;
 use corlith_db::Db;
 use corlith_http::testing::TestClient;
 use corlith_kernel::App;
@@ -35,8 +35,8 @@ fn guard_package(key: &SigningKey) -> Vec<u8> {
     package.to_archive().expect("archive")
 }
 
-fn guard() -> MachineName {
-    MachineName::new("guard").expect("id")
+fn guard() -> Identifier {
+    Identifier::new("guard").expect("id")
 }
 
 async fn site(db: Db) -> (App, SigningKey, String) {

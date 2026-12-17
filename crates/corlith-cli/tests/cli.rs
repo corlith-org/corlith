@@ -1997,7 +1997,7 @@ async fn plugin_review_names_every_risk(db: Db) {
         format!(
             "id = \"risky\"\nname = \"Risky\"\nversion = \"{version}\"\napi_version = \"0.2\"\n\
              capabilities = [\"kv\", \"entity:read:content\", \"entity:write:content\"]\n\n\
-             [[hooks]]\nname = \"entity.content.presave\"\n\n\
+             [[hooks]]\nname = \"entity.content.before_save\"\n\n\
              [[permissions]]\nid = \"plugin.risky.manage\"\ntitle = \"Manage risks\"\nrestricted = true\n\n\
              [config.token]\ntype = \"string\"\ntitle = \"Service token\"\nrequired = true\n"
         )

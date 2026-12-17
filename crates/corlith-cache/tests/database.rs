@@ -10,15 +10,15 @@ use corlith_cache::{
     BackendKind, BinLimits, BinSpec, Cache, CacheBackend, CacheSettings, Cached, ChainBackend,
     Clock, Computed, DatabaseBackend, Entry, ManualClock, MemoryLimits, SCHEMA, SetOptions, Tag,
 };
-use corlith_core::MachineName;
+use corlith_core::Identifier;
 use corlith_db::Db;
 
 async fn migrated(db: &Db) {
     db.migrate(SCHEMA).await.expect("cache schema applies");
 }
 
-fn name(value: &str) -> MachineName {
-    MachineName::new(value).expect("valid")
+fn name(value: &str) -> Identifier {
+    Identifier::new(value).expect("valid")
 }
 
 fn tag(value: &str) -> Tag {

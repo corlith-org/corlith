@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use async_trait::async_trait;
-use corlith_core::{Error, MachineName, Result, msg};
+use corlith_core::{Error, Identifier, Result, msg};
 use serde::{Deserialize, Serialize};
 
 use crate::capability::Capability;
@@ -38,7 +38,7 @@ pub enum PluginStatus {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PluginRecord {
-    pub id: MachineName,
+    pub id: Identifier,
     pub version: semver::Version,
     pub status: PluginStatus,
     pub granted: BTreeSet<Capability>,
@@ -161,7 +161,7 @@ fn is_zero(value: &u64) -> bool {
 
 impl StagedCandidate {
     /// The digest an administrator's approval must name (see [`consent_digest`]).
-    pub fn consent_sha256(&self, id: &MachineName) -> String {
+    pub fn consent_sha256(&self, id: &Identifier) -> String {
         consent_digest(
             id,
             &self.version,
@@ -175,7 +175,7 @@ impl StagedCandidate {
 /// signature covers (manifest, component, assets, SBOM) and the signing key. Consent given
 /// for one digest never enables different code, assets or a different publisher.
 pub fn consent_digest(
-    id: &MachineName,
+    id: &Identifier,
     version: &semver::Version,
     contents_sha256: &str,
     signer: Option<&str>,
@@ -479,10 +479,10 @@ impl PluginRecord {
 #[serde(deny_unknown_fields)]
 pub struct PluginState {
     #[serde(default)]
-    pub plugins: BTreeMap<MachineName, PluginRecord>,
+    pub plugins: BTreeMap<Identifier, PluginRecord>,
     /// The append-only publisher ledger, by plugin id; entries outlive their plugin.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub publishers: BTreeMap<MachineName, PublisherLedger>,
+    pub publishers: BTreeMap<Identifier, PublisherLedger>,
     /// Revoked publisher keys (lowercase hex) with the reason: distinct from "not
     /// trusted", and permanent. Nothing signed by a revoked key installs, starts, is
     /// approved or keeps running; installed plugins signed by one are held with denying
@@ -511,7 +511,7 @@ pub struct PluginState {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SoakClock {
-    pub id: MachineName,
+    pub id: Identifier,
     /// Unix seconds from which the release has been eligible for automatic activation
     /// without interruption (`None`: it is not; the clock was reset).
     pub since: Option<u64>,
@@ -525,7 +525,7 @@ pub struct SoakClock {
 impl PluginState {
     /// Start the soak clock of `contents` (a release of `id`) at `now` unless it runs;
     /// returns the clock.
-    pub(crate) fn start_soak(&mut self, id: &MachineName, contents: &str, now: u64) -> SoakClock {
+    pub(crate) fn start_soak(&mut self, id: &Identifier, contents: &str, now: u64) -> SoakClock {
         let clock = self
             .soak_clocks
             .entry(contents.to_ascii_lowercase())
@@ -544,7 +544,7 @@ impl PluginState {
     /// for automatic activation. With `mark`, a release without a clock gets a reset one
     /// (so a later start never counts an attested earlier time). Returns whether anything
     /// changed.
-    pub(crate) fn reset_soak(&mut self, id: &MachineName, contents: &str, mark: bool) -> bool {
+    pub(crate) fn reset_soak(&mut self, id: &Identifier, contents: &str, mark: bool) -> bool {
         let contents = contents.to_ascii_lowercase();
         match self.soak_clocks.get_mut(&contents) {
             Some(clock) if clock.since.is_some() => {
@@ -573,7 +573,7 @@ impl PluginState {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FirstSeen {
-    pub id: MachineName,
+    pub id: Identifier,
     /// Unix seconds.
     pub at: u64,
 }
@@ -582,7 +582,7 @@ pub struct FirstSeen {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Exemption {
-    pub id: MachineName,
+    pub id: Identifier,
     /// The signer the decision overrides.
     pub key: Option<String>,
     pub reason: String,
@@ -620,7 +620,7 @@ pub struct Exemption {
 pub enum LedgerEntry {
     /// A key was pinned for a plugin id.
     Pin {
-        id: MachineName,
+        id: Identifier,
         key: Option<String>,
         version: semver::Version,
         reason: PinReason,
@@ -635,7 +635,7 @@ pub enum LedgerEntry {
     },
     /// A manifest digest was installed with these contents and signer.
     Binding {
-        id: MachineName,
+        id: Identifier,
         manifest_sha256: String,
         contents_sha256: String,
         signer: Option<String>,
@@ -650,7 +650,7 @@ pub enum LedgerEntry {
     },
     /// A manifest digest of a plugin id was installed with other contents or signers.
     Ambiguous {
-        id: MachineName,
+        id: Identifier,
         manifest_sha256: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         prev: Option<String>,
@@ -676,7 +676,7 @@ pub enum LedgerEntry {
     },
     /// An administrator re-authorised one exact package despite its signer.
     Exemption {
-        id: MachineName,
+        id: Identifier,
         contents_sha256: String,
         key: Option<String>,
         reason: String,
@@ -693,7 +693,7 @@ pub enum LedgerEntry {
     /// seconds, the site's own clock). The first entry for a digest wins. Recorded by
     /// earlier releases; a minimum release age is measured from [`Soak`](Self::Soak) now.
     Seen {
-        id: MachineName,
+        id: Identifier,
         contents_sha256: String,
         at: u64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -712,7 +712,7 @@ pub enum LedgerEntry {
     /// rejected, refused, superseded or needs review again). The last entry for a digest
     /// wins.
     Soak {
-        id: MachineName,
+        id: Identifier,
         contents_sha256: String,
         since: Option<u64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -832,7 +832,7 @@ impl LedgerEntry {
     }
 
     /// The plugin id the entry is about (`None`: a revocation, an upgrade or an adoption).
-    fn plugin(&self) -> Option<&MachineName> {
+    fn plugin(&self) -> Option<&Identifier> {
         match self {
             Self::Pin { id, .. }
             | Self::Binding { id, .. }
@@ -1114,7 +1114,7 @@ pub(crate) fn ledger_problems(entries: &[LedgerEntry]) -> Vec<(usize, String)> {
 /// for every other id the pin replay arrives at may be stale, because the damage may have
 /// removed a later pin, a rotation included (eighth review Y12). The removed row could
 /// concern any id, so this is a list of exceptions, not of suspects.
-pub(crate) fn repinned_after_damage(entries: &[LedgerEntry]) -> BTreeSet<MachineName> {
+pub(crate) fn repinned_after_damage(entries: &[LedgerEntry]) -> BTreeSet<Identifier> {
     let damaged = ledger_problems(entries)
         .into_iter()
         .map(|(index, _)| index)
@@ -1571,7 +1571,7 @@ impl PluginState {
     /// The plugin ids whose publisher facts (pins, bindings, exemptions) the state row
     /// has beyond `ledger` (the state replayed from the ledger): once a ledger exists that
     /// is tampering, never something to import.
-    pub(crate) fn unledgered_ids(&self, ledger: &PluginState) -> BTreeSet<MachineName> {
+    pub(crate) fn unledgered_ids(&self, ledger: &PluginState) -> BTreeSet<Identifier> {
         self.ledger_since(ledger)
             .into_iter()
             .filter_map(|entry| entry.plugin().cloned())
@@ -1919,7 +1919,7 @@ mod tests {
         let store = JsonFileStateStore::new(dir.path().join("nested/plugins.json"));
         assert_eq!(store.load().await.expect("loads"), PluginState::default());
 
-        let id = MachineName::new("hello").expect("valid");
+        let id = Identifier::new("hello").expect("valid");
         let mut state = PluginState::default();
         state.plugins.insert(
             id.clone(),
@@ -1966,7 +1966,7 @@ mod tests {
         store.save(&state).await.expect("saves");
         store.save(&state).await.expect("overwrites");
         assert_eq!(store.load().await.expect("loads"), state);
-        let record = &state.plugins[&MachineName::new("hello").expect("valid")];
+        let record = &state.plugins[&Identifier::new("hello").expect("valid")];
         assert_eq!(
             record.installed_versions(),
             [
@@ -1983,7 +1983,7 @@ mod tests {
             .await
             .expect("write");
         let loaded = store.load().await.expect("legacy loads");
-        let record = &loaded.plugins[&MachineName::new("x").expect("valid")];
+        let record = &loaded.plugins[&Identifier::new("x").expect("valid")];
         assert!(record.retained.is_empty() && record.previous.is_none());
         assert!(record.artifact.is_none());
 
@@ -2062,7 +2062,7 @@ mod tests {
     #[test]
     fn old_state_gains_a_ledger_and_consent_digests_differ_by_signer() {
         let record = |id: &str, key: &str, change: Option<PublisherChange>| PluginRecord {
-            id: MachineName::new(id).expect("valid"),
+            id: Identifier::new(id).expect("valid"),
             version: version("1.0.0"),
             status: PluginStatus::Enabled,
             granted: BTreeSet::new(),
@@ -2109,7 +2109,7 @@ mod tests {
         }
         assert!(state.migrate_ledger());
         assert!(!state.migrate_ledger(), "only once");
-        let ledger = |id: &str| &state.publishers[&MachineName::new(id).expect("valid")];
+        let ledger = |id: &str| &state.publishers[&Identifier::new(id).expect("valid")];
         assert_eq!(ledger("plain").pinned(), Some(Some("aa")));
         assert_eq!(
             ledger("pending").pinned(),
@@ -2120,7 +2120,7 @@ mod tests {
         assert!(ledger("plain").manifest_covers("m0", "p0", Some("aa")));
         assert_eq!(ledger("plain").pins[0].reason, PinReason::Migrated);
 
-        let plain = &state.plugins[&MachineName::new("plain").expect("valid")];
+        let plain = &state.plugins[&Identifier::new("plain").expect("valid")];
         let mut resigned = plain.clone();
         resigned.verification = Verification::Trusted { key: "cc".into() };
         assert_ne!(plain.consent_sha256(), resigned.consent_sha256());
@@ -2164,7 +2164,7 @@ mod tests {
 
     fn pin(id: &str, signer: &str) -> LedgerEntry {
         LedgerEntry::Pin {
-            id: MachineName::new(id).expect("id"),
+            id: Identifier::new(id).expect("id"),
             key: Some(signer.to_owned()),
             version: version("1.0.0"),
             reason: PinReason::FirstInstall,
@@ -2238,7 +2238,7 @@ mod tests {
             vec![
                 pin("a", "aa"),
                 LedgerEntry::Binding {
-                    id: MachineName::new("a").expect("id"),
+                    id: Identifier::new("a").expect("id"),
                     manifest_sha256: "m".into(),
                     contents_sha256: "c".into(),
                     signer: None,
@@ -2247,7 +2247,7 @@ mod tests {
                     mac: None,
                 },
                 LedgerEntry::Ambiguous {
-                    id: MachineName::new("a").expect("id"),
+                    id: Identifier::new("a").expect("id"),
                     manifest_sha256: "m".into(),
                     prev: None,
                     seq: None,
@@ -2261,7 +2261,7 @@ mod tests {
                     mac: None,
                 },
                 LedgerEntry::Exemption {
-                    id: MachineName::new("a").expect("id"),
+                    id: Identifier::new("a").expect("id"),
                     contents_sha256: "c".into(),
                     key: None,
                     reason: "r".into(),
@@ -2270,7 +2270,7 @@ mod tests {
                     mac: None,
                 },
                 LedgerEntry::Seen {
-                    id: MachineName::new("a").expect("id"),
+                    id: Identifier::new("a").expect("id"),
                     contents_sha256: "c".into(),
                     at: 1,
                     prev: None,
@@ -2278,7 +2278,7 @@ mod tests {
                     mac: None,
                 },
                 LedgerEntry::Soak {
-                    id: MachineName::new("a").expect("id"),
+                    id: Identifier::new("a").expect("id"),
                     contents_sha256: "c".into(),
                     since: Some(1),
                     prev: None,
@@ -2335,7 +2335,7 @@ mod tests {
 
     #[test]
     fn the_ledger_is_one_linear_chain_of_entries_bound_to_their_place() {
-        let id = MachineName::new("a").expect("id");
+        let id = Identifier::new("a").expect("id");
         let sealed = chained(
             vec![pin("a", "k1"), pin("a", "k2"), pin("b", "bb")],
             Some(&key(1)),
@@ -2451,7 +2451,7 @@ mod tests {
         let mut state = PluginState::default();
         state.adopt_ledger(&trusted);
         assert_eq!(
-            state.publishers[&MachineName::new("a").expect("id")].pinned(),
+            state.publishers[&Identifier::new("a").expect("id")].pinned(),
             Some(Some("k2"))
         );
         // A positioned code never verifies an older-format entry, nor the reverse.
@@ -2492,10 +2492,10 @@ mod tests {
         let mut state = PluginState::default();
         state.adopt_ledger(&trusted);
         assert_eq!(
-            state.publishers[&MachineName::new("a").expect("id")].pinned(),
+            state.publishers[&Identifier::new("a").expect("id")].pinned(),
             Some(Some("aa"))
         );
-        let id = MachineName::new("a").expect("id");
+        let id = Identifier::new("a").expect("id");
         for entry in [
             pin("a", "aa"),
             LedgerEntry::Binding {
@@ -2570,7 +2570,7 @@ mod tests {
 
     #[test]
     fn soak_clocks_start_once_reset_and_replay_from_the_ledger() {
-        let id = MachineName::new("a").expect("id");
+        let id = Identifier::new("a").expect("id");
         let mut state = PluginState::default();
         assert!(!state.reset_soak(&id, "C", false), "nothing to reset");
         assert_eq!(state.start_soak(&id, "C", 5).since, Some(5));
@@ -2589,13 +2589,13 @@ mod tests {
         let mut steps = PluginState::default();
         let mut entries = Vec::new();
         for change in [
-            |state: &mut PluginState, id: &MachineName| {
+            |state: &mut PluginState, id: &Identifier| {
                 state.start_soak(id, "c", 5);
             },
-            |state: &mut PluginState, id: &MachineName| {
+            |state: &mut PluginState, id: &Identifier| {
                 state.reset_soak(id, "c", false);
             },
-            |state: &mut PluginState, id: &MachineName| {
+            |state: &mut PluginState, id: &Identifier| {
                 state.start_soak(id, "c", 20);
                 state.reset_soak(id, "d", true);
             },
@@ -2614,7 +2614,7 @@ mod tests {
 
     #[test]
     fn replay_keeps_the_first_sighting_and_ambiguity() {
-        let id = MachineName::new("a").expect("id");
+        let id = Identifier::new("a").expect("id");
         let entries = vec![
             LedgerEntry::Seen {
                 id: id.clone(),

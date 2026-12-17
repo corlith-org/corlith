@@ -284,7 +284,7 @@ async fn the_html_root_carries_lang_and_dir(db: Db) {
     assert_eq!(arabic.props["language"]["code"], json!("ar"));
     assert_eq!(arabic.props["language"]["dir"], json!("rtl"));
     assert_eq!(arabic.props["language"]["source"], json!("url"));
-    assert_eq!(arabic.props["entity"]["langcode"], json!("ar"));
+    assert_eq!(arabic.props["entity"]["language"], json!("ar"));
     // A language with no version falls back to the original, which says it is English.
     let mut settings = languages();
     settings
@@ -297,7 +297,7 @@ async fn the_html_root_carries_lang_and_dir(db: Db) {
         "Site/Entity",
     )
     .await;
-    assert_eq!(german.props["entity"]["langcode"], json!("en"));
+    assert_eq!(german.props["entity"]["language"], json!("en"));
 }
 
 /// `hreflang` alternates name the published versions only; the switcher every language.
@@ -520,6 +520,88 @@ async fn a_translator_works_through_the_admin(db: Db) {
     assert_redirect(&moved, 301, "/ar/marhaba");
 }
 
+/// Twenty-first review M2, the admin's door: adding a translation to an item the translator may
+/// not view answers exactly as adding one to an item that does not exist — whatever source
+/// language the form names, and whether the hidden item has a translation in it — and the
+/// add form is refused alike. Nothing is written.
+#[corlith_db::test]
+async fn attack_the_add_form_tells_no_hidden_item_from_a_missing_one(db: Db) {
+    let (app, root, _original, _french) = site(db).await;
+    let ctx = app.context();
+    role(
+        ctx,
+        "translator",
+        &[
+            "admin.access",
+            "content.story.translate_any",
+            "language.ar.translate",
+            "content.view_published",
+        ],
+    )
+    .await;
+    user(ctx, "tom", &["translator"]).await;
+    let draft = ctx
+        .entity_access
+        .create(
+            &root,
+            name("content"),
+            name("story"),
+            edit("Draft", false, json!({ "summary": "x", "code": "D-1" })),
+        )
+        .await
+        .expect("draft");
+    translation::add(
+        ctx,
+        &root,
+        draft.id,
+        "fr",
+        None,
+        edit("Brouillon", false, json!({})),
+    )
+    .await
+    .expect("French");
+    let nowhere = uuid::Uuid::now_v7();
+    let mut client = login(&app, "tom").await;
+    let referer = "/admin/content";
+    let at = |item: uuid::Uuid| format!("/admin/content/content/{item}/translations/ar");
+    for source in [Value::Null, json!("fr"), json!("ar"), json!("de")] {
+        let body = json!({ "title": "x", "fields": { "summary": "y" }, "source": source });
+        let mut answers = Vec::new();
+        for item in [draft.id, nowhere] {
+            let response = send(&mut client, Method::POST, &at(item), body.clone(), referer).await;
+            let errors = if response.status.as_u16() == 303 {
+                Some(errors_after(&mut client, &response, referer).await)
+            } else {
+                None
+            };
+            // The page names its own address; the item's id is the one thing asked differently.
+            let text = response.text().replace(&item.to_string(), "ITEM");
+            answers.push((
+                response.status,
+                response.location().map(str::to_owned),
+                text,
+                errors,
+            ));
+        }
+        assert_eq!(answers[0], answers[1], "source {source}");
+    }
+    let mut seen = Vec::new();
+    for item in [draft.id, nowhere] {
+        let response = client.inertia_get(&format!("{}/new", at(item))).await;
+        seen.push((
+            response.status,
+            response.text().replace(&item.to_string(), "ITEM"),
+        ));
+    }
+    assert_eq!(seen[0], seen[1], "the add form");
+    assert!(
+        translation::translation_in(ctx, &draft, "ar")
+            .await
+            .expect("read")
+            .is_none()
+    );
+}
+
 /// The languages page is for `languages.administer`; problems come back by field.
 #[corlith_db::test]
 async fn the_languages_page_saves_through_the_gate(db: Db) {
@@ -638,7 +720,7 @@ async fn terms_are_translated_like_items(db: Db) {
     assert_eq!(english.props["term"]["title"], json!("Weather"));
     let french = page(&mut visitor, &format!("/fr/term/{}", term.id), "Site/Term").await;
     assert_eq!(french.props["term"]["title"], json!("Météo"));
-    assert_eq!(french.props["term"]["langcode"], json!("fr"));
+    assert_eq!(french.props["term"]["language"], json!("fr"));
     let mut client = login(&app, "root").await;
     let overview = page(
         &mut client,

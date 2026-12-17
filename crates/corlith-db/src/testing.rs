@@ -441,6 +441,12 @@ where
     })
 }
 
+/// Run `work` and count the statements it sends to the database from this task (tasks it
+/// spawns are not counted): a test measures what an operation costs with it.
+pub async fn count<F: Future>(work: F) -> (F::Output, u64) {
+    crate::exec::counted(work).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -1,7 +1,7 @@
 import type { SubmitEvent } from "react";
 import { Button } from "../../../components/Button";
 import { CheckboxField, Field } from "../../../components/Field";
-import { Select, TextArea } from "../../../components/inputs";
+import { NumberInput, Select, TextArea } from "../../../components/inputs";
 import { PageHeader } from "../../../components/PageHeader";
 import { PathsNav } from "../../../components/PathsNav";
 import { useAppForm } from "../../../hooks/useAppForm";
@@ -66,6 +66,26 @@ export default function PathsSettings({ settings, default_robots, sitemap_url, r
             form.set("sitemap", value);
           }}
         />
+        <Field
+          id="settings-redirects-per-item"
+          label={t("admin-paths-redirects-per-item")}
+          description={t("admin-paths-redirects-per-item-help")}
+          errors={form.error("redirects_per_item")}
+          required
+        >
+          {(control) => (
+            <NumberInput
+              {...control}
+              integer
+              min={1}
+              max={1000}
+              value={form.data.redirects_per_item}
+              onValueChange={(value) => {
+                form.set("redirects_per_item", value ?? 0);
+              }}
+            />
+          )}
+        </Field>
         <Field id="settings-robots" label={t("admin-paths-robots")} errors={form.error("robots")}>
           {(control) => (
             <TextArea

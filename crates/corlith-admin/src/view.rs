@@ -6,7 +6,7 @@ use std::num::NonZeroU32;
 
 use chrono::{DateTime, Utc};
 use corlith_auth::User;
-use corlith_core::{Error, MachineName, Result, ValidationErrors, msg};
+use corlith_core::{Error, Identifier, Result, ValidationErrors, msg};
 use corlith_entity::{Cardinality, Entity, FieldDefinition, Page, Subtype};
 use corlith_kernel::AppContext;
 use serde::{Deserialize, Serialize};
@@ -116,19 +116,19 @@ pub fn subtype_views(subtypes: &[Subtype]) -> Vec<SubtypeView> {
 impl SubtypeView {
     /// The subtype this form input describes, for `entity_type` and `name` (taken from the
     /// route, not the body). Field problems are keyed `fields.<index>.<prop>`.
-    pub fn into_subtype(self, entity_type: MachineName, name: &str) -> Result<Subtype> {
+    pub fn into_subtype(self, entity_type: Identifier, name: &str) -> Result<Subtype> {
         let mut errors = ValidationErrors::new();
-        let name = MachineName::new(name.trim()).map_err(|_| {
+        let name = Identifier::new(name.trim()).map_err(|_| {
             errors.add("name", msg!("admin-display-name-invalid"));
         });
         let mut fields = Vec::with_capacity(self.fields.len());
         for (index, field) in self.fields.into_iter().enumerate() {
             let key = |prop: &str| format!("fields.{index}.{prop}");
-            let field_name = MachineName::new(field.name.trim());
+            let field_name = Identifier::new(field.name.trim());
             if field_name.is_err() {
                 errors.add(key("name"), msg!("admin-view-field-name-invalid"));
             }
-            let field_type = MachineName::new(field.field_type.trim());
+            let field_type = Identifier::new(field.field_type.trim());
             if field_type.is_err() {
                 errors.add(key("field_type"), msg!("admin-view-field-type-unknown"));
             }
@@ -252,7 +252,7 @@ pub struct EntityView {
     pub created_at: DateTime<Utc>,
     pub fields: Map<String, Value>,
     /// The language this version is written in (`und`: before languages existed).
-    pub langcode: String,
+    pub language: String,
 }
 
 /// Usernames of these users (absent ones are skipped).
@@ -300,7 +300,7 @@ pub async fn entity_views(ctx: &AppContext, entities: &[Entity]) -> Result<Vec<E
             revision_id: entity.revision_id,
             created_at: entity.created_at,
             fields: entity.fields.clone(),
-            langcode: entity.langcode.clone(),
+            language: entity.language.clone(),
         })
         .collect())
 }
@@ -327,7 +327,7 @@ pub async fn public_entity_views(ctx: &AppContext, entities: &[Entity]) -> Resul
                 revision_id: entity.revision_id,
                 created_at: entity.created_at,
                 fields: entity.fields.clone(),
-                langcode: entity.langcode.clone(),
+                language: entity.language.clone(),
             }
         })
         .collect())
@@ -383,8 +383,8 @@ mod tests {
 
     use super::*;
 
-    fn name(value: &str) -> MachineName {
-        MachineName::new(value).expect("valid")
+    fn name(value: &str) -> Identifier {
+        Identifier::new(value).expect("valid")
     }
 
     #[test]

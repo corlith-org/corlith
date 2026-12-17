@@ -25,7 +25,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
-use corlith_core::{Error, MachineName, Result};
+use corlith_core::{Error, Identifier, Result};
 use sha2::{Digest, Sha256};
 use wasmtime::component::{
     Component, HasSelf, InstancePre, Linker, ResourceTable, ResourceTableError,
@@ -291,7 +291,7 @@ impl CompiledPlugin {
 /// Who is calling and with what authority.
 #[derive(Clone)]
 pub struct CallContext {
-    pub plugin: MachineName,
+    pub plugin: Identifier,
     pub granted: Arc<BTreeSet<Capability>>,
     pub host: Arc<dyn Host>,
     pub limits: Limits,
@@ -496,7 +496,7 @@ impl Runtime {
     pub(crate) async fn probe(
         &self,
         plugin: &CompiledPlugin,
-        id: &MachineName,
+        id: &Identifier,
         host: Arc<dyn Host>,
         limits: Limits,
     ) -> Result<()> {
@@ -734,7 +734,7 @@ impl Runtime {
 }
 
 impl CallState {
-    fn broker_plugin(&self) -> &MachineName {
+    fn broker_plugin(&self) -> &Identifier {
         self.broker.plugin()
     }
 }
@@ -825,7 +825,7 @@ mod tests {
     /// Call hello's `page.props` hook through `compiled`: proves the loaded code is hello's.
     async fn hello_answers(runtime: &Runtime, compiled: &CompiledPlugin) -> bool {
         let context = CallContext {
-            plugin: MachineName::new("hello").expect("id"),
+            plugin: Identifier::new("hello").expect("id"),
             granted: Arc::new(
                 ["log", "kv"]
                     .into_iter()

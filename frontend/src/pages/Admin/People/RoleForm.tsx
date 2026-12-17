@@ -6,7 +6,7 @@ import { NumberInput, TextInput } from "../../../components/inputs";
 import { PageHeader } from "../../../components/PageHeader";
 import { useAppForm } from "../../../hooks/useAppForm";
 import { useT } from "../../../hooks/useMessages";
-import { MACHINE_NAME_PATTERN, toMachineName } from "../../../lib/format";
+import { KEY_PATTERN, toKey } from "../../../lib/format";
 import { rolesUrl } from "../../../lib/routes";
 import type { RoleFormProps, RolePayload } from "../../../types/contract";
 
@@ -15,11 +15,11 @@ export default function RoleForm({ role, can_set_admin }: RoleFormProps) {
   const form = useAppForm<Required<RolePayload>>({
     name: role?.name ?? "",
     label: role?.label ?? "",
-    weight: role?.weight ?? 0,
+    position: role?.position ?? 0,
     is_admin: role?.is_admin ?? false,
     two_step_required: role?.two_step_required ?? false,
   });
-  // The machine name follows the label until edited by hand (new roles only).
+  // The key follows the label until edited by hand (new roles only).
   const [nameTouched, setNameTouched] = useState(false);
   const anonymous = role?.name === "anonymous";
   // The visitor role cannot sign in, so it takes no requirement: leave it out of the request.
@@ -49,7 +49,7 @@ export default function RoleForm({ role, can_set_admin }: RoleFormProps) {
                 form.update((data) => ({
                   ...data,
                   label,
-                  name: role || nameTouched ? data.name : toMachineName(label),
+                  name: role || nameTouched ? data.name : toKey(label),
                 }));
               }}
             />
@@ -57,8 +57,8 @@ export default function RoleForm({ role, can_set_admin }: RoleFormProps) {
         </Field>
         <Field
           id="name"
-          label={t("admin-people-machine-name")}
-          description={role ? t("admin-people-machine-name-fixed") : t("admin-people-machine-name-hint")}
+          label={t("admin-people-key")}
+          description={role ? t("admin-people-key-fixed") : t("admin-people-key-hint")}
           errors={form.error("name")}
           required
         >
@@ -66,7 +66,7 @@ export default function RoleForm({ role, can_set_admin }: RoleFormProps) {
             <TextInput
               {...control}
               className="input--code"
-              pattern={MACHINE_NAME_PATTERN}
+              pattern={KEY_PATTERN}
               readOnly={role !== null}
               value={form.data.name}
               onValueChange={(name) => {
@@ -76,14 +76,14 @@ export default function RoleForm({ role, can_set_admin }: RoleFormProps) {
             />
           )}
         </Field>
-        <Field id="weight" label={t("admin-people-weight")} description={t("admin-people-weight-hint")} errors={form.error("weight")}>
+        <Field id="position" label={t("admin-people-position")} description={t("admin-people-position-hint")} errors={form.error("position")}>
           {(control) => (
             <NumberInput
               {...control}
               integer
-              value={form.data.weight}
-              onValueChange={(weight) => {
-                form.set("weight", weight ?? 0);
+              value={form.data.position}
+              onValueChange={(position) => {
+                form.set("position", position ?? 0);
               }}
             />
           )}

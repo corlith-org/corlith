@@ -14,7 +14,7 @@ export const queueText = (t: Translate) => ({
   empty: t("admin-stages-queue-empty"),
   pending: t("admin-content-pending-version"),
   pendingHelp: t("admin-stages-pending-help"),
-  translation: (langcode: string) => t("admin-stages-queue-translation", { langcode }),
+  translation: (language: string) => t("admin-stages-queue-translation", { language }),
   review: t("admin-stages-review"),
 });
 
@@ -28,7 +28,7 @@ export default function StagesQueue({ items }: StagesQueueProps) {
       <DataTable<QueueItem>
         caption={QUEUE_TEXT.title}
         rows={items}
-        rowKey={(row) => `${row.id}-${row.langcode}`}
+        rowKey={(row) => `${row.id}-${row.language}`}
         empty={QUEUE_TEXT.empty}
         columns={[
           {
@@ -38,7 +38,7 @@ export default function StagesQueue({ items }: StagesQueueProps) {
             render: (row) => (
               <>
                 <Link href={row.edit_url}>{row.title}</Link>
-                {row.translation_of !== null && <> {QUEUE_TEXT.translation(row.langcode)}</>}
+                {row.translation_of !== null && <> {QUEUE_TEXT.translation(row.language)}</>}
               </>
             ),
           },

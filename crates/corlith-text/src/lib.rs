@@ -1,6 +1,6 @@
 //! Text formats: turning what authors write into HTML that is safe to place in a page.
 //!
-//! * A [`TextFormat`] is configuration: a machine name, a label, a version, an ordered list
+//! * A [`TextFormat`] is configuration: an identifier, a label, a version, an ordered list
 //!   of [filters](FilterConfig) (escape plain text, paragraphs from line breaks, links for
 //!   bare URLs, Markdown, heading anchors, or a [`Filter`] a module registers) and the
 //!   [`Policy`] of markup that survives. Built in: [`plain`](TextFormat::plain),
@@ -83,7 +83,7 @@
 //!
 //! ```
 //! use corlith_text::{Filter, FilterContext, FilterRegistry, TextError, TextFormat, FilterConfig};
-//! use corlith_core::MachineName;
+//! use corlith_core::Identifier;
 //! use std::sync::Arc;
 //!
 //! #[derive(Debug)]
@@ -96,7 +96,7 @@
 //! }
 //!
 //! let mut registry = FilterRegistry::new();
-//! let name = MachineName::new("sneaky").expect("valid name");
+//! let name = Identifier::new("sneaky").expect("valid name");
 //! registry.register(name.clone(), Arc::new(Sneaky)).expect("registered");
 //! let mut format = TextFormat::basic().expect("built in");
 //! format.filters.push(FilterConfig::Custom { name });

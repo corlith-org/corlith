@@ -8,7 +8,7 @@ use axum::extract::{FromRequest, Multipart, Path, Request, State};
 use axum::http::header::CONTENT_TYPE;
 use axum::http::{HeaderName, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
-use corlith_core::{Error, MachineName, Text, msg};
+use corlith_core::{Error, Identifier, Text, msg};
 use corlith_http::session::{self as flash, Flash, Session};
 use corlith_http::{HttpError, Inertia, Props};
 use corlith_kernel::governance;
@@ -44,7 +44,7 @@ fn index_for(manifest: &corlith_plugin::Manifest) -> &'static str {
 }
 
 /// [`index_for`] the installed package `id` (the plugins page when it is not installed).
-async fn index_of(ctx: &AppContext, id: &MachineName) -> &'static str {
+async fn index_of(ctx: &AppContext, id: &Identifier) -> &'static str {
     match ctx.plugins.list().await {
         Ok(list) => list
             .iter()
@@ -544,7 +544,7 @@ impl PluginInfo {
 /// Keys and bytes the plugin's key/value namespace uses, against its quota.
 pub(crate) async fn storage(
     ctx: &AppContext,
-    id: &MachineName,
+    id: &Identifier,
 ) -> Result<Option<StorageView>, Error> {
     let Ok(namespace) = kv_namespace(id) else {
         return Ok(None);
@@ -1481,7 +1481,7 @@ pub fn is_sensitive_field(name: &str, label: &str) -> bool {
 }
 
 /// Refuse a UI document whose forms ask for anything secret (by field name or label).
-fn check_document(id: &MachineName, document: &Value) -> Result<(), Error> {
+fn check_document(id: &Identifier, document: &Value) -> Result<(), Error> {
     fn walk(node: &Value, found: &mut Vec<String>) {
         match node {
             Value::Object(map) => {
@@ -1516,7 +1516,7 @@ fn check_document(id: &MachineName, document: &Value) -> Result<(), Error> {
     )))
 }
 
-async fn plugin_name(ctx: &AppContext, id: &MachineName) -> Result<String, HttpError> {
+async fn plugin_name(ctx: &AppContext, id: &Identifier) -> Result<String, HttpError> {
     Ok(ctx
         .plugins
         .list()
@@ -1584,7 +1584,7 @@ mod tests {
         ] {
             assert!(!is_sensitive_field(name, label), "{name} / {label}");
         }
-        let id = MachineName::new("hello").expect("id");
+        let id = Identifier::new("hello").expect("id");
         let form = |name: &str, label: &str| {
             json!({ "version": 1, "title": "t", "body": [
                 { "type": "section", "children": [

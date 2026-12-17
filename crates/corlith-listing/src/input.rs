@@ -11,7 +11,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use corlith_core::{MachineName, Text, ValidationErrors, msg};
+use corlith_core::{Identifier, Text, ValidationErrors, msg};
 use corlith_entity::{Direction, FieldKind, Quantifier, Restriction, SortKey};
 use serde_json::Value;
 use uuid::Uuid;
@@ -215,8 +215,8 @@ impl VisitorInput {
     }
 
     /// The fields the visitor's choices select or sort on.
-    pub fn fields(&self, listing: &Listing) -> BTreeSet<MachineName> {
-        let mut out: BTreeSet<MachineName> = self
+    pub fn fields(&self, listing: &Listing) -> BTreeSet<Identifier> {
+        let mut out: BTreeSet<Identifier> = self
             .filters
             .iter()
             .filter_map(|chosen| listing.visitor_filters.get(chosen.index)?.field.clone())

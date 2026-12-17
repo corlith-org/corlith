@@ -54,6 +54,24 @@
 //! files are released under the media rules; the hourly sweep deletes what a failure left);
 //! blocking one hides it at once on every instance (the gate moves the shared change counter
 //! every cached page is keyed by).
+//!
+//! # Languages
+//!
+//! A card is written in the site language; it may have a **translation** per other language of
+//! the site: its display name and the values of the card fields marked per-language, kept as a
+//! row of the card type whose `translation_of` names the card (the entity layer's own storage
+//! of language versions, written only by this module: the generic translation machinery, like
+//! every generic path, refuses cards). Shared fields are the card's in every language. A
+//! translation is written by whoever may write the card, under the same rules
+//! ([`save_translation`]: the account itself with `cards.edit_own`, rate-limited with its card
+//! saves; someone else as a people change through the gate, who may not rename it), held to
+//! the same author rules; it never has a published state of its own and nothing of it is
+//! consented to separately: **a card is shown in a language** ([`seen`], bylines) **exactly as
+//! far as the card is** — the same public state, the same audiences and consent per field, the
+//! same field access, decided on the card — with the translation's name and per-language values
+//! where it has one in the page's language (or one of its fallbacks). Its revisions are trimmed
+//! like the card's; it goes with the card (the same delete, so the same transaction) and is
+//! deleted on its own by its writer ([`delete_translation`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -61,7 +79,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use corlith_auth::{Principal, User, UserStatus};
 use corlith_cache::{Computed, Tag};
-use corlith_core::{Error, MachineName, Permission, Result, ValidationErrors, msg};
+use corlith_core::{Error, Identifier, Permission, Result, ValidationErrors, msg};
 use corlith_db::Timestamp;
 use corlith_db::schema::{Column, Migration, Step, Table, Type, Unique};
 use corlith_db::sea_query::{Expr, ExprTrait, Query};
@@ -76,6 +94,7 @@ use uuid::Uuid;
 use crate::access::EntityEdit;
 use crate::context::AppContext;
 use crate::governance::{Actor, Target as AuditTarget};
+use crate::language::LanguageSettings;
 use crate::module::{Module, Registrar};
 
 /// The module's name (reserved).
@@ -131,8 +150,8 @@ pub const MIGRATIONS: &[Migration] = &[
     ),
 ];
 
-fn card() -> Result<MachineName> {
-    MachineName::new(CARD)
+fn card() -> Result<Identifier> {
+    Identifier::new(CARD)
 }
 
 /// Every name of the authority data: the tables of the auth crate's schema and each of their
@@ -257,7 +276,7 @@ impl Module for CardsModule {
 
 /// The card subtype a new site starts with.
 fn default_subtype(ctx: &AppContext) -> Result<Subtype> {
-    let name = |text: &str| MachineName::new(text);
+    let name = |text: &str| Identifier::new(text);
     let mut subtype = Subtype::new(card()?, card()?, "Account card");
     subtype.description = "What an account says about itself.".to_owned();
     subtype.fields.push(
@@ -356,7 +375,7 @@ impl CardSettings {
             errors.add("bylines", msg!("kernel-cards-bylines-need-pages"));
         }
         for name in self.fields.keys() {
-            if MachineName::new(name).is_err() {
+            if Identifier::new(name).is_err() {
                 errors.add(format!("fields.{name}"), msg!("kernel-cards-unknown-field"));
             }
         }
@@ -726,7 +745,7 @@ async fn would_be_public(
 /// content the public site shows; restricted in the database like every list).
 async fn has_public_content(ctx: &AppContext, account: Uuid) -> Result<bool> {
     let anonymous = ctx.access.principal_for(None).await?;
-    let query = EntityQuery::new(MachineName::new(crate::CONTENT)?)
+    let query = EntityQuery::new(Identifier::new(crate::CONTENT)?)
         .restrict(Restriction::Owner(account))
         .status(true)
         .limit(1);
@@ -736,8 +755,12 @@ async fn has_public_content(ctx: &AppContext, account: Uuid) -> Result<bool> {
 /// A card as one viewer may see it.
 #[derive(Debug, Clone)]
 pub struct Seen {
-    /// The card as stored, its fields cut down to what the viewer may see.
+    /// The card in the request's language (its translation's name and per-language values
+    /// where it has one, under the card's identity), its fields cut down to what the viewer
+    /// may see.
     pub card: Entity,
+    /// The language of what is shown.
+    pub language: String,
     pub account: Uuid,
     /// The viewer's audience.
     pub reach: Audience,
@@ -784,20 +807,113 @@ async fn seen_card(
         return Ok(None);
     };
     let subtype = subtype(ctx).await?;
+    // Field access, audiences and consent are decided on the card itself, whichever language
+    // is shown: a translation is never more visible than its card.
     let visible = ctx
         .display
         .visible_fields(principal, &card, &subtype)
         .await?;
-    let mut shown = card;
+    let (mut shown, language) = version_in(ctx, &card, &subtype, None).await?;
     shown
         .fields
         .retain(|name, _| visible.contains(name) && consent.shown_to(&settings, name) >= reach);
     Ok(Some(Seen {
         card: shown,
+        language,
         account,
         reach,
         public,
     }))
+}
+
+// ---------------------------------------------------------------------------------------
+// Languages
+// ---------------------------------------------------------------------------------------
+
+/// The language `card` is written in (the site language for one written before languages).
+pub fn card_language(card: &Entity, settings: &LanguageSettings) -> String {
+    crate::language::translation::original_language(card, settings)
+}
+
+/// `card`'s translations, as stored (read by this module only).
+pub async fn translations(ctx: &AppContext, card: &Entity) -> Result<Vec<Entity>> {
+    if card.is_translation() {
+        return Ok(Vec::new());
+    }
+    Ok(ctx
+        .entities
+        .storage()
+        .query(
+            &EntityQuery::new(self::card()?)
+                .translations_of([card.id])
+                .limit(corlith_entity::MAX_LIMIT),
+        )
+        .await?
+        .items)
+}
+
+/// `card`'s translation into `code`, as stored.
+pub async fn translation_in(ctx: &AppContext, card: &Entity, code: &str) -> Result<Option<Entity>> {
+    Ok(translations(ctx, card)
+        .await?
+        .into_iter()
+        .find(|translation| translation.language == code))
+}
+
+/// `card` as shown in language `code` (the current request's when `None`): its translation
+/// in the first of the language's chain it has one in (enabled languages only), completed with
+/// the card's shared values under the card's identity and published state, else the card
+/// itself; and the language of what is shown. The walk stops at the card's own language, as
+/// content's does (`translation::shown`; twenty-first review M7): a fallback after it never
+/// wins over the card as written. No access decision: [`seen`] makes it, on the card, before.
+async fn version_in(
+    ctx: &AppContext,
+    card: &Entity,
+    subtype: &Subtype,
+    code: Option<&str>,
+) -> Result<(Entity, String)> {
+    let (code, settings) = match code {
+        Some(code) => (code.to_owned(), ctx.languages.settings().await?),
+        None => crate::language::translation::now(ctx).await?,
+    };
+    let own = card_language(card, &settings);
+    if settings.languages.len() < 2 || code == own {
+        return Ok((card.clone(), own));
+    }
+    let versions = translations(ctx, card).await?;
+    for step in settings.chain(&code) {
+        if step == own {
+            break;
+        }
+        if !settings
+            .language(&step)
+            .is_some_and(|language| language.enabled)
+        {
+            continue;
+        }
+        if let Some(translation) = versions.iter().find(|version| version.language == step) {
+            let mut shown = crate::language::translation::complete(translation, card, subtype);
+            shown.status = card.status;
+            shown.owner_id = card.owner_id;
+            return Ok((shown, step));
+        }
+    }
+    Ok((card.clone(), own))
+}
+
+/// The languages `account`'s card may be translated into: the site's other languages.
+pub async fn translation_languages(ctx: &AppContext, card: Option<&Entity>) -> Result<Vec<String>> {
+    let settings = ctx.languages.settings().await?;
+    let own = card.map_or_else(
+        || settings.default.clone(),
+        |card| card_language(card, &settings),
+    );
+    Ok(settings
+        .languages
+        .iter()
+        .filter(|language| language.code != own)
+        .map(|language| language.code.clone())
+        .collect())
 }
 
 /// The address of card `id`'s page.
@@ -822,6 +938,7 @@ pub async fn bylines(ctx: &AppContext, accounts: &[Uuid]) -> Result<BTreeMap<Uui
     }
     let links = card_ids(ctx, accounts).await?;
     let mut out = BTreeMap::new();
+    let mut card_subtype = None;
     for (account, card_id) in links {
         let Some((card, consent)) = stored(ctx, card_id).await? else {
             continue;
@@ -832,11 +949,19 @@ pub async fn bylines(ctx: &AppContext, accounts: &[Uuid]) -> Result<BTreeMap<Uui
             Err(error) => return Err(error),
         };
         if public {
+            // The name in the page's language (a translation's, where the card has one); the
+            // card subtype is read once for the whole list (twenty-first review M3).
+            let subtype = match card_subtype.take() {
+                Some(subtype) => subtype,
+                None => subtype(ctx).await?,
+            };
+            let (shown, _) = version_in(ctx, &card, &subtype, None).await?;
+            card_subtype = Some(subtype);
             out.insert(
                 account,
                 Byline {
                     card: card.id,
-                    name: card.title.clone(),
+                    name: shown.title,
                     url: page_path(card.id),
                 },
             );
@@ -1096,7 +1221,7 @@ async fn write(
                 title: edit.title,
                 status: edit.published,
                 owner_id: Some(account.id),
-                langcode: ctx.languages.settings().await?.default,
+                language: ctx.languages.settings().await?.default,
                 fields,
             };
             let created = crate::text::as_author(
@@ -1125,6 +1250,217 @@ async fn write(
     };
     forget(ctx, saved.id).await;
     Ok(saved)
+}
+
+/// Save `account`'s card in language `code` — its translation's display name and per-language
+/// values — as `principal` (`actor` is the same caller for the gate), under the rules of
+/// [`save`]: its own with `cards.edit_own` (rate-limited with its card saves), someone else's
+/// as a people change (audited [`CARD_CHANGE`] with the language), who may not rename it.
+/// `revision` is the translation's revision the form was made from (`None` when it is added).
+/// The card must have been saved first; `code` is another language of the site.
+pub async fn save_translation(
+    ctx: &AppContext,
+    principal: &Principal,
+    actor: &Actor,
+    account: Uuid,
+    code: &str,
+    revision: Option<Uuid>,
+    edit: EntityEdit,
+) -> Result<Entity> {
+    let user = ctx.users.get(account).await?;
+    if user.status != UserStatus::Active {
+        return Err(Error::invalid("title", msg!("kernel-cards-not-active")));
+    }
+    let (card, consent) = card_with_consent(ctx, account)
+        .await?
+        .ok_or_else(|| Error::invalid("language", msg!("kernel-cards-translation-needs-card")))?;
+    let settings = ctx.languages.settings().await?;
+    if settings.language(code).is_none() || code == card_language(&card, &settings) {
+        return Err(Error::invalid(
+            "language",
+            msg!("kernel-cards-translation-language"),
+        ));
+    }
+    let target = Translated {
+        card,
+        consent,
+        code: code.to_owned(),
+    };
+    if principal.user_id() == Some(account) {
+        principal.require(CARDS_EDIT_OWN)?;
+        if !ctx.cards.saves.admit(account, std::time::Instant::now()) {
+            return Err(Error::invalid("title", msg!("kernel-cards-throttled")));
+        }
+        return write_translation(ctx, principal, &user, &target, revision, edit, true).await;
+    }
+    let intent = json!({
+        "language": code,
+        "fields": edit.fields.keys().collect::<Vec<_>>(),
+    });
+    crate::governance::run_account_action(
+        ctx,
+        actor,
+        CARD_CHANGE,
+        account,
+        intent,
+        || write_translation(ctx, principal, &user, &target, revision, edit, false),
+        |saved: &Entity| {
+            json!({ "card": target.card.id, "translation": saved.id, "language": saved.language })
+        },
+    )
+    .await
+}
+
+/// A card and the language of the translation being written.
+struct Translated {
+    card: Entity,
+    consent: Consent,
+    code: String,
+}
+
+/// The write of a translation, after the decision (see [`save_translation`]). Shared fields
+/// are refused (they are the card's in every language); fields the principal may not see keep
+/// their stored values; the principal is the author of the values.
+async fn write_translation(
+    ctx: &AppContext,
+    principal: &Principal,
+    account: &User,
+    target: &Translated,
+    revision: Option<Uuid>,
+    mut edit: EntityEdit,
+    own: bool,
+) -> Result<Entity> {
+    let subtype = subtype(ctx).await?;
+    let settings = settings(ctx).await?;
+    let mut errors = ValidationErrors::new();
+    for name in edit.fields.keys() {
+        if subtype.field(name).is_some_and(|field| !field.per_language) {
+            errors.add(format!("fields.{name}"), msg!("kernel-cards-field-shared"));
+        }
+    }
+    errors.into_result()?;
+    edit.fields
+        .retain(|name, _| subtype.field(name.as_str()).is_some());
+    // A translation has no published state of its own: the card's decides.
+    edit.published = false;
+    let existing = translation_in(ctx, &target.card, &target.code).await?;
+    let name = existing
+        .as_ref()
+        .map_or(&target.card.title, |translation| &translation.title);
+    if !own && edit.title != *name {
+        return Err(Error::invalid(
+            "title",
+            msg!("kernel-cards-translation-name-own"),
+        ));
+    }
+    let public = is_public(ctx, &settings, account, &target.card, &target.consent).await?;
+    let step = SaveStep {
+        account: account.id,
+        consent: None,
+        link: false,
+    };
+    let entities = ctx.cards.entities(public, Some(Arc::new(step)));
+    let saved = match existing {
+        Some(stored) => {
+            let revision = revision.ok_or_else(|| {
+                Error::invalid("revision_id", msg!("kernel-cards-revision-needed"))
+            })?;
+            let hidden = ctx
+                .entity_access
+                .hidden_fields(principal, &stored, &subtype)
+                .await?;
+            crate::text::as_author(
+                principal,
+                entities.edit(
+                    stored.id,
+                    revision,
+                    RevisionMeta::new(principal.user_id(), "Updated"),
+                    move |data| {
+                        crate::access::merge_edit(data, edit, &hidden);
+                        Ok(())
+                    },
+                ),
+            )
+            .await?
+        }
+        None => {
+            let mut unsaved = crate::display::unsaved_item(&subtype, principal);
+            unsaved.owner_id = Some(account.id);
+            unsaved.translation_of = Some(target.card.id);
+            unsaved.language.clone_from(&target.code);
+            let hidden = ctx
+                .entity_access
+                .hidden_fields(principal, &unsaved, &subtype)
+                .await?;
+            let mut fields = edit.fields;
+            fields.retain(|name, _| !hidden.contains(name));
+            let data = EntityData {
+                title: edit.title,
+                status: false,
+                owner_id: Some(account.id),
+                language: target.code.clone(),
+                fields,
+            };
+            crate::text::as_author(
+                principal,
+                entities.create(
+                    NewEntity::new(card()?, card()?, data).translating(target.card.id),
+                    RevisionMeta::new(
+                        principal.user_id(),
+                        format!("Translated into {}", target.code),
+                    ),
+                ),
+            )
+            .await?
+        }
+    };
+    forget(ctx, target.card.id).await;
+    Ok(saved)
+}
+
+/// Delete `account`'s card translation into `code` as `principal` (its own with
+/// `cards.edit_own`; someone else's as a people change through the gate, audited
+/// [`CARD_CHANGE`]). The card and its other translations stay.
+pub async fn delete_translation(
+    ctx: &AppContext,
+    principal: &Principal,
+    actor: &Actor,
+    account: Uuid,
+    code: &str,
+) -> Result<()> {
+    let user = ctx.users.get(account).await?;
+    let (card, consent) = card_with_consent(ctx, account)
+        .await?
+        .ok_or_else(|| Error::not_found("card translation"))?;
+    let translation = translation_in(ctx, &card, code)
+        .await?
+        .ok_or_else(|| Error::not_found("card translation"))?;
+    let remove = || async {
+        let settings = settings(ctx).await?;
+        let public = is_public(ctx, &settings, &user, &card, &consent).await?;
+        ctx.cards
+            .entities(public, None)
+            .delete(translation.id)
+            .await?;
+        forget(ctx, card.id).await;
+        Ok::<_, Error>(translation.id)
+    };
+    if principal.user_id() == Some(account) {
+        principal.require(CARDS_EDIT_OWN)?;
+        remove().await?;
+        return Ok(());
+    }
+    crate::governance::run_account_action(
+        ctx,
+        actor,
+        CARD_CHANGE,
+        account,
+        json!({ "language": code, "delete": true }),
+        remove,
+        |deleted: &Uuid| json!({ "card": card.id, "translation": deleted, "deleted": true }),
+    )
+    .await
+    .map(drop)
 }
 
 /// Link `card` to `account` with `consent`, in the card's transaction, holding the account's
@@ -1245,6 +1581,8 @@ pub async fn sweep(ctx: &AppContext) -> Result<u64> {
                 .column("id")
                 .from("entities")
                 .and_where(Expr::col("entity_type").eq(CARD))
+                // A translation is its card's: it goes with it.
+                .and_where(Expr::col("translation_of").is_null())
                 .and_where(Expr::col("created_at").lt(cutoff))
                 .and_where(
                     Expr::col("id").not_in_subquery(

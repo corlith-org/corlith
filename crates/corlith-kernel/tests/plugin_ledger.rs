@@ -7,7 +7,7 @@
 
 use std::path::Path;
 
-use corlith_core::MachineName;
+use corlith_core::Identifier;
 use corlith_db::Db;
 use corlith_db::sea_query::{Expr, ExprTrait, Query};
 use corlith_kernel::plugins::PluginStateTable;
@@ -44,8 +44,8 @@ fn hello(version: &str, key: &SigningKey) -> Vec<u8> {
     package.to_archive().expect("archive")
 }
 
-fn hello_id() -> MachineName {
-    MachineName::new("hello").expect("id")
+fn hello_id() -> Identifier {
+    Identifier::new("hello").expect("id")
 }
 
 async fn instance(db: Db, dir: &Path, keys: &Keys) -> App {

@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use corlith_auth::NewUser;
-use corlith_core::MachineName;
+use corlith_core::Identifier;
 use corlith_db::Db;
 use corlith_db::sea_query::{Expr, ExprTrait, Query};
 use corlith_entity::{EntityData, NewEntity, RevisionMeta, Subtype};
@@ -19,8 +19,8 @@ use corlith_plugin::testing::{example_guest, examples_dir};
 use corlith_plugin::{Capability, Package};
 use serde_json::json;
 
-fn name(value: &str) -> MachineName {
-    MachineName::new(value).expect("machine name")
+fn name(value: &str) -> Identifier {
+    Identifier::new(value).expect("identifier")
 }
 
 /// A cached value: its number counts how often it was computed, so an unchanged number means

@@ -7,7 +7,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
-use corlith_core::MachineName;
+use corlith_core::Identifier;
 use corlith_plugin::deps::{self, Graph, Node, Problem};
 use corlith_plugin::manifest::{HookSubscription, Method, PermissionSpec, Route, check_route_path};
 use corlith_plugin::net::{check_resolved, check_url, is_public};
@@ -40,7 +40,7 @@ id = "plugin.demo.view"
 title = "View"
 "#;
 
-fn machine_name() -> impl Strategy<Value = String> {
+fn identifier() -> impl Strategy<Value = String> {
     "[a-z][a-z0-9_]{0,10}"
 }
 
@@ -49,8 +49,8 @@ fn capability() -> impl Strategy<Value = Capability> {
         Just("log".to_owned()),
         Just("kv".to_owned()),
         Just("config:read".to_owned()),
-        machine_name().prop_map(|t| format!("entity:read:{t}")),
-        machine_name().prop_map(|t| format!("entity:write:{t}")),
+        identifier().prop_map(|t| format!("entity:read:{t}")),
+        identifier().prop_map(|t| format!("entity:write:{t}")),
         "[a-z]{1,8}\\.(example|test-site)\\.(com|org)".prop_map(|h| format!("http:fetch:{h}")),
     ]
     .prop_map(|text| text.parse().expect("generated capabilities are valid"))
@@ -71,18 +71,18 @@ fn requirement() -> impl Strategy<Value = VersionReq> {
 /// Valid manifests, built field by field.
 fn manifest() -> impl Strategy<Value = Manifest> {
     (
-        machine_name(),
+        identifier(),
         "[A-Za-z][A-Za-z0-9 ]{0,20}",
         (0u64..20, 0u64..20, 0u64..20),
         prop::sample::select(vec!["0.1", "0.2"]),
         prop::collection::btree_set(capability(), 0..6),
         prop::collection::btree_map("[a-z]{1,6}\\.[a-z]{1,6}", -1000i32..=1000, 0..5),
         prop::collection::btree_set("[a-z]{1,6}(/\\{[a-z]{1,4}\\}|/[a-z0-9_-]{1,5}){0,3}", 0..4),
-        prop::collection::btree_map(machine_name(), requirement(), 0..4),
+        prop::collection::btree_map(identifier(), requirement(), 0..4),
     )
         .prop_map(
             |(id, name, (major, minor, patch), api, capabilities, hooks, paths, dependencies)| {
-                let id = MachineName::new(id).expect("machine name");
+                let id = Identifier::new(id).expect("identifier");
                 let permission = format!("plugin.{id}.view");
                 Manifest {
                     name: name.trim().to_owned() + "x",
@@ -114,7 +114,7 @@ fn manifest() -> impl Strategy<Value = Manifest> {
                     dependencies: dependencies
                         .into_iter()
                         .filter(|(dependency, _)| *dependency != id.as_str())
-                        .map(|(dependency, req)| (MachineName::new(dependency).expect("name"), req))
+                        .map(|(dependency, req)| (Identifier::new(dependency).expect("name"), req))
                         .collect(),
                     security_critical: patch % 2 == 0,
                     kind: corlith_plugin::manifest::PackageKind::Plugin,
@@ -544,13 +544,13 @@ fn graph() -> impl Strategy<Value = Graph> {
             .filter(|(_, (installed, ..))| *installed)
             .map(|(index, (_, (major, minor), enabled, deps))| {
                 (
-                    MachineName::new(NAMES[index]).expect("name"),
+                    Identifier::new(NAMES[index]).expect("name"),
                     Node {
                         version: Version::new(major, minor, 0),
                         enabled,
                         dependencies: deps
                             .into_iter()
-                            .map(|(dep, req)| (MachineName::new(NAMES[dep]).expect("name"), req))
+                            .map(|(dep, req)| (Identifier::new(NAMES[dep]).expect("name"), req))
                             .collect(),
                     },
                 )
@@ -560,9 +560,9 @@ fn graph() -> impl Strategy<Value = Graph> {
 }
 
 /// Whether `id` can reach itself along dependency edges between installed packages.
-fn on_cycle(graph: &Graph, id: &MachineName) -> bool {
+fn on_cycle(graph: &Graph, id: &Identifier) -> bool {
     let mut seen = BTreeSet::new();
-    let mut stack: Vec<&MachineName> = graph
+    let mut stack: Vec<&Identifier> = graph
         .get(id)
         .map(|node| node.dependencies.keys().collect())
         .unwrap_or_default();
@@ -579,7 +579,7 @@ fn on_cycle(graph: &Graph, id: &MachineName) -> bool {
     false
 }
 
-fn satisfied(graph: &Graph, deps: &BTreeMap<MachineName, VersionReq>) -> bool {
+fn satisfied(graph: &Graph, deps: &BTreeMap<Identifier, VersionReq>) -> bool {
     deps.iter().all(|(dep, req)| {
         graph
             .get(dep)
@@ -592,7 +592,7 @@ proptest! {
 
     #[test]
     fn enable_is_allowed_exactly_when_dependencies_are_met(graph in graph(), pick in 0usize..6) {
-        let id = MachineName::new(NAMES[pick]).expect("name");
+        let id = Identifier::new(NAMES[pick]).expect("name");
         let result = deps::check_enable(&graph, &id);
         let expected = graph
             .get(&id)
@@ -614,13 +614,13 @@ proptest! {
 
     #[test]
     fn stop_is_refused_exactly_for_enabled_dependents(graph in graph(), pick in 0usize..6) {
-        let id = MachineName::new(NAMES[pick]).expect("name");
-        let expected: Vec<MachineName> = graph
+        let id = Identifier::new(NAMES[pick]).expect("name");
+        let expected: Vec<Identifier> = graph
             .iter()
             .filter(|(other, node)| **other != id && node.enabled && node.dependencies.contains_key(&id))
             .map(|(other, _)| other.clone())
             .collect();
-        let reported: Vec<MachineName> = match deps::check_stop(&graph, &id) {
+        let reported: Vec<Identifier> = match deps::check_stop(&graph, &id) {
             Ok(()) => Vec::new(),
             Err(problems) => problems
                 .into_iter()
@@ -643,13 +643,13 @@ proptest! {
         enabled in prop::bool::ANY,
         new_deps in prop::collection::btree_map(0usize..6, requirement(), 0..3),
     ) {
-        let id = MachineName::new(NAMES[pick]).expect("name");
+        let id = Identifier::new(NAMES[pick]).expect("name");
         let candidate = Node {
             version: Version::new(version.0, version.1, 0),
             enabled,
             dependencies: new_deps
                 .into_iter()
-                .map(|(dep, req)| (MachineName::new(NAMES[dep]).expect("name"), req))
+                .map(|(dep, req)| (Identifier::new(NAMES[dep]).expect("name"), req))
                 .filter(|(dep, _)| *dep != id)
                 .collect(),
         };
@@ -673,9 +673,9 @@ proptest! {
     #[test]
     fn start_order_respects_dependencies(graph in graph()) {
         let order = deps::start_order(&graph);
-        let unique: BTreeSet<&MachineName> = order.iter().collect();
+        let unique: BTreeSet<&Identifier> = order.iter().collect();
         prop_assert_eq!(unique.len(), order.len());
-        let enabled_deps = |id: &MachineName| -> Vec<MachineName> {
+        let enabled_deps = |id: &Identifier| -> Vec<Identifier> {
             graph[id]
                 .dependencies
                 .keys()
@@ -728,11 +728,11 @@ fn generators_reach_accepted_inputs() {
         "only {capabilities}/500 capabilities accepted"
     );
     let enables = rate((graph(), 0usize..6), |(graph, pick)| {
-        deps::check_enable(graph, &MachineName::new(NAMES[*pick]).expect("name")).is_ok()
+        deps::check_enable(graph, &Identifier::new(NAMES[*pick]).expect("name")).is_ok()
     });
     assert!(enables >= 50, "only {enables}/500 enables allowed");
     let blocked = rate((graph(), 0usize..6), |(graph, pick)| {
-        deps::check_stop(graph, &MachineName::new(NAMES[*pick]).expect("name")).is_err()
+        deps::check_stop(graph, &Identifier::new(NAMES[*pick]).expect("name")).is_err()
     });
     assert!(blocked >= 25, "only {blocked}/500 stops refused");
 }

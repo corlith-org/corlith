@@ -156,7 +156,7 @@ export function fileView(overrides: Partial<FileView> = {}): FileView {
     visibility: "public",
     image: true,
     url: `/files/${FILE_ID}`,
-    styles: {},
+    renditions: {},
     created_at: "2026-01-02T03:04:05Z",
     ...overrides,
   };

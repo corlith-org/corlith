@@ -55,7 +55,7 @@ key rotation.
 
 Full reference: [manifest.md](manifest.md). The keys are:
 
-- Top level: `id` (machine name, also the namespace), `name`, `version` (semver),
+- Top level: `id` (identifier, also the namespace), `name`, `version` (semver),
   `description`, `author`, `license`, `api_version` (a supported interface version,
   currently `"0.2"` or `"0.1"`), `capabilities`, `dependencies` (other package ids with
   semver ranges; they grant no authority), `security_critical` (see "Hooks and
@@ -151,7 +151,7 @@ Entity JSON:
 ```
 {
   "id": "<uuid>", "entity_type": "content", "subtype": "article",
-  "title": "...", "status": true, "owner_id": "<uuid>" | null, "langcode": "en",
+  "title": "...", "status": true, "owner_id": "<uuid>" | null, "language": "en",
   "fields": { "<field>": <value or array> }, "revision_id": "<uuid>",
   "created_at": "<RFC 3339>", "updated_at": "<RFC 3339>"
 }
@@ -178,15 +178,15 @@ Result: `{ "items": [entity...], "total": <matches across all pages>, "limit": n
 Grants, for exactly entity type `<type>`:
 
 - `entity::save(type, entity)`. Without `"id"` it creates: the object needs `subtype` and
-  `title`, and may set `status` (default `false`), `owner_id`, `langcode` and `fields`;
+  `title`, and may set `status` (default `false`), `owner_id`, `language` and `fields`;
   `entity_type` is always taken from the argument. With `"id"` it updates that entity:
-  only `title`, `status`, `owner_id`, `langcode` and `fields` are changed (other keys are
+  only `title`, `status`, `owner_id`, `language` and `fields` are changed (other keys are
   ignored), and an optional `revision_id` makes the save fail with a conflict if the
   entity changed since. Returns the saved entity. The revision log reads "Saved by plugin
   <id>".
 - `entity::delete(type, id)`: fails with `not_found` if there is no such entity.
 
-Saves run the normal entity pipeline, including the `entity.presave` and `entity.saved`
+Saves run the normal entity pipeline, including the `entity.before_save` and `entity.saved`
 hooks and field validation.
 
 For a content type with **review stages** (`stage_set.*`, see the site builders guide) a
@@ -212,14 +212,14 @@ the plugin (it is logged and the default is used). A key the schema does not dec
 returns `None`. A `required` setting without a `default` must hold a valid value before
 the plugin can be enabled, and an upgrade that adds one needs review. Without any
 `[config]` entries, `config::get` returns whatever is stored under the key (one or more
-`.`-separated machine names). Site builders set values as configuration documents named
+`.`-separated identifiers). Site builders set values as configuration documents named
 `plugin.<id>.<key>` (for example through `corlith config export` and `corlith config
 import`); hosts check a value with `Manifest::check_config_value` before storing it.
 
 ### `visitor:read`
 
 Grants: the visitor's identity in hook payloads. Without it, the access, listing and
-deletion hooks (`entity.<type>.access`, `restrict_query`, `predelete`) give the plugin
+deletion hooks (`entity.<type>.access`, `restrict_query`, `before_delete`) give the plugin
 `authenticated` (whether the visitor is signed in) instead of `account` and `roles`, and a
 principal `context` reduced to `{kind, authenticated, admin, permissions}` (the visitor's
 permissions on that entity type only), and a listing's `query` reduced to the `subtypes` it is
@@ -275,16 +275,25 @@ carries and what a handler's reply can do. The rule (enforced in one place,
 | Anything else | – | – | Refused: a hook no module classified is never delivered to a plugin. |
 
 - Subscriptions are checked when a package is installed (against the requested
-  capabilities: a plugin subscribing to `entity.content.presave` must request
+  capabilities: a plugin subscribing to `entity.content.before_save` must request
   `entity:read:content`, or it does not install) and whenever the plugin starts (against
   the grant). At dispatch the live classification and grant are checked again, so a hook a
   site withdraws stops being delivered at once.
 - Only the scopes that name the entity type are available to plugins:
   `entity.<type>.<event>`, `entity.<type>.<subtype>.<event>` and
-  `entity.<type>.<subtype>.<field>.normalize_field`. The broad forms (`entity.presave`,
+  `entity.<type>.<subtype>.<field>.normalize_field`. The broad forms (`entity.before_save`,
   `subtype.created`, `field_type.<type>.normalize_field`) are refused: what a plugin can see
   is then decided entirely by its manifest, and an entity type created later can never
   reach a plugin. A payload about another entity type is never delivered on a type's hook.
+- **Addresses and menus** are typed the same way, one set per entity type with public pages
+  (`content`, `term`): `path_alias.<type>.generate` (entity data, alter: the generated alias),
+  `path.<type>.resolved` (entity data, notification after a page was served at an alias) and
+  `menu_link.<type>.prepare` (entity data, alter: link titles only). So a plugin that may read
+  only content never receives a term's alias or a menu link to a term: retitling term links
+  needs `entity:read:term` (and `entity:write:term` for the reply to count).
+  `menu_link.content.prepare` also carries the links to paths and other sites. The untyped
+  names `path_alias.generate`, `path.resolved` and `menu_link.prepare` of earlier development
+  builds are not delivered any more: subscribe to the typed names.
 - An altering reply keeps the identity of what it alters: `entity_type`, `subtype`, `id`,
   `original`, `stage`, `pending` (and for field normalisation `field`, `field_type`,
   `settings`) may not change,
@@ -313,7 +322,7 @@ carries and what a handler's reply can do. The rule (enforced in one place,
 - Entity payloads carry `stage` (the review stage of the current revision, when the content
   type has stages) and `pending` (`{revision_id, stage}` of a newer version waiting for review);
   revision payloads carry `stage` and `parent_id` (the revision it was made from). A pending
-  version's save runs `presave`, `normalize_field` and `validate` like any save (the payload is
+  version's save runs `before_save`, `normalize_field` and `validate` like any save (the payload is
   the new version, `original` the latest one before it) but sends no `inserted`, `updated`,
   `saved` or `revision_created` notification: the item as stored did not change. Making it
   current is an ordinary update. `validate` refuses (key `status`) any save that would change a
@@ -354,9 +363,9 @@ What a failure means to the caller is decided per hook class, never by why it fa
 |---|---|---|---|---|---|
 | `notify` (reply ignored) | ignore | ignore | ignore | ignore | ignore |
 | `observe` (read-only delivery of any class) | ignore | ignore | ignore | ignore | ignore |
-| `veto` (`predelete`) | veto | veto | veto | veto | veto |
+| `veto` (`before_delete`) | veto | veto | veto | veto | veto |
 | `collect` (`validate`, `restrict_query`, `access`) | deny | deny | deny | deny | deny |
-| `alter` (`presave`, `normalize_field`, `load`, own hooks) | veto | veto | veto | veto | veto |
+| `alter` (`before_save`, `normalize_field`, `load`, own hooks) | veto | veto | veto | veto | veto |
 | `extend` (`page.props`) | skip | skip | skip | skip | skip |
 
 *busy* covers a full queue and a used-up budget; *denied* a delivery the classification or
@@ -366,7 +375,7 @@ restriction plugin that is overloaded or broken refuses, it never silently drops
 others it returns the error, which the caller must treat as a refusal.
 
 **The decision cache.** The decisions of `collect` and `veto` hooks on entities (`access`,
-`restrict_query`, `validate`, `predelete`) are cached per plugin, keyed by the plugin
+`restrict_query`, `validate`, `before_delete`) are cached per plugin, keyed by the plugin
 version and its contents digest, the hook and the whole payload *as delivered* — the
 entity with its revision or the query, and the minimised principal (a new payload field is
 part of the key by construction). A fresh decision (`Limits::decision_ttl`, 5 s) answers
@@ -440,11 +449,11 @@ Hooks the core fires that plugins can subscribe to (`<type>` is an entity type s
 | Hook | Kind | Payload | What a handler may do (with `entity:write:<type>` where it changes anything) |
 | --- | --- | --- | --- |
 | `page.props` | filter | Shared props of every page (`site`, props added by others; the visitor's `menu` only with `visitor:read`), without the visitor's `auth`, `flash`, `errors` and `old` | Add keys. |
-| `entity.<type>.presave` | filter, can veto | The entity about to be saved, plus `original` | Change `title`, `status`, `owner_id`, `langcode`, `fields`. Returning an error, or failing in any way, aborts the save. |
+| `entity.<type>.before_save` | filter, can veto | The entity about to be saved, plus `original` | Change `title`, `status`, `owner_id`, `language`, `fields`. Returning an error, or failing in any way, aborts the save. |
 | `entity.<type>.validate` | collect, can veto | The entity, `original` and the core `errors` | Return `{"errors": {field: [message]}}` to add errors. |
-| `entity.<type>.load` | filter | `{"entities": [...]}` after a read | Change `title`, `status`, `owner_id`, `langcode`, `fields` of each entity. |
+| `entity.<type>.load` | filter | `{"entities": [...]}` after a read | Change `title`, `status`, `owner_id`, `language`, `fields` of each entity. |
 | `entity.<type>.inserted` / `updated` / `saved` / `deleted` / `revision_created` / `revision_reverted` | event | The entity (and `original` / revision details) | React. |
-| `entity.<type>.predelete` | can veto | The entity about to be deleted | Fail to stop the delete. |
+| `entity.<type>.before_delete` | can veto | The entity about to be deleted | Fail to stop the delete. |
 | `entity.<type>.restrict_query` | collect, can veto | `{entity_type, subtype, query, context}` (without `visitor:read`, `query` is only `{subtypes}`) | Return `{"restrictions": [...]}` (only ever ANDed). |
 | `subtype.<type>.created` / `updated` / `deleted` / `renamed`, `field.<type>.created` / `updated` / `deleted` | event | Subtype or field definitions of `<type>` | React. |
 
@@ -453,7 +462,7 @@ The full payload table is the rustdoc of `corlith_entity::hooks`. The kernel's
 plugins until it is classified (see `docs/ROADMAP.md`).
 
 Hook payloads and results are at most 1 MiB each, and results must be valid JSON. Because
-presave failures abort saves, keep those handlers small and fast.
+`before_save` failures abort saves, keep those handlers small and fast.
 
 ## The SDK
 
@@ -672,7 +681,7 @@ capabilities = ["log", "kv", "config:read", "entity:read:content", "entity:write
 # Only `content` entities: a plugin subscribes per entity type, and needs
 # entity:read:content to receive them and entity:write:content for its changes to count.
 [[hooks]]
-name = "entity.content.presave"
+name = "entity.content.before_save"
 priority = 50
 
 [[hooks]]
@@ -868,7 +877,7 @@ fn save_settings(request: &Request) -> Result<Response> {
 impl Plugin for Digest {
     fn on_hook(&self, hook: &str, mut payload: Value) -> Result<Value> {
         match hook {
-            "entity.content.presave" => {
+            "entity.content.before_save" => {
                 let tidy = payload.get("title").and_then(Value::as_str).map(tidy_title);
                 if let Some(title) = tidy {
                     payload["title"] = Value::String(title);
@@ -1608,7 +1617,7 @@ Do:
   untrusted input; validate it and return `Error::invalid` with a helpful message.
 - Remember that `entity:read:<type>` returns unpublished entities and bypasses access
   rules: decide explicitly what each visitor may see.
-- Keep hook handlers, especially presave handlers, small and fast; a failure there blocks
+- Keep hook handlers, especially `before_save` handlers, small and fast; a failure there blocks
   saves.
 - Subscribe per entity type, and only to the types you need: each needs its
   `entity:read:<type>`.

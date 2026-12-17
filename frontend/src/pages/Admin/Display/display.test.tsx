@@ -36,7 +36,7 @@ function presentationProps(overrides: Partial<DisplayPresentationProps> = {}): D
       rating: [{ name: "number", label: "Number" }],
       title_line: [{ name: "plain", label: "Plain text" }],
     },
-    image_styles: [],
+    image_renditions: [],
     ...overrides,
   };
 }
@@ -63,7 +63,7 @@ describe("Admin/Display/Index", () => {
     expect(screen.getByRole("table", { name: "Entry forms" })).toBeInTheDocument();
   });
 
-  it("adds a presentation under a machine name derived from its label", async () => {
+  it("adds a presentation under a key derived from its label", async () => {
     const visits = spyVisits();
     renderPage(DisplayIndex, props);
     await userEvent.type(screen.getByRole("textbox", { name: /^Name shown/ }), "Teaser card");

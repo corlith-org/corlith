@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use corlith_auth::{AccountNotice, AccountNotifier, SelfServiceConfig};
-use corlith_core::{Error, MachineName};
+use corlith_core::{Error, Identifier};
 use corlith_db::sea_query::{Asterisk, Expr, ExprTrait, Func, Query};
 use corlith_db::{Backend, Db};
 use corlith_entity::{EntityData, NewEntity, RevisionMeta, Subtype};
@@ -24,8 +24,8 @@ use corlith_plugin::Package;
 use corlith_plugin::testing::example_guest;
 use serde_json::{Map, Value, json};
 
-fn name(value: &str) -> MachineName {
-    MachineName::new(value).expect("machine name")
+fn name(value: &str) -> Identifier {
+    Identifier::new(value).expect("identifier")
 }
 
 async fn app(db: Db) -> App {

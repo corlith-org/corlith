@@ -115,7 +115,7 @@ export async function confirm(page: Page, buttonName: string | RegExp, confirmNa
 export async function createSubtype(page: Page, label: string): Promise<string> {
   await page.goto("/admin/structure/content/new");
   await page.locator("#label").fill(label);
-  const machineName = await page.locator("#name").inputValue();
+  const key = await page.locator("#name").inputValue();
   await page.getByRole("button", { name: "Add field" }).click();
   await page.locator("#def-0-label").fill("Summary");
   await page.locator("#def-0-type").selectOption("long_text");
@@ -124,7 +124,7 @@ export async function createSubtype(page: Page, label: string): Promise<string> 
   await page.locator("#def-1-cardinality").selectOption("unlimited");
   await page.getByRole("button", { name: "Save subtype" }).click();
   await expect(page.getByRole("link", { name: label, exact: true })).toBeVisible();
-  return machineName;
+  return key;
 }
 
 /** The non-administrator role the permission specs assign (created through the UI). */
@@ -140,7 +140,7 @@ export async function ensureEditorRole(page: Page): Promise<void> {
   if ((await page.getByRole("link", { name: EDITOR_ROLE, exact: true }).count()) === 0) {
     await page.getByRole("link", { name: "Add role" }).click();
     await page.getByLabel("Label").fill(EDITOR_ROLE);
-    await expect(page.getByLabel("Machine name")).toHaveValue("editor");
+    await expect(page.getByLabel("Key", { exact: true })).toHaveValue("editor");
     await submit(page, () => page.getByRole("button", { name: "Save role" }).click());
     await page.goto("/admin/people/roles");
     await expect(page.getByRole("link", { name: EDITOR_ROLE, exact: true })).toBeVisible();

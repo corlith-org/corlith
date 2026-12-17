@@ -84,14 +84,14 @@ async fn upload(ctx: &AppContext, account: &User) -> FileRecord {
 }
 
 /// C1: through the admin routes, an autosave naming another account's private image is
-/// refused, and the live preview neither describes it nor signs a style URL for it.
+/// refused, and the live preview neither describes it nor signs a rendition URL for it.
 #[corlith_db::test]
 async fn c1_the_preview_never_describes_a_file_its_author_may_not_use(db: Db) {
     let app = app_with(db, |builder| {
         builder.settings(|settings| {
             settings.media = serde_json::from_value(json!({
                 "upload": { "max_bytes": 64 * 1024, "allowed_types": ["image/png"] },
-                "styles": [{ "name": "thumb", "operations": [{ "op": "scale", "width": 4 }] }],
+                "renditions": [{ "name": "thumb", "operations": [{ "op": "scale", "width": 4 }] }],
             }))
             .expect("media settings");
         })

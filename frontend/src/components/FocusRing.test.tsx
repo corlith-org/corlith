@@ -105,6 +105,23 @@ describe("FocusRing (fifteenth review F3, F16)", () => {
     unmount();
   });
 
+  it("rings keyboard focus that arrived before it was mounted (a server-rendered page before hydration)", () => {
+    vi.stubGlobal("requestAnimationFrame", () => 1);
+    vi.stubGlobal("cancelAnimationFrame", vi.fn());
+    const root = document.createElement("div");
+    const link = document.createElement("a");
+    link.href = "/x";
+    link.textContent = "Early";
+    root.append(link);
+    document.body.append(root);
+    vi.spyOn(link, "matches").mockImplementation((selector: string) => selector === ":focus-visible");
+    link.focus();
+    const { container, unmount } = render(<FocusRing root={{ current: root }} />);
+    expect(ring(container).hidden).toBe(false);
+    unmount();
+    root.remove();
+  });
+
   it("treats a browser without :focus-visible as keyboard focus", () => {
     const element = document.createElement("a");
     vi.spyOn(element, "matches").mockImplementation(() => {

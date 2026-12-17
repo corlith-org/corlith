@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Debug;
 use std::sync::{Arc, PoisonError, RwLock};
 
-use corlith_core::{Error, MachineName, Result, Text, msg};
+use corlith_core::{Error, Identifier, Result, Text, msg};
 use corlith_entity::{FieldDefinition, FormattedText};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -26,8 +26,8 @@ pub const DEFAULT_SUMMARY_CHARS: u32 = 300;
 /// What settings may refer to that the registry cannot know itself.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SettingsContext {
-    /// The image styles the site defines (`[media] styles`).
-    pub image_styles: BTreeSet<String>,
+    /// The image renditions the site defines (`[media] renditions`).
+    pub image_renditions: BTreeSet<String>,
 }
 
 /// One value being presented, and where it comes from.
@@ -116,7 +116,7 @@ impl Registry {
     pub fn new() -> Self {
         let registry = Self::default();
         for presenter in builtin_presenters() {
-            // Built-in names are distinct machine names (a test proves it).
+            // Built-in names are distinct identifiers (a test proves it).
             let _ = registry.register_presenter(presenter);
         }
         for input in builtin_inputs() {
@@ -125,9 +125,9 @@ impl Registry {
         registry
     }
 
-    /// Add a presenter; its name must be a machine name not taken yet.
+    /// Add a presenter; its name must be an identifier not taken yet.
     pub fn register_presenter(&self, presenter: Arc<dyn Presenter>) -> Result<()> {
-        let name = MachineName::new(presenter.name())?.to_string();
+        let name = Identifier::new(presenter.name())?.to_string();
         let mut presenters = self
             .presenters
             .write()
@@ -141,9 +141,9 @@ impl Registry {
         Ok(())
     }
 
-    /// Add an input; its name must be a machine name not taken yet.
+    /// Add an input; its name must be an identifier not taken yet.
     pub fn register_input(&self, input: Arc<dyn Input>) -> Result<()> {
-        let name = MachineName::new(input.name())?.to_string();
+        let name = Identifier::new(input.name())?.to_string();
         let mut inputs = self.inputs.write().unwrap_or_else(PoisonError::into_inner);
         if inputs.contains_key(&name) {
             return Err(Error::conflict(format!("input `{name}` already exists")));
@@ -794,14 +794,14 @@ impl Presenter for ReferenceLabel {
     }
 }
 
-/// Images: `style` (one of the site's image styles; none: the original).
+/// Images: `rendition` (one of the site's image renditions; none: the original).
 #[derive(Debug)]
 struct Image;
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ImageSettings {
-    style: Option<String>,
+    rendition: Option<String>,
 }
 
 /// The `{file_id, alt, title}` of a stored file or image value.
@@ -829,9 +829,9 @@ impl Presenter for Image {
         &["image"]
     }
     fn validate_settings(&self, settings: &Value, context: &SettingsContext) -> Vec<Text> {
-        checked(settings, |s: ImageSettings| match s.style {
-            Some(style) if !context.image_styles.contains(&style) => {
-                vec![msg!("display-no-image-style", style = style).into()]
+        checked(settings, |s: ImageSettings| match s.rendition {
+            Some(rendition) if !context.image_renditions.contains(&rendition) => {
+                vec![msg!("display-no-image-rendition", rendition = rendition).into()]
             }
             _ => Vec::new(),
         })
@@ -841,7 +841,7 @@ impl Presenter for Image {
         match stored_file(value.value) {
             Some(file) => vec![Node::Image {
                 file: file.file_id,
-                style: s.style,
+                rendition: s.rendition,
                 alt: file.alt.unwrap_or_default(),
                 title: file.title,
             }],
@@ -1160,8 +1160,8 @@ mod tests {
 
     use super::*;
 
-    fn name(text: &str) -> MachineName {
-        MachineName::new(text).expect("name")
+    fn name(text: &str) -> Identifier {
+        Identifier::new(text).expect("name")
     }
 
     fn field(field_type: &str) -> FieldDefinition {
@@ -1221,7 +1221,7 @@ mod tests {
     fn settings_are_typed_and_refuse_markup_templates_and_unknown_keys() {
         let registry = Registry::new();
         let context = SettingsContext {
-            image_styles: ["thumbnail".to_owned()].into(),
+            image_renditions: ["thumbnail".to_owned()].into(),
         };
         let check = |kind: &str, name: &str, settings: Value| -> Vec<Text> {
             match kind {
@@ -1248,7 +1248,7 @@ mod tests {
                 json!({ "true_label": "On", "false_label": "Off" }),
             ),
             ("presenter", "date_time", json!({ "style": "relative" })),
-            ("presenter", "image", json!({ "style": "thumbnail" })),
+            ("presenter", "image", json!({ "rendition": "thumbnail" })),
             ("presenter", "link", json!({ "text": "Visit" })),
             ("presenter", "reference_label", json!({ "link": false })),
             ("input", "text_area", json!({ "rows": 10 })),
@@ -1271,7 +1271,7 @@ mod tests {
             ("presenter", "number", json!({ "prefix": "\u{202E}" })),
             ("presenter", "number", json!({ "suffix": "x".repeat(17) })),
             ("presenter", "date_time", json!({ "style": "%Y" })),
-            ("presenter", "image", json!({ "style": "huge" })),
+            ("presenter", "image", json!({ "rendition": "huge" })),
             (
                 "presenter",
                 "link",
@@ -1367,7 +1367,7 @@ mod tests {
             image,
             [Node::Image {
                 file: id,
-                style: None,
+                rendition: None,
                 alt: "A cat".into(),
                 title: None
             }]

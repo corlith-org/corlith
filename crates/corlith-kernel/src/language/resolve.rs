@@ -23,7 +23,7 @@ use axum::http::request::Parts;
 use axum::http::{HeaderMap, Uri};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
-use corlith_core::{Error, MachineName, Result, msg};
+use corlith_core::{Error, Identifier, Result, msg};
 use corlith_http::{DocumentLanguage, HttpError};
 use serde::Serialize;
 
@@ -42,6 +42,8 @@ pub enum LanguageSource {
     Header,
     /// The signed-in account's own choice (the admin only).
     Preference,
+    /// The web API's `language` query parameter (the API only: `crate::api`).
+    Parameter,
     /// Nothing chose: the site language.
     Default,
 }
@@ -52,8 +54,10 @@ impl LanguageSource {
     /// account's own choice is per visitor, and such pages are never cached.
     pub fn cache_context(self) -> &'static str {
         match self {
-            Self::Header => "langcode@header:accept-language",
-            Self::Url | Self::Domain | Self::Default | Self::Preference => "langcode@url",
+            Self::Header => "language@header:accept-language",
+            Self::Url | Self::Domain | Self::Default | Self::Preference | Self::Parameter => {
+                "language@url"
+            }
         }
     }
 }
@@ -71,7 +75,11 @@ pub struct RequestLanguage {
 }
 
 impl RequestLanguage {
-    fn of(settings: &LanguageSettings, language: &Language, source: LanguageSource) -> Self {
+    pub(crate) fn of(
+        settings: &LanguageSettings,
+        language: &Language,
+        source: LanguageSource,
+    ) -> Self {
         Self {
             code: language.code.clone(),
             name: language.name.clone(),
@@ -393,7 +401,16 @@ fn preference_key(account: uuid::Uuid) -> String {
 
 /// The admin language `account` chose (a configured, enabled code), if any.
 pub async fn preference(ctx: &AppContext, account: uuid::Uuid) -> Result<Option<String>> {
-    let kv = ctx.kv.namespace(MachineName::new(PREFERENCES)?);
+    preference_in(&ctx.kv, account).await
+}
+
+/// [`preference`], read from `kv` (the site's key/value store): also the language of the mail
+/// written to the account (`crate::mail`).
+pub async fn preference_in(
+    kv: &corlith_entity::KvStore,
+    account: uuid::Uuid,
+) -> Result<Option<String>> {
+    let kv = kv.namespace(Identifier::new(PREFERENCES)?);
     Ok(kv
         .get(&preference_key(account))
         .await?
@@ -407,7 +424,7 @@ pub async fn set_preference(
     account: uuid::Uuid,
     code: Option<&str>,
 ) -> Result<()> {
-    let kv = ctx.kv.namespace(MachineName::new(PREFERENCES)?);
+    let kv = ctx.kv.namespace(Identifier::new(PREFERENCES)?);
     match code {
         None => {
             kv.delete(&preference_key(account)).await?;
@@ -641,10 +658,10 @@ mod tests {
 
     #[test]
     fn cache_contexts_name_their_source() {
-        assert_eq!(LanguageSource::Url.cache_context(), "langcode@url");
+        assert_eq!(LanguageSource::Url.cache_context(), "language@url");
         assert_eq!(
             LanguageSource::Header.cache_context(),
-            "langcode@header:accept-language"
+            "language@header:accept-language"
         );
         assert_eq!(RequestLanguage::default().code, "en");
     }

@@ -43,7 +43,7 @@ impl CacheBackend for NullBackend {
 
 #[cfg(test)]
 mod tests {
-    use corlith_core::MachineName;
+    use corlith_core::Identifier;
 
     use super::*;
     use crate::backend::BinLimits;
@@ -51,7 +51,7 @@ mod tests {
     #[tokio::test]
     async fn stores_nothing() {
         let bin = BinSpec {
-            name: MachineName::new("b").expect("valid"),
+            name: Identifier::new("b").expect("valid"),
             limits: BinLimits::UNLIMITED,
             confined: false,
         };

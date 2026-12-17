@@ -73,9 +73,17 @@ async fn e3_an_unpublished_translations_alias_is_never_shown_to_visitors(db: Db)
     let ctx = app.context();
     french(ctx).await;
     stories(ctx).await;
-    paths::save_pattern(ctx, &Actor::operator(), "story", "{title}", "", "")
-        .await
-        .expect("pattern");
+    paths::save_pattern(
+        ctx,
+        &Actor::operator(),
+        "content",
+        "story",
+        "{title}",
+        "",
+        "",
+    )
+    .await
+    .expect("pattern");
     let root = root(ctx).await;
     let x = ctx
         .entity_access
@@ -88,7 +96,11 @@ async fn e3_an_unpublished_translations_alias_is_never_shown_to_visitors(db: Db)
         .await
         .expect("story");
     assert_eq!(
-        ctx.paths.alias_of(x.id).await.expect("alias").as_deref(),
+        ctx.paths
+            .alias_of("content", x.id)
+            .await
+            .expect("alias")
+            .as_deref(),
         Some("/about-x")
     );
     let fr = translation::add(
@@ -104,7 +116,10 @@ async fn e3_an_unpublished_translations_alias_is_never_shown_to_visitors(db: Db)
     // Since the fifteenth review's F20 fix a translation never published has no alias at all;
     // one published once and unpublished again keeps the alias it had, hidden.
     assert_eq!(
-        ctx.paths.alias_of_in(x.id, "fr").await.expect("alias"),
+        ctx.paths
+            .alias_of_in("content", x.id, "fr")
+            .await
+            .expect("alias"),
         None,
         "a translation never published gets no alias from its embargoed title"
     );
@@ -123,7 +138,7 @@ async fn e3_an_unpublished_translations_alias_is_never_shown_to_visitors(db: Db)
     }
     assert_eq!(
         ctx.paths
-            .alias_of_in(x.id, "fr")
+            .alias_of_in("content", x.id, "fr")
             .await
             .expect("alias")
             .as_deref(),

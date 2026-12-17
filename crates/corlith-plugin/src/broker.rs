@@ -14,7 +14,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Instant;
 
-use corlith_core::{Error, MachineName, Result};
+use corlith_core::{Error, Identifier, Result};
 use serde_json::Value;
 
 use crate::bindings::corlith::plugin::{host, types};
@@ -100,7 +100,7 @@ fn from_host_error(error: &Error) -> types::PluginError {
 
 /// Per-call broker state, owned by the store of one plugin call.
 pub(crate) struct Broker {
-    plugin: MachineName,
+    plugin: Identifier,
     granted: Arc<BTreeSet<Capability>>,
     host: Arc<dyn Host>,
     limits: Limits,
@@ -122,7 +122,7 @@ impl std::fmt::Debug for Broker {
 
 impl Broker {
     pub(crate) fn new(
-        plugin: MachineName,
+        plugin: Identifier,
         granted: Arc<BTreeSet<Capability>>,
         host: Arc<dyn Host>,
         limits: Limits,
@@ -139,7 +139,7 @@ impl Broker {
         }
     }
 
-    pub(crate) fn plugin(&self) -> &MachineName {
+    pub(crate) fn plugin(&self) -> &Identifier {
         &self.plugin
     }
 
@@ -161,7 +161,7 @@ impl Broker {
         operation: F,
     ) -> wasmtime::Result<GuestResult<T>>
     where
-        F: FnOnce(Arc<dyn Host>, MachineName, Limits, Instant) -> Fut,
+        F: FnOnce(Arc<dyn Host>, Identifier, Limits, Instant) -> Fut,
         Fut: Future<Output = GuestResult<T>>,
     {
         self.host_calls = self.host_calls.saturating_add(1);
@@ -268,9 +268,8 @@ fn to_json(value: &Value, max: usize) -> GuestResult<String> {
     Ok(json)
 }
 
-fn entity_type(name: &str) -> GuestResult<MachineName> {
-    MachineName::new(name)
-        .map_err(|_| guest_error(codes::INVALID, "entity type must be a machine name"))
+fn entity_type(name: &str) -> GuestResult<Identifier> {
+    Identifier::new(name).map_err(|_| guest_error(codes::INVALID, "entity type must be a key"))
 }
 
 fn entity_capability(read: bool, name: &str) -> GuestResult<Capability> {
@@ -562,7 +561,7 @@ const FORBIDDEN_REQUEST_HEADERS: &[&str] = &[
 
 async fn fetch(
     host: Arc<dyn Host>,
-    plugin: MachineName,
+    plugin: Identifier,
     limits: Limits,
     deadline: Instant,
     granted_hosts: &BTreeSet<HostName>,
@@ -751,7 +750,7 @@ mod tests {
             "{long}"
         );
         let mut broker = Broker::new(
-            MachineName::new("p").expect("id"),
+            Identifier::new("p").expect("id"),
             Arc::new(BTreeSet::new()),
             Arc::new(crate::testing::MemoryHost::new()),
             Limits {

@@ -36,8 +36,8 @@ export default function Roles({ roles }: RolesIndexProps) {
             rowHeader: true,
             render: (row) => <Link href={rolesUrl(row.name, "edit")}>{row.label}</Link>,
           },
-          { key: "name", header: t("admin-people-machine-name"), render: (row) => <code>{row.name}</code> },
-          { key: "weight", header: t("admin-people-weight"), render: (row) => row.weight },
+          { key: "name", header: t("admin-people-key"), render: (row) => <code>{row.name}</code> },
+          { key: "position", header: t("admin-people-position"), render: (row) => row.position },
           {
             key: "kind",
             header: t("admin-people-kind"),

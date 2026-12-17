@@ -3,7 +3,7 @@
 
 use async_trait::async_trait;
 use corlith_auth::{ANONYMOUS_ROLE, AUTHENTICATED_ROLE};
-use corlith_core::{Error, MachineName, Permission, Result};
+use corlith_core::{Error, Identifier, Permission, Result};
 use corlith_db::schema::{Check, Column, Index, Migration, Sql, Step, Table, Type};
 use corlith_entity::{FieldDefinition, Subtype};
 
@@ -297,8 +297,8 @@ const AUDIT: Migration = Migration::new(
     ],
 );
 
-fn name(value: &str) -> Result<MachineName> {
-    MachineName::new(value)
+fn name(value: &str) -> Result<Identifier> {
+    Identifier::new(value)
 }
 
 fn default_subtypes() -> Result<Vec<Subtype>> {
@@ -333,6 +333,11 @@ impl Module for SystemModule {
 
     fn migrations(&self) -> &'static [Migration] {
         SCHEMA
+    }
+
+    /// Content items have public pages at `/content/<id>`.
+    fn routed_types(&self) -> Vec<crate::paths::RoutedType> {
+        vec![crate::paths::routed::CONTENT_ROUTE]
     }
 
     async fn install(&self, ctx: &AppContext) -> Result<()> {

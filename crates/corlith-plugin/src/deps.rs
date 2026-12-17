@@ -18,7 +18,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use corlith_core::{Error, MachineName};
+use corlith_core::{Error, Identifier};
 use semver::{Version, VersionReq};
 
 /// What the resolver needs to know about one installed package.
@@ -28,37 +28,37 @@ pub struct Node {
     pub version: Version,
     /// Whether it is (or, for a candidate, will be) enabled.
     pub enabled: bool,
-    pub dependencies: BTreeMap<MachineName, VersionReq>,
+    pub dependencies: BTreeMap<Identifier, VersionReq>,
 }
 
 /// The installed packages by id.
-pub type Graph = BTreeMap<MachineName, Node>;
+pub type Graph = BTreeMap<Identifier, Node>;
 
 /// One reason a lifecycle change is refused.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Problem {
     /// The package itself is not installed.
-    NotInstalled { id: MachineName },
+    NotInstalled { id: Identifier },
     /// A dependency is not installed.
     Missing {
-        dependency: MachineName,
+        dependency: Identifier,
         requirement: VersionReq,
     },
     /// A dependency is installed but not enabled.
-    Disabled { dependency: MachineName },
+    Disabled { dependency: Identifier },
     /// A dependency's active version is outside the required range.
     OutOfRange {
-        dependency: MachineName,
+        dependency: Identifier,
         requirement: VersionReq,
         installed: Version,
     },
     /// The dependency edges form a cycle (listed in order, first repeated at the end).
-    Cycle(Vec<MachineName>),
+    Cycle(Vec<Identifier>),
     /// An enabled package depends on the one being stopped.
-    EnabledDependent { dependent: MachineName },
+    EnabledDependent { dependent: Identifier },
     /// An enabled package would no longer be satisfied by the new active version.
     BreaksDependent {
-        dependent: MachineName,
+        dependent: Identifier,
         requirement: VersionReq,
     },
 }
@@ -108,7 +108,7 @@ impl fmt::Display for Problem {
 }
 
 /// Turn a non-empty problem list into the framework error (409 Conflict) listing them.
-pub fn to_error(id: &MachineName, action: &str, problems: &[Problem]) -> Error {
+pub fn to_error(id: &Identifier, action: &str, problems: &[Problem]) -> Error {
     Error::conflict(format!(
         "cannot {action} `{id}`: {}",
         problems
@@ -120,7 +120,7 @@ pub fn to_error(id: &MachineName, action: &str, problems: &[Problem]) -> Error {
 }
 
 /// The dependencies in `requirements` that `graph` does not satisfy.
-pub fn unmet(graph: &Graph, requirements: &BTreeMap<MachineName, VersionReq>) -> Vec<Problem> {
+pub fn unmet(graph: &Graph, requirements: &BTreeMap<Identifier, VersionReq>) -> Vec<Problem> {
     requirements
         .iter()
         .filter_map(|(dependency, requirement)| match graph.get(dependency) {
@@ -142,11 +142,11 @@ pub fn unmet(graph: &Graph, requirements: &BTreeMap<MachineName, VersionReq>) ->
 }
 
 /// A cycle through `start` along dependency edges between installed packages, if any.
-pub fn find_cycle(graph: &Graph, start: &MachineName) -> Option<Vec<MachineName>> {
+pub fn find_cycle(graph: &Graph, start: &Identifier) -> Option<Vec<Identifier>> {
     // Iterative depth-first search; `path` is the current chain from `start`.
-    let mut path: Vec<MachineName> = vec![start.clone()];
-    let mut iterators: Vec<std::vec::IntoIter<MachineName>> = vec![children(graph, start)];
-    let mut done: BTreeSet<MachineName> = BTreeSet::new();
+    let mut path: Vec<Identifier> = vec![start.clone()];
+    let mut iterators: Vec<std::vec::IntoIter<Identifier>> = vec![children(graph, start)];
+    let mut done: BTreeSet<Identifier> = BTreeSet::new();
     while let Some(next) = iterators.last_mut().map(Iterator::next) {
         match next {
             Some(child) if child == *start => {
@@ -169,7 +169,7 @@ pub fn find_cycle(graph: &Graph, start: &MachineName) -> Option<Vec<MachineName>
     None
 }
 
-fn children(graph: &Graph, id: &MachineName) -> std::vec::IntoIter<MachineName> {
+fn children(graph: &Graph, id: &Identifier) -> std::vec::IntoIter<Identifier> {
     graph
         .get(id)
         .map(|node| {
@@ -184,7 +184,7 @@ fn children(graph: &Graph, id: &MachineName) -> std::vec::IntoIter<MachineName> 
 }
 
 /// Enabled packages that declare a dependency on `id`.
-pub fn enabled_dependents(graph: &Graph, id: &MachineName) -> Vec<MachineName> {
+pub fn enabled_dependents(graph: &Graph, id: &Identifier) -> Vec<Identifier> {
     graph
         .iter()
         .filter(|(other, node)| *other != id && node.enabled && node.dependencies.contains_key(id))
@@ -193,7 +193,7 @@ pub fn enabled_dependents(graph: &Graph, id: &MachineName) -> Vec<MachineName> {
 }
 
 /// Whether `id` may be enabled: installed, not in a cycle, every dependency satisfied.
-pub fn check_enable(graph: &Graph, id: &MachineName) -> Result<(), Vec<Problem>> {
+pub fn check_enable(graph: &Graph, id: &Identifier) -> Result<(), Vec<Problem>> {
     let Some(node) = graph.get(id) else {
         return Err(vec![Problem::NotInstalled { id: id.clone() }]);
     };
@@ -210,7 +210,7 @@ pub fn check_enable(graph: &Graph, id: &MachineName) -> Result<(), Vec<Problem>>
 }
 
 /// Whether `id` may be disabled or uninstalled: no enabled package depends on it.
-pub fn check_stop(graph: &Graph, id: &MachineName) -> Result<(), Vec<Problem>> {
+pub fn check_stop(graph: &Graph, id: &Identifier) -> Result<(), Vec<Problem>> {
     let problems: Vec<Problem> = enabled_dependents(graph, id)
         .into_iter()
         .map(|dependent| Problem::EnabledDependent { dependent })
@@ -225,7 +225,7 @@ pub fn check_stop(graph: &Graph, id: &MachineName) -> Result<(), Vec<Problem>> {
 /// Whether `candidate` may become the active version of `id` (install, upgrade, rollback):
 /// it must not close a cycle, must keep every enabled dependent satisfied, and, if it is to
 /// run, must have its own dependencies satisfied.
-pub fn check_replace(graph: &Graph, id: &MachineName, candidate: Node) -> Result<(), Vec<Problem>> {
+pub fn check_replace(graph: &Graph, id: &Identifier, candidate: Node) -> Result<(), Vec<Problem>> {
     let mut next = graph.clone();
     next.insert(id.clone(), candidate.clone());
     let mut problems: Vec<Problem> = find_cycle(&next, id)
@@ -260,10 +260,10 @@ pub fn check_replace(graph: &Graph, id: &MachineName, candidate: Node) -> Result
 /// (a package whose enabled dependencies lead into a cycle of enabled packages is left
 /// out: it can never start; cycles are refused on install and enable, so this only guards
 /// against state written by hand).
-pub fn start_order(graph: &Graph) -> Vec<MachineName> {
+pub fn start_order(graph: &Graph) -> Vec<Identifier> {
     let mut order = Vec::new();
-    let mut placed: BTreeSet<&MachineName> = BTreeSet::new();
-    let enabled: Vec<(&MachineName, &Node)> =
+    let mut placed: BTreeSet<&Identifier> = BTreeSet::new();
+    let enabled: Vec<(&Identifier, &Node)> =
         graph.iter().filter(|(_, node)| node.enabled).collect();
     loop {
         let before = placed.len();
@@ -290,8 +290,8 @@ pub fn start_order(graph: &Graph) -> Vec<MachineName> {
 mod tests {
     use super::*;
 
-    fn id(name: &str) -> MachineName {
-        MachineName::new(name).expect("machine name")
+    fn id(name: &str) -> Identifier {
+        Identifier::new(name).expect("identifier")
     }
 
     fn node(version: &str, enabled: bool, deps: &[(&str, &str)]) -> Node {

@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use axum::http::{Method, StatusCode};
 use common::*;
-use corlith_core::{Error, MachineName};
+use corlith_core::{Error, Identifier};
 use corlith_db::Db;
 use corlith_db::sea_query::{Asterisk, Expr, ExprTrait, Func, Query};
 use corlith_http::testing::TestClient;
@@ -35,7 +35,7 @@ const GRANT: [&str; 4] = [
     "entity:write:content",
 ];
 
-fn guard() -> MachineName {
+fn guard() -> Identifier {
     name("guard")
 }
 

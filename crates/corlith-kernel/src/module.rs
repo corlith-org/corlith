@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use corlith_core::{Error, HookBus, HookHandler, MachineName, Permission, Result};
+use corlith_core::{Error, HookBus, HookHandler, Identifier, Permission, Result};
 use corlith_db::schema::Migration;
 use corlith_entity::{EntityTypeDef, EntityTypeRegistry, FieldType, FieldTypeRegistry};
 
@@ -80,7 +80,7 @@ pub(crate) fn reject_reserved(modules: &[Arc<dyn Module>]) -> Result<()> {
 /// error naming both.
 #[async_trait]
 pub trait Module: Send + Sync + 'static {
-    /// Unique machine name; also the provider name of everything the module registers.
+    /// Unique identifier; also the provider name of everything the module registers.
     fn name(&self) -> &'static str;
 
     fn version(&self) -> &'static str;
@@ -104,6 +104,13 @@ pub trait Module: Send + Sync + 'static {
 
     fn routes(&self) -> Routes {
         Routes::new()
+    }
+
+    /// The entity types this module owns whose items have public pages (aliases, patterns,
+    /// sitemap entries, menu links: [`crate::paths::routed`]). A closed entity type, or a type
+    /// or prefix another module declared, fails the build.
+    fn routed_types(&self) -> Vec<crate::paths::RoutedType> {
+        Vec::new()
     }
 
     /// The producer minted for this module, which may enqueue exactly the job types (and queues)
@@ -170,7 +177,7 @@ impl Registrar {
     }
 
     pub fn entity_type(&mut self, name: &str, label: &str) -> &mut Self {
-        match MachineName::new(name) {
+        match Identifier::new(name) {
             Ok(name) => self.entity_type_def(EntityTypeDef::new(name, label)),
             Err(error) => {
                 self.errors.push(error);
@@ -235,7 +242,7 @@ impl Registrar {
 pub fn order_modules(modules: Vec<Arc<dyn Module>>) -> Result<Vec<Arc<dyn Module>>> {
     let mut by_name: BTreeMap<&'static str, usize> = BTreeMap::new();
     for (index, module) in modules.iter().enumerate() {
-        MachineName::new(module.name()).map_err(|_| {
+        Identifier::new(module.name()).map_err(|_| {
             Error::config(format!("`{}` is not a valid module name", module.name()))
         })?;
         if by_name.insert(module.name(), index).is_some() {

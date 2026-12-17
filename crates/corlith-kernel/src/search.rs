@@ -41,7 +41,7 @@ use corlith_api::limits::Buckets;
 use corlith_auth::Principal;
 use corlith_cache::{Computed, Tag};
 use corlith_core::{
-    Error, HookBus, MachineName, Permission, Result, ValidationErrors, handler_fn, msg,
+    Error, HookBus, Identifier, Permission, Result, ValidationErrors, handler_fn, msg,
 };
 use corlith_db::{Db, Timestamp};
 use corlith_entity::{
@@ -179,17 +179,13 @@ impl Module for SearchModule {
             return Ok(());
         }
         let mut settings = SearchSettings::default();
-        for subtype in ctx
-            .subtypes
-            .list(&MachineName::new(crate::CONTENT)?)
-            .await?
-        {
+        for subtype in ctx.subtypes.list(&Identifier::new(crate::CONTENT)?).await? {
             if subtype.field("body").is_some_and(|field| {
                 corlith_search::settings::TEXT_TYPES.contains(&field.field_type.as_str())
             }) {
                 settings.fields.insert(
                     corlith_search::settings::subtype_key(crate::CONTENT, subtype.name.as_str()),
-                    vec![MachineName::new("body")?],
+                    vec![Identifier::new("body")?],
                 );
             }
         }
@@ -295,7 +291,7 @@ impl SearchService {
                 let key = ClientKey::from(client);
                 self.inner.clients.admit(&key, now)?;
                 let hooked = SEARCHED_TYPES.iter().any(|entity_type| {
-                    MachineName::new(*entity_type)
+                    Identifier::new(*entity_type)
                         .is_ok_and(|entity_type| ctx.entity_access.access_hooked(&entity_type))
                 });
                 if hooked {
@@ -333,7 +329,7 @@ impl SearchService {
     /// Queue an update of the index after every save and delete of a searched item.
     pub(crate) fn register_hooks(&self, hooks: &HookBus) -> Result<()> {
         for entity_type in SEARCHED_TYPES {
-            let entity_type = MachineName::new(entity_type)?;
+            let entity_type = Identifier::new(entity_type)?;
             for event in [EntityHook::Saved, EntityHook::Deleted] {
                 let service = self.clone();
                 hooks.register(
@@ -465,7 +461,7 @@ pub async fn settings(ctx: &AppContext) -> Result<SearchSettings> {
 async fn subtype_fields(ctx: &AppContext) -> Result<Vec<SubtypeFields>> {
     let mut out = Vec::new();
     for entity_type in SEARCHED_TYPES {
-        for subtype in ctx.subtypes.list(&MachineName::new(entity_type)?).await? {
+        for subtype in ctx.subtypes.list(&Identifier::new(entity_type)?).await? {
             out.push(fields_of(&subtype));
         }
     }
@@ -629,7 +625,7 @@ pub async fn text_of(
     ctx: &AppContext,
     subtype: &Subtype,
     values: &serde_json::Map<String, Value>,
-    fields: &[MachineName],
+    fields: &[Identifier],
 ) -> String {
     let mut out: Vec<String> = Vec::new();
     for name in fields {
@@ -704,7 +700,7 @@ pub async fn document_for(
             (values, Some(original.revision_id))
         }
     };
-    let fields: Vec<MachineName> = if guarded(ctx, &subtype) {
+    let fields: Vec<Identifier> = if guarded(ctx, &subtype) {
         Vec::new()
     } else {
         settings
@@ -718,7 +714,7 @@ pub async fn document_for(
             item_id: row.item_id(),
             entity_type: row.entity_type.clone(),
             subtype: row.subtype.clone(),
-            langcode: row.langcode.clone(),
+            language: row.language.clone(),
             revision_id: row.revision_id,
             source_revision,
             fields,
@@ -768,7 +764,7 @@ pub async fn index_item(ctx: &AppContext, id: Uuid) -> Result<()> {
 // ---------------------------------------------------------------------------------------
 
 async fn set_progress(ctx: &AppContext, progress: &Value) {
-    let saved = match MachineName::new(PROGRESS.0) {
+    let saved = match Identifier::new(PROGRESS.0) {
         Ok(namespace) => ctx.kv.namespace(namespace).set(PROGRESS.1, progress).await,
         Err(error) => Err(error),
     };
@@ -780,7 +776,7 @@ async fn set_progress(ctx: &AppContext, progress: &Value) {
 /// The progress of the last rebuild (`SearchRebuild` of docs/PAGES.md), if any.
 pub async fn rebuild_status(ctx: &AppContext) -> Result<Option<Value>> {
     ctx.kv
-        .namespace(MachineName::new(PROGRESS.0)?)
+        .namespace(Identifier::new(PROGRESS.0)?)
         .get(PROGRESS.1)
         .await
 }
@@ -857,7 +853,7 @@ pub async fn rebuild(ctx: &AppContext, context: Option<&JobContext>) -> Result<u
         let mut done = 0u64;
         let mut total = 0u64;
         for entity_type in SEARCHED_TYPES {
-            let query = EntityQuery::new(MachineName::new(entity_type)?)
+            let query = EntityQuery::new(Identifier::new(entity_type)?)
                 .every_row()
                 .sort(SortKey::CreatedAt, Direction::Asc)
                 .limit(corlith_entity::MAX_LIMIT);
@@ -997,7 +993,7 @@ async fn plan(
     only: Option<&str>,
 ) -> Result<Plan> {
     let mut plan = Plan::default();
-    for subtype in ctx.subtypes.list(&MachineName::new(entity_type)?).await? {
+    for subtype in ctx.subtypes.list(&Identifier::new(entity_type)?).await? {
         if !settings.searches(entity_type, subtype.name.as_str())
             || only.is_some_and(|only| only != subtype.name.as_str())
         {
@@ -1038,7 +1034,7 @@ pub async fn run(ctx: &AppContext, principal: &Principal, request: &Request<'_>)
         return Ok(found);
     }
     let languages = ctx.languages.settings().await?;
-    let langcodes: Option<Vec<String>> = match request.languages {
+    let langs: Option<Vec<String>> = match request.languages {
         Languages::Every => None,
         Languages::One(code) => {
             let mut codes = vec![code.to_owned()];
@@ -1071,20 +1067,20 @@ pub async fn run(ctx: &AppContext, principal: &Principal, request: &Request<'_>)
         }
         let scope = Scope {
             entity_type,
-            langcodes: langcodes.as_deref(),
+            languages: langs.as_deref(),
             open: &plan.open,
             title_only: &plan.title_only,
         };
-        let mut query = EntityQuery::new(MachineName::new(entity_type)?)
+        let mut query = EntityQuery::new(Identifier::new(entity_type)?)
             .every_row()
             .subtypes(
                 plan.subtypes
                     .keys()
-                    .filter_map(|name| MachineName::new(name.as_str()).ok()),
+                    .filter_map(|name| Identifier::new(name.as_str()).ok()),
             )
             .sort(SortKey::UpdatedAt, Direction::Desc);
-        if let Some(codes) = &langcodes {
-            query = query.langcodes(codes.iter().cloned());
+        if let Some(codes) = &langs {
+            query = query.languages(codes.iter().cloned());
         }
         if let Some(status) = request.status {
             query = query.status(status);
@@ -1303,7 +1299,7 @@ async fn guarded_text(
             item_id: row.item_id(),
             entity_type: row.entity_type.clone(),
             subtype: row.subtype.clone(),
-            langcode: row.langcode.clone(),
+            language: row.language.clone(),
             revision_id: row.revision_id,
             source_revision: None,
             fields: Vec::new(),
@@ -1322,7 +1318,7 @@ pub fn tags(hits: &[Hit]) -> Result<Vec<Tag>> {
         crate::pages::authority_tag()?,
     ];
     for entity_type in SEARCHED_TYPES {
-        tags.push(Tag::entity_list(&MachineName::new(entity_type)?));
+        tags.push(Tag::entity_list(&Identifier::new(entity_type)?));
     }
     for hit in hits {
         tags.push(Tag::entity(&hit.row.entity_type, hit.item_id));
@@ -1359,7 +1355,7 @@ pub async fn describe(
                 "id": hit.item_id,
                 "entity_type": hit.row.entity_type,
                 "subtype": hit.row.subtype,
-                "langcode": hit.row.langcode,
+                "language": hit.row.language,
                 "title": hit.title,
                 "snippet": hit.snippet,
                 "href": hrefs.get(&hit.item_id.hyphenated().to_string()),

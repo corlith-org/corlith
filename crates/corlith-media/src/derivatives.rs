@@ -1,9 +1,9 @@
-//! Image derivatives: renderings of a stored image through an [`ImageStyle`].
+//! Image derivatives: renderings of a stored image through an [`ImageRendition`].
 //!
-//! A derivative is addressed by style and file and served only for a URL the site
-//! signed ([`Derivatives::url`]): the signature covers the style's name and rendering
-//! digest and the file id, so nobody can request a style that does not exist, a file the
-//! site never linked to a style, or an old rendering. Private files' derivative URLs must
+//! A derivative is addressed by rendition and file and served only for a URL the site
+//! signed ([`Derivatives::url`]): the signature covers the rendition's name and rendering
+//! digest and the file id, so nobody can request a rendition that does not exist, a file the
+//! site never linked to a rendition, or an old rendering. Private files' derivative URLs must
 //! expire. Generation runs on the blocking pool within the media service's image
 //! concurrency limit, once per derivative at a time (single flight; other requests wait),
 //! and the result is stored beside the original and recorded so it is reused and deleted
@@ -14,19 +14,19 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
-use corlith_core::{Error, MachineName, Result};
+use corlith_core::{Error, Identifier, Result};
 use uuid::Uuid;
 
 use crate::files::{DerivativeRecord, FileRecord, Visibility};
 use crate::image::{self, ImageLimits, RasterFormat};
 use crate::key::StorageKey;
+use crate::rendition::ImageRendition;
 use crate::signing::{Signature, UrlSigner};
-use crate::style::ImageStyle;
 use crate::upload::MediaService;
 use crate::work::Requester;
 
 /// The signing purpose of derivative URLs.
-pub const PURPOSE: &str = "image_style";
+pub const PURPOSE: &str = "image_rendition";
 
 type Flights = Mutex<HashMap<(Uuid, String), Arc<tokio::sync::Mutex<()>>>>;
 
@@ -34,7 +34,7 @@ type Flights = Mutex<HashMap<(Uuid, String), Arc<tokio::sync::Mutex<()>>>>;
 #[derive(Debug, Clone)]
 pub struct Derivatives {
     media: MediaService,
-    styles: Arc<HashMap<String, (ImageStyle, String)>>,
+    renditions: Arc<HashMap<String, (ImageRendition, String)>>,
     signer: UrlSigner,
     flights: Arc<Flights>,
     wait: Duration,
@@ -42,22 +42,26 @@ pub struct Derivatives {
 }
 
 impl Derivatives {
-    /// `styles` are validated; names must be unique.
-    pub fn new(media: MediaService, styles: Vec<ImageStyle>, signer: UrlSigner) -> Result<Self> {
+    /// `renditions` are validated; names must be unique.
+    pub fn new(
+        media: MediaService,
+        renditions: Vec<ImageRendition>,
+        signer: UrlSigner,
+    ) -> Result<Self> {
         let mut by_name = HashMap::new();
-        for style in styles {
-            style.validate()?;
-            let digest = style.digest()?;
-            let name = style.name.to_string();
-            if by_name.insert(name.clone(), (style, digest)).is_some() {
+        for rendition in renditions {
+            rendition.validate()?;
+            let digest = rendition.digest()?;
+            let name = rendition.name.to_string();
+            if by_name.insert(name.clone(), (rendition, digest)).is_some() {
                 return Err(Error::config(format!(
-                    "image style `{name}` is defined twice"
+                    "image rendition `{name}` is defined twice"
                 )));
             }
         }
         Ok(Self {
             media,
-            styles: Arc::new(by_name),
+            renditions: Arc::new(by_name),
             signer,
             flights: Arc::new(Mutex::new(HashMap::new())),
             wait: Duration::from_secs(30),
@@ -77,32 +81,35 @@ impl Derivatives {
         self
     }
 
-    pub fn style(&self, name: &str) -> Option<&ImageStyle> {
-        self.styles.get(name).map(|(style, _)| style)
+    pub fn rendition(&self, name: &str) -> Option<&ImageRendition> {
+        self.renditions.get(name).map(|(rendition, _)| rendition)
     }
 
-    fn lookup(&self, name: &str) -> Result<&(ImageStyle, String)> {
-        self.styles
+    fn lookup(&self, name: &str) -> Result<&(ImageRendition, String)> {
+        self.renditions
             .get(name)
-            .ok_or_else(|| Error::not_found("image style"))
+            .ok_or_else(|| Error::not_found("image rendition"))
     }
 
-    fn resource(style: &MachineName, digest: &str, file: Uuid) -> String {
-        format!("{style}/{digest}/{file}")
+    fn resource(rendition: &Identifier, digest: &str, file: Uuid) -> String {
+        format!("{rendition}/{digest}/{file}")
     }
 
-    /// The path and query of `file`'s derivative for `style`, below `base` (where the
-    /// kernel mounts derivatives, e.g. `/files/styles`). Private files need an expiry.
+    /// The path and query of `file`'s derivative for `rendition`, below `base` (where the
+    /// kernel mounts derivatives, e.g. `/files/renditions`). Private files need an expiry.
     pub fn url(
         &self,
         base: &str,
-        style: &str,
+        rendition: &str,
         file: &FileRecord,
         expires: Option<DateTime<Utc>>,
     ) -> Result<String> {
-        let (style, digest) = self.lookup(style)?;
+        let (rendition, digest) = self.lookup(rendition)?;
         if RasterFormat::from_mime(&file.mime).is_none() {
-            return Err(Error::invalid("file", "is not an image that can be styled"));
+            return Err(Error::invalid(
+                "file",
+                "is not an image a rendition can be made of",
+            ));
         }
         if file.visibility == Visibility::Private && expires.is_none() {
             return Err(Error::invalid(
@@ -112,14 +119,14 @@ impl Derivatives {
         }
         let signature = self.signer.sign_at(
             PURPOSE,
-            &Self::resource(&style.name, digest, file.id),
+            &Self::resource(&rendition.name, digest, file.id),
             expires,
             self.media.files().clock().now(),
         )?;
         Ok(format!(
             "{}/{}/{}?{}",
             base.trim_end_matches('/'),
-            style.name,
+            rendition.name,
             file.id,
             signature.query()
         ))
@@ -128,11 +135,11 @@ impl Derivatives {
     /// Check a request for a derivative and return it, generating it if needed.
     pub async fn resolve(
         &self,
-        style: &str,
+        rendition: &str,
         file_id: Uuid,
         signature: &Signature,
     ) -> Result<(FileRecord, DerivativeRecord)> {
-        let (definition, digest) = self.lookup(style)?;
+        let (definition, digest) = self.lookup(rendition)?;
         let now = self.media.files().clock().now();
         self.signer.verify(
             PURPOSE,
@@ -144,16 +151,16 @@ impl Derivatives {
         if file.visibility == Visibility::Private && signature.expires.is_none() {
             return Err(Error::access_denied("invalid or expired signature"));
         }
-        let derivative = self.generate(style, &file).await?;
+        let derivative = self.generate(rendition, &file).await?;
         Ok((file, derivative))
     }
 
-    /// The derivative of `file` for `style`, generated now if it does not exist (eager
+    /// The derivative of `file` for `rendition`, generated now if it does not exist (eager
     /// generation, e.g. right after an upload). No signature is checked.
-    pub async fn generate(&self, style: &str, file: &FileRecord) -> Result<DerivativeRecord> {
-        let (definition, digest) = self.lookup(style)?;
+    pub async fn generate(&self, rendition: &str, file: &FileRecord) -> Result<DerivativeRecord> {
+        let (definition, digest) = self.lookup(rendition)?;
         let source = RasterFormat::from_mime(&file.mime)
-            .ok_or_else(|| Error::invalid("file", "is not an image that can be styled"))?;
+            .ok_or_else(|| Error::invalid("file", "is not an image a rendition can be made of"))?;
         if let Some(existing) = self.existing(file, definition, digest).await? {
             return Ok(existing);
         }
@@ -184,13 +191,13 @@ impl Derivatives {
     async fn existing(
         &self,
         file: &FileRecord,
-        style: &ImageStyle,
+        rendition: &ImageRendition,
         digest: &str,
     ) -> Result<Option<DerivativeRecord>> {
         let Some(record) = self
             .media
             .files()
-            .derivative(file.id, &style.name, digest)
+            .derivative(file.id, &rendition.name, digest)
             .await?
         else {
             return Ok(None);
@@ -204,12 +211,12 @@ impl Derivatives {
         &self,
         file: &FileRecord,
         source: RasterFormat,
-        style: &ImageStyle,
+        rendition: &ImageRendition,
         digest: &str,
     ) -> Result<DerivativeRecord> {
         let storage = self.media.storage_of(file)?;
         let staging = tempfile::Builder::new()
-            .prefix("corlith-style-")
+            .prefix("corlith-rendition-")
             .tempdir_in(self.media.temp_dir())
             .map_err(|error| Error::storage(format!("derivative: {error}")))?;
         let input = staging.path().join("source");
@@ -224,14 +231,16 @@ impl Derivatives {
                 .map_err(|error| Error::storage(format!("derivative: {error}")))?;
         }
         let limits = self.limits;
-        let (job_style, job_input, job_output) = (style.clone(), input.clone(), output.clone());
+        let (job_rendition, job_input, job_output) =
+            (rendition.clone(), input.clone(), output.clone());
         let info = self
             .media
             .image_job(Requester::Derivatives, &limits, move || {
-                image::derive(&job_input, &job_output, source, &job_style, &limits)
+                image::derive(&job_input, &job_output, source, &job_rendition, &limits)
             })
             .await?;
-        let key = StorageKey::derivative(&style.name, digest, file.id, info.format.extension())?;
+        let key =
+            StorageKey::derivative(&rendition.name, digest, file.id, info.format.extension())?;
         let reader = tokio::fs::File::open(&output)
             .await
             .map_err(|error| Error::storage(format!("derivative: {error}")))?;
@@ -246,7 +255,7 @@ impl Derivatives {
         if let Err(error) = self
             .media
             .files()
-            .record_derivative(file.id, &style.name, digest, &record)
+            .record_derivative(file.id, &rendition.name, digest, &record)
             .await
         {
             // The file was deleted meanwhile: do not leave its derivative behind.

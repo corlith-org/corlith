@@ -42,11 +42,11 @@ pub use crate::model::{Column, Composition, Part};
 pub use crate::present::{ComposerInput, CompositionPresenter};
 pub use crate::settings::CompositionSettings;
 
-/// The field type's machine name.
+/// The field type's identifier.
 pub const COMPOSITION: &str = "composition";
-/// The presenter's machine name.
+/// The presenter's identifier.
 pub const PRESENTER: &str = "composition";
-/// The input's machine name.
+/// The input's identifier.
 pub const INPUT: &str = "composer";
 
 /// Most parts one composition may hold (all levels counted); a field may set fewer.

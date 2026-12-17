@@ -7,7 +7,7 @@
 //!   with the refusal.
 
 use corlith_core::settings::SecretText;
-use corlith_core::{Error, MachineName};
+use corlith_core::{Error, Identifier};
 use corlith_db::Db;
 use corlith_kernel::governance::{self, Actor};
 use corlith_kernel::{App, AppBuilder, AppContext};
@@ -17,8 +17,8 @@ use ed25519_dalek::SigningKey;
 
 const LEDGER_KEY_HEX: &str = "0707070707070707070707070707070707070707070707070707070707070707";
 
-fn name(value: &str) -> MachineName {
-    MachineName::new(value).expect("machine name")
+fn name(value: &str) -> Identifier {
+    Identifier::new(value).expect("identifier")
 }
 
 /// The `hostile` guest as plugin `id` at `version`, with `capabilities`, `hooks` and

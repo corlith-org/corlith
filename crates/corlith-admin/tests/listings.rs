@@ -374,9 +374,17 @@ async fn item_addresses_never_name_a_hidden_translations_alias(db: Db) {
     language::save_settings(ctx, &Actor::operator(), settings)
         .await
         .expect("languages");
-    corlith_kernel::paths::save_pattern(ctx, &Actor::operator(), "story", "{title}", "", "")
-        .await
-        .expect("pattern");
+    corlith_kernel::paths::save_pattern(
+        ctx,
+        &Actor::operator(),
+        "content",
+        "story",
+        "{title}",
+        "",
+        "",
+    )
+    .await
+    .expect("pattern");
     let root_user = admin(ctx).await;
     let root = ctx
         .access
@@ -433,7 +441,7 @@ async fn item_addresses_never_name_a_hidden_translations_alias(db: Db) {
     }
     assert_eq!(
         ctx.paths
-            .alias_of_in(public.id, "fr")
+            .alias_of_in("content", public.id, "fr")
             .await
             .expect("alias")
             .as_deref(),
@@ -994,13 +1002,21 @@ async fn paths_are_checked_and_resolved(db: Db) {
     let ctx = app.context();
     stories(ctx).await;
     roles(ctx).await;
-    corlith_kernel::paths::save_pattern(ctx, &Actor::operator(), "story", "{title}", "", "")
-        .await
-        .expect("pattern");
+    corlith_kernel::paths::save_pattern(
+        ctx,
+        &Actor::operator(),
+        "content",
+        "story",
+        "{title}",
+        "",
+        "",
+    )
+    .await
+    .expect("pattern");
     let aliased = story(ctx, "About", true, json!({})).await;
     assert_eq!(
         ctx.paths
-            .alias_of(aliased.id)
+            .alias_of("content", aliased.id)
             .await
             .expect("read")
             .as_deref(),
@@ -1354,13 +1370,21 @@ async fn imports_check_listings_against_subtypes_and_paths(db: Db) {
     let ctx = app.context();
     stories(ctx).await;
     roles(ctx).await;
-    corlith_kernel::paths::save_pattern(ctx, &Actor::operator(), "story", "{title}", "", "")
-        .await
-        .expect("pattern");
+    corlith_kernel::paths::save_pattern(
+        ctx,
+        &Actor::operator(),
+        "content",
+        "story",
+        "{title}",
+        "",
+        "",
+    )
+    .await
+    .expect("pattern");
     let aliased = story(ctx, "About", true, json!({})).await;
     assert_eq!(
         ctx.paths
-            .alias_of(aliased.id)
+            .alias_of("content", aliased.id)
             .await
             .expect("read")
             .as_deref(),

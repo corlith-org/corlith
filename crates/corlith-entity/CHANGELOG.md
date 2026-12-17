@@ -23,9 +23,9 @@ Nothing is released yet; this records changes that need action from users of ear
 - **Key/value quotas.** `KvLimits` gains `max_keys` (10 000) and `max_namespace_bytes`
   (16 MiB) per namespace, enforced under concurrent writers; `KvNamespace::usage`. Keys may
   not end with a space, and are at most `MAX_KV_KEY_BYTES` (512) bytes.
-- **Load hooks** can change only an entity's presentation (title, langcode, fields);
+- **Load hooks** can change only an entity's presentation (title, language, fields);
   `EntityService::get_raw` / `get_many_raw` return stored entities for access decisions,
   and `EntityService::edit` updates from stored data.
 - **Deletes on behalf of someone.** `EntityService::delete_with_context` passes the
-  deleter's context to the `predelete` hook of every entity removed, cascaded ones
+  deleter's context to the `before_delete` hook of every entity removed, cascaded ones
   included (with `deleted_with` naming the cascade's root).

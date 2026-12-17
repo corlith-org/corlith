@@ -4,7 +4,7 @@ use std::fmt::Debug;
 use std::sync::Arc;
 
 use chrono::{DateTime, SecondsFormat, Utc};
-use corlith_core::{MachineName, Result, Text, msg};
+use corlith_core::{Identifier, Result, Text, msg};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -21,7 +21,7 @@ use crate::registry::ProviderRegistry;
 /// `settings` is the field definition's settings object (`null` when none were given).
 /// Messages returned from the `validate_*` methods are user-facing.
 pub trait FieldType: Send + Sync + Debug {
-    /// Machine name, e.g. `text`.
+    /// Identifier, e.g. `text`.
     fn name(&self) -> &str;
 
     /// Human-readable label.
@@ -106,9 +106,9 @@ pub struct EmbeddedFile {
 /// What a reference field may point at.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReferenceTarget {
-    pub entity_type: MachineName,
+    pub entity_type: Identifier,
     /// Allowed subtypes; empty means any subtype of `entity_type`.
-    pub subtypes: Vec<MachineName>,
+    pub subtypes: Vec<Identifier>,
 }
 
 /// The format datetimes are stored in: UTC, microseconds, `Z` suffix. Fixed width, so
@@ -513,9 +513,9 @@ struct EntityReferenceField;
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ReferenceSettings {
-    target_type: Option<MachineName>,
+    target_type: Option<Identifier>,
     #[serde(default)]
-    target_subtypes: Vec<MachineName>,
+    target_subtypes: Vec<Identifier>,
     #[serde(default)]
     #[allow(dead_code)] // parsed here for validation; read through `OnDelete::from_settings`
     on_delete: crate::references::OnDelete,
@@ -585,7 +585,7 @@ impl FieldType for JsonField {
 /// Name of the [`FormattedText`] field type.
 pub const FORMATTED_TEXT: &str = "formatted_text";
 
-/// One value of a `formatted_text` field: what the author wrote, and the machine name of
+/// One value of a `formatted_text` field: what the author wrote, and the identifier of
 /// the text format it is written in. The rendered HTML is never stored: it is produced from
 /// these on output, through the format's filters and sanitiser.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, Deserialize)]
@@ -593,8 +593,8 @@ pub const FORMATTED_TEXT: &str = "formatted_text";
 pub struct FormattedText {
     /// The author's source text (markup, Markdown or plain text, as the format reads it).
     pub value: String,
-    /// The text format's machine name.
-    pub format: MachineName,
+    /// The text format's identifier.
+    pub format: Identifier,
 }
 
 impl FormattedText {
@@ -618,7 +618,7 @@ struct FormattedTextField;
 #[serde(deny_unknown_fields)]
 struct FormattedTextSettings {
     #[serde(default)]
-    allowed_formats: Vec<MachineName>,
+    allowed_formats: Vec<Identifier>,
 }
 
 impl FieldType for FormattedTextField {
@@ -645,7 +645,7 @@ impl FieldType for FormattedTextField {
         })
     }
     fn validate_value_text(&self, value: &Value, settings: &Value) -> Vec<Text> {
-        // The author's text is never quoted back: only the (machine-name) format is named.
+        // The author's text is never quoted back: only the format (by its key) is named.
         let Some(text) = FormattedText::from_value(value) else {
             return vec![msg!("entity-field-formatted-shape").into()];
         };
@@ -718,7 +718,7 @@ impl FieldTypeRegistry {
         }
     }
 
-    /// Add a type. Fails if its name is not a machine name or is already taken.
+    /// Add a type. Fails if its name is not an identifier or is already taken.
     pub fn register(&self, provider: &str, field_type: Arc<dyn FieldType>) -> Result<()> {
         let name = field_type.name().to_owned();
         self.inner.register(provider, &name, field_type)
@@ -974,7 +974,7 @@ mod tests {
             FormattedText::from_value(&json!({ "value": "a", "format": "basic" })),
             Some(FormattedText {
                 value: "a".into(),
-                format: MachineName::new("basic").expect("name"),
+                format: Identifier::new("basic").expect("name"),
             })
         );
     }

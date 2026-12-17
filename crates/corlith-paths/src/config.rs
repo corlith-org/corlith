@@ -10,7 +10,7 @@
 //! Per-item aliases, redirects and per-item page metadata are content: they live in the
 //! tables of [`crate::schema`].
 
-use corlith_core::{MachineName, ValidationErrors};
+use corlith_core::{Identifier, ValidationErrors};
 use serde::{Deserialize, Serialize};
 
 use crate::menu::clean_text;
@@ -64,6 +64,19 @@ pub struct PathSettings {
     /// What `/robots.txt` serves (a `Sitemap:` line is added while the sitemap is on).
     #[serde(default = "default_robots")]
     pub robots: String,
+    /// How many automatic redirects (left when an item's alias changed) each item keeps, the
+    /// newest; older ones are dropped as new ones are made (twentieth review L4).
+    #[serde(default = "default_redirects_per_item")]
+    pub redirects_per_item: u32,
+}
+
+/// The default of [`PathSettings::redirects_per_item`].
+pub const DEFAULT_REDIRECTS_PER_ITEM: u32 = 10;
+/// The most [`PathSettings::redirects_per_item`] may be.
+pub const MAX_REDIRECTS_PER_ITEM: u32 = 1_000;
+
+fn default_redirects_per_item() -> u32 {
+    DEFAULT_REDIRECTS_PER_ITEM
 }
 
 impl Default for PathSettings {
@@ -73,14 +86,21 @@ impl Default for PathSettings {
             case: CasePolicy::Redirect,
             sitemap: true,
             robots: default_robots(),
+            redirects_per_item: DEFAULT_REDIRECTS_PER_ITEM,
         }
     }
 }
 
 impl PathSettings {
-    /// Checked: errors keyed `robots`.
+    /// Checked: errors keyed `robots` and `redirects_per_item`.
     pub fn checked(mut self) -> Result<Self, ValidationErrors> {
         let mut errors = ValidationErrors::new();
+        if !(1..=MAX_REDIRECTS_PER_ITEM).contains(&self.redirects_per_item) {
+            errors.add(
+                "redirects_per_item",
+                corlith_core::msg!("paths-redirects-per-item", max = MAX_REDIRECTS_PER_ITEM),
+            );
+        }
         match crate::robots::check(&self.robots) {
             Ok(text) => self.robots = text,
             Err(error) => {
@@ -99,8 +119,8 @@ impl PathSettings {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SubtypePatterns {
-    pub entity_type: MachineName,
-    pub subtype: MachineName,
+    pub entity_type: Identifier,
+    pub subtype: Identifier,
     /// New items get this alias (each token's value cleaned as one segment); empty: none.
     #[serde(default)]
     pub alias: Pattern,

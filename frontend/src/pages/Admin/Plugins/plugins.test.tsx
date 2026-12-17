@@ -259,9 +259,9 @@ describe("Admin/Plugins/Index consent review", () => {
         plugin({
           capabilities: [{ id: "http:fetch:api.example", description: "Fetch from api.example.", sensitive: true, granted: false }],
           hooks: [
-            { name: "entity.content.presave", description: "Sees and changes content.", influences: true, problem: null },
+            { name: "entity.content.before_save", description: "Sees and changes content.", influences: true, problem: null },
             { name: "entity.content.saved", description: "Sees saved content.", influences: false, problem: null },
-            { name: "entity.presave", description: "Every type.", influences: false, problem: "subscribe per type" },
+            { name: "entity.before_save", description: "Every type.", influences: false, problem: "subscribe per type" },
           ],
           permissions: [{ id: "plugin.hello.admin", title: "Administer", description: "", restricted: true }],
           settings: [

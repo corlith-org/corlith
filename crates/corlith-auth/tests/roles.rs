@@ -9,7 +9,7 @@ fn editor() -> NewRole {
     NewRole {
         name: "editor".into(),
         label: " Editor ".into(),
-        weight: 5,
+        position: 5,
         is_admin: false,
     }
 }
@@ -85,14 +85,14 @@ async fn creates_updates_and_deletes_roles(db: Db) {
             "editor",
             RoleUpdate {
                 label: Some("Content editor".into()),
-                weight: Some(-1),
+                position: Some(-1),
                 is_admin: None,
             },
         )
         .await
         .expect("updates");
     assert_eq!(
-        (updated.label.as_str(), updated.weight),
+        (updated.label.as_str(), updated.position),
         ("Content editor", -1)
     );
     assert_eq!(h.roles.list().await.expect("lists")[0].name, "editor");

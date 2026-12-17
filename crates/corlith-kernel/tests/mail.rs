@@ -257,6 +257,21 @@ async fn account_mail_follows_the_language_of_the_request_that_caused_it(db: Db)
         .await
         .expect("builds");
     let ctx = app.context();
+    // The mail's language is one of the site's: French is one here.
+    let mut languages = corlith_kernel::language::LanguageSettings::default();
+    languages
+        .languages
+        .push(corlith_kernel::language::Language {
+            code: "fr".into(),
+            name: "Français".into(),
+            direction: corlith_kernel::language::Direction::Ltr,
+            enabled: true,
+            prefix: None,
+            domain: None,
+        });
+    corlith_kernel::language::save_settings(ctx, &Actor::operator(), languages)
+        .await
+        .expect("languages");
     let user = alice(ctx).await;
     let french = ctx.interface.built("fr", false).await.expect("builds");
     corlith_i18n::within(french.messages.clone(), async {

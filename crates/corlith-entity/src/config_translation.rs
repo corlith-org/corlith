@@ -3,7 +3,7 @@
 //!
 //! * **Schemas mark what is translatable.** [`ConfigSchema::translatable`] lists, for one
 //!   document, its translatable text members ([`TranslatableText`]): a stable key independent of
-//!   array order (`fields.body.label`, keyed by machine names, never indexes), where the text
+//!   array order (`fields.body.label`, keyed by identifiers, never indexes), where the text
 //!   is in the document (a JSON pointer), its bound and its kind (one line, several lines, or a
 //!   formatted text whose `value` alone is translated). Only text the original has is marked.
 //! * **An overlay is a configuration document** of its own,
@@ -54,7 +54,7 @@ pub enum TextKind {
 /// One translatable text member of a configuration document.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct TranslatableText {
-    /// Stable key (`fields.body.label`): machine names, never array indexes.
+    /// Stable key (`fields.body.label`): identifiers, never array indexes.
     pub key: String,
     /// Where the text is in the document (a JSON pointer, RFC 6901).
     pub pointer: String,
@@ -314,7 +314,7 @@ pub fn shape_problems(name: &str, data: &Value) -> ValidationErrors {
 fn parse_named(name: &str, data: &Value) -> Result<Overlay, ValidationErrors> {
     let mut errors = ValidationErrors::new();
     let named = overlay_target(name).filter(|(key, original)| {
-        corlith_core::MachineName::new(*key).is_ok() && validate_config_name(original).is_ok()
+        corlith_core::Identifier::new(*key).is_ok() && validate_config_name(original).is_ok()
     });
     if named.is_none() {
         errors.add("", msg!("config-unknown-document"));
@@ -898,9 +898,9 @@ mod tests {
     #[test]
     fn a_subtype_is_renamed_in_document_names_as_whole_segments() {
         let rename = SubtypeRename {
-            entity_type: corlith_core::MachineName::new("content").expect("name"),
-            from: corlith_core::MachineName::new("news").expect("name"),
-            to: corlith_core::MachineName::new("dispatch").expect("name"),
+            entity_type: corlith_core::Identifier::new("content").expect("name"),
+            from: corlith_core::Identifier::new("news").expect("name"),
+            to: corlith_core::Identifier::new("dispatch").expect("name"),
         };
         assert_eq!(
             rename.in_name("subtype.content.news").as_deref(),

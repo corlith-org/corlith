@@ -7,7 +7,7 @@
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
-use corlith_core::{HookBus, MachineName};
+use corlith_core::{HookBus, Identifier};
 use corlith_db::testing::{TestDatabase, test_database_url};
 use corlith_db::{Db, DbWatch};
 use corlith_entity::EntityQuery;
@@ -25,8 +25,8 @@ fn hello() -> Vec<u8> {
         .expect("archive")
 }
 
-fn name(value: &str) -> MachineName {
-    MachineName::new(value).expect("name")
+fn name(value: &str) -> Identifier {
+    Identifier::new(value).expect("name")
 }
 
 /// A module whose install fails, so the build fails after the context was made.

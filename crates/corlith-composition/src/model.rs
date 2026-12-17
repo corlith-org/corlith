@@ -16,7 +16,7 @@
 //! nothing else is ever stored. Part ids are short lower-case identifiers the editor chooses,
 //! unique within the composition (they give parts a stable identity for editing and undo).
 
-use corlith_core::MachineName;
+use corlith_core::Identifier;
 use corlith_display::tree::Run;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -64,7 +64,7 @@ pub enum Part {
         id: String,
         text: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        language: Option<MachineName>,
+        language: Option<Identifier>,
     },
     Separator {
         id: String,
@@ -84,7 +84,7 @@ pub enum Part {
     },
     Embed {
         id: String,
-        entity_type: MachineName,
+        entity_type: Identifier,
         item: Uuid,
     },
     Table {
@@ -190,7 +190,7 @@ impl Composition {
     }
 
     /// The items embedded anywhere in the composition (`(entity type, id)`), in order.
-    pub fn embeds(&self) -> Vec<(&MachineName, Uuid)> {
+    pub fn embeds(&self) -> Vec<(&Identifier, Uuid)> {
         self.walk()
             .into_iter()
             .filter_map(|(part, _)| match part {

@@ -80,9 +80,9 @@ impl StorageRegistry {
         Self::default()
     }
 
-    /// Add a backend under `name` (a machine name, at most 64 characters).
+    /// Add a backend under `name` (an identifier, at most 64 characters).
     pub fn with(mut self, name: &str, storage: Arc<dyn Storage>) -> Result<Self> {
-        corlith_core::MachineName::new(name)?;
+        corlith_core::Identifier::new(name)?;
         if self.backends.insert(name.to_owned(), storage).is_some() {
             return Err(Error::conflict(format!(
                 "storage backend `{name}` is already registered"

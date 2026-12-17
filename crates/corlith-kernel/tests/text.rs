@@ -8,7 +8,7 @@ use std::collections::BTreeSet;
 use std::rc::Rc;
 
 use corlith_auth::{NewRole, NewUser, Principal, User};
-use corlith_core::{Error, HookBus, MachineName, handler_fn};
+use corlith_core::{Error, HookBus, Identifier, handler_fn};
 use corlith_db::Db;
 use corlith_entity::{
     Cardinality, EntityData, FieldDefinition, FormattedText, NewEntity, RevisionMeta, Subtype,
@@ -31,8 +31,8 @@ const HOSTILE: &str = "Intro **md**\n\n<script>window.pwned=1</script><img src=x
      <a href=\"javascript:window.pwned=1\">link</a><p onclick=\"x()\">kept <strong>bold</strong></p>\
      <svg onload=\"window.pwned=1\"></svg>[md](javascript:alert(1))";
 
-fn name(value: &str) -> MachineName {
-    MachineName::new(value).expect("machine name")
+fn name(value: &str) -> Identifier {
+    Identifier::new(value).expect("identifier")
 }
 
 async fn app(db: Db) -> App {
@@ -46,7 +46,7 @@ async fn role(ctx: &AppContext, name: &str, permissions: &[&str]) {
         NewRole {
             name: name.to_owned(),
             label: name.to_owned(),
-            weight: 0,
+            position: 0,
             is_admin: false,
         },
     )
@@ -531,7 +531,7 @@ async fn writes_without_an_author_keep_but_never_write_formatted_text(db: Db) {
     let nested = std::sync::Arc::new(tokio::sync::Mutex::new(None));
     let seen = std::sync::Arc::clone(&nested);
     ctx.hooks.register(
-        "entity.content.note.presave",
+        "entity.content.note.before_save",
         "nesting",
         HookBus::DEFAULT_PRIORITY,
         handler_fn(move |payload: Value| {
@@ -578,10 +578,10 @@ async fn values_a_hook_handler_alters_are_source_text_checked_and_sanitised(db: 
     notes(ctx).await;
     role(ctx, "writer", &NOTE_PERMISSIONS).await;
     let writer = principal(ctx, &user(ctx, "wendy", &["writer"]).await).await;
-    // Stands in for a plugin's `presave` reply (the same bus, the same JSON; no example
-    // plugin subscribes to `presave`): it rewrites the body.
+    // Stands in for a plugin's `before_save` reply (the same bus, the same JSON; no example
+    // plugin subscribes to `before_save`): it rewrites the body.
     ctx.hooks.register(
-        "entity.content.note.presave",
+        "entity.content.note.before_save",
         "alterer",
         HookBus::DEFAULT_PRIORITY,
         handler_fn(|mut payload: Value| async move {

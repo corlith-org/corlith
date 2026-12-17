@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { cx } from "./cx";
-import { formatDateTime, formatDateTimeUtc, fromLocalInput, humanize, toLocalInput, toMachineName } from "./format";
+import { formatDateTime, formatDateTimeUtc, fromLocalInput, humanize, toLocalInput, toKey } from "./format";
 import { moveItem, removeItem, replaceItem } from "./array";
 
 describe("formatDateTime", () => {
@@ -20,18 +20,18 @@ describe("formatDateTime", () => {
   });
 });
 
-describe("humanize / toMachineName", () => {
-  it("humanizes machine names", () => {
+describe("humanize / toKey", () => {
+  it("humanizes keys", () => {
     expect(humanize("menu_link")).toBe("Menu link");
     expect(humanize("content")).toBe("Content");
     expect(humanize("")).toBe("");
   });
 
-  it("derives machine names", () => {
-    expect(toMachineName("Blog post!")).toBe("blog_post");
-    expect(toMachineName("  2nd Hero Image ")).toBe("nd_hero_image");
-    expect(toMachineName("")).toBe("");
-    expect(toMachineName("a".repeat(80))).toHaveLength(64);
+  it("derives keys", () => {
+    expect(toKey("Blog post!")).toBe("blog_post");
+    expect(toKey("  2nd Hero Image ")).toBe("nd_hero_image");
+    expect(toKey("")).toBe("");
+    expect(toKey("a".repeat(80))).toHaveLength(64);
   });
 });
 

@@ -36,14 +36,18 @@ async fn exec(env: &Environment, args: &[&str]) -> (Result<()>, String) {
     (result, String::from_utf8(out).expect("utf-8 output"))
 }
 
-async fn alias(db: &Db, langcode: &str, path: &str, id: Uuid) {
+async fn alias(db: &Db, language: &str, path: &str, id: Uuid) {
+    typed_alias(db, "content", language, path, id).await;
+}
+
+async fn typed_alias(db: &Db, entity_type: &str, language: &str, path: &str, id: Uuid) {
     let at = Timestamp::now();
     db.execute(
         &Query::insert()
             .into_table("path_aliases")
             .columns([
                 "id",
-                "langcode",
+                "language",
                 "path",
                 "entity_type",
                 "entity_id",
@@ -53,9 +57,9 @@ async fn alias(db: &Db, langcode: &str, path: &str, id: Uuid) {
             ])
             .values([
                 Uuid::now_v7().into(),
-                langcode.into(),
+                language.into(),
                 path.into(),
-                "content".into(),
+                entity_type.into(),
                 id.into(),
                 true.into(),
                 at.into(),
@@ -90,6 +94,27 @@ async fn e8_old_path_collisions_are_reported_from_the_command_line(db: Db) {
     );
 }
 
+/// Terms and content items share one namespace of paths: a term and an item at one path (in
+/// slots that reach one another) are reported like two items.
+#[corlith_db::test]
+async fn a_term_and_an_item_at_one_path_are_reported_from_the_command_line(db: Db) {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let env = environment(&db, dir.path());
+    // The schema first (an empty site passes).
+    let (result, out) = exec(&env, &["db", "check-paths"]).await;
+    assert!(result.is_ok(), "{result:?}: {out}");
+    let (term, item) = (Uuid::now_v7(), Uuid::now_v7());
+    typed_alias(&db, "term", "und", "/rust", term).await;
+    typed_alias(&db, "content", "fr", "/rust", item).await;
+    let (result, out) = exec(&env, &["db", "check-paths"]).await;
+    assert!(
+        result.is_err(),
+        "a term and an item at one path passed: {out}"
+    );
+    assert!(out.contains(&format!("alias of term {term}")), "{out}");
+    assert!(out.contains(&format!("alias of content {item}")), "{out}");
+}
+
 /// A listing's page answers its path (and its feed, and one segment below it when it takes an
 /// address parameter) before aliases: an alias created there after the listing was saved is
 /// shadowed silently on the site, so the check reports it.
@@ -103,8 +128,8 @@ async fn aliases_a_listings_page_shadows_are_reported_from_the_command_line(db: 
         .create_subtype(
             &corlith_kernel::governance::Actor::operator(),
             corlith_entity::Subtype::new(
-                corlith_core::MachineName::new("content").expect("name"),
-                corlith_core::MachineName::new("story").expect("name"),
+                corlith_core::Identifier::new("content").expect("name"),
+                corlith_core::Identifier::new("story").expect("name"),
                 "Story",
             ),
         )

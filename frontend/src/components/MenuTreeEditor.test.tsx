@@ -6,10 +6,13 @@ import type { MenuLinkInput } from "../types/contract";
 import { MenuTreeEditor } from "./MenuTreeEditor";
 
 function link(id: string, title: string, children: MenuLinkInput[] = [], extra: Partial<MenuLinkInput> = {}): MenuLinkInput {
-  return { id, title, target: { kind: "path", path: `/${id}` }, weight: 0, enabled: true, children, ...extra };
+  return { id, title, target: { kind: "path", path: `/${id}` }, position: 0, enabled: true, children, ...extra };
 }
 
-const ITEMS = { "item-1": { title: "Hello item", path: "/hello", published: true } };
+const ITEMS = {
+  "item-1": { entity_type: "content" as const, title: "Hello item", path: "/hello", published: true },
+  "term-1": { entity_type: "term" as const, title: "Weather", path: "/topics/weather", published: true },
+};
 
 function Harness({
   initial,
@@ -150,6 +153,37 @@ describe("MenuTreeEditor", () => {
     await userEvent.click(await screen.findByRole("button", { name: "Found item" }));
     await userEvent.click(screen.getByRole("button", { name: "Add link" }));
     expect(onTree.mock.lastCall?.[0][0]).toMatchObject({ id: "link-1", title: "", target: { kind: "item", id: "item-9" } });
+  });
+
+  it("adds a term link chosen with the term picker", async () => {
+    const onTree = vi.fn<(links: MenuLinkInput[]) => void>();
+    const found = { id: "term-9", title: "Rust", subtype: "topics", published: true };
+    const fetched = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(JSON.stringify({ items: [found] }), { status: 200 }));
+    render(<Harness initial={[]} onTree={onTree} />);
+    await userEvent.selectOptions(screen.getByRole("combobox", { name: "Links to" }), "term");
+    expect(screen.getByRole("textbox", { name: "Link text" })).toHaveAccessibleDescription("Leave empty to show the title of the item or term.");
+    await userEvent.type(screen.getByRole("searchbox"), "Rust");
+    await userEvent.click(await screen.findByRole("button", { name: "Rust" }));
+    const asked = fetched.mock.calls.map(([input]) => (typeof input === "string" ? input : input instanceof URL ? input.href : input.url));
+    expect(asked.some((url) => url.includes("term"))).toBe(true);
+    await userEvent.click(screen.getByRole("button", { name: "Add link" }));
+    expect(onTree.mock.lastCall?.[0][0]).toMatchObject({ id: "link-1", title: "", target: { kind: "term", id: "term-9" } });
+  });
+
+  it("labels term links by the term's title", () => {
+    render(
+      <Harness
+        initial={[
+          link("a", "", [], { target: { kind: "term", id: "term-1" } }),
+          link("b", "Hidden", [], { target: { kind: "term", id: "gone" } }),
+          link("c", "Unchosen", [], { target: { kind: "term", id: "" } }),
+        ]}
+      />,
+    );
+    expect(screen.getByText("Term: Weather")).toBeInTheDocument();
+    expect(screen.getByText("Term: an item you cannot see, or a missing one")).toBeInTheDocument();
+    expect(screen.getByText("No term chosen")).toBeInTheDocument();
+    expect(screen.getByRole("group", { name: "Link Weather" })).toBeInTheDocument();
   });
 
   it("does not add past the link limit", async () => {

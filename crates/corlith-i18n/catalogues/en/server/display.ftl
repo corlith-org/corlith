@@ -20,4 +20,4 @@ display-settings-not-object = settings must be an object
 display-setting-hidden-character = { $name } must not contain control or invisible characters (found U+{ $code })
 display-setting-too-long = { $name } must be at most { NUMBER($max, useGrouping: "false") } characters
 display-setting-range = { $name } must be between { $min } and { $max }
-display-no-image-style = there is no image style `{ $style }`
+display-no-image-rendition = there is no image rendition `{ $rendition }`

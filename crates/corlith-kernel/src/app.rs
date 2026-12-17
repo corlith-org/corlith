@@ -99,7 +99,7 @@ const REFERENCE_INDEX_VERSION: u64 = 1;
 async fn ensure_reference_index(ctx: &AppContext) -> Result<Option<u64>> {
     let kv = ctx
         .kv
-        .namespace(corlith_core::MachineName::new(REFERENCE_INDEX_MARKER.0)?);
+        .namespace(corlith_core::Identifier::new(REFERENCE_INDEX_MARKER.0)?);
     if kv.get(REFERENCE_INDEX_MARKER.1).await? == Some(json!(REFERENCE_INDEX_VERSION)) {
         return Ok(None);
     }
@@ -856,6 +856,9 @@ impl AppBuilder {
             Some(wrap) => wrap(host),
             None => host,
         };
+        // The entity types with public pages, as their modules declare them (a closed type, or
+        // one declared twice, fails the build).
+        let routed = crate::paths::RoutedTypes::from_modules(&modules)?;
         // A ledger written before `plugins.ledger_key` was configured is adopted first, once, through
         // the gate (audited); only then is the manager opened with the key.
         let adoption = crate::governance::plugins::adopt_ledger_key_at_startup(
@@ -877,6 +880,7 @@ impl AppBuilder {
             permissions: Arc::clone(&permissions),
             hook_policy: crate::plugins::kernel_hook_policy(
                 modules.iter().map(|module| module.name()),
+                &routed,
             ),
             // Opened under the gate's lock: what an open appends to the ledger is serialized.
             gate: Some(governance.clone()),
@@ -945,17 +949,17 @@ impl AppBuilder {
             }));
         }
         // Presentations and entry forms: their documents' schemas, field access and the
-        // render trees (the image styles are the ones `[media]` defines).
+        // render trees (the image renditions are the ones `[media]` defines).
         let display = crate::display::DisplayService::new(crate::display::DisplayWiring {
             config: config.clone(),
             subtypes: subtypes.clone(),
             entities: entities.clone(),
             hooks: Arc::clone(&hooks),
             bin: pages.kernel_bin().clone(),
-            image_styles: media_settings
-                .styles
+            image_renditions: media_settings
+                .renditions
                 .iter()
-                .map(|style| style.name.to_string())
+                .map(|rendition| rendition.name.to_string())
                 .collect(),
         });
         // Files and media: file and image fields are checked and their usage kept on every
@@ -988,15 +992,13 @@ impl AppBuilder {
         let paths = crate::paths::PathsService::new(crate::paths::PathsWiring {
             db: guarded.clone(),
             config: config.clone(),
-            subtypes: subtypes.clone(),
-            hooks: Arc::clone(&hooks),
             cache: cache.clone(),
             reserved: crate::paths::reserved_prefixes(&modules),
+            routed: routed.clone(),
             origin: BaseUrl::parse(&settings.app.base_url)?.origin().to_string(),
             default_site_name: settings.app.name.clone(),
             producer: Arc::clone(&paths_producer),
         })?;
-        paths.register_hooks(&hooks)?;
         // Term hierarchies: no term may become its own ancestor, no set too deep.
         crate::terms::register_hooks(&hooks, entities.clone())?;
         // The site's languages, and the state of translations (outdated, translated from).
@@ -1086,6 +1088,11 @@ impl AppBuilder {
                 users: users.clone(),
                 governance: governance.clone(),
                 transport: self.mail_transport,
+                languages: crate::mail::MailLanguages {
+                    languages: languages.clone(),
+                    interface: interface.clone(),
+                    kv: kv.clone(),
+                },
             },
         )?;
 
@@ -1158,6 +1165,8 @@ impl AppBuilder {
         ctx.jobs.register(&ctx.downgrade(), declared_jobs)?;
         crate::plugins::invalidate_decisions_on_changes(&ctx);
         ctx.entity_access.attach_plugins(&ctx.plugins);
+        // Generated aliases follow every save of an item with a public page.
+        crate::paths::register_hooks(&ctx)?;
         let reference_index = ensure_reference_index(&ctx).await?;
 
         let mut installed_modules = Vec::new();
@@ -1184,6 +1193,11 @@ impl AppBuilder {
         // The paths the stored listings answer, claimed (listings saved before claims existed
         // included; fifteenth review F7).
         crate::listings::adopt_claims(&ctx).await?;
+        // Terms' addresses stored before they recorded the titles they name answer like an
+        // unknown path until regenerated (twenty-second review N5): queued now.
+        if let Err(error) = crate::paths::follow_unknown_sources(&ctx).await {
+            tracing::warn!(%error, "could not queue the aliases whose sources are unknown");
+        }
 
         let restored = governance::plugins::restore_revocations(&ctx).await?;
         if !restored.is_empty() {

@@ -15,16 +15,20 @@ async fn store(db: Db) -> PathStore {
     PathStore::new(db)
 }
 
-async fn assign(store: &PathStore, id: Uuid, langcode: &str, path: &str) -> String {
+async fn assign(store: &PathStore, id: Uuid, language: &str, path: &str) -> String {
     let mut tx = store.db().begin_write().await.expect("tx");
     let change = store::assign_alias(
         &mut tx,
         &AliasRequest {
             entity_type: "content".into(),
             entity_id: id,
-            langcode: langcode.into(),
+            language: language.into(),
             path: path.into(),
             manual: true,
+            sources: Vec::new(),
+            leave_redirect: true,
+            displace: false,
+            keep_redirects: 10,
         },
     )
     .await
@@ -40,15 +44,15 @@ async fn crossing(store: &PathStore) -> BTreeMap<String, Vec<(String, Uuid)>> {
         .db()
         .fetch_all(
             &Query::select()
-                .columns(["path", "langcode", "entity_id"])
+                .columns(["path", "language", "entity_id"])
                 .from(ALIASES)
                 .to_owned(),
         )
         .await
         .expect("aliases");
     let mut by_path: BTreeMap<String, Vec<(String, Uuid)>> = BTreeMap::new();
-    for (path, langcode, id) in rows {
-        by_path.entry(path).or_default().push((langcode, id));
+    for (path, language, id) in rows {
+        by_path.entry(path).or_default().push((language, id));
     }
     by_path.retain(|_, held| {
         held.iter()
@@ -60,7 +64,7 @@ async fn crossing(store: &PathStore) -> BTreeMap<String, Vec<(String, Uuid)>> {
 // -- E7 -------------------------------------------------------------------------------------
 
 /// E7: the cross-slot uniqueness of D4 was check-then-insert against a key on
-/// `(langcode, path)` only, so on Postgres and MySQL/MariaDB a site-wide write and a language
+/// `(language, path)` only, so on Postgres and MySQL/MariaDB a site-wide write and a language
 /// write of the same path for two items, at the same moment, could both commit.
 #[corlith_db::test]
 async fn e7_concurrent_writes_never_give_one_path_to_two_items(db: Db) {
@@ -68,11 +72,11 @@ async fn e7_concurrent_writes_never_give_one_path_to_two_items(db: Db) {
     let mut tasks = Vec::new();
     for round in 0..50 {
         let path = format!("/pricing-{round}");
-        for langcode in [NO_LANGUAGE, "fr"] {
+        for language in [NO_LANGUAGE, "fr"] {
             let store = store.clone();
             let path = path.clone();
             tasks.push(tokio::spawn(async move {
-                assign(&store, Uuid::now_v7(), langcode, &path).await
+                assign(&store, Uuid::now_v7(), language, &path).await
             }));
         }
     }
@@ -109,7 +113,7 @@ async fn e8_collisions_stored_before_d4_are_reported(db: Db) {
                 .into_table(ALIASES)
                 .columns([
                     "id",
-                    "langcode",
+                    "language",
                     "path",
                     "entity_type",
                     "entity_id",

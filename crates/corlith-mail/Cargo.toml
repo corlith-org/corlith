@@ -24,6 +24,7 @@ chrono.workspace = true
 corlith-auth = { workspace = true, optional = true }
 corlith-core.workspace = true
 corlith-db.workspace = true
+corlith-i18n.workspace = true
 corlith-jobs.workspace = true
 hex.workspace = true
 idna.workspace = true
@@ -39,7 +40,6 @@ uuid.workspace = true
 
 [dev-dependencies]
 argon2.workspace = true
-corlith-i18n.workspace = true
 corlith-auth = { workspace = true, features = ["testing"] }
 corlith-jobs = { workspace = true, features = ["testing"] }
 corlith-mail = { workspace = true, features = ["testing", "auth"] }

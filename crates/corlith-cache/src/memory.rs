@@ -321,7 +321,7 @@ impl CacheBackend for MemoryBackend {
 
 #[cfg(test)]
 mod tests {
-    use corlith_core::MachineName;
+    use corlith_core::Identifier;
 
     use super::*;
     use crate::backend::BinLimits;
@@ -329,7 +329,7 @@ mod tests {
 
     fn bin(name: &str, limits: BinLimits, confined: bool) -> BinSpec {
         BinSpec {
-            name: MachineName::new(name).expect("valid"),
+            name: Identifier::new(name).expect("valid"),
             limits,
             confined,
         }

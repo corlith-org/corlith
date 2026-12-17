@@ -88,8 +88,9 @@ export function pathAliasUrl(id: string): string {
   return `${PATHS_URL}/${seg(id)}`;
 }
 
-export function pathPatternUrl(subtype: string): string {
-  return `${PATHS_PATTERNS_URL}/${seg(subtype)}`;
+/** The patterns of `subtype` of `entityType` (a content type, or a term set of `term`). */
+export function pathPatternUrl(entityType: string, subtype: string): string {
+  return `${PATHS_PATTERNS_URL}/${seg(entityType)}/${seg(subtype)}`;
 }
 
 export const REDIRECTS_URL = "/admin/redirects";

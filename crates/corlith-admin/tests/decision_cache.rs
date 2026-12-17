@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use common::*;
-use corlith_core::MachineName;
+use corlith_core::Identifier;
 use corlith_db::Db;
 use corlith_kernel::governance::{self, Actor};
 use corlith_kernel::{App, AppBuilder};
@@ -41,8 +41,8 @@ fn guard_package() -> Vec<u8> {
         .expect("archive")
 }
 
-fn guard() -> MachineName {
-    MachineName::new("guard").expect("id")
+fn guard() -> Identifier {
+    Identifier::new("guard").expect("id")
 }
 
 async fn instance(db: Db, dir: &Path) -> App {

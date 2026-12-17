@@ -23,7 +23,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use corlith_core::hooks::HookHandler;
 use corlith_core::settings::{InstallGateSetting, PluginSettings};
-use corlith_core::{Error, HookBus, MachineName, Message, PermissionRegistry, Result, msg};
+use corlith_core::{Error, HookBus, Identifier, Message, PermissionRegistry, Result, msg};
 use corlith_db::sea_query::{Expr, ExprTrait, Order, Query};
 use corlith_db::sqlx::types::Json;
 use corlith_db::{Db, Timestamp};
@@ -87,9 +87,9 @@ pub struct PluginStateTable {
     joined: Mutex<Option<Db>>,
     seen: Mutex<i64>,
     /// Plugin ids in the state last loaded or saved (what the manager may have registered).
-    ids: Mutex<BTreeSet<MachineName>>,
+    ids: Mutex<BTreeSet<Identifier>>,
     /// Ids of the installed packages that run code (plugins, not themes).
-    code_ids: Mutex<BTreeSet<MachineName>>,
+    code_ids: Mutex<BTreeSet<Identifier>>,
     /// Ledger appends made while no gate transaction was joined (sixth review: the ledger is a
     /// linear chain, so every append must happen under the authority gate's lock).
     outside_gate: Arc<std::sync::atomic::AtomicUsize>,
@@ -137,7 +137,7 @@ impl PluginStateTable {
     }
 
     /// Plugin ids in the state last loaded or saved.
-    pub fn ids(&self) -> BTreeSet<MachineName> {
+    pub fn ids(&self) -> BTreeSet<Identifier> {
         self.ids
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -145,7 +145,7 @@ impl PluginStateTable {
     }
 
     /// Ids of the installed packages that run code (themes run none).
-    pub fn code_ids(&self) -> BTreeSet<MachineName> {
+    pub fn code_ids(&self) -> BTreeSet<Identifier> {
         self.code_ids
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -768,7 +768,7 @@ impl Plugins {
         // hook is never absent during a reload (it may briefly run twice, which can only
         // deny more). Old registrations are found from the ids the old state knew, not
         // its files: another process may have deleted those.
-        let old: Vec<(MachineName, Vec<Arc<dyn HookHandler>>)> = current
+        let old: Vec<(Identifier, Vec<Arc<dyn HookHandler>>)> = current
             .store
             .ids()
             .into_iter()
@@ -787,7 +787,7 @@ impl Plugins {
         // the gated paths (the background watch, the next lifecycle operation) rebuild.
         let (opened, skipped) = match opened {
             Ok(next) if next.manager.open_skipped_writes() => {
-                let fresh: Vec<MachineName> = next
+                let fresh: Vec<Identifier> = next
                     .store
                     .ids()
                     .into_iter()
@@ -835,7 +835,7 @@ impl Plugins {
                 };
             }
         };
-        let running: BTreeSet<MachineName> = next
+        let running: BTreeSet<Identifier> = next
             .manager
             .list()
             .await
@@ -911,24 +911,24 @@ impl Plugins {
     }
 
     /// The consent screen for the candidate staged beside `id`'s running version.
-    pub async fn review_candidate(&self, id: &MachineName) -> Result<PluginReview> {
+    pub async fn review_candidate(&self, id: &Identifier) -> Result<PluginReview> {
         self.refresh().await?;
         self.manager().review_candidate(id).await
     }
 
     /// What an administrator must see before enabling `id` (the consent screen).
-    pub async fn review(&self, id: &MachineName) -> Result<PluginReview> {
+    pub async fn review(&self, id: &Identifier) -> Result<PluginReview> {
         self.refresh().await?;
         self.manager().review(id).await
     }
 
     /// The SBOM the active version of `id` carries, if any.
-    pub async fn sbom(&self, id: &MachineName) -> Result<Option<Sbom>> {
+    pub async fn sbom(&self, id: &Identifier) -> Result<Option<Sbom>> {
         self.manager().sbom(id).await
     }
 
     /// The effective value of every declared setting of `id`.
-    pub async fn config(&self, id: &MachineName) -> Result<BTreeMap<MachineName, Option<Value>>> {
+    pub async fn config(&self, id: &Identifier) -> Result<BTreeMap<Identifier, Option<Value>>> {
         self.manager().config(id).await
     }
 
@@ -967,7 +967,7 @@ impl Plugins {
 
     pub async fn asset(
         &self,
-        id: &MachineName,
+        id: &Identifier,
         version: &semver::Version,
         path: &str,
     ) -> Result<PluginAsset> {
@@ -1007,8 +1007,8 @@ impl Plugins {
     /// there is one.
     pub(crate) async fn refuse_while_bound(
         &self,
-        entity_type: &MachineName,
-        subtype: &MachineName,
+        entity_type: &Identifier,
+        subtype: &Identifier,
         what: &str,
     ) -> Result<Vec<String>> {
         let manager = self.manager();
@@ -1113,7 +1113,7 @@ impl Plugins {
     pub(crate) async fn note_while_dormant(
         &self,
         db: Db,
-        changes: &[(MachineName, MachineName, String)],
+        changes: &[(Identifier, Identifier, String)],
     ) -> Result<InGate<'_>> {
         let changes = changes.to_vec();
         let ((), held) = self
@@ -1179,7 +1179,7 @@ impl Plugins {
     /// ([`Removal`]): the version and consent digest the confirmation is bound to, and the
     /// restrictions itemised (empty unless the plugin is security-critical; a plugin that
     /// only declares itself so, or whose files cannot be read, gets one item saying so).
-    pub async fn removal(&self, id: &MachineName) -> Result<Removal> {
+    pub async fn removal(&self, id: &Identifier) -> Result<Removal> {
         self.refresh().await?;
         self.removal_now(id).await
     }
@@ -1187,7 +1187,7 @@ impl Plugins {
     /// [`removal`](Self::removal) from the current manager, without checking for changes
     /// made elsewhere: what the gate reads under its lock ([`lock_gate`](Self::lock_gate)
     /// brought the manager up to date, and no plugin change can happen while it is held).
-    pub(crate) async fn removal_now(&self, id: &MachineName) -> Result<Removal> {
+    pub(crate) async fn removal_now(&self, id: &Identifier) -> Result<Removal> {
         let manager = self.manager();
         let confirmation = manager.disable_confirmation(id).await?;
         let mut items = confirmation.restrictions.clone();
@@ -1224,7 +1224,7 @@ impl Plugins {
     /// a plugin that is not security-critical and was not given one.
     pub async fn check_removal(
         &self,
-        id: &MachineName,
+        id: &Identifier,
         confirmed: Option<&RemovalConfirmation>,
     ) -> Result<Option<DisableConfirmation>> {
         let removal = self.removal_now(id).await?;
@@ -1258,7 +1258,7 @@ impl Plugins {
     /// empty unless the plugin is held and the key that signed its running version is
     /// revoked (the incident this recovery is for). Each with its recorded contents digest,
     /// the restrictions it has and the ones running it again would remove.
-    pub async fn recoverable(&self, id: &MachineName) -> Result<Vec<Recoverable>> {
+    pub async fn recoverable(&self, id: &Identifier) -> Result<Vec<Recoverable>> {
         self.refresh().await?;
         // The manager enforces the preconditions itself (held, signer refused), and computes
         // exactly what the decision will: this is its list, not a second computation.
@@ -1283,7 +1283,7 @@ impl Plugins {
     /// version 3), read from the files verified when they were installed or staged.
     pub async fn published_at(
         &self,
-        id: &MachineName,
+        id: &Identifier,
         version: &semver::Version,
         candidate: bool,
     ) -> Result<Option<u64>> {
@@ -1350,13 +1350,13 @@ impl Plugins {
     }
 
     /// Every installed version of a plugin, lowest first.
-    pub async fn versions(&self, id: &MachineName) -> Result<Vec<InstalledVersion>> {
+    pub async fn versions(&self, id: &Identifier) -> Result<Vec<InstalledVersion>> {
         self.refresh().await?;
         self.manager().versions(id).await
     }
 
     /// Enabled plugins that depend on `id` (what blocks disabling or uninstalling it).
-    pub async fn enabled_dependents(&self, id: &MachineName) -> Result<Vec<MachineName>> {
+    pub async fn enabled_dependents(&self, id: &Identifier) -> Result<Vec<Identifier>> {
         self.refresh().await?;
         self.manager().enabled_dependents(id).await
     }
@@ -1371,7 +1371,7 @@ impl Plugins {
         let integrity = tokio::task::spawn_blocking(move || check_files(&dir, &state))
             .await
             .map_err(Error::internal)?;
-        let graph: BTreeMap<&MachineName, (&semver::Version, bool)> = plugins
+        let graph: BTreeMap<&Identifier, (&semver::Version, bool)> = plugins
             .iter()
             .map(|plugin| {
                 (
@@ -1465,14 +1465,14 @@ impl Plugins {
         Ok(overview)
     }
 
-    pub async fn call_hook(&self, id: &MachineName, hook: &str, payload: Value) -> Result<Value> {
+    pub async fn call_hook(&self, id: &Identifier, hook: &str, payload: Value) -> Result<Value> {
         self.manager().call_hook(id, hook, payload).await
     }
 
     /// Route a request to a plugin, after picking up any change made elsewhere.
     pub async fn handle_request(
         &self,
-        id: &MachineName,
+        id: &Identifier,
         request: PluginRequest,
     ) -> Result<PluginResponse> {
         self.refresh_if_due().await;
@@ -1625,10 +1625,14 @@ pub const KERNEL_ENTITY_EVENTS: &[(&str, Effect)] = &[
     (crate::display::PREPARE_FORM_EVENT, Effect::Alter),
 ];
 
-/// The hook classification of this site: the core rules, the kernel's own entity events
-/// and every module's name reserved as a namespace (no plugin can claim `<module>.*` as its
-/// own hooks). `page.props` is classified by the core rules.
-pub fn kernel_hook_policy<'a>(modules: impl IntoIterator<Item = &'a str>) -> Arc<HookPolicy> {
+/// The hook classification of this site: the core rules, the kernel's own entity events,
+/// the hooks of aliases, path resolution and menu links for each of `routed`, and every
+/// module's name reserved as a namespace (no plugin can claim `<module>.*` as its own hooks).
+/// `page.props` is classified by the core rules.
+pub fn kernel_hook_policy<'a>(
+    modules: impl IntoIterator<Item = &'a str>,
+    routed: &crate::paths::RoutedTypes,
+) -> Arc<HookPolicy> {
     let policy = HookPolicy::new();
     for (event, effect) in KERNEL_ENTITY_EVENTS {
         policy.register_entity_event(*event, *effect);
@@ -1648,9 +1652,9 @@ pub fn kernel_hook_policy<'a>(modules: impl IntoIterator<Item = &'a str>) -> Arc
             Effect::Veto,
         ),
     );
-    // Aliases, path resolution and menu links (`crate::paths`): classes and failure semantics
-    // are documented on each hook's constant.
-    for (hook, class) in crate::paths::hook_classes() {
+    // Aliases, path resolution and menu links (`crate::paths`), typed per routed type: classes
+    // and failure semantics are documented on each hook's function.
+    for (hook, class) in crate::paths::hook_classes(routed) {
         policy.register(hook, class);
     }
     for namespace in ["corlith", "governance", "kernel", "job", "schedule"]
@@ -1757,7 +1761,7 @@ impl TrustState {
 /// A dependency a plugin's manifest declares, and whether this site meets it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Requirement {
-    pub id: MachineName,
+    pub id: Identifier,
     /// The semver requirement, e.g. `^1.2`.
     pub requirement: String,
     /// The installed version of the dependency, if any.
@@ -1778,7 +1782,7 @@ pub struct VersionOverview {
 /// One declared setting of a plugin and whether it has a value.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Setting {
-    pub name: MachineName,
+    pub name: Identifier,
     pub title: String,
     pub description: String,
     /// The plugin does not enable until it has a value.
@@ -1842,7 +1846,7 @@ pub struct PluginOverview {
     pub deprecations: Vec<String>,
     pub requires: Vec<Requirement>,
     /// Enabled plugins depending on this one (they block disabling or uninstalling it).
-    pub dependents: Vec<MachineName>,
+    pub dependents: Vec<Identifier>,
     /// Every installed version, lowest first.
     pub versions: Vec<VersionOverview>,
 }
@@ -1851,7 +1855,7 @@ pub struct PluginOverview {
 fn check_files(
     dir: &Path,
     state: &PluginState,
-) -> BTreeMap<(MachineName, semver::Version), Integrity> {
+) -> BTreeMap<(Identifier, semver::Version), Integrity> {
     let mut checked = BTreeMap::new();
     for record in state.plugins.values() {
         let versions = std::iter::once(Recorded {
@@ -1889,7 +1893,7 @@ struct Recorded<'a> {
 }
 
 /// Compare the files in `version_dir` with the digests recorded at install.
-fn integrity(version_dir: &Path, id: &MachineName, recorded: &Recorded<'_>) -> Integrity {
+fn integrity(version_dir: &Path, id: &Identifier, recorded: &Recorded<'_>) -> Integrity {
     if !version_dir.is_dir() {
         return Integrity::Missing;
     }
@@ -2015,7 +2019,7 @@ impl From<&Removal> for RemovalConfirmation {
 }
 
 /// The refusal of a removal that was not confirmed item for item.
-fn removal_required(id: &MachineName, items: &[String]) -> Error {
+fn removal_required(id: &Identifier, items: &[String]) -> Error {
     Error::invalid(
         REMOVAL_FIELD,
         if items.is_empty() {
@@ -2051,10 +2055,10 @@ pub fn release_age_policy(settings: &PluginSettings) -> Option<ReleaseAgePolicy>
     use corlith_core::settings::UndatedReleaseSetting;
     let age = &settings.release_age;
     let hours = |hours: u64| Duration::from_secs(hours.saturating_mul(3_600));
-    let overrides: BTreeMap<MachineName, Duration> = age
+    let overrides: BTreeMap<Identifier, Duration> = age
         .overrides
         .iter()
-        .filter_map(|(id, value)| Some((MachineName::new(id.as_str()).ok()?, hours(*value))))
+        .filter_map(|(id, value)| Some((Identifier::new(id.as_str()).ok()?, hours(*value))))
         .collect();
     if age.minimum_hours == 0 && overrides.values().all(Duration::is_zero) {
         return None;
@@ -2176,7 +2180,7 @@ mod tests {
     #[test]
     fn missing_or_unreadable_files_are_reported() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let id = MachineName::new("hello").expect("id");
+        let id = Identifier::new("hello").expect("id");
         let version = semver::Version::new(0, 1, 0);
         let recorded = Recorded {
             version: &version,
@@ -2212,7 +2216,7 @@ mod gate_tests {
 
     fn review(upgrade: bool, security_critical: bool) -> InstallReview {
         InstallReview {
-            id: MachineName::new("p").expect("id"),
+            id: Identifier::new("p").expect("id"),
             version: semver::Version::new(2, 0, 0),
             upgrade,
             security_critical,
@@ -2281,11 +2285,11 @@ mod release_age_tests {
         assert_eq!(policy.minimum, Duration::from_secs(48 * 3_600));
         assert_eq!(policy.undated, UndatedRelease::Review);
         assert_eq!(
-            policy.overrides[&MachineName::new("slow").expect("id")],
+            policy.overrides[&Identifier::new("slow").expect("id")],
             Duration::from_secs(72 * 3_600)
         );
         assert_eq!(
-            policy.overrides[&MachineName::new("fast").expect("id")],
+            policy.overrides[&Identifier::new("fast").expect("id")],
             Duration::ZERO
         );
         assert_eq!(policy.registry_keys, [key]);

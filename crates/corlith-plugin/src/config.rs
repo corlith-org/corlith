@@ -21,7 +21,7 @@ use std::net::IpAddr;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use corlith_core::{Error, MachineName, Result, ValidationErrors, msg};
+use corlith_core::{Error, Identifier, Result, ValidationErrors, msg};
 use serde_json::Value;
 
 use crate::capability::HostName;
@@ -45,7 +45,7 @@ impl Manifest {
         if self.config.is_empty() {
             return Ok(());
         }
-        let field = MachineName::new(key)
+        let field = Identifier::new(key)
             .ok()
             .and_then(|key| self.config.get(&key))
             .ok_or_else(|| {
@@ -73,7 +73,7 @@ impl Manifest {
     }
 
     /// Required settings that have neither a default nor a valid value in `stored`.
-    pub fn missing_required_config(&self, stored: &BTreeMap<MachineName, Value>) -> Vec<String> {
+    pub fn missing_required_config(&self, stored: &BTreeMap<Identifier, Value>) -> Vec<String> {
         self.config
             .iter()
             .filter(|(key, field)| {
@@ -88,7 +88,7 @@ impl Manifest {
 pub(crate) async fn effective_config(
     host: &dyn Host,
     manifest: &Manifest,
-) -> Result<BTreeMap<MachineName, Option<Value>>> {
+) -> Result<BTreeMap<Identifier, Option<Value>>> {
     let mut values = BTreeMap::new();
     for (key, field) in &manifest.config {
         let stored = host.config_get(&manifest.id, key.as_str()).await?;
@@ -123,7 +123,7 @@ pub(crate) async fn check_required(host: &dyn Host, manifest: &Manifest) -> Resu
 /// manifest's schema.
 pub(crate) struct SchemaHost {
     inner: Arc<dyn Host>,
-    schema: BTreeMap<MachineName, ConfigField>,
+    schema: BTreeMap<Identifier, ConfigField>,
 }
 
 impl SchemaHost {
@@ -142,25 +142,25 @@ impl SchemaHost {
 
 #[async_trait]
 impl Host for SchemaHost {
-    async fn log(&self, plugin: &MachineName, level: LogLevel, message: &str) {
+    async fn log(&self, plugin: &Identifier, level: LogLevel, message: &str) {
         self.inner.log(plugin, level, message).await;
     }
 
-    async fn kv_get(&self, plugin: &MachineName, key: &str) -> Result<Option<String>> {
+    async fn kv_get(&self, plugin: &Identifier, key: &str) -> Result<Option<String>> {
         self.inner.kv_get(plugin, key).await
     }
 
-    async fn kv_set(&self, plugin: &MachineName, key: &str, value: &str) -> Result<()> {
+    async fn kv_set(&self, plugin: &Identifier, key: &str, value: &str) -> Result<()> {
         self.inner.kv_set(plugin, key, value).await
     }
 
-    async fn kv_delete(&self, plugin: &MachineName, key: &str) -> Result<()> {
+    async fn kv_delete(&self, plugin: &Identifier, key: &str) -> Result<()> {
         self.inner.kv_delete(plugin, key).await
     }
 
     async fn kv_list(
         &self,
-        plugin: &MachineName,
+        plugin: &Identifier,
         prefix: &str,
         limit: usize,
     ) -> Result<Vec<String>> {
@@ -169,8 +169,8 @@ impl Host for SchemaHost {
 
     async fn entity_get(
         &self,
-        plugin: &MachineName,
-        entity_type: &MachineName,
+        plugin: &Identifier,
+        entity_type: &Identifier,
         id: &str,
     ) -> Result<Option<Value>> {
         self.inner.entity_get(plugin, entity_type, id).await
@@ -178,8 +178,8 @@ impl Host for SchemaHost {
 
     async fn entity_query(
         &self,
-        plugin: &MachineName,
-        entity_type: &MachineName,
+        plugin: &Identifier,
+        entity_type: &Identifier,
         query: Value,
     ) -> Result<Value> {
         self.inner.entity_query(plugin, entity_type, query).await
@@ -187,8 +187,8 @@ impl Host for SchemaHost {
 
     async fn entity_save(
         &self,
-        plugin: &MachineName,
-        entity_type: &MachineName,
+        plugin: &Identifier,
+        entity_type: &Identifier,
         entity: Value,
     ) -> Result<Value> {
         self.inner.entity_save(plugin, entity_type, entity).await
@@ -196,15 +196,15 @@ impl Host for SchemaHost {
 
     async fn entity_delete(
         &self,
-        plugin: &MachineName,
-        entity_type: &MachineName,
+        plugin: &Identifier,
+        entity_type: &Identifier,
         id: &str,
     ) -> Result<()> {
         self.inner.entity_delete(plugin, entity_type, id).await
     }
 
-    async fn config_get(&self, plugin: &MachineName, key: &str) -> Result<Option<Value>> {
-        let Some(field) = MachineName::new(key)
+    async fn config_get(&self, plugin: &Identifier, key: &str) -> Result<Option<Value>> {
+        let Some(field) = Identifier::new(key)
             .ok()
             .and_then(|key| self.schema.get(&key))
         else {
@@ -229,7 +229,7 @@ impl Host for SchemaHost {
 
     async fn http_fetch(
         &self,
-        plugin: &MachineName,
+        plugin: &Identifier,
         request: OutboundRequest,
     ) -> Result<OutboundResponse> {
         self.inner.http_fetch(plugin, request).await
@@ -311,7 +311,7 @@ title = "Ratio"
         assert_eq!(host.kv_list(&id, "", 10).await.expect("kv"), ["k"]);
         host.kv_delete(&id, "k").await.expect("kv");
         host.log(&id, LogLevel::Info, "hi").await;
-        let content = MachineName::new("content").expect("name");
+        let content = Identifier::new("content").expect("name");
         memory.insert_entity("content", "1", json!({"id": "1"}));
         assert!(
             host.entity_get(&id, &content, "1")
@@ -360,11 +360,11 @@ title = "Ratio"
         check_required(&memory, &manifest).await.expect("satisfied");
         let effective = effective_config(&memory, &manifest).await.expect("reads");
         assert_eq!(
-            effective[&MachineName::new("greeting").expect("k")],
+            effective[&Identifier::new("greeting").expect("k")],
             Some(json!("Hello"))
         );
         assert_eq!(
-            effective[&MachineName::new("size").expect("k")],
+            effective[&Identifier::new("size").expect("k")],
             Some(json!(7))
         );
 

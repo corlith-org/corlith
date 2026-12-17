@@ -40,7 +40,7 @@ async fn item(f: &Fixture, audience: &str) -> Entity {
                 name("story"),
                 EntityData::new("Hello")
                     .published(true)
-                    .langcode("en")
+                    .language("en")
                     .field("audience", json!(audience)),
             ),
             RevisionMeta::default(),
@@ -55,7 +55,7 @@ async fn translate(f: &Fixture, of: &Entity) -> Entity {
             NewEntity::new(
                 of.entity_type.clone(),
                 of.subtype.clone(),
-                EntityData::new("Bonjour").published(true).langcode("fr"),
+                EntityData::new("Bonjour").published(true).language("fr"),
             )
             .translating(of.id),
             RevisionMeta::default(),

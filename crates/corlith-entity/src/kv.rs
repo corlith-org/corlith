@@ -9,7 +9,7 @@
 //! values). Usage is kept in `kv_namespaces`, whose row every write locks, so the quota
 //! holds under concurrent writers on every backend; deleting frees quota.
 
-use corlith_core::{Error, MachineName, Result};
+use corlith_core::{Error, Identifier, Result};
 use corlith_db::sea_query::{Expr, ExprTrait, Order, Query};
 use corlith_db::sqlx::types::Json;
 use corlith_db::{Db, Timestamp, Tx, insert_ignore, json, upsert};
@@ -80,7 +80,7 @@ impl KvStore {
     }
 
     /// A handle confined to `namespace`.
-    pub fn namespace(&self, namespace: MachineName) -> KvNamespace {
+    pub fn namespace(&self, namespace: Identifier) -> KvNamespace {
         KvNamespace {
             store: self.clone(),
             namespace,
@@ -89,7 +89,7 @@ impl KvStore {
 
     /// Remove everything in `namespace` (e.g. when a plugin is uninstalled), freeing its
     /// quota. Returns the number of keys removed.
-    pub async fn delete_namespace(&self, namespace: &MachineName) -> Result<u64> {
+    pub async fn delete_namespace(&self, namespace: &Identifier) -> Result<u64> {
         let mut tx = self.db.begin_write().await?;
         let removed = tx
             .execute(
@@ -115,7 +115,7 @@ impl KvStore {
 #[derive(Debug, Clone)]
 pub struct KvNamespace {
     store: KvStore,
-    namespace: MachineName,
+    namespace: Identifier,
 }
 
 /// Keys and bytes a namespace uses.
@@ -126,7 +126,7 @@ pub struct KvUsage {
 }
 
 impl KvNamespace {
-    pub fn name(&self) -> &MachineName {
+    pub fn name(&self) -> &Identifier {
         &self.namespace
     }
 

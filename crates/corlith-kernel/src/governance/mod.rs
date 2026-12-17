@@ -97,8 +97,7 @@ use corlith_auth::{
     Role, RoleService, RoleUpdate, User, UserService, UserStatus, UserUpdate,
 };
 use corlith_core::{
-    Error, MachineName, Message, Permission, PermissionRegistry, Result, Text, ValidationErrors,
-    msg,
+    Error, Identifier, Message, Permission, PermissionRegistry, Result, Text, ValidationErrors, msg,
 };
 use corlith_db::sea_query::{Expr, ExprTrait, Query};
 use corlith_db::{Db, Scope};
@@ -307,7 +306,7 @@ pub(crate) fn needs_permission(permission: &str) -> Message {
     )
 }
 
-/// "`name`: reason" (a role's or permission's machine name, and why it is refused).
+/// "`name`: reason" (a role's or permission's identifier, and why it is refused).
 pub(crate) fn named_reason(name: &str, reason: Message) -> Message {
     msg!(
         "kernel-governance-named-reason",
@@ -468,7 +467,7 @@ pub(crate) async fn site_key<K>(
     generate: fn() -> K,
     to_hex: fn(&K) -> String,
 ) -> Result<K> {
-    let namespace = MachineName::new(namespace)?;
+    let namespace = Identifier::new(namespace)?;
     let unreadable = || {
         tracing::error!(
             key = %format!("{namespace}/{name}"),
@@ -565,7 +564,7 @@ pub async fn reset_site_key(ctx: &AppContext, actor: &Actor, which: SiteKeyName)
     };
     ctx.kv
         .on(lock.db())
-        .namespace(MachineName::new(namespace)?)
+        .namespace(Identifier::new(namespace)?)
         .set(name, &Value::String(hex))
         .await?;
     lock.record(
@@ -983,7 +982,7 @@ enum ActorKind {
     /// The installer and startup repairs: full authority, audited.
     System,
     /// A plugin: never any authority.
-    Plugin(MachineName),
+    Plugin(Identifier),
     /// Whoever holds a self-service token (or asks for one): no authority beyond the flow.
     TokenHolder,
 }
@@ -1091,7 +1090,7 @@ impl Actor {
     }
 
     /// A plugin. Plugins never have authority over accounts, roles or permissions.
-    pub fn plugin(id: MachineName) -> Self {
+    pub fn plugin(id: Identifier) -> Self {
         Self {
             kind: ActorKind::Plugin(id),
             source: Source::Plugin,
@@ -1239,6 +1238,8 @@ pub struct Governance {
     mint: Arc<GateMint>,
     local: Arc<tokio::sync::Mutex<()>>,
     committed: Arc<std::sync::OnceLock<CommitHook>>,
+    /// Run after every committed change with the audit actions it recorded.
+    changed: Arc<std::sync::Mutex<Vec<ChangeHook>>>,
     /// The application's cache, invalidated inside every change's transaction.
     cache: Arc<std::sync::OnceLock<corlith_cache::Cache>>,
     /// What this process recorded of self-service requests this hour (eighth review Y9).
@@ -1362,6 +1363,25 @@ impl fmt::Debug for CommitHook {
 /// decisions there, so none outlives a revocation).
 pub type Committed = Arc<dyn Fn() + Send + Sync>;
 
+/// Run after a committed change, awaited before [`GovernanceLock::release`] returns, with the
+/// audit actions the change recorded (what follows from a kind of change: the paths module
+/// regenerates addresses after a change of who may see what). It cannot undo the change.
+pub type Changed = Arc<
+    dyn Fn(Vec<String>) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>
+        + Send
+        + Sync,
+>;
+
+/// A [`Changed`] callback, shown in debug output by its presence only.
+#[derive(Clone)]
+struct ChangeHook(Changed);
+
+impl fmt::Debug for ChangeHook {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("ChangeHook")
+    }
+}
+
 /// Held while a change is checked and applied. Its services run in the lock's
 /// transaction and are private to this module (the gate is the only writer);
 /// [`release`](Self::release) commits, dropping it rolls everything back.
@@ -1374,6 +1394,9 @@ pub struct GovernanceLock {
     mint: Arc<GateMint>,
     scope: Scope,
     committed: Option<CommitHook>,
+    changed: Vec<ChangeHook>,
+    /// The audit actions recorded under this lock, for [`Changed`] callbacks.
+    pub(crate) actions: std::sync::Mutex<Vec<String>>,
     cache: Option<corlith_cache::Cache>,
     _local: tokio::sync::OwnedMutexGuard<()>,
 }
@@ -1399,6 +1422,8 @@ impl GovernanceLock {
             access,
             scope,
             committed,
+            changed,
+            actions,
             cache,
             _local,
             ..
@@ -1436,6 +1461,16 @@ impl GovernanceLock {
         }
         if let Some(CommitHook(committed)) = committed {
             committed();
+        }
+        // The gate is free again before what follows a change runs (it may take it itself).
+        drop(_local);
+        let actions = actions
+            .into_inner()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !actions.is_empty() {
+            for ChangeHook(hook) in changed {
+                hook(actions.clone()).await;
+            }
         }
         Ok(())
     }
@@ -1538,6 +1573,7 @@ impl Governance {
             mint: Arc::new(mint),
             local: Arc::new(tokio::sync::Mutex::new(())),
             committed: Arc::new(std::sync::OnceLock::new()),
+            changed: Arc::default(),
             cache: Arc::new(std::sync::OnceLock::new()),
             self_service: Arc::default(),
             declarations: Arc::new(std::sync::OnceLock::new()),
@@ -1559,6 +1595,14 @@ impl Governance {
     /// Run `committed` after every committed change from now on (set once).
     pub fn on_commit(&self, committed: Committed) {
         let _ = self.committed.set(CommitHook(committed));
+    }
+
+    /// Run `changed` after every committed change that recorded an audit entry, from now on.
+    pub fn on_change(&self, changed: Changed) {
+        self.changed
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(ChangeHook(changed));
     }
 
     /// Wait for the lock; the services are rebound to its transaction.
@@ -1589,6 +1633,12 @@ impl Governance {
             mint: Arc::clone(&self.mint),
             scope,
             committed: self.committed.get().cloned(),
+            changed: self
+                .changed
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone(),
+            actions: std::sync::Mutex::default(),
             cache: self.cache.get().cloned(),
             _local: local,
         })
@@ -2661,8 +2711,8 @@ pub async fn create_role_with_grants(
     Ok(role)
 }
 
-/// Change a role's label, weight or administrator flag. Errors are keyed `label`,
-/// `weight` and `is_admin`.
+/// Change a role's label, position or administrator flag. Errors are keyed `label`,
+/// `position` and `is_admin`.
 pub async fn update_role(
     ctx: &AppContext,
     actor: &Actor,
@@ -3242,7 +3292,7 @@ mod tests {
         let role = |name: &str| Role {
             name: name.to_owned(),
             label: name.to_owned(),
-            weight: 0,
+            position: 0,
             is_admin: false,
             locked: false,
         };
@@ -3289,7 +3339,7 @@ mod tests {
         assert!(!refused(&Actor::operator()));
         assert!(!refused(&Actor::system()));
         assert!(!refused(&Actor::plugin(
-            MachineName::new("p").expect("name")
+            Identifier::new("p").expect("name")
         )));
         // Giving an unattended actor a request's origin takes the exemption away.
         assert!(refused(
@@ -3305,7 +3355,7 @@ mod tests {
         assert_eq!(Actor::operator().source(), Source::Cli);
         assert!(Actor::operator().is_unlimited() && Actor::system().is_unlimited());
         assert!(!Actor::user(id).is_unlimited());
-        let plugin = Actor::plugin(MachineName::new("p").expect("name"));
+        let plugin = Actor::plugin(Identifier::new("p").expect("name"));
         assert_eq!(plugin.source(), Source::Plugin);
         assert_eq!(plugin.user_id(), None);
         assert_eq!(

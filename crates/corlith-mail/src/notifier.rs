@@ -30,6 +30,17 @@
 //! with an account receives. Password resets, admitted either way, wait on their own lane
 //! ([`RESET_QUEUE`](crate::RESET_QUEUE)).
 //!
+//! **The language of the mail** is the requester's: the
+//! request records the language of the request it was made in
+//! ([`corlith_i18n::current_language`], the language the site resolved for it — never a raw
+//! header), and the job composes each message in the language the application's
+//! [`AccountFlows::messages`] gives for it — the account's own choice, when the address has an
+//! account that made one, else the recorded language while the site still has it enabled, else
+//! the site language. The value is data from a request: it is checked for shape here (else
+//! dropped) and against the site's enabled languages when the job runs, so it can choose only
+//! among them; it changes the wording of a message, never what the message is, whom it goes to
+//! or whether it is sent, and the request path does the same work whatever it is.
+//!
 //! The kernel plugs [`MailNotifier`] into `UserService::with_self_service` and serves the
 //! sign-up and reset routes with [`AccountRequests`], never by calling the `UserService`
 //! request methods on the request path (a notice raised outside an [`AccountRequest`] job is
@@ -143,6 +154,36 @@ pub trait AccountFlows: Send + Sync {
     async fn request_password_reset(&self, email: &str) -> Result<RequestOutcome>;
     /// `UserService::start_registration`, through the gate.
     async fn request_registration(&self, sign_up: SignUp) -> Result<RequestOutcome>;
+
+    /// The messages `notice` is composed in, given the language its request was made in
+    /// (`requested`, checked for shape only: the application must accept only its own enabled
+    /// languages): the account's own language choice when the notice is about an account that
+    /// made one, else `requested`, else the site language. `None`: English (the default for
+    /// applications without languages).
+    async fn messages(
+        &self,
+        _requested: Option<&str>,
+        _notice: &AccountNotice,
+    ) -> Option<corlith_i18n::Messages> {
+        None
+    }
+}
+
+/// Longest language code a request records (a BCP 47 tag as the site stores them).
+pub const MAX_LANGUAGE_CHARS: usize = 35;
+
+/// `code` if it has the shape of a stored language code (lower-case letters, digits and inner
+/// hyphens, at most [`MAX_LANGUAGE_CHARS`]); anything else is dropped. Whether the site has it
+/// is the application's decision, when the job runs.
+pub fn language_shape(code: &str) -> Option<&str> {
+    let fits = !code.is_empty()
+        && code.len() <= MAX_LANGUAGE_CHARS
+        && code
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        && !code.starts_with('-')
+        && !code.ends_with('-');
+    fits.then_some(code)
 }
 
 /// A self-service request, as queued. The payload holds the address (and client IP) but
@@ -151,6 +192,24 @@ pub trait AccountFlows: Send + Sync {
 pub struct AccountRequest {
     pub kind: RequestKind,
     pub client_ip: Option<IpAddr>,
+    /// The language of the request it was made in ([`language_shape`]; none for requests
+    /// queued before languages were recorded, or outside a request).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>,
+}
+
+impl AccountRequest {
+    /// A request of `kind` from `client_ip`, in the language of the request this task serves.
+    fn new(kind: RequestKind, client_ip: Option<IpAddr>) -> Self {
+        Self {
+            kind,
+            client_ip,
+            language: corlith_i18n::current_language()
+                .as_deref()
+                .and_then(language_shape)
+                .map(str::to_owned),
+        }
+    }
 }
 
 /// What was requested. (A sign-up queued by an earlier version also carried a username; it
@@ -345,12 +404,12 @@ impl AccountRequests {
     ) -> Result<RequestOutcome> {
         let email = email.trim();
         validate_email(email).into_result()?;
-        self.enqueue(AccountRequest {
-            kind: RequestKind::PasswordReset {
+        self.enqueue(AccountRequest::new(
+            RequestKind::PasswordReset {
                 email: email.to_owned(),
             },
             client_ip,
-        })
+        ))
         .await
     }
 
@@ -365,12 +424,12 @@ impl AccountRequests {
     ) -> Result<RequestOutcome> {
         let email = sign_up.email.trim();
         validate_sign_up_email(email).into_result()?;
-        self.enqueue(AccountRequest {
-            kind: RequestKind::Registration {
+        self.enqueue(AccountRequest::new(
+            RequestKind::Registration {
                 email: email.to_owned(),
             },
             client_ip,
-        })
+        ))
         .await
     }
 
@@ -445,8 +504,15 @@ impl AccountRequests {
             ctx.release_effect(ACCOUNT_EFFECT).await?;
             return Err(error.into());
         }
+        let requested = request.language.as_deref().and_then(language_shape);
         for notice in notices {
-            let email = self.compose(&notice).map_err(JobError::from)?;
+            let email = match flows.messages(requested, &notice).await {
+                Some(messages) => {
+                    corlith_i18n::within(messages, async { self.compose(&notice) }).await
+                }
+                None => self.compose(&notice),
+            }
+            .map_err(JobError::from)?;
             if let Err(error) = self
                 .inner
                 .mailer
@@ -573,6 +639,7 @@ mod tests {
                 email: "Alice+x@Example.com".into(),
             },
             client_ip: None,
+            language: None,
         };
         assert!(!format!("{request:?}").contains("lice"));
         assert!(!format!("{:?}", SignUpOverflow(request.clone())).contains("lice"));
@@ -594,6 +661,7 @@ mod tests {
                 email: "alice@example.com".into(),
             },
             client_ip: None,
+            language: None,
         };
         assert_eq!(request_key(&same), key, "one key per mailbox");
         let unparsable = AccountRequest {
@@ -601,6 +669,7 @@ mod tests {
                 email: "not an address".into(),
             },
             client_ip: None,
+            language: None,
         };
         assert!(request_key(&unparsable).starts_with("password_reset:"));
         // A sign-up queued by an earlier version (with a username) is still read.
@@ -610,9 +679,70 @@ mod tests {
         }))
         .expect("reads");
         assert_eq!(old.email(), "b@example.com");
+        assert!(
+            old.language.is_none(),
+            "requests queued before languages read as none"
+        );
         // The overflow types carry the request itself.
         let wrapped = serde_json::to_value(ResetOverflow(old.clone())).expect("serializes");
         assert_eq!(wrapped, serde_json::to_value(&old).expect("serializes"));
+    }
+
+    #[test]
+    fn only_the_shape_of_a_language_code_is_recorded() {
+        for good in ["en", "fr", "pt-br", "zh-hant-tw", "de-1996"] {
+            assert_eq!(language_shape(good), Some(good));
+        }
+        for bad in [
+            "",
+            "FR",
+            "fr\r\nBcc: x@evil.example",
+            "fr_FR",
+            "-fr",
+            "fr-",
+            "<script>",
+            "fr;q=1",
+            &"a".repeat(MAX_LANGUAGE_CHARS + 1),
+        ] {
+            assert_eq!(language_shape(bad), None, "{bad:?}");
+        }
+        // Outside a request nothing is recorded; inside, the request's language.
+        let request = AccountRequest::new(
+            RequestKind::PasswordReset {
+                email: "a@example.com".into(),
+            },
+            None,
+        );
+        assert!(request.language.is_none());
+        assert!(
+            !serde_json::to_string(&request)
+                .expect("json")
+                .contains("language")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_request_records_the_language_it_was_made_in() {
+        let french = corlith_i18n::messages("fr", false, &corlith_i18n::Additions::default());
+        let request = corlith_i18n::within(french, async {
+            AccountRequest::new(
+                RequestKind::Registration {
+                    email: "a@example.com".into(),
+                },
+                None,
+            )
+        })
+        .await;
+        assert_eq!(request.language.as_deref(), Some("fr"));
+        let read: AccountRequest =
+            serde_json::from_value(serde_json::to_value(&request).expect("json")).expect("reads");
+        assert_eq!(read.language.as_deref(), Some("fr"));
+        // The deduplication key is the same whatever the language: one waiting job per address.
+        let english = AccountRequest {
+            language: Some("en".into()),
+            ..request.clone()
+        };
+        assert_eq!(request_key(&request), request_key(&english));
     }
 
     #[tokio::test]

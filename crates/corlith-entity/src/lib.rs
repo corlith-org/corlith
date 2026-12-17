@@ -33,7 +33,7 @@ pub use crate::config_translation::{
     Members, OVERLAY_PREFIX, Overlay, TextKind, TranslatableText, overlay_document,
 };
 pub use crate::entity::{
-    DEFAULT_LANGCODE, Entity, EntityData, NewEntity, Pending, Revision, RevisionMeta,
+    DEFAULT_LANGUAGE, Entity, EntityData, NewEntity, Pending, Revision, RevisionMeta,
 };
 pub use crate::entity_type::{EntityTypeDef, EntityTypeRegistry};
 pub use crate::field_type::{
@@ -52,8 +52,8 @@ pub use crate::references::{
 };
 pub use crate::schema::SCHEMA;
 pub use crate::service::{
-    EntityService, HOOK_DELETED, HOOK_PENDING_SAVED, HOOK_PRESAVE, HOOK_SAVED, MAX_PENDING_WALK,
-    MAX_TITLE_CHARS, pending_base_moved,
+    EntityService, HOOK_BEFORE_SAVE, HOOK_DELETED, HOOK_PENDING_SAVED, HOOK_SAVED,
+    MAX_PENDING_WALK, MAX_TITLE_CHARS, pending_base_moved,
 };
 pub use crate::storage::{
     BeforeCommit, DbEntityStorage, EntityStorage, EntityTransaction, Written,

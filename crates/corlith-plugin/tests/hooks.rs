@@ -71,7 +71,7 @@ async fn without_the_capability_entity_hooks_cannot_even_be_subscribed() {
     for (capabilities, hook, needle) in [
         (
             &["log", "kv"][..],
-            "entity.content.presave",
+            "entity.content.before_save",
             "entity:read:content",
         ),
         (&[][..], "entity.content.load", "entity:read:content"),
@@ -82,7 +82,7 @@ async fn without_the_capability_entity_hooks_cannot_even_be_subscribed() {
         ),
         (
             &["entity:read:content"][..],
-            "entity.presave",
+            "entity.before_save",
             "every entity type",
         ),
         (
@@ -117,7 +117,7 @@ async fn without_the_capability_entity_hooks_cannot_even_be_subscribed() {
     // And so nothing was ever delivered.
     fixture
         .hooks
-        .try_filter("entity.content.presave", entity(""))
+        .try_filter("entity.content.before_save", entity(""))
         .await
         .expect("no subscriber");
     assert!(fixture.host.kv_keys().is_empty());
@@ -128,8 +128,8 @@ async fn read_only_subscribers_see_but_cannot_change_or_veto() {
     let fixture = Fixture::new();
     let manager = fixture.manager().await;
     let hooks = [
-        "entity.content.presave",
-        "entity.content.predelete",
+        "entity.content.before_save",
+        "entity.content.before_delete",
         "entity.content.saved",
     ];
     install_enabled(&fixture, &manager, &["kv", "entity:read:content"], &hooks).await;
@@ -138,17 +138,17 @@ async fn read_only_subscribers_see_but_cannot_change_or_veto() {
         let input = entity(tamper);
         let output = fixture
             .hooks
-            .try_filter("entity.content.presave", input.clone())
+            .try_filter("entity.content.before_save", input.clone())
             .await
             .expect("a read-only subscriber never vetoes");
         assert_eq!(output, input, "{tamper}");
         // Read-only deliveries run off the caller's path.
         manager.settle().await;
-        assert_eq!(seen(&fixture, "entity.content.presave"), Some(input));
+        assert_eq!(seen(&fixture, "entity.content.before_save"), Some(input));
     }
     let vetoed = fixture
         .hooks
-        .try_filter("entity.content.predelete", entity("fail"))
+        .try_filter("entity.content.before_delete", entity("fail"))
         .await;
     assert!(vetoed.is_ok(), "{vetoed:?}");
     // Notifications need only read.
@@ -175,20 +175,20 @@ async fn writers_may_alter_only_within_their_type() {
         &fixture,
         &manager,
         &granted,
-        &["entity.content.presave", "entity.content.predelete"],
+        &["entity.content.before_save", "entity.content.before_delete"],
     )
     .await;
 
     let changed = fixture
         .hooks
-        .try_filter("entity.content.presave", entity("title"))
+        .try_filter("entity.content.before_save", entity("title"))
         .await
         .expect("altered");
     assert_eq!(changed["title"], "pwned");
     // Re-typing the entity is refused (and, through a veto hook, fails the operation).
     let smuggled = fixture
         .hooks
-        .try_filter("entity.content.presave", entity("identity"))
+        .try_filter("entity.content.before_save", entity("identity"))
         .await;
     assert!(
         matches!(&smuggled, Err(Error::Plugin(m)) if m.contains("`entity_type` may not change")),
@@ -198,7 +198,7 @@ async fn writers_may_alter_only_within_their_type() {
     assert_eq!(
         fixture
             .hooks
-            .filter("entity.content.presave", entity("identity"))
+            .filter("entity.content.before_save", entity("identity"))
             .await,
         entity("identity")
     );
@@ -206,7 +206,7 @@ async fn writers_may_alter_only_within_their_type() {
     assert!(
         fixture
             .hooks
-            .try_filter("entity.content.predelete", entity("fail"))
+            .try_filter("entity.content.before_delete", entity("fail"))
             .await
             .is_err()
     );
@@ -313,7 +313,7 @@ async fn the_review_lists_every_hook_with_what_it_allows() {
         &manager,
         &spy(
             &["kv", "entity:read:content"],
-            &["entity.content.presave", "page.props", "hostile.x"],
+            &["entity.content.before_save", "page.props", "hostile.x"],
         ),
     )
     .await

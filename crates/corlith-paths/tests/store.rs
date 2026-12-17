@@ -22,9 +22,13 @@ fn request(id: Uuid, path: &str, manual: bool) -> AliasRequest {
     AliasRequest {
         entity_type: "content".into(),
         entity_id: id,
-        langcode: NO_LANGUAGE.into(),
+        language: NO_LANGUAGE.into(),
         path: path.into(),
         manual,
+        sources: Vec::new(),
+        leave_redirect: true,
+        displace: false,
+        keep_redirects: 10,
     }
 }
 
@@ -51,7 +55,7 @@ async fn save(
         &mut tx,
         &RedirectWrite {
             id: None,
-            langcode: NO_LANGUAGE.into(),
+            language: NO_LANGUAGE.into(),
             source: source.into(),
             target,
             status: Status::Moved,
@@ -151,18 +155,175 @@ async fn a_changed_alias_redirects_to_the_item(db: Db) {
             .expect("read")
             .is_none()
     );
-    // Another item may take a path an automatic redirect held.
+    // Another item does not take a path the item's automatic redirect holds (twentieth review
+    // L3): it gets the next free one, and the old address keeps leading to the item.
     let other = Uuid::now_v7();
     assert_eq!(
         assign(&store, other, "/new", false).await.current.path,
-        "/new"
+        "/new-2"
     );
     assert!(
         store
             .redirect_at(NO_LANGUAGE, "/new")
             .await
             .expect("read")
+            .is_some()
+    );
+    // Only an alias that may displace it takes it (the redirect is deleted and reported).
+    let mut tx = store.db().begin_write().await.expect("tx");
+    let change = assign_alias(
+        &mut tx,
+        &AliasRequest {
+            displace: true,
+            ..request(other, "/new", true)
+        },
+    )
+    .await
+    .expect("assigned");
+    tx.commit().await.expect("commit");
+    assert_eq!(change.current.path, "/new");
+    let displaced: Vec<String> = change
+        .displaced
+        .into_iter()
+        .map(|redirect| redirect.source)
+        .collect();
+    assert_eq!(displaced, ["/new"]);
+    assert!(
+        store
+            .redirect_at(NO_LANGUAGE, "/new")
+            .await
+            .expect("read")
             .is_none()
+    );
+}
+
+/// Twentieth review L4 and L1: the automatic redirects an item's moves leave are capped (the
+/// newest kept), each keeps the sources of the alias it was, and an alias whose old path named
+/// a title no longer public leaves none.
+#[corlith_db::test]
+async fn automatic_redirects_are_capped_and_keep_their_sources(db: Db) {
+    let store = store(db).await;
+    let item = Uuid::now_v7();
+    let parent = Uuid::now_v7();
+    let mut tx = store.db().begin_write().await.expect("tx");
+    assign_alias(
+        &mut tx,
+        &AliasRequest {
+            sources: vec![parent],
+            keep_redirects: 2,
+            ..request(item, "/parent/a", false)
+        },
+    )
+    .await
+    .expect("assigned");
+    tx.commit().await.expect("commit");
+    for path in ["/b", "/c", "/d"] {
+        let mut tx = store.db().begin_write().await.expect("tx");
+        assign_alias(
+            &mut tx,
+            &AliasRequest {
+                keep_redirects: 2,
+                ..request(item, path, false)
+            },
+        )
+        .await
+        .expect("assigned");
+        tx.commit().await.expect("commit");
+    }
+    let mut kept: Vec<String> = store
+        .list_redirects("", 0, 50)
+        .await
+        .expect("listed")
+        .items
+        .into_iter()
+        .map(|redirect| redirect.source)
+        .collect();
+    kept.sort();
+    assert_eq!(kept, ["/b", "/c"]);
+    // The first move's redirect named the parent; it is gone with the cap, so check a fresh one.
+    let other = Uuid::now_v7();
+    let mut tx = store.db().begin_write().await.expect("tx");
+    assign_alias(
+        &mut tx,
+        &AliasRequest {
+            sources: vec![parent],
+            ..request(other, "/parent/x", false)
+        },
+    )
+    .await
+    .expect("assigned");
+    assign_alias(&mut tx, &request(other, "/x", false))
+        .await
+        .expect("assigned");
+    tx.commit().await.expect("commit");
+    let left = store
+        .redirect_at(NO_LANGUAGE, "/parent/x")
+        .await
+        .expect("read")
+        .expect("left");
+    assert_eq!(left.sources, [parent]);
+    let mut tx = store.db().begin_write().await.expect("tx");
+    assign_alias(
+        &mut tx,
+        &AliasRequest {
+            leave_redirect: false,
+            ..request(other, "/y", false)
+        },
+    )
+    .await
+    .expect("assigned");
+    tx.commit().await.expect("commit");
+    assert!(
+        store
+            .redirect_at(NO_LANGUAGE, "/x")
+            .await
+            .expect("read")
+            .is_none()
+    );
+}
+
+/// Twentieth review L5: a language's URL prefix is claimed with every path under it — no
+/// alias (whatever its suffix) nor redirect is stored there, and the claim is refused over an
+/// address already there.
+#[corlith_db::test]
+async fn a_claim_below_a_prefix_holds_every_path_under_it(db: Db) {
+    use corlith_paths::store::{Claim, claim_paths};
+    let store = store(db).await;
+    let fr = Claim {
+        path: "/fr".into(),
+        parameter: false,
+        feed: false,
+        below: true,
+    };
+    let held = Uuid::now_v7();
+    assign(&store, held, "/de/held", true).await;
+    let mut tx = store.db().begin_write().await.expect("tx");
+    claim_paths(&mut tx, "language.fr", Some(&fr))
+        .await
+        .expect("claimed");
+    tx.commit().await.expect("commit");
+    for path in ["/fr", "/fr/x", "/fr/x/y"] {
+        let mut tx = store.db().begin_write().await.expect("tx");
+        let refused = assign_alias(&mut tx, &request(Uuid::now_v7(), path, true)).await;
+        assert!(matches!(refused, Err(Error::Validation(_))), "{path}");
+    }
+    assert!(save(&store, "/fr/old", path("/x")).await.is_err());
+    assert_eq!(
+        assign(&store, Uuid::now_v7(), "/fresh", false)
+            .await
+            .current
+            .path,
+        "/fresh"
+    );
+    let de = Claim {
+        path: "/de".into(),
+        ..fr
+    };
+    let mut tx = store.db().begin_write().await.expect("tx");
+    assert!(
+        claim_paths(&mut tx, "language.de", Some(&de))
+            .await
+            .is_err()
     );
 }
 
@@ -232,7 +393,7 @@ async fn removing_forgetting_and_pruning(db: Db) {
     let item = Uuid::now_v7();
     assign(&store, item, "/gone", false).await;
     let mut tx = store.db().begin_write().await.expect("tx");
-    let removed = store::remove_alias(&mut tx, "content", item, NO_LANGUAGE, true)
+    let removed = store::remove_alias(&mut tx, "content", item, NO_LANGUAGE, Some(10))
         .await
         .expect("removed");
     tx.commit().await.expect("commit");
@@ -377,4 +538,257 @@ async fn redirects_are_listed_and_deleted(db: Db) {
     tx.commit().await.expect("commit");
     assert_eq!(deleted.map(|r| r.source).as_deref(), Some("/x"));
     assert!(store.redirect(saved.id).await.expect("read").is_none());
+}
+
+/// Twenty-second review N2: an address's sources belong to its path text. A manual request
+/// that keeps the path (an alias made manual where it is) keeps the sources the path names; a
+/// generated request is the authority on them.
+#[corlith_db::test]
+async fn a_manual_alias_at_the_same_path_keeps_its_sources(db: Db) {
+    let store = store(db).await;
+    let item = Uuid::now_v7();
+    let parent = Uuid::now_v7();
+    let mut tx = store.db().begin_write().await.expect("tx");
+    assign_alias(
+        &mut tx,
+        &AliasRequest {
+            sources: vec![parent],
+            ..request(item, "/falcon/specs", false)
+        },
+    )
+    .await
+    .expect("assigned");
+    tx.commit().await.expect("commit");
+    let change = assign(&store, item, "/falcon/specs", true).await;
+    assert!(change.current.manual);
+    assert_eq!(change.current.sources, [parent]);
+    let stored = store
+        .alias_of("content", item, NO_LANGUAGE)
+        .await
+        .expect("read")
+        .expect("alias");
+    assert!(stored.manual);
+    assert_eq!(stored.sources, [parent], "N2: the sources were erased");
+    // A generated request at the same path decides them again.
+    let change = assign(&store, item, "/falcon/specs", false).await;
+    assert_eq!(change.current.sources, Vec::<Uuid>::new());
+}
+
+/// Twenty-second review N10: an alias that may displace other items' automatic redirects takes
+/// the path in every slot a request reaches it from, not only its own.
+#[corlith_db::test]
+async fn displacing_removes_the_redirect_in_every_reaching_slot(db: Db) {
+    let store = store(db).await;
+    let moved = Uuid::now_v7();
+    assign(&store, moved, "/x", false).await;
+    assign(&store, moved, "/elsewhere", false).await;
+    assert!(
+        store
+            .redirect_at(NO_LANGUAGE, "/x")
+            .await
+            .expect("read")
+            .is_some()
+    );
+    let other = Uuid::now_v7();
+    let mut tx = store.db().begin_write().await.expect("tx");
+    let change = assign_alias(
+        &mut tx,
+        &AliasRequest {
+            language: "fr".into(),
+            displace: true,
+            ..request(other, "/x", true)
+        },
+    )
+    .await
+    .expect("assigned");
+    tx.commit().await.expect("commit");
+    assert_eq!(change.current.path, "/x");
+    assert!(
+        store
+            .redirect_at(NO_LANGUAGE, "/x")
+            .await
+            .expect("read")
+            .is_none(),
+        "N10: the site-wide redirect still answers where the French alias is"
+    );
+}
+
+/// Twenty-second review N6: sources are never cut short nor skipped. More than the column
+/// holds is refused, and a stored entry that is not an id counts as an item nobody may name.
+#[corlith_db::test]
+async fn sources_fail_closed(db: Db) {
+    use corlith_db::sea_query::{Expr, ExprTrait, Query};
+    let store = store(db).await;
+    let item = Uuid::now_v7();
+    let many: Vec<Uuid> = (0..=corlith_paths::schema::MAX_SOURCES)
+        .map(|_| Uuid::now_v7())
+        .collect();
+    let mut tx = store.db().begin_write().await.expect("tx");
+    let refused = assign_alias(
+        &mut tx,
+        &AliasRequest {
+            sources: many,
+            ..request(item, "/deep", false)
+        },
+    )
+    .await;
+    assert!(refused.is_err(), "N6: sources were cut short");
+    drop(tx);
+    assign(&store, item, "/plain", false).await;
+    store
+        .db()
+        .execute(
+            &Query::update()
+                .table("path_aliases")
+                .value("sources", "not-an-id")
+                .and_where(Expr::col("entity_id").eq(item))
+                .to_owned(),
+        )
+        .await
+        .expect("written behind the store's back");
+    let stored = store
+        .alias_of("content", item, NO_LANGUAGE)
+        .await
+        .expect("read")
+        .expect("alias");
+    assert!(
+        !stored.sources.is_empty(),
+        "N6: an unparsable source was skipped"
+    );
+}
+
+/// Twenty-second review N5: addresses stored before sources existed are not taken to name
+/// nobody. A term's generated alias and automatic redirect from then are marked unknown (so
+/// they answer like an unknown path until regenerated); manual aliases, manually managed
+/// redirects and other types' addresses name nobody, as before.
+#[corlith_db::test]
+async fn addresses_from_before_sources_are_unknown(db: Db) {
+    use corlith_db::Timestamp;
+    use corlith_db::sea_query::Query;
+    db.migrate(&SCHEMA[..3])
+        .await
+        .expect("the schema before sources");
+    let at = Timestamp::now();
+    let alias = |entity_type: &str, id: Uuid, path: &str, manual: bool| {
+        Query::insert()
+            .into_table("path_aliases")
+            .columns([
+                "id",
+                "language",
+                "path",
+                "entity_type",
+                "entity_id",
+                "manual",
+                "created_at",
+                "updated_at",
+            ])
+            .values([
+                Uuid::now_v7().into(),
+                NO_LANGUAGE.into(),
+                path.into(),
+                entity_type.into(),
+                id.into(),
+                manual.into(),
+                at.into(),
+                at.into(),
+            ])
+            .expect("values")
+            .to_owned()
+    };
+    let redirect = |entity_type: &str, id: Uuid, source: &str, automatic: bool| {
+        Query::insert()
+            .into_table("path_redirects")
+            .columns([
+                "id",
+                "language",
+                "source",
+                "target_kind",
+                "target",
+                "entity_type",
+                "entity_id",
+                "status",
+                "automatic",
+                "hits",
+                "created_at",
+                "updated_at",
+            ])
+            .values([
+                Uuid::now_v7().into(),
+                NO_LANGUAGE.into(),
+                source.into(),
+                "item".into(),
+                id.to_string().into(),
+                entity_type.into(),
+                id.into(),
+                301_i32.into(),
+                automatic.into(),
+                0_i64.into(),
+                at.into(),
+                at.into(),
+            ])
+            .expect("values")
+            .to_owned()
+    };
+    let (term, manual_term, item) = (Uuid::now_v7(), Uuid::now_v7(), Uuid::now_v7());
+    for statement in [
+        alias("term", term, "/falcon/specs", false),
+        alias("term", manual_term, "/chosen", true),
+        alias("content", item, "/about", false),
+    ] {
+        db.execute(&statement).await.expect("an old alias");
+    }
+    for statement in [
+        redirect("term", term, "/falcon/old-specs", true),
+        redirect("term", term, "/kept-by-hand", false),
+        redirect("content", item, "/old-about", true),
+    ] {
+        db.execute(&statement).await.expect("an old redirect");
+    }
+    let store = store(db).await;
+    let sources = |found: Option<store::Alias>| found.expect("alias").sources;
+    assert!(
+        !sources(
+            store
+                .alias_of("term", term, NO_LANGUAGE)
+                .await
+                .expect("read")
+        )
+        .is_empty(),
+        "N5: a term's generated alias from before sources names nobody"
+    );
+    assert!(
+        sources(
+            store
+                .alias_of("term", manual_term, NO_LANGUAGE)
+                .await
+                .expect("read")
+        )
+        .is_empty()
+    );
+    assert!(
+        sources(
+            store
+                .alias_of("content", item, NO_LANGUAGE)
+                .await
+                .expect("read")
+        )
+        .is_empty()
+    );
+    let redirect_sources = |source: &'static str| {
+        let store = store.clone();
+        async move {
+            store
+                .redirect_at(NO_LANGUAGE, source)
+                .await
+                .expect("read")
+                .expect("redirect")
+                .sources
+        }
+    };
+    assert!(
+        !redirect_sources("/falcon/old-specs").await.is_empty(),
+        "N5: a term's automatic redirect from before sources names nobody"
+    );
+    assert!(redirect_sources("/kept-by-hand").await.is_empty());
+    assert!(redirect_sources("/old-about").await.is_empty());
 }

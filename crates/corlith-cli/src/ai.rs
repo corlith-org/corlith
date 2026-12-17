@@ -10,7 +10,7 @@ use corlith_ai::{
     ModelProvider, PluginAssistant, PluginBrief, PluginDraft, QualificationReport, WriteOptions,
     write_draft,
 };
-use corlith_core::{Error, MachineName, Result, ValidationErrors};
+use corlith_core::{Error, Identifier, Result, ValidationErrors};
 use corlith_kernel::assistant::{CompileCheck, PluginManifestCheck, Sandbox};
 use corlith_plugin::Runtime;
 
@@ -155,9 +155,9 @@ pub async fn draft(
 ) -> Result<()> {
     let plugin_id = plugin_id
         .map(|id| {
-            MachineName::new(id)
+            Identifier::new(id)
                 .map(|id| id.to_string())
-                .map_err(|_| Error::invalid("plugin_id", "must be a machine name"))
+                .map_err(|_| Error::invalid("plugin_id", "must be a key"))
         })
         .transpose()?;
     let draft = assistant

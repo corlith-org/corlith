@@ -757,6 +757,32 @@ impl JobContext {
         Ok(())
     }
 
+    /// Give up this job's [`NewJob::unique_key`] while it runs: from now on, enqueueing a job
+    /// with the same key makes a new one (which waits to run) instead of returning this one.
+    /// For a job that reads what it works on only after it starts, so a change made while it
+    /// runs is followed by the next job rather than lost in this one. Only the attempt holding
+    /// the lease can.
+    ///
+    /// Errors: a [`JobError::Retry`] when the lease is no longer held or the database failed.
+    pub async fn release_unique_key(&self) -> Result<(), JobError> {
+        let Some(effects) = &self.effects else {
+            return Ok(());
+        };
+        let mut tx = effects.db.begin_write().await?;
+        let now = self.time.now_in(&mut tx).await?;
+        self.check_lease(&mut tx, now).await?;
+        tx.execute(
+            &Query::update()
+                .table(crate::queue::TABLE)
+                .value("unique_key", Option::<String>::None)
+                .and_where(Expr::col("id").eq(self.id))
+                .to_owned(),
+        )
+        .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
     /// Lock the job's row if this attempt still holds its lease, and the lease has not run
     /// out by the database's clock (an expired lease may be recovered by another instance
     /// at any moment, even if nobody has yet); otherwise fail.

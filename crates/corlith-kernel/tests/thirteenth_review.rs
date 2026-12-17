@@ -8,7 +8,7 @@ use std::net::{IpAddr, Ipv4Addr};
 use std::sync::{Arc, Mutex};
 
 use corlith_auth::{NewRole, NewUser, Principal, User};
-use corlith_core::{Error, MachineName, Settings, handler_fn};
+use corlith_core::{Error, Identifier, Settings, handler_fn};
 use corlith_db::Db;
 use corlith_db::Timestamp;
 use corlith_db::sea_query::{Expr, ExprTrait, Query};
@@ -30,8 +30,8 @@ use uuid::Uuid;
 const PASSWORD: &str = "correct horse battery staple";
 const CLIENT: IpAddr = IpAddr::V4(Ipv4Addr::new(203, 0, 113, 9));
 
-fn name(value: &str) -> MachineName {
-    MachineName::new(value).expect("machine name")
+fn name(value: &str) -> Identifier {
+    Identifier::new(value).expect("identifier")
 }
 
 // -- images, built by hand ------------------------------------------------------------------
@@ -130,7 +130,7 @@ async fn role(ctx: &AppContext, name: &str, permissions: &[&str]) {
         NewRole {
             name: name.to_owned(),
             label: name.to_owned(),
-            weight: 0,
+            position: 0,
             is_admin: false,
         },
     )
@@ -318,7 +318,7 @@ async fn listed_french(ctx: &AppContext, who: &Principal) -> Vec<Uuid> {
             who,
             EntityQuery::new(name("content"))
                 .every_row()
-                .langcodes(["fr".to_owned()]),
+                .languages(["fr".to_owned()]),
         )
         .await
         .expect("listed")
@@ -458,7 +458,7 @@ async fn d1_unpublished_original_hides_its_published_translations(db: Db) {
         translation::shown(ctx, &anon, &x, Some("fr"))
             .await
             .expect("shown")
-            .is_some_and(|shown| shown.langcode == "fr")
+            .is_some_and(|shown| shown.language == "fr")
     );
     // Deleting the original takes its translations with it.
     ctx.entity_access.delete(&ed, x.id).await.expect("deleted");
@@ -601,7 +601,7 @@ async fn d2_a_hook_denying_the_original_denies_its_translations(db: Db) {
                 return Ok(json!({ "restrictions": [] }));
             }
             let staff = Restriction::Field(FieldRestriction {
-                name: MachineName::new("code").expect("name"),
+                name: Identifier::new("code").expect("name"),
                 quantifier: Quantifier::Any,
                 condition: Condition::Eq(json!("staff")),
             });
@@ -632,7 +632,7 @@ async fn d2_a_hook_denying_the_original_denies_its_translations(db: Db) {
         seen.lock().expect("lock").iter().any(|payload| {
             payload["entity"]["id"] == json!(fr.id)
                 && payload["original"]["id"] == json!(x.id)
-                && payload["entity"]["langcode"] == json!("fr")
+                && payload["entity"]["language"] == json!("fr")
         }),
         "the hook payload of a translation names its original"
     );
@@ -728,7 +728,7 @@ async fn d3_a_translator_never_sees_an_unpublished_originals_shared_values(db: D
         .await
         .expect("shown")
         .expect("visible");
-    assert_eq!(shown.langcode, "fr");
+    assert_eq!(shown.language, "fr");
     assert!(
         !shown.fields.contains_key("code"),
         "D3: a shared field hidden on the original was shown through its translation"

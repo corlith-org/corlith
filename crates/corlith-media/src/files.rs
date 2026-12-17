@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use corlith_cache::Clock;
-use corlith_core::{Error, MachineName, Result, msg};
+use corlith_core::{Error, Identifier, Result, msg};
 use corlith_db::sea_query::{Asterisk, Cond, Expr, ExprTrait, Func, Order, Query};
 use corlith_db::{Db, Timestamp, Tx, insert_ignore};
 use serde::{Deserialize, Serialize};
@@ -653,9 +653,9 @@ impl FileStore {
     /// period). Ids of files that do not exist are ignored.
     pub async fn sync_references(
         &self,
-        entity_type: &MachineName,
+        entity_type: &Identifier,
         entity_id: Uuid,
-        references: &[(MachineName, Uuid)],
+        references: &[(Identifier, Uuid)],
     ) -> Result<()> {
         let now = self.now();
         let mut tx = self.db.begin_write().await?;
@@ -851,11 +851,11 @@ impl FileStore {
         Ok(report)
     }
 
-    /// The derivative of `file_id` for a style rendering, if generated.
+    /// The derivative of `file_id` for a rendition rendering, if generated.
     pub async fn derivative(
         &self,
         file_id: Uuid,
-        style: &MachineName,
+        rendition: &Identifier,
         digest: &str,
     ) -> Result<Option<DerivativeRecord>> {
         let row: Option<(String, String, String, i64, Timestamp)> = self
@@ -865,7 +865,7 @@ impl FileStore {
                     .columns(["backend", "storage_key", "mime", "size", "created_at"])
                     .from("file_derivatives")
                     .and_where(Expr::col("file_id").eq(file_id))
-                    .and_where(Expr::col("style").eq(style.as_str()))
+                    .and_where(Expr::col("rendition").eq(rendition.as_str()))
                     .and_where(Expr::col("digest").eq(digest))
                     .to_owned(),
             )
@@ -887,7 +887,7 @@ impl FileStore {
     pub(crate) async fn record_derivative(
         &self,
         file_id: Uuid,
-        style: &MachineName,
+        rendition: &Identifier,
         digest: &str,
         derivative: &DerivativeRecord,
     ) -> Result<()> {
@@ -898,7 +898,7 @@ impl FileStore {
                     .into_table("file_derivatives")
                     .columns([
                         "file_id",
-                        "style",
+                        "rendition",
                         "digest",
                         "backend",
                         "storage_key",
@@ -908,7 +908,7 @@ impl FileStore {
                     ])
                     .values([
                         file_id.into(),
-                        style.as_str().into(),
+                        rendition.as_str().into(),
                         digest.into(),
                         derivative.backend.clone().into(),
                         derivative.storage_key.as_str().into(),
@@ -917,7 +917,7 @@ impl FileStore {
                         derivative.created_at.into(),
                     ])
                     .map_err(Error::internal)?
-                    .on_conflict(insert_ignore(&["file_id", "style", "digest"]))
+                    .on_conflict(insert_ignore(&["file_id", "rendition", "digest"]))
                     .to_owned(),
             )
             .await;

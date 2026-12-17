@@ -80,13 +80,13 @@ export function formatRelative(iso: string, now: Date = new Date(), locale?: str
 }
 
 /** `menu_link` → `Menu link`. */
-export function humanize(machineName: string): string {
-  const words = machineName.replace(/[_-]+/g, " ").trim();
+export function humanize(key: string): string {
+  const words = key.replace(/[_-]+/g, " ").trim();
   return words.charAt(0).toUpperCase() + words.slice(1);
 }
 
-/** A machine name derived from a human label: `Blog post!` → `blog_post`. */
-export function toMachineName(label: string): string {
+/** A key derived from a human label: `Blog post!` → `blog_post`. */
+export function toKey(label: string): string {
   const name = label
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, "_")
@@ -95,8 +95,8 @@ export function toMachineName(label: string): string {
   return name.slice(0, 64);
 }
 
-/** Pattern for machine names (lowercase letter first, then letters, digits, underscores). */
-export const MACHINE_NAME_PATTERN = "[a-z][a-z0-9_]{0,63}";
+/** Pattern for keys (lowercase letter first, then letters, digits, underscores). */
+export const KEY_PATTERN = "[a-z][a-z0-9_]{0,63}";
 
 const pad = (value: number): string => String(value).padStart(2, "0");
 

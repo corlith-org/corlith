@@ -139,6 +139,27 @@ macro_rules! per_backend {
     };
 }
 
+tokio::task_local! {
+    /// The statements run so far by the task [`counted`] measures.
+    static STATEMENTS: std::cell::Cell<u64>;
+}
+
+/// Count one statement for the task being measured, if any (a no-op otherwise).
+fn tally() {
+    let _ = STATEMENTS.try_with(|count| count.set(count.get().saturating_add(1)));
+}
+
+/// Run `work`, counting the statements it sends to the database from this task (tasks it
+/// spawns are not counted): how the cost of an operation is measured (`testing::count`).
+pub(crate) async fn counted<F: std::future::Future>(work: F) -> (F::Output, u64) {
+    STATEMENTS
+        .scope(std::cell::Cell::new(0), async {
+            let output = work.await;
+            (output, STATEMENTS.with(std::cell::Cell::get))
+        })
+        .await
+}
+
 /// Where a statement runs.
 enum Target<'a, 'c> {
     Pool(SqlxPool<'a>),
@@ -155,6 +176,7 @@ impl Target<'_, '_> {
     }
 
     async fn execute(self, statement: &impl Statement) -> Result<u64> {
+        tally();
         let (sql, values) = build(statement, self.dialect())?;
         per_backend!(self, exec => sqlx::query_with(sql, values)
             .execute(exec)
@@ -164,22 +186,26 @@ impl Target<'_, '_> {
     }
 
     async fn fetch_all<T: FromAnyRow>(self, statement: &impl Statement) -> Result<Vec<T>> {
+        tally();
         let (sql, values) = build(statement, self.dialect())?;
         per_backend!(self, exec => sqlx::query_as_with(sql, values).fetch_all(exec).await).storage()
     }
 
     async fn fetch_optional<T: FromAnyRow>(self, statement: &impl Statement) -> Result<Option<T>> {
+        tally();
         let (sql, values) = build(statement, self.dialect())?;
         per_backend!(self, exec => sqlx::query_as_with(sql, values).fetch_optional(exec).await)
             .storage()
     }
 
     async fn run_sql(self, sql: SqlStr) -> Result<()> {
+        tally();
         per_backend!(self, exec => sqlx::raw_sql(sql).execute(exec).await.map(drop)).storage()
     }
 
     /// Whether a table of this name exists in the current database / schema.
     async fn table_exists(self, name: &str) -> Result<bool> {
+        tally();
         let sql = match self.dialect() {
             Dialect::Postgres => {
                 "SELECT 1 FROM information_schema.tables \

@@ -77,8 +77,10 @@ pub const MAX_WITHIN_DAYS: i64 = 3650;
 /// Query parameters a listing page or its web API read reads besides its visitor filters
 /// (which may not take these names): the page, the sort, the continuation of a page
 /// ([`AFTER_KEY`]), and the web API's cursor, address parameter and limit (fifteenth review
-/// F24: a filter keyed `cursor` broke the listing's API read).
-pub const RESERVED_KEYS: [&str; 6] = ["page", "sort", AFTER_KEY, "cursor", "param", "limit"];
+/// F24: a filter keyed `cursor` broke the listing's API read), and the web API's `language`.
+pub const RESERVED_KEYS: [&str; 7] = [
+    "page", "sort", AFTER_KEY, "cursor", "param", "limit", "language",
+];
 /// The query parameter of a page's continuation (a later page while access hooks decide).
 pub const AFTER_KEY: &str = "after";
 /// The criteria value that stands for the page's language.

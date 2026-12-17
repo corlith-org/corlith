@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use corlith_auth::{NewRole, NewUser, Principal, User};
-use corlith_core::{Error, MachineName, ValidationErrors};
+use corlith_core::{Error, Identifier, ValidationErrors};
 use corlith_db::Db;
 use corlith_entity::config_translation::pointer;
 use corlith_entity::{
@@ -27,8 +27,8 @@ use serde_json::{Value, json};
 
 const PASSWORD: &str = "correct horse battery staple";
 
-fn name(value: &str) -> MachineName {
-    MachineName::new(value).expect("machine name")
+fn name(value: &str) -> Identifier {
+    Identifier::new(value).expect("identifier")
 }
 
 async fn app(db: Db) -> App {
@@ -66,7 +66,7 @@ async fn role(ctx: &AppContext, role: &str, permissions: &[&str]) {
         NewRole {
             name: role.to_owned(),
             label: role.to_owned(),
-            weight: 0,
+            position: 0,
             is_admin: false,
         },
     )
@@ -235,7 +235,7 @@ async fn site(ctx: &AppContext) {
         .expect("stage set");
 }
 
-/// The resolved link `id` of a menu (links are ordered by weight, then title).
+/// The resolved link `id` of a menu (links are ordered by position, then title).
 fn link(links: &Value, id: &str) -> Value {
     links
         .as_array()

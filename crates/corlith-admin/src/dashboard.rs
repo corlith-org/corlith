@@ -3,7 +3,7 @@
 use axum::extract::State;
 use axum::response::Response;
 use corlith_auth::UserQuery;
-use corlith_core::MachineName;
+use corlith_core::Identifier;
 use corlith_entity::{Direction, EntityQuery, SortKey};
 use corlith_http::{HttpError, Inertia, Props};
 use corlith_kernel::{AppContext, CONTENT, Principal};
@@ -21,7 +21,7 @@ pub async fn index(
     inertia: Inertia,
 ) -> Result<Response, HttpError> {
     principal.require(ADMIN_ACCESS)?;
-    let content = MachineName::new(CONTENT)?;
+    let content = Identifier::new(CONTENT)?;
     // Counts only what the principal may view, like every other list.
     let total = ctx
         .entity_access

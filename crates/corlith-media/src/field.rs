@@ -143,7 +143,7 @@ impl FieldType for FileField {
         if self.image { "image" } else { "file" }
     }
 
-    /// A file a load handler named would be described, and its styles signed, on the page
+    /// A file a load handler named would be described, and its renditions signed, on the page
     /// (tenth review A3): only files the entity stores are shown.
     fn load_may_rewrite(&self) -> bool {
         false

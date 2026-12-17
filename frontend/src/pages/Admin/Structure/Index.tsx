@@ -31,7 +31,7 @@ export default function StructureIndex({ entity_types }: StructureIndexProps) {
                 rowHeader: true,
                 render: (row) => <Link href={structureUrl(type.name, row.name, "edit")}>{row.label}</Link>,
               },
-              { key: "name", header: t("admin-structure-machine-name"), render: (row) => <code>{row.name}</code> },
+              { key: "name", header: t("admin-structure-key"), render: (row) => <code>{row.name}</code> },
               { key: "fields", header: t("admin-structure-fields"), render: (row) => row.fields.length },
               { key: "description", header: t("admin-structure-description"), render: (row) => row.description },
               {

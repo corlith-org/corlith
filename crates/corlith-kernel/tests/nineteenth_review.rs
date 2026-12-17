@@ -28,7 +28,7 @@ async fn user(ctx: &AppContext, username: &str, permissions: &[&str]) -> User {
         NewRole {
             name: username.to_owned(),
             label: username.to_owned(),
-            weight: 0,
+            position: 0,
             is_admin: false,
         },
     )

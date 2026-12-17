@@ -5,7 +5,7 @@ use std::fmt;
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
-use corlith_core::{Error, HookBus, MachineName, Result, ValidationErrors, msg};
+use corlith_core::{Error, HookBus, Identifier, Result, ValidationErrors, msg};
 use corlith_db::sea_query::{Expr, ExprTrait as _, Query};
 use corlith_db::{Db, Tx, json};
 use serde::{Deserialize, Serialize};
@@ -18,7 +18,7 @@ use crate::{EntityTypeRegistry, FieldTypeRegistry};
 const CONFIG_PREFIX: &str = "subtype";
 
 /// `entity_type = ? AND subtype = ?` on `entities`.
-fn of_subtype(entity_type: &MachineName, name: &MachineName) -> Expr {
+fn of_subtype(entity_type: &Identifier, name: &Identifier) -> Expr {
     Expr::col("entity_type")
         .eq(entity_type.as_str())
         .and(Expr::col("subtype").eq(name.as_str()))
@@ -114,10 +114,10 @@ impl From<Cardinality> for CardinalityRepr {
 /// One field on a subtype.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FieldDefinition {
-    pub name: MachineName,
+    pub name: Identifier,
     pub label: String,
     /// Name of a type in the [`FieldTypeRegistry`].
-    pub field_type: MachineName,
+    pub field_type: Identifier,
     #[serde(default)]
     pub required: bool,
     #[serde(default)]
@@ -135,7 +135,7 @@ pub struct FieldDefinition {
 }
 
 impl FieldDefinition {
-    pub fn new(name: MachineName, label: impl Into<String>, field_type: MachineName) -> Self {
+    pub fn new(name: Identifier, label: impl Into<String>, field_type: Identifier) -> Self {
         Self {
             name,
             label: label.into(),
@@ -183,8 +183,8 @@ impl FieldDefinition {
 /// A subtype of an entity type with an ordered list of fields.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Subtype {
-    pub entity_type: MachineName,
-    pub name: MachineName,
+    pub entity_type: Identifier,
+    pub name: Identifier,
     pub label: String,
     #[serde(default)]
     pub description: String,
@@ -193,7 +193,7 @@ pub struct Subtype {
 }
 
 impl Subtype {
-    pub fn new(entity_type: MachineName, name: MachineName, label: impl Into<String>) -> Self {
+    pub fn new(entity_type: Identifier, name: Identifier, label: impl Into<String>) -> Self {
         Self {
             entity_type,
             name,
@@ -214,7 +214,7 @@ impl Subtype {
     }
 
     /// The config key the subtype is stored under: `subtype.<entity_type>.<name>`.
-    pub fn config_name(entity_type: &MachineName, name: &MachineName) -> String {
+    pub fn config_name(entity_type: &Identifier, name: &Identifier) -> String {
         format!("{CONFIG_PREFIX}.{entity_type}.{name}")
     }
 }
@@ -275,7 +275,7 @@ impl SubtypeStore {
     }
 
     /// Whether `entity_type.name` is the only subtype its type may have (it is never deleted).
-    pub fn is_fixed(&self, entity_type: &MachineName, name: &MachineName) -> bool {
+    pub fn is_fixed(&self, entity_type: &Identifier, name: &Identifier) -> bool {
         is_fixed(&self.entity_types, entity_type, name)
     }
 
@@ -285,7 +285,7 @@ impl SubtypeStore {
         &self.config
     }
 
-    pub async fn get(&self, entity_type: &MachineName, name: &MachineName) -> Result<Subtype> {
+    pub async fn get(&self, entity_type: &Identifier, name: &Identifier) -> Result<Subtype> {
         let key = Subtype::config_name(entity_type, name);
         self.config
             .get_as(&key)
@@ -298,8 +298,8 @@ impl SubtypeStore {
     /// them; never save what this returns.
     pub async fn get_in(
         &self,
-        entity_type: &MachineName,
-        name: &MachineName,
+        entity_type: &Identifier,
+        name: &Identifier,
         code: Option<&str>,
     ) -> Result<Subtype> {
         let key = Subtype::config_name(entity_type, name);
@@ -310,7 +310,7 @@ impl SubtypeStore {
     }
 
     /// Subtypes of `entity_type`, sorted by name.
-    pub async fn list(&self, entity_type: &MachineName) -> Result<Vec<Subtype>> {
+    pub async fn list(&self, entity_type: &Identifier) -> Result<Vec<Subtype>> {
         self.list_prefix(&format!("{CONFIG_PREFIX}.{entity_type}."))
             .await
     }
@@ -321,7 +321,7 @@ impl SubtypeStore {
     }
 
     /// Names of the stored subtypes of `entity_type`, without parsing the documents.
-    pub(crate) async fn names(&self, entity_type: &MachineName) -> Result<Vec<MachineName>> {
+    pub(crate) async fn names(&self, entity_type: &Identifier) -> Result<Vec<Identifier>> {
         let prefix = format!("{CONFIG_PREFIX}.{entity_type}.");
         Ok(self
             .config
@@ -330,7 +330,7 @@ impl SubtypeStore {
             .into_keys()
             .filter_map(|key| {
                 key.strip_prefix(&prefix)
-                    .and_then(|name| MachineName::new(name).ok())
+                    .and_then(|name| Identifier::new(name).ok())
             })
             .collect())
     }
@@ -374,7 +374,7 @@ impl SubtypeStore {
     /// The check holds under concurrency: the subtype document is locked exclusively here,
     /// and every entity save share-locks it until its own commit, so a save either
     /// finishes first (and is seen by the check) or finds the subtype gone.
-    pub async fn delete(&self, entity_type: &MachineName, name: &MachineName) -> Result<()> {
+    pub async fn delete(&self, entity_type: &Identifier, name: &Identifier) -> Result<()> {
         if self.is_fixed(entity_type, name) {
             return Err(fixed_subtype(entity_type));
         }
@@ -394,7 +394,7 @@ impl SubtypeStore {
         Ok(())
     }
 
-    /// Change a subtype's machine name.
+    /// Change a subtype's identifier.
     ///
     /// In one transaction: the config document moves to the new key, every entity of the
     /// subtype is moved to it (revisions do not record the subtype, so history is unaffected)
@@ -403,9 +403,9 @@ impl SubtypeStore {
     /// the old name) and `subtype.updated` for each subtype whose reference settings changed.
     pub async fn rename(
         &self,
-        entity_type: &MachineName,
-        name: &MachineName,
-        new_name: MachineName,
+        entity_type: &Identifier,
+        name: &Identifier,
+        new_name: Identifier,
     ) -> Result<Subtype> {
         if name == &new_name {
             return Err(Error::invalid("name", msg!("entity-subtype-rename-same")));
@@ -477,8 +477,8 @@ impl SubtypeStore {
     /// Append a field.
     pub async fn add_field(
         &self,
-        entity_type: &MachineName,
-        name: &MachineName,
+        entity_type: &Identifier,
+        name: &Identifier,
         field: FieldDefinition,
     ) -> Result<Subtype> {
         self.modify(entity_type, name, move |subtype| {
@@ -491,8 +491,8 @@ impl SubtypeStore {
     /// Replace the definition of the field named `field.name`, keeping its position.
     pub async fn update_field(
         &self,
-        entity_type: &MachineName,
-        name: &MachineName,
+        entity_type: &Identifier,
+        name: &Identifier,
         field: FieldDefinition,
     ) -> Result<Subtype> {
         self.modify(entity_type, name, move |subtype| {
@@ -506,9 +506,9 @@ impl SubtypeStore {
     /// Remove a field from the subtype and its values from every entity of the subtype.
     pub async fn remove_field(
         &self,
-        entity_type: &MachineName,
-        name: &MachineName,
-        field: &MachineName,
+        entity_type: &Identifier,
+        name: &Identifier,
+        field: &Identifier,
     ) -> Result<Subtype> {
         self.modify(entity_type, name, |subtype| {
             let slot = field_slot(subtype, field)?;
@@ -521,12 +521,12 @@ impl SubtypeStore {
     /// Reorder fields. `order` must name every field exactly once.
     pub async fn reorder_fields(
         &self,
-        entity_type: &MachineName,
-        name: &MachineName,
-        order: &[MachineName],
+        entity_type: &Identifier,
+        name: &Identifier,
+        order: &[Identifier],
     ) -> Result<Subtype> {
         self.modify(entity_type, name, |subtype| {
-            let mut by_name: BTreeMap<MachineName, FieldDefinition> = subtype
+            let mut by_name: BTreeMap<Identifier, FieldDefinition> = subtype
                 .fields
                 .drain(..)
                 .map(|field| (field.name.clone(), field))
@@ -550,8 +550,8 @@ impl SubtypeStore {
     /// Lock, load, change, validate and store a subtype in one transaction.
     async fn modify(
         &self,
-        entity_type: &MachineName,
-        name: &MachineName,
+        entity_type: &Identifier,
+        name: &Identifier,
         change: impl FnOnce(&mut Subtype) -> Result<()>,
     ) -> Result<Subtype> {
         let key = Subtype::config_name(entity_type, name);
@@ -648,9 +648,9 @@ pub(crate) async fn subtype_events(
 fn retarget(
     subtype: &mut Subtype,
     field_types: &FieldTypeRegistry,
-    entity_type: &MachineName,
-    from: &MachineName,
-    to: &MachineName,
+    entity_type: &Identifier,
+    from: &Identifier,
+    to: &Identifier,
 ) -> bool {
     let mut changed = false;
     for field in &mut subtype.fields {
@@ -879,8 +879,8 @@ fn parse_subtype(key: &str, data: Value) -> Result<Subtype> {
 /// deletes a subtype asks (the subtype store's delete, a document delete, an import).
 fn is_fixed(
     entity_types: &EntityTypeRegistry,
-    entity_type: &MachineName,
-    name: &MachineName,
+    entity_type: &Identifier,
+    name: &Identifier,
 ) -> bool {
     entity_types
         .get(entity_type.as_str())
@@ -888,18 +888,18 @@ fn is_fixed(
         .is_some_and(|only| &only == name)
 }
 
-fn subtype_key(key: &str) -> Option<(MachineName, MachineName)> {
+fn subtype_key(key: &str) -> Option<(Identifier, Identifier)> {
     let rest = key.strip_prefix("subtype.")?;
     let (entity_type, name) = rest.split_once('.')?;
     Some((
-        MachineName::new(entity_type).ok()?,
-        MachineName::new(name).ok()?,
+        Identifier::new(entity_type).ok()?,
+        Identifier::new(name).ok()?,
     ))
 }
 
 fn in_use_statement(
-    entity_type: &MachineName,
-    name: &MachineName,
+    entity_type: &Identifier,
+    name: &Identifier,
 ) -> corlith_db::sea_query::SelectStatement {
     Query::select()
         .expr(Expr::val(1))
@@ -909,7 +909,7 @@ fn in_use_statement(
         .to_owned()
 }
 
-async fn in_use_tx(tx: &mut Tx, entity_type: &MachineName, name: &MachineName) -> Result<bool> {
+async fn in_use_tx(tx: &mut Tx, entity_type: &Identifier, name: &Identifier) -> Result<bool> {
     Ok(tx
         .fetch_optional::<(i32,)>(&in_use_statement(entity_type, name))
         .await?
@@ -920,7 +920,7 @@ async fn in_use_tx(tx: &mut Tx, entity_type: &MachineName, name: &MachineName) -
 ///
 /// `fields` and its search mirror `fields_search` are rewritten in the same statement.
 async fn strip_removed_fields(tx: &mut Tx, current: &Subtype, next: &Subtype) -> Result<()> {
-    let removed: Vec<MachineName> = current
+    let removed: Vec<Identifier> = current
         .fields
         .iter()
         .filter(|field| next.field(field.name.as_str()).is_none())
@@ -958,7 +958,7 @@ async fn strip_removed_fields(tx: &mut Tx, current: &Subtype, next: &Subtype) ->
                         .to_owned(),
                 ),
             )
-            .and_where(Expr::col("field_name").is_in(removed.iter().map(MachineName::as_str)))
+            .and_where(Expr::col("field_name").is_in(removed.iter().map(Identifier::as_str)))
             .to_owned(),
     )
     .await?;
@@ -1041,11 +1041,11 @@ pub(crate) async fn import_events(hooks: &HookBus, plan: &ImportPlan) {
     }
 }
 
-fn still_has_entities(entity_type: &MachineName, name: &MachineName) -> Error {
+fn still_has_entities(entity_type: &Identifier, name: &Identifier) -> Error {
     Error::conflict(format!("subtype `{entity_type}.{name}` still has entities"))
 }
 
-fn fixed_subtype(entity_type: &MachineName) -> Error {
+fn fixed_subtype(entity_type: &Identifier) -> Error {
     Error::conflict(
         corlith_core::Text::from(msg!(
             "entity-subtype-fixed",
@@ -1055,11 +1055,11 @@ fn fixed_subtype(entity_type: &MachineName) -> Error {
     )
 }
 
-fn not_found(entity_type: &MachineName, name: &MachineName) -> Error {
+fn not_found(entity_type: &Identifier, name: &Identifier) -> Error {
     Error::not_found(format!("subtype `{entity_type}.{name}`"))
 }
 
-fn field_slot(subtype: &Subtype, field: &MachineName) -> Result<usize> {
+fn field_slot(subtype: &Subtype, field: &Identifier) -> Result<usize> {
     subtype
         .fields
         .iter()
@@ -1108,7 +1108,7 @@ mod tests {
 
     #[test]
     fn field_definitions_have_defaults_and_builders() {
-        let name = |s: &str| MachineName::new(s).expect("valid");
+        let name = |s: &str| Identifier::new(s).expect("valid");
         let field: FieldDefinition = serde_json::from_value(json!({
             "name": "body", "label": "Body", "field_type": "long_text"
         }))

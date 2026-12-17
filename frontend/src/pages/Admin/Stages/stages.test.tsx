@@ -93,17 +93,17 @@ describe("Admin/Stages/Form", () => {
     expect(document.title).toBe("New stage set");
     // The set's name follows its label until changed by hand.
     fireEvent.change(basics().getByRole("textbox", { name: "Name shown" }), { target: { value: "News desk" } });
-    expect(basics().getByRole("textbox", { name: "Machine name" })).toHaveValue("news_desk");
-    fireEvent.change(basics().getByRole("textbox", { name: "Machine name" }), { target: { value: "desk" } });
+    expect(basics().getByRole("textbox", { name: "Key" })).toHaveValue("news_desk");
+    fireEvent.change(basics().getByRole("textbox", { name: "Key" }), { target: { value: "desk" } });
     fireEvent.change(basics().getByRole("textbox", { name: "Name shown" }), { target: { value: "Desk" } });
-    expect(basics().getByRole("textbox", { name: "Machine name" })).toHaveValue("desk");
+    expect(basics().getByRole("textbox", { name: "Key" })).toHaveValue("desk");
     fireEvent.change(screen.getByRole("textbox", { name: /Description/ }), { target: { value: "For the desk" } });
 
     // A third stage, between the two the new set starts with.
     await userEvent.click(screen.getByRole("button", { name: "Add a stage" }));
     const third = screen.getByRole("group", { name: "Stage 3" });
     fireEvent.change(within(third).getByRole("textbox", { name: "Name shown" }), { target: { value: "In review" } });
-    expect(within(third).getByRole("textbox", { name: "Machine name" })).toHaveValue("in_review");
+    expect(within(third).getByRole("textbox", { name: "Key" })).toHaveValue("in_review");
     await userEvent.click(within(third).getByRole("button", { name: "Move stage 3 up" }));
     expect(within(screen.getByRole("group", { name: "Stage 2" })).getByRole("textbox", { name: "Name shown" })).toHaveValue("In review");
     expect(screen.getByRole("button", { name: "Move stage 1 up" })).toBeDisabled();
@@ -113,7 +113,7 @@ describe("Admin/Stages/Form", () => {
 
     // Renaming a stage renames it in the start and the moves.
     const first = screen.getByRole("group", { name: "Stage 1" });
-    fireEvent.change(within(first).getByRole("textbox", { name: "Machine name" }), { target: { value: "writing" } });
+    fireEvent.change(within(first).getByRole("textbox", { name: "Key" }), { target: { value: "writing" } });
     expect(screen.getByRole("combobox", { name: "Starting stage" })).toHaveValue("writing");
     // The starting stage is chosen among stages that are not live.
     const startOptions = within(screen.getByRole("combobox", { name: "Starting stage" })).getAllByRole("option").map((option) => option.textContent);
@@ -132,7 +132,7 @@ describe("Admin/Stages/Form", () => {
     await userEvent.click(screen.getByRole("button", { name: "Add a move" }));
     const move = screen.getByRole("group", { name: "Move 3" });
     fireEvent.change(within(move).getByRole("textbox", { name: "Name shown" }), { target: { value: "Approve" } });
-    expect(within(move).getByRole("textbox", { name: "Machine name" })).toHaveValue("approve");
+    expect(within(move).getByRole("textbox", { name: "Key" })).toHaveValue("approve");
     await userEvent.click(within(within(move).getByRole("group", { name: "From" })).getByRole("checkbox", { name: "In review" }));
     await userEvent.click(within(within(move).getByRole("group", { name: "From" })).getByRole("checkbox", { name: "Draft" }));
     await userEvent.click(within(within(move).getByRole("group", { name: "From" })).getByRole("checkbox", { name: "Draft" }));
@@ -142,7 +142,7 @@ describe("Admin/Stages/Form", () => {
     // Reorder and remove moves; a schedule move follows a renamed move and is cleared with a removed one.
     await userEvent.selectOptions(screen.getByRole("combobox", { name: "Move a publish schedule makes" }), "approve");
     await userEvent.selectOptions(screen.getByRole("combobox", { name: "Move an unpublish schedule makes" }), "unpublish");
-    fireEvent.change(within(move).getByRole("textbox", { name: "Machine name" }), { target: { value: "approve_it" } });
+    fireEvent.change(within(move).getByRole("textbox", { name: "Key" }), { target: { value: "approve_it" } });
     expect(screen.getByRole("combobox", { name: "Move a publish schedule makes" })).toHaveValue("approve_it");
     await userEvent.click(screen.getByRole("button", { name: "Move move 3 up" }));
     await userEvent.click(screen.getByRole("button", { name: "Remove move 3" }));
@@ -215,10 +215,10 @@ describe("Admin/Stages/Form", () => {
       },
     );
     expect(document.title).toBe("Stage set: Editorial");
-    expect(basics().queryByRole("textbox", { name: "Machine name" })).not.toBeInTheDocument();
+    expect(basics().queryByRole("textbox", { name: "Key" })).not.toBeInTheDocument();
     expect(screen.getByText("editorial", { selector: "code" })).toBeInTheDocument();
     expect(screen.getByRole("region", { name: "Problems" })).toHaveTextContent("is not a stage set");
-    expect(within(screen.getByRole("group", { name: "Stage 2" })).getByRole("textbox", { name: "Machine name" })).toHaveAccessibleDescription("is used by another stage");
+    expect(within(screen.getByRole("group", { name: "Stage 2" })).getByRole("textbox", { name: "Key" })).toHaveAccessibleDescription("is used by another stage");
     expect(screen.getByRole("group", { name: "From", description: "names no stage" })).toBeInTheDocument();
     expect(screen.getByRole("combobox", { name: "Starting stage" })).toHaveAccessibleDescription(/may not be a live stage/);
     expect(screen.getByRole("combobox", { name: "Move a publish schedule makes" })).toHaveAccessibleDescription("is not one of the moves");
@@ -242,7 +242,7 @@ describe("Admin/Stages/Form", () => {
     await userEvent.selectOptions(screen.getByRole("combobox", { name: "Starting stage" }), "in_review");
     await userEvent.click(screen.getByRole("button", { name: "Add a stage" }));
     fireEvent.change(within(screen.getByRole("group", { name: "Stage 3" })).getByRole("textbox", { name: "Name shown" }), { target: { value: "Archived" } });
-    expect(within(screen.getByRole("group", { name: "Stage 3" })).getByRole("textbox", { name: "Machine name" })).toHaveValue("archived");
+    expect(within(screen.getByRole("group", { name: "Stage 3" })).getByRole("textbox", { name: "Key" })).toHaveValue("archived");
     expect(screen.getByRole("button", { name: "Add a stage" })).toBeDisabled();
     expect(await violations(container)).toEqual([]);
     await userEvent.click(screen.getByRole("button", { name: "Save the stage set" }));
@@ -258,7 +258,7 @@ describe("Admin/Stages/Form", () => {
     expect(set).not.toHaveProperty("scheduled_publish");
   });
 
-  it("shows a stage without a label by its machine name", () => {
+  it("shows a stage without a label by its key", () => {
     renderPage(StageSetForm, {
       set: { ...EDITORIAL, stages: [{ name: "draft", label: "", live: false }, ...EDITORIAL.stages.slice(1)], moves: [{ ...EDITORIAL.moves[0], label: "" } as StageSet["moves"][number]] },
       content_types: CONTENT_TYPES,
@@ -273,7 +273,7 @@ const QUEUED: QueueItem = {
   id: "0190a000-0000-7000-8000-0000000000aa",
   subtype: "article",
   title: "Hello world",
-  langcode: "en",
+  language: "en",
   translation_of: null,
   set: "editorial",
   stage: { name: "in_review", label: "In review", live: false },
@@ -295,7 +295,7 @@ describe("Admin/Stages/Queue", () => {
           ...QUEUED,
           id: "0190a000-0000-7000-8000-0000000000bb",
           title: "Bonjour",
-          langcode: "fr",
+          language: "fr",
           translation_of: QUEUED.id,
           pending: true,
           edit_url: "/admin/content/content/0190a000-0000-7000-8000-0000000000bb/edit",

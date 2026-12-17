@@ -24,7 +24,7 @@ const TOKEN_LABELS: Record<string, string> = {
   heading_font: messageId("admin-themes-token-heading-font"),
 };
 
-/** The label of design token `name` (its machine name when it has none). */
+/** The label of design token `name` (its key when it has none). */
 function tokenLabel(name: string, t: Translate): string {
   const id = TOKEN_LABELS[name];
   return id === undefined ? name : t(id);

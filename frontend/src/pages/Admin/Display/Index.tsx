@@ -9,7 +9,7 @@ import { Select, TextInput } from "../../../components/inputs";
 import { PageHeader } from "../../../components/PageHeader";
 import { useAppForm } from "../../../hooks/useAppForm";
 import { useT } from "../../../hooks/useMessages";
-import { humanize, toMachineName } from "../../../lib/format";
+import { humanize, toKey } from "../../../lib/format";
 import { entryFormUrl, presentationUrl, structureUrl } from "../../../lib/routes";
 import type { DisplayDocumentRef, DisplayIndexProps } from "../../../types/contract";
 
@@ -17,7 +17,7 @@ const BUILT_IN = ["full", "summary", "default"];
 
 type Kind = "presentation" | "entry_form";
 
-/** Add a presentation or an entry form: a label, its machine name, then the editor. */
+/** Add a presentation or an entry form: a label, its key, then the editor. */
 function AddDocument({ entityType, subtype }: { entityType: string; subtype: string }) {
   const t = useT();
   const form = useAppForm<{ kind: Kind; label: string; name: string }>({ kind: "presentation", label: "", name: "" });
@@ -26,7 +26,7 @@ function AddDocument({ entityType, subtype }: { entityType: string; subtype: str
   form.transform((data) => ({ label: data.label, components: [], hidden: [], sections: [] }));
   const onSubmit = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
-    form.submit("put", url({ kind: form.data.kind, name: form.data.name.trim() === "" ? toMachineName(form.data.label) : form.data.name.trim() }));
+    form.submit("put", url({ kind: form.data.kind, name: form.data.name.trim() === "" ? toKey(form.data.label) : form.data.name.trim() }));
   };
   return (
     <form className="filters" aria-label={t("admin-display-add-label")} onSubmit={onSubmit}>
@@ -58,8 +58,8 @@ function AddDocument({ entityType, subtype }: { entityType: string; subtype: str
       </Field>
       <Field
         id="document-name"
-        label={t("admin-display-machine-name")}
-        description={t("admin-display-machine-name-help")}
+        label={t("admin-display-key")}
+        description={t("admin-display-key-help")}
         errors={form.error("name")}
       >
         {(control) => (
@@ -94,7 +94,7 @@ export default function DisplayIndex({ subtype, presentations, entry_forms, max_
         empty={t("admin-display-none-empty")}
         columns={[
           { key: "name", header: t("admin-display-name"), rowHeader: true, render: (row) => <Link href={url(row.name)}>{humanize(row.name)}</Link> },
-          { key: "machine", header: t("admin-display-machine-name"), render: (row) => <code>{row.name}</code> },
+          { key: "machine", header: t("admin-display-key"), render: (row) => <code>{row.name}</code> },
           {
             key: "state",
             header: t("admin-display-state"),

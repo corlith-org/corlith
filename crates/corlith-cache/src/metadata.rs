@@ -67,8 +67,8 @@ impl MaxAge {
 /// needs no `Vary`; by a listed `Accept*` header, public with `Vary` on that header; by
 /// anything else (a cookie, the session, the principal, any other header, or a source
 /// nobody declared), private. The language and the theme can come from anywhere, so they
-/// are declared with their source — `langcode@url`, `langcode@header:accept-language`,
-/// `theme@cookie:theme`, `theme@session` — and a bare `langcode` or `theme` (source not
+/// are declared with their source — `language@url`, `language@header:accept-language`,
+/// `theme@cookie:theme`, `theme@session` — and a bare `language` or `theme` (source not
 /// declared) is private.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
@@ -88,7 +88,7 @@ pub enum Source {
     Session,
     /// The signed-in principal (user, roles, permissions).
     Principal,
-    /// Not declared (a bare `langcode` or `theme`): treated as private.
+    /// Not declared (a bare `language` or `theme`): treated as private.
     Undeclared,
 }
 
@@ -157,13 +157,13 @@ impl Context {
     pub const URL_PATH: &'static str = "url.path";
     /// The query string.
     pub const URL_QUERY: &'static str = "url.query";
-    /// The interface language, source not declared (private): prefer `langcode@<source>`.
-    pub const LANGCODE: &'static str = "langcode";
+    /// The interface language, source not declared (private): prefer `language@<source>`.
+    pub const LANGUAGE: &'static str = "language";
     /// The active theme, source not declared (private): prefer `theme@<source>`.
     pub const THEME: &'static str = "theme";
 
     /// One of the fixed contexts above, `header:<name>` (a request header, lower case),
-    /// `cookie:<name>`, or `langcode@<source>` / `theme@<source>` with a source of `url`,
+    /// `cookie:<name>`, or `language@<source>` / `theme@<source>` with a source of `url`,
     /// `session`, `header:<name>` or `cookie:<name>`.
     pub fn new(value: impl Into<String>) -> Result<Self> {
         let value = value.into();
@@ -203,10 +203,10 @@ impl Context {
             Self::USER | Self::USER_PERMISSIONS | Self::USER_ROLES => Some(Source::Principal),
             Self::SESSION => Some(Source::Session),
             Self::URL | Self::URL_PATH | Self::URL_QUERY => Some(Source::Url),
-            Self::LANGCODE | Self::THEME => Some(Source::Undeclared),
+            Self::LANGUAGE | Self::THEME => Some(Source::Undeclared),
             _ => {
                 if let Some((base, source)) = text.split_once('@') {
-                    return [Self::LANGCODE, Self::THEME]
+                    return [Self::LANGUAGE, Self::THEME]
                         .contains(&base)
                         .then(|| Source::parse(source))
                         .flatten();

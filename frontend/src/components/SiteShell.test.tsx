@@ -302,11 +302,11 @@ describe("SiteShell and languages", () => {
   });
 
   it("marks a content piece shown in a fallback language with that language", () => {
-    const piece = (langcode: string): Piece => ({
+    const piece = (language: string): Piece => ({
       kind: "content",
       id: "c",
       title: null,
-      item: { id: "i", title: "Opening hours", langcode },
+      item: { id: "i", title: "Opening hours", language },
       display: { entity_type: "block", subtype: "basic", id: "i", presentation: "full", items: [] },
       markup: {},
       media: {},

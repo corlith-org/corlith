@@ -23,7 +23,7 @@ const fn text(max: u32) -> Type {
     Type::Text { max: Some(max) }
 }
 
-/// Queue names: `MachineName`-like, at most 64 characters.
+/// Queue names: `Identifier`-like, at most 64 characters.
 pub(crate) const QUEUE_MAX: usize = 64;
 /// Job type names (`mail.send`), at most 128 characters.
 pub(crate) const TYPE_MAX: usize = 128;

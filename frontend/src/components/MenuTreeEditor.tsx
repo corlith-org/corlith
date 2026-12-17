@@ -1,7 +1,7 @@
 import { useRef, useState } from "react";
 import { useT, type Translate } from "../hooks/useMessages";
 import { countLinks, nextLinkId, removeLink, updateLink } from "../lib/menu-tree";
-import type { MenuLinkInput, MenuLinkTarget, ValidationErrors } from "../types/contract";
+import type { MenuLinkInput, MenuLinkTarget, MenusFormProps, ValidationErrors } from "../types/contract";
 import { Button } from "./Button";
 import { ConfirmAction } from "./Dialog";
 import { Badge } from "./display";
@@ -14,8 +14,8 @@ export interface MenuTreeEditorProps {
   /** Deepest nesting allowed (the top level is depth 1). */
   maxDepth: number;
   maxLinks: number;
-  /** Content item id → its title, to label item links. */
-  items: Record<string, { title: string; path: string; published: boolean }>;
+  /** Content item or term id → its title, to label item and term links. */
+  items: MenusFormProps["items"];
   /** Validation errors: `links.<id>` is shown beside that link. */
   errors: ValidationErrors;
 }
@@ -26,6 +26,8 @@ function describeTarget(target: MenuLinkTarget, items: MenuTreeEditorProps["item
   switch (target.kind) {
     case "item":
       return target.id === "" ? t("admin-menus-no-item") : t("admin-menus-item", { title: items[target.id]?.title ?? t("admin-menus-item-missing") });
+    case "term":
+      return target.id === "" ? t("admin-menus-no-term") : t("admin-menus-term-link", { title: items[target.id]?.title ?? t("admin-menus-item-missing") });
     case "path":
       return t("admin-menus-page", { path: target.path });
     case "url":
@@ -37,7 +39,7 @@ function linkName(link: MenuLinkInput, items: MenuTreeEditorProps["items"], t: T
   if (link.title !== "") {
     return link.title;
   }
-  return link.target.kind === "item" ? (items[link.target.id]?.title ?? t("admin-menus-untitled")) : t("admin-menus-untitled");
+  return link.target.kind === "item" || link.target.kind === "term" ? (items[link.target.id]?.title ?? t("admin-menus-untitled")) : t("admin-menus-untitled");
 }
 
 /**
@@ -56,12 +58,12 @@ export function MenuTreeEditor({ links, onChange, maxDepth, maxLinks, items, err
 
   const addLink = () => {
     const id = nextLinkId(links);
-    onChange([...links, { id, title: draft.title.trim(), target: draft.target, enabled: draft.enabled, weight: links.length, children: [] }]);
+    onChange([...links, { id, title: draft.title.trim(), target: draft.target, enabled: draft.enabled, position: links.length, children: [] }]);
     setAnnouncement(t("admin-menus-added", { name: draft.title.trim() === "" ? t("admin-menus-link") : draft.title.trim() }));
     setDraft(EMPTY_DRAFT);
   };
 
-  const canAdd = total < maxLinks && hasTarget(draft.target) && (draft.target.kind === "item" || draft.title.trim() !== "");
+  const canAdd = total < maxLinks && hasTarget(draft.target) && (draft.target.kind === "item" || draft.target.kind === "term" || draft.title.trim() !== "");
 
   return (
     <div ref={root} className="menu-editor">

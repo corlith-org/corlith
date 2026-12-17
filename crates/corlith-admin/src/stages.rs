@@ -5,7 +5,7 @@
 
 use axum::extract::{Path, State};
 use axum::response::Response;
-use corlith_core::{Error, MachineName, msg};
+use corlith_core::{Error, Identifier, msg};
 use corlith_entity::{Entity, Subtype};
 use corlith_http::session::Session;
 use corlith_http::{HttpError, Inertia, Props};
@@ -48,7 +48,7 @@ async fn content_types(ctx: &AppContext) -> corlith_core::Result<Vec<Value>> {
     let sets = ctx.stages.sets().await?;
     Ok(ctx
         .subtypes
-        .list(&MachineName::new(stages::STAGED_TYPE)?)
+        .list(&Identifier::new(stages::STAGED_TYPE)?)
         .await?
         .into_iter()
         .map(|subtype| {

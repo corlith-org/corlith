@@ -29,7 +29,7 @@ use std::time::Duration;
 
 use corlith_auth::Principal;
 use corlith_cache::{Computed, Tag};
-use corlith_core::{Error, MachineName, Result, ValidationErrors, msg};
+use corlith_core::{Error, Identifier, Result, ValidationErrors, msg};
 use corlith_entity::{Direction, EntityQuery, SortKey};
 use corlith_theme::placements::{
     PLACEMENTS_DOCUMENT, PieceSpec, Placement, Placements, check_plugin_reply,
@@ -52,7 +52,7 @@ pub const BLOCK: &str = "block";
 const PIECES_TTL: Duration = Duration::from_secs(3600);
 
 /// The hook a plugin answers for its pieces: `<plugin id>.piece` (its own namespace).
-pub fn piece_hook(plugin: &MachineName) -> String {
+pub fn piece_hook(plugin: &Identifier) -> String {
     format!("{plugin}.piece")
 }
 
@@ -118,7 +118,7 @@ async fn check_references(ctx: &AppContext, placements: &Placements) -> Result<V
             PieceSpec::Terms { set, .. } => {
                 if ctx
                     .subtypes
-                    .get(&MachineName::new(TERM)?, set)
+                    .get(&Identifier::new(TERM)?, set)
                     .await
                     .is_err()
                 {
@@ -312,7 +312,7 @@ async fn resolve_piece(
                     "kind": "content",
                     "id": id,
                     "title": title(placement),
-                    "item": { "id": entity.id, "title": entity.title, "langcode": entity.langcode },
+                    "item": { "id": entity.id, "title": entity.title, "language": entity.language },
                     "display": serde_json::to_value(&presented.tree).map_err(Error::internal)?,
                     "markup": markup,
                     "media": Value::Object(presented.media.files.clone()),
@@ -323,7 +323,7 @@ async fn resolve_piece(
             }))
         }
         PieceSpec::Terms { set, limit } => {
-            let query = EntityQuery::new(MachineName::new(TERM)?)
+            let query = EntityQuery::new(Identifier::new(TERM)?)
                 .subtype(set.clone())
                 .status(true)
                 .sort(SortKey::Title, Direction::Asc)
@@ -338,12 +338,20 @@ async fn resolve_piece(
                 Some(page.language),
             )
             .await?;
+            let ids: Vec<uuid::Uuid> = shown.iter().map(|term| term.id).collect();
+            let addresses = crate::language::translation::addresses_for(
+                ctx,
+                principal,
+                TERM,
+                &ids,
+                page.language,
+            )
+            .await?;
             let terms: Vec<Value> = shown
                 .iter()
-                .map(|term| {
-                    let href = languages
-                        .localized_path(page.language, &format!("/term/{}", term.id.hyphenated()));
-                    json!({ "id": term.id, "title": term.title, "href": href })
+                .filter_map(|term| {
+                    let href = languages.localized_path(page.language, addresses.get(&term.id)?);
+                    Some(json!({ "id": term.id, "title": term.title, "href": href }))
                 })
                 .collect();
             if terms.is_empty() {
@@ -391,7 +399,7 @@ async fn listing_piece(
     principal: &Principal,
     page: &PageContext<'_>,
     placement: &Placement,
-    name: &MachineName,
+    name: &Identifier,
     limit: u8,
 ) -> Result<Option<Resolved>> {
     let listing = match crate::listings::get(ctx, name.as_str()).await {
@@ -445,7 +453,7 @@ async fn listing_piece(
         .items
         .iter()
         .map(|item| {
-            json!({ "id": item.id, "title": item.title, "subtype": item.subtype, "langcode": item.langcode })
+            json!({ "id": item.id, "title": item.title, "subtype": item.subtype, "language": item.language })
         })
         .collect();
     Ok(Some(Resolved {
@@ -622,24 +630,31 @@ pub(crate) async fn for_layout(
             .await
         }
         LayoutPage::Entity { entity } => {
-            let subtype = entity.get("subtype").and_then(Value::as_str);
+            let entity_type = entity
+                .get("entity_type")
+                .and_then(Value::as_str)
+                .unwrap_or(crate::CONTENT);
+            let routed = ctx.paths.routed().get(entity_type).copied();
+            let kind = routed.map_or(PageKind::Item, |routed| routed.page_kind);
+            // Content type conditions name content types: a term set is none.
+            let subtype = entity
+                .get("subtype")
+                .and_then(Value::as_str)
+                .filter(|_| entity_type == crate::CONTENT);
             let id = entity
                 .get("id")
                 .and_then(Value::as_str)
                 .and_then(|id| uuid::Uuid::parse_str(id).ok());
             // The item's address in the page's language (as the visitor reached it).
-            let path = match id {
-                Some(id) => crate::language::translation::path_for(ctx, principal, id, code)
-                    .await?
-                    .to_lowercase(),
-                None => "/".to_owned(),
+            let path = match (id, routed) {
+                (Some(id), Some(_)) => {
+                    crate::language::translation::path_for(ctx, principal, entity_type, id, code)
+                        .await?
+                        .to_lowercase()
+                }
+                _ => "/".to_owned(),
             };
-            pieces(
-                ctx,
-                principal,
-                &page_context(&path, PageKind::Item, subtype, code),
-            )
-            .await
+            pieces(ctx, principal, &page_context(&path, kind, subtype, code)).await
         }
     })
 }

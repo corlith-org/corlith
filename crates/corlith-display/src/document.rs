@@ -10,7 +10,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use corlith_core::{MachineName, Text, ValidationErrors, msg};
+use corlith_core::{Identifier, Text, ValidationErrors, msg};
 use corlith_entity::{FieldDefinition, Subtype};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -48,7 +48,7 @@ pub enum LabelPlacement {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Section {
-    pub name: MachineName,
+    pub name: Identifier,
     pub label: String,
 }
 
@@ -56,8 +56,8 @@ pub struct Section {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Component {
-    pub field: MachineName,
-    pub presenter: MachineName,
+    pub field: Identifier,
+    pub presenter: Identifier,
     /// The presenter's settings (an object; `{}` for its defaults).
     #[serde(default = "empty_object")]
     pub settings: Value,
@@ -65,21 +65,21 @@ pub struct Component {
     pub label: LabelPlacement,
     /// The section it is shown in (none: at the top level).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub section: Option<MachineName>,
+    pub section: Option<Identifier>,
 }
 
 /// A named way of showing items of one subtype.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Presentation {
-    pub entity_type: MachineName,
-    pub subtype: MachineName,
-    pub name: MachineName,
+    pub entity_type: Identifier,
+    pub subtype: Identifier,
+    pub name: Identifier,
     pub label: String,
     #[serde(default)]
     pub components: Vec<Component>,
     #[serde(default)]
-    pub hidden: Vec<MachineName>,
+    pub hidden: Vec<Identifier>,
     #[serde(default)]
     pub sections: Vec<Section>,
 }
@@ -88,8 +88,8 @@ pub struct Presentation {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FormComponent {
-    pub field: MachineName,
-    pub input: MachineName,
+    pub field: Identifier,
+    pub input: Identifier,
     #[serde(default = "empty_object")]
     pub settings: Value,
     /// Required in this form even if the field definition allows no value (it can only
@@ -100,21 +100,21 @@ pub struct FormComponent {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub help: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub section: Option<MachineName>,
+    pub section: Option<Identifier>,
 }
 
 /// A named way of editing items of one subtype.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct EntryForm {
-    pub entity_type: MachineName,
-    pub subtype: MachineName,
-    pub name: MachineName,
+    pub entity_type: Identifier,
+    pub subtype: Identifier,
+    pub name: Identifier,
     pub label: String,
     #[serde(default)]
     pub components: Vec<FormComponent>,
     #[serde(default)]
-    pub hidden: Vec<MachineName>,
+    pub hidden: Vec<Identifier>,
     #[serde(default)]
     pub sections: Vec<Section>,
 }
@@ -129,7 +129,7 @@ fn document(prefix: &str, entity_type: &str, subtype: &str, name: &str) -> Strin
 }
 
 /// `(entity type, subtype, name)` of a document name with `prefix`.
-pub fn parse_name(prefix: &str, document: &str) -> Option<(MachineName, MachineName, MachineName)> {
+pub fn parse_name(prefix: &str, document: &str) -> Option<(Identifier, Identifier, Identifier)> {
     let rest = document.strip_prefix(prefix)?;
     let mut parts = rest.split('.');
     let (entity_type, subtype, name) = (parts.next()?, parts.next()?, parts.next()?);
@@ -137,9 +137,9 @@ pub fn parse_name(prefix: &str, document: &str) -> Option<(MachineName, MachineN
         return None;
     }
     Some((
-        MachineName::new(entity_type).ok()?,
-        MachineName::new(subtype).ok()?,
-        MachineName::new(name).ok()?,
+        Identifier::new(entity_type).ok()?,
+        Identifier::new(subtype).ok()?,
+        Identifier::new(name).ok()?,
     ))
 }
 
@@ -148,8 +148,8 @@ fn common_problems(
     errors: &mut ValidationErrors,
     label: &str,
     sections: &[Section],
-    fields: &[&MachineName],
-    hidden: &[MachineName],
+    fields: &[&Identifier],
+    hidden: &[Identifier],
 ) {
     match crate::text::clean(label, MAX_LABEL_CHARS) {
         Ok(cleaned) if cleaned.is_empty() => {
@@ -198,8 +198,8 @@ fn common_problems(
 
 fn section_problem(
     errors: &mut ValidationErrors,
-    field: &MachineName,
-    section: Option<&MachineName>,
+    field: &Identifier,
+    section: Option<&Identifier>,
     sections: &[Section],
 ) {
     if let Some(section) = section
@@ -212,7 +212,7 @@ fn section_problem(
     }
 }
 
-fn settings_problems(errors: &mut ValidationErrors, field: &MachineName, found: Vec<Text>) {
+fn settings_problems(errors: &mut ValidationErrors, field: &Identifier, found: Vec<Text>) {
     for problem in found {
         errors.add(format!("components.{field}.settings"), problem);
     }
@@ -237,7 +237,7 @@ impl Presentation {
     /// valid, fields and sections are listed once, labels are plain text.
     pub fn problems(&self, registry: &Registry, context: &SettingsContext) -> ValidationErrors {
         let mut errors = ValidationErrors::new();
-        let fields: Vec<&MachineName> = self.components.iter().map(|c| &c.field).collect();
+        let fields: Vec<&Identifier> = self.components.iter().map(|c| &c.field).collect();
         common_problems(
             &mut errors,
             &self.label,
@@ -328,7 +328,7 @@ impl Presentation {
             })
             .cloned()
             .collect();
-        let listed: BTreeSet<&MachineName> = self
+        let listed: BTreeSet<&Identifier> = self
             .components
             .iter()
             .map(|c| &c.field)
@@ -341,7 +341,7 @@ impl Presentation {
             if let Some(presenter) = registry.default_presenter(field) {
                 out.push(Component {
                     field: field.name.clone(),
-                    presenter: MachineName::new(presenter.name())
+                    presenter: Identifier::new(presenter.name())
                         .unwrap_or_else(|_| field.field_type.clone()),
                     settings: empty_object(),
                     label: LabelPlacement::Top,
@@ -355,7 +355,7 @@ impl Presentation {
     /// The built-in presentations of `subtype` when none is stored: `full` shows every field
     /// with its default presenter; `summary` shows the first formatted or long text as a
     /// teaser and the first image, without labels; any other name is `full`'s choice.
-    pub fn default_for(subtype: &Subtype, name: &MachineName, registry: &Registry) -> Self {
+    pub fn default_for(subtype: &Subtype, name: &Identifier, registry: &Registry) -> Self {
         let mut presentation = Self {
             entity_type: subtype.entity_type.clone(),
             subtype: subtype.name.clone(),
@@ -387,7 +387,7 @@ impl Presentation {
             };
             presentation.components.push(Component {
                 field: field.name.clone(),
-                presenter: MachineName::new(presenter).unwrap_or_else(|_| field.name.clone()),
+                presenter: Identifier::new(presenter).unwrap_or_else(|_| field.name.clone()),
                 settings,
                 label: LabelPlacement::None,
                 section: None,
@@ -395,7 +395,7 @@ impl Presentation {
         }
         if let Some(image) = first(&["image"])
             && registry.presenter("image").is_some()
-            && let Ok(presenter) = MachineName::new("image")
+            && let Ok(presenter) = Identifier::new("image")
         {
             presentation.components.push(Component {
                 field: image.name.clone(),
@@ -405,7 +405,7 @@ impl Presentation {
                 section: None,
             });
         }
-        let shown: BTreeSet<&MachineName> =
+        let shown: BTreeSet<&Identifier> =
             presentation.components.iter().map(|c| &c.field).collect();
         presentation.hidden = subtype
             .fields
@@ -436,15 +436,15 @@ fn default_label(name: &str) -> String {
 /// joined with the form's choices, requiredness already tightened.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct EffectiveComponent {
-    pub field: MachineName,
-    pub input: MachineName,
+    pub field: Identifier,
+    pub input: Identifier,
     pub settings: Value,
     /// Required by the definition or by the form.
     pub required: bool,
     pub label: String,
     /// Help text: the form's, else the field's description.
     pub help: String,
-    pub section: Option<MachineName>,
+    pub section: Option<Identifier>,
 }
 
 impl EntryForm {
@@ -465,7 +465,7 @@ impl EntryForm {
     /// Problems of the document on its own (as [`Presentation::problems`]).
     pub fn problems(&self, registry: &Registry, context: &SettingsContext) -> ValidationErrors {
         let mut errors = ValidationErrors::new();
-        let fields: Vec<&MachineName> = self.components.iter().map(|c| &c.field).collect();
+        let fields: Vec<&Identifier> = self.components.iter().map(|c| &c.field).collect();
         common_problems(
             &mut errors,
             &self.label,
@@ -552,7 +552,7 @@ impl EntryForm {
     }
 
     /// The built-in form of `subtype`: every field with its type's default input.
-    pub fn default_for(subtype: &Subtype, name: &MachineName) -> Self {
+    pub fn default_for(subtype: &Subtype, name: &Identifier) -> Self {
         Self {
             entity_type: subtype.entity_type.clone(),
             subtype: subtype.name.clone(),
@@ -573,7 +573,7 @@ impl EntryForm {
         let defaults = |definition: &FieldDefinition| {
             registry
                 .default_input(definition)
-                .and_then(|input| MachineName::new(input.name()).ok())
+                .and_then(|input| Identifier::new(input.name()).ok())
                 .map(|input| EffectiveComponent {
                     field: definition.name.clone(),
                     input,
@@ -585,7 +585,7 @@ impl EntryForm {
                 })
         };
         let mut out = Vec::new();
-        let mut placed: BTreeSet<MachineName> = BTreeSet::new();
+        let mut placed: BTreeSet<Identifier> = BTreeSet::new();
         for component in &self.components {
             let Some(definition) = subtype.field(component.field.as_str()) else {
                 continue;
@@ -618,7 +618,7 @@ impl EntryForm {
             };
             out.extend(effective);
         }
-        let hidden: BTreeSet<&MachineName> = self.hidden.iter().collect();
+        let hidden: BTreeSet<&Identifier> = self.hidden.iter().collect();
         for definition in &subtype.fields {
             if placed.contains(&definition.name)
                 || (hidden.contains(&definition.name) && !definition.required)
@@ -646,8 +646,8 @@ mod tests {
 
     use super::*;
 
-    fn name(text: &str) -> MachineName {
-        MachineName::new(text).expect("name")
+    fn name(text: &str) -> Identifier {
+        Identifier::new(text).expect("name")
     }
 
     pub(crate) fn subtype() -> Subtype {

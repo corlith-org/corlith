@@ -126,7 +126,7 @@ async fn themes_are_checked_chosen_and_set_from_the_command_line(db: Db) {
         setup
             .context()
             .plugins
-            .review(&corlith_core::MachineName::new("harbour").expect("name"))
+            .review(&corlith_core::Identifier::new("harbour").expect("name"))
             .await
             .expect("review")
             .consent_sha256

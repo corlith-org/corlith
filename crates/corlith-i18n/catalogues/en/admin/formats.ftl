@@ -4,7 +4,7 @@ admin-formats-title = Text formats
 admin-formats-description = A text format decides what an author's text becomes: which markup is kept, which is removed. Everything else is removed by the sanitiser, whatever the format.
 admin-formats-empty = No text formats.
 admin-formats-format = Format
-admin-formats-machine-name = Machine name
+admin-formats-key = Key
 admin-formats-keeps = Keeps
 admin-formats-elements = { $count ->
     [one] { NUMBER($count, useGrouping: "false") } element

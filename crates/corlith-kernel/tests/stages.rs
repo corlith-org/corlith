@@ -1,7 +1,7 @@
 //! Review stages at the kernel level, on every backend. Exploit tests first (docs/AGENTS.md
 //! rule 11): every path that could publish or unpublish an item of a staged content type
 //! without the move's permission (the entity access operations, a raw save as a plugin's host
-//! write makes it, a presave hook, a nested save from a hook during an authorised move, a
+//! write makes it, a before_save hook, a nested save from a hook during an authorised move, a
 //! revert, a translation, a schedule, a configuration import); a pending version seen by
 //! someone who may not view the item unpublished; the own-work rule bypassed through another
 //! account's move, a revert or an administrator; stage set changes that would contradict the
@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use corlith_auth::{NewRole, NewUser, Principal, User};
-use corlith_core::{Error, MachineName, handler_fn};
+use corlith_core::{Error, Identifier, handler_fn};
 use corlith_db::Db;
 use corlith_db::Timestamp;
 use corlith_db::sea_query::{Expr, ExprTrait, Query};
@@ -28,8 +28,8 @@ use uuid::Uuid;
 
 const PASSWORD: &str = "correct horse battery staple";
 
-fn name(value: &str) -> MachineName {
-    MachineName::new(value).expect("machine name")
+fn name(value: &str) -> Identifier {
+    Identifier::new(value).expect("identifier")
 }
 
 async fn app(db: Db) -> App {
@@ -43,7 +43,7 @@ async fn role(ctx: &AppContext, role: &str, permissions: &[&str]) {
         NewRole {
             name: role.to_owned(),
             label: role.to_owned(),
-            weight: 0,
+            position: 0,
             is_admin: false,
         },
     )
@@ -316,9 +316,9 @@ async fn no_save_publishes_or_unpublishes_without_a_move(db: Db) {
     assert!(is_needs_a_move(&staged), "{staged:?}");
     assert!(!site.row(draft.id).await.status);
 
-    // A presave hook that publishes during an ordinary save.
+    // A before_save hook that publishes during an ordinary save.
     ctx.hooks.register(
-        "entity.content.report.presave",
+        "entity.content.report.before_save",
         "test",
         0,
         handler_fn(|mut payload: Value| async move {
@@ -711,7 +711,7 @@ async fn whoever_may_not_view_the_item_unpublished_never_reaches_its_pending_ver
         NewRole {
             name: admin_role.into(),
             label: admin_role.into(),
-            weight: 0,
+            position: 0,
             is_admin: true,
         },
     )
@@ -986,7 +986,7 @@ async fn the_own_work_rule_holds_whatever_route_the_author_takes(db: Db) {
         NewRole {
             name: "chief".into(),
             label: "Chief".into(),
-            weight: 0,
+            position: 0,
             is_admin: true,
         },
     )

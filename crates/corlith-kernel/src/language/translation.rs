@@ -11,7 +11,7 @@
 //! access, reference integrity, file usage, compositions and formatted text all hold per
 //! language, with the saving principal as the author of the values (the format permission,
 //! the media writer rule and `hook_introduced` apply unchanged). Deleting an original deletes
-//! its translations with it (each through `predelete`, in the same transaction).
+//! its translations with it (each through `before_delete`, in the same transaction).
 //!
 //! # Showing an item in a language
 //!
@@ -35,7 +35,7 @@
 use std::collections::BTreeMap;
 
 use corlith_auth::Principal;
-use corlith_core::{Error, HookBus, MachineName, Result, handler_fn, msg};
+use corlith_core::{Error, HookBus, Identifier, Result, handler_fn, msg};
 use corlith_db::Db;
 use corlith_db::Timestamp;
 use corlith_db::schema::{Column, Index, Migration, Step, Table, Type};
@@ -57,9 +57,9 @@ const STATE_TABLE: Table = Table::new(TRANSLATIONS)
     .columns(&[
         Column::new("translation_id", Type::Uuid),
         Column::new("original_id", Type::Uuid),
-        Column::new("langcode", Type::Text { max: Some(12) }),
+        Column::new("language", Type::Text { max: Some(12) }),
         // The language it was translated from (the original's, or another translation's).
-        Column::new("source_langcode", Type::Text { max: Some(12) }),
+        Column::new("source_language", Type::Text { max: Some(12) }),
         // The original's revision when a translator last saved it.
         Column::new("based_on", Type::Uuid).nullable(),
         Column::new("outdated", Type::Bool),
@@ -105,8 +105,8 @@ pub async fn within<F: std::future::Future>(language: RequestLanguage, work: F) 
 pub struct TranslationState {
     pub translation_id: Uuid,
     pub original_id: Uuid,
-    pub langcode: String,
-    pub source_langcode: String,
+    pub language: String,
+    pub source_language: String,
     pub based_on: Option<Uuid>,
     pub outdated: bool,
 }
@@ -121,26 +121,26 @@ pub async fn states(db: &Db, original: Uuid) -> Result<Vec<TranslationState>> {
                 .columns([
                     "translation_id",
                     "original_id",
-                    "langcode",
-                    "source_langcode",
+                    "language",
+                    "source_language",
                     "based_on",
                     "outdated",
                 ])
                 .from(TRANSLATIONS)
                 .and_where(Expr::col("original_id").eq(original))
-                .order_by("langcode", Order::Asc)
+                .order_by("language", Order::Asc)
                 .to_owned(),
         )
         .await?;
     Ok(rows
         .into_iter()
         .map(
-            |(translation_id, original_id, langcode, source_langcode, based_on, outdated)| {
+            |(translation_id, original_id, language, source_language, based_on, outdated)| {
                 TranslationState {
                     translation_id,
                     original_id,
-                    langcode,
-                    source_langcode,
+                    language,
+                    source_language,
                     based_on,
                     outdated,
                 }
@@ -153,7 +153,7 @@ pub async fn states(db: &Db, original: Uuid) -> Result<Vec<TranslationState>> {
 async fn record(
     db: &Db,
     translation: &Entity,
-    source_langcode: &str,
+    source_language: &str,
     based_on: Uuid,
     outdated: bool,
 ) -> Result<()> {
@@ -165,8 +165,8 @@ async fn record(
         .columns([
             "translation_id",
             "original_id",
-            "langcode",
-            "source_langcode",
+            "language",
+            "source_language",
             "based_on",
             "outdated",
             "updated_at",
@@ -174,8 +174,8 @@ async fn record(
         .values([
             translation.id.into(),
             original.into(),
-            translation.langcode.clone().into(),
-            source_langcode.to_owned().into(),
+            translation.language.clone().into(),
+            source_language.to_owned().into(),
             based_on.into(),
             outdated.into(),
             Timestamp::now().into(),
@@ -183,7 +183,7 @@ async fn record(
         .map_err(Error::internal)?
         .on_conflict(corlith_db::upsert(
             &["translation_id"],
-            &["source_langcode", "based_on", "outdated", "updated_at"],
+            &["source_language", "based_on", "outdated", "updated_at"],
         ))
         .to_owned();
     db.execute(&statement).await.map(drop)
@@ -289,8 +289,8 @@ pub(crate) fn register_hooks(hooks: &HookBus, db: Db, subtypes: SubtypeStore) {
 /// The language an original is written in: its code, or the site language for an item
 /// written before languages existed (`und`).
 pub fn original_language(original: &Entity, settings: &LanguageSettings) -> String {
-    if settings.language(&original.langcode).is_some() {
-        original.langcode.clone()
+    if settings.language(&original.language).is_some() {
+        original.language.clone()
     } else {
         settings.default.clone()
     }
@@ -328,7 +328,7 @@ pub async fn translation_in(
         .query(
             &EntityQuery::new(original.entity_type.clone())
                 .translations_of([original.id])
-                .langcodes([code.to_owned()])
+                .languages([code.to_owned()])
                 .limit(1),
         )
         .await?
@@ -336,11 +336,31 @@ pub async fn translation_in(
         .pop())
 }
 
+/// `original`'s translation into `code` as stored, when `principal` may view it: `None` alike
+/// when there is none and when the principal may not view it (an existence decision for the
+/// caller is made on this, never on [`translation_in`]).
+pub async fn visible_translation_in(
+    ctx: &AppContext,
+    principal: &Principal,
+    original: &Entity,
+    code: &str,
+) -> Result<Option<Entity>> {
+    let Some(stored) = translation_in(ctx, original, code).await? else {
+        return Ok(None);
+    };
+    let visible = ctx
+        .entity_access
+        .allows(principal, Operation::View, &Target::entity(&stored))
+        .await?;
+    Ok(visible.then_some(stored))
+}
+
 /// `translation` completed for display: the shared fields of `subtype` take `original`'s
 /// values, and the item's identity (the original's id and creation time) is kept; the
 /// title, published state, language, revision and per-language values are the
-/// translation's. No access decision: only [`completed`] calls it.
-fn complete(translation: &Entity, original: &Entity, subtype: &Subtype) -> Entity {
+/// translation's. No access decision: [`completed`] calls it after its own, and the cards
+/// module (`crate::cards`) after the card's.
+pub(crate) fn complete(translation: &Entity, original: &Entity, subtype: &Subtype) -> Entity {
     let mut shown = translation.clone();
     for field in subtype.fields.iter().filter(|field| !field.per_language) {
         match original.fields.get(field.name.as_str()) {
@@ -388,33 +408,15 @@ pub async fn shown(
     }
     let (code, settings) = wanted(ctx, language).await?;
     let written_in = original_language(original, &settings);
-    let mut translations: BTreeMap<String, Entity> = BTreeMap::new();
-    if settings.languages.len() > 1 && code != written_in {
-        for translation in translations_of(ctx, original).await? {
-            translations.insert(translation.langcode.clone(), translation);
-        }
-    }
-    for step in settings.chain(&code) {
-        if step == written_in {
-            break;
-        }
-        let Some(translation) = translations.get(&step) else {
-            continue;
-        };
-        if !settings
-            .language(&step)
-            .is_some_and(|language| language.enabled)
-        {
-            continue;
-        }
-        if ctx
-            .entity_access
-            .allows(principal, Operation::View, &Target::entity(translation))
-            .await?
-        {
-            let loaded = ctx.entities.get(translation.id).await?;
-            return completed(ctx, principal, translation, &loaded).await;
-        }
+    let mut versions = if settings.languages.len() > 1 && code != written_in {
+        viewable_versions(ctx, principal, std::slice::from_ref(original)).await?
+    } else {
+        BTreeMap::new()
+    };
+    let versions = versions.remove(&original.id).unwrap_or_default();
+    if let Some(translation) = pick(original, &code, &settings, &versions) {
+        let loaded = ctx.entities.get(translation.id).await?;
+        return completed(ctx, principal, translation, &loaded).await;
     }
     if ctx
         .entity_access
@@ -424,6 +426,55 @@ pub async fn shown(
         return Ok(Some(ctx.entities.get(original.id).await?));
     }
     Ok(None)
+}
+
+/// The translations of each of `originals` (stored items) that `principal` may view, by
+/// original and language: one decision for the whole set
+/// ([`crate::EntityAccess::viewable_translations`]), so showing a page of items costs the same
+/// whatever the number of languages (twenty-first review M3).
+pub async fn viewable_versions(
+    ctx: &AppContext,
+    principal: &Principal,
+    originals: &[Entity],
+) -> Result<BTreeMap<Uuid, BTreeMap<String, Entity>>> {
+    let mut out: BTreeMap<Uuid, BTreeMap<String, Entity>> = BTreeMap::new();
+    for translation in ctx
+        .entity_access
+        .viewable_translations(principal, originals)
+        .await?
+    {
+        if let Some(original) = translation.translation_of {
+            out.entry(original)
+                .or_default()
+                .insert(translation.language.clone(), translation);
+        }
+    }
+    Ok(out)
+}
+
+/// The translation of `original` [`shown`] picks in `code` among `versions` (its translations
+/// the visitor may view, by language): the first of the language's chain, enabled languages
+/// only, before the original's own language. `None`: the original is what is shown.
+fn pick<'a>(
+    original: &Entity,
+    code: &str,
+    settings: &LanguageSettings,
+    versions: &'a BTreeMap<String, Entity>,
+) -> Option<&'a Entity> {
+    let written_in = original_language(original, settings);
+    for step in settings.chain(code) {
+        if step == written_in {
+            break;
+        }
+        if let Some(translation) = versions.get(&step)
+            && settings
+                .language(&step)
+                .is_some_and(|language| language.enabled)
+        {
+            return Some(translation);
+        }
+    }
+    None
 }
 
 /// Translation `stored` (as stored) shown as its item to `principal`: `version` (its values to
@@ -502,16 +553,42 @@ pub async fn localize_in(
     items: Vec<Entity>,
     language: Option<&str>,
 ) -> Result<Vec<Entity>> {
-    let settings = ctx.languages.settings().await?;
-    if settings.languages.len() < 2 {
+    let (code, settings) = wanted(ctx, language).await?;
+    if settings.languages.len() < 2 || items.is_empty() {
         return Ok(items);
     }
+    // The page's stored rows and their viewable translations, each read once for the page.
+    let ids: Vec<Uuid> = items.iter().map(|item| item.id).collect();
+    let stored = ctx.entities.get_many_raw(&ids).await?;
+    let written_elsewhere: Vec<Entity> = stored
+        .iter()
+        .filter(|raw| original_language(raw, &settings) != code)
+        .cloned()
+        .collect();
+    let versions = viewable_versions(ctx, principal, &written_elsewhere).await?;
+    let none = BTreeMap::new();
     let mut out = Vec::with_capacity(items.len());
     for item in items {
-        let stored = ctx.entities.get_raw(item.id).await?;
-        match shown(ctx, principal, &stored, language).await? {
-            Some(version) if version.langcode != stored.langcode => out.push(version),
-            _ => out.push(item),
+        let chosen = stored
+            .iter()
+            .find(|raw| raw.id == item.id && !raw.is_translation())
+            .and_then(|raw| {
+                pick(
+                    raw,
+                    &code,
+                    &settings,
+                    versions.get(&raw.id).unwrap_or(&none),
+                )
+            });
+        let Some(translation) = chosen else {
+            // Shown as written: the item as listed.
+            out.push(item);
+            continue;
+        };
+        let loaded = ctx.entities.get(translation.id).await?;
+        match completed(ctx, principal, translation, &loaded).await? {
+            Some(version) => out.push(version),
+            None => out.push(item),
         }
     }
     Ok(out)
@@ -535,63 +612,80 @@ pub async fn slot_shown(
         Err(Error::NotFound(_)) => return Ok(false),
         Err(error) => return Err(error),
     };
-    let Some(translation) = translation_in(ctx, &original, code).await? else {
-        return Ok(false);
-    };
-    ctx.entity_access
-        .allows(principal, Operation::View, &Target::entity(&translation))
-        .await
+    Ok(visible_translation_in(ctx, principal, &original, code)
+        .await?
+        .is_some())
 }
 
-/// The path of item `id` in language `code` for `principal`, decoded and without the
-/// language's URL prefix: its alias in that language when `principal` may see that version
-/// ([`slot_shown`]), else its site-wide alias, else `/content/<id>`. **Every address of an item
-/// in a language is built here** (links, menus, the switcher, `hreflang`, the sitemap,
-/// redirects, a page's own path and pieces' conditions).
+/// The path of item `id` of `entity_type` (a type with public pages) in language `code` for
+/// `principal`, decoded and without the language's URL prefix: its alias in that language when
+/// `principal` may see that version ([`slot_shown`]), else its site-wide alias, else its
+/// internal path (`/content/<id>`, `/term/<id>`). **Every address of an item in a language is
+/// built here** (links, menus, the switcher, `hreflang`, the sitemap, redirects, a page's own
+/// path and pieces' conditions). A type without public pages has none: not found.
 pub async fn path_for(
     ctx: &AppContext,
     principal: &Principal,
+    entity_type: &str,
     id: Uuid,
     code: &str,
 ) -> Result<String> {
-    Ok(alias_for(ctx, principal, id, code)
-        .await?
-        .unwrap_or_else(|| format!("/content/{}", id.hyphenated())))
+    if let Some(alias) = alias_for(ctx, principal, entity_type, id, code).await? {
+        return Ok(alias);
+    }
+    ctx.paths
+        .internal_path(entity_type, id)
+        .ok_or_else(|| Error::not_found("page"))
 }
 
-/// The alias [`path_for`] answers, if the item has one `principal` may be shown.
+/// The alias [`path_for`] answers, if the item has one `principal` may be shown (and that
+/// names no title no longer public: `crate::paths::address_shown`).
 pub async fn alias_for(
     ctx: &AppContext,
     principal: &Principal,
+    entity_type: &str,
     id: Uuid,
     code: &str,
 ) -> Result<Option<String>> {
-    if code != corlith_paths::schema::NO_LANGUAGE
-        && let Some(alias) = ctx.paths.alias_of_in(id, code).await?
+    let none = corlith_paths::schema::NO_LANGUAGE;
+    if code != none
+        && let Some(alias) = ctx.paths.alias_record(entity_type, id, code).await?
         && slot_shown(ctx, principal, id, code).await?
+        && crate::paths::address_shown(ctx, entity_type, id, code, &alias.sources).await?
     {
-        return Ok(Some(alias));
+        return Ok(Some(alias.path));
     }
-    ctx.paths.alias_of(id).await
+    match ctx.paths.alias_record(entity_type, id, none).await? {
+        Some(alias)
+            if crate::paths::address_shown(ctx, entity_type, id, none, &alias.sources).await? =>
+        {
+            Ok(Some(alias.path))
+        }
+        _ => Ok(None),
+    }
 }
 
-/// The address of each of `ids` in language `code` for `principal`, as [`path_for`], spelled
-/// for a link (encoded) and without the language's prefix.
+/// The address of each of `ids` (items of `entity_type`) in language `code` for `principal`,
+/// as [`path_for`], spelled for a link (encoded) and without the language's prefix.
 pub async fn addresses_for(
     ctx: &AppContext,
     principal: &Principal,
+    entity_type: &str,
     ids: &[Uuid],
     code: &str,
 ) -> Result<std::collections::HashMap<Uuid, String>> {
-    let mut found = ctx.paths.addresses(ids).await?;
+    let mut found = crate::paths::addresses(ctx, entity_type, ids).await?;
     if code != corlith_paths::schema::NO_LANGUAGE {
         let translated = ctx
             .paths
             .store()
-            .aliases_of(crate::CONTENT, ids, code)
+            .aliases_with_sources(entity_type, ids, code)
             .await?;
-        for (id, path) in translated {
-            if slot_shown(ctx, principal, id, code).await? {
+        for (id, (path, sources)) in translated {
+            if found.contains_key(&id)
+                && slot_shown(ctx, principal, id, code).await?
+                && crate::paths::address_shown(ctx, entity_type, id, code, &sources).await?
+            {
                 found.insert(id, corlith_paths::encode(&path));
             }
         }
@@ -599,22 +693,23 @@ pub async fn addresses_for(
     Ok(found)
 }
 
-/// The address of item `id` in language `code` for `principal` ([`path_for`]), with the
-/// language's URL prefix — spelled for a link.
+/// The address of item `id` of `entity_type` in language `code` for `principal`
+/// ([`path_for`]), with the language's URL prefix — spelled for a link.
 pub async fn address(
     ctx: &AppContext,
     principal: &Principal,
+    entity_type: &str,
     id: Uuid,
     code: &str,
 ) -> Result<String> {
     let settings = ctx.languages.settings().await?;
-    let path = corlith_paths::encode(&path_for(ctx, principal, id, code).await?);
+    let path = corlith_paths::encode(&path_for(ctx, principal, entity_type, id, code).await?);
     Ok(settings.localized_path(code, &path))
 }
 
-/// `/content/<id>` of a translation row: the address of its item in its language, when
-/// `principal` may view the translation (anything else answers as the item's page would:
-/// not found). `None` when `id` is not a translation.
+/// The internal path of a translation row (`/content/<id>`, `/term/<id>`): the address of its
+/// item in its language, when `principal` may view the translation (anything else answers as
+/// the item's page would: not found). `None` when `id` is not a translation.
 pub async fn translation_page(
     ctx: &AppContext,
     principal: &Principal,
@@ -632,10 +727,16 @@ pub async fn translation_page(
         .authorize(principal, Operation::View, &Target::entity(&stored))
         .await?;
     Ok(Some(
-        address(ctx, principal, original, &stored.langcode).await?,
+        address(
+            ctx,
+            principal,
+            stored.entity_type.as_str(),
+            original,
+            &stored.language,
+        )
+        .await?,
     ))
 }
-
 /// What the translation overview shows of one language.
 #[derive(Debug, Clone, Serialize)]
 pub struct LanguageRow {
@@ -656,7 +757,7 @@ pub struct TranslationRow {
     pub id: Uuid,
     pub title: String,
     pub published: bool,
-    pub source_langcode: Option<String>,
+    pub source_language: Option<String>,
     pub outdated: bool,
     pub can_edit: bool,
     pub can_delete: bool,
@@ -683,7 +784,7 @@ pub async fn overview(
     let mut translations: BTreeMap<String, Entity> = translations_of(ctx, &original)
         .await?
         .into_iter()
-        .map(|translation| (translation.langcode.clone(), translation))
+        .map(|translation| (translation.language.clone(), translation))
         .collect();
     let states: BTreeMap<Uuid, TranslationState> = states(&ctx.db, original.id)
         .await?
@@ -718,7 +819,7 @@ pub async fn overview(
                     id: translation.id,
                     title: translation.title.clone(),
                     published: translation.status,
-                    source_langcode: state.map(|state| state.source_langcode.clone()),
+                    source_language: state.map(|state| state.source_language.clone()),
                     outdated: state.is_some_and(|state| state.outdated),
                     can_edit: ctx
                         .entity_access
@@ -773,13 +874,30 @@ pub async fn add(
             msg!("kernel-language-is-original"),
         ));
     }
+    // Who may add is decided first, on the original alone: nothing below — the source, the
+    // slot — is looked at for a principal who may not (twenty-first review M1, M2).
+    ctx.entity_access
+        .authorize_translation(principal, &original, code)
+        .await?;
     // Translated from the original's language or from one the item has a translation in
-    // (thirteenth review D21): checked before anything is written.
+    // that the principal may view (thirteenth review D21; one it may not view is no source:
+    // twenty-first review M2): checked before anything is written.
     let source = source.unwrap_or(&written_in).to_owned();
     if source != written_in
-        && (source == code || translation_in(ctx, &original, &source).await?.is_none())
+        && (source == code
+            || visible_translation_in(ctx, principal, &original, &source)
+                .await?
+                .is_none())
     {
         return Err(Error::invalid("source", msg!("kernel-language-bad-source")));
+    }
+    // A translation already there (one the principal may not view, for the web API's `PUT`):
+    // one answer, whatever it is (published, unpublished, in review) — the language is taken.
+    if translation_in(ctx, &original, code).await?.is_some() {
+        return Err(Error::invalid(
+            "language",
+            msg!("kernel-language-translation-taken"),
+        ));
     }
     let created = ctx
         .entity_access
@@ -838,16 +956,16 @@ pub async fn save_moving(
         .find(|state| state.translation_id == id);
     let source = previous.as_ref().map_or_else(
         || original_language(&original, &settings),
-        |state| state.source_langcode.clone(),
+        |state| state.source_language.clone(),
     );
     let outdated = keep_outdated && previous.is_some_and(|state| state.outdated);
     record(&ctx.db, &saved, &source, original.revision_id, outdated).await?;
     Ok(saved)
 }
 
-/// The machine name of `entity_type` (for queries).
-pub fn type_name(entity_type: &str) -> Result<MachineName> {
-    MachineName::new(entity_type)
+/// The identifier of `entity_type` (for queries).
+pub fn type_name(entity_type: &str) -> Result<Identifier> {
+    Identifier::new(entity_type)
 }
 
 #[cfg(test)]
@@ -856,11 +974,11 @@ mod tests {
     use corlith_entity::FieldDefinition;
     use serde_json::json;
 
-    fn name(text: &str) -> MachineName {
-        MachineName::new(text).expect("valid")
+    fn name(text: &str) -> Identifier {
+        Identifier::new(text).expect("valid")
     }
 
-    fn entity(id: Uuid, langcode: &str, fields: Value) -> Entity {
+    fn entity(id: Uuid, language: &str, fields: Value) -> Entity {
         let Value::Object(fields) = fields else {
             panic!("an object")
         };
@@ -868,10 +986,10 @@ mod tests {
             id,
             entity_type: name("content"),
             subtype: name("article"),
-            title: format!("title {langcode}"),
+            title: format!("title {language}"),
             status: true,
             owner_id: None,
-            langcode: langcode.into(),
+            language: language.into(),
             fields,
             revision_id: Uuid::now_v7(),
             created_at: chrono::Utc::now(),
@@ -905,7 +1023,7 @@ mod tests {
         let shown = complete(&translation, &original, &subtype());
         assert_eq!(shown.id, original.id);
         assert_eq!(shown.translation_of, None);
-        assert_eq!(shown.langcode, "fr");
+        assert_eq!(shown.language, "fr");
         assert_eq!(shown.title, "title fr");
         assert_eq!(shown.revision_id, translation.revision_id);
         // Per-language from the translation; shared from the original (a stray shared value

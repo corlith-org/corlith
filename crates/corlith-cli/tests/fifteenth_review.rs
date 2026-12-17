@@ -5,7 +5,7 @@
 use clap::Parser;
 use corlith_auth::NewUser;
 use corlith_cli::{Cli, Environment, Io};
-use corlith_core::{Error, MachineName, Result, Settings};
+use corlith_core::{Error, Identifier, Result, Settings};
 use corlith_db::Db;
 use corlith_kernel::governance::{self, AuditQuery, audit_log};
 
@@ -80,7 +80,7 @@ async fn the_operator_issues_an_enrolment_code_and_replaces_an_unreadable_key(db
 
     // A damaged key: refused until the operator replaces it, and only with --yes.
     ctx.kv
-        .namespace(MachineName::new("auth").expect("namespace"))
+        .namespace(Identifier::new("auth").expect("namespace"))
         .set("two_step_key", &serde_json::json!("damaged"))
         .await
         .expect("damaged");

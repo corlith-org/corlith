@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use async_trait::async_trait;
 use common::{Fixture, caps, id, manifest, minimal, package, test_limits, wasm};
 use corlith_core::hooks::HookOutcome;
-use corlith_core::{Error, MachineName, Result};
+use corlith_core::{Error, Identifier, Result};
 use corlith_plugin::capability::HostName;
 use corlith_plugin::hook_policy::Effect;
 use corlith_plugin::testing::MemoryHost;
@@ -42,25 +42,25 @@ struct ClockedHost {
 
 #[async_trait]
 impl Host for ClockedHost {
-    async fn log(&self, plugin: &MachineName, level: LogLevel, message: &str) {
+    async fn log(&self, plugin: &Identifier, level: LogLevel, message: &str) {
         self.inner.log(plugin, level, message).await;
     }
-    async fn kv_get(&self, plugin: &MachineName, key: &str) -> Result<Option<String>> {
+    async fn kv_get(&self, plugin: &Identifier, key: &str) -> Result<Option<String>> {
         self.inner.kv_get(plugin, key).await
     }
-    async fn kv_set(&self, plugin: &MachineName, key: &str, value: &str) -> Result<()> {
+    async fn kv_set(&self, plugin: &Identifier, key: &str, value: &str) -> Result<()> {
         if !self.pause.is_zero() {
             tokio::time::sleep(self.pause).await;
         }
         self.clock.advance(self.cost);
         self.inner.kv_set(plugin, key, value).await
     }
-    async fn kv_delete(&self, plugin: &MachineName, key: &str) -> Result<()> {
+    async fn kv_delete(&self, plugin: &Identifier, key: &str) -> Result<()> {
         self.inner.kv_delete(plugin, key).await
     }
     async fn kv_list(
         &self,
-        plugin: &MachineName,
+        plugin: &Identifier,
         prefix: &str,
         limit: usize,
     ) -> Result<Vec<String>> {
@@ -68,37 +68,37 @@ impl Host for ClockedHost {
     }
     async fn entity_get(
         &self,
-        plugin: &MachineName,
-        entity_type: &MachineName,
+        plugin: &Identifier,
+        entity_type: &Identifier,
         id: &str,
     ) -> Result<Option<Value>> {
         self.inner.entity_get(plugin, entity_type, id).await
     }
     async fn entity_query(
         &self,
-        plugin: &MachineName,
-        entity_type: &MachineName,
+        plugin: &Identifier,
+        entity_type: &Identifier,
         query: Value,
     ) -> Result<Value> {
         self.inner.entity_query(plugin, entity_type, query).await
     }
     async fn entity_save(
         &self,
-        plugin: &MachineName,
-        entity_type: &MachineName,
+        plugin: &Identifier,
+        entity_type: &Identifier,
         entity: Value,
     ) -> Result<Value> {
         self.inner.entity_save(plugin, entity_type, entity).await
     }
     async fn entity_delete(
         &self,
-        plugin: &MachineName,
-        entity_type: &MachineName,
+        plugin: &Identifier,
+        entity_type: &Identifier,
         id: &str,
     ) -> Result<()> {
         self.inner.entity_delete(plugin, entity_type, id).await
     }
-    async fn config_get(&self, plugin: &MachineName, key: &str) -> Result<Option<Value>> {
+    async fn config_get(&self, plugin: &Identifier, key: &str) -> Result<Option<Value>> {
         self.inner.config_get(plugin, key).await
     }
     async fn resolve(&self, host: &HostName) -> Result<Vec<IpAddr>> {
@@ -106,7 +106,7 @@ impl Host for ClockedHost {
     }
     async fn http_fetch(
         &self,
-        plugin: &MachineName,
+        plugin: &Identifier,
         request: OutboundRequest,
     ) -> Result<OutboundResponse> {
         self.inner.http_fetch(plugin, request).await

@@ -197,6 +197,10 @@ impl GovernanceLock {
             ActorKind::System => (None, "system".to_owned()),
             ActorKind::TokenHolder => (None, "self-service".to_owned()),
         };
+        self.actions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(action.to_owned());
         let actor_kind = match actor.kind {
             ActorKind::User(_) => "user",
             ActorKind::Anonymous => "anonymous",

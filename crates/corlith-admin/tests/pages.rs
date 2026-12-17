@@ -296,7 +296,7 @@ async fn assistant_drafts_with_the_injected_provider(db: Db) {
     )
     .await;
     let errors = errors_after(&mut client, &response, referer).await;
-    assert_eq!(errors, json!({ "plugin_id": "must be a machine name" }));
+    assert_eq!(errors, json!({ "plugin_id": "must be a key" }));
 
     let response = send(
         &mut client,

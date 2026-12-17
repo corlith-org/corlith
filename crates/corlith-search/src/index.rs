@@ -43,7 +43,7 @@ const TERM_BATCH: usize = 200;
 #[derive(Debug, Clone, Copy)]
 pub struct Scope<'a> {
     pub entity_type: &'a str,
-    pub langcodes: Option<&'a [String]>,
+    pub languages: Option<&'a [String]>,
     pub open: &'a [String],
     pub title_only: &'a [String],
 }
@@ -313,7 +313,7 @@ async fn write_document(tx: &mut Tx, document: &Document, seq: Option<i64>) -> R
         "item_id",
         "entity_type",
         "subtype",
-        "langcode",
+        "language",
         "revision_id",
         "source_revision",
         "fields",
@@ -333,7 +333,7 @@ async fn write_document(tx: &mut Tx, document: &Document, seq: Option<i64>) -> R
                 document.item_id.into(),
                 document.entity_type.as_str().into(),
                 document.subtype.as_str().into(),
-                document.langcode.as_str().into(),
+                document.language.as_str().into(),
                 document.revision_id.into(),
                 document.source_revision.into(),
                 document.fields.as_str().into(),
@@ -373,8 +373,8 @@ fn select_documents(scope: &Scope<'_>, open: Expr, title: Expr) -> SelectStateme
         .from(DOCUMENTS)
         .and_where(Expr::col("entity_type").eq(scope.entity_type))
         .to_owned();
-    if let Some(langcodes) = scope.langcodes {
-        select.and_where(Expr::col("langcode").is_in(langcodes.iter().map(String::as_str)));
+    if let Some(languages) = scope.languages {
+        select.and_where(Expr::col("language").is_in(languages.iter().map(String::as_str)));
     }
     let subtypes = |names: &[String]| -> Expr {
         if names.is_empty() {
@@ -672,12 +672,12 @@ mod tests {
             terms.as_slice(),
             ["drop", "table", "search", "documents", "near"]
         );
-        let langcodes = vec!["en".to_owned()];
+        let languages = vec!["en".to_owned()];
         let open = vec!["article".to_owned()];
         let title_only = vec!["page".to_owned()];
         let scope = Scope {
             entity_type: "content",
-            langcodes: Some(&langcodes),
+            languages: Some(&languages),
             open: &open,
             title_only: &title_only,
         };

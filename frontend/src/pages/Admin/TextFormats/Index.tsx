@@ -27,7 +27,7 @@ export default function TextFormatsIndex({ formats }: TextFormatsIndexProps) {
             rowHeader: true,
             render: (row) => <Link href={textFormatUrl(row.name)}>{row.label}</Link>,
           },
-          { key: "name", header: t("admin-formats-machine-name"), render: (row) => <code>{row.name}</code> },
+          { key: "name", header: t("admin-formats-key"), render: (row) => <code>{row.name}</code> },
           {
             key: "keeps",
             header: t("admin-formats-keeps"),

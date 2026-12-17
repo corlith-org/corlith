@@ -2,16 +2,17 @@
 //! menus and page metadata"): the props of `Admin/Content/Form`, and the checks and writes of
 //! its `path`, `meta` and `menu` keys around the item's own save.
 
-use corlith_core::{MachineName, Message, Result};
+use corlith_core::{Identifier, Message, Result};
 use corlith_entity::Entity;
 use corlith_kernel::paths::{self, FormPaths, MENUS_ADMINISTER};
-use corlith_kernel::{AppContext, CONTENT, Input, Principal};
+use corlith_kernel::{AppContext, Input, Principal};
 use corlith_paths::NO_LANGUAGE;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
 /// The props `path`, `meta`, `menus` and `menu_link` of the form for an item of
-/// `entity_type` and `subtype` (`id` when editing). Other entity types get `null`s.
+/// `entity_type` and `subtype` (`id` when editing): items of the types with public pages
+/// (content items, terms). Other entity types get `null`s.
 pub async fn props(
     ctx: &AppContext,
     principal: &Principal,
@@ -19,7 +20,7 @@ pub async fn props(
     subtype: &str,
     id: Option<Uuid>,
 ) -> Result<Vec<(&'static str, Value)>> {
-    if entity_type != CONTENT {
+    if !ctx.paths.routed().contains(entity_type) {
         return Ok(["path", "meta", "menus", "menu_link"]
             .into_iter()
             .map(|key| (key, Value::Null))
@@ -34,13 +35,13 @@ pub async fn props(
         Some(entity) if entity.is_translation() => {
             ctx.paths
                 .store()
-                .alias_of(CONTENT, entity.item_id(), &entity.langcode)
+                .alias_of(entity_type, entity.item_id(), &entity.language)
                 .await?
         }
         Some(entity) => {
             ctx.paths
                 .store()
-                .alias_of(CONTENT, entity.id, NO_LANGUAGE)
+                .alias_of(entity_type, entity.id, NO_LANGUAGE)
                 .await?
         }
         None => None,
@@ -51,7 +52,7 @@ pub async fn props(
     }
     let pattern = ctx
         .paths
-        .patterns(CONTENT, subtype)
+        .patterns(entity_type, subtype)
         .await?
         .map(|patterns| patterns.alias.as_str().to_owned())
         .unwrap_or_default();
@@ -129,7 +130,7 @@ pub async fn check(
     kind: &str,
     input: &Input,
 ) -> Result<FormPaths> {
-    match MachineName::new(kind) {
+    match Identifier::new(kind) {
         Ok(entity_type) => paths::parse_form(ctx, principal, &entity_type, input).await,
         Err(_) => Ok(FormPaths::default()),
     }

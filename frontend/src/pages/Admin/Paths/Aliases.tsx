@@ -41,10 +41,24 @@ function useProgressPolling(regenerate: RegenerateStatus | null) {
   }, [active]);
 }
 
+/** The value of one subtype in the regeneration's choice: `<entity type>:<subtype>`. */
+export function scopeValue(subtype: { entity_type: string; name: string }): string {
+  return `${subtype.entity_type}:${subtype.name}`;
+}
+
+/** The regeneration's request for a choice (`""`: everything). */
+export function scopePayload(value: string): { entity_type: string; subtype: string } {
+  const at = value.indexOf(":");
+  return at < 0 ? { entity_type: "", subtype: "" } : { entity_type: value.slice(0, at), subtype: value.slice(at + 1) };
+}
+
 function Progress({ regenerate, subtypes }: { regenerate: RegenerateStatus; subtypes: PathsAliasesProps["subtypes"] }) {
   const t = useT();
+  const entityType = regenerate.entity_type ?? "content";
   const scope =
-    regenerate.subtype === null ? t("admin-paths-all-types") : (subtypes.find((subtype) => subtype.name === regenerate.subtype)?.label ?? regenerate.subtype);
+    regenerate.subtype === null
+      ? t("admin-paths-all-types")
+      : (subtypes.find((subtype) => subtype.entity_type === entityType && subtype.name === regenerate.subtype)?.label ?? regenerate.subtype);
   return (
     <section className="card" aria-labelledby="regenerate-progress-title">
       <h3 id="regenerate-progress-title">{t("admin-paths-regeneration", { scope })}</h3>
@@ -60,6 +74,7 @@ function Progress({ regenerate, subtypes }: { regenerate: RegenerateStatus; subt
 function RegenerateForm({ subtypes, busy }: { subtypes: PathsAliasesProps["subtypes"]; busy: boolean }) {
   const t = useT();
   const form = useAppForm<{ subtype: string }>({ subtype: "" });
+  form.transform((data) => scopePayload(data.subtype));
   const onSubmit = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
     form.submit("post", PATHS_REGENERATE_URL);
@@ -80,7 +95,10 @@ function RegenerateForm({ subtypes, busy }: { subtypes: PathsAliasesProps["subty
               form.set("subtype", subtype);
             }}
             placeholder={t("admin-paths-all-types-option")}
-            options={subtypes.map((subtype) => ({ value: subtype.name, label: subtype.label }))}
+            options={subtypes.map((subtype) => ({
+              value: scopeValue(subtype),
+              label: subtype.entity_type === "term" ? t("admin-paths-term-set-option", { label: subtype.label }) : subtype.label,
+            }))}
           />
         )}
       </Field>

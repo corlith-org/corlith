@@ -26,7 +26,7 @@ async fn role(ctx: &AppContext, name: &str, permissions: &[&str]) {
     let new = NewRole {
         name: name.to_owned(),
         label: name.to_owned(),
-        weight: 0,
+        position: 0,
         is_admin: false,
     };
     governance::create_role(ctx, &Actor::operator(), new)

@@ -348,15 +348,15 @@ pub fn apply_form(offer: &FormOffer, reply: &Value) -> Result<FormOffer> {
 
 #[cfg(test)]
 mod tests {
-    use corlith_core::MachineName;
+    use corlith_core::Identifier;
     use serde_json::json;
     use uuid::Uuid;
 
     use super::*;
     use crate::tree::{Node, RenderTree};
 
-    fn name(text: &str) -> MachineName {
-        MachineName::new(text).expect("name")
+    fn name(text: &str) -> Identifier {
+        Identifier::new(text).expect("name")
     }
 
     fn field(name: &str, text: &str) -> FieldItem {

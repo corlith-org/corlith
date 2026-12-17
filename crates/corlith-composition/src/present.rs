@@ -13,9 +13,9 @@ use crate::{COMPOSITION, INPUT, PRESENTER};
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PresenterSettings {
-    /// The image style images are shown in (one of the site's; none: the original).
+    /// The image rendition images are shown in (one of the site's; none: the original).
     #[serde(default)]
-    image_style: Option<String>,
+    image_rendition: Option<String>,
 }
 
 /// Shows a composition as a [`Node::Composition`]: every part as its fixed kind, runs as text,
@@ -39,9 +39,9 @@ impl Presenter for CompositionPresenter {
         match parse::<PresenterSettings>(settings) {
             Err(problem) => vec![problem],
             Ok(PresenterSettings {
-                image_style: Some(style),
-            }) if !context.image_styles.contains(&style) => {
-                vec![msg!("composition-no-image-style", style = style).into()]
+                image_rendition: Some(rendition),
+            }) if !context.image_renditions.contains(&rendition) => {
+                vec![msg!("composition-no-image-rendition", rendition = rendition).into()]
             }
             Ok(_) => Vec::new(),
         }
@@ -50,7 +50,7 @@ impl Presenter for CompositionPresenter {
         let settings: PresenterSettings = parse(settings).unwrap_or_default();
         Composition::from_value(value.value)
             .map(|composition| Node::Composition {
-                parts: shown(&composition.parts, settings.image_style.as_deref()),
+                parts: shown(&composition.parts, settings.image_rendition.as_deref()),
             })
             .into_iter()
             .collect()
@@ -72,7 +72,7 @@ fn runs(runs: &[Run]) -> Vec<Run> {
         .collect()
 }
 
-fn shown(parts: &[Part], style: Option<&str>) -> Vec<ShownPart> {
+fn shown(parts: &[Part], rendition: Option<&str>) -> Vec<ShownPart> {
     parts
         .iter()
         .map(|part| match part {
@@ -99,7 +99,7 @@ fn shown(parts: &[Part], style: Option<&str>) -> Vec<ShownPart> {
             } => ShownPart::Media {
                 node: Node::Image {
                     file: *file,
-                    style: style.map(str::to_owned),
+                    rendition: rendition.map(str::to_owned),
                     alt: alt.clone(),
                     title: None,
                 },
@@ -129,12 +129,12 @@ fn shown(parts: &[Part], style: Option<&str>) -> Vec<ShownPart> {
             Part::Columns { columns, .. } => ShownPart::Columns {
                 columns: columns
                     .iter()
-                    .map(|column| shown(&column.parts, style))
+                    .map(|column| shown(&column.parts, rendition))
                     .collect(),
             },
             Part::Group { label, parts, .. } => ShownPart::Group {
                 label: label.clone(),
-                parts: shown(parts, style),
+                parts: shown(parts, rendition),
             },
         })
         .collect()
@@ -169,7 +169,7 @@ impl Input for ComposerInput {
 
 #[cfg(test)]
 mod tests {
-    use corlith_core::MachineName;
+    use corlith_core::Identifier;
     use corlith_display::Registry;
     use corlith_entity::FieldDefinition;
     use serde_json::json;
@@ -187,9 +187,9 @@ mod tests {
             .register_input(std::sync::Arc::new(ComposerInput))
             .expect("registers");
         let field = FieldDefinition::new(
-            MachineName::new("body").expect("name"),
+            Identifier::new("body").expect("name"),
             "Body",
-            MachineName::new("composition").expect("name"),
+            Identifier::new("composition").expect("name"),
         );
         assert_eq!(
             registry
@@ -218,7 +218,7 @@ mod tests {
                 value: &value,
                 index: 0,
             },
-            &json!({ "image_style": "large" }),
+            &json!({ "image_rendition": "large" }),
         );
         let [Node::Composition { parts }] = &nodes[..] else {
             panic!("one composition node: {nodes:?}")
@@ -231,18 +231,18 @@ mod tests {
             !json.contains("safe_html") && !json.contains("\"markup\""),
             "{json}"
         );
-        assert!(json.contains("\"style\":\"large\""));
+        assert!(json.contains("\"rendition\":\"large\""));
         let context = SettingsContext {
-            image_styles: ["large".to_owned()].into_iter().collect(),
+            image_renditions: ["large".to_owned()].into_iter().collect(),
         };
         assert!(
             CompositionPresenter
-                .validate_settings(&json!({ "image_style": "large" }), &context)
+                .validate_settings(&json!({ "image_rendition": "large" }), &context)
                 .is_empty()
         );
         assert!(
             !CompositionPresenter
-                .validate_settings(&json!({ "image_style": "huge" }), &context)
+                .validate_settings(&json!({ "image_rendition": "huge" }), &context)
                 .is_empty()
         );
         assert!(
@@ -275,9 +275,9 @@ mod tests {
             { "text": "x", "link": "javascript:alert(1)" }
         ] }] });
         let field = FieldDefinition::new(
-            MachineName::new("body").expect("name"),
+            Identifier::new("body").expect("name"),
             "Body",
-            MachineName::new("composition").expect("name"),
+            Identifier::new("composition").expect("name"),
         );
         let nodes = CompositionPresenter.present(
             Presented {

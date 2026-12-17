@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use corlith_core::{
-    Error, MachineName, Permission, PermissionRegistry, Result, ValidationErrors, msg,
+    Error, Identifier, Permission, PermissionRegistry, Result, ValidationErrors, msg,
 };
 use corlith_db::sea_query::{Expr, ExprTrait, Order, Query, SelectStatement};
 use corlith_db::{Db, insert_ignore};
@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use crate::db::{UniqueField, built, map_unique};
 
 /// Columns selected into a [`Role`].
-const ROLE_COLUMNS: [&str; 5] = ["name", "label", "weight", "is_admin", "locked"];
+const ROLE_COLUMNS: [&str; 5] = ["name", "label", "position", "is_admin", "locked"];
 
 fn select_roles() -> SelectStatement {
     Query::select()
@@ -29,7 +29,7 @@ const LABEL_MAX_LEN: usize = 128;
 pub struct Role {
     pub name: String,
     pub label: String,
-    pub weight: i32,
+    pub position: i32,
     pub is_admin: bool,
     /// Built-in: cannot be deleted and `is_admin` cannot change.
     pub locked: bool,
@@ -38,10 +38,10 @@ pub struct Role {
 /// Input for [`RoleService::create`].
 #[derive(Debug, Clone, Default)]
 pub struct NewRole {
-    /// A [`MachineName`].
+    /// An [`Identifier`].
     pub name: String,
     pub label: String,
-    pub weight: i32,
+    pub position: i32,
     pub is_admin: bool,
 }
 
@@ -49,14 +49,14 @@ pub struct NewRole {
 #[derive(Debug, Clone, Default)]
 pub struct RoleUpdate {
     pub label: Option<String>,
-    pub weight: Option<i32>,
+    pub position: Option<i32>,
     pub is_admin: Option<bool>,
 }
 
 /// Everything the admin permissions screen needs.
 #[derive(Debug, Clone, Serialize)]
 pub struct PermissionMatrix {
-    /// Ordered by weight, then name.
+    /// Ordered by position, then name.
     pub roles: Vec<Role>,
     /// Every declared permission, ordered by id.
     pub permissions: Vec<Permission>,
@@ -111,12 +111,12 @@ impl RoleService {
         Ok(self)
     }
 
-    /// All roles, ordered by weight then name.
+    /// All roles, ordered by position then name.
     pub async fn list(&self) -> Result<Vec<Role>> {
         self.db
             .fetch_all(
                 &select_roles()
-                    .order_by("weight", Order::Asc)
+                    .order_by("position", Order::Asc)
                     .order_by("name", Order::Asc)
                     .to_owned(),
             )
@@ -138,7 +138,7 @@ impl RoleService {
         gate.admitted_by(self.mint.as_ref())?;
         let label = new.label.trim();
         let mut errors = ValidationErrors::new();
-        if MachineName::new(new.name.as_str()).is_err() {
+        if Identifier::new(new.name.as_str()).is_err() {
             errors.add("name", msg!("auth-role-name-invalid"));
         }
         check_label(&mut errors, label);
@@ -148,11 +148,11 @@ impl RoleService {
             .execute(
                 &Query::insert()
                     .into_table("roles")
-                    .columns(["name", "label", "weight", "is_admin"])
+                    .columns(["name", "label", "position", "is_admin"])
                     .values([
                         new.name.as_str().into(),
                         label.into(),
-                        new.weight.into(),
+                        new.position.into(),
                         new.is_admin.into(),
                     ])
                     .map_err(built)?
@@ -172,7 +172,7 @@ impl RoleService {
         self.get(&new.name).await
     }
 
-    /// Change label, weight or the admin flag. Making a role admin drops its explicit
+    /// Change label, position or the admin flag. Making a role admin drops its explicit
     /// grants (they become implicit). Built-in roles keep their admin flag.
     pub async fn update(
         &self,
@@ -203,14 +203,14 @@ impl RoleService {
         if let Some(label) = label {
             statement.value("label", label);
         }
-        if let Some(weight) = update.weight {
-            statement.value("weight", weight);
+        if let Some(position) = update.position {
+            statement.value("position", position);
         }
         if let Some(is_admin) = update.is_admin {
             statement.value("is_admin", is_admin);
         }
         let mut tx = self.db.begin_write().await?;
-        if label.is_some() || update.weight.is_some() || update.is_admin.is_some() {
+        if label.is_some() || update.position.is_some() || update.is_admin.is_some() {
             tx.execute(&statement).await?;
         }
         let updated: Role = tx
@@ -459,7 +459,7 @@ mod tests {
         Role {
             name: name.into(),
             label: name.into(),
-            weight: 0,
+            position: 0,
             is_admin,
             locked: false,
         }

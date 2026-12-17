@@ -32,9 +32,18 @@
 //!    strict (`corlith_api::body`).
 //! 7. The operation. Responses are `Cache-Control: no-store` (the description excepted),
 //!    `Vary: Authorization, Cookie, Origin`.
+//!
+//! Before step 3 the request's **language** is decided ([`language`]: the `language`
+//! parameter, then the URL's language, then `Accept-Language`, then the site language), and
+//! everything after it runs in that language: items are shown in their version for it
+//! (`crate::language::translation`), messages are written in it (the error codes never
+//! change), and the response names it in `Content-Language` (with `Vary: Accept-Language`
+//! when the header was consulted).
 
 mod auth;
 mod handlers;
+mod language;
+mod translations;
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -44,8 +53,8 @@ use axum::body::Body;
 use axum::extract::{Request, State};
 use axum::http::header::{
     ACCESS_CONTROL_ALLOW_HEADERS, ACCESS_CONTROL_ALLOW_METHODS, ACCESS_CONTROL_ALLOW_ORIGIN,
-    ACCESS_CONTROL_EXPOSE_HEADERS, ACCESS_CONTROL_MAX_AGE, CACHE_CONTROL, ORIGIN, RETRY_AFTER,
-    VARY, WWW_AUTHENTICATE,
+    ACCESS_CONTROL_EXPOSE_HEADERS, ACCESS_CONTROL_MAX_AGE, CACHE_CONTROL, CONTENT_LANGUAGE, ORIGIN,
+    RETRY_AFTER, VARY, WWW_AUTHENTICATE,
 };
 use axum::http::{HeaderValue, Method, StatusCode};
 use axum::middleware::Next;
@@ -198,6 +207,7 @@ fn method_filter(method: operations::Method) -> MethodFilter {
     match method {
         operations::Method::Get => MethodFilter::GET,
         operations::Method::Post => MethodFilter::POST,
+        operations::Method::Put => MethodFilter::PUT,
         operations::Method::Patch => MethodFilter::PATCH,
         operations::Method::Delete => MethodFilter::DELETE,
     }
@@ -271,7 +281,7 @@ where
 }
 
 /// Steps 1–5 of the module documentation, then the operation, then the response headers.
-async fn gate(State(state): State<ApiState>, request: Request, next: Next) -> Response {
+async fn gate(State(state): State<ApiState>, mut request: Request, next: Next) -> Response {
     if !state.settings().enabled {
         return error_response(&ApiError::new(Code::ApiDisabled));
     }
@@ -286,16 +296,45 @@ async fn gate(State(state): State<ApiState>, request: Request, next: Next) -> Re
     if request.method() == Method::OPTIONS {
         return preflight(allowed_origin.as_deref());
     }
+    let settings = match state.ctx.languages.settings().await {
+        Ok(settings) => settings,
+        Err(error) => {
+            tracing::warn!(%error, "could not read the languages; the API answers in the site defaults");
+            crate::language::LanguageSettings::default()
+        }
+    };
+    let resolved = request
+        .extensions()
+        .get::<crate::language::RequestLanguage>()
+        .cloned()
+        .unwrap_or_else(|| crate::language::RequestLanguage::default_of(&settings));
+    let (decided, refused) =
+        language::decide(&settings, request.uri(), request.headers(), &resolved);
+    if let Some(error) = refused {
+        let mut response =
+            crate::language::interface::within(&state.ctx, decided.language.clone(), async {
+                error_response(&error)
+            })
+            .await;
+        finish(&mut response, allowed_origin.as_deref(), Some(&decided));
+        return response;
+    }
+    request.extensions_mut().insert(decided.language.document());
+    request.extensions_mut().insert(decided.language.clone());
     let client = ClientKey::from(crate::client::request_client_ip(
         &state.ctx,
         request.extensions(),
         request.headers(),
     ));
-    let mut response = match admit(&state, client, request, next).await {
-        Ok(response) => response,
-        Err(error) => error_response(&error),
-    };
-    finish(&mut response, allowed_origin.as_deref());
+    let mut response =
+        crate::language::interface::within(&state.ctx, decided.language.clone(), async {
+            match admit(&state, client, request, next).await {
+                Ok(response) => response,
+                Err(error) => error_response(&error),
+            }
+        })
+        .await;
+    finish(&mut response, allowed_origin.as_deref(), Some(&decided));
     response
 }
 
@@ -346,20 +385,39 @@ fn preflight(allowed_origin: Option<&str>) -> Response {
             HeaderValue::from_static(cors::MAX_AGE),
         );
     }
-    finish(&mut response, None);
+    finish(&mut response, None, None);
     response
 }
 
-/// The headers every API response carries.
-fn finish(response: &mut Response<Body>, allowed_origin: Option<&str>) {
+/// The headers every API response carries: no caching, what it varies by, its language (once
+/// decided) and, for a listed origin, CORS.
+fn finish(
+    response: &mut Response<Body>,
+    allowed_origin: Option<&str>,
+    language: Option<&language::Decided>,
+) {
     let headers = response.headers_mut();
     if !headers.contains_key(CACHE_CONTROL) {
         headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
     }
+    let by_header = language.is_some_and(|decided| decided.by_header);
     headers.insert(
         VARY,
-        HeaderValue::from_static("Authorization, Cookie, Origin"),
+        HeaderValue::from_static(if by_header {
+            "Authorization, Cookie, Origin, Accept-Language"
+        } else {
+            "Authorization, Cookie, Origin"
+        }),
     );
+    // The request's language, unless the operation named the languages of what it shows
+    // (`handlers::served_in`: an item shown in a fallback or as written). A configured code
+    // (checked when the languages were saved), so always a header value.
+    if let Some(decided) = language
+        && !headers.contains_key(CONTENT_LANGUAGE)
+        && let Ok(value) = HeaderValue::from_str(&decided.language.code)
+    {
+        headers.insert(CONTENT_LANGUAGE, value);
+    }
     if let Some(origin) = allowed_origin
         && let Ok(value) = HeaderValue::from_str(origin)
     {

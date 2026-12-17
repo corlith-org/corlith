@@ -6,7 +6,7 @@ import { TextInput } from "../../../components/inputs";
 import { PageHeader } from "../../../components/PageHeader";
 import { TranslateLink } from "../../../components/TranslateLink";
 import { useAppForm } from "../../../hooks/useAppForm";
-import { formatBytes, MACHINE_NAME_PATTERN, tooLargeMessage } from "../../../lib/format";
+import { formatBytes, KEY_PATTERN, tooLargeMessage } from "../../../lib/format";
 import { CONFIG_EXPORT_URL, CONFIG_IMPORT_PREVIEW_URL, CONFIG_IMPORT_URL, CONFIG_URL } from "../../../lib/routes";
 import type { ConfigPayload, ConfigProps, ImportPreview } from "../../../types/contract";
 import { useT } from "../../../hooks/useMessages";
@@ -41,7 +41,7 @@ function SiteForm({ site }: { site: ConfigProps["site_settings"] }) {
           <TextInput
             {...control}
             className="input--code"
-            pattern={MACHINE_NAME_PATTERN}
+            pattern={KEY_PATTERN}
             value={form.data.front_page_subtype}
             onValueChange={(value) => {
               form.set("front_page_subtype", value);

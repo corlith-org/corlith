@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use axum::http::{HeaderMap, Method};
 use corlith_auth::{NewRole, NewUser, Principal, User, UserStatus};
-use corlith_core::{Error, HookBus, MachineName, Settings, handler_fn};
+use corlith_core::{Error, HookBus, Identifier, Settings, handler_fn};
 use corlith_db::Db;
 use corlith_db::Timestamp;
 use corlith_db::sea_query::{Expr, ExprTrait, Query};
@@ -18,7 +18,7 @@ use corlith_kernel::editorial::working::{self, Draft, Subject};
 use corlith_kernel::editorial::{PUBLISHING_SCHEDULE, SCHEDULES, WORKING_COPIES};
 use corlith_kernel::governance::{self, Actor, AuditQuery, audit_log};
 use corlith_kernel::media::{MEDIA_UPLOAD, NewUpload};
-use corlith_kernel::terms::{self, PARENT_FIELD, TreeEntry, WEIGHT_FIELD};
+use corlith_kernel::terms::{self, PARENT_FIELD, POSITION_FIELD, TreeEntry};
 use corlith_kernel::{App, AppBuilder, AppContext, EntityEdit};
 use corlith_media::{FileRecord, Visibility};
 use serde_json::{Map, Value, json};
@@ -26,8 +26,8 @@ use uuid::Uuid;
 
 const PASSWORD: &str = "correct horse battery staple";
 
-fn name(value: &str) -> MachineName {
-    MachineName::new(value).expect("machine name")
+fn name(value: &str) -> Identifier {
+    Identifier::new(value).expect("identifier")
 }
 
 // -- images, built by hand ------------------------------------------------------------------
@@ -82,7 +82,7 @@ fn png() -> Vec<u8> {
 fn site_settings(settings: &mut Settings) {
     settings.media = serde_json::from_value(json!({
         "upload": { "max_bytes": 64 * 1024, "allowed_types": ["image/png", "text/plain"] },
-        "styles": [{ "name": "thumb", "operations": [{ "op": "scale", "width": 4 }] }],
+        "renditions": [{ "name": "thumb", "operations": [{ "op": "scale", "width": 4 }] }],
     }))
     .expect("media settings");
 }
@@ -102,7 +102,7 @@ async fn role(ctx: &AppContext, name: &str, permissions: &[&str]) {
         NewRole {
             name: name.to_owned(),
             label: name.to_owned(),
-            weight: 0,
+            position: 0,
             is_admin: false,
         },
     )
@@ -315,7 +315,7 @@ async fn insert_copy(ctx: &AppContext, who: &Principal, subject_key: &str, data:
 
 /// C1: a working copy was checked only by the field types' own rules, never by the save-time
 /// author rules (the media writer rule, the text format permission, the composition checks);
-/// the live preview then described any file a copy named and signed its style URLs —
+/// the live preview then described any file a copy named and signed its rendition URLs —
 /// another account's private image included.
 #[corlith_db::test]
 async fn c1_a_working_copy_passes_the_same_author_checks_as_a_save(db: Db) {
@@ -736,7 +736,7 @@ async fn c5_a_tree_save_writes_nothing_unless_every_move_is_saved(db: Db) {
     let top = term("Top", None).await;
     let a = term("A", Some(top.id)).await;
     let refuse = term("Refuse", None).await;
-    // While the save checks "Refuse", someone else changes A's weight (once); then "Refuse"
+    // While the save checks "Refuse", someone else changes A's position (once); then "Refuse"
     // is refused.
     let fired = Arc::new(AtomicBool::new(false));
     let hook_ctx = ctx.clone();
@@ -759,7 +759,7 @@ async fn c5_a_tree_save_writes_nothing_unless_every_move_is_saved(db: Db) {
                 if !fired.swap(true, Ordering::SeqCst) {
                     let current = ctx.entities.get_raw(a.id).await?;
                     let mut fields = current.fields.clone();
-                    fields.insert(WEIGHT_FIELD.to_owned(), json!(77));
+                    fields.insert(POSITION_FIELD.to_owned(), json!(77));
                     ctx.entity_access
                         .update(
                             &admin,
@@ -791,17 +791,17 @@ async fn c5_a_tree_save_writes_nothing_unless_every_move_is_saved(db: Db) {
             TreeEntry {
                 id: top.id,
                 parent: None,
-                weight: 5,
+                position: 5,
             },
             TreeEntry {
                 id: a.id,
                 parent: None,
-                weight: 0,
+                position: 0,
             },
             TreeEntry {
                 id: refuse.id,
                 parent: Some(top.id),
-                weight: 0,
+                position: 0,
             },
         ],
     )
@@ -810,7 +810,7 @@ async fn c5_a_tree_save_writes_nothing_unless_every_move_is_saved(db: Db) {
     assert!(fired.load(Ordering::SeqCst), "the concurrent edit ran");
     let a_now = ctx.entities.get_raw(a.id).await.expect("A");
     assert_eq!(
-        a_now.fields[WEIGHT_FIELD],
+        a_now.fields[POSITION_FIELD],
         json!(77),
         "C5: the failed save's undo overwrote a concurrent edit"
     );
@@ -834,8 +834,8 @@ async fn c5_a_tree_save_writes_nothing_unless_every_move_is_saved(db: Db) {
             .await
             .expect("top")
             .fields
-            .get(WEIGHT_FIELD),
-        top.fields.get(WEIGHT_FIELD)
+            .get(POSITION_FIELD),
+        top.fields.get(POSITION_FIELD)
     );
 }
 

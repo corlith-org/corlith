@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock, Weak};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
-use corlith_core::{Error, HookBus, HookHandler, MachineName, Result};
+use corlith_core::{Error, HookBus, HookHandler, Identifier, Result};
 use serde_json::Value;
 
 use crate::admission::{
@@ -45,21 +45,21 @@ struct ForgetsDecisionsOnWrite {
 
 #[async_trait]
 impl Host for ForgetsDecisionsOnWrite {
-    async fn log(&self, plugin: &MachineName, level: LogLevel, message: &str) {
+    async fn log(&self, plugin: &Identifier, level: LogLevel, message: &str) {
         self.inner.log(plugin, level, message).await;
     }
 
-    async fn kv_get(&self, plugin: &MachineName, key: &str) -> Result<Option<String>> {
+    async fn kv_get(&self, plugin: &Identifier, key: &str) -> Result<Option<String>> {
         self.inner.kv_get(plugin, key).await
     }
 
-    async fn kv_set(&self, plugin: &MachineName, key: &str, value: &str) -> Result<()> {
+    async fn kv_set(&self, plugin: &Identifier, key: &str, value: &str) -> Result<()> {
         let written = self.inner.kv_set(plugin, key, value).await;
         self.guard.decisions.clear(None);
         written
     }
 
-    async fn kv_delete(&self, plugin: &MachineName, key: &str) -> Result<()> {
+    async fn kv_delete(&self, plugin: &Identifier, key: &str) -> Result<()> {
         let written = self.inner.kv_delete(plugin, key).await;
         self.guard.decisions.clear(None);
         written
@@ -67,7 +67,7 @@ impl Host for ForgetsDecisionsOnWrite {
 
     async fn kv_list(
         &self,
-        plugin: &MachineName,
+        plugin: &Identifier,
         prefix: &str,
         limit: usize,
     ) -> Result<Vec<String>> {
@@ -76,8 +76,8 @@ impl Host for ForgetsDecisionsOnWrite {
 
     async fn entity_get(
         &self,
-        plugin: &MachineName,
-        entity_type: &MachineName,
+        plugin: &Identifier,
+        entity_type: &Identifier,
         id: &str,
     ) -> Result<Option<Value>> {
         self.inner.entity_get(plugin, entity_type, id).await
@@ -85,8 +85,8 @@ impl Host for ForgetsDecisionsOnWrite {
 
     async fn entity_query(
         &self,
-        plugin: &MachineName,
-        entity_type: &MachineName,
+        plugin: &Identifier,
+        entity_type: &Identifier,
         query: Value,
     ) -> Result<Value> {
         self.inner.entity_query(plugin, entity_type, query).await
@@ -94,8 +94,8 @@ impl Host for ForgetsDecisionsOnWrite {
 
     async fn entity_save(
         &self,
-        plugin: &MachineName,
-        entity_type: &MachineName,
+        plugin: &Identifier,
+        entity_type: &Identifier,
         entity: Value,
     ) -> Result<Value> {
         self.inner.entity_save(plugin, entity_type, entity).await
@@ -103,14 +103,14 @@ impl Host for ForgetsDecisionsOnWrite {
 
     async fn entity_delete(
         &self,
-        plugin: &MachineName,
-        entity_type: &MachineName,
+        plugin: &Identifier,
+        entity_type: &Identifier,
         id: &str,
     ) -> Result<()> {
         self.inner.entity_delete(plugin, entity_type, id).await
     }
 
-    async fn config_get(&self, plugin: &MachineName, key: &str) -> Result<Option<Value>> {
+    async fn config_get(&self, plugin: &Identifier, key: &str) -> Result<Option<Value>> {
         self.inner.config_get(plugin, key).await
     }
 
@@ -120,7 +120,7 @@ impl Host for ForgetsDecisionsOnWrite {
 
     async fn http_fetch(
         &self,
-        plugin: &MachineName,
+        plugin: &Identifier,
         request: OutboundRequest,
     ) -> Result<OutboundResponse> {
         self.inner.http_fetch(plugin, request).await
@@ -718,7 +718,7 @@ impl HookHandler for SlotHook {
 /// The bus provider under which a held plugin's denying stubs are registered. Kept apart
 /// from the plugin's own provider (`plugin:<id>`), so nothing that removes a stopped
 /// plugin's registrations (a reload elsewhere, a failed start) removes its stubs.
-pub(crate) fn hold_provider(id: &MachineName) -> String {
+pub(crate) fn hold_provider(id: &Identifier) -> String {
     format!("plugin-hold:{id}")
 }
 
@@ -728,7 +728,7 @@ pub(crate) fn hold_provider(id: &MachineName) -> String {
 /// than failure. A payload about another entity type passes, as it would for the running
 /// plugin (it is not addressed to it).
 pub(crate) struct HoldStub {
-    pub(crate) plugin: MachineName,
+    pub(crate) plugin: Identifier,
     pub(crate) restriction: RestrictionHook,
     pub(crate) reason: String,
 }
@@ -775,14 +775,14 @@ mod tests {
     #[tokio::test]
     async fn key_value_writes_forget_cached_decisions_and_nothing_else_does() {
         let site = SiteAdmission::new(Limits::default(), Arc::new(SystemClock));
-        let plugin = MachineName::new("p").expect("id");
+        let plugin = Identifier::new("p").expect("id");
         let guard = site.guard(&plugin);
         let inner = Arc::new(MemoryHost::new());
         let host = ForgetsDecisionsOnWrite {
             inner: inner.clone(),
             guard: guard.clone(),
         };
-        let content = MachineName::new("content").expect("type");
+        let content = Identifier::new("content").expect("type");
         let generation = guard.decisions.generation();
         host.log(&plugin, LogLevel::Info, "hello").await;
         assert_eq!(host.kv_get(&plugin, "k").await.expect("reads"), None);

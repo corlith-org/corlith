@@ -277,7 +277,7 @@ Fragments compose through `frag_with(dialect, "…?…", exprs)`, the expression
 
 JSON paths and field values:
 
-- The JSON path is built in Rust from a `MachineName` and is always bound, never spliced.
+- The JSON path is built in Rust from an `Identifier` and is always bound, never spliced.
 - Where a fragment needs the path more than once, it binds the value again each time instead of
   reusing a placeholder.
 - `Eq` and `In` are rendered per JSON type, because the Rust value is known: for a string,

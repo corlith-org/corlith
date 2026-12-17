@@ -9,7 +9,7 @@ import { TranslateLink } from "../../../components/TranslateLink";
 import { useT } from "../../../hooks/useMessages";
 import { useAppForm } from "../../../hooks/useAppForm";
 import { cleanSettings, toEditable, type EditableField } from "../../../lib/field-settings";
-import { humanize, MACHINE_NAME_PATTERN, toMachineName } from "../../../lib/format";
+import { humanize, KEY_PATTERN, toKey } from "../../../lib/format";
 import { structureUrl } from "../../../lib/routes";
 import type { Subtype, StructureFormProps } from "../../../types/contract";
 
@@ -30,7 +30,7 @@ export default function StructureForm({ entity_type, subtype, field_types }: Str
     description: subtype?.description ?? "",
     fields: (subtype?.fields ?? []).map(toEditable),
   });
-  // A new subtype's machine name follows its label until edited by hand.
+  // A new subtype's key follows its label until edited by hand.
   const [nameEdited, setNameEdited] = useState(subtype !== null);
   form.transform(
     (data): Subtype => ({ ...data, fields: data.fields.map((field) => ({ ...field, settings: cleanSettings(field) })) }),
@@ -56,23 +56,23 @@ export default function StructureForm({ entity_type, subtype, field_types }: Str
               {...control}
               value={form.data.label}
               onValueChange={(label) => {
-                form.update((data) => ({ ...data, label, name: nameEdited ? data.name : toMachineName(label) }));
+                form.update((data) => ({ ...data, label, name: nameEdited ? data.name : toKey(label) }));
               }}
             />
           )}
         </Field>
         <Field
           id="name"
-          label={t("admin-structure-machine-name")}
+          label={t("admin-structure-key")}
           errors={form.error("name")}
           required
-          description={subtype ? t("admin-structure-machine-name-rename") : t("admin-structure-machine-name-new")}
+          description={subtype ? t("admin-structure-key-rename") : t("admin-structure-key-new")}
         >
           {(control) => (
             <TextInput
               {...control}
               className="input--code"
-              pattern={MACHINE_NAME_PATTERN}
+              pattern={KEY_PATTERN}
               readOnly={subtype !== null}
               value={form.data.name}
               onValueChange={(name) => {
@@ -118,7 +118,7 @@ export default function StructureForm({ entity_type, subtype, field_types }: Str
 }
 
 /**
- * Change the machine name. Content, permissions and every role's grants move with the
+ * Change the key. Content, permissions and every role's grants move with the
  * subtype in one step, so it is a separate, explicit action.
  */
 function RenameSubtype({ entityType, subtype }: { entityType: string; subtype: Subtype }) {
@@ -140,13 +140,13 @@ function RenameSubtype({ entityType, subtype }: { entityType: string; subtype: S
           label={t("admin-structure-new-name")}
           errors={form.error("new_name")}
           required
-          description={t("admin-structure-machine-name-new")}
+          description={t("admin-structure-key-new")}
         >
           {(control) => (
             <TextInput
               {...control}
               className="input--code"
-              pattern={MACHINE_NAME_PATTERN}
+              pattern={KEY_PATTERN}
               value={form.data.new_name}
               onValueChange={(name) => {
                 form.set("new_name", name);

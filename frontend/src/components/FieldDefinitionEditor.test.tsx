@@ -45,7 +45,7 @@ describe("FieldDefinitionEditor", () => {
     const label = screen.getByRole("textbox", { name: /^Label/ });
     await userEvent.type(label, "Hero Image");
     expect(last(spy)[0]).toMatchObject({ label: "Hero Image", name: "hero_image", field_type: "text" });
-    const name = screen.getByRole("textbox", { name: /Machine name/ });
+    const name = screen.getByRole("textbox", { name: /^Key/ });
     expect(name).not.toHaveAttribute("readonly");
     fireEvent.change(name, { target: { value: "hero" } });
     await userEvent.type(label, "!");
@@ -55,7 +55,7 @@ describe("FieldDefinitionEditor", () => {
   it("locks names of existing fields and confirms their removal", async () => {
     const spy = vi.fn();
     render(<Harness initial={[toEditable(field({ name: "body", label: "Body" }))]} spy={spy} />);
-    expect(screen.getByRole("textbox", { name: /Machine name/ })).toHaveAttribute("readonly");
+    expect(screen.getByRole("textbox", { name: /^Key/ })).toHaveAttribute("readonly");
     fireEvent.change(screen.getByRole("textbox", { name: /^Label/ }), { target: { value: "Text" } });
     expect(last(spy)[0]).toMatchObject({ name: "body", label: "Text" });
     await userEvent.click(screen.getByRole("button", { name: "Remove field Text" }));
@@ -143,7 +143,7 @@ describe("FieldDefinitionEditor", () => {
       />,
     );
     expect(screen.getByRole("group", { name: "New field" })).toBeInTheDocument();
-    expect(screen.getByRole("textbox", { name: /Machine name/ })).toHaveAccessibleDescription("Cannot be changed. Name taken.");
+    expect(screen.getByRole("textbox", { name: /^Key/ })).toHaveAccessibleDescription("Cannot be changed. Name taken.");
     expect(screen.getByText("Broken field.")).toBeInTheDocument();
     expect(screen.getByText("Bad settings.")).toBeInTheDocument();
   });

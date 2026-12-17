@@ -46,7 +46,7 @@ use corlith_auth::{AUTHENTICATED_ROLE, Principal};
 use corlith_cache::{CacheBin, Computed, Tag};
 use corlith_core::settings::TextSettings;
 use corlith_core::{
-    Error, HookBus, MachineName, Permission, PermissionRegistry, Result, Settings, Text,
+    Error, HookBus, Identifier, Permission, PermissionRegistry, Result, Settings, Text,
     ValidationErrors, handler_fn, msg,
 };
 use corlith_entity::{
@@ -442,7 +442,7 @@ impl TextService {
                 subtypes: wiring.subtypes,
                 permissions: wiring.permissions,
                 documents: wiring.documents,
-                rendered: wiring.cache.bin(MachineName::new(RENDER_BIN)?),
+                rendered: wiring.cache.bin(Identifier::new(RENDER_BIN)?),
                 table: RwLock::new(Arc::default()),
                 previews: PreviewLimiter::default(),
                 declared: Mutex::new(String::new()),
@@ -902,7 +902,7 @@ impl TextService {
         let subtype = self
             .inner
             .subtypes
-            .get(&MachineName::new(entity_type)?, &MachineName::new(subtype)?)
+            .get(&Identifier::new(entity_type)?, &Identifier::new(subtype)?)
             .await?;
         let fields = formatted_fields(&subtype);
         if fields.is_empty() {
@@ -1001,7 +1001,7 @@ enum Pass {
 }
 
 /// The `formatted_text` fields of `subtype`.
-fn formatted_fields(subtype: &Subtype) -> Vec<MachineName> {
+fn formatted_fields(subtype: &Subtype) -> Vec<Identifier> {
     subtype
         .fields
         .iter()
@@ -1345,7 +1345,7 @@ mod tests {
         )]);
         assert!(check_import(&limited, &narrower, &stored).is_ok());
         let mut rich = TextFormat::rich().expect("built in");
-        rich.name = MachineName::new("fancy").expect("name");
+        rich.name = Identifier::new("fancy").expect("name");
         let new = BTreeMap::from([("text.format.fancy".to_owned(), doc(&rich))]);
         assert!(check_import(&limited, &new, &stored).is_err());
         // Ninth review Z5: a name with no stored format is judged against plain text, so a
@@ -1365,7 +1365,7 @@ mod tests {
             .is_err()
         );
         let mut plain = TextFormat::plain().expect("built in");
-        plain.name = MachineName::new("notes").expect("name");
+        plain.name = Identifier::new("notes").expect("name");
         let plain_new = BTreeMap::from([("text.format.notes".to_owned(), doc(&plain))]);
         assert!(check_import(&limited, &plain_new, &none).is_ok());
         assert!(check_import(&Authority::Full, &again, &none).is_ok());

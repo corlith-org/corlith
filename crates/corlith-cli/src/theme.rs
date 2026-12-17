@@ -8,7 +8,7 @@
 use std::fs;
 use std::path::Path;
 
-use corlith_core::{Error, MachineName, Result};
+use corlith_core::{Error, Identifier, Result};
 use corlith_kernel::AppContext;
 use corlith_kernel::governance::Actor;
 use corlith_kernel::themes::{self, changes};
@@ -42,8 +42,8 @@ pub async fn run(command: ThemeCommand, env: &Environment, io: &mut Io<'_>) -> R
     }
 }
 
-fn theme_id(id: &str) -> Result<MachineName> {
-    MachineName::new(id).map_err(|_| Error::invalid("theme", format!("`{id}` is not a theme id")))
+fn theme_id(id: &str) -> Result<Identifier> {
+    Identifier::new(id).map_err(|_| Error::invalid("theme", format!("`{id}` is not a theme id")))
 }
 
 /// `theme check <dir|package>`: everything an install checks of a theme, without a site.
@@ -104,7 +104,7 @@ pub async fn list(ctx: &AppContext, io: &mut Io<'_>) -> Result<()> {
 }
 
 /// `theme use <id>` / `theme use --built-in`: the site's theme (audited `theme.activate`).
-pub async fn use_theme(ctx: &AppContext, id: Option<&MachineName>, io: &mut Io<'_>) -> Result<()> {
+pub async fn use_theme(ctx: &AppContext, id: Option<&Identifier>, io: &mut Io<'_>) -> Result<()> {
     changes::use_theme(ctx, &Actor::operator(), id).await?;
     io.line(match id {
         Some(id) => format!("The site now uses `{id}`."),
@@ -116,7 +116,7 @@ pub async fn use_theme(ctx: &AppContext, id: Option<&MachineName>, io: &mut Io<'
 /// file's (checked like the admin's form; audited `theme.settings.update`).
 pub async fn settings(
     ctx: &AppContext,
-    id: &MachineName,
+    id: &Identifier,
     file: Option<&Path>,
     io: &mut Io<'_>,
 ) -> Result<()> {

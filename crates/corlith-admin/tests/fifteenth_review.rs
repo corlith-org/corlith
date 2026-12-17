@@ -576,7 +576,7 @@ async fn attack_a_limited_actor_cannot_change_the_mark_administrators_follow(db:
         .await
         .expect("roles");
     let mut maria = login(&app, "maria").await;
-    for (role, label, weight) in [
+    for (role, label, position) in [
         ("authenticated", "Authenticated user", 1),
         ("editor", "editor", 0),
     ] {
@@ -584,7 +584,7 @@ async fn attack_a_limited_actor_cannot_change_the_mark_administrators_follow(db:
             &mut maria,
             Method::PUT,
             &format!("/admin/people/roles/{role}"),
-            json!({ "label": label, "weight": weight, "is_admin": false, "two_step_required": true }),
+            json!({ "label": label, "position": position, "is_admin": false, "two_step_required": true }),
             "/admin/people/roles",
         )
         .await;
@@ -607,7 +607,7 @@ async fn attack_a_limited_actor_cannot_change_the_mark_administrators_follow(db:
         &mut maria,
         Method::PUT,
         "/admin/people/roles/writer",
-        json!({ "label": "writer", "weight": 0, "is_admin": false, "two_step_required": true }),
+        json!({ "label": "writer", "position": 0, "is_admin": false, "two_step_required": true }),
         "/admin/people/roles",
     )
     .await;
@@ -803,12 +803,24 @@ async fn attack_a_listing_cannot_take_over_the_paths_below_it(db: Db) {
     let app = app(db).await;
     let ctx = app.context();
     stories(ctx).await;
-    corlith_kernel::paths::save_pattern(ctx, &Actor::operator(), "story", "blog/{title}", "", "")
-        .await
-        .expect("pattern");
+    corlith_kernel::paths::save_pattern(
+        ctx,
+        &Actor::operator(),
+        "content",
+        "story",
+        "blog/{title}",
+        "",
+        "",
+    )
+    .await
+    .expect("pattern");
     let post = item(ctx, "content", "story", "Post", true, json!({})).await;
     assert_eq!(
-        ctx.paths.alias_of(post.id).await.expect("alias").as_deref(),
+        ctx.paths
+            .alias_of("content", post.id)
+            .await
+            .expect("alias")
+            .as_deref(),
         Some("/blog/post")
     );
     let listing = |path: &str, extra: Value| {
@@ -868,11 +880,19 @@ async fn attack_a_listing_cannot_take_over_the_paths_below_it(db: Db) {
         assert!(saved.is_err(), "F7: a redirect at {source} was stored");
     }
     // A generated alias steps aside: `/topics/x` is a listing's.
-    corlith_kernel::paths::save_pattern(ctx, &Actor::operator(), "story", "topics/{title}", "", "")
-        .await
-        .expect("pattern");
+    corlith_kernel::paths::save_pattern(
+        ctx,
+        &Actor::operator(),
+        "content",
+        "story",
+        "topics/{title}",
+        "",
+        "",
+    )
+    .await
+    .expect("pattern");
     let x = item(ctx, "content", "story", "X", true, json!({})).await;
-    let alias = ctx.paths.alias_of(x.id).await.expect("alias");
+    let alias = ctx.paths.alias_of("content", x.id).await.expect("alias");
     assert_ne!(
         alias.as_deref(),
         Some("/topics/x"),
@@ -1114,9 +1134,17 @@ async fn attack_a_slot_redirect_cannot_confirm_a_hidden_translations_slug(db: Db
         .await
         .expect("languages");
     stories(ctx).await;
-    corlith_kernel::paths::save_pattern(ctx, &Actor::operator(), "story", "{title}", "", "")
-        .await
-        .expect("pattern");
+    corlith_kernel::paths::save_pattern(
+        ctx,
+        &Actor::operator(),
+        "content",
+        "story",
+        "{title}",
+        "",
+        "",
+    )
+    .await
+    .expect("pattern");
     let root_user = admin(ctx).await;
     let root = ctx
         .access
@@ -1137,11 +1165,16 @@ async fn attack_a_slot_redirect_cannot_confirm_a_hidden_translations_slug(db: Db
         .await
         .expect("translated");
     assert_eq!(
-        ctx.paths.alias_of_in(x.id, "fr").await.expect("alias"),
+        ctx.paths
+            .alias_of_in("content", x.id, "fr")
+            .await
+            .expect("alias"),
         None,
         "F20: a translation never published has an alias from its embargoed title"
     );
-    // Published once, then unpublished and retitled: the old slug's redirect stays hidden.
+    // Published once and retitled (its old slug left as a redirect in its slot), then
+    // unpublished: the old slug's redirect stays hidden. (A hidden translation's alias no longer
+    // follows its title at all — twentieth review L2 — so it is retitled while published.)
     let stored = ctx.entities.get_raw(fr.id).await.expect("stored");
     translation::save(
         ctx,
@@ -1159,11 +1192,11 @@ async fn attack_a_slot_redirect_cannot_confirm_a_hidden_translations_slug(db: Db
         &root,
         fr.id,
         stored.revision_id,
-        edit("Fusion secrete", false),
+        edit("Autre titre", true),
         false,
     )
     .await
-    .expect("unpublished");
+    .expect("retitled");
     let stored = ctx.entities.get_raw(fr.id).await.expect("stored");
     translation::save(
         ctx,
@@ -1174,10 +1207,10 @@ async fn attack_a_slot_redirect_cannot_confirm_a_hidden_translations_slug(db: Db
         false,
     )
     .await
-    .expect("retitled");
+    .expect("unpublished");
     assert_eq!(
         ctx.paths
-            .alias_of_in(x.id, "fr")
+            .alias_of_in("content", x.id, "fr")
             .await
             .expect("alias")
             .as_deref(),

@@ -15,7 +15,7 @@ use axum::extract::State;
 use axum::http::header;
 use axum::response::{IntoResponse, Response};
 use corlith_ai::{DraftProgress, PluginAssistant, PluginBrief, PluginDraft};
-use corlith_core::{Error, MachineName, msg};
+use corlith_core::{Error, Identifier, msg};
 use corlith_http::{HttpError, Inertia, Props};
 use corlith_kernel::{AppContext, Input, Principal};
 use serde::{Deserialize, Serialize};
@@ -152,8 +152,8 @@ fn brief(ctx: &AppContext, input: &Input) -> Result<(Arc<PluginAssistant>, Plugi
     let plugin_id = match input.plugin_id.as_deref().map(str::trim) {
         None | Some("") => None,
         Some(id) => Some(
-            MachineName::new(id)
-                .map_err(|_| Error::invalid("plugin_id", msg!("admin-must-be-machine-name")))?
+            Identifier::new(id)
+                .map_err(|_| Error::invalid("plugin_id", msg!("admin-must-be-key")))?
                 .to_string(),
         ),
     };

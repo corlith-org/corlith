@@ -14,7 +14,7 @@ use std::time::Duration;
 use cap::Cap;
 use common::memory::{self, MIB};
 use common::*;
-use corlith_core::{Error, HookBus, MachineName, handler_fn};
+use corlith_core::{Error, HookBus, Identifier, handler_fn};
 use corlith_db::Db;
 use corlith_entity::{
     ConfigStore, EntityData, EntityService, EntityTypeRegistry, FieldDefinition, FieldTypeRegistry,
@@ -323,8 +323,8 @@ async fn t14_prefixed_script_svg_upload_is_refused(db: Db) {
 
 // --- Garbage collection racing an entity save ---------------------------------------
 
-fn name(value: &str) -> MachineName {
-    MachineName::new(value).expect("valid")
+fn name(value: &str) -> Identifier {
+    Identifier::new(value).expect("valid")
 }
 
 /// Roadmap open item: garbage collection running between an entity's validation and its
@@ -399,7 +399,7 @@ async fn garbage_collection_never_deletes_a_file_a_save_validated(db: Db) {
                     title: "Gallery".to_owned(),
                     status: true,
                     owner_id: owner,
-                    langcode: "en".to_owned(),
+                    language: "en".to_owned(),
                     fields: json!({"cover": {"file_id": file.id}})
                         .as_object()
                         .cloned()
@@ -554,7 +554,7 @@ async fn method_not_allowed_responses_carry_the_safety_headers(db: Db) {
 async fn derivative_requests_cannot_queue_unbounded_image_work(db: Db) {
     let env = env(db).await;
     let media = env.media.clone().with_image_concurrency(1);
-    let style = corlith_media::ImageStyle::new(
+    let rendition = corlith_media::ImageRendition::new(
         name("card"),
         vec![corlith_media::Operation::Scale {
             width: Some(64),
@@ -564,10 +564,10 @@ async fn derivative_requests_cannot_queue_unbounded_image_work(db: Db) {
     );
     let derivatives = corlith_media::Derivatives::new(
         media.clone(),
-        vec![style],
+        vec![rendition],
         UrlSigner::new(&KEY).expect("key"),
     )
-    .expect("styles");
+    .expect("renditions");
     let policy = UploadPolicy {
         duplicates: DuplicatePolicy::Allow,
         ..images_only()
@@ -584,7 +584,7 @@ async fn derivative_requests_cannot_queue_unbounded_image_work(db: Db) {
             .expect("stored")
             .file;
         let url = derivatives
-            .url("/files/styles", "card", &file, None)
+            .url("/files/renditions", "card", &file, None)
             .expect("signed");
         let (_, query) = url.split_once('?').expect("a query");
         requests.push((file.id, Signature::from_query(query).expect("parsed")));
@@ -637,7 +637,7 @@ fn thin_child() {
     let dir = tempfile::tempdir().expect("temp dir");
     let input = dir.path().join("thin.png");
     std::fs::write(&input, png(4000, 1)).expect("written");
-    let style = corlith_media::ImageStyle::new(
+    let rendition = corlith_media::ImageRendition::new(
         name("square"),
         vec![corlith_media::Operation::ScaleAndCrop {
             width: 1000,
@@ -653,7 +653,7 @@ fn thin_child() {
         &input,
         &dir.path().join("out.png"),
         corlith_media::RasterFormat::Png,
-        &style,
+        &rendition,
         &limits,
     );
     let peak = memory::peak_since(&ALLOCATOR, base);

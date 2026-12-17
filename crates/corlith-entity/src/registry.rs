@@ -4,14 +4,14 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, PoisonError, RwLock};
 
-use corlith_core::{Error, MachineName, Message, Result};
+use corlith_core::{Error, Identifier, Message, Result};
 
 struct Entry<T: ?Sized> {
     provider: String,
     item: Arc<T>,
 }
 
-/// Items keyed by machine name, each remembering which module or plugin registered it so a
+/// Items keyed by identifier, each remembering which module or plugin registered it so a
 /// provider's contributions can be removed together.
 pub(crate) struct ProviderRegistry<T: ?Sized> {
     kind: &'static str,
@@ -31,7 +31,7 @@ impl<T: ?Sized> ProviderRegistry<T> {
 
     /// Add `item` under `name`. Names are global: registering a taken name is a conflict.
     pub(crate) fn register(&self, provider: &str, name: &str, item: Arc<T>) -> Result<()> {
-        let name = MachineName::new(name)?;
+        let name = Identifier::new(name)?;
         let mut items = self.items.write().unwrap_or_else(PoisonError::into_inner);
         if let Some(existing) = items.get(name.as_str()) {
             return Err(Error::conflict(format!(

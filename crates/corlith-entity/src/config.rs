@@ -5,7 +5,7 @@ use std::fmt::Debug;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock, PoisonError, RwLock};
 
-use corlith_core::{Error, HookBus, MachineName, Result, ValidationErrors};
+use corlith_core::{Error, HookBus, Identifier, Result, ValidationErrors};
 use corlith_db::sea_query::{
     DeleteStatement, Expr, ExprTrait, InsertStatement, Order, Query, SelectStatement,
 };
@@ -138,19 +138,19 @@ pub const REDACTED: &str = "[secret: kept as stored]";
 /// File extension used by [`ConfigStore::export_to_dir`].
 const EXTENSION: &str = "yml";
 
-/// Check a config name: dot-separated [`MachineName`] segments, e.g. `subtype.content.article`.
+/// Check a config name: dot-separated [`Identifier`] segments, e.g. `subtype.content.article`.
 ///
-/// Because every segment is a machine name, config names are also safe file names.
+/// Because every segment is an identifier, config names are also safe file names.
 pub fn validate_config_name(name: &str) -> Result<()> {
     if name
         .split('.')
-        .all(|segment| MachineName::new(segment).is_ok())
+        .all(|segment| Identifier::new(segment).is_ok())
     {
         Ok(())
     } else {
         Err(Error::invalid(
             "name",
-            format!("`{name}` is not a valid config name (dot-separated machine names)"),
+            format!("`{name}` is not a valid config name (dot-separated identifiers)"),
         ))
     }
 }
@@ -217,9 +217,9 @@ pub trait ConfigSchema: Send + Sync + Debug {
 /// A subtype being renamed: `entity_type`'s subtype `from` becomes `to`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SubtypeRename {
-    pub entity_type: MachineName,
-    pub from: MachineName,
-    pub to: MachineName,
+    pub entity_type: Identifier,
+    pub from: Identifier,
+    pub to: Identifier,
 }
 
 impl SubtypeRename {
@@ -717,7 +717,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn config_names_are_dotted_machine_names() {
+    fn config_names_are_dotted_identifiers() {
         for name in ["system", "subtype.content.article", "a.b_2.c"] {
             assert!(validate_config_name(name).is_ok(), "{name}");
         }

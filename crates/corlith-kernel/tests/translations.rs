@@ -5,7 +5,7 @@
 use std::net::{IpAddr, Ipv4Addr};
 
 use corlith_auth::{NewRole, NewUser, Principal, User};
-use corlith_core::{Error, MachineName, Settings, handler_fn};
+use corlith_core::{Error, Identifier, Settings, handler_fn};
 use corlith_db::Db;
 use corlith_entity::{EntityQuery, FieldDefinition, Subtype};
 use corlith_kernel::governance::{self, Actor, AuditQuery, audit_log};
@@ -19,8 +19,8 @@ use serde_json::{Map, Value, json};
 const PASSWORD: &str = "correct horse battery staple";
 const CLIENT: IpAddr = IpAddr::V4(Ipv4Addr::new(203, 0, 113, 9));
 
-fn name(value: &str) -> MachineName {
-    MachineName::new(value).expect("machine name")
+fn name(value: &str) -> Identifier {
+    Identifier::new(value).expect("identifier")
 }
 
 fn site_settings(settings: &mut Settings) {
@@ -77,7 +77,7 @@ async fn role(ctx: &AppContext, name: &str, permissions: &[&str]) {
         NewRole {
             name: name.to_owned(),
             label: name.to_owned(),
-            weight: 0,
+            position: 0,
             is_admin: false,
         },
     )
@@ -274,7 +274,7 @@ async fn a_translator_cannot_change_shared_fields(db: Db) {
     .await
     .expect("translated");
     assert_eq!(added.translation_of, Some(original.id));
-    assert_eq!(added.langcode, "fr");
+    assert_eq!(added.language, "fr");
     assert_eq!(added.owner_id, original.owner_id);
     assert!(!added.fields.contains_key("code"));
 
@@ -459,9 +459,9 @@ async fn a_translation_is_no_way_around_the_author_rules(db: Db) {
     .await;
     assert!(refused_on(&photo, "fields.photo"), "{photo:?}");
 
-    // `hook_introduced`: a presave handler adding formatted text to a translation is refused.
+    // `hook_introduced`: a before_save handler adding formatted text to a translation is refused.
     ctx.hooks.register(
-        "entity.content.story.presave",
+        "entity.content.story.before_save",
         "probe",
         0,
         handler_fn(|mut payload: Value| async move {
@@ -643,7 +643,7 @@ async fn language_settings_are_checked(db: Db) {
     assert!(ctx.permissions.get("language.ar.translate").is_some());
 }
 
-/// Deleting an original deletes its translations (through `predelete` each), and a
+/// Deleting an original deletes its translations (through `before_delete` each), and a
 /// translation's reference to an item protects that item like any reference.
 #[corlith_db::test]
 async fn translations_go_with_their_original_and_keep_reference_integrity(db: Db) {
@@ -748,7 +748,7 @@ async fn visitors_see_only_versions_they_may_view(db: Db) {
         .expect("shown")
         .expect("visible");
     assert_eq!(
-        (shown.title.as_str(), shown.langcode.as_str()),
+        (shown.title.as_str(), shown.language.as_str()),
         ("Hello", "en")
     );
     // The editor sees the French one, completed with the shared values under the item's id.
@@ -843,7 +843,7 @@ async fn visitors_see_only_versions_they_may_view(db: Db) {
         .await
         .expect("shown")
         .expect("French for German readers");
-    assert_eq!(shown.langcode, "fr");
+    assert_eq!(shown.language, "fr");
 }
 
 /// A translation is outdated once the original's translated part changes (not its shared
@@ -873,7 +873,7 @@ async fn translations_follow_the_original(db: Db) {
             .expect("states"),
     );
     assert!(!first.outdated);
-    assert_eq!(first.source_langcode, "en");
+    assert_eq!(first.source_language, "en");
 
     let shared_only = ctx
         .entity_access
@@ -946,7 +946,7 @@ async fn translations_follow_the_original(db: Db) {
         edit("X", true, json!({})),
     )
     .await;
-    assert!(refused_on(&twice, "langcode"), "{twice:?}");
+    assert!(refused_on(&twice, "language"), "{twice:?}");
     let same = translation::add(
         ctx,
         &author,
@@ -958,7 +958,7 @@ async fn translations_follow_the_original(db: Db) {
     .await;
     assert!(refused_on(&same, "language"), "{same:?}");
     // New items are written in the site language.
-    assert_eq!(original.langcode, "en");
+    assert_eq!(original.language, "en");
 }
 
 // -- images ----------------------------------------------------------------------------------

@@ -45,7 +45,7 @@ impl Zone {
         Zone::Footer,
     ];
 
-    /// The machine name (as in manifests, documents and the page contract).
+    /// The identifier (as in manifests, documents and the page contract).
     pub fn name(self) -> &'static str {
         match self {
             Zone::Announcement => "announcement",

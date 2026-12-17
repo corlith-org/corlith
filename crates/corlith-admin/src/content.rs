@@ -4,7 +4,7 @@
 use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::response::Response;
-use corlith_core::{Error, MachineName, Text, msg};
+use corlith_core::{Error, Identifier, Text, msg};
 use corlith_entity::{Entity, EntityQuery, Restriction, Subtype};
 use corlith_http::session::{self, Flash, Session};
 use corlith_http::{HttpError, Inertia, Props};
@@ -175,7 +175,7 @@ pub(crate) async fn offered_fields(
     corlith_kernel::terms::create_typed_terms(ctx, principal, subtype, &offer, fields).await
 }
 
-fn index_path(entity_type: &MachineName) -> String {
+fn index_path(entity_type: &Identifier) -> String {
     format!("/admin/content/{entity_type}")
 }
 
@@ -183,7 +183,7 @@ fn index_path(entity_type: &MachineName) -> String {
 async fn load(
     ctx: &AppContext,
     principal: &Principal,
-    entity_type: &MachineName,
+    entity_type: &Identifier,
     id: &str,
     operation: Operation,
 ) -> Result<Entity, HttpError> {
@@ -837,11 +837,11 @@ pub const REFERRERS_SHOWN: usize = 100;
 #[derive(Debug, Serialize)]
 struct ReferrerView {
     id: Uuid,
-    entity_type: MachineName,
-    subtype: MachineName,
+    entity_type: Identifier,
+    subtype: Identifier,
     title: String,
     /// The referencing field.
-    field: MachineName,
+    field: Identifier,
     /// Edit page, when the principal may edit it.
     edit_url: Option<String>,
 }
@@ -916,7 +916,7 @@ async fn field_visible(
     ctx: &AppContext,
     principal: &Principal,
     source: &Entity,
-    field: &MachineName,
+    field: &Identifier,
 ) -> corlith_core::Result<bool> {
     let subtype = match ctx.subtypes.get(&source.entity_type, &source.subtype).await {
         Ok(subtype) => subtype,
@@ -938,7 +938,7 @@ pub const REFERENCE_SEARCH_LIMIT: u32 = 20;
 struct Candidate {
     id: Uuid,
     title: String,
-    subtype: MachineName,
+    subtype: Identifier,
     published: bool,
 }
 
@@ -964,7 +964,7 @@ pub async fn reference_search(
     let subtypes = list("subtypes")
         .into_iter()
         .map(|name| {
-            MachineName::new(name)
+            Identifier::new(name)
                 .map_err(|_| Error::invalid("subtypes", msg!("admin-not-a-list-of-subtypes")))
         })
         .collect::<Result<Vec<_>, _>>()?;

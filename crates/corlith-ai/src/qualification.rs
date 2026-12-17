@@ -555,9 +555,9 @@ mod tests {
                 .all(|pair| pair[0].difficulty <= pair[1].difficulty)
         );
         for task in &tasks {
-            // The plugin host only accepts machine names as plugin ids.
+            // The plugin host only accepts identifiers as plugin ids.
             assert!(
-                corlith_core::MachineName::new(&task.plugin_id).is_ok(),
+                corlith_core::Identifier::new(&task.plugin_id).is_ok(),
                 "{}",
                 task.plugin_id
             );

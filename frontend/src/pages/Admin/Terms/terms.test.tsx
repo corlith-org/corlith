@@ -9,7 +9,7 @@ import SiteTerm from "../../Site/Term";
 import TermsIndex from "./Index";
 import TermsTree from "./Tree";
 
-const node = (id: string, title: string, children: TermNode[] = [], published = true): TermNode => ({ id, title, published, weight: 0, children });
+const node = (id: string, title: string, children: TermNode[] = [], published = true): TermNode => ({ id, title, published, position: 0, children });
 
 const TREE = [node("a", "Alpha", [node("b", "Beta")]), node("c", "Gamma", [], false)];
 
@@ -26,7 +26,7 @@ function treeProps(overrides: Partial<TermsTreeProps> = {}): TermsTreeProps {
 }
 
 describe("Admin/Terms/Index", () => {
-  it("lists term sets and adds one with a derived machine name", async () => {
+  it("lists term sets and adds one with a derived key", async () => {
     const visits = spyVisits();
     renderPage(TermsIndex, {
       term_sets: [{ name: "topics", label: "Topics", description: "Subjects", hierarchical: true, can_create: true }],
@@ -63,9 +63,9 @@ describe("Admin/Terms/Tree", () => {
       method: "put",
       data: {
         tree: [
-          { id: "a", parent: null, weight: 0 },
-          { id: "b", parent: "a", weight: 0 },
-          { id: "c", parent: "a", weight: 1 },
+          { id: "a", parent: null, position: 0 },
+          { id: "b", parent: "a", position: 0 },
+          { id: "c", parent: "a", position: 1 },
         ],
       },
     });

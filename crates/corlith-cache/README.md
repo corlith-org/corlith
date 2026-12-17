@@ -11,11 +11,11 @@ See `docs/ARCHITECTURE.md`, "Caching".
    feature, whose `RawWrites` reintroduces the stale-store race.
 2. Make every computation pure with respect to the request: read the data *inside* the
    closure, and merge every fragment's `CacheMetadata` into what `get_or_render` receives.
-3. Declare every context a fragment branches on, with its true source: `langcode@url`
-   only when the language really comes from the URL, `langcode@header:accept-language`,
-   `theme@cookie:<name>`, `theme@session`; a bare `langcode`/`theme` is treated as private.
+3. Declare every context a fragment branches on, with its true source: `language@url`
+   only when the language really comes from the URL, `language@header:accept-language`,
+   `theme@cookie:<name>`, `theme@session`; a bare `language`/`theme` is treated as private.
 4. Implement `ContextValues` from the request, resolving each context from the source its
-   name declares (never answer `langcode@url` from a cookie); return `None` when unsure.
+   name declares (never answer `language@url` from a cookie); return `None` when unsure.
 5. Set the response's `Cache-Control` and `Vary` from `RenderedPage::metadata.http_policy`
    on hits and misses alike.
 6. Record security-relevant invalidations (access, roles, unpublish) with

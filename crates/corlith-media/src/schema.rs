@@ -63,7 +63,7 @@ const REFERENCES: Table = Table::new("file_references")
 const DERIVATIVES: Table = Table::new("file_derivatives")
     .columns(&[
         Column::new("file_id", Type::Uuid),
-        Column::new("style", NAME),
+        Column::new("rendition", NAME),
         Column::new("digest", Type::Text { max: Some(16) }),
         Column::new("backend", NAME),
         Column::new("storage_key", KEY),
@@ -71,7 +71,7 @@ const DERIVATIVES: Table = Table::new("file_derivatives")
         Column::new("size", Type::BigInt),
         Column::new("created_at", Type::Timestamp),
     ])
-    .primary_key(&["file_id", "style", "digest"])
+    .primary_key(&["file_id", "rendition", "digest"])
     .foreign_keys(&[ForeignKey::new(
         "file_derivatives_file_id_fkey",
         &["file_id"],

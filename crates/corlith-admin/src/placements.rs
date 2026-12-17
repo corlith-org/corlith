@@ -3,7 +3,7 @@
 
 use axum::extract::State;
 use axum::response::Response;
-use corlith_core::{MachineName, msg};
+use corlith_core::{Identifier, msg};
 use corlith_entity::{Direction, EntityQuery, SortKey};
 use corlith_http::session::Session;
 use corlith_http::{HttpError, Inertia, Props};
@@ -50,14 +50,14 @@ pub async fn index(
         .collect();
     let term_sets: Vec<Value> = ctx
         .subtypes
-        .list(&MachineName::new(corlith_kernel::terms::TERM)?)
+        .list(&Identifier::new(corlith_kernel::terms::TERM)?)
         .await?
         .into_iter()
         .map(|subtype| json!({ "name": subtype.name, "label": subtype.label }))
         .collect();
     let content_types: Vec<Value> = ctx
         .subtypes
-        .list(&MachineName::new(corlith_kernel::CONTENT)?)
+        .list(&Identifier::new(corlith_kernel::CONTENT)?)
         .await?
         .into_iter()
         .map(|subtype| json!({ "name": subtype.name, "label": subtype.label }))
@@ -66,7 +66,7 @@ pub async fn index(
         .entity_access
         .query(
             &principal,
-            EntityQuery::new(MachineName::new(BLOCK)?)
+            EntityQuery::new(Identifier::new(BLOCK)?)
                 .sort(SortKey::Title, Direction::Asc)
                 .limit(MAX_BLOCKS),
         )

@@ -120,12 +120,108 @@ content, by default). Operations that need an account answer `401`.
   `status`, `revision`, `revision_id`, `created_at`, `id` and `type` cannot be set: the
   owner is the creating account, revisions and times are the site's.
 - **Caching**: every response is `Cache-Control: no-store` (the description excepted) and
-  `Vary: Authorization, Cookie, Origin`.
+  `Vary: Authorization, Cookie, Origin` (plus `Accept-Language` when that header chose the
+  language).
+- **Language**: every request has one (see [Languages](#languages)). Messages are written in
+  it; codes never change. `Content-Language` names the language of what a response shows: the
+  languages of the items, translation or card it carries (an item shown in a fallback or as
+  written names that language, not the one asked for; a list may name several, `en, fr`), and
+  the request's language for everything else.
 - **CORS** is off unless `cors_origins` lists origins. A listed origin gets exactly its own
   origin back, never `*` and never `Access-Control-Allow-Credentials`: a page elsewhere can
   use a token it holds, never a visitor's cookie.
 - **Rate limits**: per client address (before anything else) and per token or account; both
   are counted per server process.
+
+## Languages
+
+On a site with several languages, every operation answers in one of them, chosen in order:
+
+1. the `language` query parameter, which every operation takes: the code of one of the site's
+   **enabled** languages (`?language=fr`). Anything else — a disabled or unknown language,
+   the parameter given twice — is `400 invalid_query` (the message never repeats the value);
+2. the language prefix of the address (`/fr/api/v1/…`), when the site uses prefixes;
+3. `Accept-Language`, read for every API request whatever the site's pages do: at most 512
+   bytes and 16 ranges, quality values honoured, enabled languages only (`fr-CH` finds `fr`);
+   a header that names nothing usable leaves the site language. A response the header
+   decided says `Vary: Accept-Language`;
+4. the site language.
+
+What changes with the language:
+
+- **Items** are shown in their version for it: the item's translation into the language when
+  you may view it, else the language's fallbacks (the site's fallback order), else the item as
+  written. A translation is never shown more than its item: an unpublished translation, one
+  waiting in a review stage, or one whose item you may not view is passed over; fields you
+  may not see are left out in every language. Each item says which version it is:
+
+  ```json
+  { "id": "0193…", "revision": "0193…", "language": "fr", "languages": ["en", "fr"],
+    "translation": { "language": "fr", "revision": "0194…" }, "title": "Bonjour", … }
+  ```
+
+  `language` is the version's, `languages` those you may read the item in, `translation` the
+  translation shown (`null` for the item as written). `revision` and the `ETag` stay the
+  item's: `PATCH` changes the item as written. Conditions and sort orders of a list apply to
+  the items as written. A translation's own id is not an item (404): use its item's
+  translations below.
+- **List cursors** are bound to the language: a `next_cursor` used in another language is
+  `invalid_cursor`.
+- **Messages** (`error.message`, validation problems) are written in the language;
+  `error.code` is the same in every language.
+- **Paths**: `paths/resolve` looks up the language's own aliases first (a translation's, only
+  for callers who may view that translation), then the site-wide ones, and answers the
+  `language` of the version a visit shows.
+- **Account cards** (`GET /api/v1/cards/{id}`) are shown in the language where the card has a
+  translation, with the same audiences in every language, and say their `language`.
+
+### Translations
+
+An item's translations are sub-resources of the item:
+
+| Operation | Path |
+|---|---|
+| The translations you may view: `language`, `name`, `published`, `outdated`, `source_language`, `revision`, `editable`, `updated_at` | `GET /api/v1/types/{type}/items/{id}/translations` |
+| One translation with its own values | `GET …/translations/{language}` |
+| Add (201) or change (200) one | `PUT …/translations/{language}` |
+| Delete one (the item stays) | `DELETE …/translations/{language}` |
+
+```sh
+# Add the French translation (title required; Idempotency-Key makes a retry safe)
+curl -X PUT -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -H "Idempotency-Key: fr-hello" \
+  -d '{"title": "Bonjour", "published": true, "fields": {"summary": "Salut"}}' \
+  https://example.org/api/v1/types/article/items/0193…/translations/fr
+
+# Change it: send its ETag as If-Match (fields not named keep their values; for a content
+# type with review stages, its stage.latest_revision_id, as for an item)
+curl -X PUT -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -H 'If-Match: "0194…"' -d '{"title": "Bonjour !"}' \
+  https://example.org/api/v1/types/article/items/0193…/translations/fr
+```
+
+Writes go through the same checks as the admin's translation form: the content type's
+`translate_own` or `translate_any` with the language's `language.<code>.translate` (or edit
+rights on the item, which also publishing a translation of an unpublished item needs), the
+item's own access rules, text formats and files as the author, review stages (a change of a
+staged translation is a pending version; `move` makes a move with it). A translation body
+takes `title`, `published`, `fields`, `source_language` (when added), `keep_outdated`, `move`
+and `note`; a **shared** field (the item's, in every language) or one your entry form does not
+offer is `422` by name, never dropped. A token's scope narrows all of it.
+
+A translation you may not view answers like one that does not exist — the same status,
+headers and body. Reading or deleting it is `404`. A `PUT` to it is an add, and whether you may
+add into that language is decided first, on the item alone: if you may not, the answer is the
+same `403` whether a translation is there or not. If you may add, the one thing you can learn
+is that the language is taken (`422` on `language`, the same answer whatever that translation
+is: published, unpublished or in review), since an item has one translation per language. A
+`source_language` you may not view is no source (`422`, as for one the item does not have). A
+published translation of a staged item is deleted without a move, as an item is.
+
+The translation list includes translations in configured languages that are not enabled
+(they are managed there before the language is turned on), while an item's `languages` names
+only the enabled ones it can be read in. Only callers who may write (`admin.access`) can tell a
+configured language from an unknown one through these operations.
 
 ## Content
 
@@ -224,7 +320,7 @@ curl -X DELETE -H "Authorization: Bearer $T" \
   if it has one) besides the content type's own permission; without it `403`. A field the
   content type's field access hides from you cannot be set (`422`), and keeps its value.
 - Creates and changes run the content form's pipeline: the same permission checks, the
-  `entity.presave` / `entity.validate` hooks and the plugins subscribed to them, text format
+  `entity.before_save` / `entity.validate` hooks and the plugins subscribed to them, text format
   checks, file usage, alias generation from the content type's pattern, reference integrity.
 - `PATCH` changes only what you send; a field set to `null` is emptied. It needs `If-Match`
   with the item's current `ETag` (the revision): without it `428`, with a stale one `412`.
@@ -288,7 +384,7 @@ The answer is `{"listing", "items", "total", "next_cursor"}`, items in the shape
 `/types/{type}/items` (with your field access). The listing runs exactly as its page does for
 you: restricted in the database to what you may view, then every item through the same decision
 as `GET …/items/{id}` (access hooks included), in the version you see in the request's language.
-`total` is `null` while a module or plugin decides access on single items of the listing's types
+`total` is `null` while a built-in feature or a plugin decides access on single items of the listing's types
 (the database's count could include items it hides); then a page checks at most a few pages'
 worth of items, so a page may come back short — follow `next_cursor` while there is one. A
 visitor filter on a reference ignores ids of items you may not view (an id of a hidden item
@@ -313,7 +409,7 @@ curl -H "Authorization: Bearer $T" "https://site.example/api/v1/search?q=garden%
 
 Anything else is refused with `400 invalid_query`. The answer is
 `{"terms", "items", "total", "next_cursor"}`; each item is
-`{"id", "entity_type", "subtype", "langcode", "title", "snippet", "href"}`, where `title` and
+`{"id", "entity_type", "subtype", "language", "title", "snippet", "href"}`, where `title` and
 `snippet` are lists of `{"text", "mark"}` pieces (plain text; `mark` where it holds a searched
 word) and `href` is the item's address for you. Every result passes the same decision as
 `GET …/items/{id}`; whether an item matches, its order, its snippet and `total` come only from
@@ -338,9 +434,10 @@ An item's `owner` member is the author's username only for callers with `admin.a
 `user.view` (who see the people list anyway); for everyone else it is the author's byline (a
 public account card's display name, while the site shows bylines) or `null`.
 
-`paths/resolve` answers `{"kind": "item", "path", "item", "type"}` for an alias, or
-`{"kind": "redirect", "path", "status", "location"}`; the alias of an item you may not view
-answers like an unknown path.
+`paths/resolve` answers `{"kind": "item", "path", "item", "entity_type", "type", "language"}` for an alias
+(`entity_type` is `content` or `term`; `type` is the content type or the term set), or
+`{"kind": "redirect", "path", "status", "location"}`; the alias of an item or term you may not
+view answers like an unknown path.
 
 ## What the API does not do (yet)
 

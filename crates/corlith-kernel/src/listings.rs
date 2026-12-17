@@ -47,7 +47,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use chrono::Utc;
 use corlith_auth::Principal;
 use corlith_cache::{Computed, Tag};
-use corlith_core::{Error, MachineName, Permission, Result, Text, ValidationErrors, msg};
+use corlith_core::{Error, Identifier, Permission, Result, Text, ValidationErrors, msg};
 use corlith_display::{Component, LabelPlacement, Presentation};
 use corlith_entity::{ConfigSchema, Entity, EntityQuery, Subtype};
 use corlith_listing::{
@@ -330,6 +330,7 @@ pub fn claim_of(listing: &Listing) -> Option<corlith_paths::store::Claim> {
             path: page.path.clone(),
             parameter: listing.parameter.is_some(),
             feed: page.feed != Feed::None,
+            below: false,
         })
 }
 
@@ -502,7 +503,7 @@ pub async fn save(
 /// Delete listing `name` as `actor`, audited [`LISTING_DELETE`]. Placements naming it leave
 /// its piece out from then on.
 pub async fn delete(ctx: &AppContext, actor: &Actor, name: &str) -> Result<()> {
-    let name = MachineName::new(name).map_err(|_| Error::not_found("listing"))?;
+    let name = Identifier::new(name).map_err(|_| Error::not_found("listing"))?;
     let document = Listing::document(name.as_str());
     let lock = ctx.governance.lock().await?;
     lock.require(actor, LISTINGS_ADMINISTER).await?;
@@ -570,7 +571,7 @@ pub(crate) async fn check_import(
         // Malformed documents are refused by the schema with their own message.
         .filter_map(|(name, data)| parse(name, data).ok())
         .collect();
-    let subtype_of = |entity_type: &MachineName, subtype: &MachineName| -> Option<Subtype> {
+    let subtype_of = |entity_type: &Identifier, subtype: &Identifier| -> Option<Subtype> {
         let document = Subtype::config_name(entity_type, subtype);
         documents
             .get(&document)
@@ -636,7 +637,8 @@ pub(crate) async fn check_import(
         .map_err(crate::config_transfer::on_archive)
 }
 
-/// Under the caller's lock: the paths' claims made to match the listings stored now (`checked`:
+/// Under the caller's lock: the paths' claims made to match the listings (and the languages'
+/// URL prefixes) stored now (`checked`:
 /// each refused like a save's, rolling the caller's change back — an import; otherwise
 /// adopted as they are — the listings stored before claims existed, at startup).
 pub(crate) async fn sync_claims(
@@ -652,8 +654,11 @@ pub(crate) async fn sync_claims(
         .filter_map(|listing| Some((listing.document_name(), claim_of(&listing)?)))
         .collect();
     let mut tx = db.begin_write().await?;
-    let left_out = corlith_paths::store::replace_claims(&mut tx, &claims, checked).await?;
+    let left_out =
+        corlith_paths::store::replace_claims(&mut tx, DOCUMENT_PREFIX, &claims, checked).await?;
     tx.commit().await?;
+    // The languages' URL prefixes are claims too (twentieth review L5).
+    crate::language::sync_stored_claims(db, config, checked).await?;
     if !left_out.is_empty() {
         tracing::warn!(
             listings = %left_out.join(", "),
@@ -698,7 +703,7 @@ pub enum Rest {
 /// A listing page path, resolved.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Routed {
-    pub name: MachineName,
+    pub name: Identifier,
     /// The listing's page path.
     pub path: String,
     pub rest: Rest,
@@ -764,9 +769,9 @@ pub const MAX_SHADOWED: usize = 500;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Shadowed {
     /// The listing whose page answers the path.
-    pub listing: MachineName,
+    pub listing: Identifier,
     pub path: String,
-    pub langcode: String,
+    pub language: String,
     /// The item the alias names; `None` for a redirect.
     pub item: Option<(String, Uuid)>,
 }
@@ -792,7 +797,7 @@ pub async fn shadowed(ctx: &AppContext) -> Result<Vec<Shadowed>> {
                     .map(|alias| Shadowed {
                         listing: listing.name.clone(),
                         path: alias.path.clone(),
-                        langcode: alias.langcode.clone(),
+                        language: alias.language.clone(),
                         item: Some((alias.entity_type.clone(), alias.entity_id)),
                     }),
             );
@@ -812,7 +817,7 @@ pub async fn shadowed(ctx: &AppContext) -> Result<Vec<Shadowed>> {
                     .map(|redirect| Shadowed {
                         listing: listing.name.clone(),
                         path: redirect.source.clone(),
-                        langcode: redirect.langcode.clone(),
+                        language: redirect.language.clone(),
                         item: None,
                     }),
             );
@@ -849,10 +854,10 @@ impl<S: Send + Sync> axum::extract::FromRequestParts<S> for Via {
     }
 }
 
-/// The addresses of `items` (of `entity_type`) in language `code` for `principal`, prefixed:
-/// content items as [`crate::language::translation::addresses_for`] builds them (the alias in
-/// that language only when `principal` may view that translation, else the original's, else
-/// `/content/<id>`), terms at `/term/<id>`.
+/// The addresses of `items` (of `entity_type`) in language `code` for `principal`, prefixed,
+/// as [`crate::language::translation::addresses_for`] builds them (the alias in that language
+/// only when `principal` may view that translation, else the original's, else the internal
+/// path: `/content/<id>`, `/term/<id>`); nothing for a type without public pages.
 pub async fn addresses(
     ctx: &AppContext,
     principal: &Principal,
@@ -861,18 +866,11 @@ pub async fn addresses(
     code: &str,
 ) -> Result<Map<String, Value>> {
     let languages = ctx.languages.settings().await?;
-    let paths: Vec<(Uuid, String)> = if entity_type == crate::CONTENT {
-        crate::language::translation::addresses_for(ctx, principal, ids, code)
+    let paths: Vec<(Uuid, String)> =
+        crate::language::translation::addresses_for(ctx, principal, entity_type, ids, code)
             .await?
             .into_iter()
-            .collect()
-    } else if entity_type == crate::terms::TERM {
-        ids.iter()
-            .map(|id| (*id, format!("/term/{}", id.hyphenated())))
-            .collect()
-    } else {
-        Vec::new()
-    };
+            .collect();
     Ok(paths
         .into_iter()
         .map(|(id, path)| {
@@ -933,12 +931,12 @@ pub async fn prepare(ctx: &AppContext, listing: &Listing) -> Result<Prepared> {
         }
     };
     // Field access: subtypes some viewer may be refused fields of.
-    let hooked: BTreeSet<MachineName> = subtypes
+    let hooked: BTreeSet<Identifier> = subtypes
         .iter()
         .filter(|subtype| ctx.display.field_access_hooked(subtype))
         .map(|subtype| subtype.name.clone())
         .collect();
-    let hidable = |field: &MachineName| {
+    let hidable = |field: &Identifier| {
         fields
             .holders(field)
             .iter()
@@ -1469,7 +1467,7 @@ pub struct Shown {
 fn fields_presentation(
     ctx: &AppContext,
     subtype: &Subtype,
-    fields: &[MachineName],
+    fields: &[Identifier],
     layout: Layout,
 ) -> Result<Presentation> {
     let registry = ctx.display.registry();
@@ -1480,7 +1478,7 @@ fn fields_presentation(
             let presenter = registry.default_presenter(definition)?;
             Some(Component {
                 field: name.clone(),
-                presenter: MachineName::new(presenter.name()).ok()?,
+                presenter: Identifier::new(presenter.name()).ok()?,
                 settings: Value::Object(Map::new()),
                 label: match layout {
                     Layout::Table => LabelPlacement::None,
@@ -1499,7 +1497,7 @@ fn fields_presentation(
     Ok(Presentation {
         entity_type: subtype.entity_type.clone(),
         subtype: subtype.name.clone(),
-        name: MachineName::new(FIELDS_PRESENTATION)?,
+        name: Identifier::new(FIELDS_PRESENTATION)?,
         label: "Listing".to_owned(),
         components,
         hidden,
@@ -1817,10 +1815,10 @@ pub async fn feed(ctx: &AppContext, name: &str) -> Result<Option<(&'static str, 
 /// A listing as the admin lists it.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Row {
-    pub name: MachineName,
+    pub name: Identifier,
     pub label: String,
-    pub entity_type: MachineName,
-    pub subtypes: Vec<MachineName>,
+    pub entity_type: Identifier,
+    pub subtypes: Vec<Identifier>,
     pub path: Option<String>,
     pub feed: Feed,
     pub api: bool,
@@ -1873,7 +1871,7 @@ mod tests {
     #[test]
     fn routed_addresses_are_internal() {
         let routed = |rest| Routed {
-            name: MachineName::new("news").expect("name"),
+            name: Identifier::new("news").expect("name"),
             path: "/news".to_owned(),
             rest,
         };

@@ -14,11 +14,11 @@ fn policy(context: &str) -> corlith_cache::HttpCachePolicy {
 }
 
 /// F10d. Invariant: output varying by a context whose value a shared cache cannot see in
-/// the URL is never `public` without a matching `Vary`. `langcode` and `theme` with no
+/// the URL is never `public` without a matching `Vary`. `language` and `theme` with no
 /// declared source may come from a cookie or the session, so they are private.
 #[test]
 fn f10d_language_and_theme_of_unknown_source_are_private() {
-    for context in [Context::LANGCODE, Context::THEME] {
+    for context in [Context::LANGUAGE, Context::THEME] {
         let policy = policy(context);
         assert!(
             policy.cache_control.starts_with("private"),
@@ -35,7 +35,7 @@ fn f10d_language_and_theme_of_unknown_source_are_private() {
 /// the shared cache's key).
 #[test]
 fn f10d_url_derived_language_and_theme_are_public() {
-    for context in ["langcode@url", "theme@url"] {
+    for context in ["language@url", "theme@url"] {
         let policy = policy(context);
         assert_eq!(policy.cache_control, "public, max-age=300", "{context}");
         assert!(policy.vary.is_empty(), "{context}: {policy:?}");
@@ -46,11 +46,11 @@ fn f10d_url_derived_language_and_theme_are_public() {
 /// accept-language`; one from a cookie or the session is private.
 #[test]
 fn f10d_header_cookie_and_session_sources_set_the_headers() {
-    let header = policy("langcode@header:accept-language");
+    let header = policy("language@header:accept-language");
     assert_eq!(header.cache_control, "public, max-age=300");
     assert_eq!(header.vary, ["accept-language"]);
     for context in [
-        "langcode@cookie:lang",
+        "language@cookie:lang",
         "theme@cookie:theme",
         "theme@session",
     ] {
@@ -65,9 +65,9 @@ fn f10d_header_cookie_and_session_sources_set_the_headers() {
         );
     }
     // A source that is itself private stays private however it is spelled.
-    assert!(Context::new("langcode@header:authorization").is_ok());
+    assert!(Context::new("language@header:authorization").is_ok());
     assert!(
-        policy("langcode@header:authorization")
+        policy("language@header:authorization")
             .cache_control
             .starts_with("private")
     );
@@ -77,20 +77,20 @@ fn f10d_header_cookie_and_session_sources_set_the_headers() {
 /// source, so a value read from a cookie never answers for the URL-derived context.
 #[test]
 fn f10d_sources_are_distinct_contexts_in_the_key() {
-    let url = CacheMetadata::new().with_context(Context::new("langcode@url").expect("valid"));
+    let url = CacheMetadata::new().with_context(Context::new("language@url").expect("valid"));
     let cookie =
-        CacheMetadata::new().with_context(Context::new("langcode@cookie:lang").expect("valid"));
-    let values = [("langcode@url", "fr"), ("langcode@cookie:lang", "fr")];
+        CacheMetadata::new().with_context(Context::new("language@cookie:lang").expect("valid"));
+    let values = [("language@url", "fr"), ("language@cookie:lang", "fr")];
     assert_ne!(url.cache_key("/", &values), cookie.cache_key("/", &values));
     // A resolver that only knows the URL language cannot satisfy the cookie context:
     // that output is not cached at all.
-    assert_eq!(cookie.cache_key("/", &[("langcode@url", "fr")]), None);
+    assert_eq!(cookie.cache_key("/", &[("language@url", "fr")]), None);
     for bad in [
-        "langcode@",
-        "langcode@url@url",
+        "language@",
+        "language@url@url",
         "user@url",
         "theme@query",
-        "langcode@header:",
+        "language@header:",
     ] {
         assert!(Context::new(bad).is_err(), "{bad}");
     }
@@ -102,7 +102,7 @@ mod rendering {
     use corlith_cache::{
         Cache, CacheMetadata, Context, ManualClock, MemoryBackend, MemoryLimits, Tag,
     };
-    use corlith_core::MachineName;
+    use corlith_core::Identifier;
 
     fn cache() -> Cache {
         let clock = ManualClock::fixed();
@@ -118,7 +118,7 @@ mod rendering {
     #[tokio::test]
     async fn f10c_a_page_rendered_across_an_invalidation_is_not_served() {
         let cache = cache();
-        let pages = cache.bin(MachineName::new("render").expect("valid"));
+        let pages = cache.bin(Identifier::new("render").expect("valid"));
         let node = Tag::new("entity:content:1").expect("valid");
         let values = [("url", "/node/1")];
         let page = pages
@@ -148,10 +148,10 @@ mod rendering {
     #[tokio::test]
     async fn f10c_a_hit_carries_its_metadata_and_unanswerable_contexts_are_not_stored() {
         let cache = cache();
-        let pages = cache.bin(MachineName::new("render").expect("valid"));
+        let pages = cache.bin(Identifier::new("render").expect("valid"));
         let metadata =
-            CacheMetadata::new().with_context(Context::new("langcode@cookie:lang").expect("valid"));
-        let values = [("langcode@cookie:lang", "fr")];
+            CacheMetadata::new().with_context(Context::new("language@cookie:lang").expect("valid"));
+        let values = [("language@cookie:lang", "fr")];
         let render = || async { Ok((b"bonjour".to_vec(), metadata.clone())) };
         let first = pages
             .get_or_render("/", &values, render)

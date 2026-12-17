@@ -9,7 +9,7 @@
 //!   hook point ([`scan`]).
 //! * **Images** ([`image`]): header checks against decompression bombs, metadata
 //!   stripping (EXIF/GPS) and orientation normalising, and **derivatives**
-//!   ([`Derivatives`]) through named [`ImageStyle`]s behind signed URLs, with a concurrency
+//!   ([`Derivatives`]) through named [`ImageRendition`]s behind signed URLs, with a concurrency
 //!   limit and single flight.
 //! * **Records** ([`FileStore`]): the `files` table on every database, usage tracking from
 //!   entity hooks ([`hooks`]) and garbage collection of unreferenced temporary files.
@@ -30,6 +30,7 @@ pub mod files;
 pub mod hooks;
 pub mod image;
 pub mod key;
+pub mod rendition;
 pub mod scan;
 mod schema;
 pub mod serve;
@@ -37,7 +38,6 @@ mod settings;
 pub mod signing;
 pub mod sniff;
 pub mod storage;
-pub mod style;
 pub mod svg;
 pub mod upload;
 pub mod work;
@@ -51,6 +51,7 @@ pub use crate::files::{
 };
 pub use crate::image::{Animation, ImageInfo, ImageLimits, RasterFormat};
 pub use crate::key::StorageKey;
+pub use crate::rendition::{Anchor, ImageRendition, Operation};
 pub use crate::scan::{HOOK_SCAN, ScanSubject, ScanVerdict, Scanner};
 pub use crate::schema::SCHEMA;
 pub use crate::serve::{FileServer, ServeOptions};
@@ -60,7 +61,6 @@ pub use crate::storage::{
     ByteRange, ByteReader, LocalStorage, ObjectMeta, S3Settings, S3Storage, Storage,
     StorageRegistry,
 };
-pub use crate::style::{Anchor, ImageStyle, Operation};
 pub use crate::upload::{DuplicatePolicy, MediaService, Upload, UploadPolicy, UploadRequest};
 pub use crate::work::{ClientKey, ImageWork, ImageWorkLimits, Requester, WATCHDOG_GRACE};
 

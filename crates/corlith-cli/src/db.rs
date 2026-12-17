@@ -89,27 +89,29 @@ async fn site_key_reset(
 /// `db check-paths`: one path names one item across the site-wide slot and the language slots
 /// it reaches (thirteenth review D4); a pair stored before that was enforced is listed, never
 /// resolved here — which item keeps the path is the site's decision (fourteenth review E8).
-/// Aliases and redirects a listing's page answers instead (listings resolve first) are listed
+/// Aliases and redirects a listing's page answers instead (listings resolve first), and those
+/// at or under a language's URL prefix (read in that language instead: unreachable), are listed
 /// too.
 async fn check_paths(env: &Environment, io: &mut Io<'_>) -> Result<()> {
     let setup = env.setup().await?;
     let ctx = setup.context();
     let found = ctx.paths.store().collisions().await?;
     let shadowed = corlith_kernel::listings::shadowed(ctx).await?;
-    if found.is_empty() && shadowed.is_empty() {
+    let prefixed = corlith_kernel::paths::under_language_prefixes(ctx).await?;
+    if found.is_empty() && shadowed.is_empty() && prefixed.is_empty() {
         return io.line("No path names more than one item.");
     }
-    let slot = |langcode: &str| {
-        if langcode == corlith_paths::schema::NO_LANGUAGE {
+    let slot = |language: &str| {
+        if language == corlith_paths::schema::NO_LANGUAGE {
             "site-wide".to_owned()
         } else {
-            format!("language {langcode}")
+            format!("language {language}")
         }
     };
     for collision in &found {
         io.line(collision.path.clone())?;
         for held in &collision.held {
-            let slot = slot(&held.langcode);
+            let slot = slot(&held.language);
             match (&held.entity_type, held.entity_id) {
                 (Some(entity_type), Some(id)) => {
                     io.line(format!("  {slot}: alias of {entity_type} {id}"))?;
@@ -119,7 +121,7 @@ async fn check_paths(env: &Environment, io: &mut Io<'_>) -> Result<()> {
         }
     }
     for hidden in &shadowed {
-        let slot = slot(&hidden.langcode);
+        let slot = slot(&hidden.language);
         let held = match &hidden.item {
             Some((entity_type, id)) => format!("alias of {entity_type} {id}"),
             None => "a redirect".to_owned(),
@@ -127,6 +129,17 @@ async fn check_paths(env: &Environment, io: &mut Io<'_>) -> Result<()> {
         io.line(format!(
             "{}\n  {slot}: {held}, answered by listing {} instead",
             hidden.path, hidden.listing
+        ))?;
+    }
+    for hidden in &prefixed {
+        let slot = slot(&hidden.slot);
+        let held = match &hidden.item {
+            Some((entity_type, id)) => format!("alias of {entity_type} {id}"),
+            None => "a redirect".to_owned(),
+        };
+        io.line(format!(
+            "{}\n  {slot}: {held}, under the URL prefix of language {} (unreachable)",
+            hidden.path, hidden.language
         ))?;
     }
     let mut problems = Vec::new();
@@ -142,6 +155,13 @@ async fn check_paths(env: &Environment, io: &mut Io<'_>) -> Result<()> {
             "{} alias(es) or redirect(s) are answered by a listing's page: move the alias or \
              the listing's page (Listings)",
             shadowed.len()
+        ));
+    }
+    if !prefixed.is_empty() {
+        problems.push(format!(
+            "{} alias(es) or redirect(s) are under a language's URL prefix: move them (Paths), \
+             or change the language's prefix (Languages)",
+            prefixed.len()
         ));
     }
     Err(Error::conflict(problems.join("; ")))

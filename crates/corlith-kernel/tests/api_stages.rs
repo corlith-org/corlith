@@ -6,7 +6,7 @@ use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
 use corlith_api::etag;
 use corlith_auth::{NewRole, NewUser, User};
-use corlith_core::MachineName;
+use corlith_core::Identifier;
 use corlith_db::Db;
 use corlith_entity::{FieldDefinition, Subtype};
 use corlith_http::testing::{TestClient, TestResponse};
@@ -19,8 +19,8 @@ use uuid::Uuid;
 
 const PASSWORD: &str = "correct horse battery staple";
 
-fn name(value: &str) -> MachineName {
-    MachineName::new(value).expect("machine name")
+fn name(value: &str) -> Identifier {
+    Identifier::new(value).expect("identifier")
 }
 
 async fn app(db: Db) -> App {
@@ -38,7 +38,7 @@ async fn role(ctx: &AppContext, role: &str, permissions: &[&str]) {
             NewRole {
                 name: role.to_owned(),
                 label: role.to_owned(),
-                weight: 0,
+                position: 0,
                 is_admin: false,
             },
         )

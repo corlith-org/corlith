@@ -31,8 +31,9 @@ function aliasProps(overrides: Partial<PathsAliasesProps> = {}): PathsAliasesPro
     aliases: { items: [alias(), alias({ id: "a2", path: "/gone", title: null, manual: true, edit_url: null })], total: 2, limit: 50, offset: 0 },
     filters: { q: "" },
     subtypes: [
-      { name: "article", label: "Article", has_pattern: true },
-      { name: "page", label: "Basic page", has_pattern: false },
+      { entity_type: "content", name: "article", label: "Article", has_pattern: true },
+      { entity_type: "content", name: "page", label: "Basic page", has_pattern: false },
+      { entity_type: "term", name: "topics", label: "Topics", has_pattern: true },
     ],
     regenerate: null,
     ...overrides,
@@ -104,16 +105,31 @@ describe("Admin/Paths/Aliases", () => {
     expect(visit(visits)).toMatchObject({ url: "/admin/paths/a1", method: "delete" });
   });
 
-  it("regenerates all content types or one", async () => {
+  it("regenerates everything, one content type or one term set", async () => {
     const visits = spyVisits();
     renderPage(PathsAliases, aliasProps());
     const select = screen.getByRole("combobox", { name: "Regenerate aliases of" });
-    expect(within(select).getAllByRole("option").map((option) => option.textContent)).toEqual(["All content types", "Article", "Basic page"]);
+    expect(within(select).getAllByRole("option").map((option) => option.textContent)).toEqual([
+      "All content types and term sets",
+      "Article",
+      "Basic page",
+      "Term set: Topics",
+    ]);
     await userEvent.click(screen.getByRole("button", { name: "Regenerate aliases" }));
-    expect(visit(visits)).toMatchObject({ url: "/admin/paths/regenerate", method: "post", data: { subtype: "" } });
-    await userEvent.selectOptions(select, "article");
+    expect(visit(visits)).toMatchObject({ url: "/admin/paths/regenerate", method: "post", data: { entity_type: "", subtype: "" } });
+    await userEvent.selectOptions(select, "content:article");
     await userEvent.click(screen.getByRole("button", { name: "Regenerate aliases" }));
-    expect(visit(visits)).toMatchObject({ data: { subtype: "article" } });
+    expect(visit(visits)).toMatchObject({ data: { entity_type: "content", subtype: "article" } });
+    await userEvent.selectOptions(select, "term:topics");
+    await userEvent.click(screen.getByRole("button", { name: "Regenerate aliases" }));
+    expect(visit(visits)).toMatchObject({ data: { entity_type: "term", subtype: "topics" } });
+  });
+
+  it("names a term set's regeneration, and one recorded before term sets", () => {
+    renderPage(PathsAliases, aliasProps({ regenerate: status({ entity_type: "term", subtype: "topics" }) }));
+    expect(screen.getByRole("heading", { name: "Regeneration of Topics" })).toBeInTheDocument();
+    renderPage(PathsAliases, aliasProps({ regenerate: status({ entity_type: undefined, subtype: "page" }) }));
+    expect(screen.getByRole("heading", { name: "Regeneration of Basic page" })).toBeInTheDocument();
   });
 
   it("shows progress and polls only while the job is queued or running", () => {
@@ -145,7 +161,7 @@ describe("Admin/Paths/Aliases", () => {
     renderPage(PathsAliases, aliasProps({ regenerate: status({ state: "failed", done: 3, error: "the database went away" }) }));
     expect(screen.getByRole("status")).toHaveTextContent("Failed");
     expect(screen.getByText("the database went away")).toBeInTheDocument();
-    expect(screen.getByRole("heading", { name: "Regeneration of all content types" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Regeneration of every content type and term set" })).toBeInTheDocument();
     act(() => {
       vi.advanceTimersByTime(POLL_INTERVAL * 3);
     });
@@ -163,8 +179,9 @@ describe("Admin/Paths/Aliases", () => {
 describe("Admin/Paths/Patterns", () => {
   const props: PathsPatternsProps = {
     subtypes: [
-      { name: "article", label: "Article", alias: "/news/{title}", title: "{title}", description: "" },
-      { name: "page", label: "Basic page", alias: "", title: "", description: "" },
+      { entity_type: "content", name: "article", label: "Article", alias: "/news/{title}", title: "{title}", description: "" },
+      { entity_type: "content", name: "page", label: "Basic page", alias: "", title: "", description: "" },
+      { entity_type: "term", name: "topics", label: "Topics", alias: "topics/{parents}/{title}", title: "", description: "" },
     ],
     tokens: [
       { name: "title", description: "The item's title" },
@@ -191,7 +208,7 @@ describe("Admin/Paths/Patterns", () => {
     await userEvent.type(within(form).getByRole("textbox", { name: "Description pattern" }), "About {{title}");
     await userEvent.click(within(form).getByRole("button", { name: "Save" }));
     expect(visit(visits)).toMatchObject({
-      url: "/admin/paths/patterns/article",
+      url: "/admin/paths/patterns/content/article",
       method: "put",
       data: { alias: "/news/{title}", title: "{title}", description: "About {title}" },
     });
@@ -200,16 +217,34 @@ describe("Admin/Paths/Patterns", () => {
     expect(within(screen.getByRole("form", { name: "Patterns for Basic page" })).queryByText("unknown token {nope}")).not.toBeInTheDocument();
   });
 
-  it("copes with no tokens and no content types", () => {
+  it("puts term sets in their own group and saves one to its type's address", async () => {
+    const visits = spyVisits();
+    renderPage(PathsPatterns, props);
+    expect(screen.getByRole("heading", { name: "Content types", level: 2 })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Term sets", level: 2 })).toBeInTheDocument();
+    const form = screen.getByRole("form", { name: "Patterns for Topics" });
+    expect(within(form).getByRole("textbox", { name: "Address pattern" })).toHaveValue("topics/{parents}/{title}");
+    await userEvent.click(within(form).getByRole("button", { name: "Save" }));
+    expect(visit(visits)).toMatchObject({ url: "/admin/paths/patterns/term/topics", method: "put" });
+  });
+
+  it("copes with no tokens, no content types and no term sets", () => {
     renderPage(PathsPatterns, { subtypes: [], tokens: [] });
     expect(screen.getByText("No tokens are available.")).toBeInTheDocument();
     expect(screen.getByText("There are no content types.")).toBeInTheDocument();
+    expect(screen.getByText("There are no term sets.")).toBeInTheDocument();
   });
 });
 
 describe("Admin/Paths/Settings", () => {
   const props: PathsSettingsProps = {
-    settings: { transliterate: true, case: "redirect", sitemap: false, robots: "User-agent: *\nDisallow: /private" },
+    settings: {
+      transliterate: true,
+      case: "redirect",
+      sitemap: false,
+      robots: "User-agent: *\nDisallow: /private",
+      redirects_per_item: 10,
+    },
     default_robots: "User-agent: *\nDisallow:",
     sitemap_url: "/sitemap.xml",
     robots_url: "/robots.txt",
@@ -223,6 +258,7 @@ describe("Admin/Paths/Settings", () => {
     expect(screen.getByRole("combobox", { name: "An address in the wrong letter case" })).toHaveValue("redirect");
     expect(screen.getByRole("link", { name: "the sitemap" })).toHaveAttribute("href", "/sitemap.xml");
     expect(screen.getByRole("link", { name: "robots.txt" })).toHaveAttribute("href", "/robots.txt");
+    expect(screen.getByRole("spinbutton", { name: "Old addresses kept per page" })).toHaveValue(10);
   });
 
   it("saves changes, restores the default robots.txt and shows its error", async () => {
@@ -234,11 +270,20 @@ describe("Admin/Paths/Settings", () => {
     await userEvent.selectOptions(screen.getByRole("combobox", { name: "An address in the wrong letter case" }), "not_found");
     await userEvent.click(screen.getByRole("button", { name: "Restore the default robots.txt" }));
     expect(screen.getByRole("textbox", { name: "robots.txt" })).toHaveValue("User-agent: *\nDisallow:");
+    const kept = screen.getByRole("spinbutton", { name: "Old addresses kept per page" });
+    await userEvent.clear(kept);
+    await userEvent.type(kept, "25");
     await userEvent.click(screen.getByRole("button", { name: "Save" }));
     expect(visit(visits)).toMatchObject({
       url: "/admin/paths/settings",
       method: "put",
-      data: { transliterate: false, case: "not_found", sitemap: true, robots: "User-agent: *\nDisallow:" },
+      data: {
+        transliterate: false,
+        case: "not_found",
+        sitemap: true,
+        robots: "User-agent: *\nDisallow:",
+        redirects_per_item: 25,
+      },
     });
     await userEvent.selectOptions(screen.getByRole("combobox", { name: "An address in the wrong letter case" }), "redirect");
     await userEvent.type(screen.getByRole("textbox", { name: "robots.txt" }), "x");

@@ -12,10 +12,10 @@ use serde::{Deserialize, Serialize};
 use crate::admission::{UploadSlotLimits, UploadSlots};
 use crate::derivatives::Derivatives;
 use crate::files::{FileStore, Quotas};
+use crate::rendition::ImageRendition;
 use crate::serve::{FileServer, ServeOptions};
 use crate::signing::UrlSigner;
 use crate::storage::{LocalStorage, S3Settings, S3Storage, StorageRegistry};
-use crate::style::ImageStyle;
 use crate::upload::{MediaService, UploadPolicy};
 use crate::work::ImageWorkLimits;
 
@@ -39,7 +39,7 @@ pub struct MediaSettings {
     pub image_work: ImageWorkLimits,
     /// Uploads in progress per account, per client address and site-wide.
     pub uploads: UploadSlotLimits,
-    pub styles: Vec<ImageStyle>,
+    pub renditions: Vec<ImageRendition>,
     pub serve: ServeOptions,
     /// How long an unreferenced temporary file is kept before garbage collection, seconds.
     pub gc_grace_secs: u64,
@@ -60,7 +60,7 @@ impl Default for MediaSettings {
             image_work: ImageWorkLimits::default(),
             uploads: UploadSlotLimits::default(),
             signed_url_max_secs: 7 * 24 * 3600,
-            styles: Vec::new(),
+            renditions: Vec::new(),
             serve: ServeOptions::default(),
             gc_grace_secs: 6 * 3600,
         }
@@ -122,8 +122,9 @@ impl MediaSettings {
         if let Some(dir) = &self.temp_dir {
             service = service.with_temp_dir(dir.clone());
         }
-        let derivatives = Derivatives::new(service.clone(), self.styles.clone(), signer.clone())?
-            .with_limits(self.upload.image);
+        let derivatives =
+            Derivatives::new(service.clone(), self.renditions.clone(), signer.clone())?
+                .with_limits(self.upload.image);
         let server = FileServer::new(service.clone(), signer, self.serve);
         // One client never holds every image slot of signed-in uploaders either.
         let users = service.image_work().limits().users;

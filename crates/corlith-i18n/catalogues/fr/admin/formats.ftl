@@ -5,7 +5,7 @@ admin-formats-title = Formats de texte
 admin-formats-description = Un format de texte décide de ce que devient le texte d'un auteur : quel balisage est conservé, lequel est supprimé. Tout le reste est supprimé par l'assainisseur, quel que soit le format.
 admin-formats-empty = Aucun format de texte.
 admin-formats-format = Format
-admin-formats-machine-name = Nom machine
+admin-formats-key = Clé
 admin-formats-keeps = Conserve
 admin-formats-elements = { $count ->
     [one] { NUMBER($count, useGrouping: "false") } élément

@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use corlith_core::{MachineName, msg};
+use corlith_core::{Identifier, msg};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -26,8 +26,8 @@ const MAX_FILTERS: usize = 16;
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TextFormat {
-    /// Machine name, unique per site.
-    pub name: MachineName,
+    /// Identifier, unique per site.
+    pub name: Identifier,
     /// Name shown to editors.
     pub label: String,
     /// Increase whenever the configuration changes meaningfully; part of the cache key.
@@ -45,8 +45,8 @@ pub struct TextFormat {
     pub trusted_only: bool,
 }
 
-fn name(value: &str) -> Result<MachineName, TextError> {
-    MachineName::new(value).map_err(TextError::invalid_format)
+fn name(value: &str) -> Result<Identifier, TextError> {
+    Identifier::new(value).map_err(TextError::invalid_format)
 }
 
 impl TextFormat {
@@ -453,7 +453,7 @@ mod tests {
         }
         let mut unknown = TextFormat::basic().expect("built in");
         unknown.filters.push(FilterConfig::Custom {
-            name: MachineName::new("nope").expect("name"),
+            name: Identifier::new("nope").expect("name"),
         });
         assert_eq!(
             unknown.compile(&registry).err(),

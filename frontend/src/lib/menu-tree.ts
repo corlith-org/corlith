@@ -64,7 +64,7 @@ export function nextLinkId(tree: readonly MenuLinkInput[]): string {
   return `link-${String(highest + 1)}`;
 }
 
-/** Every `weight` set to the link's position among its siblings. */
-export function withWeights(tree: readonly MenuLinkInput[]): MenuLinkInput[] {
-  return tree.map((link, position) => ({ ...link, weight: position, children: withWeights(link.children) }));
+/** Every `position` set to the link's index among its siblings. */
+export function withPositions(tree: readonly MenuLinkInput[]): MenuLinkInput[] {
+  return tree.map((link, index) => ({ ...link, position: index, children: withPositions(link.children) }));
 }

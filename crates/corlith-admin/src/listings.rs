@@ -13,7 +13,7 @@ use axum::extract::{Path, Query, State};
 use axum::http::HeaderValue;
 use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE, VARY};
 use axum::response::{IntoResponse, Response};
-use corlith_core::{Error, MachineName, msg};
+use corlith_core::{Error, Identifier, msg};
 use corlith_entity::FieldKind;
 use corlith_http::session::Session;
 use corlith_http::{HttpError, Inertia, Props};
@@ -62,7 +62,7 @@ pub async fn index(
 async fn options(ctx: &AppContext) -> corlith_core::Result<Value> {
     let mut types = Vec::new();
     for entity_type in LISTED_TYPES {
-        let name = MachineName::new(entity_type)?;
+        let name = Identifier::new(entity_type)?;
         let mut subtypes = Vec::new();
         for subtype in ctx.subtypes.list(&name).await? {
             let fields: Vec<Value> = subtype
@@ -304,7 +304,7 @@ pub async fn preview(
                 "title": item.title,
                 "subtype": item.subtype,
                 "published": item.status,
-                "langcode": item.langcode,
+                "language": item.language,
                 "created_at": item.created_at,
                 "href": hrefs.get(&item.id.hyphenated().to_string()),
             })

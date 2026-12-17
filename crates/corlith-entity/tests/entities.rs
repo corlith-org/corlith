@@ -4,7 +4,9 @@ use common::{Fixture, fixture, name};
 use corlith_core::{Error, handler_fn};
 use corlith_db::Db;
 use corlith_db::sea_query::{Expr, ExprTrait, Query};
-use corlith_entity::{EntityData, HOOK_DELETED, HOOK_PRESAVE, HOOK_SAVED, NewEntity, RevisionMeta};
+use corlith_entity::{
+    EntityData, HOOK_BEFORE_SAVE, HOOK_DELETED, HOOK_SAVED, NewEntity, RevisionMeta,
+};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -24,7 +26,7 @@ async fn creates_reads_and_records_the_first_revision(db: Db) {
     let data = EntityData::new("  Hello  ")
         .published(true)
         .owner(Some(author))
-        .langcode("en")
+        .language("en")
         .field("body", json!("Body"))
         .field("tags", json!(["a", "b"]))
         .field("published_on", json!("2024-05-01T12:00:00+02:00"))
@@ -168,10 +170,10 @@ async fn entity_references_must_exist_and_match_type_and_subtype(db: Db) {
 }
 
 #[corlith_db::test]
-async fn presave_can_alter_and_veto(db: Db) {
+async fn before_save_can_alter_and_veto(db: Db) {
     let f = fixture(db).await;
     f.hooks.register(
-        HOOK_PRESAVE,
+        HOOK_BEFORE_SAVE,
         "shouty",
         0,
         handler_fn(|mut entity: Value| async move {
@@ -199,7 +201,7 @@ async fn presave_can_alter_and_veto(db: Db) {
 
     // A hook-supplied value is validated like any other.
     f.hooks.register(
-        HOOK_PRESAVE,
+        HOOK_BEFORE_SAVE,
         "sloppy",
         1,
         handler_fn(|mut entity: Value| async move {
@@ -215,10 +217,10 @@ async fn presave_can_alter_and_veto(db: Db) {
 }
 
 #[corlith_db::test]
-async fn presave_returning_garbage_is_a_plugin_error(db: Db) {
+async fn before_save_returning_garbage_is_a_plugin_error(db: Db) {
     let f = fixture(db).await;
     f.hooks.register(
-        HOOK_PRESAVE,
+        HOOK_BEFORE_SAVE,
         "broken",
         0,
         handler_fn(|_| async { Ok(json!("not an entity")) }),
@@ -226,7 +228,7 @@ async fn presave_returning_garbage_is_a_plugin_error(db: Db) {
     let result = f
         .try_create("content", "article", "x", json!({ "body": "b" }))
         .await;
-    assert!(matches!(result, Err(Error::Plugin(message)) if message.contains(HOOK_PRESAVE)));
+    assert!(matches!(result, Err(Error::Plugin(message)) if message.contains(HOOK_BEFORE_SAVE)));
     assert_eq!(f.entity_count().await, 0);
 }
 
@@ -285,7 +287,7 @@ async fn saved_and_deleted_hooks_fire_after_commit_and_failures_are_isolated(db:
     // A vetoed save fires nothing.
     let before = f.record(HOOK_SAVED);
     f.hooks.register(
-        HOOK_PRESAVE,
+        HOOK_BEFORE_SAVE,
         "veto",
         0,
         handler_fn(|_| async { Err(Error::access_denied("no")) }),
@@ -383,14 +385,14 @@ async fn updates_use_optimistic_concurrency(db: Db) {
 async fn concurrent_update_detected_at_write_time(db: Db) {
     let f = fixture(db).await;
     let original = f.article("Original").await;
-    // A presave handler that lets another writer slip in after the revision check.
+    // A before_save handler that lets another writer slip in after the revision check.
     let sneaky = f.entities.clone();
     let id = original.id;
     let expected = original.revision_id;
     let fired = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let once = std::sync::Arc::clone(&fired);
     f.hooks.register(
-        HOOK_PRESAVE,
+        HOOK_BEFORE_SAVE,
         "racer",
         0,
         handler_fn(move |entity: Value| {

@@ -21,4 +21,4 @@ display-settings-not-object = les réglages doivent être un objet
 display-setting-hidden-character = { $name } ne doit pas contenir de caractères de contrôle ou invisibles (U+{ $code } trouvé)
 display-setting-too-long = { $name } doit comporter au plus { NUMBER($max, useGrouping: "false") } caractères
 display-setting-range = { $name } doit être compris entre { $min } et { $max }
-display-no-image-style = il n’y a pas de style d’image `{ $style }`
+display-no-image-rendition = il n’y a pas de rendu d’image `{ $rendition }`

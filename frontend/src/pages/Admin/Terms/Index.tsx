@@ -8,14 +8,14 @@ import { TextArea, TextInput } from "../../../components/inputs";
 import { PageHeader } from "../../../components/PageHeader";
 import { useAppForm } from "../../../hooks/useAppForm";
 import { useT } from "../../../hooks/useMessages";
-import { toMachineName } from "../../../lib/format";
+import { toKey } from "../../../lib/format";
 import { newContentUrl, structureUrl, TERMS_URL, termSetUrl } from "../../../lib/routes";
 import type { TermSetSummary, TermsIndexProps } from "../../../types/contract";
 
 function AddTermSet() {
   const t = useT();
   const form = useAppForm<{ label: string; name: string; description: string }>({ label: "", name: "", description: "" });
-  form.transform((data) => ({ ...data, name: data.name.trim() === "" ? toMachineName(data.label) : data.name.trim() }));
+  form.transform((data) => ({ ...data, name: data.name.trim() === "" ? toKey(data.label) : data.name.trim() }));
   const onSubmit = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
     form.submit("post", TERMS_URL);
@@ -33,7 +33,7 @@ function AddTermSet() {
           />
         )}
       </Field>
-      <Field id="set-name" label={t("admin-terms-machine-name")} description={t("admin-terms-machine-name-help")} errors={form.error("name")}>
+      <Field id="set-name" label={t("admin-terms-key")} description={t("admin-terms-key-help")} errors={form.error("name")}>
         {(control) => (
           <TextInput
             {...control}
@@ -78,7 +78,7 @@ export default function TermsIndex({ term_sets, can_administer }: TermsIndexProp
         empty={t("admin-terms-empty")}
         columns={[
           { key: "label", header: t("admin-terms-set"), rowHeader: true, render: (row) => <Link href={termSetUrl(row.name)}>{row.label}</Link> },
-          { key: "name", header: t("admin-terms-machine-name"), render: (row) => <code>{row.name}</code> },
+          { key: "name", header: t("admin-terms-key"), render: (row) => <code>{row.name}</code> },
           { key: "kind", header: t("admin-terms-kind"), render: (row) => (row.hierarchical ? <Badge tone="info">{t("admin-terms-tree")}</Badge> : <Badge>{t("admin-terms-flat")}</Badge>) },
           { key: "description", header: t("admin-terms-description"), render: (row) => row.description },
           {

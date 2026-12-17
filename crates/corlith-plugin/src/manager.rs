@@ -64,7 +64,7 @@ use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use corlith_core::settings::PluginSettings;
 use corlith_core::{
-    Error, HookBus, HookHandler, MachineName, Permission, PermissionRegistry, Result, Text, msg,
+    Error, HookBus, HookHandler, Identifier, Permission, PermissionRegistry, Result, Text, msg,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -176,7 +176,7 @@ pub struct ReleaseAgePolicy {
     /// What a release whose signature carries no publication time gets.
     pub undated: UndatedRelease,
     /// Per-plugin minimum ages instead of [`minimum`](Self::minimum) (zero: none).
-    pub overrides: BTreeMap<MachineName, std::time::Duration>,
+    pub overrides: BTreeMap<Identifier, std::time::Duration>,
     /// Hex ed25519 keys of the registries whose `urgent` attestations skip the wait.
     pub registry_keys: Vec<String>,
     /// The current Unix time in seconds (`None`: the system clock). For tests.
@@ -301,7 +301,7 @@ pub struct RecoveryDecision {
 /// What [`PluginManager::recover_version`] did: the kernel writes it to the audit log.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct RecoveryRecord {
-    pub id: MachineName,
+    pub id: Identifier,
     pub version: semver::Version,
     pub contents_sha256: String,
     /// The signer the decision overrides.
@@ -338,7 +338,7 @@ pub struct RecoverableVersion {
 /// or lists exactly this for an itemised confirmation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SubtypeSubscriber {
-    pub id: MachineName,
+    pub id: Identifier,
     pub version: semver::Version,
     /// The plugin is held (not running; its restrictions answered by denying stubs).
     pub held: bool,
@@ -371,7 +371,7 @@ pub enum BindingState {
 /// [`PluginManager::subtype_subscribers`] lists them).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SubtypeBinding {
-    pub id: MachineName,
+    pub id: Identifier,
     pub version: semver::Version,
     pub state: BindingState,
     /// The subtype-scoped hooks it subscribes (or would subscribe) to, sorted.
@@ -399,7 +399,7 @@ pub struct DisableConfirmation {
 /// probation (report it to the administrators).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ProbationEvent {
-    pub id: MachineName,
+    pub id: Identifier,
     /// The version that failed.
     pub version: semver::Version,
     /// Traps and timeouts counted in its window.
@@ -416,7 +416,7 @@ pub struct ProbationEvent {
 /// change on another instance) until [`PluginManager::enforce_failed`] has recorded it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FailedProbation {
-    pub id: MachineName,
+    pub id: Identifier,
     /// The version that failed.
     pub version: semver::Version,
     /// The version it replaced.
@@ -461,7 +461,7 @@ pub enum InstallDecision {
 /// What an [`InstallGate`] decides from (computed before anything is written).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct InstallReview {
-    pub id: MachineName,
+    pub id: Identifier,
     pub version: semver::Version,
     /// `false` for a first install (which starts disabled anyway).
     pub upgrade: bool,
@@ -479,7 +479,7 @@ pub struct InstallReview {
     /// Why the package needs review anyway (empty: it would auto-activate).
     pub reasons: Vec<String>,
     /// Enabled plugins activating it would suspend (dependents left out of range).
-    pub suspends: Vec<MachineName>,
+    pub suspends: Vec<Identifier>,
 }
 
 /// An install-time policy the kernel (or the project owner) provides: evaluated for every
@@ -526,7 +526,7 @@ fn parse_trusted_key(entry: &str) -> std::result::Result<(String, Option<String>
                 .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_'))
     {
         return Err(format!(
-            "`{entry}` has an invalid id prefix (a non-empty machine name prefix is required)"
+            "`{entry}` has an invalid id prefix (a non-empty key prefix is required)"
         ));
     }
     Ok((key.to_ascii_lowercase(), prefix.map(str::to_owned)))
@@ -583,7 +583,7 @@ impl InstallPolicy {
 
     /// The trusted keys (lowercase hex) whose scope covers plugin `id`. Malformed entries
     /// trust nothing.
-    pub fn keys_for(&self, id: &MachineName) -> Vec<String> {
+    pub fn keys_for(&self, id: &Identifier) -> Vec<String> {
         self.trusted_keys
             .iter()
             .filter_map(|entry| match parse_trusted_key(entry) {
@@ -608,7 +608,7 @@ impl InstallPolicy {
     }
 
     /// Whether a package with this verification outcome may be installed.
-    pub fn check(&self, id: &MachineName, verification: &Verification) -> Result<()> {
+    pub fn check(&self, id: &Identifier, verification: &Verification) -> Result<()> {
         if self.revokes(verification.key()) {
             return Err(Error::access_denied(format!(
                 "plugin `{id}` is signed by a revoked key"
@@ -641,7 +641,7 @@ impl InstallPolicy {
 /// An installed plugin as shown to administrators.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct InstalledPlugin {
-    pub id: MachineName,
+    pub id: Identifier,
     pub version: semver::Version,
     pub status: PluginStatus,
     pub granted: BTreeSet<Capability>,
@@ -703,7 +703,7 @@ pub struct CandidateSummary {
 /// ([`PluginManager::review`], [`PluginManager::review_candidate`]).
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct PluginReview {
-    pub id: MachineName,
+    pub id: Identifier,
     pub name: String,
     pub version: semver::Version,
     /// SHA-256 of the manifest (shown for reference; consent names
@@ -832,7 +832,7 @@ pub struct PluginManager {
     /// Persisted state; held across a whole lifecycle operation so they serialize.
     state: tokio::sync::Mutex<PluginState>,
     /// The bus slot of every running plugin.
-    slots: RwLock<HashMap<MachineName, Arc<Slot>>>,
+    slots: RwLock<HashMap<Identifier, Arc<Slot>>>,
     policy: Arc<HookPolicy>,
     /// Admission state of this site (shared with every manager opened on it, see
     /// [`crate::admission`]).
@@ -846,16 +846,16 @@ pub struct PluginManager {
     ledger_store: bool,
     /// Plugin ids found on disk while every publisher ledger was missing (tampering):
     /// whatever is installed under them needs review.
-    unvouched: BTreeSet<MachineName>,
+    unvouched: BTreeSet<Identifier>,
     /// The publisher ledger did not verify at open (a row removed, moved or copied, or the
     /// ledger cut back), so the pin replay arrived at may be stale for any id (eighth review
     /// Y12): `Some` with the ids pinned again after the damage, whose pins hold. For every
     /// other id an install or activation counts as a publisher change.
-    pin_doubt: Option<BTreeSet<MachineName>>,
+    pin_doubt: Option<BTreeSet<Identifier>>,
     /// Why a plugin meant to be enabled is not running (it failed to start).
-    not_running: Mutex<HashMap<MachineName, String>>,
+    not_running: Mutex<HashMap<Identifier, String>>,
     /// Versions on probation, by plugin.
-    probations: Mutex<HashMap<MachineName, Arc<Probation>>>,
+    probations: Mutex<HashMap<Identifier, Arc<Probation>>>,
     /// Authenticates every ledger entry this manager appends; with it, replay trusts only
     /// authenticated entries ([`crate::state::LedgerEntry`]).
     ledger_key: Option<crate::state::LedgerKey>,
@@ -917,19 +917,19 @@ struct Prepared {
 
 /// What a commit replaced, to put it back if the state cannot be saved.
 struct Committed {
-    id: MachineName,
+    id: Identifier,
     previous: Option<Arc<ActivePlugin>>,
 }
 
 /// Dependents to stop because a new active version left their range: `(id, reason)`.
-type Suspensions = Vec<(MachineName, String)>;
+type Suspensions = Vec<(Identifier, String)>;
 
 /// An install refused after it recorded what must be kept: the release's soak clock was reset
 /// ([`PluginManager::install_recorded`], seventh review X14).
 #[derive(Debug)]
 pub struct InstallRefusal {
     /// The plugin and the version that was refused.
-    pub id: MachineName,
+    pub id: Identifier,
     pub version: semver::Version,
     /// Why it was refused (what [`PluginManager::install`] returns).
     pub error: Error,
@@ -1153,7 +1153,7 @@ impl PluginManager {
             found.extend(state.plugins.keys().cloned());
             // Why nothing the state says about publishers is trusted (`None`: the ledger
             // holds), and which ids need review because of it.
-            let mut tampered: Option<(String, BTreeSet<MachineName>)> = None;
+            let mut tampered: Option<(String, BTreeSet<Identifier>)> = None;
             let mut missing: Vec<LedgerEntry> = Vec::new();
             if let Err(problem) = verify_ledger(raw, anchors.ledger_head.as_ref()) {
                 manager.pin_doubt = Some(crate::state::repinned_after_damage(raw));
@@ -1311,7 +1311,7 @@ impl PluginManager {
 
     /// Start enabled plugin `id` at boot. Returns whether its record changed (compile
     /// cache entry, restrictions).
-    async fn boot(&self, state: &mut PluginState, id: &MachineName) -> Result<bool> {
+    async fn boot(&self, state: &mut PluginState, id: &Identifier) -> Result<bool> {
         let Some(record) = state.plugins.get(id).cloned() else {
             return Ok(false);
         };
@@ -1373,7 +1373,7 @@ impl PluginManager {
 
     /// What admission control has done to plugin `id` so far (`None`: it was never
     /// called). Survives manager rebuilds, disabling and version swaps.
-    pub fn admission_stats(&self, id: &MachineName) -> Option<AdmissionStats> {
+    pub fn admission_stats(&self, id: &Identifier) -> Option<AdmissionStats> {
         self.site.stats(id)
     }
 
@@ -1390,7 +1390,7 @@ impl PluginManager {
     /// settings change can undo), and every installed plugin it signed stops at once and
     /// is held — its restriction hooks deny in its place — until an administrator disables
     /// or uninstalls it; nothing it signed installs, starts, is approved or activated again.
-    pub async fn revoke_key(&self, key: &str, reason: &str) -> Result<Vec<MachineName>> {
+    pub async fn revoke_key(&self, key: &str, reason: &str) -> Result<Vec<Identifier>> {
         let key = key.trim().to_ascii_lowercase();
         if key.len() != 64 || !key.bytes().all(|byte| byte.is_ascii_hexdigit()) {
             return Err(Error::invalid("key", msg!("plugin-key-hex-digits")));
@@ -1488,7 +1488,7 @@ impl PluginManager {
 
     /// Whether the pin of `id` may be stale because the publisher ledger was damaged
     /// ([`pin_doubt`](Self::pin_doubt)).
-    fn pin_doubtful(&self, id: &MachineName) -> bool {
+    fn pin_doubtful(&self, id: &Identifier) -> bool {
         self.pin_doubt
             .as_ref()
             .is_some_and(|repinned| !repinned.contains(id))
@@ -1498,7 +1498,7 @@ impl PluginManager {
     /// review Y12), always a change from the pinned key (if any) to `current`.
     fn doubted_change(
         &self,
-        id: &MachineName,
+        id: &Identifier,
         pinned: Option<&str>,
         current: Option<&str>,
         change: Option<PublisherChange>,
@@ -1513,7 +1513,7 @@ impl PluginManager {
     }
 
     /// Why `change` needs review: another key, or a pin that may be stale.
-    fn change_reason(&self, id: &MachineName, change: &PublisherChange) -> String {
+    fn change_reason(&self, id: &Identifier, change: &PublisherChange) -> String {
         if self.pin_doubtful(id) {
             STALE_PIN.to_owned()
         } else {
@@ -1606,7 +1606,7 @@ impl PluginManager {
     fn signer_problem(
         &self,
         state: &PluginState,
-        id: &MachineName,
+        id: &Identifier,
         verification: &Verification,
         contents: Option<&str>,
     ) -> Option<String> {
@@ -1628,7 +1628,7 @@ impl PluginManager {
     fn signer_problem_of(
         &self,
         state: &PluginState,
-        id: &MachineName,
+        id: &Identifier,
         verification: &Verification,
     ) -> Option<String> {
         let key = verification.key();
@@ -1668,7 +1668,7 @@ impl PluginManager {
     fn check_signer(
         &self,
         state: &PluginState,
-        id: &MachineName,
+        id: &Identifier,
         verification: &Verification,
         contents: Option<&str>,
     ) -> Result<()> {
@@ -1680,21 +1680,21 @@ impl PluginManager {
         }
     }
 
-    fn not_running_because(&self, id: &MachineName, why: String) {
+    fn not_running_because(&self, id: &Identifier, why: String) {
         self.not_running
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .insert(id.clone(), why);
     }
 
-    fn running_again(&self, id: &MachineName) {
+    fn running_again(&self, id: &Identifier) {
         self.not_running
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .remove(id);
     }
 
-    fn is_running(&self, id: &MachineName) -> bool {
+    fn is_running(&self, id: &Identifier) -> bool {
         self.slots
             .read()
             .unwrap_or_else(PoisonError::into_inner)
@@ -1810,7 +1810,7 @@ impl PluginManager {
         restriction::union([active.as_slice(), retained.as_slice()])
     }
 
-    fn release_stubs(&self, id: &MachineName) {
+    fn release_stubs(&self, id: &Identifier) {
         self.services.hooks.remove_provider(&hold_provider(id));
         self.site
             .held
@@ -1823,7 +1823,7 @@ impl PluginManager {
     /// running is held; every other plugin (and every id this site held that is gone) is
     /// not.
     fn reconcile_holds(&self, state: &PluginState) {
-        let held: Vec<MachineName> = self
+        let held: Vec<Identifier> = self
             .site
             .held
             .lock()
@@ -1845,7 +1845,7 @@ impl PluginManager {
     }
 
     /// Plugin ids with a directory under the plugin directory.
-    async fn ids_on_disk(&self) -> BTreeSet<MachineName> {
+    async fn ids_on_disk(&self) -> BTreeSet<Identifier> {
         let mut ids = BTreeSet::new();
         let Ok(mut entries) = tokio::fs::read_dir(&self.dir).await else {
             return ids;
@@ -1853,7 +1853,7 @@ impl PluginManager {
         while let Ok(Some(entry)) = entries.next_entry().await {
             if entry.file_type().await.is_ok_and(|kind| kind.is_dir())
                 && let Some(name) = entry.file_name().to_str()
-                && let Ok(id) = MachineName::new(name)
+                && let Ok(id) = Identifier::new(name)
             {
                 ids.insert(id);
             }
@@ -2359,7 +2359,7 @@ impl PluginManager {
     async fn start_soak(
         &self,
         state: &mut PluginState,
-        id: &MachineName,
+        id: &Identifier,
         contents: &str,
         now: u64,
     ) -> Result<crate::state::SoakClock> {
@@ -2379,7 +2379,7 @@ impl PluginManager {
     async fn hold_back(
         &self,
         state: &mut PluginState,
-        id: &MachineName,
+        id: &Identifier,
         contents: &str,
         policy: &InstallPolicy,
     ) -> Result<()> {
@@ -2396,7 +2396,7 @@ impl PluginManager {
     /// the running version it replaces is swapped back in at once — when that one
     /// restricts at least as much — and [`enforce_probation`](Self::enforce_probation)
     /// makes it permanent and stages the failed version for review.
-    fn start_probation(&self, id: &MachineName, prepared: &Prepared, previous: &PluginRecord) {
+    fn start_probation(&self, id: &Identifier, prepared: &Prepared, previous: &PluginRecord) {
         if self.limits.probation.is_zero() || self.limits.probation_faults == 0 {
             return;
         }
@@ -2650,7 +2650,7 @@ impl PluginManager {
         }
         // Staging hygiene: what else is staged (uploads only; this id's own candidate is
         // being replaced).
-        let others: Vec<(MachineName, StagedCandidate)> = state
+        let others: Vec<(Identifier, StagedCandidate)> = state
             .plugins
             .values()
             .filter(|other| &other.id != id)
@@ -2757,7 +2757,7 @@ impl PluginManager {
     /// administrator gives here).
     pub async fn approve(
         &self,
-        id: &MachineName,
+        id: &Identifier,
         version: &semver::Version,
         granted: BTreeSet<Capability>,
         consent_sha256: &str,
@@ -2930,7 +2930,7 @@ impl PluginManager {
     /// Drop the staged candidate of plugin `id` without a trace in its version history
     /// (a candidate from a new upload is deleted; a staged retained version stays
     /// installed as it was).
-    pub async fn reject(&self, id: &MachineName) -> Result<()> {
+    pub async fn reject(&self, id: &Identifier) -> Result<()> {
         let mut state = self.state.lock().await;
         let staged = state
             .plugins
@@ -2962,7 +2962,7 @@ impl PluginManager {
     ///
     /// Deprecated in favour of [`enable_reviewed`](Self::enable_reviewed), which also
     /// proves that what the administrator reviewed is what is being enabled.
-    pub async fn enable(&self, id: &MachineName, granted: BTreeSet<Capability>) -> Result<()> {
+    pub async fn enable(&self, id: &Identifier, granted: BTreeSet<Capability>) -> Result<()> {
         self.enable_checked(id, granted, None).await
     }
 
@@ -2977,7 +2977,7 @@ impl PluginManager {
     ///   other contents (a component, asset or SBOM) or another signer.
     pub async fn enable_reviewed(
         &self,
-        id: &MachineName,
+        id: &Identifier,
         granted: BTreeSet<Capability>,
         reviewed: &str,
     ) -> Result<()> {
@@ -2986,7 +2986,7 @@ impl PluginManager {
 
     async fn enable_checked(
         &self,
-        id: &MachineName,
+        id: &Identifier,
         granted: BTreeSet<Capability>,
         reviewed: Option<&str>,
     ) -> Result<()> {
@@ -3070,7 +3070,7 @@ impl PluginManager {
 
     /// Stop the plugin and remove its hooks and permissions. Grants are kept. Refused
     /// while enabled plugins depend on it (the error lists them).
-    pub async fn disable(&self, id: &MachineName) -> Result<()> {
+    pub async fn disable(&self, id: &Identifier) -> Result<()> {
         self.disable_checked(id, None).await
     }
 
@@ -3081,7 +3081,7 @@ impl PluginManager {
     /// what runs now.
     pub async fn disable_confirmed(
         &self,
-        id: &MachineName,
+        id: &Identifier,
         confirmed: &DisableConfirmation,
     ) -> Result<()> {
         self.disable_checked(id, Some(confirmed)).await
@@ -3089,7 +3089,7 @@ impl PluginManager {
 
     async fn disable_checked(
         &self,
-        id: &MachineName,
+        id: &Identifier,
         confirmed: Option<&DisableConfirmation>,
     ) -> Result<()> {
         self.enforce_probation().await;
@@ -3128,7 +3128,7 @@ impl PluginManager {
     /// staged candidate). Its key/value data and configuration belong to the host
     /// services and are not touched here, and its publisher pin stays in the ledger.
     /// Refused while enabled plugins depend on it (the error lists them).
-    pub async fn uninstall(&self, id: &MachineName) -> Result<()> {
+    pub async fn uninstall(&self, id: &Identifier) -> Result<()> {
         self.uninstall_checked(id, None).await
     }
 
@@ -3136,7 +3136,7 @@ impl PluginManager {
     /// what [`disable_confirmation`](Self::disable_confirmation) shows now.
     pub async fn uninstall_confirmed(
         &self,
-        id: &MachineName,
+        id: &Identifier,
         confirmed: &DisableConfirmation,
     ) -> Result<()> {
         self.uninstall_checked(id, Some(confirmed)).await
@@ -3145,7 +3145,7 @@ impl PluginManager {
     /// What an administrator must confirm, item for item, before disabling or uninstalling
     /// plugin `id`: the version and consent digest it runs now and the restrictions that
     /// go with it (its denying stubs' material: what it and its recent versions restrict).
-    pub async fn disable_confirmation(&self, id: &MachineName) -> Result<DisableConfirmation> {
+    pub async fn disable_confirmation(&self, id: &Identifier) -> Result<DisableConfirmation> {
         let state = self.state.lock().await;
         let record = state
             .plugins
@@ -3195,7 +3195,7 @@ impl PluginManager {
 
     async fn uninstall_checked(
         &self,
-        id: &MachineName,
+        id: &Identifier,
         confirmed: Option<&DisableConfirmation>,
     ) -> Result<()> {
         self.enforce_probation().await;
@@ -3319,7 +3319,7 @@ impl PluginManager {
     /// held and the signer of its active version is revoked or no longer trusted (the
     /// incident recovery is for). Each with its recorded contents digest, its restrictions
     /// and exactly what recovering it removes, as the decision computes them.
-    pub async fn recoverable_versions(&self, id: &MachineName) -> Result<Vec<RecoverableVersion>> {
+    pub async fn recoverable_versions(&self, id: &Identifier) -> Result<Vec<RecoverableVersion>> {
         self.enforce_probation().await;
         let state = self.state.lock().await;
         let record = state
@@ -3362,7 +3362,7 @@ impl PluginManager {
     /// disable it with an itemised confirmation ([`disable_confirmed`](Self::disable_confirmed)).
     pub async fn recover_version(
         &self,
-        id: &MachineName,
+        id: &Identifier,
         decision: &RecoveryDecision,
     ) -> Result<RecoveryRecord> {
         self.enforce_probation().await;
@@ -3471,7 +3471,7 @@ impl PluginManager {
             return Ok(Vec::new());
         }
         let now = release_age.now();
-        let due: Vec<(MachineName, StagedCandidate)> = {
+        let due: Vec<(Identifier, StagedCandidate)> = {
             let state = self.state.lock().await;
             state
                 .plugins
@@ -3687,7 +3687,7 @@ impl PluginManager {
     }
 
     /// Every installed version of a plugin, lowest first (a staged candidate is not one).
-    pub async fn versions(&self, id: &MachineName) -> Result<Vec<InstalledVersion>> {
+    pub async fn versions(&self, id: &Identifier) -> Result<Vec<InstalledVersion>> {
         let state = self.state.lock().await;
         let record = state
             .plugins
@@ -3720,7 +3720,7 @@ impl PluginManager {
     }
 
     /// Enabled plugins that depend on `id` (what blocks disabling or uninstalling it).
-    pub async fn enabled_dependents(&self, id: &MachineName) -> Result<Vec<MachineName>> {
+    pub async fn enabled_dependents(&self, id: &Identifier) -> Result<Vec<Identifier>> {
         let state = self.state.lock().await;
         if !state.plugins.contains_key(id) {
             return Err(Error::not_found(format!("plugin `{id}`")));
@@ -3730,7 +3730,7 @@ impl PluginManager {
 
     /// Return to the version that was active before the current one (see
     /// [`activate`](Self::activate)). Rolling back twice returns to where you started.
-    pub async fn rollback(&self, id: &MachineName) -> Result<InstalledPlugin> {
+    pub async fn rollback(&self, id: &Identifier) -> Result<InstalledPlugin> {
         self.enforce_probation().await;
         let mut state = self.state.lock().await;
         let previous = state
@@ -3758,7 +3758,7 @@ impl PluginManager {
     /// and becomes the previous one.
     pub async fn activate(
         &self,
-        id: &MachineName,
+        id: &Identifier,
         version: &semver::Version,
     ) -> Result<InstalledPlugin> {
         self.enforce_probation().await;
@@ -3770,7 +3770,7 @@ impl PluginManager {
     async fn activate_locked(
         &self,
         state: &mut PluginState,
-        id: &MachineName,
+        id: &Identifier,
         version: &semver::Version,
         mode: Activation,
     ) -> Result<InstalledPlugin> {
@@ -3996,7 +3996,7 @@ impl PluginManager {
     }
 
     /// Call a hook the plugin declared, directly (not through the bus).
-    pub async fn call_hook(&self, id: &MachineName, hook: &str, payload: Value) -> Result<Value> {
+    pub async fn call_hook(&self, id: &Identifier, hook: &str, payload: Value) -> Result<Value> {
         let plugin = self.active_plugin(id)?;
         if !plugin.manifest.hooks.iter().any(|h| h.name == hook) {
             return Err(Error::not_found(format!(
@@ -4011,7 +4011,7 @@ impl PluginManager {
     /// [`crate::response`]).
     pub async fn handle_request(
         &self,
-        id: &MachineName,
+        id: &Identifier,
         request: PluginRequest,
     ) -> Result<PluginResponse> {
         let plugin = self.active_plugin(id)?;
@@ -4062,7 +4062,7 @@ impl PluginManager {
     /// package carries with an allowed type and size. Anything else is not found.
     pub async fn asset(
         &self,
-        id: &MachineName,
+        id: &Identifier,
         version: &semver::Version,
         path: &str,
     ) -> Result<PluginAsset> {
@@ -4099,7 +4099,7 @@ impl PluginManager {
     /// The identity of the running version of package `id` — `id@version#contents digest` —
     /// or `None` while it is not running. Cheap (no I/O): callers that keep something built
     /// from a package's files compare it to know when to rebuild.
-    pub fn running_identity(&self, id: &MachineName) -> Option<String> {
+    pub fn running_identity(&self, id: &Identifier) -> Option<String> {
         self.active_plugin(id)
             .ok()
             .map(|plugin| plugin.invoker.scope.clone())
@@ -4107,7 +4107,7 @@ impl PluginManager {
 
     /// The manifest of the running version of package `id`, or `None` while it is not
     /// running. Cheap (no I/O).
-    pub fn running_manifest(&self, id: &MachineName) -> Option<Manifest> {
+    pub fn running_manifest(&self, id: &Identifier) -> Option<Manifest> {
         self.active_plugin(id)
             .ok()
             .map(|plugin| plugin.manifest.clone())
@@ -4117,7 +4117,7 @@ impl PluginManager {
     /// from its installed files and checked against the digests recorded at install (a file
     /// changed since is an error, never served). Not found unless `id` is a running theme
     /// whose record pins its package digest.
-    pub async fn theme_files(&self, id: &MachineName) -> Result<ThemeFiles> {
+    pub async fn theme_files(&self, id: &Identifier) -> Result<ThemeFiles> {
         let not_found = || Error::not_found(format!("running theme `{id}`"));
         let plugin = self.active_plugin(id).map_err(|_| not_found())?;
         if !plugin.manifest.is_theme() {
@@ -4154,7 +4154,7 @@ impl PluginManager {
     /// its manifest's `[catalogues]`), read from its installed files, checked against the
     /// digests recorded at install and checked again as catalogues (`corlith_i18n`). Empty
     /// while it is not running.
-    pub async fn running_catalogues(&self, id: &MachineName) -> Result<Vec<(String, String)>> {
+    pub async fn running_catalogues(&self, id: &Identifier) -> Result<Vec<(String, String)>> {
         let Ok(plugin) = self.active_plugin(id) else {
             return Ok(Vec::new());
         };
@@ -4195,7 +4195,7 @@ impl PluginManager {
 
     /// The effective value of every declared setting of plugin `id` (see
     /// [`crate::config`]).
-    pub async fn config(&self, id: &MachineName) -> Result<BTreeMap<MachineName, Option<Value>>> {
+    pub async fn config(&self, id: &Identifier) -> Result<BTreeMap<Identifier, Option<Value>>> {
         let manifest = {
             let state = self.state.lock().await;
             let record = state
@@ -4210,7 +4210,7 @@ impl PluginManager {
     /// The SBOM of the installed (active) version of plugin `id`, checked against the
     /// package digest recorded at install (`None` when it carries none, or when the
     /// record predates package digests).
-    pub async fn sbom(&self, id: &MachineName) -> Result<Option<Sbom>> {
+    pub async fn sbom(&self, id: &Identifier) -> Result<Option<Sbom>> {
         let state = self.state.lock().await;
         let record = state
             .plugins
@@ -4225,7 +4225,7 @@ impl PluginManager {
     /// What an administrator must see before enabling plugin `id`: capabilities with
     /// their descriptions, every hook with what it reveals and allows (or why it is
     /// refused), routes, permissions, the publisher and the consent digest.
-    pub async fn review(&self, id: &MachineName) -> Result<PluginReview> {
+    pub async fn review(&self, id: &Identifier) -> Result<PluginReview> {
         let state = self.state.lock().await;
         let record = state
             .plugins
@@ -4250,7 +4250,7 @@ impl PluginManager {
 
     /// [`review`](Self::review) of the candidate staged beside plugin `id`: what
     /// [`approve`](Self::approve) would run.
-    pub async fn review_candidate(&self, id: &MachineName) -> Result<PluginReview> {
+    pub async fn review_candidate(&self, id: &Identifier) -> Result<PluginReview> {
         let state = self.state.lock().await;
         let staged = state
             .plugins
@@ -4406,7 +4406,7 @@ impl PluginManager {
     /// The structure changes noted against plugin `id` while it was not running
     /// ([`note_structure_change`](Self::note_structure_change)): what running it again needs
     /// acknowledged.
-    pub async fn structure_notes(&self, id: &MachineName) -> Result<Vec<String>> {
+    pub async fn structure_notes(&self, id: &Identifier) -> Result<Vec<String>> {
         let state = self.state.lock().await;
         let record = state
             .plugins
@@ -4477,7 +4477,7 @@ impl PluginManager {
         }
     }
 
-    fn active_plugin(&self, id: &MachineName) -> Result<Arc<ActivePlugin>> {
+    fn active_plugin(&self, id: &Identifier) -> Result<Arc<ActivePlugin>> {
         self.slots
             .read()
             .unwrap_or_else(PoisonError::into_inner)
@@ -4515,7 +4515,7 @@ impl PluginManager {
     fn replacement(
         &self,
         state: &PluginState,
-        id: &MachineName,
+        id: &Identifier,
         candidate: deps::Node,
         action: &str,
     ) -> Result<Suspensions> {
@@ -4548,7 +4548,7 @@ impl PluginManager {
             .collect();
         // Whatever depends on a suspended plugin cannot keep running either.
         loop {
-            let stopped: BTreeSet<MachineName> = suspended
+            let stopped: BTreeSet<Identifier> = suspended
                 .iter()
                 .map(|(dependent, _)| dependent.clone())
                 .collect();
@@ -4676,7 +4676,7 @@ impl PluginManager {
     /// so a registration made early passes payloads through until the swap), swap the
     /// slot — the one step at which the running version changes — then drop what it no
     /// longer declares. Hooks are never absent and never answered by two versions.
-    fn commit(&self, id: &MachineName, prepared: Prepared) -> Result<Committed> {
+    fn commit(&self, id: &Identifier, prepared: Prepared) -> Result<Committed> {
         let provider = provider_for(id);
         let slot = self
             .slots
@@ -4804,7 +4804,7 @@ impl PluginManager {
     }
 
     /// Stop plugin `id`: empty its slot, unregister its hooks and permissions.
-    fn stop(&self, id: &MachineName) {
+    fn stop(&self, id: &Identifier) {
         let provider = provider_for(id);
         if let Some(slot) = self
             .slots
@@ -4824,7 +4824,7 @@ impl PluginManager {
     /// Delete the files of versions that are no longer retained (after the state that
     /// forgets them was saved). The shared state is peeked first: a version another
     /// instance still uses (active, previous, retained or staged) is never deleted.
-    async fn discard(&self, state: &PluginState, id: &MachineName, versions: &[RetainedVersion]) {
+    async fn discard(&self, state: &PluginState, id: &Identifier, versions: &[RetainedVersion]) {
         for retained in versions {
             let dir = self.version_dir(id, &retained.version);
             if self.in_use(id, &dir).await {
@@ -4844,7 +4844,7 @@ impl PluginManager {
     async fn discard_candidate(
         &self,
         state: &PluginState,
-        id: &MachineName,
+        id: &Identifier,
         staged: &StagedCandidate,
     ) {
         if !staged.retained {
@@ -4855,7 +4855,7 @@ impl PluginManager {
     }
 
     /// Remove `dir` unless the shared state uses it.
-    async fn remove_unused_dir(&self, id: &MachineName, dir: &Path) {
+    async fn remove_unused_dir(&self, id: &Identifier, dir: &Path) {
         if !self.in_use(id, dir).await
             && let Err(error) = tokio::fs::remove_dir_all(dir).await
             && error.kind() != std::io::ErrorKind::NotFound
@@ -4893,15 +4893,15 @@ impl PluginManager {
         }
     }
 
-    fn version_dir(&self, id: &MachineName, version: &semver::Version) -> PathBuf {
-        // `MachineName` and semver (`[0-9A-Za-z.+-]`) cannot form a path traversal.
+    fn version_dir(&self, id: &Identifier, version: &semver::Version) -> PathBuf {
+        // `Identifier` and semver (`[0-9A-Za-z.+-]`) cannot form a path traversal.
         self.dir.join(id.as_str()).join(version.to_string())
     }
 
     /// Where a staged candidate's files are: its own candidate directory for a new upload
     /// (so it can never occupy, or squat, a version directory), the version directory for
     /// a retained version.
-    fn staged_dir(&self, id: &MachineName, staged: &StagedCandidate) -> PathBuf {
+    fn staged_dir(&self, id: &Identifier, staged: &StagedCandidate) -> PathBuf {
         if staged.retained {
             return self.version_dir(id, &staged.version);
         }
@@ -4926,7 +4926,7 @@ impl PluginManager {
 
     /// Whether the *shared* state (peeked, never adopted) has plugin `id`, or cannot be
     /// read (then nothing may be deleted).
-    async fn installed_in_shared_state(&self, id: &MachineName) -> bool {
+    async fn installed_in_shared_state(&self, id: &Identifier) -> bool {
         match self.services.state.peek().await {
             Ok(state) => state.plugins.contains_key(id),
             Err(error) => {
@@ -4941,7 +4941,7 @@ impl PluginManager {
     /// deleted or replaced. This is the only way the manager reads the shared state
     /// besides [`open`](Self::open), so it can never advance a store's revision cursor
     /// past a revision this manager has not adopted.
-    async fn in_use(&self, id: &MachineName, dir: &Path) -> bool {
+    async fn in_use(&self, id: &Identifier, dir: &Path) -> bool {
         match self.services.state.peek().await {
             Ok(state) => state
                 .plugins
@@ -4960,7 +4960,7 @@ impl PluginManager {
     /// it meanwhile the install is refused instead.
     async fn write_atomically(
         &self,
-        id: &MachineName,
+        id: &Identifier,
         package: &Package,
         target: &Path,
     ) -> Result<()> {
@@ -5009,7 +5009,7 @@ impl PluginManager {
     }
 
     /// Move an approved candidate's directory to its version directory.
-    async fn move_into_place(&self, id: &MachineName, from: &Path, to: &Path) -> Result<()> {
+    async fn move_into_place(&self, id: &Identifier, from: &Path, to: &Path) -> Result<()> {
         if tokio::fs::metadata(to).await.is_ok() {
             if self.in_use(id, to).await {
                 return Err(Error::conflict(format!(
@@ -5041,7 +5041,7 @@ impl PluginManager {
     /// (the whole package, assets and SBOM included, when a package digest was recorded).
     fn load_version(
         &self,
-        id: &MachineName,
+        id: &Identifier,
         version: &semver::Version,
         manifest_sha256: &str,
         component_sha256: &str,
@@ -5060,7 +5060,7 @@ impl PluginManager {
     fn load_from(
         &self,
         dir: &Path,
-        id: &MachineName,
+        id: &Identifier,
         version: &semver::Version,
         manifest_sha256: &str,
         component_sha256: &str,
@@ -5184,7 +5184,7 @@ impl PluginManager {
 
     fn describe_candidate(
         &self,
-        id: &MachineName,
+        id: &Identifier,
         staged: &StagedCandidate,
         manifest: Manifest,
     ) -> InstalledPlugin {
@@ -5292,7 +5292,7 @@ impl PluginManager {
     }
 
     /// Where a plugin's component lives on disk (for diagnostics).
-    pub fn component_path(&self, id: &MachineName, version: &semver::Version) -> PathBuf {
+    pub fn component_path(&self, id: &Identifier, version: &semver::Version) -> PathBuf {
         self.version_dir(id, version).join(COMPONENT_FILE)
     }
 }
@@ -5337,7 +5337,7 @@ fn gate_decision(policy: &InstallPolicy, review: &InstallReview) -> InstallDecis
         .map_or(InstallDecision::Auto, |gate| gate.0.decide(review))
 }
 
-fn refused_by_gate(id: &MachineName) -> Error {
+fn refused_by_gate(id: &Identifier) -> Error {
     Error::access_denied(format!(
         "the site's install policy refuses this package of plugin `{id}`"
     ))
@@ -5482,7 +5482,7 @@ fn foreign_signer(state: &PluginState, package: &Package, verification: &Verific
 /// `current` (hex keys; `None`: unsigned), unless the keys match or `rotation` validly
 /// hands the plugin over from `previous` to `current`.
 fn publisher_change(
-    id: &MachineName,
+    id: &Identifier,
     previous: Option<&str>,
     current: Option<&str>,
     rotation: Option<&crate::package::RotationStatement>,
@@ -5548,7 +5548,7 @@ mod tests {
 
     #[test]
     fn policy_matrix() {
-        let id = MachineName::new("x").expect("valid");
+        let id = Identifier::new("x").expect("valid");
         let strict = InstallPolicy::default();
         let lax = InstallPolicy {
             allow_unsigned: true,
@@ -5603,7 +5603,7 @@ mod tests {
             ..InstallPolicy::default()
         };
         assert!(policy.validate().is_ok());
-        let keys = |id: &str| policy.keys_for(&MachineName::new(id).expect("valid"));
+        let keys = |id: &str| policy.keys_for(&Identifier::new(id).expect("valid"));
         assert_eq!(keys("acme_forms"), [aa.as_str(), bb.as_str()]);
         assert_eq!(keys("other_thing"), [aa.as_str(), cc.as_str()]);
         assert_eq!(keys("other"), [aa.as_str(), cc.as_str()], "the id itself");
@@ -5631,7 +5631,7 @@ mod tests {
             };
             assert!(
                 policy
-                    .keys_for(&MachineName::new("x").expect("valid"))
+                    .keys_for(&Identifier::new("x").expect("valid"))
                     .is_empty(),
                 "{bad}"
             );

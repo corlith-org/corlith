@@ -961,7 +961,7 @@ async fn role_requirements_follow_the_role_rules(db: Db) {
         &mut client,
         Method::PUT,
         "/admin/people/roles/editor",
-        json!({ "label": "Editor", "weight": 0, "is_admin": false, "two_step_required": true }),
+        json!({ "label": "Editor", "position": 0, "is_admin": false, "two_step_required": true }),
         "/admin/people/roles/editor/edit",
     )
     .await;
@@ -986,7 +986,7 @@ async fn role_requirements_follow_the_role_rules(db: Db) {
         &mut client,
         Method::PUT,
         "/admin/people/roles/anonymous",
-        json!({ "label": "Anonymous user", "weight": 0, "is_admin": false, "two_step_required": true }),
+        json!({ "label": "Anonymous user", "position": 0, "is_admin": false, "two_step_required": true }),
         "/admin/people/roles/anonymous/edit",
     )
     .await;
@@ -1001,7 +1001,7 @@ async fn role_requirements_follow_the_role_rules(db: Db) {
         &mut maria,
         Method::PUT,
         "/admin/people/roles/administrator",
-        json!({ "label": "Administrator", "weight": 2, "is_admin": true, "two_step_required": false }),
+        json!({ "label": "Administrator", "position": 2, "is_admin": true, "two_step_required": false }),
         "/admin/people/roles",
     )
     .await;

@@ -2,7 +2,7 @@
 //! failed against the code the review read (`f1f3027`) and passes with its fix.
 
 use corlith_auth::{NewUser, time_step};
-use corlith_core::{Error, MachineName};
+use corlith_core::{Error, Identifier};
 use corlith_db::Db;
 use corlith_kernel::governance::{self, Actor, AuditQuery, SiteKeyName, audit_log};
 use corlith_kernel::{App, AppBuilder, AppContext};
@@ -15,8 +15,8 @@ async fn app(db: Db) -> App {
     AppBuilder::testing(db).build().await.expect("builds")
 }
 
-fn auth() -> MachineName {
-    MachineName::new("auth").expect("namespace")
+fn auth() -> Identifier {
+    Identifier::new("auth").expect("namespace")
 }
 
 /// An account with a confirmed authenticator. Returns its id.

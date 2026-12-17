@@ -23,7 +23,7 @@ use serde_json::json;
 use tower::ServiceExt;
 use uuid::Uuid;
 
-use super::{HOOK_PATH_RESOLVED, content};
+use super::hook_path_resolved;
 use crate::context::AppContext;
 use crate::language::RequestLanguage;
 
@@ -33,6 +33,7 @@ use crate::language::RequestLanguage;
 pub struct Resolved {
     /// The alias (canonical) the visitor asked for.
     pub alias: String,
+    pub entity_type: String,
     pub entity_id: Uuid,
 }
 
@@ -172,27 +173,17 @@ async fn resolve(ctx: &AppContext, direct: Router, request: Request) -> Result<R
         return Ok(response);
     }
 
-    // A language's own alias (a translation's) answers only for a visitor who may view that
-    // translation; for anyone else it is an unknown path (fourteenth review E3: its slug comes
-    // from a title that may be under embargo).
-    let in_slot = ctx
-        .paths
-        .alias_in_slot(&found.canonical, &language.code)
-        .await?;
-    if let Some(hit) = &in_slot
-        && !crate::language::translation::slot_shown(ctx, &principal, hit.entity_id, &language.code)
-            .await?
-    {
-        return Ok(not_found());
-    }
-    let alias = match in_slot {
-        Some(hit) => Some(hit),
-        None => ctx.paths.alias_at(&found.canonical).await?,
+    let alias = match alias_for_visit(ctx, &principal, &found.canonical, &language.code).await? {
+        AliasFound::Hidden => return Ok(not_found()),
+        AliasFound::Item(hit) => Some(hit),
+        AliasFound::Nothing => None,
     };
     if let Some(alias) = alias {
-        if alias.entity_type != crate::CONTENT {
+        // Only an item of a type with public pages has one (a stored alias of any other type
+        // answers like an unknown path).
+        let Some(internal) = ctx.paths.internal_path(&alias.entity_type, alias.entity_id) else {
             return Ok(not_found());
-        }
+        };
         if found.variant {
             // Only to an item the visitor may view: the redirect would reveal the alias.
             if !visible(ctx, &principal, alias.entity_id).await {
@@ -206,8 +197,8 @@ async fn resolve(ctx: &AppContext, direct: Router, request: Request) -> Result<R
         // The item's page, rendered by its own route (and its access check) as if the
         // internal path had been asked for; the page keeps the address the visitor used.
         let internal = match parts.uri.query() {
-            Some(query) => format!("/content/{}?{query}", alias.entity_id.hyphenated()),
-            None => format!("/content/{}", alias.entity_id.hyphenated()),
+            Some(query) => format!("{internal}?{query}"),
+            None => internal,
         };
         let original = parts.uri.clone();
         parts.uri = internal
@@ -218,6 +209,7 @@ async fn resolve(ctx: &AppContext, direct: Router, request: Request) -> Result<R
         }
         parts.extensions.insert(Resolved {
             alias: alias.path.clone(),
+            entity_type: alias.entity_type.clone(),
             entity_id: alias.entity_id,
         });
         let response = direct
@@ -228,14 +220,14 @@ async fn resolve(ctx: &AppContext, direct: Router, request: Request) -> Result<R
         if response.status() == StatusCode::NOT_FOUND {
             return Ok(not_found());
         }
-        if response.status().is_success()
-            && ctx.hooks.idle([HOOK_PATH_RESOLVED]).is_ok_and(|idle| !idle)
+        let hook = hook_path_resolved(&alias.entity_type);
+        if response.status().is_success() && ctx.hooks.idle([hook.as_str()]).is_ok_and(|idle| !idle)
         {
             // Observe only: replies are ignored, so nothing here can change the response.
             let _ = ctx
                 .hooks
                 .dispatch(
-                    HOOK_PATH_RESOLVED,
+                    &hook,
                     &json!({
                         "entity_type": alias.entity_type,
                         "id": alias.entity_id,
@@ -252,27 +244,9 @@ async fn resolve(ctx: &AppContext, direct: Router, request: Request) -> Result<R
         .redirect_at_in(&found.canonical, &language.code)
         .await?
     {
-        let location = match &stored.target {
-            StoredTarget::Path { path } => path.clone(),
-            StoredTarget::Url { url } => url.clone(),
-            StoredTarget::Item { id, .. } => {
-                // A redirect in a language's slot was left by that translation's alias: it
-                // answers only a visitor who may view that translation (fifteenth review F9:
-                // otherwise it confirms an unpublished translation's old slug).
-                let slot_hidden = stored.langcode != corlith_paths::NO_LANGUAGE
-                    && !crate::language::translation::slot_shown(
-                        ctx,
-                        &principal,
-                        *id,
-                        &stored.langcode,
-                    )
-                    .await?;
-                if slot_hidden || !visible(ctx, &principal, *id).await {
-                    return Ok(not_found());
-                }
-                // The item's address in the request's language (its prefix and alias).
-                crate::language::translation::address(ctx, &principal, *id, &language.code).await?
-            }
+        let Some(location) = redirect_location(ctx, &principal, &stored, &language.code).await?
+        else {
+            return Ok(not_found());
         };
         ctx.paths.count_hit(stored.id);
         let external = matches!(stored.target, StoredTarget::Url { .. });
@@ -293,25 +267,104 @@ async fn resolve(ctx: &AppContext, direct: Router, request: Request) -> Result<R
     Ok(not_found())
 }
 
+/// What a visit finds among the aliases at a path, in a language ([`alias_for_visit`]).
+#[derive(Debug, Clone)]
+pub(crate) enum AliasFound {
+    /// The alias of an item (whether the visitor may view the item is the item's page's
+    /// decision, or the caller's).
+    Item(super::AliasHit),
+    /// A language's own alias the visitor may not be shown: answered like an unknown path.
+    Hidden,
+    Nothing,
+}
+
+/// The alias a visit of `principal` in language `code` finds at `canonical`: the language's own
+/// (a translation's) first — **only for a principal who may view that translation**; for
+/// anyone else the path is unknown (fourteenth review E3: its slug comes from a title that may
+/// be under embargo) — else the site-wide one. An alias that names a title no longer public
+/// is unknown to everyone (twentieth review L1, [`super::sources`]). The site's pages and the
+/// web API's path resolution both ask here.
+pub(crate) async fn alias_for_visit(
+    ctx: &AppContext,
+    principal: &Principal,
+    canonical: &str,
+    code: &str,
+) -> Result<AliasFound> {
+    let (hit, slot) = match ctx.paths.alias_in_slot(canonical, code).await? {
+        Some(hit) => {
+            if !crate::language::translation::slot_shown(ctx, principal, hit.entity_id, code)
+                .await?
+            {
+                return Ok(AliasFound::Hidden);
+            }
+            (hit, code)
+        }
+        None => match ctx.paths.alias_at(canonical).await? {
+            Some(hit) => (hit, corlith_paths::NO_LANGUAGE),
+            None => return Ok(AliasFound::Nothing),
+        },
+    };
+    if !super::address_shown(ctx, &hit.entity_type, hit.entity_id, slot, &hit.sources).await? {
+        return Ok(AliasFound::Hidden);
+    }
+    Ok(AliasFound::Item(hit))
+}
+
+/// Where redirect `stored` sends a visit of `principal` in language `code`: its path or URL,
+/// or the address of the item it names in that language (its prefix and alias). `None` — an
+/// unknown path — when it names an item the visitor may not view, of a type without pages,
+/// was left in a language's slot by a translation the visitor may not view (fifteenth review
+/// F9: otherwise it confirms an unpublished translation's old slug), or was left by an alias
+/// that named a title no longer public (twentieth review L1).
+pub(crate) async fn redirect_location(
+    ctx: &AppContext,
+    principal: &Principal,
+    stored: &corlith_paths::store::Redirect,
+    code: &str,
+) -> Result<Option<String>> {
+    Ok(Some(match &stored.target {
+        StoredTarget::Path { path } => path.clone(),
+        StoredTarget::Url { url } => url.clone(),
+        StoredTarget::Item { entity_type, id } => {
+            let slot_hidden = stored.language != corlith_paths::NO_LANGUAGE
+                && !crate::language::translation::slot_shown(ctx, principal, *id, &stored.language)
+                    .await?;
+            if slot_hidden
+                || !ctx.paths.routed().contains(entity_type)
+                || !super::address_shown(ctx, entity_type, *id, &stored.language, &stored.sources)
+                    .await?
+                || !visible(ctx, principal, *id).await
+            {
+                return Ok(None);
+            }
+            crate::language::translation::address(ctx, principal, entity_type, *id, code).await?
+        }
+    }))
+}
+
 /// A 301 to `location` (a path the site built: an item's address in a language).
 pub fn moved_to(location: &str) -> Response {
     redirect(StatusCode::MOVED_PERMANENTLY, location)
 }
 
-/// `/content/<id>` of an item that has an alias: 301 to the alias (its alias in the request's
-/// language only when `principal` may view that version), unless the request came through the
-/// alias (call after the item's page was rendered, so access was checked).
+/// The internal path of an item of `entity_type` (`/content/<id>`, `/term/<id>`) that has an
+/// alias: 301 to the alias (its alias in the request's language only when `principal` may view
+/// that version), unless the request came through the alias (call after the item's page was
+/// rendered, so access was checked).
 pub async fn internal_redirect(
     ctx: &AppContext,
     principal: &Principal,
     via: &Via,
+    entity_type: &str,
     id: Uuid,
 ) -> Result<Option<Response>> {
     if via.0.is_some() {
         return Ok(None);
     }
     let language = &via.1;
-    match crate::language::translation::alias_for(ctx, principal, id, &language.code).await? {
+    match crate::language::translation::alias_for(ctx, principal, entity_type, id, &language.code)
+        .await?
+    {
         Some(alias) => Ok(Some(redirect(
             StatusCode::MOVED_PERMANENTLY,
             &localized(ctx, language, &encode(&alias)).await?,
@@ -343,7 +396,7 @@ pub(crate) async fn robots(State(ctx): State<AppContext>) -> Result<Response, Ht
     ))
 }
 
-/// How many items the sitemap lists (as seen by a visitor who is not signed in).
+/// The visitor the sitemap is built for: one who is not signed in.
 async fn anonymous(ctx: &AppContext) -> Result<Principal> {
     ctx.access.principal_for_session(None, 0).await
 }
@@ -356,7 +409,8 @@ const SITEMAP_TTL: std::time::Duration = std::time::Duration::from_secs(3600);
 /// would be cached too (tenth review A11: an anonymous public endpoint costs O(1) database
 /// work on a warm cache). Keyed by the shared change counter, which every entity write and
 /// authority change moves, and tagged with the aliases, the item metadata (`noindex`), the
-/// content listing and the authority tag; computed once per key however many ask at once.
+/// listing of every routed type and the authority tag; computed once per key however many ask
+/// at once.
 async fn cached_sitemap<T, F, Fut>(
     ctx: &AppContext,
     principal: &Principal,
@@ -373,12 +427,17 @@ where
     }
     let epoch = crate::plugins::decision_epoch(&ctx.db).await?;
     let tags = || -> Result<Vec<corlith_cache::Tag>> {
-        Ok(vec![
+        let mut tags = vec![
             corlith_cache::Tag::new(super::ALIASES_TAG)?,
             corlith_cache::Tag::new(super::META_TAG)?,
-            corlith_cache::Tag::entity_list(&content()?),
             crate::pages::authority_tag()?,
-        ])
+        ];
+        for routed in ctx.paths.routed().iter() {
+            tags.push(corlith_cache::Tag::entity_list(
+                &corlith_core::Identifier::new(routed.entity_type)?,
+            ));
+        }
+        Ok(tags)
     };
     let cached = ctx
         .paths
@@ -412,7 +471,11 @@ pub(crate) async fn sitemap_index(State(ctx): State<AppContext>) -> Result<Respo
     let languages = ctx.languages.settings().await?;
     let mut pages = Vec::new();
     for language in languages.enabled() {
-        let total = listed(&ctx, &principal, &language.code).await?;
+        let total: u64 = listed(&ctx, &principal, &language.code)
+            .await?
+            .iter()
+            .map(|(_, count)| count)
+            .sum();
         // The front page is one more URL, on the first page.
         for page in 1..=sitemap::pages_for(total + 1) {
             pages.push(ctx.paths.absolute(
@@ -426,37 +489,60 @@ pub(crate) async fn sitemap_index(State(ctx): State<AppContext>) -> Result<Respo
     ))
 }
 
-/// The rows a sitemap in language `code` lists: published originals written in it (and, for
-/// the site language, those written before languages existed) and published translations into
-/// it — each a version a visitor of that language is shown at its own address.
-fn sitemap_query(code: &str, default: &str) -> Result<EntityQuery> {
+/// The rows of `entity_type` a sitemap in language `code` lists: published originals written
+/// in it (and, for the site language, those written before languages existed) and published
+/// translations into it — each a version a visitor of that language is shown at its own
+/// address.
+fn sitemap_query(entity_type: &str, code: &str, default: &str) -> Result<EntityQuery> {
     let mut codes = vec![code.to_owned()];
     if code == default {
-        codes.push(corlith_entity::DEFAULT_LANGCODE.to_owned());
+        codes.push(corlith_entity::DEFAULT_LANGUAGE.to_owned());
     }
-    Ok(EntityQuery::new(content()?)
-        .every_row()
-        .langcodes(codes)
-        .status(true))
+    Ok(
+        EntityQuery::new(corlith_core::Identifier::new(entity_type)?)
+            .every_row()
+            .languages(codes)
+            .status(true),
+    )
 }
 
-/// How many versions the sitemap in language `code` lists at most (published ones `principal`
-/// may view), cached.
-async fn listed(ctx: &AppContext, principal: &Principal, code: &str) -> Result<u64> {
+/// How many versions of each routed type the sitemap in language `code` lists at most
+/// (published ones `principal` may view, counted in the query), in the order the sitemap lists
+/// them — each count cached.
+async fn listed(
+    ctx: &AppContext,
+    principal: &Principal,
+    code: &str,
+) -> Result<Vec<(&'static str, u64)>> {
     let default = ctx.languages.settings().await?.default;
-    cached_sitemap(ctx, principal, &format!("total:{code}"), || async {
-        Ok(ctx
-            .entity_access
-            .query(principal, sitemap_query(code, &default)?.limit(1))
-            .await?
-            .total)
-    })
-    .await
+    let mut counts = Vec::new();
+    for routed in ctx.paths.routed().iter() {
+        let entity_type = routed.entity_type;
+        let total = cached_sitemap(
+            ctx,
+            principal,
+            &format!("total:{entity_type}:{code}"),
+            || async {
+                Ok(ctx
+                    .entity_access
+                    .query(
+                        principal,
+                        sitemap_query(entity_type, code, &default)?.limit(1),
+                    )
+                    .await?
+                    .total)
+            },
+        )
+        .await?;
+        counts.push((entity_type, total));
+    }
+    Ok(counts)
 }
 
 /// `GET /sitemap/<n>.xml`: one page of at most [`MAX_URLS`] URLs — the front page (on the
-/// first) and every item a visitor who is not signed in may view, except those asking not to
-/// be indexed, at their canonical address, oldest first.
+/// first), then every item of each routed type (content, then terms) a visitor who is not
+/// signed in may view, except those asking not to be indexed, at their canonical address,
+/// oldest first.
 pub(crate) async fn sitemap_page(
     State(ctx): State<AppContext>,
     language: RequestLanguage,
@@ -477,13 +563,15 @@ pub(crate) async fn sitemap_page(
     }
     let principal = anonymous(&ctx).await?;
     let code = language.code.clone();
+    let counts = listed(&ctx, &principal, &code).await?;
+    let total: u64 = counts.iter().map(|(_, count)| count).sum();
     // A page past the last is refused before anything is built or cached for it.
-    if number > sitemap::pages_for(listed(&ctx, &principal, &code).await? + 1) {
+    if number > sitemap::pages_for(total + 1) {
         return Err(Error::not_found("page").into());
     }
     let document: Option<String> =
         cached_sitemap(&ctx, &principal, &format!("{code}:{number}"), || {
-            sitemap_document(&ctx, &principal, &code, number)
+            sitemap_document(&ctx, &principal, &code, number, &counts)
         })
         .await?;
     let document = document.ok_or_else(|| Error::not_found("page"))?;
@@ -491,73 +579,89 @@ pub(crate) async fn sitemap_page(
 }
 
 /// Sitemap page `number` (from 1) of language `code` as `principal` may see it; `None` past
-/// the last page.
+/// the last page. `counts` are [`listed`]'s: positions in the whole list are the front page
+/// (0), then each routed type's versions in turn, oldest first. Each type's part of the page
+/// is read in batches from its offset: the work is the page's, never the list's before it.
 async fn sitemap_document(
     ctx: &AppContext,
     principal: &Principal,
     code: &str,
     number: u64,
+    counts: &[(&'static str, u64)],
 ) -> Result<Option<String>> {
     let languages = ctx.languages.settings().await?;
-    // Positions in the whole list: the front page is 0, the n-th item (oldest first) n.
     let first = (number - 1) * MAX_URLS as u64;
+    let end = first + MAX_URLS as u64;
+    let total: u64 = counts.iter().map(|(_, count)| count).sum();
+    if first > total {
+        return Ok(None);
+    }
     let mut entries = Vec::new();
-    let (mut offset, mut remaining) = if first == 0 {
+    if first == 0 {
         entries.push(Entry {
             loc: ctx.paths.absolute(&languages.localized_path(code, "/")),
             last_modified: None,
         });
-        (0, MAX_URLS as u64 - 1)
-    } else {
-        (first - 1, MAX_URLS as u64)
-    };
-    while remaining > 0 {
-        let limit = u32::try_from(remaining.min(u64::from(corlith_entity::MAX_LIMIT)))
-            .unwrap_or(corlith_entity::MAX_LIMIT);
-        let batch = ctx
-            .entity_access
-            .query(
+    }
+    let mut start = 1_u64;
+    for (entity_type, count) in counts {
+        let (low, high) = (first.max(start), end.min(start + count));
+        start += count;
+        if low >= high {
+            continue;
+        }
+        let (mut offset, mut remaining) = (low - (start - count), high - low);
+        while remaining > 0 {
+            let limit = u32::try_from(remaining.min(u64::from(corlith_entity::MAX_LIMIT)))
+                .unwrap_or(corlith_entity::MAX_LIMIT);
+            let batch = ctx
+                .entity_access
+                .query(
+                    principal,
+                    sitemap_query(entity_type, code, &languages.default)?
+                        .sort(SortKey::CreatedAt, Direction::Asc)
+                        .limit(limit)
+                        .offset(offset),
+                )
+                .await?;
+            if batch.items.is_empty() {
+                break;
+            }
+            // Every version at its item's address in this language.
+            let ids: Vec<Uuid> = batch
+                .items
+                .iter()
+                .map(corlith_entity::Entity::item_id)
+                .collect();
+            let hidden = ctx.paths.store().noindexed(&ids).await?;
+            let addresses = crate::language::translation::addresses_for(
+                ctx,
                 principal,
-                sitemap_query(code, &languages.default)?
-                    .sort(SortKey::CreatedAt, Direction::Asc)
-                    .limit(limit)
-                    .offset(offset),
+                entity_type,
+                &ids,
+                code,
             )
             .await?;
-        if first > 0 && offset >= batch.total {
-            return Ok(None);
-        }
-        if batch.items.is_empty() {
-            break;
-        }
-        // Every version at its item's address in this language.
-        let ids: Vec<Uuid> = batch
-            .items
-            .iter()
-            .map(corlith_entity::Entity::item_id)
-            .collect();
-        let hidden = ctx.paths.store().noindexed(&ids).await?;
-        let addresses =
-            crate::language::translation::addresses_for(ctx, principal, &ids, code).await?;
-        for item in batch
-            .items
-            .iter()
-            .filter(|item| !hidden.contains(&item.item_id()))
-        {
-            if let Some(address) = addresses.get(&item.item_id()) {
-                entries.push(Entry {
-                    loc: format!(
-                        "{}{}",
-                        ctx.paths.origin(),
-                        languages.localized_path(code, address)
-                    ),
-                    last_modified: Some(item.updated_at),
-                });
+            for item in batch
+                .items
+                .iter()
+                .filter(|item| !hidden.contains(&item.item_id()))
+            {
+                if let Some(address) = addresses.get(&item.item_id()) {
+                    entries.push(Entry {
+                        loc: format!(
+                            "{}{}",
+                            ctx.paths.origin(),
+                            languages.localized_path(code, address)
+                        ),
+                        last_modified: Some(item.updated_at),
+                    });
+                }
             }
+            let read = batch.items.len() as u64;
+            offset += read;
+            remaining = remaining.saturating_sub(read);
         }
-        let read = batch.items.len() as u64;
-        offset += read;
-        remaining = remaining.saturating_sub(read);
     }
     Ok(Some(sitemap::urlset(&entries)))
 }

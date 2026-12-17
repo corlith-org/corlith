@@ -11,7 +11,7 @@
 
 use std::collections::BTreeSet;
 
-use corlith_core::{MachineName, ValidationErrors, msg};
+use corlith_core::{Identifier, ValidationErrors, msg};
 use serde::{Deserialize, Serialize};
 
 use crate::vocabulary::{PageKind, Zone};
@@ -70,7 +70,7 @@ pub enum PieceSpec {
         show_logo: bool,
     },
     /// A menu, as the viewer may see it.
-    Menu { menu: MachineName },
+    Menu { menu: Identifier },
     /// Plain text (never markup).
     Text { text: String },
     /// A custom content piece: an item of the `block` type in its `full` presentation, shown
@@ -78,14 +78,14 @@ pub enum PieceSpec {
     Content { item: String },
     /// The terms of a term set the viewer may view, linking to their pages.
     Terms {
-        set: MachineName,
+        set: Identifier,
         #[serde(default = "default_terms")]
         limit: u8,
     },
     /// The first results of a listing (`listing.<name>`) as the viewer may see them: each item
     /// through the listing's own view decision, shown as the listing shows results.
     Listing {
-        listing: MachineName,
+        listing: Identifier,
         #[serde(default = "default_listing_items")]
         limit: u8,
     },
@@ -94,8 +94,8 @@ pub enum PieceSpec {
     /// A piece a plugin provides through its `<plugin id>.piece` hook, its reply held to a
     /// strict, markup-free shape.
     Plugin {
-        plugin: MachineName,
-        name: MachineName,
+        plugin: Identifier,
+        name: Identifier,
     },
 }
 
@@ -139,10 +139,10 @@ pub struct Conditions {
     pub page_kinds: Vec<PageKind>,
     /// Content types of item pages (a page that is not an item's matches none).
     #[serde(default)]
-    pub subtypes: Vec<MachineName>,
+    pub subtypes: Vec<Identifier>,
     /// The viewer holds one of these roles (`anonymous`, `authenticated`, …).
     #[serde(default)]
-    pub roles: Vec<MachineName>,
+    pub roles: Vec<Identifier>,
     /// The page's language (`en`, `pt-BR`, …).
     #[serde(default)]
     pub languages: Vec<String>,

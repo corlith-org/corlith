@@ -121,6 +121,6 @@ export function removeNode<T extends TreeNodeLike<T>>(tree: T[], id: string): T[
 }
 
 /** Every node with its parent's id and its position among its siblings, in tree order. */
-export function placements<T extends TreeNodeLike<T>>(tree: readonly T[], parentId: string | null = null): { id: string; parent: string | null; weight: number }[] {
-  return tree.flatMap((node, position) => [{ id: node.id, parent: parentId, weight: position }, ...placements(node.children, node.id)]);
+export function placements<T extends TreeNodeLike<T>>(tree: readonly T[], parentId: string | null = null): { id: string; parent: string | null; position: number }[] {
+  return tree.flatMap((node, index) => [{ id: node.id, parent: parentId, position: index }, ...placements(node.children, node.id)]);
 }

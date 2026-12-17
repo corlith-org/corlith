@@ -5,7 +5,7 @@ use std::fs;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
-use corlith_core::{Error, MachineName, Result};
+use corlith_core::{Error, Identifier, Result};
 use corlith_kernel::AppContext;
 use corlith_kernel::governance::{Actor, plugins};
 use corlith_kernel::plugins::{RemovalConfirmation, TrustState, key_fingerprint, parse_version};
@@ -171,8 +171,8 @@ fn io_error(path: &Path) -> impl FnOnce(std::io::Error) -> Error + '_ {
     move |error| Error::storage(format!("{}: {error}", path.display()))
 }
 
-fn plugin_id(id: &str) -> Result<MachineName> {
-    MachineName::new(id).map_err(|_| Error::invalid("id", format!("`{id}` is not a plugin id")))
+fn plugin_id(id: &str) -> Result<Identifier> {
+    Identifier::new(id).map_err(|_| Error::invalid("id", format!("`{id}` is not a plugin id")))
 }
 
 /// Write a new key pair into `dir`. An existing pair is never overwritten: it is an error,
@@ -504,7 +504,7 @@ pub async fn review(ctx: &AppContext, id: &str, candidate: bool, io: &mut Io<'_>
 
 async fn print_review(
     ctx: &AppContext,
-    id: &MachineName,
+    id: &Identifier,
     candidate: bool,
     io: &mut Io<'_>,
 ) -> Result<()> {
@@ -695,7 +695,7 @@ pub async fn reject(ctx: &AppContext, id: &str, io: &mut Io<'_>) -> Result<()> {
     io.line(SERVER_NOTE)
 }
 
-async fn installed(ctx: &AppContext, id: &MachineName) -> Result<InstalledPlugin> {
+async fn installed(ctx: &AppContext, id: &Identifier) -> Result<InstalledPlugin> {
     ctx.plugins
         .list()
         .await?

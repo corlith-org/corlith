@@ -8,7 +8,7 @@
 use std::sync::{Arc, Mutex};
 
 use corlith_auth::{NewRole, NewUser, Principal, User, UserStatus};
-use corlith_core::{Error, MachineName, handler_fn};
+use corlith_core::{Error, Identifier, handler_fn};
 use corlith_db::Db;
 use corlith_entity::{EntityData, EntityQuery, FieldDefinition, NewEntity, RevisionMeta, Subtype};
 use corlith_kernel::access::Operation;
@@ -20,8 +20,8 @@ use uuid::Uuid;
 
 const PASSWORD: &str = "correct horse battery staple";
 
-fn name(value: &str) -> MachineName {
-    MachineName::new(value).expect("machine name")
+fn name(value: &str) -> Identifier {
+    Identifier::new(value).expect("identifier")
 }
 
 /// The application, with every account allowed to turn its own card on (granted to nobody
@@ -106,7 +106,7 @@ async fn role(ctx: &AppContext, role: &str, permissions: &[&str], is_admin: bool
         NewRole {
             name: role.to_owned(),
             label: role.to_owned(),
-            weight: 0,
+            position: 0,
             is_admin,
         },
     )
@@ -238,7 +238,7 @@ async fn no_card_field_may_carry_an_authority_name(db: Db) {
     }
     let card = cards::subtype(ctx).await.expect("the card subtype exists");
     for field in &names {
-        let Ok(field_name) = MachineName::new(field) else {
+        let Ok(field_name) = Identifier::new(field) else {
             continue;
         };
         let mut changed = card.clone();
@@ -312,7 +312,7 @@ async fn a_card_carries_nothing_of_the_accounts_authority(db: Db) {
     let (hash,) = stored_hash.expect("stored");
     let seen = Arc::new(Mutex::new(Vec::<String>::new()));
     for hook in [
-        "entity.card.presave",
+        "entity.card.before_save",
         "entity.card.validate",
         "entity.card.inserted",
         "entity.card.updated",
@@ -433,10 +433,15 @@ async fn attack_a_plugin_cannot_read_or_write_cards(db: Db) {
         );
     }
     // No typed card hook is open to a plugin.
-    let policy = corlith_kernel::plugins::kernel_hook_policy([cards::CARDS_MODULE]);
+    let routed = corlith_kernel::paths::RoutedTypes::new([
+        corlith_kernel::paths::routed::CONTENT_ROUTE,
+        corlith_kernel::paths::routed::TERM_ROUTE,
+    ])
+    .expect("routed types");
+    let policy = corlith_kernel::plugins::kernel_hook_policy([cards::CARDS_MODULE], &routed);
     let plugin = name("directory");
     for hook in [
-        "entity.card.presave",
+        "entity.card.before_save",
         "entity.card.load",
         "entity.card.saved",
         "entity.card.view_fields",
@@ -450,6 +455,21 @@ async fn attack_a_plugin_cannot_read_or_write_cards(db: Db) {
             "`{hook}` is refused to plugins"
         );
     }
+    // Cards have no public pages: no alias, resolution or menu hook names them.
+    for hook in [
+        "path_alias.card.generate",
+        "path.card.resolved",
+        "menu_link.card.prepare",
+    ] {
+        assert!(
+            !matches!(
+                policy.classify(&plugin, hook),
+                corlith_plugin::hook_policy::Classification::Class(_)
+            ),
+            "`{hook}` is not delivered to plugins"
+        );
+    }
+    assert!(!ctx.paths.routed().contains(cards::CARD));
     // The host as the application wires it.
     let host = KernelHost::with_access(
         ctx.entities.clone(),
@@ -476,7 +496,7 @@ async fn attack_a_plugin_cannot_read_or_write_cards(db: Db) {
             &plugin,
             &card_type,
             json!({ "subtype": "card", "title": "Forged", "status": true,
-                    "owner_id": admin.id, "langcode": "en", "fields": {} }),
+                    "owner_id": admin.id, "language": "en", "fields": {} }),
         )
         .await
         .is_err(),
@@ -1711,6 +1731,83 @@ async fn generic_entry_points_refuse_cards(db: Db) {
     );
     assert!(
         host.entity_get(&name("directory"), &name(cards::CARD), &id.to_string())
+            .await
+            .is_err()
+    );
+    // The generic translation machinery: no translation of a card can be added, read or
+    // shown through it, by anyone — a card's translations are the cards module's own.
+    let mut french = corlith_kernel::language::LanguageSettings::default();
+    french.languages.push(corlith_kernel::language::Language {
+        code: "fr".into(),
+        name: "Français".into(),
+        direction: corlith_kernel::language::Direction::Ltr,
+        enabled: true,
+        prefix: None,
+        domain: None,
+    });
+    corlith_kernel::language::save_settings(ctx, &Actor::operator(), french)
+        .await
+        .expect("languages");
+    use corlith_kernel::language::translation;
+    let forged = translation::add(
+        ctx,
+        &admin,
+        id,
+        "fr",
+        None,
+        edit("Ada (fr)", true, json!({})),
+    )
+    .await;
+    assert!(
+        matches!(forged, Err(Error::AccessDenied(_) | Error::NotFound(_))),
+        "{forged:?}"
+    );
+    let forged = ctx
+        .entity_access
+        .create_translation(&admin, id, "fr", edit("Ada (fr)", true, json!({})))
+        .await;
+    assert!(
+        matches!(forged, Err(Error::AccessDenied(_) | Error::NotFound(_))),
+        "{forged:?}"
+    );
+    assert!(
+        translation::shown(ctx, &admin, &card, Some("fr"))
+            .await
+            .expect("decides")
+            .is_none()
+    );
+    assert!(
+        translation::overview(ctx, &admin, id).await.is_err(),
+        "no translation overview of a card"
+    );
+    // Its own translation (made by the account) is no more reachable through them.
+    let ada_principal = principal(ctx, Some(&ada)).await;
+    let own = cards::save_translation(
+        ctx,
+        &ada_principal,
+        &Actor::unattended(ada.id),
+        ada.id,
+        "fr",
+        None,
+        edit("Ada L.", false, json!({})),
+    )
+    .await
+    .expect("the account translates its card");
+    for operation in [Operation::View, Operation::Update, Operation::Delete] {
+        assert!(
+            !ctx.entity_access
+                .allows(&admin, operation, &Target::entity(&own))
+                .await
+                .expect("decides"),
+            "{operation:?}"
+        );
+    }
+    closed(
+        ctx.entities.delete(own.id).await,
+        "delete a card translation",
+    );
+    assert!(
+        host.entity_get(&name("directory"), &name(cards::CARD), &own.id.to_string())
             .await
             .is_err()
     );

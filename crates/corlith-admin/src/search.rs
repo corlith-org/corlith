@@ -109,7 +109,7 @@ pub async fn page(
                             "id": hit.item_id,
                             "entity_type": hit.row.entity_type,
                             "subtype": hit.row.subtype,
-                            "langcode": hit.row.langcode,
+                            "language": hit.row.language,
                             "title": hit.title,
                             "snippet": hit.snippet,
                         })).collect::<Vec<_>>(),
@@ -209,7 +209,7 @@ async fn options(ctx: &AppContext) -> corlith_core::Result<Value> {
     for entity_type in SEARCHED_TYPES {
         for subtype in ctx
             .subtypes
-            .list(&corlith_core::MachineName::new(entity_type)?)
+            .list(&corlith_core::Identifier::new(entity_type)?)
             .await?
         {
             let fields: Vec<Value> = subtype

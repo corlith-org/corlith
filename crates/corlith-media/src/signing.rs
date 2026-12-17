@@ -269,7 +269,11 @@ mod tests {
         let later = now() + TimeDelta::seconds(60);
         assert!(signer.verify("file", "/files/abc", &sig, later).is_err());
         // Another purpose, resource or key.
-        assert!(signer.verify("style", "/files/abc", &sig, now()).is_err());
+        assert!(
+            signer
+                .verify("rendition", "/files/abc", &sig, now())
+                .is_err()
+        );
         assert!(signer.verify("file", "/files/abd", &sig, now()).is_err());
         let other = UrlSigner::new(&[8; 32]).expect("long enough");
         assert!(other.verify("file", "/files/abc", &sig, now()).is_err());
@@ -298,9 +302,9 @@ mod tests {
     #[test]
     fn permanent_signatures_and_bad_input() {
         let signer = signer();
-        let sig = signer.sign("style", "thumb/1", None).expect("signed");
+        let sig = signer.sign("rendition", "thumb/1", None).expect("signed");
         assert_eq!(sig.query(), format!("sig={}", sig.value));
-        assert!(signer.verify("style", "thumb/1", &sig, now()).is_ok());
+        assert!(signer.verify("rendition", "thumb/1", &sig, now()).is_ok());
         assert!(UrlSigner::new(&[1; 31]).is_err());
         assert!(signer.sign("a\0b", "r", None).is_err());
         assert!(signer.verify("a\0b", "r", &sig, now()).is_err());
@@ -318,7 +322,11 @@ mod tests {
             expires: None,
             value: "!!!".to_owned(),
         };
-        assert!(signer.verify("style", "thumb/1", &garbage, now()).is_err());
+        assert!(
+            signer
+                .verify("rendition", "thumb/1", &garbage, now())
+                .is_err()
+        );
     }
 
     #[test]
@@ -328,10 +336,10 @@ mod tests {
         // other.
         let a = signer.sign_at("file", "x", None, now()).expect("signed");
         let b = signer
-            .sign_at("image_style", "x", None, now())
+            .sign_at("image_rendition", "x", None, now())
             .expect("signed");
         assert_ne!(a.value, b.value);
-        assert!(signer.verify("image_style", "x", &a, now()).is_err());
+        assert!(signer.verify("image_rendition", "x", &a, now()).is_err());
         // At most the maximum lifetime ahead, when signing and when verifying.
         let short = signer.clone().with_max_lifetime(Duration::from_secs(60));
         assert_eq!(short.max_lifetime(), Duration::from_secs(60));

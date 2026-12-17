@@ -196,7 +196,7 @@ describe("Admin/Listings/Form", () => {
     renderPage(ListingForm, { listing: null, options: OPTIONS });
     expect(document.title).toBe("New listing");
     fireEvent.change(screen.getByRole("textbox", { name: "Name shown" }), { target: { value: "News" } });
-    fireEvent.change(screen.getByRole("textbox", { name: "Machine name" }), { target: { value: "news" } });
+    fireEvent.change(screen.getByRole("textbox", { name: "Key" }), { target: { value: "news" } });
     fireEvent.change(screen.getByRole("textbox", { name: /Description/ }), { target: { value: "All the news" } });
     await userEvent.click(screen.getByRole("checkbox", { name: "Article" }));
     await userEvent.click(screen.getByRole("checkbox", { name: "Page" }));
@@ -344,7 +344,7 @@ describe("Admin/Listings/Form", () => {
     };
     renderPage(ListingForm, { listing, options: OPTIONS }, { errors: { "page.path": "is the address of an item", "criteria.items.0.value": "must be a text" } });
     expect(document.title).toBe("Listing: News");
-    expect(screen.getByRole("textbox", { name: "Machine name" })).toHaveAttribute("readonly");
+    expect(screen.getByRole("textbox", { name: "Key" })).toHaveAttribute("readonly");
     expect(screen.getByRole("region", { name: "Problems" })).toHaveTextContent("page.path");
     expect(screen.getAllByText("is the address of an item").length).toBeGreaterThan(1);
     const title = within(screen.getByRole("group", { name: "Condition 1" }));
@@ -413,8 +413,8 @@ describe("the live preview", () => {
         unavailable: null,
         results: {
           items: [
-            { id: "1", title: "Hello", subtype: "article", published: true, langcode: "en", created_at: "2026-01-01T00:00:00Z", href: "/hello" },
-            { id: "2", title: "Draft", subtype: "article", published: false, langcode: "en", created_at: "2026-01-01T00:00:00Z", href: null },
+            { id: "1", title: "Hello", subtype: "article", published: true, language: "en", created_at: "2026-01-01T00:00:00Z", href: "/hello" },
+            { id: "2", title: "Draft", subtype: "article", published: false, language: "en", created_at: "2026-01-01T00:00:00Z", href: null },
           ],
           total: 2,
           more: true,

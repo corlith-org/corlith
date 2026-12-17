@@ -80,7 +80,7 @@ async fn save(store: &PathStore, source: &str, target: &str) -> Result<store::Re
         &mut tx,
         &RedirectWrite {
             id: None,
-            langcode: NO_LANGUAGE.into(),
+            language: NO_LANGUAGE.into(),
             source,
             target,
             status: Status::Moved,

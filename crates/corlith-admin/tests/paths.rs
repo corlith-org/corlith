@@ -17,8 +17,7 @@ use corlith_db::Db;
 use corlith_http::testing::{TestClient, TestResponse};
 use corlith_kernel::governance::{Actor, AuditQuery, audit_log};
 use corlith_kernel::paths::{
-    self, HOOK_ALIAS_GENERATE, HOOK_MENU_LINKS, HOOK_PATH_RESOLVED, MENUS_ADMINISTER,
-    PATHS_ADMINISTER, REDIRECTS_ADMINISTER, REDIRECTS_EXTERNAL,
+    self, MENUS_ADMINISTER, PATHS_ADMINISTER, REDIRECTS_ADMINISTER, REDIRECTS_EXTERNAL,
 };
 use corlith_kernel::{App, AppContext, Module, Registrar};
 use corlith_paths::menu::{LinkTarget, MenuLink};
@@ -193,7 +192,11 @@ async fn aliases_are_unique_reserved_prefixes_refused_and_patterns_follow_titles
     .await;
     let two = id_of(ctx, "Two").await;
     assert_eq!(
-        ctx.paths.alias_of(two).await.expect("read").as_deref(),
+        ctx.paths
+            .alias_of("content", two)
+            .await
+            .expect("read")
+            .as_deref(),
         Some("/same-2")
     );
 
@@ -229,7 +232,7 @@ async fn aliases_are_unique_reserved_prefixes_refused_and_patterns_follow_titles
     let refused = send(
         &mut root,
         Method::PUT,
-        "/admin/paths/patterns/article",
+        "/admin/paths/patterns/content/article",
         json!({ "alias": "articles/{nope}", "title": "", "description": "" }),
         "/admin/paths/patterns",
     )
@@ -244,7 +247,7 @@ async fn aliases_are_unique_reserved_prefixes_refused_and_patterns_follow_titles
     let refused = send(
         &mut root,
         Method::PUT,
-        "/admin/paths/patterns/article",
+        "/admin/paths/patterns/content/article",
         json!({ "alias": "admin/{title}", "title": "", "description": "" }),
         "/admin/paths/patterns",
     )
@@ -256,7 +259,7 @@ async fn aliases_are_unique_reserved_prefixes_refused_and_patterns_follow_titles
             .is_some_and(|e| e.contains("belongs to the site")),
         "{errors}"
     );
-    let saved = send(&mut root, Method::PUT, "/admin/paths/patterns/article",
+    let saved = send(&mut root, Method::PUT, "/admin/paths/patterns/content/article",
         json!({ "alias": "articles/{title}", "title": "{title} | {site}", "description": "About {title}" }),
         "/admin/paths/patterns").await;
     assert_eq!(saved.status.as_u16(), 303, "{}", saved.text());
@@ -269,12 +272,20 @@ async fn aliases_are_unique_reserved_prefixes_refused_and_patterns_follow_titles
     .await;
     let hello = id_of(ctx, "Hello World").await;
     assert_eq!(
-        ctx.paths.alias_of(hello).await.expect("read").as_deref(),
+        ctx.paths
+            .alias_of("content", hello)
+            .await
+            .expect("read")
+            .as_deref(),
         Some("/articles/hello-world")
     );
     edit(&mut root, ctx, hello, "Goodbye World", json!({})).await;
     assert_eq!(
-        ctx.paths.alias_of(hello).await.expect("read").as_deref(),
+        ctx.paths
+            .alias_of("content", hello)
+            .await
+            .expect("read")
+            .as_deref(),
         Some("/articles/goodbye-world")
     );
     // The old generated alias redirects; a manual alias is kept when the title changes.
@@ -294,14 +305,18 @@ async fn aliases_are_unique_reserved_prefixes_refused_and_patterns_follow_titles
     .await;
     edit(&mut root, ctx, hello, "Renamed again", json!({})).await;
     assert_eq!(
-        ctx.paths.alias_of(hello).await.expect("read").as_deref(),
+        ctx.paths
+            .alias_of("content", hello)
+            .await
+            .expect("read")
+            .as_deref(),
         Some("/kept")
     );
     // A save outside the form (no form at all) also follows the pattern.
     let direct = article(ctx, "Direct save", true, None).await;
     assert_eq!(
         ctx.paths
-            .alias_of(direct.id)
+            .alias_of("content", direct.id)
             .await
             .expect("read")
             .as_deref(),
@@ -426,7 +441,12 @@ async fn spellings_are_canonicalised_and_nothing_else_redirects(db: Db) {
     )
     .await;
     let id = id_of(ctx, "Café").await;
-    let alias = ctx.paths.alias_of(id).await.expect("read").expect("alias");
+    let alias = ctx
+        .paths
+        .alias_of("content", id)
+        .await
+        .expect("read")
+        .expect("alias");
     assert_eq!(alias, "/cafe/menu");
     let mut visitor = visitor(&app).await;
     for variant in ["/Cafe/Menu", "/cafe/menu/", "/%63afe/menu", "/CAFE/MENU/"] {
@@ -736,7 +756,7 @@ async fn menus_hide_what_a_role_may_not_see_even_through_the_cache(db: Db) {
         id: id.into(),
         title: String::new(),
         target: LinkTarget::Item { id: item },
-        weight: 0,
+        position: 0,
         enabled: true,
         children,
     };
@@ -997,13 +1017,13 @@ async fn admin_pages_need_their_permissions_and_changes_are_audited(db: Db) {
     .await;
     assert_redirect(&created, 302, "/admin/menus/side");
     let bad = send(&mut root, Method::PUT, "/admin/menus/side", json!({ "label": "Side", "links": [
-        { "id": "a", "title": "Evil", "target": { "kind": "url", "url": "javascript:alert(1)" }, "weight": 0, "enabled": true, "children": [] }
+        { "id": "a", "title": "Evil", "target": { "kind": "url", "url": "javascript:alert(1)" }, "position": 0, "enabled": true, "children": [] }
     ] }), "/admin/menus/side").await;
     let errors = errors_after(&mut root, &bad, "/admin/menus/side").await;
     assert!(errors["links.a"].is_string(), "{errors}");
     let saved = send(&mut root, Method::PUT, "/admin/menus/side", json!({ "label": "Side", "links": [
-        { "id": "b", "title": "Second", "target": { "kind": "path", "path": "/b" }, "weight": 1, "enabled": true, "children": [] },
-        { "id": "a", "title": "First", "target": { "kind": "url", "url": "tel:+1-555" }, "weight": 0, "enabled": true, "children": [] }
+        { "id": "b", "title": "Second", "target": { "kind": "path", "path": "/b" }, "position": 1, "enabled": true, "children": [] },
+        { "id": "a", "title": "First", "target": { "kind": "url", "url": "tel:+1-555" }, "position": 0, "enabled": true, "children": [] }
     ] }), "/admin/menus/side").await;
     assert_eq!(saved.status.as_u16(), 303, "{}", saved.text());
     assert_eq!(ctx.paths.menu("side").await.expect("side").links[0].id, "a");
@@ -1116,10 +1136,24 @@ async fn bulk_regeneration_runs_as_a_job_with_progress(db: Db) {
     let mut root = setup(&app).await;
     let first = article(ctx, "Old one", true, None).await;
     let second = article(ctx, "Old two", true, None).await;
-    assert!(ctx.paths.alias_of(first.id).await.expect("read").is_none());
-    paths::save_pattern(ctx, &Actor::operator(), "article", "posts/{title}", "", "")
-        .await
-        .expect("pattern");
+    assert!(
+        ctx.paths
+            .alias_of("content", first.id)
+            .await
+            .expect("read")
+            .is_none()
+    );
+    paths::save_pattern(
+        ctx,
+        &Actor::operator(),
+        "content",
+        "article",
+        "posts/{title}",
+        "",
+        "",
+    )
+    .await
+    .expect("pattern");
     let queued = send(
         &mut root,
         Method::POST,
@@ -1143,7 +1177,7 @@ async fn bulk_regeneration_runs_as_a_job_with_progress(db: Db) {
     }
     assert_eq!(
         ctx.paths
-            .alias_of(second.id)
+            .alias_of("content", second.id)
             .await
             .expect("read")
             .as_deref(),
@@ -1170,7 +1204,7 @@ impl Module for Probe {
 
     fn register(&self, registrar: &mut Registrar) {
         registrar.hook(
-            HOOK_ALIAS_GENERATE,
+            &paths::hook_alias_generate("content"),
             HookBus::DEFAULT_PRIORITY,
             handler_fn(|mut payload: Value| async move {
                 let title = payload["title"].as_str().unwrap_or_default().to_owned();
@@ -1184,7 +1218,7 @@ impl Module for Probe {
         );
         let resolved = Arc::clone(&self.resolved);
         registrar.hook(
-            HOOK_PATH_RESOLVED,
+            &paths::hook_path_resolved("content"),
             HookBus::DEFAULT_PRIORITY,
             handler_fn(move |_payload: Value| {
                 let resolved = Arc::clone(&resolved);
@@ -1196,7 +1230,7 @@ impl Module for Probe {
             }),
         );
         registrar.hook(
-            HOOK_MENU_LINKS,
+            &paths::hook_menu_links("content"),
             HookBus::DEFAULT_PRIORITY,
             handler_fn(|mut payload: Value| async move {
                 let footer = payload["menu"] == json!("footer");
@@ -1223,17 +1257,32 @@ async fn hooks_alter_what_they_may_and_observe_the_rest(db: Db) {
     let app = app_with(db, |builder| builder.module(probe.clone())).await;
     let ctx = app.context();
     let mut root = setup(&app).await;
-    paths::save_pattern(ctx, &Actor::operator(), "article", "{title}", "", "")
-        .await
-        .expect("pattern");
+    paths::save_pattern(
+        ctx,
+        &Actor::operator(),
+        "content",
+        "article",
+        "{title}",
+        "",
+        "",
+    )
+    .await
+    .expect("pattern");
     let fine = article(ctx, "Fine", true, None).await;
     assert_eq!(
-        ctx.paths.alias_of(fine.id).await.expect("read").as_deref(),
+        ctx.paths
+            .alias_of("content", fine.id)
+            .await
+            .expect("read")
+            .as_deref(),
         Some("/chosen/fine")
     );
     // A handler cannot give an alias a reserved prefix: none is generated.
     let evil = article(ctx, "evil", true, None).await;
-    assert_eq!(ctx.paths.alias_of(evil.id).await.expect("read"), None);
+    assert_eq!(
+        ctx.paths.alias_of("content", evil.id).await.expect("read"),
+        None
+    );
     // path.resolved observes; its reply changes nothing.
     let mut visitor = visitor(&app).await;
     let page = visitor.get("/chosen/fine").await;
@@ -1253,7 +1302,7 @@ async fn hooks_alter_what_they_may_and_observe_the_rest(db: Db) {
                 target: LinkTarget::Path {
                     path: "/about".into(),
                 },
-                weight: 0,
+                position: 0,
                 enabled: true,
                 children: vec![],
             }],

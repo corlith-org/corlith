@@ -28,7 +28,7 @@ const EMAIL: Type = text(254);
 /// Full Unicode lowercasing can turn one character into up to three, so the folded address
 /// needs 3 × 254; 768 characters of `utf8mb4` are exactly the InnoDB key limit.
 const EMAIL_FOLDED: Type = text(768);
-/// `MachineName::MAX_LEN`.
+/// `Identifier::MAX_LEN`.
 const ROLE: Type = text(64);
 /// Permission ids are at most 128 characters.
 const PERMISSION: Type = text(128);
@@ -69,7 +69,7 @@ const ROLES: Table = Table::new("roles")
     .columns(&[
         Column::new("name", ROLE),
         Column::new("label", text(128)),
-        Column::new("weight", Type::Int).default(ColumnDefault::Int(0)),
+        Column::new("position", Type::Int).default(ColumnDefault::Int(0)),
         // Admin roles hold every permission implicitly; they never have grant rows.
         Column::new("is_admin", Type::Bool).default(ColumnDefault::Bool(false)),
         // Built-in roles: cannot be deleted and their admin flag cannot change.
@@ -137,13 +137,13 @@ const USER_TOKENS: Table = Table::new("user_tokens")
 /// The built-in roles. Spelled per dialect only for identifier quoting.
 const SEED_ROLES: Step = Step::Raw {
     postgres: Sql::Run(
-        r#"INSERT INTO "roles" ("name", "label", "weight", "is_admin", "locked") VALUES ('anonymous', 'Anonymous user', 0, FALSE, TRUE), ('authenticated', 'Authenticated user', 1, FALSE, TRUE), ('administrator', 'Administrator', 2, TRUE, TRUE)"#,
+        r#"INSERT INTO "roles" ("name", "label", "position", "is_admin", "locked") VALUES ('anonymous', 'Anonymous user', 0, FALSE, TRUE), ('authenticated', 'Authenticated user', 1, FALSE, TRUE), ('administrator', 'Administrator', 2, TRUE, TRUE)"#,
     ),
     mysql: Sql::Run(
-        "INSERT INTO `roles` (`name`, `label`, `weight`, `is_admin`, `locked`) VALUES ('anonymous', 'Anonymous user', 0, FALSE, TRUE), ('authenticated', 'Authenticated user', 1, FALSE, TRUE), ('administrator', 'Administrator', 2, TRUE, TRUE)",
+        "INSERT INTO `roles` (`name`, `label`, `position`, `is_admin`, `locked`) VALUES ('anonymous', 'Anonymous user', 0, FALSE, TRUE), ('authenticated', 'Authenticated user', 1, FALSE, TRUE), ('administrator', 'Administrator', 2, TRUE, TRUE)",
     ),
     sqlite: Sql::Run(
-        r#"INSERT INTO "roles" ("name", "label", "weight", "is_admin", "locked") VALUES ('anonymous', 'Anonymous user', 0, FALSE, TRUE), ('authenticated', 'Authenticated user', 1, FALSE, TRUE), ('administrator', 'Administrator', 2, TRUE, TRUE)"#,
+        r#"INSERT INTO "roles" ("name", "label", "position", "is_admin", "locked") VALUES ('anonymous', 'Anonymous user', 0, FALSE, TRUE), ('authenticated', 'Authenticated user', 1, FALSE, TRUE), ('administrator', 'Administrator', 2, TRUE, TRUE)"#,
     ),
 };
 

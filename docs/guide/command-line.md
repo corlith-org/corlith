@@ -82,7 +82,7 @@ printf '%s\n' 'a long admin password' | \
 
 | Command | Purpose |
 |---|---|
-| `role create <NAME> <LABEL> [--grant <PERMISSION>]...` | Create a role that is not an administrator role, with the given permissions. `NAME` is a machine name such as `editor`. `--grant` is repeatable. |
+| `role create <NAME> <LABEL> [--grant <PERMISSION>]...` | Create a role that is not an administrator role, with the given permissions. `NAME` is a key such as `editor`. `--grant` is repeatable. |
 | `role list` | List roles and their permissions. |
 
 ```sh

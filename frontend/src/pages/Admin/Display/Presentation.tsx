@@ -43,7 +43,7 @@ interface Data {
 }
 
 /** One presentation of a content type: which fields it shows, in what order and how. */
-export default function DisplayPresentation({ subtype, document, built_in, presenters, image_styles }: DisplayPresentationProps) {
+export default function DisplayPresentation({ subtype, document, built_in, presenters, image_renditions }: DisplayPresentationProps) {
   const t = useT();
   const form = useAppForm<Data>({ label: document.label, components: document.components, hidden: document.hidden, sections: document.sections });
   const [announcement, setAnnouncement] = useState("");
@@ -143,7 +143,7 @@ export default function DisplayPresentation({ subtype, document, built_in, prese
               <Field
                 id={`settings-${component.field}`}
                 label={t("admin-display-settings")}
-                description={[hint(component.presenter), component.presenter === "image" && image_styles.length > 0 ? t("admin-display-image-styles", { styles: image_styles.join(", ") }) : undefined]
+                description={[hint(component.presenter), component.presenter === "image" && image_renditions.length > 0 ? t("admin-display-image-renditions", { renditions: image_renditions.join(", ") }) : undefined]
                   .filter(Boolean)
                   .join(" ")}
               >

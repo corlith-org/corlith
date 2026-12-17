@@ -10,7 +10,7 @@ mod common;
 use std::collections::BTreeSet;
 
 use common::*;
-use corlith_core::MachineName;
+use corlith_core::Identifier;
 use corlith_core::settings::InstallGateSetting;
 use corlith_db::Db;
 use corlith_kernel::App;
@@ -45,8 +45,8 @@ fn signed(manifest: String, guest: &str, key: &SigningKey) -> Vec<u8> {
     package.to_archive().expect("archive")
 }
 
-fn id(name: &str) -> MachineName {
-    MachineName::new(name).expect("id")
+fn id(name: &str) -> Identifier {
+    Identifier::new(name).expect("id")
 }
 
 fn grant(list: &[&str]) -> BTreeSet<Capability> {

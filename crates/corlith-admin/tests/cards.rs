@@ -436,3 +436,129 @@ async fn card_pages_and_bylines_follow_changes_made_on_another_instance(db: corl
     .expect("blocked");
     assert_eq!(get(&mut on_one, &card_path).await.0, StatusCode::NOT_FOUND);
 }
+
+/// An account translates its own card from its form: the language switcher, a translation's
+/// form offering its per-language fields only (a shared field sent anyway is refused and
+/// nothing of it is stored), the save, and the removal; a language the site does not have is
+/// not found.
+#[corlith_db::test]
+async fn an_account_translates_its_own_card_from_its_form(db: corlith_db::Db) {
+    let app = app(db).await;
+    let ctx = app.context();
+    let mut languages = corlith_kernel::language::LanguageSettings::default();
+    languages
+        .languages
+        .push(corlith_kernel::language::Language {
+            code: "fr".into(),
+            name: "Français".into(),
+            direction: corlith_kernel::language::Direction::Ltr,
+            enabled: true,
+            prefix: None,
+            domain: None,
+        });
+    corlith_kernel::language::save_settings(ctx, &Actor::operator(), languages)
+        .await
+        .expect("languages");
+    let mut subtype = cards::subtype(ctx).await.expect("subtype");
+    for field in &mut subtype.fields {
+        if field.name.as_str() == "biography" {
+            field.per_language = true;
+        }
+    }
+    ctx.entity_access
+        .update_subtype(&Actor::operator(), subtype)
+        .await
+        .expect("a per-language biography");
+    let plain = user(ctx, "plain", &[]).await;
+    let mut client = login(&app, "plain").await;
+    // Before the card exists, there is nothing to translate.
+    let first = page(&mut client, "/admin/account/card", "Admin/People/Card").await;
+    assert_eq!(first.props["languages"], json!([]));
+    assert_eq!(
+        client
+            .inertia_get("/admin/account/card?language=fr")
+            .await
+            .status,
+        StatusCode::NOT_FOUND
+    );
+    card(ctx, &plain, false).await;
+    let own = page(&mut client, "/admin/account/card", "Admin/People/Card").await;
+    let switcher = own.props["languages"]
+        .as_array()
+        .expect("languages")
+        .clone();
+    assert_eq!(switcher.len(), 2);
+    assert_eq!(switcher[1]["code"], "fr");
+    assert_eq!(switcher[1]["translated"], false);
+    let french = "/admin/account/card?language=fr";
+    let form = page(&mut client, french, "Admin/People/Card").await;
+    assert_eq!(form.props["translation"]["code"], "fr");
+    assert_eq!(form.props["translation"]["saved"], false);
+    assert_eq!(form.props["action"], french);
+    assert_eq!(form.props["can_publish"], false);
+    let offered: Vec<&str> = form.props["entry_form"]["components"]
+        .as_array()
+        .expect("components")
+        .iter()
+        .filter_map(|component| component["field"].as_str())
+        .collect();
+    assert_eq!(offered, ["biography"], "only the per-language fields");
+    // A shared field sent anyway is not the translation's: as every admin form, what the form
+    // does not offer is not taken (the kernel refuses it outright: `card_translations.rs`).
+    let card_now = cards::card_of(ctx, plain.id)
+        .await
+        .expect("reads")
+        .expect("card");
+    let saved = send(
+        &mut client,
+        Method::PUT,
+        french,
+        json!({ "title": "Plain (fr)", "published": true,
+                "fields": { "biography": { "value": "Écrit des compilateurs.", "format": "plain" },
+                            "links": ["https://evil.example"] } }),
+        french,
+    )
+    .await;
+    assert_redirect(&saved, 303, french);
+    let translation = cards::translation_in(ctx, &card_now, "fr")
+        .await
+        .expect("reads")
+        .expect("translated");
+    assert_eq!(translation.title, "Plain (fr)");
+    assert!(!translation.status, "a translation has no published state");
+    assert_eq!(
+        translation.fields["biography"]["value"],
+        json!("Écrit des compilateurs.")
+    );
+    assert!(!translation.fields.contains_key("links"), "{translation:?}");
+    assert_eq!(
+        ctx.entities
+            .get_raw(card_now.id)
+            .await
+            .expect("card")
+            .fields["links"],
+        json!(["https://example.org/ada"]),
+        "the card's shared links are unchanged"
+    );
+    let reopened = page(&mut client, french, "Admin/People/Card").await;
+    assert_eq!(reopened.props["translation"]["saved"], true);
+    assert_eq!(
+        reopened.props["entity"]["revision_id"],
+        json!(translation.revision_id)
+    );
+    assert_eq!(
+        client
+            .inertia_get("/admin/account/card?language=xx")
+            .await
+            .status,
+        StatusCode::NOT_FOUND
+    );
+    let removed = send(&mut client, Method::DELETE, french, json!({}), french).await;
+    assert_redirect(&removed, 303, "/admin/account/card");
+    assert!(
+        cards::translation_in(ctx, &card_now, "fr")
+            .await
+            .expect("reads")
+            .is_none()
+    );
+}

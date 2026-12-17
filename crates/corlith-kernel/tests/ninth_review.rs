@@ -10,7 +10,7 @@ use std::time::Instant;
 
 use corlith_auth::{NewRole, NewUser, User};
 use corlith_core::settings::Registration;
-use corlith_core::{Error, MachineName};
+use corlith_core::{Error, Identifier};
 use corlith_db::Db;
 use corlith_entity::FormattedText;
 use corlith_jobs::testing::InlineRunner;
@@ -35,7 +35,7 @@ async fn role(ctx: &AppContext, name: &str, permissions: &[&str]) {
         NewRole {
             name: name.to_owned(),
             label: name.to_owned(),
-            weight: 0,
+            position: 0,
             is_admin: false,
         },
     )
@@ -130,7 +130,7 @@ async fn z5_moving_escape_text_before_markdown_needs_full_authority(db: Db) {
         strikethrough: false,
     };
     let mut quoted = TextFormat::markdown().expect("built in");
-    quoted.name = MachineName::new("quoted").expect("name");
+    quoted.name = Identifier::new("quoted").expect("name");
     quoted.label = "Quoted Markdown".into();
     quoted.filters = vec![markdown.clone(), FilterConfig::EscapeText];
     governance::import_config(
@@ -311,7 +311,7 @@ async fn z7_cached_pages_cost_no_sanitiser_pass(db: Db) {
             );
             FormattedText {
                 value: paragraph.repeat(400 * 1024 / paragraph.len()),
-                format: MachineName::new("basic").expect("name"),
+                format: Identifier::new("basic").expect("name"),
             }
         })
         .collect();

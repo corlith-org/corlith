@@ -107,7 +107,7 @@ pub fn build(
 
 #[cfg(test)]
 mod tests {
-    use corlith_core::MachineName;
+    use corlith_core::Identifier;
     use corlith_entity::{Cardinality, FieldDefinition};
     use serde_json::json;
 
@@ -115,8 +115,8 @@ mod tests {
     use crate::document::{Component, LabelPlacement, Section};
     use crate::tree::Node;
 
-    fn name(text: &str) -> MachineName {
-        MachineName::new(text).expect("name")
+    fn name(text: &str) -> Identifier {
+        Identifier::new(text).expect("name")
     }
 
     fn subtype() -> Subtype {

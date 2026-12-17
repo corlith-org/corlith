@@ -2,7 +2,7 @@ mod common;
 
 use chrono::{DateTime, Utc};
 use common::{Fixture, fixture, name};
-use corlith_core::MachineName;
+use corlith_core::Identifier;
 use corlith_db::Db;
 use corlith_entity::{
     Comparable, Condition, Direction, EntityData, EntityQuery, MAX_LIMIT, NewEntity, RevisionMeta,
@@ -534,8 +534,8 @@ async fn injection_attempts_through_every_input_are_inert(db: Db) {
                 .await,
             Err(corlith_core::Error::Validation(_))
         ));
-        // Identifiers cannot carry it: subtypes, field names and sort fields are MachineNames.
-        assert!(MachineName::new(payload).is_err());
+        // Identifiers cannot carry it: subtypes, field names and sort fields are Identifiers.
+        assert!(Identifier::new(payload).is_err());
     }
     // A stored payload is data too: create an entity whose values are payloads and find it.
     let stored = f

@@ -13,16 +13,20 @@ async fn store(db: Db) -> PathStore {
     PathStore::new(db)
 }
 
-async fn assign(store: &PathStore, id: Uuid, langcode: &str, path: &str) -> String {
+async fn assign(store: &PathStore, id: Uuid, language: &str, path: &str) -> String {
     let mut tx = store.db().begin_write().await.expect("tx");
     let change = store::assign_alias(
         &mut tx,
         &AliasRequest {
             entity_type: "content".into(),
             entity_id: id,
-            langcode: langcode.into(),
+            language: language.into(),
             path: path.into(),
             manual: true,
+            sources: Vec::new(),
+            leave_redirect: true,
+            displace: false,
+            keep_redirects: 10,
         },
     )
     .await
@@ -31,13 +35,13 @@ async fn assign(store: &PathStore, id: Uuid, langcode: &str, path: &str) -> Stri
     change.current.path
 }
 
-async fn redirect(store: &PathStore, langcode: &str, source: &str) -> Result<(), Error> {
+async fn redirect(store: &PathStore, language: &str, source: &str) -> Result<(), Error> {
     let mut tx = store.db().begin_write().await.expect("tx");
     let saved = store::save_redirect(
         &mut tx,
         &RedirectWrite {
             id: None,
-            langcode: langcode.into(),
+            language: language.into(),
             source: source.into(),
             target: StoredTarget::Path {
                 path: "/elsewhere".into(),

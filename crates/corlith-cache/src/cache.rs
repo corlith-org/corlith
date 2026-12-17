@@ -68,7 +68,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
-use corlith_core::{Error, MachineName, Result};
+use corlith_core::{Error, Identifier, Result};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -268,7 +268,7 @@ impl Cache {
     }
 
     /// A trusted bin: no per-bin quota, may invalidate any tag.
-    pub fn bin(&self, name: MachineName) -> CacheBin {
+    pub fn bin(&self, name: Identifier) -> CacheBin {
         self.make_bin(name, BinLimits::UNLIMITED, false)
     }
 
@@ -277,7 +277,7 @@ impl Cache {
     /// own tags ([`CacheBin::own_tag`]) and only so many per minute. It lives in its own
     /// namespace: the confined bin `render` is not the trusted bin `render`. Names are at
     /// most [`BinSpec::MAX_CONFINED_NAME`] bytes.
-    pub fn confined_bin(&self, name: MachineName, limits: BinLimits) -> Result<CacheBin> {
+    pub fn confined_bin(&self, name: Identifier, limits: BinLimits) -> Result<CacheBin> {
         if name.as_str().len() > BinSpec::MAX_CONFINED_NAME {
             return Err(Error::invalid(
                 "bin",
@@ -290,7 +290,7 @@ impl Cache {
         Ok(self.make_bin(name, limits, true))
     }
 
-    fn make_bin(&self, name: MachineName, limits: BinLimits, confined: bool) -> CacheBin {
+    fn make_bin(&self, name: Identifier, limits: BinLimits, confined: bool) -> CacheBin {
         CacheBin {
             cache: self.clone(),
             spec: BinSpec {
@@ -451,7 +451,7 @@ fn variant_key(key: &str) -> String {
 }
 
 impl CacheBin {
-    pub fn name(&self) -> &MachineName {
+    pub fn name(&self) -> &Identifier {
         &self.spec.name
     }
 
@@ -903,8 +903,8 @@ mod tests {
         (Cache::new(backend, clock.clone()), clock)
     }
 
-    fn name(value: &str) -> MachineName {
-        MachineName::new(value).expect("valid")
+    fn name(value: &str) -> Identifier {
+        Identifier::new(value).expect("valid")
     }
 
     fn tag(value: &str) -> Tag {
@@ -1550,7 +1550,7 @@ mod tests {
             .await
             .expect("refilled");
         // Too long a name for the confined namespace is refused.
-        let long = MachineName::new("a".repeat(MachineName::MAX_LEN)).expect("valid");
+        let long = Identifier::new("a".repeat(Identifier::MAX_LEN)).expect("valid");
         assert!(cache.confined_bin(long, BinLimits::CONFINED).is_err());
     }
 

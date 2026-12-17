@@ -43,5 +43,5 @@ composition-kind-columns-max = kinds.{ $name }: columns: max is 2 to 4
 composition-kind-table-rows = kinds.{ $name }: table: max_rows is 1 to 200
 composition-kind-table-columns = kinds.{ $name }: table: max_columns is 1 to 12
 composition-kind-embed-empty = kinds.{ $name }: embed: types must not be empty
-composition-no-image-style = there is no image style `{ $style }`
+composition-no-image-rendition = there is no image rendition `{ $rendition }`
 composition-composer-no-settings = the composer takes no settings

@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use corlith_core::{MachineName, Result, msg};
+use corlith_core::{Identifier, Result, msg};
 use serde::{Deserialize, Serialize};
 
 use crate::registry::ProviderRegistry;
@@ -16,16 +16,16 @@ use crate::registry::ProviderRegistry;
 /// gate and configuration imports alike — because they are part of the subtype check.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EntityTypeDef {
-    pub name: MachineName,
+    pub name: Identifier,
     pub label: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub single_subtype: Option<MachineName>,
+    pub single_subtype: Option<Identifier>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reserved_fields: Vec<String>,
 }
 
 impl EntityTypeDef {
-    pub fn new(name: MachineName, label: impl Into<String>) -> Self {
+    pub fn new(name: Identifier, label: impl Into<String>) -> Self {
         Self {
             name,
             label: label.into(),
@@ -36,7 +36,7 @@ impl EntityTypeDef {
 
     /// This type with `subtype` as its only subtype.
     #[must_use]
-    pub fn single_subtype(mut self, subtype: MachineName) -> Self {
+    pub fn single_subtype(mut self, subtype: Identifier) -> Self {
         self.single_subtype = Some(subtype);
         self
     }
@@ -90,7 +90,7 @@ impl EntityTypeRegistry {
         let registry = Self::empty();
         for (name, label) in Self::BUILTIN {
             // Built-in names are valid and distinct (covered by a test), so this cannot fail.
-            if let Ok(name) = MachineName::new(name) {
+            if let Ok(name) = Identifier::new(name) {
                 let _ = registry.register(crate::PROVIDER, EntityTypeDef::new(name, label));
             }
         }
@@ -154,7 +154,7 @@ mod tests {
             Some(crate::PROVIDER)
         );
 
-        let product = EntityTypeDef::new(MachineName::new("product").expect("valid"), "Product");
+        let product = EntityTypeDef::new(Identifier::new("product").expect("valid"), "Product");
         registry
             .register("shop", product.clone())
             .expect("registers");
@@ -167,7 +167,7 @@ mod tests {
 
     #[test]
     fn a_fixed_type_allows_one_subtype_and_no_reserved_field() {
-        let name = |text: &str| MachineName::new(text).expect("valid");
+        let name = |text: &str| Identifier::new(text).expect("valid");
         let card = EntityTypeDef::new(name("card"), "Card")
             .single_subtype(name("card"))
             .reserved_fields(["email".to_owned(), "roles".to_owned(), "email".to_owned()]);

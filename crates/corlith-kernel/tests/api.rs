@@ -13,7 +13,7 @@ use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
 use corlith_api::operations::OPERATIONS;
 use corlith_auth::{NewRole, NewUser, User, UserStatus};
-use corlith_core::{HookBus, MachineName, Settings, handler_fn};
+use corlith_core::{HookBus, Identifier, Settings, handler_fn};
 use corlith_db::Db;
 use corlith_db::sea_query::{Expr, ExprTrait, Query};
 use corlith_entity::{EntityData, FieldDefinition, NewEntity, RevisionMeta, Subtype};
@@ -26,8 +26,8 @@ use uuid::Uuid;
 
 const PASSWORD: &str = "correct horse battery staple";
 
-fn name(value: &str) -> MachineName {
-    MachineName::new(value).expect("machine name")
+fn name(value: &str) -> Identifier {
+    Identifier::new(value).expect("identifier")
 }
 
 fn api_on(settings: &mut Settings) {
@@ -56,7 +56,7 @@ async fn role(ctx: &AppContext, role: &str, permissions: &[&str]) {
             NewRole {
                 name: role.to_owned(),
                 label: role.to_owned(),
-                weight: 0,
+                position: 0,
                 is_admin: false,
             },
         )
@@ -1079,7 +1079,7 @@ async fn writes_run_the_save_pipeline_and_its_hooks(db: Db) {
     let ctx = app.context();
     roles(ctx).await;
     ctx.hooks.register(
-        "entity.content.story.presave",
+        "entity.content.story.before_save",
         "test",
         HookBus::DEFAULT_PRIORITY,
         handler_fn(|mut payload: Value| async move {
@@ -1309,9 +1309,19 @@ async fn lists_page_with_cursors_bound_to_their_query(db: Db) {
         .keys()
         .map(String::as_str)
         .collect();
+    // The item's identity and its languages always come.
     assert_eq!(
         keys,
-        BTreeSet::from(["editable", "id", "revision", "title", "type"])
+        BTreeSet::from([
+            "editable",
+            "id",
+            "language",
+            "languages",
+            "revision",
+            "title",
+            "translation",
+            "type"
+        ])
     );
 }
 
@@ -1597,6 +1607,7 @@ async fn menus_paths_files_and_types_read_as_the_site_shows_them(db: Db) {
     corlith_kernel::paths::save_pattern(
         ctx,
         &Actor::operator(),
+        "content",
         "story",
         "stories/{title}",
         "",
@@ -1604,7 +1615,15 @@ async fn menus_paths_files_and_types_read_as_the_site_shows_them(db: Db) {
     )
     .await
     .expect("pattern");
-    let hidden = story(ctx, None, "Hidden", false, json!({})).await;
+    // Published once (a draft has no generated alias: twentieth review L2), then hidden.
+    let hidden = story(ctx, None, "Hidden", true, json!({})).await;
+    let stored = ctx.entities.get_raw(hidden).await.expect("stored");
+    let mut data = EntityData::new("Hidden").published(false);
+    data.fields = stored.fields.clone();
+    ctx.entities
+        .update(hidden, stored.revision_id, data, RevisionMeta::default())
+        .await
+        .expect("hidden");
     let shown = story(ctx, None, "Shown", true, json!({})).await;
     let found = get(
         &app,
@@ -1616,6 +1635,7 @@ async fn menus_paths_files_and_types_read_as_the_site_shows_them(db: Db) {
     assert_eq!(found.json()["kind"], "item");
     assert_eq!(found.json()["item"], shown.to_string());
     assert_eq!(found.json()["type"], "story");
+    assert_eq!(found.json()["entity_type"], "content");
     let hidden_answer = get(
         &app,
         "/api/v1/paths/resolve?path=/stories/hidden",
@@ -1631,7 +1651,11 @@ async fn menus_paths_files_and_types_read_as_the_site_shows_them(db: Db) {
     assert_code(&hidden_answer, 404, "not_found");
     assert_eq!(hidden_answer.text(), unknown.text());
     assert_eq!(
-        ctx.paths.alias_of(hidden).await.expect("alias").as_deref(),
+        ctx.paths
+            .alias_of("content", hidden)
+            .await
+            .expect("alias")
+            .as_deref(),
         Some("/stories/hidden")
     );
     // A redirect answers with where it goes.

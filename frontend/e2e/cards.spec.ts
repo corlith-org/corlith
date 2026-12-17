@@ -1,4 +1,4 @@
-import { expect, login, submit, test } from "./support";
+import { ensureLanguages, expect, login, submit, test } from "./support";
 
 test.describe("account cards", () => {
   test("an account's card stays private until the site opts in, then shows only its public fields", async ({ page, context }) => {
@@ -50,5 +50,27 @@ test.describe("account cards", () => {
     const gone = await anonymous.goto(href ?? "/");
     expect(gone?.status()).toBe(404);
     await visitor.close();
+  });
+
+  // Written, not run here: it needs the full stack (`npm run e2e`).
+  test("an account translates its own card's display name, and removes the translation", async ({ page }) => {
+    await login(page);
+    await ensureLanguages(page, [["fr", "Français", "ltr"]]);
+    await page.goto("/admin/account/card");
+    await page.getByLabel("Display name").fill("The Site Keeper");
+    await submit(page, () => page.getByRole("button", { name: "Save" }).click());
+    const switcher = page.getByRole("navigation", { name: "Languages of this card" });
+    await expect(switcher.getByText("(not translated)")).toBeVisible();
+    await switcher.getByRole("link", { name: "Français" }).click();
+    await expect(page.getByText("Translating into Français")).toBeVisible();
+    await expect(page.locator("form.form")).toHaveAttribute("lang", "fr");
+    await expect(page.getByLabel("Show this card publicly")).toHaveCount(0);
+    await page.getByLabel("Display name").fill("Le Gardien du site");
+    await submit(page, () => page.getByRole("button", { name: "Save" }).click());
+    await expect(page.getByText("Saved the card of Le Gardien du site.")).toBeVisible();
+    await expect(switcher.getByText("(not translated)")).toHaveCount(0);
+    await submit(page, () => page.getByRole("button", { name: "Remove the Français translation" }).click());
+    await expect(page.getByText("Removed the translation of the card.")).toBeVisible();
+    await expect(page.getByLabel("Display name")).toHaveValue("The Site Keeper");
   });
 });

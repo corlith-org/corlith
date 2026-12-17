@@ -56,13 +56,13 @@ test.describe.serial("review stages", () => {
     await expect(page.getByRole("heading", { level: 1, name: "New stage set" })).toBeVisible();
     const basics = page.getByRole("region", { name: "The stage set" });
     await basics.getByRole("textbox", { name: "Name shown" }).fill(setLabel);
-    await basics.getByRole("textbox", { name: "Machine name" }).fill(setName);
+    await basics.getByRole("textbox", { name: "Key", exact: true }).fill(setName);
 
     // Stages: the new set starts with Draft and Published (live); add In review between them,
     // and Retired at the end.
     await page.getByRole("button", { name: "Add a stage" }).click();
     await page.getByRole("group", { name: "Stage 3" }).getByRole("textbox", { name: "Name shown" }).fill("In review");
-    await expect(page.getByRole("group", { name: "Stage 3" }).getByRole("textbox", { name: "Machine name" })).toHaveValue("in_review");
+    await expect(page.getByRole("group", { name: "Stage 3" }).getByRole("textbox", { name: "Key", exact: true })).toHaveValue("in_review");
     await page.getByRole("button", { name: "Move stage 3 up" }).click();
     await expect(page.getByRole("group", { name: "Stage 2" }).getByRole("textbox", { name: "Name shown" })).toHaveValue("In review");
     await page.getByRole("button", { name: "Add a stage" }).click();
@@ -76,7 +76,7 @@ test.describe.serial("review stages", () => {
     await publish.getByRole("checkbox", { name: /own-work rule/ }).check();
     const retire = page.getByRole("group", { name: "Move 2" });
     await retire.getByRole("textbox", { name: "Name shown" }).fill("Retire");
-    await expect(retire.getByRole("textbox", { name: "Machine name" })).toHaveValue("retire");
+    await expect(retire.getByRole("textbox", { name: "Key", exact: true })).toHaveValue("retire");
     await retire.getByRole("combobox", { name: "To" }).selectOption("retired");
     await retire.getByRole("checkbox", { name: "Needs a note" }).check();
     await page.getByRole("button", { name: "Add a move" }).click();

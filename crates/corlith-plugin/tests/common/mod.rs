@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use corlith_core::settings::PluginSettings;
-use corlith_core::{HookBus, MachineName, Permission, PermissionRegistry};
+use corlith_core::{HookBus, Identifier, Permission, PermissionRegistry};
 use corlith_plugin::testing::MemoryHost;
 use corlith_plugin::{
     Capability, InstallPolicy, JsonFileStateStore, Limits, Package, PluginManager, PluginServices,
@@ -130,8 +130,8 @@ pub fn caps(list: &[&str]) -> BTreeSet<Capability> {
         .collect()
 }
 
-pub fn id(name: &str) -> MachineName {
-    MachineName::new(name).expect("machine name")
+pub fn id(name: &str) -> Identifier {
+    Identifier::new(name).expect("identifier")
 }
 
 /// Limits used by the sandbox tests: tight enough that hostile guests fail fast.

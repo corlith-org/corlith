@@ -3,7 +3,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use corlith_core::{HookBus, MachineName, handler_fn};
+use corlith_core::{HookBus, Identifier, handler_fn};
 use corlith_db::Db;
 use corlith_db::sea_query::{Asterisk, Expr, Func, Query};
 use corlith_entity::{
@@ -12,8 +12,8 @@ use corlith_entity::{
 };
 use serde_json::{Value, json};
 
-pub fn name(value: &str) -> MachineName {
-    MachineName::new(value).expect("valid machine name")
+pub fn name(value: &str) -> Identifier {
+    Identifier::new(value).expect("valid identifier")
 }
 
 /// Apply this crate's schema to the per-test database.

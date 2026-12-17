@@ -36,7 +36,7 @@ test.describe.serial("listings", () => {
 
     await page.goto("/admin/listings/new");
     await page.getByRole("textbox", { name: "Name shown" }).fill(`News ${token}`);
-    await page.getByRole("textbox", { name: "Machine name" }).fill(name);
+    await page.getByRole("textbox", { name: "Key", exact: true }).fill(name);
     await page.getByRole("checkbox", { name: "Article" }).check();
     // Published items whose title carries this run's token.
     await page.getByRole("button", { name: "Add a condition" }).click();

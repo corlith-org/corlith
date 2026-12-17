@@ -19,7 +19,7 @@ use axum::extract::{Path, Query, State};
 use axum::http::HeaderValue;
 use axum::http::header::CACHE_CONTROL;
 use axum::response::Response;
-use corlith_core::{Error, MachineName, msg};
+use corlith_core::{Error, Identifier, msg};
 use corlith_entity::Subtype;
 use corlith_http::session::Session;
 use corlith_http::{HttpError, Inertia, Props};
@@ -66,7 +66,7 @@ fn item_subject(ctx: &AppContext, kind: &str, id: &str) -> Result<Subject, HttpE
 fn new_subject(ctx: &AppContext, kind: &str, subtype: &str) -> Result<Subject, HttpError> {
     Ok(Subject::New {
         entity_type: entity_type(ctx, kind)?,
-        subtype: MachineName::new(subtype).map_err(|_| Error::not_found("page"))?,
+        subtype: Identifier::new(subtype).map_err(|_| Error::not_found("page"))?,
     })
 }
 
@@ -392,8 +392,8 @@ async fn schedule_props(
 pub async fn after_save(
     ctx: &AppContext,
     principal: &Principal,
-    subtype_entity_type: &MachineName,
-    subtype: &MachineName,
+    subtype_entity_type: &Identifier,
+    subtype: &Identifier,
     item: Option<Uuid>,
 ) {
     let subject = match item {

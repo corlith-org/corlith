@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use common::*;
-use corlith_core::{MachineName, Result};
+use corlith_core::{Identifier, Result};
 use corlith_db::Db;
 use corlith_plugin::capability::HostName;
 use corlith_plugin::testing::example_guest;
@@ -32,22 +32,22 @@ struct ClockedHost {
 
 #[async_trait]
 impl Host for ClockedHost {
-    async fn log(&self, plugin: &MachineName, level: LogLevel, message: &str) {
+    async fn log(&self, plugin: &Identifier, level: LogLevel, message: &str) {
         self.inner.log(plugin, level, message).await;
     }
-    async fn kv_get(&self, plugin: &MachineName, key: &str) -> Result<Option<String>> {
+    async fn kv_get(&self, plugin: &Identifier, key: &str) -> Result<Option<String>> {
         self.inner.kv_get(plugin, key).await
     }
-    async fn kv_set(&self, plugin: &MachineName, key: &str, value: &str) -> Result<()> {
+    async fn kv_set(&self, plugin: &Identifier, key: &str, value: &str) -> Result<()> {
         self.clock.advance(self.cost);
         self.inner.kv_set(plugin, key, value).await
     }
-    async fn kv_delete(&self, plugin: &MachineName, key: &str) -> Result<()> {
+    async fn kv_delete(&self, plugin: &Identifier, key: &str) -> Result<()> {
         self.inner.kv_delete(plugin, key).await
     }
     async fn kv_list(
         &self,
-        plugin: &MachineName,
+        plugin: &Identifier,
         prefix: &str,
         limit: usize,
     ) -> Result<Vec<String>> {
@@ -55,37 +55,37 @@ impl Host for ClockedHost {
     }
     async fn entity_get(
         &self,
-        plugin: &MachineName,
-        entity_type: &MachineName,
+        plugin: &Identifier,
+        entity_type: &Identifier,
         id: &str,
     ) -> Result<Option<Value>> {
         self.inner.entity_get(plugin, entity_type, id).await
     }
     async fn entity_query(
         &self,
-        plugin: &MachineName,
-        entity_type: &MachineName,
+        plugin: &Identifier,
+        entity_type: &Identifier,
         query: Value,
     ) -> Result<Value> {
         self.inner.entity_query(plugin, entity_type, query).await
     }
     async fn entity_save(
         &self,
-        plugin: &MachineName,
-        entity_type: &MachineName,
+        plugin: &Identifier,
+        entity_type: &Identifier,
         entity: Value,
     ) -> Result<Value> {
         self.inner.entity_save(plugin, entity_type, entity).await
     }
     async fn entity_delete(
         &self,
-        plugin: &MachineName,
-        entity_type: &MachineName,
+        plugin: &Identifier,
+        entity_type: &Identifier,
         id: &str,
     ) -> Result<()> {
         self.inner.entity_delete(plugin, entity_type, id).await
     }
-    async fn config_get(&self, plugin: &MachineName, key: &str) -> Result<Option<Value>> {
+    async fn config_get(&self, plugin: &Identifier, key: &str) -> Result<Option<Value>> {
         self.inner.config_get(plugin, key).await
     }
     async fn resolve(&self, host: &HostName) -> Result<Vec<IpAddr>> {
@@ -93,7 +93,7 @@ impl Host for ClockedHost {
     }
     async fn http_fetch(
         &self,
-        plugin: &MachineName,
+        plugin: &Identifier,
         request: OutboundRequest,
     ) -> Result<OutboundResponse> {
         self.inner.http_fetch(plugin, request).await
@@ -107,7 +107,7 @@ fn guard_package() -> Vec<u8> {
     let manifest = format!(
         "id = \"guard\"\nname = \"Guard\"\nversion = \"1.0.0\"\napi_version = \"0.2\"\n\
          capabilities = [{}]\n\n[[hooks]]\nname = \"entity.content.load\"\n\n\
-         [[hooks]]\nname = \"entity.content.presave\"\n",
+         [[hooks]]\nname = \"entity.content.before_save\"\n",
         GRANT.map(|c| format!("\"{c}\"")).join(", ")
     );
     let component = example_guest("hostile").unwrap_or_else(|error| panic!("{error}"));
@@ -155,7 +155,7 @@ async fn t4_anonymous_load_never_denies_administrators_or_editors_through_http(d
     .await;
     user(ctx, "editor", &["editor"]).await;
     let story = article(ctx, "Story", true, None).await;
-    let guard = MachineName::new("guard").expect("id");
+    let guard = Identifier::new("guard").expect("id");
     corlith_kernel::governance::plugins::install(
         ctx,
         &corlith_kernel::governance::Actor::operator(),
@@ -216,7 +216,7 @@ async fn t4_anonymous_load_never_denies_administrators_or_editors_through_http(d
             response.text()
         );
         if second % 3 == 0 {
-            // The editor saves (load, validate and presave hooks on their behalf).
+            // The editor saves (load, validate and before_save hooks on their behalf).
             let current = ctx.entities.get(story.id).await.expect("exists");
             let response = send(
                 &mut editor,

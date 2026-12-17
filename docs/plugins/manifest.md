@@ -23,7 +23,7 @@ when a package is packed, verified and installed.
 - Each list (`capabilities`, `hooks`, `routes`, `permissions`) and the `config` table hold
   at most 64 entries.
 
-A *machine name* is a lowercase ASCII letter followed by lowercase letters, digits or `_`,
+An *identifier* is a lowercase ASCII letter followed by lowercase letters, digits or `_`,
 at most 64 characters (for example `reading_list`). A *permission-style id* is one or more
 `.`-separated segments of lowercase letters, digits and `_`, no empty segment, at most 128
 bytes in total (for example `plugin.reading_list.view` or `page.props`).
@@ -32,7 +32,7 @@ bytes in total (for example `plugin.reading_list.view` or `page.props`).
 
 | Key | Type | Required | Default | Rules |
 | --- | --- | --- | --- | --- |
-| `id` | string | yes | – | Machine name of at most 57 characters. Unique per site. |
+| `id` | string | yes | – | Identifier of at most 57 characters. Unique per site. |
 | `name` | string | yes | – | Short text, not blank. |
 | `version` | string | yes | – | Full semantic version: `1.2.3`, optionally with pre-release/build (`1.0.0-beta.1`). `1.2` is refused. |
 | `description` | string | no | `""` | Long text. |
@@ -48,7 +48,7 @@ bytes in total (for example `plugin.reading_list.view` or `page.props`).
 | `kind` | string | no | `"plugin"` | `"plugin"` or `"theme"`. A theme package has no `plugin.wasm`, a `[theme]` section, and none of `capabilities`, `hooks`, `routes`, `permissions`, `config`, `dependencies` or `security_critical` (all refused). Its `[theme]` section and files are described in [`docs/themes/authoring.md`](../themes/authoring.md). One id is one kind for ever. |
 | `catalogues` | table of strings | no | `{}` | Interface catalogues by language (see [`[catalogues]`](#catalogues)), in plugins and themes. |
 | `theme` | table | for a theme | – | The `[theme]` section of a theme package (stylesheets, zones, arrangements, fonts, tokens, options). Refused in a plugin. |
-| `security_critical` | boolean | no | `false` | Declares the plugin security-critical. A plugin subscribing to `collect`, `veto` or `alter` entity hooks (`access`, `restrict_query`, `validate`, `predelete`, `presave`, `load`, `normalize_field`) with `entity:write:<type>` is security-critical anyway (no opt-out). While a security-critical plugin is meant to be enabled but not running, its restriction hooks deny in its place; the review warns that disabling it removes its restrictions, and an install policy may stage its upgrades. |
+| `security_critical` | boolean | no | `false` | Declares the plugin security-critical. A plugin subscribing to `collect`, `veto` or `alter` entity hooks (`access`, `restrict_query`, `validate`, `before_delete`, `before_save`, `load`, `normalize_field`) with `entity:write:<type>` is security-critical anyway (no opt-out). While a security-critical plugin is meant to be enabled but not running, its restriction hooks deny in its place; the review warns that disabling it removes its restrictions, and an install policy may stage its upgrades. |
 
 A plugin may offer **pieces** for the theme zones by declaring the hook `<id>.piece` (its own
 namespace) and answering it with exactly `{ "items": [{ "text": "…", "href": "/path" }] }`: at
@@ -71,7 +71,7 @@ The id is also the plugin's namespace everywhere:
 | Install directory | `<plugins.dir>/<id>/<version>/` |
 
 Ids are at most 57 characters so that every derived name fits: the key/value namespace
-`plugin_<id>` is then always a machine name of at most 64 characters, and distinct ids
+`plugin_<id>` is then always an identifier of at most 64 characters, and distinct ids
 never share a namespace (`corlith_plugin::manifest::kv_namespace`). Hosts reserve the
 `plugin_` prefix for plugins.
 
@@ -94,7 +94,7 @@ Capabilities are strings in a fixed grammar. Anything else is refused.
 | `http:fetch:<host>` | Outbound HTTPS requests to exactly this host name. |
 | `visitor:read` | Who the visitor is: account id and roles in the access, listing and deletion hooks the plugin subscribes to, and the visitor's `menu` in `page.props`. Without it those hooks carry only whether the visitor is signed in and which permissions on that entity type they hold. |
 
-- `<type>` is a machine name (for example `content`). There are no wildcards:
+- `<type>` is an identifier (for example `content`). There are no wildcards:
   `entity:read:*` is refused.
 - `<host>` is a lowercase, fully qualified DNS name (it must contain a dot), 1–253
   characters, made of labels of `a-z`, `0-9` and `-` (no label starts or ends with `-`,
@@ -150,7 +150,7 @@ One table per HTTP route. Routes are mounted under `/plugins/<id>/`.
 - Otherwise `/`-separated segments with no leading or trailing `/`, at most 8 segments and
   200 bytes.
 - A segment is either a literal of `a-z`, `0-9`, `_` and `-` (for example `items`,
-  `read-state`), or a placeholder `{name}` where `name` is a machine name (for example
+  `read-state`), or a placeholder `{name}` where `name` is an identifier (for example
   `{item}`).
 - Nothing else is representable: no `..`, `.`, empty segments, uppercase, `%`, `?`, `\`
   or dots inside literals.
@@ -198,7 +198,7 @@ prefix must match exactly: for plugin `hello`, `plugin.hellox.view` is refused.
 
 ## `[config.<key>]`
 
-An optional schema for the plugin's configuration subtree. `<key>` is a machine name.
+An optional schema for the plugin's configuration subtree. `<key>` is an identifier.
 
 | Key | Type | Required | Default | Rules |
 | --- | --- | --- | --- | --- |

@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
 use corlith_auth::{NewRole, NewUser, Principal, User};
-use corlith_core::{MachineName, Settings, handler_fn};
+use corlith_core::{Identifier, Settings, handler_fn};
 use corlith_db::Db;
 use corlith_entity::{Entity, FieldDefinition, Subtype};
 use corlith_http::testing::{TestClient, TestResponse};
@@ -23,8 +23,8 @@ use uuid::Uuid;
 const PASSWORD: &str = "correct horse battery staple";
 const CLIENT: IpAddr = IpAddr::V4(Ipv4Addr::new(203, 0, 113, 14));
 
-fn name(value: &str) -> MachineName {
-    MachineName::new(value).expect("machine name")
+fn name(value: &str) -> Identifier {
+    Identifier::new(value).expect("identifier")
 }
 
 // -- images, built by hand ------------------------------------------------------------------
@@ -119,7 +119,7 @@ async fn role(ctx: &AppContext, name: &str, permissions: &[&str]) {
         NewRole {
             name: name.to_owned(),
             label: name.to_owned(),
-            weight: 0,
+            position: 0,
             is_admin: false,
         },
     )
@@ -346,7 +346,7 @@ async fn e1_field_access_on_the_original_hides_per_language_fields_of_its_transl
         .await
         .expect("shown")
         .expect("a version");
-    assert_eq!(shown.langcode, "fr", "the French version is public");
+    assert_eq!(shown.language, "fr", "the French version is public");
     assert!(
         !shown.fields.contains_key("summary"),
         "E1: a per-language field hidden on the original shows on its translation"
@@ -360,13 +360,26 @@ async fn e1_field_access_on_the_original_hides_per_language_fields_of_its_transl
         !visible.contains("summary") && !visible.contains("poster"),
         "E1: field access on a translation ignores its original: {visible:?}"
     );
-    let api = api_get(&app, &format!("/api/v1/types/story/items/{}", fr.id)).await;
-    assert_eq!(api.status, StatusCode::OK, "{}", api.text());
-    assert!(api.text().contains("Personnel"), "{}", api.text());
-    assert!(
-        !api.text().contains("SECRET-FR"),
-        "E1: the API shows a translation's field hidden on its original: {}",
-        api.text()
+    // The item in French, and the translation as its item's sub-resource (a translation's own
+    // id is no item of the API since the language work).
+    for path in [
+        format!("/api/v1/types/story/items/{}?language=fr", x.id),
+        format!("/api/v1/types/story/items/{}/translations/fr", x.id),
+    ] {
+        let api = api_get(&app, &path).await;
+        assert_eq!(api.status, StatusCode::OK, "{}", api.text());
+        assert!(api.text().contains("Personnel"), "{}", api.text());
+        assert!(
+            !api.text().contains("SECRET-FR"),
+            "E1: the API shows a translation's field hidden on its original: {}",
+            api.text()
+        );
+    }
+    assert_eq!(
+        api_get(&app, &format!("/api/v1/types/story/items/{}", fr.id))
+            .await
+            .status,
+        StatusCode::NOT_FOUND
     );
     assert!(
         !ctx.media
@@ -742,7 +755,7 @@ async fn e9_an_allow_list_restriction_written_for_rows_keeps_translations(db: Db
                 &anon,
                 EntityQuery::new(name("content"))
                     .every_row()
-                    .langcodes(["fr".to_owned()]),
+                    .languages(["fr".to_owned()]),
             )
             .await
             .expect("listed")

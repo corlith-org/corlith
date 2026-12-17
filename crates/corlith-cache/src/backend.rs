@@ -6,7 +6,7 @@ use std::fmt::Debug;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use corlith_core::{MachineName, Result};
+use corlith_core::{Identifier, Result};
 
 use crate::tag::Tag;
 
@@ -120,7 +120,7 @@ impl Default for BinLimits {
 /// sandboxed producer handed the bin `render` never reaches the trusted bin `render`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BinSpec {
-    pub name: MachineName,
+    pub name: Identifier,
     pub limits: BinLimits,
     pub confined: bool,
 }
@@ -128,10 +128,10 @@ pub struct BinSpec {
 impl BinSpec {
     /// Longest name of a confined bin: one character of the storage column is taken by
     /// the namespace marker.
-    pub const MAX_CONFINED_NAME: usize = MachineName::MAX_LEN - 1;
+    pub const MAX_CONFINED_NAME: usize = Identifier::MAX_LEN - 1;
 
     /// The name backends store and key entries under: the bin name, prefixed with `~`
-    /// for a confined bin. `~` never occurs in a machine name, so the two namespaces
+    /// for a confined bin. `~` never occurs in an identifier, so the two namespaces
     /// cannot meet.
     pub fn storage_name(&self) -> String {
         if self.confined {

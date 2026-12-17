@@ -62,7 +62,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::{DateTime, TimeDelta, Utc};
 use corlith_auth::Principal;
-use corlith_core::{Error, MachineName, Result, Text, msg};
+use corlith_core::{Error, Identifier, Result, Text, msg};
 use corlith_db::Timestamp;
 use corlith_db::sea_query::{Expr, ExprTrait, Order, Query};
 use serde::{Deserialize, Serialize};
@@ -238,7 +238,7 @@ pub async fn set(
     ctx: &AppContext,
     principal: &Principal,
     actor: &Actor,
-    entity_type: &MachineName,
+    entity_type: &Identifier,
     id: Uuid,
     action: Action,
     run_at: Option<DateTime<Utc>>,
@@ -860,7 +860,7 @@ async fn cancel_on_unpublish(
     if serde_json::Value::is_null(&payload["translation_of"])
         && let Some(entity_type) = payload["entity_type"]
             .as_str()
-            .and_then(|name| MachineName::new(name).ok())
+            .and_then(|name| Identifier::new(name).ok())
     {
         affected.extend(
             entities

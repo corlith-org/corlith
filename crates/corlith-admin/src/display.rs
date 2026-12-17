@@ -3,7 +3,7 @@
 
 use axum::extract::{Path, State};
 use axum::response::Response;
-use corlith_core::{Error, MachineName, msg};
+use corlith_core::{Error, Identifier, msg};
 use corlith_display::document::Section;
 use corlith_display::{Component, EntryForm, FormComponent, Presentation, Registry};
 use corlith_entity::Subtype;
@@ -18,7 +18,7 @@ use crate::permissions::STRUCTURE_ADMINISTER;
 use crate::support::{admin, done, entity_type, parse_name, subtype};
 use crate::view::SubtypeView;
 
-fn base(entity_type: &MachineName, subtype: &MachineName) -> String {
+fn base(entity_type: &Identifier, subtype: &Identifier) -> String {
     format!("/admin/structure/{entity_type}/{subtype}")
 }
 
@@ -122,14 +122,19 @@ pub async fn presentation(
     let registry = ctx.display.registry();
     let doc = ctx.display.presentation(&subtype, &presentation).await?;
     let components = doc.effective(&subtype, registry);
-    let shown: Vec<&MachineName> = components.iter().map(|c| &c.field).collect();
-    let hidden: Vec<&MachineName> = subtype
+    let shown: Vec<&Identifier> = components.iter().map(|c| &c.field).collect();
+    let hidden: Vec<&Identifier> = subtype
         .fields
         .iter()
         .map(|field| &field.name)
         .filter(|field| !shown.contains(field))
         .collect();
-    let styles: Vec<&String> = ctx.display.settings_context().image_styles.iter().collect();
+    let renditions: Vec<&String> = ctx
+        .display
+        .settings_context()
+        .image_renditions
+        .iter()
+        .collect();
     inertia
         .render(
             "Admin/Display/Presentation",
@@ -155,7 +160,7 @@ pub async fn presentation(
                         .contains(&presentation.as_str()),
                 )
                 .value("presenters", choices(&subtype, registry, true))
-                .value("image_styles", styles),
+                .value("image_renditions", renditions),
         )
         .await
 }
@@ -230,7 +235,7 @@ struct PresentationInput {
     #[serde(default)]
     components: Vec<Component>,
     #[serde(default)]
-    hidden: Vec<MachineName>,
+    hidden: Vec<Identifier>,
     #[serde(default)]
     sections: Vec<Section>,
 }
@@ -244,14 +249,14 @@ struct EntryFormInput {
     #[serde(default)]
     components: Vec<FormComponent>,
     #[serde(default)]
-    hidden: Vec<MachineName>,
+    hidden: Vec<Identifier>,
     #[serde(default)]
     sections: Vec<Section>,
 }
 
-/// A new document's name from the path: a machine name (errors keyed `name`).
-fn document_name(name: &str) -> Result<MachineName, HttpError> {
-    MachineName::new(name.trim())
+/// A new document's name from the path: an identifier (errors keyed `name`).
+fn document_name(name: &str) -> Result<Identifier, HttpError> {
+    Identifier::new(name.trim())
         .map_err(|_| Error::invalid("name", msg!("admin-display-name-invalid")).into())
 }
 

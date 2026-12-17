@@ -79,8 +79,8 @@ lists them.
 - `anonymous` is what every visitor who is not signed in holds.
 - `authenticated` is what every signed-in person holds.
 - `administrator` holds every permission. Built-in roles cannot be deleted.
-- You can create your own roles, for example `editor`. A role has a machine name, a label and
-  a weight that orders the lists. Only administrators can mark a role as an administrator role.
+- You can create your own roles, for example `editor`. A role has a key, a label and
+  a position that orders the lists. Only administrators can mark a role as an administrator role.
 
 ### Two-step sign-in
 
@@ -139,7 +139,7 @@ Passkeys and single sign-on are not available yet.
 **Permissions** (`/admin/people/permissions`) is one grid: a row for each permission and a
 column for each role. Tick a box to grant it.
 
-Every module and plugin declares its own permissions. Each content type adds
+Every built-in feature and plugin declares its own permissions. Each content type adds
 `<type>.view_published` and `<type>.view_unpublished`, and each subtype (see
 [Content types](#content-types-and-fields)) adds permissions to create, edit own, edit any, delete
 own and delete any.
@@ -195,6 +195,15 @@ or roles into a card.
 - Card pages are at `/cards/<card id>`; they are not listed anywhere (no sitemap, feed,
   search or listing), and an address that is not a public card answers "not found" like any
   unknown address.
+- **Cards in other languages.** On a site with several languages, a saved card's form shows a
+  language switcher: in another language it edits the card's translation there — its display
+  name and the card fields you ticked **"Translated per language"** (every other field is the
+  card's in every language). The account edits its own; someone else changes a translation
+  under the same rules as the card (confirmation, audit), but may not rename it. A card page
+  and a byline show the card in the page's language (or its fallbacks) where it has a
+  translation — exactly as far as the card itself is shown: the same public state, the same
+  "who sees each field" and what the account agreed to, in every language. Translations are
+  removed from the same form, and deleting the account deletes them with the card.
 
 ## Content types and fields
 
@@ -203,7 +212,7 @@ Corlith models content as typed items.
 - An **entity type** is a family of content, such as `content`.
 - A **subtype** is a kind within it, such as an `article` or a `page`. Each subtype has its own
   fields and its own permissions.
-- A **field** has a machine name, a label, a description, a field type, whether it is required,
+- A **field** has a key, a label, a description, a field type, whether it is required,
   and how many values it may hold.
 
 **Structure** (`/admin/structure`, needs `structure.administer`) lists entity types and their
@@ -279,13 +288,13 @@ they are edited). Open them from **Structure**: the **Display of …** link besi
   front page, term pages). You can add more, for example a "card". For each field choose
   whether it is shown, in what order, **how** (its presenter: plain text, shortened text,
   formatted text, a number with decimals, a date, a link, the title of a referenced item, an
-  image in one of the site's image styles, …), where its **label** goes (above, beside, for
+  image in one of the site's image renditions, …), where its **label** goes (above, beside, for
   screen readers only, or not at all), and which **section** groups it. Settings are entered as
   JSON; the page lists what each presenter accepts. Settings are data only: no presenter takes
   a template or markup. A page sends only the fields its presentation shows, but **hiding a
   field in a presentation is not access control**: the field is still readable through the web
   API and other presentations by anyone who may see it. To keep a field from some people, use
-  field access (a module's or plugin's `view_fields` rule), which every page, form, listing and
+  field access (a built-in feature's or a plugin's `view_fields` rule), which every page, form, listing and
   API answer follows.
 - **Entry forms.** `default` is the form editors get. You can add others (a short "quick" form);
   editors switch between them at the top of the content form. For each field choose whether it
@@ -304,7 +313,7 @@ they are edited). Open them from **Structure**: the **Display of …** link besi
 - The admin shows an item as a presentation shows it: open it from the content list, or
   **View** on its edit form, and switch presentations at the top.
 
-What a visitor sees also depends on **field access**: a module or plugin may hide some fields
+What a visitor sees also depends on **field access**: a built-in feature or a plugin may hide some fields
 from some visitors (for example a field only editors may see). Hidden fields are left out of
 the page entirely, whatever the presentation says.
 
@@ -494,7 +503,9 @@ run of anything else becomes `-`, accents are removed (switch transliteration of
 gets `-2`, `-3` and so on; the confirmation message names the address given. Addresses that
 start with a part the site uses itself (`/admin`, `/login`, `/content`, `/plugins`, …) are
 refused. Visiting the internal address of an item with an alias takes the visitor to the
-alias.
+alias. Terms work the same way: a term's internal address is `/term/<id>`, and the term's
+form has the same "URL alias" section (and "Add to menu"). Terms and content items share one
+set of addresses: a term never takes an address a content item has, nor the other way round.
 
 **Patterns.** In **URL aliases → Patterns** give a content type an alias pattern such as
 `articles/{created_year}/{title}`: new items get it, and an item whose alias was generated
@@ -502,6 +513,12 @@ follows its title when the title changes (an alias set by hand is kept). The pag
 description patterns (`{title} | {site}`) are used when an item sets none. The tokens are
 listed on the page; an unknown token is refused when you save. **Regenerate aliases** brings
 existing items in line with the patterns in the background; the page shows its progress.
+Term sets have patterns too, in their own group on the same page: `topics/{parents}/{title}`
+gives "Rust" under "Languages" the address `/topics/languages/rust`. `{parents}` names only
+parents a visitor who is not signed in may see (an unpublished parent, or one hidden by field
+access, is left out together with everything above it), so an address never gives away a
+hidden term. When a term moves in the tree or is renamed, the addresses of the terms below it
+follow in the background, and their old addresses redirect to the new ones.
 
 **Redirects.** When an address changes, the old one keeps working: it answers with a
 permanent redirect to the page. Under **Redirects** you can also make your own from any free
@@ -511,8 +528,11 @@ loop, or chain through more than five redirects, are refused. Uses are counted; 
 redirects nobody used for a while can be deleted from the same page.
 
 **Menus.** **Menus** holds the main and footer menus and any you add. A link points at a
-content item (it shows the item's current address and is hidden from visitors who cannot
-see the item), a path on this site, or an `http`, `https`, `mailto:` or `tel:` address. Use
+content item or a term (it shows its current address, and its title in the visitor's
+language when you leave the link text empty, and is hidden from visitors who cannot see it),
+a path on this site, or an `http`, `https`, `mailto:` or `tel:` address. You can link only
+items and terms you can see yourself. On a term's page its menu link is marked as the
+current page and the breadcrumbs follow the menu, as for content. Use
 the Move up, Move down, Indent and Outdent buttons to arrange the tree (they work from the
 keyboard). A content item can also be put in a menu from its form ("Add to menu",
 permission `menus.administer`). Public pages show the main menu in the header, the footer
@@ -520,8 +540,8 @@ menu in the footer, and breadcrumbs.
 
 **Page metadata and search engines.** The content form's "Page metadata" sets the page title
 and description used in search results and link previews, and "Hide from search engines"
-(`noindex`, and the page is left out of the sitemap). `/sitemap.xml` lists the front page and
-every published page visitors can see; `/robots.txt` is edited under **URL aliases →
+(`noindex`, and the page is left out of the sitemap). `/sitemap.xml` lists the front page,
+every published page and every published term page visitors can see, in each language; `/robots.txt` is edited under **URL aliases →
 Settings**. Patterns, settings and menus travel with configuration export and import;
 aliases, redirects and per-page metadata are content and do not.
 
@@ -561,6 +581,15 @@ own sitemap (`/sitemap.xml` lists them all).
 account by default) pick their own admin language in the top bar; the admin is then shown in
 that language and direction: its texts, messages after saves, validation messages, menu labels
 and permission names.
+
+**Account mail** (sign-up, password reset, two-step codes, notices of a changed password) is
+written in the account's own language choice when it made one, else in the language of the page
+the request was made from, else the site language — only ever one of the site's enabled
+languages.
+
+**The web API** answers in the language its `language` parameter or the `Accept-Language`
+header asks for, and reads and writes translations as sub-resources of their item (see the
+[web API guide](web-api.md#languages)).
 
 **The interface's own texts.** Corlith ships its texts in English and French (an unreviewed
 machine translation); other languages show English until a catalogue exists (see the
@@ -688,13 +717,13 @@ addresses, and is on the audit log (`listing.update`, `listing.delete`).
 
 **What visitors see.** A listing never shows anyone something they could not open directly:
 every result passes the same check as the item's own page — the visitor's permissions, every
-access rule modules and plugins add, published state, and for translations the original's
+access rule that built-in features and plugins add, published state, and for translations the original's
 visibility (a translation is never more visible than its original). Each result is shown in
 the version the visitor reads in the page's language, with only the fields they may see. Page
-counts count only what the visitor may see; while an access rule of a module or plugin decides
+counts count only what the visitor may see; while an access rule of a built-in feature or a plugin decides
 on single items, the page shows *previous* and *next* without a total.
 
-**Fields some visitors may not see.** While a module or plugin hides fields of a content type
+**Fields some visitors may not see.** While a built-in feature or a plugin hides fields of a content type
 from some visitors, a listing of that type cannot select, sort or count on its fields (which
 items match would tell the hidden values): a listing whose own criteria, sort or parameter use
 such a field shows nothing (the preview says why), and visitor filters and sorts on one are not
@@ -729,7 +758,7 @@ by hand. Both are recorded in the audit log.
 **Who finds what.** A search shows each visitor only what they may view: unpublished items only
 to those who may see them, a translation only where its original is visible, and in the page's
 language. What decides a result, its place and the quoted text (the *snippet*) is only text the
-visitor may see. When a module or plugin hides fields of a content type from some visitors (field
+visitor may see. When a built-in feature or a plugin hides fields of a content type from some visitors (field
 access) or changes what is read (load handlers), that type is matched on its **titles only** —
 the settings page says so —, so hidden text can never find, move or show an item. The index is
 updated within moments of every save; until then a changed item is found by its new text only

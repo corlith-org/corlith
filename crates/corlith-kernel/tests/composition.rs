@@ -8,7 +8,7 @@
 use std::net::{IpAddr, Ipv4Addr};
 
 use corlith_auth::{NewRole, NewUser, Principal, User};
-use corlith_core::{Error, MachineName, Settings, handler_fn};
+use corlith_core::{Error, Identifier, Settings, handler_fn};
 use corlith_db::Db;
 use corlith_display::tree::{Node, ShownPart};
 use corlith_entity::{Entity, EntityData, FieldDefinition, NewEntity, RevisionMeta, Subtype};
@@ -22,8 +22,8 @@ use uuid::Uuid;
 const PASSWORD: &str = "correct horse battery staple";
 const CLIENT: IpAddr = IpAddr::V4(Ipv4Addr::new(203, 0, 113, 9));
 
-fn name(value: &str) -> MachineName {
-    MachineName::new(value).expect("machine name")
+fn name(value: &str) -> Identifier {
+    Identifier::new(value).expect("identifier")
 }
 
 fn crc32(bytes: &[u8]) -> u32 {
@@ -93,7 +93,7 @@ async fn role(ctx: &AppContext, name: &str, permissions: &[&str]) {
         NewRole {
             name: name.to_owned(),
             label: name.to_owned(),
-            weight: 0,
+            position: 0,
             is_admin: false,
         },
     )
@@ -355,11 +355,11 @@ async fn a_plugin_hook_cannot_inject_parts(db: Db) {
     .expect("target");
     let injected =
         json!({ "kind": "embed", "id": "inj", "entity_type": "content", "item": target.id });
-    // A presave handler adds a part.
+    // A before_save handler adds a part.
     {
         let injected = injected.clone();
         ctx.hooks.register(
-            "entity.content.feature.presave",
+            "entity.content.feature.before_save",
             "probe",
             0,
             handler_fn(move |mut payload: Value| {

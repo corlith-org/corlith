@@ -37,9 +37,9 @@ describe("Admin/Menus/Index", () => {
     const visits = spyVisits();
     renderPage(MenusIndex, props, { errors: { name: "the name is taken" } });
     const form = screen.getByRole("form", { name: "Add a menu" });
-    expect(within(form).getByRole("textbox", { name: /Machine name/ })).toHaveAccessibleDescription(/the name is taken/);
+    expect(within(form).getByRole("textbox", { name: /^Key/ })).toHaveAccessibleDescription(/the name is taken/);
     await userEvent.type(within(form).getByRole("textbox", { name: "Name shown" }), "Help");
-    await userEvent.type(within(form).getByRole("textbox", { name: /Machine name/ }), "help");
+    await userEvent.type(within(form).getByRole("textbox", { name: /^Key/ }), "help");
     await userEvent.click(within(form).getByRole("button", { name: "Add menu" }));
     expect(visit(visits)).toMatchObject({ url: "/admin/menus", method: "post", data: { name: "help", label: "Help" } });
   });
@@ -51,7 +51,7 @@ describe("Admin/Menus/Index", () => {
 });
 
 function link(id: string, title: string, children: MenuLinkInput[] = []): MenuLinkInput {
-  return { id, title, target: { kind: "path", path: `/${id}` }, weight: 9, enabled: true, children };
+  return { id, title, target: { kind: "path", path: `/${id}` }, position: 9, enabled: true, children };
 }
 
 function formProps(overrides: Partial<MenusFormProps> = {}): MenusFormProps {
@@ -75,7 +75,7 @@ describe("Admin/Menus/Form", () => {
     expect(screen.getByRole("link", { name: "Back to the menus" })).toHaveAttribute("href", "/admin/menus");
   });
 
-  it("saves the whole tree with each weight set to its position among its siblings", async () => {
+  it("saves the whole tree with each position set to its index among its siblings", async () => {
     const visits = spyVisits();
     renderPage(MenusForm, formProps());
     await userEvent.click(button("Move up: Contact"));
@@ -86,12 +86,12 @@ describe("Admin/Menus/Form", () => {
     expect(sent).toMatchObject({ url: "/admin/menus/main", method: "put" });
     const { label, links } = sent.data as { label: string; links: MenuLinkInput[] };
     expect(label).toBe("Main menu");
-    expect(links.map((item) => [item.id, item.weight])).toEqual([
+    expect(links.map((item) => [item.id, item.position])).toEqual([
       ["team", 0],
       ["about", 1],
     ]);
-    expect(links[1]?.children.map((item) => [item.id, item.weight])).toEqual([["contact", 0]]);
-    expect(links[1]?.children[0]).toEqual({ id: "contact", title: "Contact", target: { kind: "path", path: "/contact" }, weight: 0, enabled: true, children: [] });
+    expect(links[1]?.children.map((item) => [item.id, item.position])).toEqual([["contact", 0]]);
+    expect(links[1]?.children[0]).toEqual({ id: "contact", title: "Contact", target: { kind: "path", path: "/contact" }, position: 0, enabled: true, children: [] });
   });
 
   it("saves a new name and a link added with a generated id", async () => {
@@ -107,7 +107,7 @@ describe("Admin/Menus/Form", () => {
     await userEvent.click(button("Save"));
     const { label, links } = visit(visits).data as { label: string; links: MenuLinkInput[] };
     expect(label).toBe("Primary");
-    expect(links.map((item) => [item.id, item.title, item.weight])).toEqual([
+    expect(links.map((item) => [item.id, item.title, item.position])).toEqual([
       ["link-2", "Two", 0],
       ["link-3", "Docs", 1],
     ]);
@@ -125,7 +125,7 @@ describe("Admin/Menus/Form", () => {
       MenusForm,
       formProps({
         menu_definition: { name: "main", label: "Main menu", links: [{ ...link("x", ""), target: { kind: "item", id: "i1" } }] },
-        items: { i1: { title: "Hello item", path: "/hello", published: true } },
+        items: { i1: { entity_type: "content", title: "Hello item", path: "/hello", published: true } },
       }),
     );
     expect(screen.getByRole("group", { name: "Link Hello item" })).toBeInTheDocument();

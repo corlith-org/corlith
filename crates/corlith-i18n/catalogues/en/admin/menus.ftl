@@ -16,12 +16,14 @@ admin-menus-tree-move-label = { $verb }: { $label }
 
 ## One link.
 admin-menus-kind-item = A content item
+admin-menus-kind-term = A term
 admin-menus-kind-path = A page on this site
 admin-menus-kind-url = A web address
 admin-menus-link-text = Link text
-admin-menus-link-text-help = Leave empty to show the item's title.
+admin-menus-link-text-help = Leave empty to show the title of the item or term.
 admin-menus-links-to = Links to
 admin-menus-content-item = Content item
+admin-menus-term = Term
 admin-menus-path = Path
 admin-menus-path-help = A path on this site, like /about.
 admin-menus-web-address = Web address
@@ -30,7 +32,9 @@ admin-menus-show-link = Show this link
 
 ## The tree editor of a menu.
 admin-menus-no-item = No item chosen
+admin-menus-no-term = No term chosen
 admin-menus-item = Item: { $title }
+admin-menus-term-link = Term: { $title }
 admin-menus-item-missing = an item you cannot see, or a missing one
 admin-menus-page = Page: { $path }
 admin-menus-address = Address: { $url }
@@ -53,12 +57,12 @@ admin-menus-add-link-button = Add link
 
 ## The menu pages.
 admin-menus-form-title = Menu: { $label }
-admin-menus-form-description = Machine name { $name }. Links are shown in this order, nested links below their parent.
+admin-menus-form-description = Key { $name }. Links are shown in this order, nested links below their parent.
 admin-menus-name-shown = Name shown
 admin-menus-back = Back to the menus
 admin-menus-add = Add a menu
-admin-menus-machine-name = Machine name
-admin-menus-machine-name-help = Lower case letters, digits, underscores and hyphens. It cannot be changed later.
+admin-menus-key = Key
+admin-menus-key-help = Lower case letters, digits, underscores and hyphens. It cannot be changed later.
 admin-menus-add-button = Add menu
 admin-menus-title = Menus
 admin-menus-description = Navigation shown on the public site. The main menu is in the header, the footer menu in the footer.

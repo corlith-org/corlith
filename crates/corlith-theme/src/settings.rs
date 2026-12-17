@@ -9,7 +9,7 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
-use corlith_core::{MachineName, Text, ValidationErrors, msg};
+use corlith_core::{Identifier, Text, ValidationErrors, msg};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -52,7 +52,7 @@ pub struct ThemeSettings {
     pub tokens: BTreeMap<String, String>,
     /// Option values by option name.
     #[serde(default)]
-    pub options: BTreeMap<MachineName, Value>,
+    pub options: BTreeMap<Identifier, Value>,
     /// A public image of the media library, shown in the header as the site's logo.
     #[serde(default)]
     pub logo: Option<String>,
@@ -201,7 +201,7 @@ impl ThemeSettings {
     }
 
     /// The option values in force (defaults for anything unset or no longer valid).
-    pub fn effective_options(&self, spec: &ThemeSpec) -> BTreeMap<MachineName, Value> {
+    pub fn effective_options(&self, spec: &ThemeSpec) -> BTreeMap<Identifier, Value> {
         spec.options
             .iter()
             .map(|(name, option)| {
@@ -503,13 +503,10 @@ mod tests {
             tokens: BTreeMap::from([("body_font".to_owned(), "Harbour Sans".to_owned())]),
             options: BTreeMap::from([
                 (
-                    MachineName::new("density").expect("name"),
+                    Identifier::new("density").expect("name"),
                     Value::from("compact"),
                 ),
-                (
-                    MachineName::new("rounded").expect("name"),
-                    Value::from(true),
-                ),
+                (Identifier::new("rounded").expect("name"), Value::from(true)),
             ]),
             logo: None,
         };

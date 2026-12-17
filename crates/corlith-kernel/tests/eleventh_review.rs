@@ -5,7 +5,7 @@ use std::net::{IpAddr, Ipv4Addr};
 use axum::body::Body;
 use axum::http::{HeaderMap, Method, Request, StatusCode};
 use corlith_auth::{NewRole, NewUser, Principal, User};
-use corlith_core::{Error, HookBus, MachineName, Settings, handler_fn};
+use corlith_core::{Error, HookBus, Identifier, Settings, handler_fn};
 use corlith_db::Db;
 use corlith_entity::{Entity, FieldDefinition, Subtype};
 use corlith_http::testing::{TestClient, TestResponse};
@@ -20,8 +20,8 @@ use uuid::Uuid;
 
 const PASSWORD: &str = "correct horse battery staple";
 
-fn name(value: &str) -> MachineName {
-    MachineName::new(value).expect("machine name")
+fn name(value: &str) -> Identifier {
+    Identifier::new(value).expect("identifier")
 }
 
 // -- images, built by hand ------------------------------------------------------------------
@@ -73,15 +73,15 @@ fn png() -> Vec<u8> {
 
 // -- the site -------------------------------------------------------------------------------
 
-fn site_settings(settings: &mut Settings, styles: bool) {
-    let styles = if styles {
+fn site_settings(settings: &mut Settings, renditions: bool) {
+    let renditions = if renditions {
         json!([{ "name": "thumb", "operations": [{ "op": "scale", "width": 4 }] }])
     } else {
         json!([])
     };
     settings.media = serde_json::from_value(json!({
         "upload": { "max_bytes": 64 * 1024, "allowed_types": ["image/png", "text/plain"] },
-        "styles": styles,
+        "renditions": renditions,
     }))
     .expect("media settings");
     settings.api.enabled = true;
@@ -102,7 +102,7 @@ async fn role(ctx: &AppContext, name: &str, permissions: &[&str]) {
         NewRole {
             name: name.to_owned(),
             label: name.to_owned(),
-            weight: 0,
+            position: 0,
             is_admin: false,
         },
     )
@@ -242,12 +242,12 @@ async fn anonymous_fetch(ctx: &AppContext, file: &FileRecord) -> Result<(), Erro
 
 // -- B1 -------------------------------------------------------------------------------------
 
-/// B1: a plugin's `presave` alter ran at the saving principal's authority: whenever an
+/// B1: a plugin's `before_save` alter ran at the saving principal's authority: whenever an
 /// administrator saved, it could attach anyone's private file (which then became public with
 /// the published item). A value a handler introduces is the handler's, and a handler may
 /// attach no file.
 #[corlith_db::test]
-async fn b1_a_presave_alter_cannot_attach_a_private_file_under_an_admins_save(db: Db) {
+async fn b1_a_before_save_alter_cannot_attach_a_private_file_under_an_admins_save(db: Db) {
     let app = app(db).await;
     let ctx = app.context();
     albums_and_notes(ctx).await;
@@ -266,7 +266,7 @@ async fn b1_a_presave_alter_cannot_attach_a_private_file_under_an_admins_save(db
         .await
         .expect("an album without the hook");
     let file_id = secret.id;
-    alter(ctx, "entity.content.album.presave", move |payload| {
+    alter(ctx, "entity.content.album.before_save", move |payload| {
         if payload["title"] != json!("Dropped") {
             payload["fields"]["attachment"] = json!({ "file_id": file_id });
         }
@@ -283,7 +283,7 @@ async fn b1_a_presave_alter_cannot_attach_a_private_file_under_an_admins_save(db
         .await;
     assert!(
         refused_on(&created, "fields.attachment"),
-        "B1: a presave alter attached a private file under an admin's save: {created:?}"
+        "B1: a before_save alter attached a private file under an admin's save: {created:?}"
     );
     let updated = ctx
         .entity_access
@@ -317,7 +317,7 @@ async fn b1_a_presave_alter_cannot_attach_a_private_file_under_an_admins_save(db
         .expect("what the admin submitted is the admin's");
     assert_eq!(own.fields["attachment"]["file_id"], json!(secret.id));
     ctx.hooks.remove_provider("test_plugin");
-    alter(ctx, "entity.content.album.presave", |payload| {
+    alter(ctx, "entity.content.album.before_save", |payload| {
         payload["fields"]
             .as_object_mut()
             .map(|fields| fields.remove("attachment"));
@@ -335,10 +335,10 @@ async fn b1_a_presave_alter_cannot_attach_a_private_file_under_an_admins_save(db
     assert!(dropped.fields.get("attachment").is_none());
 }
 
-/// B1: the same for formatted text: a `presave` or `normalize_field` alter authored text in
+/// B1: the same for formatted text: a `before_save` or `normalize_field` alter authored text in
 /// a format only the saving administrator may use.
 #[corlith_db::test]
-async fn b1_a_presave_or_normalize_alter_cannot_author_formatted_text(db: Db) {
+async fn b1_a_before_save_or_normalize_alter_cannot_author_formatted_text(db: Db) {
     let app = app(db).await;
     let ctx = app.context();
     albums_and_notes(ctx).await;
@@ -348,7 +348,7 @@ async fn b1_a_presave_or_normalize_alter_cannot_author_formatted_text(db: Db) {
         json!({ "value": "<img src=x><a href=\"https://evil.example/\">x</a>", "format": "rich" });
 
     let value = forged.clone();
-    alter(ctx, "entity.content.note.presave", move |payload| {
+    alter(ctx, "entity.content.note.before_save", move |payload| {
         payload["fields"]["body"] = value.clone();
     });
     let created = ctx
@@ -362,7 +362,7 @@ async fn b1_a_presave_or_normalize_alter_cannot_author_formatted_text(db: Db) {
         .await;
     assert!(
         refused_on(&created, "fields.body"),
-        "B1: a presave alter authored rich text under an admin's save: {created:?}"
+        "B1: a before_save alter authored rich text under an admin's save: {created:?}"
     );
     ctx.hooks.remove_provider("test_plugin");
 
@@ -401,7 +401,7 @@ async fn b1_a_presave_or_normalize_alter_cannot_author_formatted_text(db: Db) {
         .await
         .expect("no handler");
     let stored = note.fields["body"].clone();
-    alter(ctx, "entity.content.note.presave", move |payload| {
+    alter(ctx, "entity.content.note.before_save", move |payload| {
         payload["fields"]["body"] = stored.clone();
     });
     ctx.entity_access
@@ -776,7 +776,7 @@ async fn b11_an_idempotent_replay_discloses_nothing_a_fresh_read_would_not(db: D
     .await;
     hide_from_readers(ctx, &["rating"]);
     // A handler fills in `rating` (an integer may be set by a handler).
-    alter(ctx, "entity.content.story.presave", |payload| {
+    alter(ctx, "entity.content.story.before_save", |payload| {
         if payload["fields"]["rating"].is_null() {
             payload["fields"]["rating"] = json!(42);
         }
@@ -909,7 +909,7 @@ fn entry(id: Uuid, parent: Option<Uuid>) -> TreeEntry {
     TreeEntry {
         id,
         parent,
-        weight: 0,
+        position: 0,
     }
 }
 
@@ -1026,10 +1026,10 @@ async fn b8_tree_save_errors_name_no_term_the_actor_cannot_see(db: Db) {
 
 // -- B13 ------------------------------------------------------------------------------------
 
-/// B13: a presentation naming an image style that was since removed from `[media] styles`
+/// B13: a presentation naming an image rendition that was since removed from `[media] renditions`
 /// stopped every start.
 #[corlith_db::test]
-async fn b13_a_removed_image_style_does_not_stop_the_site(db: Db) {
+async fn b13_a_removed_image_rendition_does_not_stop_the_site(db: Db) {
     let app = app(db.clone()).await;
     let ctx = app.context();
     albums_and_notes(ctx).await;
@@ -1038,7 +1038,7 @@ async fn b13_a_removed_image_style_does_not_stop_the_site(db: Db) {
             "presentation.content.album.full",
             &json!({
                 "entity_type": "content", "subtype": "album", "name": "full", "label": "Full",
-                "components": [{ "field": "cover", "presenter": "image", "settings": { "style": "thumb" } }],
+                "components": [{ "field": "cover", "presenter": "image", "settings": { "rendition": "thumb" } }],
             }),
         )
         .await

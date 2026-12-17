@@ -15,7 +15,7 @@ Read this before changing anything. It applies to every automated or human contr
    browser tests in `frontend/e2e` where there is an interface. Never weaken, skip or delete
    a test to get a pass. Report honestly what was run versus merely written.
 5. **DRY.** One mechanism per concern. Reuse the shared primitives (errors, validation,
-   machine names, hooks, permissions, migrations) rather than adding a second way.
+   identifiers, hooks, permissions, migrations) rather than adding a second way.
 6. **Rust rules.** `unsafe` is forbidden. No `unwrap`/`expect`/panic in code reachable at
    runtime (tests may use `expect("why")`). No `todo!`/`dbg!`. `cargo fmt` clean; `cargo
    clippy --all-targets --all-features -- -D warnings` clean.

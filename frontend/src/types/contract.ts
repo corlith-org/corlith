@@ -156,7 +156,7 @@ export interface Entity extends EntitySummary {
   /** Single value, or array when cardinality != 1. */
   fields: Record<string, unknown>;
   /** The language this version is written in (`und`: written before languages existed). */
-  langcode?: string;
+  language?: string;
 }
 
 /** `pending`: a self-registration whose address is not confirmed yet. */
@@ -200,7 +200,7 @@ export interface PermissionInfo extends PermissionName {
 export interface RoleRow {
   name: string;
   label: string;
-  weight: number;
+  position: number;
   is_admin: boolean;
   /** Built in: cannot be deleted, and its administrator flag cannot change. */
   locked: boolean;
@@ -539,7 +539,7 @@ export interface TranslationRow {
   id: string;
   title: string;
   published: boolean;
-  source_langcode: string | null;
+  source_language: string | null;
   outdated: boolean;
   can_edit: boolean;
   can_delete: boolean;
@@ -900,7 +900,7 @@ export interface QueueItem {
   id: string;
   subtype: string;
   title: string;
-  langcode: string;
+  language: string;
   translation_of: string | null;
   set: string;
   stage: StageView;
@@ -1256,7 +1256,7 @@ export interface RolePayload {
   /** Only when creating. */
   name?: string;
   label: string;
-  weight: number;
+  position: number;
   is_admin: boolean;
   /** Not for `anonymous`. */
   two_step_required?: boolean;
@@ -1545,6 +1545,10 @@ export interface NavLink {
   /** Text, never markup. */
   title: string;
   href: string;
+  /** The content item it links to, if any. */
+  item?: string | null;
+  /** The term it links to, if any. */
+  term?: string | null;
   /** http(s), mailto or tel elsewhere. */
   external: boolean;
   /** The page shown. */
@@ -1622,8 +1626,13 @@ export interface AliasRow {
   edit_url: string | null;
 }
 
+/** The entity types with public pages, aliases and patterns. */
+export type RoutedType = "content" | "term";
+
 export interface RegenerateStatus {
   state: "queued" | "running" | "done" | "failed";
+  /** Absent in progress recorded before term sets had patterns. */
+  entity_type?: RoutedType | null;
   subtype: string | null;
   total: number;
   done: number;
@@ -1636,11 +1645,14 @@ export interface RegenerateStatus {
 export interface PathsAliasesProps {
   aliases: Paginated<AliasRow>;
   filters: { q: string };
-  subtypes: { name: string; label: string; has_pattern: boolean }[];
+  /** Content types, then term sets. */
+  subtypes: { entity_type: RoutedType; name: string; label: string; has_pattern: boolean }[];
   regenerate: RegenerateStatus | null;
 }
 
 export interface PathPatternRow {
+  /** `content` (a content type) or `term` (a term set). */
+  entity_type: RoutedType;
   name: string;
   label: string;
   alias: string;
@@ -1654,7 +1666,13 @@ export interface PathsPatternsProps {
 }
 
 export interface PathsSettingsProps {
-  settings: { transliterate: boolean; case: "redirect" | "not_found"; sitemap: boolean; robots: string };
+  settings: {
+    transliterate: boolean;
+    case: "redirect" | "not_found";
+    sitemap: boolean;
+    robots: string;
+    redirects_per_item: number;
+  };
   default_robots: string;
   sitemap_url: string;
   robots_url: string;
@@ -1700,16 +1718,17 @@ export interface MenusIndexProps {
 
 export type MenuLinkTarget =
   | { kind: "item"; id: string }
+  | { kind: "term"; id: string }
   | { kind: "path"; path: string }
   | { kind: "url"; url: string };
 
 export interface MenuLinkInput {
   /** `[a-z0-9_-]{1,32}`, unique in the menu. */
   id: string;
-  /** May be empty for an item link (the item's title is shown). */
+  /** May be empty for an item or term link (its title is shown). */
   title: string;
   target: MenuLinkTarget;
-  weight: number;
+  position: number;
   enabled: boolean;
   children: MenuLinkInput[];
 }
@@ -1719,8 +1738,9 @@ export interface MenusFormProps {
   /** Not `menu`: that is the shared admin navigation. */
   menu_definition: { name: string; label: string; links: MenuLinkInput[] };
   limits: { max_depth: number; max_links: number };
-  /** The content items the menu links to, by id, for their labels. */
-  items: Record<string, { title: string; path: string; published: boolean }>;
+  /** The content items and terms the menu links to that the editor may view, by id, for
+   *  their labels (ids are unique across both). */
+  items: Record<string, { entity_type: RoutedType; title: string; path: string; published: boolean }>;
 }
 
 // ---------------------------------------------------------------------------------------
@@ -1741,8 +1761,8 @@ export interface FileView {
   image: boolean;
   /** `/files/<id>`: checked on every request. */
   url: string;
-  /** Signed URLs of the site's image styles (a private file's expire after an hour). */
-  styles: Record<string, string>;
+  /** Signed URLs of the site's image renditions (a private file's expire after an hour). */
+  renditions: Record<string, string>;
   created_at: string;
 }
 
@@ -1818,7 +1838,7 @@ export type RenderNode =
   | { kind: "email"; address: string }
   | { kind: "item"; entity_type: string; id: string; title: string; link: boolean }
   | { kind: "markup"; key: string; field: string; index: number; summary?: number }
-  | { kind: "image"; file: string; style?: string; alt: string; title?: string }
+  | { kind: "image"; file: string; rendition?: string; alt: string; title?: string }
   | { kind: "file"; file: string }
   | { kind: "code"; text: string }
   | { kind: "composition"; parts: ShownPart[] };
@@ -1959,7 +1979,7 @@ export interface DisplayPresentationProps {
   built_in: boolean;
   /** Field name → the presenters that can show it. */
   presenters: Record<string, DisplayChoice[]>;
-  image_styles: string[];
+  image_renditions: string[];
 }
 
 /** `Admin/Display/EntryForm`: one entry form with every field placed. */
@@ -2029,7 +2049,7 @@ export interface TermNode {
   id: string;
   title: string;
   published: boolean;
-  weight: number;
+  position: number;
   children: TermNode[];
 }
 
@@ -2037,7 +2057,7 @@ export interface TermSetSummary {
   name: string;
   label: string;
   description: string;
-  /** Has the `parent` and `weight` fields (otherwise a flat list). */
+  /** Has the `parent` and `position` fields (otherwise a flat list). */
   hierarchical: boolean;
   /** The user may add terms to it. */
   can_create: boolean;
@@ -2061,7 +2081,7 @@ export interface TermsTreeProps {
 }
 
 export interface TermTreePayload {
-  tree: { id: string; parent: string | null; weight: number }[];
+  tree: { id: string; parent: string | null; position: number }[];
 }
 
 /** `terms` of `Admin/Content/Form`: per field with a term input, what it picks from. */
@@ -2138,7 +2158,7 @@ export interface ListingPiece {
   id: string;
   title: string | null;
   listing: ListingDescription;
-  items: { id: string; title: string; subtype: string; langcode?: string }[];
+  items: { id: string; title: string; subtype: string; language?: string }[];
   displays: Record<string, RenderTree>;
   markup: Record<string, SafeHtml>;
   media: Record<string, FileView>;
@@ -2254,7 +2274,7 @@ export interface ListingPreview {
   problems: Record<string, string>;
   unavailable: string | null;
   results: {
-    items: { id: string; title: string; subtype: string; published: boolean; langcode: string; created_at: string; href: string | null }[];
+    items: { id: string; title: string; subtype: string; published: boolean; language: string; created_at: string; href: string | null }[];
     total: number | null;
     more: boolean;
     checked: boolean;
@@ -2336,7 +2356,7 @@ export interface ContentPiece {
   kind: "content";
   id: string;
   title: string | null;
-  item: { id: string; title: string; langcode?: string };
+  item: { id: string; title: string; language?: string };
   display: RenderTree;
   markup: Record<string, SafeHtml>;
   media: Record<string, FileView>;
@@ -2518,7 +2538,7 @@ export interface SearchResult {
   id: string;
   entity_type: string;
   subtype: string;
-  langcode: string;
+  language: string;
   title: SearchSegment[];
   snippet: SearchSegment[];
   /** The item's address for this visitor. */
@@ -2636,10 +2656,16 @@ export interface CardFormProps {
   account: { id: string; username: string };
   /** Whether it is the signed-in account's own card. */
   own: boolean;
-  /** Where the form is saved (`PUT`). */
+  /** Where the form is saved (`PUT`; with `?language=` for a translation, which is also removed there with `DELETE`). */
   action: string;
+  /** The form's address in the card's own language. */
+  base: string;
+  /** The language edited when it is not the card's own: the card's translation there (its display name and per-language fields). */
+  translation: CardTranslation | null;
+  /** The language switcher of a saved card on a site with several languages (empty otherwise). */
+  languages: CardLanguage[];
   subtype: Subtype;
-  /** The card as stored, or null before its first save. */
+  /** The card as stored (or its translation, or the start of a new one), or null before its first save. */
   entity: Entity | null;
   entry_form: EntryFormOffer;
   terms: FormTerms;
@@ -2659,6 +2685,28 @@ export interface CardFormProps {
   can_publish: boolean;
   /** The card's public page, when it is public. */
   public_url: string | null;
+}
+
+/** The language a card form edits a translation in. */
+export interface CardTranslation {
+  code: string;
+  name: string;
+  dir: "ltr" | "rtl";
+  /** Whether the translation is stored (else the form starts it from the card's values). */
+  saved: boolean;
+}
+
+/** One language of the card form's switcher. */
+export interface CardLanguage {
+  code: string;
+  name: string;
+  dir: "ltr" | "rtl";
+  /** The card's own language. */
+  original: boolean;
+  /** The card has its values in it (its own language, or a stored translation). */
+  translated: boolean;
+  /** The language the form edits now. */
+  current: boolean;
 }
 
 /** What an account agrees to make public of its card: the pages mode and each field's audience (a field not named: `own`). */

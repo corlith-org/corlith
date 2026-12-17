@@ -3,8 +3,8 @@
 
 admin-terms-add-set = Ajouter un ensemble de termes
 admin-terms-name-shown = Nom affiché
-admin-terms-machine-name = Nom machine
-admin-terms-machine-name-help = Lettres minuscules, chiffres et tirets bas ; déduit du nom si vide. Il pourra être renommé plus tard dans Structure.
+admin-terms-key = Clé
+admin-terms-key-help = Lettres minuscules, chiffres et tirets bas ; déduite du nom si vide. Il pourra être renommé plus tard dans Structure.
 admin-terms-description = Description
 admin-terms-add-set-button = Ajouter l'ensemble de termes
 admin-terms-title = Termes

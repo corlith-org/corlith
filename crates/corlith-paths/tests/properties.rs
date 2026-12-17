@@ -129,7 +129,13 @@ proptest! {
             id: "id".into(),
             created: chrono::DateTime::from_timestamp(0, 0).expect("epoch"),
             site: "Site".into(),
+            parents: vec![title.clone(), title.clone()],
+            language: "fr".into(),
         };
+        // Each parent passes through the cleaner on its own: a parent's title can never add
+        // a segment.
+        let parents = Pattern::parse("{parents}").expect("valid");
+        prop_assert_eq!(parents.render(&values, |_| "x".to_owned()), "x/x");
         if let Ok(pattern) = Pattern::parse(&source) {
             // A value is copied, never parsed again: a pattern of only `{title}` gives the
             // title back exactly, whatever it contains.

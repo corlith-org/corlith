@@ -47,8 +47,7 @@ export function FocusRing({ root }: { root: RefObject<HTMLElement | null> }) {
       element.hidden = false;
       frame = requestAnimationFrame(place);
     };
-    const onFocusIn = (event: FocusEvent) => {
-      const focused = event.target;
+    const follow = (focused: EventTarget | null) => {
       cancelAnimationFrame(frame);
       // The page's main region takes focus only to move the reading position: no ring.
       if (focused instanceof HTMLElement && focused.tagName !== "MAIN" && root.current?.contains(focused) && showsFocus(focused)) {
@@ -58,6 +57,12 @@ export function FocusRing({ root }: { root: RefObject<HTMLElement | null> }) {
         hide();
       }
     };
+    const onFocusIn = (event: FocusEvent) => {
+      follow(event.target);
+    };
+    // Keyboard focus that arrived before the page was hydrated (a server-rendered page is
+    // usable before its script runs) is ringed as soon as the ring is live.
+    follow(document.activeElement);
     document.addEventListener("focusin", onFocusIn);
     document.addEventListener("focusout", hide);
     return () => {

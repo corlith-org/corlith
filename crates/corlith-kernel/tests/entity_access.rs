@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use corlith_auth::{NewRole, NewUser, Principal};
-use corlith_core::{Error, MachineName, handler_fn};
+use corlith_core::{Error, Identifier, handler_fn};
 use corlith_db::Db;
 use corlith_db::schema::{Migration, Sql, Step};
 use corlith_db::sea_query::{Expr, ExprTrait, JoinType, Query};
@@ -25,8 +25,8 @@ use corlith_plugin::host::Host;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-fn name(value: &str) -> MachineName {
-    MachineName::new(value).expect("machine name")
+fn name(value: &str) -> Identifier {
+    Identifier::new(value).expect("identifier")
 }
 
 async fn app(db: Db) -> App {
@@ -334,7 +334,7 @@ async fn load_handlers_never_grant_access_or_persist(db: Db) {
                 EntityData::new("draft")
                     .published(false)
                     .owner(Some(other))
-                    .langcode("en"),
+                    .language("en"),
             ),
             RevisionMeta::default(),
         )
@@ -351,7 +351,7 @@ async fn load_handlers_never_grant_access_or_persist(db: Db) {
                 for entity in entities {
                     entity["status"] = json!(true);
                     entity["owner_id"] = json!(writer);
-                    entity["langcode"] = json!("xx");
+                    entity["language"] = json!("xx");
                     entity["title"] = json!("shown title");
                 }
             }
@@ -406,7 +406,7 @@ async fn load_handlers_never_grant_access_or_persist(db: Db) {
         .expect("updated");
     let stored = ctx.entities.get_raw(draft.id).await.expect("stored");
     assert_eq!(stored.owner_id, Some(other));
-    assert_eq!(stored.langcode, "en");
+    assert_eq!(stored.language, "en");
     assert_eq!(stored.title, "edited");
     assert!(!stored.status);
 }

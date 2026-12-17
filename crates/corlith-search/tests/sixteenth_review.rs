@@ -1,6 +1,6 @@
 //! Exploit tests for the sixteenth security review, search crate, on every backend.
 
-use corlith_core::MachineName;
+use corlith_core::Identifier;
 use corlith_db::Db;
 use corlith_search::document::Source;
 use corlith_search::index::{Candidates, NativeIndex, Scope, SearchIndex, TermIndex};
@@ -19,14 +19,14 @@ async fn migrated(db: Db) -> Db {
 async fn g17_symbol_letters_never_fail_a_query(db: Db) {
     let db = migrated(db).await;
     let id = Uuid::now_v7();
-    let name = |value: &str| MachineName::new(value).expect("name");
+    let name = |value: &str| Identifier::new(value).expect("name");
     let document = Document::new(
         Source {
             entity_id: id,
             item_id: id,
             entity_type: name("content"),
             subtype: name("article"),
-            langcode: "en".to_owned(),
+            language: "en".to_owned(),
             revision_id: id,
             source_revision: None,
             fields: vec![name("body")],
@@ -37,7 +37,7 @@ async fn g17_symbol_letters_never_fail_a_query(db: Db) {
     let open = vec!["article".to_owned()];
     let scope = Scope {
         entity_type: "content",
-        langcodes: None,
+        languages: None,
         open: &open,
         title_only: &[],
     };

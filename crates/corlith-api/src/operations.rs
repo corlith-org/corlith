@@ -27,6 +27,10 @@ pub enum OperationId {
     ListRevisions,
     GetRevision,
     MoveItem,
+    ListTranslations,
+    GetTranslation,
+    PutTranslation,
+    DeleteTranslation,
     GetFile,
     ListMenus,
     GetMenu,
@@ -57,6 +61,10 @@ impl OperationId {
             Self::ListRevisions => "listRevisions",
             Self::GetRevision => "getRevision",
             Self::MoveItem => "moveItem",
+            Self::ListTranslations => "listTranslations",
+            Self::GetTranslation => "getTranslation",
+            Self::PutTranslation => "putTranslation",
+            Self::DeleteTranslation => "deleteTranslation",
             Self::GetFile => "getFile",
             Self::ListMenus => "listMenus",
             Self::GetMenu => "getMenu",
@@ -72,6 +80,7 @@ impl OperationId {
 pub enum Method {
     Get,
     Post,
+    Put,
     Patch,
     Delete,
 }
@@ -81,6 +90,7 @@ impl Method {
         match self {
             Self::Get => "GET",
             Self::Post => "POST",
+            Self::Put => "PUT",
             Self::Patch => "PATCH",
             Self::Delete => "DELETE",
         }
@@ -91,6 +101,7 @@ impl Method {
         match self {
             Self::Get => "get",
             Self::Post => "post",
+            Self::Put => "put",
             Self::Patch => "patch",
             Self::Delete => "delete",
         }
@@ -155,7 +166,12 @@ const fn query(name: &'static str, kind: &'static str, description: &'static str
     }
 }
 
-const TYPE: Param = path("type", "", "The content type's machine name.");
+const TYPE: Param = path("type", "", "The content type's key.");
+const LANGUAGE_PATH: Param = path(
+    "language",
+    "",
+    "A configured language's code (a translation's language).",
+);
 const ITEM: Param = path("id", "uuid", "The item's id.");
 const LIMIT: Param = query("limit", "integer", "Items per page, 1 to 100 (default 20).");
 const CURSOR: Param = query(
@@ -167,7 +183,8 @@ const SELECT: Param = query(
     "select",
     "string",
     "Comma-separated members to return: title, published, owner, created_at, updated_at \
-     and field names. id, type, revision and editable always come.",
+     and field names. id, type, revision, editable, language, languages and translation \
+     always come.",
 );
 const EXPAND: Param = query(
     "expand",
@@ -198,6 +215,31 @@ const IDEMPOTENCY_KEY: Param = Param {
                   the same body within 24 hours answers with the first result instead of \
                   creating again; with another body it answers 422.",
 };
+
+/// The parameters every operation takes (documented on each).
+pub const COMMON_PARAMS: [Param; 2] = [
+    query(
+        crate::LANGUAGE_PARAM,
+        "string",
+        "The language to answer in: a configured, enabled language's code (anything else \
+         answers 400 `invalid_query`). Without it, the URL's language prefix decides, then \
+         `Accept-Language`, then the site language. Items are shown in their version for this \
+         language as the caller may view it (else the language's fallbacks, else the item's \
+         original), and messages are written in it; error codes never change.",
+    ),
+    Param {
+        name: "Accept-Language",
+        location: In::Header,
+        required: false,
+        kind: "string",
+        format: "",
+        description: "Used when `language` is not given: at most 512 bytes and 16 ranges, \
+                      quality values honoured, enabled languages only. A response it decided \
+                      says `Vary: Accept-Language`. `Content-Language` names the languages \
+                      of what a response shows (an item shown in a fallback or as written \
+                      names that language), else the request's language.",
+    },
+];
 
 /// One operation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -469,7 +511,6 @@ pub const OPERATIONS: &[Operation] = &[
         errors: &[
             Code::Forbidden,
             Code::NotFound,
-            Code::Conflict,
             Code::PreconditionFailed,
             Code::CsrfFailed,
         ],
@@ -526,13 +567,103 @@ pub const OPERATIONS: &[Operation] = &[
         ],
     },
     Operation {
+        id: OperationId::ListTranslations,
+        method: Method::Get,
+        path: "/api/v1/types/{type}/items/{id}/translations",
+        summary: "An item's translations",
+        description: "The item's language versions the caller may view: each translation's \
+                      language, published state, whether it is outdated (the item's \
+                      translated text changed since it was last saved) and the language it \
+                      was translated from. Not found unless the caller may view the item.",
+        needs_account: false,
+        params: &[TYPE, ITEM],
+        request: None,
+        success: (200, Some("TranslationList")),
+        errors: &[Code::NotFound],
+    },
+    Operation {
+        id: OperationId::GetTranslation,
+        method: Method::Get,
+        path: "/api/v1/types/{type}/items/{id}/translations/{language}",
+        summary: "One translation",
+        description: "The item's translation into `language` with its own values (its title, \
+                      published state and per-language fields the caller may see), if the \
+                      caller may view it and the item (otherwise not found, alike). Sends \
+                      its `ETag`.",
+        needs_account: false,
+        params: &[TYPE, ITEM, LANGUAGE_PATH],
+        request: None,
+        success: (200, Some("TranslationResult")),
+        errors: &[Code::NotFound],
+    },
+    Operation {
+        id: OperationId::PutTranslation,
+        method: Method::Put,
+        path: "/api/v1/types/{type}/items/{id}/translations/{language}",
+        summary: "Add or change a translation",
+        description: "Adds the item's translation into `language` (201; `title` is required; \
+                      an `Idempotency-Key` makes a retry safe) or changes it (200; needs \
+                      `If-Match` naming its revision), through the same checks as the admin's \
+                      translation form: the subtype's `translate_own` or `translate_any` with \
+                      `language.<code>.translate`, or edit rights on the item; per-language \
+                      fields only (a shared field is 422); text formats and files as the \
+                      author; review stages as for the item (a staged translation's `If-Match` \
+                      names its `stage.latest_revision_id`). A translation the caller may not \
+                      view is answered as an empty slot: whoever may not add one into \
+                      `language` gets the same 403 whether one is there or not, and whoever \
+                      may add one learns only that the language is taken (422 on \
+                      `language`); a \
+                      `source_language` the caller may not view is no source (422).",
+        needs_account: true,
+        params: &[
+            TYPE,
+            ITEM,
+            LANGUAGE_PATH,
+            IF_MATCH_OPTIONAL,
+            IDEMPOTENCY_KEY,
+        ],
+        request: Some("TranslationChanges"),
+        success: (200, Some("TranslationResult")),
+        errors: &[
+            Code::Forbidden,
+            Code::NotFound,
+            Code::PreconditionFailed,
+            Code::PreconditionRequired,
+            Code::IdempotencyInProgress,
+            Code::IdempotencyMismatch,
+        ],
+    },
+    Operation {
+        id: OperationId::DeleteTranslation,
+        method: Method::Delete,
+        path: "/api/v1/types/{type}/items/{id}/translations/{language}",
+        summary: "Delete a translation",
+        description: "Deletes the item's translation into `language` (the item and its other \
+                      translations stay), for callers who may delete it. A translation the \
+                      caller may not view is not found, exactly as one that does not exist. A \
+                      published translation of a staged item is deleted without a move, as \
+                      an item is.",
+        needs_account: true,
+        params: &[TYPE, ITEM, LANGUAGE_PATH, IF_MATCH_OPTIONAL],
+        request: None,
+        success: (204, None),
+        errors: &[
+            Code::Forbidden,
+            Code::NotFound,
+            Code::PreconditionFailed,
+            Code::CsrfFailed,
+        ],
+    },
+    Operation {
         id: OperationId::GetCard,
         method: Method::Get,
         path: "/api/v1/cards/{id}",
         summary: "An account card",
         description: "An account card as the caller may see it: the fields of the audiences \
                       the caller reaches (one's own card, people administrators, or a card \
-                      the site made public). Anything else is not found, alike.",
+                      the site made public), in the request's language where the card has a \
+                      translation (its per-language fields; the same audiences in every \
+                      language). Anything else is not found, alike.",
         needs_account: false,
         params: &[path("id", "uuid", "The card's id (not the account's).")],
         request: None,
@@ -572,7 +703,7 @@ pub const OPERATIONS: &[Operation] = &[
         summary: "One menu",
         description: "One menu's links as the caller sees them.",
         needs_account: false,
-        params: &[path("name", "", "The menu's machine name.")],
+        params: &[path("name", "", "The menu's key.")],
         request: None,
         success: (200, Some("Menu")),
         errors: &[Code::NotFound],
@@ -582,8 +713,11 @@ pub const OPERATIONS: &[Operation] = &[
         method: Method::Get,
         path: "/api/v1/paths/resolve",
         summary: "What a site path shows",
-        description: "The item an alias shows, or where a redirect goes, as a visit of the \
-                      caller would find it (an item the caller may not view is not found).",
+        description: "The item (a content item or a term) an alias shows, or where a \
+                      redirect goes, as a visit of the caller in the request's language would \
+                      find it: the language's own aliases first (a translation's, only for \
+                      callers who may view that translation), then the site-wide ones. An item \
+                      the caller may not view is not found.",
         needs_account: false,
         params: &[Param {
             required: true,
@@ -606,7 +740,7 @@ pub const OPERATIONS: &[Operation] = &[
                       `cursor`; anything else is refused.",
         needs_account: false,
         params: &[
-            path("name", "", "The listing's machine name."),
+            path("name", "", "The listing's key."),
             CURSOR,
             query(
                 "sort",

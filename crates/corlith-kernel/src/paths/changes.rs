@@ -9,7 +9,7 @@
 use std::collections::BTreeMap;
 
 use chrono::{TimeDelta, Utc};
-use corlith_core::{Error, MachineName, Result, Text, msg};
+use corlith_core::{Error, Identifier, Result, Text, msg};
 use corlith_entity::{Direction, Entity, EntityQuery, SortKey};
 use corlith_paths::config::{
     ItemMeta, PathSettings, SETTINGS_DOCUMENT, SubtypePatterns, pattern_document,
@@ -30,7 +30,7 @@ use super::{
     ALIAS_DELETE, ALIAS_REGENERATE, ALIAS_UPDATE, ALIASES_TAG, MENU_CREATE, MENU_DELETE,
     MENU_INSTALL, MENU_UPDATE, MENUS_ADMINISTER, MENUS_TAG, PATHS_ADMINISTER, PATTERN_UPDATE,
     REDIRECT_CREATE, REDIRECT_DELETE, REDIRECT_PRUNE, REDIRECT_UPDATE, REDIRECTS_ADMINISTER,
-    REDIRECTS_EXTERNAL, REDIRECTS_TAG, SETTINGS_UPDATE, content, site_context,
+    REDIRECTS_EXTERNAL, REDIRECTS_TAG, SETTINGS_UPDATE, site_context,
 };
 use crate::context::AppContext;
 use crate::governance::{Actor, GovernanceLock, Target};
@@ -63,24 +63,34 @@ async fn finish(
 // ---------------------------------------------------------------------------------------
 
 /// Give the item of alias `id` the manual alias `path` (cleaned; errors keyed `path`), as
-/// `actor` holding `paths.administer`. Audited `paths.alias.update`.
+/// `actor` holding `paths.administer`: the first free form of it — another item's automatic
+/// redirect is taken over (deleted) only when `actor` also manages redirects
+/// (`redirects.administer`; twentieth review L3). Audited `paths.alias.update`, with the
+/// redirects taken over, if any. The alias keeps the sources of the address it replaces that
+/// the new path still names (twenty-second review N2).
 pub async fn set_alias(ctx: &AppContext, actor: &Actor, id: Uuid, path: &str) -> Result<String> {
-    let cleaned = ctx.paths.check_alias(path, "path").await?;
+    let cleaned = super::check_address(ctx, path, "path").await?;
+    let keep = ctx.paths.settings().await?.redirects_per_item;
     let lock = ctx.governance.lock().await?;
-    lock.require(actor, PATHS_ADMINISTER).await?;
+    let authority = lock.require(actor, PATHS_ADMINISTER).await?;
     let current = PathStore::new(lock.db())
         .alias(id)
         .await?
         .ok_or_else(|| Error::not_found("alias"))?;
+    let sources = super::generated::manual_sources(ctx, &current, &cleaned).await?;
     let mut tx = lock.db().begin_write().await?;
     let change = store::assign_alias(
         &mut tx,
         &AliasRequest {
             entity_type: current.entity_type.clone(),
             entity_id: current.entity_id,
-            langcode: current.langcode.clone(),
+            language: current.language.clone(),
             path: cleaned,
             manual: true,
+            sources,
+            leave_redirect: true,
+            displace: authority.holds(REDIRECTS_ADMINISTER),
+            keep_redirects: keep,
         },
     )
     .await?;
@@ -93,7 +103,7 @@ pub async fn set_alias(ctx: &AppContext, actor: &Actor, id: Uuid, path: &str) ->
         actor,
         ALIAS_UPDATE,
         Target::of("alias", current.entity_id.to_string()),
-        json!({ "before": current.path, "after": path }),
+        json!({ "before": current.path, "after": path, "displaced": change.displaced }),
     )
     .await?;
     Ok(path)
@@ -102,10 +112,11 @@ pub async fn set_alias(ctx: &AppContext, actor: &Actor, id: Uuid, path: &str) ->
 /// Delete alias `id` (its path then redirects to the item), as `actor` holding
 /// `paths.administer`. Audited `paths.alias.delete`.
 pub async fn delete_alias(ctx: &AppContext, actor: &Actor, id: Uuid) -> Result<()> {
+    let keep = ctx.paths.settings().await?.redirects_per_item;
     let lock = ctx.governance.lock().await?;
     lock.require(actor, PATHS_ADMINISTER).await?;
     let mut tx = lock.db().begin_write().await?;
-    let removed = store::delete_alias(&mut tx, id, true)
+    let removed = store::delete_alias(&mut tx, id, Some(keep))
         .await?
         .ok_or_else(|| Error::not_found("alias"))?;
     finish(
@@ -176,6 +187,15 @@ pub async fn save_redirect(
     status: u16,
 ) -> Result<Redirect> {
     let source = redirect_source(ctx.paths.reserved(), source)?;
+    // Under a language's URL prefix it would never answer. The store refuses it through the
+    // language's claim; asked of the settings too, for a language whose claim a listing's page
+    // held when the site started (twenty-second review N9).
+    if let Some(prefix) = super::language_prefix(ctx, &source).await? {
+        return Err(Error::invalid(
+            "source",
+            msg!("paths-source-is-language", prefix = prefix),
+        ));
+    }
     let target = redirect_target(ctx, target)?;
     let status = Status::from_code(status)
         .ok_or_else(|| Error::invalid("status", msg!("kernel-paths-status")))?;
@@ -198,7 +218,7 @@ pub async fn save_redirect(
         &mut tx,
         &RedirectWrite {
             id,
-            langcode: NO_LANGUAGE.to_owned(),
+            language: NO_LANGUAGE.to_owned(),
             source,
             target,
             status,
@@ -316,6 +336,8 @@ pub(crate) fn pattern_problem(reserved: &Reserved, patterns: &SubtypePatterns) -
         id: "x".into(),
         created: Utc::now(),
         site: "x".into(),
+        parents: Vec::new(),
+        language: "x".into(),
     };
     let rendered = patterns.alias.render(&sample, |value| {
         corlith_paths::slug::clean_segment(value, true)
@@ -332,18 +354,23 @@ fn pattern(field: &str, source: &str) -> Result<Pattern> {
     Pattern::parse(source.trim()).map_err(|error| Error::invalid(field, error.message()))
 }
 
-/// Save the patterns of content type `subtype` as `actor` (`paths.administer`). Errors keyed
-/// `alias`, `title`, `description`. Audited `paths.pattern.update`.
+/// Save the patterns of subtype `subtype` of the routed type `entity_type` (a content type or
+/// a term set) as `actor` (`paths.administer`). Errors keyed `alias`, `title`, `description`.
+/// Audited `paths.pattern.update`.
 pub async fn save_pattern(
     ctx: &AppContext,
     actor: &Actor,
+    entity_type: &str,
     subtype: &str,
     alias: &str,
     title: &str,
     description: &str,
 ) -> Result<SubtypePatterns> {
-    let content = content()?;
-    let subtype = MachineName::new(subtype).map_err(|_| Error::not_found("content type"))?;
+    if !ctx.paths.routed().contains(entity_type) {
+        return Err(Error::not_found("subtype"));
+    }
+    let content = Identifier::new(entity_type).map_err(|_| Error::not_found("subtype"))?;
+    let subtype = Identifier::new(subtype).map_err(|_| Error::not_found("subtype"))?;
     ctx.subtypes.get(&content, &subtype).await?;
     let mut errors = corlith_core::ValidationErrors::new();
     let mut parse = |field: &str, source: &str| match pattern(field, source) {
@@ -427,7 +454,7 @@ pub(crate) async fn install_menus(ctx: &AppContext) -> Result<()> {
         if ctx.config.get(&document).await?.is_some() {
             continue;
         }
-        let menu = Menu::new(MachineName::new(name)?, label);
+        let menu = Menu::new(Identifier::new(name)?, label);
         write_documents(
             ctx,
             &actor,
@@ -448,7 +475,7 @@ pub(crate) async fn install_menus(ctx: &AppContext) -> Result<()> {
 /// Create an empty menu as `actor` (`menus.administer`). Errors keyed `name` and `label`.
 /// Audited `menu.create`.
 pub async fn create_menu(ctx: &AppContext, actor: &Actor, name: &str, label: &str) -> Result<Menu> {
-    let name = MachineName::new(name.trim())
+    let name = Identifier::new(name.trim())
         .map_err(|_| Error::invalid("name", msg!("kernel-paths-menu-name-form")))?;
     let existing = ctx.paths.menus().await?;
     if existing.iter().any(|menu| menu.name == name) {
@@ -497,6 +524,7 @@ pub async fn save_menu(
     }
     .normalised()
     .map_err(Error::Validation)?;
+    check_new_targets(ctx, actor, &before, &menu).await?;
     let document = menus::document(menu.name.as_str());
     write_documents(
         ctx,
@@ -512,6 +540,64 @@ pub async fn save_menu(
     )
     .await?;
     Ok(menu)
+}
+
+/// A link a person adds to an item or a term must point at one they may view, of the kind the
+/// link names: a link to anything else — no such item, one of another type, one they may not
+/// see — is refused with one answer naming nothing (errors keyed `links.<id>`). Links the menu
+/// already had are kept as they are (someone who may see more put them there); the operator
+/// and the system are not people with a view to check.
+async fn check_new_targets(
+    ctx: &AppContext,
+    actor: &Actor,
+    before: &Menu,
+    after: &Menu,
+) -> Result<()> {
+    let Some(account) = actor.user_id() else {
+        return Ok(());
+    };
+    let kept: std::collections::BTreeSet<(&str, Uuid)> = before
+        .flatten()
+        .into_iter()
+        .filter_map(|(_, _, link)| linked_item(&link.target))
+        .collect();
+    let mut principal = None;
+    let mut errors = corlith_core::ValidationErrors::new();
+    for (_, _, link) in after.flatten() {
+        let Some((entity_type, id)) = linked_item(&link.target) else {
+            continue;
+        };
+        if kept.contains(&(entity_type, id)) {
+            continue;
+        }
+        let principal = match &principal {
+            Some(principal) => principal,
+            None => principal.insert(ctx.access.principal_for(Some(account)).await?),
+        };
+        let visible = match ctx.entities.get_raw(id).await {
+            Ok(stored) => {
+                stored.entity_type.as_str() == entity_type
+                    && !stored.is_translation()
+                    && ctx
+                        .entity_access
+                        .allows(
+                            principal,
+                            crate::Operation::View,
+                            &crate::Target::entity(&stored),
+                        )
+                        .await?
+            }
+            Err(Error::NotFound(_)) => false,
+            Err(error) => return Err(error),
+        };
+        if !visible {
+            errors.add(
+                format!("links.{}", link.id),
+                msg!("kernel-paths-link-not-shown"),
+            );
+        }
+    }
+    errors.into_result()
 }
 
 /// Delete menu `name` as `actor` (`menus.administer`); the built-in menus are refused (409).
@@ -606,14 +692,37 @@ pub async fn item_link(ctx: &AppContext, id: Uuid) -> Result<Option<Value>> {
     Ok(None)
 }
 
-/// Put item `id`'s link at `placement` (or, with `None`, take it out of every menu), as
-/// `actor` (`menus.administer`). One audited `menu.update` per menu changed.
+/// The menu link target of item `id` of the routed type `entity_type`.
+fn link_target(entity_type: &str, id: Uuid) -> Result<LinkTarget> {
+    match entity_type {
+        crate::CONTENT => Ok(LinkTarget::Item { id }),
+        crate::terms::TERM => Ok(LinkTarget::Term { id }),
+        other => Err(Error::internal(format!(
+            "no menu link points at items of `{other}`"
+        ))),
+    }
+}
+
+/// The item a link target points at, with its entity type.
+fn linked_item(target: &LinkTarget) -> Option<(&'static str, Uuid)> {
+    match target {
+        LinkTarget::Item { id } => Some((crate::CONTENT, *id)),
+        LinkTarget::Term { id } => Some((crate::terms::TERM, *id)),
+        LinkTarget::Path { .. } | LinkTarget::Url { .. } => None,
+    }
+}
+
+/// Put the link to `target` (an item or a term) at `placement` (or, with `None`, take it out
+/// of every menu), as `actor` (`menus.administer`). One audited `menu.update` per menu changed.
 async fn place_item(
     ctx: &AppContext,
     actor: &Actor,
-    id: Uuid,
+    target: LinkTarget,
     placement: Option<&MenuPlacement>,
 ) -> Result<()> {
+    let Some((_, id)) = linked_item(&target) else {
+        return Err(Error::internal("a menu placement links an item"));
+    };
     let link_id = item_link_id(id);
     let mut changed: BTreeMap<String, (Menu, Menu)> = BTreeMap::new();
     for menu in ctx.paths.menus().await? {
@@ -647,22 +756,32 @@ async fn place_item(
                 msg!("kernel-paths-menu-depth", max = MAX_DEPTH),
             ));
         }
-        let weight = siblings
+        let position = siblings
             .iter()
-            .map(|link| link.weight)
+            .map(|link| link.position)
             .max()
-            .map_or(0, |weight| weight.saturating_add(1).min(menus::MAX_WEIGHT));
+            .map_or(0, |position| {
+                position.saturating_add(1).min(menus::MAX_POSITION)
+            });
         siblings.push(MenuLink {
             id: link_id,
             title: placement.title.clone(),
-            target: LinkTarget::Item { id },
-            weight,
+            target,
+            position,
             enabled: true,
             children: Vec::new(),
         });
         changed.insert(placement.menu.clone(), (before, after));
     }
     for (_, (before, after)) in changed {
+        // A link the form adds points at an item its author may view, as in the menu editor
+        // (twentieth review L7).
+        check_new_targets(ctx, actor, &before, &after)
+            .await
+            .map_err(|error| match error {
+                Error::Validation(_) => Error::invalid("menu", msg!("kernel-paths-link-not-shown")),
+                other => other,
+            })?;
         let after = after.normalised().map_err(|errors| {
             let message = errors
                 .iter()
@@ -731,15 +850,16 @@ pub struct FormPaths {
     menu: Option<Option<MenuPlacement>>,
 }
 
-/// Check the content form's `path`, `meta` and `menu` (errors keyed `path.alias`, `menu`;
-/// changing menus needs `menus.administer`, else 403). Nothing is written yet.
+/// Check the item form's `path`, `meta` and `menu` (errors keyed `path.alias`, `menu`;
+/// changing menus needs `menus.administer`, else 403) for an item of `entity_type` (a type
+/// with public pages; any other has none). Nothing is written yet.
 pub async fn parse_form(
     ctx: &AppContext,
     principal: &Principal,
-    entity_type: &MachineName,
+    entity_type: &Identifier,
     input: &crate::Input,
 ) -> Result<FormPaths> {
-    if entity_type.as_str() != crate::CONTENT {
+    if !ctx.paths.routed().contains(entity_type.as_str()) {
         return Ok(FormPaths::default());
     }
     let input: FormInput = input.parse()?;
@@ -755,7 +875,7 @@ pub async fn parse_form(
             alias,
         }) => Some((
             true,
-            Some(ctx.paths.check_alias(&alias, "path.alias").await?),
+            Some(super::check_address(ctx, &alias, "path.alias").await?),
         )),
     };
     if let Some(Some(placement)) = &input.menu {
@@ -813,7 +933,7 @@ pub async fn check_held(
     request: Option<&crate::stages::items::MoveRequest>,
 ) -> Result<()> {
     let stored = ctx.entities.get_raw(id).await?;
-    if stored.entity_type.as_str() != crate::CONTENT || !stored.status {
+    if !ctx.paths.routed().contains(stored.entity_type.as_str()) || !stored.status {
         return Ok(());
     }
     let Some(set) = ctx.entity_access.stage_set_of(&stored).await? else {
@@ -827,7 +947,7 @@ pub async fn check_held(
         return Ok(());
     }
     let (item, slot) = if stored.is_translation() {
-        (stored.item_id(), stored.langcode.as_str())
+        (stored.item_id(), stored.language.as_str())
     } else {
         (stored.id, NO_LANGUAGE)
     };
@@ -835,7 +955,7 @@ pub async fn check_held(
         let current = ctx
             .paths
             .store()
-            .alias_of(crate::CONTENT, item, slot)
+            .alias_of(stored.entity_type.as_str(), item, slot)
             .await?;
         let manual = current.as_ref().filter(|alias| alias.manual);
         let changed = match wanted {
@@ -885,85 +1005,76 @@ pub async fn apply_form(
     entity: &Entity,
     form: FormPaths,
 ) -> Result<Option<String>> {
-    if entity.entity_type.as_str() != crate::CONTENT {
+    if !ctx.paths.routed().contains(entity.entity_type.as_str()) {
         return Ok(None);
     }
     let current = ctx.entities.get_raw(entity.id).await?;
     let entity = &current;
+    let entity_type = entity.entity_type.as_str();
     let paths = &ctx.paths;
     // A translation's alias is its item's alias in the translation's language; page metadata
     // and menu places belong to the item (its original).
     let (item, slot) = if entity.is_translation() {
-        (entity.item_id(), entity.langcode.as_str())
+        (entity.item_id(), entity.language.as_str())
     } else {
         (entity.id, NO_LANGUAGE)
     };
-    let remove = || async {
-        if entity.is_translation() {
-            paths.remove_alias_in(item, slot).await.map(drop)
-        } else {
-            paths.remove_alias(item).await.map(drop)
-        }
-    };
     match form.alias {
         None => {
-            paths.refresh_generated(entity).await?;
+            super::refresh_generated(ctx, entity).await?;
         }
         Some((true, Some(path))) => {
+            // An explicit alias of the form takes the next free path, never another item's
+            // old address (twentieth review L3: only the audited alias editor may, for those
+            // who manage redirects). It keeps the sources of the address it replaces that it
+            // still names (twenty-second review N2).
+            let sources = match paths.store().alias_of(entity_type, item, slot).await? {
+                Some(current) => super::generated::manual_sources(ctx, &current, &path).await?,
+                None => Vec::new(),
+            };
             paths
                 .write_alias(&AliasRequest {
-                    entity_type: crate::CONTENT.to_owned(),
+                    entity_type: entity_type.to_owned(),
                     entity_id: item,
-                    langcode: slot.to_owned(),
+                    language: slot.to_owned(),
                     path,
                     manual: true,
+                    sources,
+                    leave_redirect: true,
+                    displace: false,
+                    keep_redirects: paths.settings().await?.redirects_per_item,
                 })
                 .await?;
         }
         Some((true, None)) => {
-            remove().await?;
+            if entity.is_translation() {
+                paths.remove_alias_in(entity_type, item, slot).await?;
+            } else {
+                paths.remove_alias(entity_type, item).await?;
+            }
         }
         Some((false, _)) => {
-            let current = paths.store().alias_of(crate::CONTENT, item, slot).await?;
-            if super::awaits_publication(entity, current.as_ref()) {
-                return Ok(None);
-            }
-            match paths.generate(entity).await? {
-                Some(wanted) => {
-                    let same = current
-                        .as_ref()
-                        .is_some_and(|alias| alias.path == wanted && !alias.manual);
-                    if !same {
-                        paths
-                            .write_alias(&AliasRequest {
-                                entity_type: crate::CONTENT.to_owned(),
-                                entity_id: item,
-                                langcode: slot.to_owned(),
-                                path: wanted,
-                                manual: false,
-                            })
-                            .await?;
-                    }
-                }
-                None if current.as_ref().is_some_and(|alias| alias.manual) => {
-                    remove().await?;
-                }
-                None => {}
-            }
+            super::generated::follow_pattern(ctx, entity, true).await?;
         }
     }
     if entity.is_translation() {
-        return paths.alias_of_in(item, slot).await;
+        return paths.alias_of_in(entity_type, item, slot).await;
     }
     if let Some(meta) = &form.meta
         && *meta != paths.item_meta(entity.id).await?
     {
-        paths.write_meta(entity.id, meta).await?;
+        paths.write_meta(entity_type, entity.id, meta).await?;
     }
     if let Some(placement) = &form.menu {
-        place_item(ctx, &principal.actor(), entity.id, placement.as_ref()).await?;
+        place_item(
+            ctx,
+            &principal.actor(),
+            link_target(entity_type, entity.id)?,
+            placement.as_ref(),
+        )
+        .await?;
     }
-    paths.alias_of(entity.id).await
+    paths.alias_of(entity_type, entity.id).await
 }
 
 // ---------------------------------------------------------------------------------------
@@ -971,9 +1082,13 @@ pub async fn apply_form(
 // ---------------------------------------------------------------------------------------
 
 /// The background job that brings every generated alias in line with its pattern (and gives
-/// items without an alias one): `subtype` limits it to one content type.
+/// items without an alias one): `entity_type` limits it to one routed type (`content`, `term`),
+/// `subtype` to one of its subtypes (a content type, a term set). Translations follow their
+/// item.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct RegenerateAliases {
+    #[serde(default)]
+    pub entity_type: Option<String>,
     #[serde(default)]
     pub subtype: Option<String>,
 }
@@ -982,7 +1097,7 @@ pub struct RegenerateAliases {
 const PROGRESS: (&str, &str) = ("paths", "regenerate");
 
 async fn set_progress(ctx: &AppContext, progress: &Value) {
-    let saved = match MachineName::new(PROGRESS.0) {
+    let saved = match Identifier::new(PROGRESS.0) {
         Ok(namespace) => ctx.kv.namespace(namespace).set(PROGRESS.1, progress).await,
         Err(error) => Err(error),
     };
@@ -994,7 +1109,7 @@ async fn set_progress(ctx: &AppContext, progress: &Value) {
 /// The progress of the last regeneration (`RegenerateStatus` of docs/PAGES.md), if any.
 pub async fn regenerate_status(ctx: &AppContext) -> Result<Option<Value>> {
     ctx.kv
-        .namespace(MachineName::new(PROGRESS.0)?)
+        .namespace(Identifier::new(PROGRESS.0)?)
         .get(PROGRESS.1)
         .await
 }
@@ -1004,18 +1119,31 @@ fn menus_need_permission() -> Error {
     Error::access_denied(Text::from(msg!("kernel-paths-menus-need-permission")).current())
 }
 
-/// Queue the regeneration as `actor` (`paths.administer`; `subtype` empty: every content type).
-/// Audited `paths.alias.regenerate`. Only one runs at a time.
-pub async fn enqueue_regenerate(ctx: &AppContext, actor: &Actor, subtype: &str) -> Result<()> {
-    let subtype = match subtype.trim() {
-        "" => None,
-        name => {
-            let name = MachineName::new(name)
-                .map_err(|_| Error::invalid("subtype", msg!("kernel-paths-not-a-content-type")))?;
+/// Queue the regeneration as `actor` (`paths.administer`): `entity_type` empty: every routed
+/// type (or, with a `subtype`, content); `subtype` empty: every subtype of it. Errors keyed
+/// `subtype`. Audited `paths.alias.regenerate`. Only one runs at a time.
+pub async fn enqueue_regenerate(
+    ctx: &AppContext,
+    actor: &Actor,
+    entity_type: &str,
+    subtype: &str,
+) -> Result<()> {
+    let not_a_subtype = || Error::invalid("subtype", msg!("kernel-paths-not-a-content-type"));
+    let entity_type = match (entity_type.trim(), subtype.trim()) {
+        ("", "") => None,
+        // A subtype named alone is a content type (as before term sets had patterns).
+        ("", _) => Some(crate::CONTENT.to_owned()),
+        (name, _) if ctx.paths.routed().contains(name) => Some(name.to_owned()),
+        _ => return Err(not_a_subtype()),
+    };
+    let subtype = match (subtype.trim(), &entity_type) {
+        ("", _) | (_, None) => None,
+        (name, Some(entity_type)) => {
+            let name = Identifier::new(name).map_err(|_| not_a_subtype())?;
             ctx.subtypes
-                .get(&content()?, &name)
+                .get(&Identifier::new(entity_type.as_str())?, &name)
                 .await
-                .map_err(|_| Error::invalid("subtype", msg!("kernel-paths-not-a-content-type")))?;
+                .map_err(|_| not_a_subtype())?;
             Some(name.to_string())
         }
     };
@@ -1024,36 +1152,76 @@ pub async fn enqueue_regenerate(ctx: &AppContext, actor: &Actor, subtype: &str) 
         .producer()
         .ok_or_else(|| Error::internal("the paths module has no job producer"))?
         .clone();
+    let job = RegenerateAliases {
+        entity_type: entity_type.clone(),
+        subtype: subtype.clone(),
+    };
     let lock = ctx.governance.lock().await?;
     lock.require(actor, PATHS_ADMINISTER).await?;
+    // The job, its "queued" progress and the audit record in the gate's one transaction
+    // (twenty-second review N11): no worker sees the job before its progress says queued, a
+    // failed enqueue leaves no "queued" behind, and a request that finds a job waiting or
+    // running (the unique key) leaves that job's progress alone.
+    let mut tx = lock.db().begin_write().await?;
+    let enqueued = ctx
+        .jobs
+        .jobs()
+        .enqueue_in(
+            &mut tx,
+            NewJob::new(&producer, &job)?.unique_key("paths.regenerate"),
+        )
+        .await?;
+    tx.commit().await?;
+    if !enqueued.deduplicated {
+        ctx.kv
+            .on(lock.db())
+            .namespace(Identifier::new(PROGRESS.0)?)
+            .set(
+                PROGRESS.1,
+                &json!({
+                    "state": "queued", "entity_type": entity_type, "subtype": subtype,
+                    "total": 0, "done": 0, "changed": 0, "started_at": null,
+                    "finished_at": null, "error": null,
+                }),
+            )
+            .await?;
+    }
+    let scope = match (&entity_type, &subtype) {
+        (Some(entity_type), Some(subtype)) => format!("{entity_type}.{subtype}"),
+        (Some(entity_type), None) => entity_type.clone(),
+        _ => "*".to_owned(),
+    };
     lock.record(
         actor,
         ALIAS_REGENERATE,
-        Target::of("alias", subtype.clone().unwrap_or_else(|| "*".to_owned())),
-        json!({ "subtype": subtype }),
+        Target::of("alias", scope),
+        json!({ "entity_type": entity_type, "subtype": subtype }),
     )
     .await?;
     lock.release().await?;
-    let job = RegenerateAliases {
-        subtype: subtype.clone(),
-    };
-    ctx.jobs
-        .jobs()
-        .enqueue(NewJob::new(&producer, &job)?.unique_key("paths.regenerate"))
-        .await?;
-    set_progress(
-        ctx,
-        &json!({
-            "state": "queued", "subtype": subtype, "total": 0, "done": 0, "changed": 0,
-            "started_at": null, "finished_at": null, "error": null,
-        }),
-    )
-    .await;
+    ctx.jobs.jobs().wake();
     Ok(())
 }
 
-/// Run the regeneration (the job's handler): each item's generated alias follows its
-/// content type's pattern; manual aliases are kept. Progress is recorded as it goes.
+/// The routed types regeneration `job` covers: the one it names, or — a subtype named alone
+/// — content, as when it is queued (twentieth review L10: a job queued before term sets had
+/// patterns names no entity type), or every one.
+fn regenerated_types(job: &RegenerateAliases, routed: &super::RoutedTypes) -> Vec<&'static str> {
+    let wanted = match (&job.entity_type, &job.subtype) {
+        (Some(entity_type), _) => Some(entity_type.as_str()),
+        (None, Some(_)) => Some(crate::CONTENT),
+        (None, None) => None,
+    };
+    routed
+        .iter()
+        .map(|routed| routed.entity_type)
+        .filter(|name| wanted.is_none_or(|wanted| wanted == *name))
+        .collect()
+}
+
+/// Run the regeneration (the job's handler): each item's generated alias — and each of its
+/// translations' — follows its subtype's pattern; manual aliases are kept. Progress is
+/// recorded as it goes (`total` counts items, translations included in `done`).
 pub async fn regenerate(
     ctx: &AppContext,
     job: &RegenerateAliases,
@@ -1062,49 +1230,59 @@ pub async fn regenerate(
     let started = Utc::now();
     let progress = |state: &str, total: u64, done: u64, changed: u64, error: Option<&str>| {
         json!({
-            "state": state, "subtype": job.subtype, "total": total, "done": done,
-            "changed": changed, "started_at": started,
+            "state": state, "entity_type": job.entity_type, "subtype": job.subtype,
+            "total": total, "done": done, "changed": changed, "started_at": started,
             "finished_at": (state == "done" || state == "failed").then(Utc::now),
             "error": error,
         })
     };
+    let types = regenerated_types(job, ctx.paths.routed());
     let outcome = async {
-        let mut query = EntityQuery::new(content()?)
-            .sort(SortKey::CreatedAt, Direction::Asc)
-            .limit(corlith_entity::MAX_LIMIT);
-        if let Some(subtype) = &job.subtype {
-            query = query.subtype(MachineName::new(subtype.as_str())?);
-        }
-        let query = query.with_context(site_context());
-        let (mut offset, mut done, mut changed) = (0_u64, 0_u64, 0_u64);
-        loop {
-            let page = ctx.entities.query(&query.clone().offset(offset)).await?;
-            if page.items.is_empty() {
-                return Ok((page.total, done, changed));
+        let (mut total, mut done, mut changed) = (0_u64, 0_u64, 0_u64);
+        for entity_type in types {
+            let mut query = EntityQuery::new(Identifier::new(entity_type)?)
+                .sort(SortKey::CreatedAt, Direction::Asc)
+                .limit(corlith_entity::MAX_LIMIT);
+            if let Some(subtype) = &job.subtype {
+                query = query.subtype(Identifier::new(subtype.as_str())?);
             }
-            for entity in &page.items {
-                if context.is_cancelled() {
-                    return Err(Error::conflict("the regeneration was cancelled"));
+            let query = query.with_context(site_context());
+            let mut offset = 0_u64;
+            let counted = total;
+            loop {
+                let page = ctx.entities.query(&query.clone().offset(offset)).await?;
+                total = counted + page.total;
+                if page.items.is_empty() {
+                    break;
                 }
-                let before = ctx
-                    .paths
-                    .store()
-                    .alias_of(crate::CONTENT, entity.id, NO_LANGUAGE)
-                    .await?;
-                ctx.paths.refresh_generated(entity).await?;
-                let after = ctx
-                    .paths
-                    .store()
-                    .alias_of(crate::CONTENT, entity.id, NO_LANGUAGE)
-                    .await?;
-                if before.map(|a| a.path) != after.map(|a| a.path) {
-                    changed += 1;
+                for entity in &page.items {
+                    let versions = std::iter::once(entity.clone())
+                        .chain(crate::language::translation::translations_of(ctx, entity).await?);
+                    for version in versions {
+                        if context.is_cancelled() {
+                            return Err(Error::conflict("the regeneration was cancelled"));
+                        }
+                        // One version whose alias cannot be made (every free form of it taken)
+                        // keeps the job going.
+                        match super::generated::follow_pattern(ctx, &version, false).await {
+                            Ok(done) => {
+                                if done.moved {
+                                    changed += 1;
+                                }
+                            }
+                            Err(Error::Validation(problems)) => {
+                                tracing::warn!(%problems, id = %version.id, "could not regenerate an alias; skipped");
+                            }
+                            Err(error) => return Err(error),
+                        }
+                        done += 1;
+                    }
                 }
-                done += 1;
+                offset += page.items.len() as u64;
+                set_progress(ctx, &progress("running", total, done, changed, None)).await;
             }
-            offset += page.items.len() as u64;
-            set_progress(ctx, &progress("running", page.total, done, changed, None)).await;
         }
+        Ok((total, done, changed))
     }
     .await;
     match outcome {
@@ -1120,5 +1298,35 @@ pub async fn regenerate(
             .await;
             Err(error)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_subtype_named_alone_regenerates_content_only() {
+        let routed = super::super::RoutedTypes::new([
+            super::super::routed::CONTENT_ROUTE,
+            super::super::routed::TERM_ROUTE,
+        ])
+        .expect("types");
+        let job = |entity_type: Option<&str>, subtype: Option<&str>| RegenerateAliases {
+            entity_type: entity_type.map(str::to_owned),
+            subtype: subtype.map(str::to_owned),
+        };
+        // A job queued before term sets had patterns: a subtype, no entity type.
+        let queued: RegenerateAliases =
+            serde_json::from_value(json!({ "subtype": "article" })).expect("job");
+        assert_eq!(regenerated_types(&queued, &routed), ["content"]);
+        assert_eq!(
+            regenerated_types(&job(None, None), &routed),
+            ["content", "term"]
+        );
+        assert_eq!(
+            regenerated_types(&job(Some("term"), Some("topics")), &routed),
+            ["term"]
+        );
     }
 }

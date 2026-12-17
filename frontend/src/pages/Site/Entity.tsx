@@ -12,7 +12,7 @@ export default function SiteEntity({ subtype, entity, display, markup, urls, med
   const { site, language } = useShared();
   // A version in another language than the page's (a fallback) says which it is.
   return (
-    <article className="entity" {...contentLanguageAttributes(entity.langcode, language)}>
+    <article className="entity" {...contentLanguageAttributes(entity.language, language)}>
       <PageHead
         layout={layout}
         fallback={{

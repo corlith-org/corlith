@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
 use async_trait::async_trait;
-use corlith_core::{Error, MachineName, PermissionRegistry, Result};
+use corlith_core::{Error, Identifier, PermissionRegistry, Result};
 use corlith_entity::{
     ConfigStore, EntityData, EntityQuery, EntityService, KvLimits, KvNamespace, KvStore, NewEntity,
     RevisionMeta, validate_config_name,
@@ -23,17 +23,17 @@ use serde_json::{Map, Value};
 use uuid::Uuid;
 
 /// The key/value namespace of plugin `id`: `plugin_<id>`.
-pub fn kv_namespace(id: &MachineName) -> Result<MachineName> {
-    MachineName::new(format!("plugin_{id}")).map_err(|_| {
+pub fn kv_namespace(id: &Identifier) -> Result<Identifier> {
+    Identifier::new(format!("plugin_{id}")).map_err(|_| {
         Error::plugin(format!(
             "plugin id `{id}` is too long for a key/value namespace (at most {} characters)",
-            MachineName::MAX_LEN - "plugin_".len()
+            Identifier::MAX_LEN - "plugin_".len()
         ))
     })
 }
 
 /// The config subtree of plugin `id`: `plugin.<id>`.
-pub fn config_prefix(id: &MachineName) -> String {
+pub fn config_prefix(id: &Identifier) -> String {
     format!("plugin.{id}")
 }
 
@@ -80,7 +80,7 @@ pub fn sanitize_log_line(message: &str) -> String {
 /// Per-plugin token buckets for log lines.
 #[derive(Debug, Default)]
 struct LogLimiter {
-    buckets: Mutex<HashMap<MachineName, Bucket>>,
+    buckets: Mutex<HashMap<Identifier, Bucket>>,
 }
 
 #[derive(Debug)]
@@ -93,7 +93,7 @@ struct Bucket {
 impl LogLimiter {
     /// Whether `plugin` may log now, and how many of its lines were dropped since its last
     /// admitted one.
-    fn admit(&self, plugin: &MachineName, now: Instant) -> Option<u64> {
+    fn admit(&self, plugin: &Identifier, now: Instant) -> Option<u64> {
         let mut buckets = self.buckets.lock().unwrap_or_else(PoisonError::into_inner);
         let bucket = buckets.entry(plugin.clone()).or_insert(Bucket {
             tokens: LOG_BURST,
@@ -134,9 +134,9 @@ pub fn plugin_principal(
 #[serde(deny_unknown_fields)]
 struct PluginQuery {
     #[serde(default)]
-    subtype: Option<MachineName>,
+    subtype: Option<Identifier>,
     #[serde(default)]
-    subtypes: Vec<MachineName>,
+    subtypes: Vec<Identifier>,
     #[serde(default)]
     status: Option<bool>,
     #[serde(default)]
@@ -183,11 +183,11 @@ impl KernelHost {
         })
     }
 
-    fn namespace(&self, plugin: &MachineName) -> Result<KvNamespace> {
+    fn namespace(&self, plugin: &Identifier) -> Result<KvNamespace> {
         Ok(self.kv.namespace(kv_namespace(plugin)?))
     }
 
-    fn meta(plugin: &MachineName) -> RevisionMeta {
+    fn meta(plugin: &Identifier) -> RevisionMeta {
         RevisionMeta::new(None, format!("Saved by plugin {plugin}"))
     }
 
@@ -195,7 +195,7 @@ impl KernelHost {
     /// after the `load` handlers, otherwise as stored (the base of a save).
     async fn find(
         &self,
-        entity_type: &MachineName,
+        entity_type: &Identifier,
         id: &str,
         display: bool,
     ) -> Result<Option<corlith_entity::Entity>> {
@@ -219,7 +219,7 @@ impl KernelHost {
 /// Refuse every call on an entity type closed to generic paths (account cards: eighteenth
 /// review J1), whatever the plugin was granted — the same rule entity access applies
 /// ([`corlith_core::is_closed_entity_type`]).
-fn open_type(entity_type: &MachineName) -> Result<()> {
+fn open_type(entity_type: &Identifier) -> Result<()> {
     if corlith_core::is_closed_entity_type(entity_type.as_str()) {
         Err(Error::access_denied(format!(
             "`{entity_type}` entities are not available to plugins"
@@ -241,7 +241,7 @@ fn malformed(what: &str, error: impl std::fmt::Display) -> Error {
 impl Host for KernelHost {
     /// Sanitized ([`sanitize_log_line`]), rate-limited per plugin (excess lines are
     /// dropped and counted), and passed as a structured field, never as a format string.
-    async fn log(&self, plugin: &MachineName, level: LogLevel, message: &str) {
+    async fn log(&self, plugin: &Identifier, level: LogLevel, message: &str) {
         let Some(dropped) = self.logs.admit(plugin, Instant::now()) else {
             return;
         };
@@ -259,7 +259,7 @@ impl Host for KernelHost {
         }
     }
 
-    async fn kv_get(&self, plugin: &MachineName, key: &str) -> Result<Option<String>> {
+    async fn kv_get(&self, plugin: &Identifier, key: &str) -> Result<Option<String>> {
         Ok(self
             .namespace(plugin)?
             .get(key)
@@ -270,19 +270,19 @@ impl Host for KernelHost {
             }))
     }
 
-    async fn kv_set(&self, plugin: &MachineName, key: &str, value: &str) -> Result<()> {
+    async fn kv_set(&self, plugin: &Identifier, key: &str, value: &str) -> Result<()> {
         self.namespace(plugin)?
             .set(key, &Value::String(value.to_owned()))
             .await
     }
 
-    async fn kv_delete(&self, plugin: &MachineName, key: &str) -> Result<()> {
+    async fn kv_delete(&self, plugin: &Identifier, key: &str) -> Result<()> {
         self.namespace(plugin)?.delete(key).await.map(drop)
     }
 
     async fn kv_list(
         &self,
-        plugin: &MachineName,
+        plugin: &Identifier,
         prefix: &str,
         limit: usize,
     ) -> Result<Vec<String>> {
@@ -293,8 +293,8 @@ impl Host for KernelHost {
 
     async fn entity_get(
         &self,
-        _plugin: &MachineName,
-        entity_type: &MachineName,
+        _plugin: &Identifier,
+        entity_type: &Identifier,
         id: &str,
     ) -> Result<Option<Value>> {
         self.find(entity_type, id, true)
@@ -305,8 +305,8 @@ impl Host for KernelHost {
 
     async fn entity_query(
         &self,
-        plugin: &MachineName,
-        entity_type: &MachineName,
+        plugin: &Identifier,
+        entity_type: &Identifier,
         query: Value,
     ) -> Result<Value> {
         open_type(entity_type)?;
@@ -336,8 +336,8 @@ impl Host for KernelHost {
 
     async fn entity_save(
         &self,
-        plugin: &MachineName,
-        entity_type: &MachineName,
+        plugin: &Identifier,
+        entity_type: &Identifier,
         entity: Value,
     ) -> Result<Value> {
         open_type(entity_type)?;
@@ -360,7 +360,7 @@ impl Host for KernelHost {
                     Value::Object(map) => map,
                     _ => Map::new(),
                 };
-                for key in ["title", "status", "owner_id", "langcode", "fields"] {
+                for key in ["title", "status", "owner_id", "language", "fields"] {
                     if let Some(value) = input.remove(key) {
                         data.insert(key.to_owned(), value);
                     }
@@ -395,13 +395,13 @@ impl Host for KernelHost {
         to_json(saved)
     }
 
-    /// On the plugin's behalf: the kernel's `predelete` handler authorizes every entity the
+    /// On the plugin's behalf: the kernel's `before_delete` handler authorizes every entity the
     /// delete removes, cascaded ones included, against the plugin's own capabilities
     /// (`entity:write:<type>` of each one's type; review L3).
     async fn entity_delete(
         &self,
-        plugin: &MachineName,
-        entity_type: &MachineName,
+        plugin: &Identifier,
+        entity_type: &Identifier,
         id: &str,
     ) -> Result<()> {
         let entity = self
@@ -413,9 +413,9 @@ impl Host for KernelHost {
             .await
     }
 
-    async fn config_get(&self, plugin: &MachineName, key: &str) -> Result<Option<Value>> {
+    async fn config_get(&self, plugin: &Identifier, key: &str) -> Result<Option<Value>> {
         validate_config_name(key)
-            .map_err(|_| Error::invalid("key", "must be dot-separated machine names"))?;
+            .map_err(|_| Error::invalid("key", "must be dot-separated identifiers"))?;
         self.config
             .get(&format!("{}.{key}", config_prefix(plugin)))
             .await
@@ -423,7 +423,7 @@ impl Host for KernelHost {
 
     async fn http_fetch(
         &self,
-        _plugin: &MachineName,
+        _plugin: &Identifier,
         request: OutboundRequest,
     ) -> Result<OutboundResponse> {
         fetch::fetch_pinned(&request).await
@@ -468,8 +468,8 @@ mod tests {
     #[test]
     fn log_lines_are_rate_limited_per_plugin() {
         let limiter = LogLimiter::default();
-        let noisy = MachineName::new("noisy").expect("id");
-        let quiet = MachineName::new("quiet").expect("id");
+        let noisy = Identifier::new("noisy").expect("id");
+        let quiet = Identifier::new("quiet").expect("id");
         let start = Instant::now();
         let burst = LOG_BURST as usize;
         for _ in 0..burst {

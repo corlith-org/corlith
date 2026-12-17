@@ -14,7 +14,7 @@
 //! As with any grant change, a request that resolved its principal before the commit
 //! and checks access after it is judged by the grants it resolved.
 
-use corlith_core::{Error, MachineName, Result, msg};
+use corlith_core::{Error, Identifier, Result, msg};
 use corlith_entity::Subtype;
 
 use crate::access::{SUBTYPE_ACTIONS, subtype_permission, subtype_permissions};
@@ -26,9 +26,9 @@ use crate::governance::Actor;
 pub async fn rename_subtype(
     ctx: &AppContext,
     actor: &Actor,
-    entity_type: &MachineName,
-    name: &MachineName,
-    new_name: MachineName,
+    entity_type: &Identifier,
+    name: &Identifier,
+    new_name: Identifier,
 ) -> Result<Subtype> {
     let access = &ctx.entity_access;
     let _sync = access.sync_guard().await;
@@ -44,9 +44,9 @@ pub async fn rename_subtype(
 async fn rename_locked(
     ctx: &AppContext,
     actor: &Actor,
-    entity_type: &MachineName,
-    name: &MachineName,
-    new_name: MachineName,
+    entity_type: &Identifier,
+    name: &Identifier,
+    new_name: Identifier,
 ) -> Result<Subtype> {
     let access = &ctx.entity_access;
     // Under the lock with the plugin state this process holds being the stored one: the

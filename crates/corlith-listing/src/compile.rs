@@ -10,7 +10,7 @@
 use std::collections::BTreeMap;
 
 use chrono::{DateTime, TimeDelta, Utc};
-use corlith_core::{MachineName, Text, msg};
+use corlith_core::{Identifier, Text, msg};
 use corlith_entity::{
     Comparable, Condition, Direction, FieldDefinition, FieldKind, FieldRestriction, Quantifier,
     Restriction, SortKey, Subtype, TimeBound, TimeOp,
@@ -48,12 +48,12 @@ impl Context<'static> {
 /// The fields of the subtypes a listing covers: each field's definition, kind and the subtypes
 /// that have it (one type in all of them).
 #[derive(Debug, Clone, Default)]
-pub struct FieldMap(BTreeMap<String, (FieldDefinition, Vec<MachineName>)>);
+pub struct FieldMap(BTreeMap<String, (FieldDefinition, Vec<Identifier>)>);
 
 impl FieldMap {
     /// The fields of `subtypes`; refused when one field name has two types.
     pub fn of(subtypes: &[Subtype]) -> Result<Self, Text> {
-        let mut map: BTreeMap<String, (FieldDefinition, Vec<MachineName>)> = BTreeMap::new();
+        let mut map: BTreeMap<String, (FieldDefinition, Vec<Identifier>)> = BTreeMap::new();
         for subtype in subtypes {
             for field in &subtype.fields {
                 match map.get_mut(field.name.as_str()) {
@@ -79,17 +79,17 @@ impl FieldMap {
         Ok(Self(map))
     }
 
-    pub fn kind(&self, name: &MachineName) -> Option<FieldKind> {
+    pub fn kind(&self, name: &Identifier) -> Option<FieldKind> {
         self.definition(name)
             .map(|field| FieldKind::of(field.field_type.as_str()))
     }
 
-    pub fn definition(&self, name: &MachineName) -> Option<&FieldDefinition> {
+    pub fn definition(&self, name: &Identifier) -> Option<&FieldDefinition> {
         self.0.get(name.as_str()).map(|(field, _)| field)
     }
 
     /// The subtypes that have field `name`.
-    pub fn holders(&self, name: &MachineName) -> &[MachineName] {
+    pub fn holders(&self, name: &Identifier) -> &[Identifier] {
         self.0
             .get(name.as_str())
             .map_or(&[][..], |(_, holders)| holders.as_slice())
@@ -239,15 +239,15 @@ fn languages(values: &[Value], cx: &Context<'_>) -> Result<Restriction, Text> {
         if code == cx.site_language
             && !codes
                 .iter()
-                .any(|known| known == corlith_entity::DEFAULT_LANGCODE)
+                .any(|known| known == corlith_entity::DEFAULT_LANGUAGE)
         {
-            codes.push(corlith_entity::DEFAULT_LANGCODE.to_owned());
+            codes.push(corlith_entity::DEFAULT_LANGUAGE.to_owned());
         }
         if !codes.contains(&code) {
             codes.push(code);
         }
     }
-    Ok(Restriction::Langcodes(codes))
+    Ok(Restriction::Languages(codes))
 }
 
 fn is_language(tag: &str) -> bool {
@@ -411,7 +411,7 @@ fn criterion(item: &Criterion, fields: &FieldMap, cx: &Context<'_>) -> Result<Re
 
 /// A field restriction.
 pub fn field_restriction(
-    field: &MachineName,
+    field: &Identifier,
     quantifier: Quantifier,
     condition: Condition,
 ) -> Restriction {

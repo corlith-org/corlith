@@ -1,10 +1,15 @@
 //! Human-friendly URLs and navigation, wired from `corlith-paths`: aliases, redirects,
 //! menus, page metadata, `sitemap.xml` and `robots.txt`.
 //!
+//! * **Routed types** ([`routed`]). The entity types with public pages — `content` at
+//!   `/content/<id>`, `term` at `/term/<id>` — are declared by the modules that own them;
+//!   everything here asks that registry instead of naming a type. Aliases, redirects and
+//!   claims are one namespace for every type: one path names one item, whatever its type.
 //! * **Resolution** ([`resolve`]). A request no route matches is resolved by the router's
-//!   fallback: an alias (the item's page is rendered by re-dispatching to `/content/<id>`,
-//!   whose own access check applies, and a refused view answers exactly like an unknown path),
-//!   then a redirect (an item target the visitor may not view is not found too), then 404.
+//!   fallback: an alias (the item's page is rendered by re-dispatching to its internal path,
+//!   `/<prefix>/<id>`, whose own access check applies, and a refused view answers exactly like
+//!   an unknown path), then a redirect (an item target the visitor may not view is not found
+//!   too), then 404.
 //!   Paths are looked up only in their canonical form (`corlith_paths::canonical`); another
 //!   spelling of a stored path answers 301 to it. Lookups are cached in the `paths` bin
 //!   (positive entries only, so unknown paths make no entries), tagged [`ALIASES_TAG`] and
@@ -16,18 +21,23 @@
 //! * **Writes.** Changes in the admin (aliases, redirects, patterns, settings, menus) go
 //!   through the authority gate ([`changes`]): under its lock, with an audit record in the same
 //!   transaction. An item's alias and metadata are content: written with the item, from the
-//!   content form or (generated from the content type's pattern) after any save.
+//!   item form or (generated from its subtype's pattern: [`generated`]) after any save.
 //! * **Configuration and content.** `paths.settings`, `paths.pattern.<type>.<subtype>` and
 //!   `menu.<name>` are configuration (exported and imported, owned by `paths.administer` and
 //!   `menus.administer`); aliases, redirects and page metadata are content (never exported).
-//! * **Hooks** ([`HOOK_ALIAS_GENERATE`], [`HOOK_PATH_RESOLVED`], [`HOOK_MENU_LINKS`]): see each
-//!   constant for its class and failure semantics; the plugin hook policy classifies them.
+//! * **Hooks** ([`hook_alias_generate`], [`hook_path_resolved`], [`hook_menu_links`]): typed
+//!   per routed type like the entity hooks (`path_alias.<type>.generate`, …), so a plugin
+//!   receives only the types its capabilities name; see each function for the class and
+//!   failure semantics; the plugin hook policy classifies them ([`hook_classes`]).
 
 mod changes;
+mod generated;
 mod layout;
 mod resolve;
+pub mod routed;
+mod sources;
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
@@ -35,18 +45,15 @@ use std::time::{Duration, Instant};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use corlith_cache::{Cache, CacheBin, Computed, Tag};
-use corlith_core::{
-    Error, HookBus, MachineName, Permission, Result, ValidationErrors, handler_fn, msg,
-};
+use corlith_core::{Error, Identifier, Permission, Result, ValidationErrors, msg};
 use corlith_db::{Db, Tx};
-use corlith_entity::{ConfigSchema, ConfigStore, Entity, EntityHook, SubtypeStore, hook_depth};
+use corlith_entity::{ConfigSchema, ConfigStore, Entity, hook_depth};
 use corlith_jobs::Producer;
 use corlith_paths::config::{
     ItemMeta, PATTERN_PREFIX, PathSettings, SETTINGS_DOCUMENT, SubtypePatterns, pattern_document,
 };
 use corlith_paths::menu::{MENU_PREFIX, Menu};
-use corlith_paths::pattern::TokenValues;
-use corlith_paths::slug::{AliasError, clean_alias, clean_segment, fit_alias};
+use corlith_paths::slug::{AliasError, clean_alias};
 use corlith_paths::store::{self, Alias, AliasRequest, PathStore, Redirect};
 use corlith_paths::{NO_LANGUAGE, Reserved};
 use serde::{Deserialize, Serialize};
@@ -64,9 +71,14 @@ pub use changes::{
     parse_form, prune_redirects, regenerate, regenerate_status, save_menu, save_pattern,
     save_redirect, save_settings, set_alias,
 };
+pub use generated::{FollowTerm, by_tree, refresh_generated};
+pub(crate) use generated::{follow_unknown_sources, register_hooks, token_values};
 pub use layout::{LayoutPage, home_urls, layout, resolved_menus};
 pub(crate) use resolve::fallback;
+pub(crate) use resolve::{AliasFound, alias_for_visit, redirect_location};
 pub use resolve::{Resolved, Via, internal_redirect, moved_to};
+pub use routed::{RoutedType, RoutedTypes};
+pub(crate) use sources::shown as address_shown;
 
 /// The module's name (reserved), provider of its permissions, hooks and tables.
 pub const PATHS_MODULE: &str = corlith_paths::PROVIDER;
@@ -79,53 +91,74 @@ pub const REDIRECTS_EXTERNAL: &str = "redirects.external";
 /// Who administers menus (and the "add to menu" control of the content form).
 pub const MENUS_ADMINISTER: &str = "menus.administer";
 
-/// Filter, **alter** (`Data::Entity(content)`): `{entity_type, subtype, id, title, pattern,
-/// alias}` → the same with `alias` changed; any other change is refused. Fired when an alias
-/// is generated from a pattern. The reply is cleaned and checked like any alias (reserved
-/// prefixes refused). Fails closed: if a handler fails, or its alias is refused, no alias is
-/// generated (an existing one is kept) and the failure is logged; the save itself stands.
-pub const HOOK_ALIAS_GENERATE: &str = "path_alias.generate";
-/// Notification, **observe** (`Data::Entity(content)`, reply ignored): `{entity_type, id,
-/// path}` after a request was answered with the page of the item at alias `path`. Fired only
-/// once the page was rendered (never for an item the visitor may not view). Nothing a handler
-/// returns changes the response: no handler can redirect visitors or shadow a route. Failures
-/// are ignored.
-pub const HOOK_PATH_RESOLVED: &str = "path.resolved";
-/// Filter, **alter** (`Data::Entity(content)`): `{entity_type, menu, links: [{id, title,
-/// href, item}]}` (the visible links of one menu, flattened) → the same with `title`s changed;
-/// anything else (ids, hrefs, the number or order of links) refuses the reply. Titles are
-/// cleaned as text (never markup) and bounded. Fails closed: a failing handler or a refused
-/// reply leaves that menu out of the page (empty), logged.
-pub const HOOK_MENU_LINKS: &str = "menu_link.prepare";
+/// `path_alias.<type>.generate` — filter, **alter** (`Data::Entity(<type>)`):
+/// `{entity_type, subtype, id, title, pattern, alias}` → the same with `alias` changed; any
+/// other change is refused. Fired when an alias is generated from a pattern for an item of
+/// `entity_type`. The reply is cleaned and checked like any alias (reserved prefixes refused).
+/// Fails closed: if a handler fails, or its alias is refused, no alias is generated (an
+/// existing one is kept) and the failure is logged; the save itself stands.
+pub fn hook_alias_generate(entity_type: &str) -> String {
+    format!("path_alias.{entity_type}.generate")
+}
+
+/// `path.<type>.resolved` — notification, **observe** (`Data::Entity(<type>)`, reply
+/// ignored): `{entity_type, id, path}` after a request was answered with the page of the item
+/// at alias `path`. Fired only once the page was rendered (never for an item the visitor may
+/// not view). Nothing a handler returns changes the response: no handler can redirect
+/// visitors or shadow a route. Failures are ignored.
+pub fn hook_path_resolved(entity_type: &str) -> String {
+    format!("path.{entity_type}.resolved")
+}
+
+/// `menu_link.<type>.prepare` — filter, **alter** (`Data::Entity(<type>)`): `{entity_type,
+/// menu, links: [{id, title, href, item}]}` → the same with `title`s changed; anything else
+/// (ids, hrefs, the number or order of links) refuses the reply. The links are the visible
+/// links of one menu, flattened, that point at items of `entity_type` (`item` is the item's
+/// id); `menu_link.content.prepare` also gets the links to paths and URLs (`item` null).
+/// Titles are cleaned as text (never markup) and bounded. Fails closed: a failing handler or a
+/// refused reply leaves that menu out of the page (empty), logged.
+pub fn hook_menu_links(entity_type: &str) -> String {
+    format!("menu_link.{entity_type}.prepare")
+}
+
 /// Namespaces of those hooks, reserved for the kernel (no plugin can claim them as its own).
 pub const HOOK_NAMESPACES: [&str; 3] = ["path", "path_alias", "menu_link"];
 
-/// The hook policy's classification of the module's hooks (see each constant).
-pub(crate) fn hook_classes() -> Vec<(&'static str, corlith_plugin::hook_policy::HookClass)> {
+/// The hook policy's classification of the module's hooks for each of `routed` (see each
+/// hook's function): a plugin receives a type's hooks only with `entity:read:<type>`.
+pub(crate) fn hook_classes(
+    routed: &RoutedTypes,
+) -> Vec<(String, corlith_plugin::hook_policy::HookClass)> {
     use corlith_plugin::hook_policy::{Data, Effect, HookClass};
-    let Ok(content) = content() else {
-        return Vec::new();
-    };
-    vec![
-        (
-            HOOK_ALIAS_GENERATE,
-            HookClass::new(Data::Entity(content.clone()), Effect::Alter),
-        ),
-        (
-            HOOK_PATH_RESOLVED,
-            HookClass::new(Data::Entity(content.clone()), Effect::Notify),
-        ),
-        (
-            HOOK_MENU_LINKS,
-            HookClass::new(Data::Entity(content), Effect::Alter),
-        ),
-    ]
+    let mut classes = Vec::new();
+    for routed in routed.iter() {
+        let Ok(entity_type) = Identifier::new(routed.entity_type) else {
+            continue;
+        };
+        let data = Data::Entity(entity_type);
+        classes.push((
+            hook_alias_generate(routed.entity_type),
+            HookClass::new(data.clone(), Effect::Alter),
+        ));
+        classes.push((
+            hook_path_resolved(routed.entity_type),
+            HookClass::new(data.clone(), Effect::Notify),
+        ));
+        classes.push((
+            hook_menu_links(routed.entity_type),
+            HookClass::new(data, Effect::Alter),
+        ));
+    }
+    classes
 }
 
 /// Audit actions.
 pub const ALIAS_UPDATE: &str = "paths.alias.update";
 pub const ALIAS_DELETE: &str = "paths.alias.delete";
 pub const ALIAS_REGENERATE: &str = "paths.alias.regenerate";
+/// A term's descendants' (or a term set's) aliases brought in line after a save, when an
+/// address changed (twentieth review L4).
+pub const ALIAS_FOLLOW: &str = "paths.alias.follow";
 pub const PATTERN_UPDATE: &str = "paths.pattern.update";
 pub const SETTINGS_UPDATE: &str = "paths.settings.update";
 pub const REDIRECT_CREATE: &str = "redirect.create";
@@ -145,15 +178,13 @@ pub const META_TAG: &str = "paths:meta";
 pub const MENUS_TAG: &str = "paths:menus";
 /// The bin lookups are cached in.
 const BIN: &str = "paths";
+/// The first segment of every lookup's key: an entry cached by a version that stored no
+/// sources (twenty-second review N5) is never read as one that names nobody.
+const LOOKUP: &str = "s1";
 /// How often counted redirect uses are written (per process).
 pub const HIT_FLUSH_PERIOD: Duration = Duration::from_secs(30);
 /// Most redirects counted between flushes (more flushes at once).
 const HIT_BATCH: usize = 1000;
-
-/// The `content` type: the only one with public pages.
-fn content() -> Result<MachineName> {
-    MachineName::new(crate::CONTENT)
-}
 
 fn tag(name: &str) -> Result<Tag> {
     Tag::new(name)
@@ -226,6 +257,14 @@ impl Module for PathsModule {
     fn register(&self, registrar: &mut Registrar) {
         registrar.job::<RegenerateAliases, _, _>(|job, context, app| async move {
             regenerate(&app, &job, &context)
+                .await
+                .map(drop)
+                .map_err(JobError::retry)
+        });
+        registrar.job::<FollowTerm, _, _>(|job, context, app| async move {
+            // A save while this runs queues the next job, so no change is lost (L4).
+            context.release_unique_key().await?;
+            generated::follow_term(&app, &job, &context)
                 .await
                 .map(drop)
                 .map_err(JobError::retry)
@@ -321,11 +360,11 @@ pub struct PathsService {
 struct Inner {
     store: PathStore,
     config: ConfigStore,
-    subtypes: SubtypeStore,
-    hooks: Arc<HookBus>,
     cache: Cache,
     bin: CacheBin,
     reserved: Reserved,
+    /// The entity types with public pages.
+    routed: RoutedTypes,
     /// `app.base_url`'s origin, without a trailing slash.
     origin: String,
     /// `app.name`: the site name when none was saved.
@@ -338,10 +377,9 @@ struct Inner {
 pub(crate) struct PathsWiring {
     pub db: Db,
     pub config: ConfigStore,
-    pub subtypes: SubtypeStore,
-    pub hooks: Arc<HookBus>,
     pub cache: Cache,
     pub reserved: Reserved,
+    pub routed: RoutedTypes,
     pub origin: String,
     pub default_site_name: String,
     pub producer: Arc<OnceLock<Producer>>,
@@ -353,6 +391,19 @@ pub struct AliasHit {
     pub entity_type: String,
     pub entity_id: Uuid,
     pub path: String,
+    /// The items whose titles the path names besides the item's own ([`sources`]).
+    pub sources: Vec<Uuid>,
+}
+
+impl From<Alias> for AliasHit {
+    fn from(alias: Alias) -> Self {
+        Self {
+            entity_type: alias.entity_type,
+            entity_id: alias.entity_id,
+            path: alias.path,
+            sources: alias.sources,
+        }
+    }
 }
 
 impl PathsService {
@@ -361,11 +412,10 @@ impl PathsService {
             inner: Arc::new(Inner {
                 store: PathStore::new(wiring.db),
                 config: wiring.config,
-                subtypes: wiring.subtypes,
-                hooks: wiring.hooks,
-                bin: wiring.cache.bin(MachineName::new(BIN)?),
+                bin: wiring.cache.bin(Identifier::new(BIN)?),
                 cache: wiring.cache,
                 reserved: wiring.reserved,
+                routed: wiring.routed,
                 origin: wiring.origin.trim_end_matches('/').to_owned(),
                 default_site_name: wiring.default_site_name,
                 producer: wiring.producer,
@@ -377,6 +427,7 @@ impl PathsService {
         };
         service.inner.config.register_schema(Arc::new(PathsSchema {
             reserved: service.inner.reserved.clone(),
+            routed: service.inner.routed.clone(),
         }));
         service.inner.config.register_schema(Arc::new(MenuSchema));
         Ok(service)
@@ -411,62 +462,10 @@ impl PathsService {
         self.inner.producer.get()
     }
 
-    /// Register the after-save and after-delete handlers of content items.
-    pub(crate) fn register_hooks(&self, hooks: &HookBus) -> Result<()> {
-        let content = content()?;
-        let service = self.clone();
-        hooks.register(
-            EntityHook::Saved.for_type(&content),
-            PATHS_MODULE,
-            HookBus::DEFAULT_PRIORITY,
-            handler_fn(move |payload: Value| {
-                let service = service.clone();
-                async move {
-                    if !saved_by_form()
-                        && let Ok(entity) = serde_json::from_value::<Entity>(payload)
-                        && let Err(error) = service.refresh_generated(&entity).await
-                    {
-                        tracing::warn!(%error, id = %entity.id, "could not generate the alias of a saved item");
-                    }
-                    Ok(Value::Null)
-                }
-            }),
-        );
-        let service = self.clone();
-        hooks.register(
-            EntityHook::Deleted.for_type(&content),
-            PATHS_MODULE,
-            HookBus::DEFAULT_PRIORITY,
-            handler_fn(move |payload: Value| {
-                let service = service.clone();
-                async move {
-                    // A deleted translation takes its language's alias of the item with it; a
-                    // deleted item everything that names it.
-                    let translation = serde_json::from_value::<Entity>(payload.clone())
-                        .ok()
-                        .filter(Entity::is_translation);
-                    if let Some(translation) = translation {
-                        if let Err(error) = service
-                            .remove_alias_in(translation.item_id(), &translation.langcode)
-                            .await
-                        {
-                            tracing::warn!(%error, id = %translation.id, "could not remove the alias of a deleted translation");
-                        }
-                    } else if let Some(id) = payload
-                        .get("id")
-                        .and_then(Value::as_str)
-                        .and_then(|id| Uuid::parse_str(id).ok())
-                        && let Err(error) = service.forget(id).await
-                    {
-                        tracing::warn!(%error, %id, "could not remove the aliases of a deleted item");
-                    }
-                    Ok(Value::Null)
-                }
-            }),
-        );
-        Ok(())
+    /// The entity types with public pages.
+    pub fn routed(&self) -> &RoutedTypes {
+        &self.inner.routed
     }
-
     // -- configuration ----------------------------------------------------------------
 
     /// A configuration document through the cache (tagged with the document and the
@@ -610,41 +609,56 @@ impl PathsService {
 
     /// The alias at the canonical path `path`.
     pub async fn alias_at(&self, path: &str) -> Result<Option<AliasHit>> {
-        self.found(&format!("alias:{path}"), &[ALIASES_TAG], || async {
-            Ok(self
-                .inner
-                .store
-                .alias_at(NO_LANGUAGE, path)
-                .await?
-                .map(|alias| AliasHit {
-                    entity_type: alias.entity_type,
-                    entity_id: alias.entity_id,
-                    path: alias.path,
-                }))
-        })
+        self.found(
+            &format!("{LOOKUP}:alias:{path}"),
+            &[ALIASES_TAG],
+            || async {
+                Ok(self
+                    .inner
+                    .store
+                    .alias_at(NO_LANGUAGE, path)
+                    .await?
+                    .map(AliasHit::from))
+            },
+        )
         .await
     }
 
-    /// The alias path of item `id` (of the `content` type), if it has one.
-    pub async fn alias_of(&self, id: Uuid) -> Result<Option<String>> {
+    /// The alias path of item `id` of `entity_type`, if it has one (whatever it names: a
+    /// public address is asked of [`crate::language::translation::path_for`]).
+    pub async fn alias_of(&self, entity_type: &str, id: Uuid) -> Result<Option<String>> {
+        Ok(self
+            .alias_record(entity_type, id, NO_LANGUAGE)
+            .await?
+            .map(|hit| hit.path))
+    }
+
+    /// The alias item `id` of `entity_type` has in slot `code` (`und`: the site-wide one), with
+    /// its sources.
+    pub(crate) async fn alias_record(
+        &self,
+        entity_type: &str,
+        id: Uuid,
+        code: &str,
+    ) -> Result<Option<AliasHit>> {
         let read = || async {
             Ok(self
                 .inner
                 .store
-                .alias_of(crate::CONTENT, id, NO_LANGUAGE)
+                .alias_of(entity_type, id, code)
                 .await?
-                .map(|alias| alias.path))
+                .map(AliasHit::from))
         };
-        let tags = || -> Result<Vec<Tag>> { Ok(vec![tag(ALIASES_TAG)?]) };
         let cached = self
             .inner
             .bin
-            .get_or_compute_json(&format!("item:{id}"), || async {
-                Ok(Computed::value(read().await?, tags()?))
-            })
+            .get_or_compute_json(
+                &format!("{LOOKUP}:record:{entity_type}:{id}:{code}"),
+                || async { Ok(Computed::value(read().await?, vec![tag(ALIASES_TAG)?])) },
+            )
             .await;
         match cached {
-            Ok(Some(path)) => Ok(path),
+            Ok(Some(found)) => Ok(found),
             Ok(None) => read().await,
             Err(error) => {
                 tracing::warn!(%error, "the paths cache failed; reading directly");
@@ -661,49 +675,33 @@ impl PathsService {
         if code == NO_LANGUAGE {
             return Ok(None);
         }
-        self.found(&format!("alias:{code}:{path}"), &[ALIASES_TAG], || async {
-            Ok(self
-                .inner
-                .store
-                .alias_at(code, path)
-                .await?
-                .map(|alias| AliasHit {
-                    entity_type: alias.entity_type,
-                    entity_id: alias.entity_id,
-                    path: alias.path,
-                }))
-        })
+        self.found(
+            &format!("{LOOKUP}:alias:{code}:{path}"),
+            &[ALIASES_TAG],
+            || async {
+                Ok(self
+                    .inner
+                    .store
+                    .alias_at(code, path)
+                    .await?
+                    .map(AliasHit::from))
+            },
+        )
         .await
     }
 
-    /// The alias item `id` has in language `code` (a translation's alias slot), if any.
-    pub async fn alias_of_in(&self, id: Uuid, code: &str) -> Result<Option<String>> {
-        if code == NO_LANGUAGE {
-            return self.alias_of(id).await;
-        }
-        let read = || async {
-            Ok(self
-                .inner
-                .store
-                .alias_of(crate::CONTENT, id, code)
-                .await?
-                .map(|alias| alias.path))
-        };
-        let cached = self
-            .inner
-            .bin
-            .get_or_compute_json(&format!("item:{id}:{code}"), || async {
-                Ok(Computed::value(read().await?, vec![tag(ALIASES_TAG)?]))
-            })
-            .await;
-        match cached {
-            Ok(Some(path)) => Ok(path),
-            Ok(None) => read().await,
-            Err(error) => {
-                tracing::warn!(%error, "the paths cache failed; reading directly");
-                read().await
-            }
-        }
+    /// The alias item `id` of `entity_type` has in language `code` (a translation's alias
+    /// slot), if any.
+    pub async fn alias_of_in(
+        &self,
+        entity_type: &str,
+        id: Uuid,
+        code: &str,
+    ) -> Result<Option<String>> {
+        Ok(self
+            .alias_record(entity_type, id, code)
+            .await?
+            .map(|hit| hit.path))
     }
 
     /// The redirect at the canonical path `source` for a request in language `code`: one in
@@ -712,7 +710,7 @@ impl PathsService {
         if code != NO_LANGUAGE {
             let found = self
                 .found(
-                    &format!("redirect:{code}:{source}"),
+                    &format!("{LOOKUP}:redirect:{code}:{source}"),
                     &[REDIRECTS_TAG],
                     || async { self.inner.store.redirect_at(code, source).await },
                 )
@@ -724,31 +722,19 @@ impl PathsService {
         self.redirect_at(source).await
     }
 
-    /// The address of each of `ids` (items of the `content` type): its alias, else
-    /// `/content/<id>` — both spelled for a link.
-    pub async fn addresses(&self, ids: &[Uuid]) -> Result<HashMap<Uuid, String>> {
-        let aliases = self
-            .inner
-            .store
-            .aliases_of(crate::CONTENT, ids, NO_LANGUAGE)
-            .await?;
-        Ok(ids
-            .iter()
-            .map(|id| {
-                let path = aliases
-                    .get(id)
-                    .cloned()
-                    .unwrap_or_else(|| format!("/content/{}", id.hyphenated()));
-                (*id, corlith_paths::encode(&path))
-            })
-            .collect())
+    /// The internal page path of item `id` of `entity_type` (`/<prefix>/<id>`), if the type
+    /// has public pages.
+    pub fn internal_path(&self, entity_type: &str, id: Uuid) -> Option<String> {
+        self.inner.routed.internal_path(entity_type, id)
     }
 
     /// The redirect at the canonical path `source`.
     pub async fn redirect_at(&self, source: &str) -> Result<Option<Redirect>> {
-        self.found(&format!("redirect:{source}"), &[REDIRECTS_TAG], || async {
-            self.inner.store.redirect_at(NO_LANGUAGE, source).await
-        })
+        self.found(
+            &format!("{LOOKUP}:redirect:{source}"),
+            &[REDIRECTS_TAG],
+            || async { self.inner.store.redirect_at(NO_LANGUAGE, source).await },
+        )
         .await
     }
 
@@ -790,7 +776,7 @@ impl PathsService {
     }
 
     /// The site's name (the saved one, else `app.name`).
-    async fn site_name(&self) -> String {
+    pub(crate) async fn site_name(&self) -> String {
         match self
             .inner
             .config
@@ -802,104 +788,39 @@ impl PathsService {
         }
     }
 
-    /// The token values of `entity`.
-    pub(crate) async fn token_values(&self, entity: &Entity) -> TokenValues {
-        let label = match self
-            .inner
-            .subtypes
-            .get(&entity.entity_type, &entity.subtype)
-            .await
-        {
-            Ok(subtype) => subtype.label,
-            Err(_) => entity.subtype.to_string(),
-        };
-        TokenValues {
-            title: entity.title.clone(),
-            subtype: entity.subtype.to_string(),
-            subtype_label: label,
-            id: entity.id.hyphenated().to_string(),
-            created: entity.created_at,
-            site: self.site_name().await,
-        }
-    }
-
-    /// The alias `entity`'s content type pattern gives it, after the
-    /// [`HOOK_ALIAS_GENERATE`] handlers; `None` when there is no pattern or it gives nothing
-    /// usable (see the hook's failure semantics).
-    pub async fn generate(&self, entity: &Entity) -> Result<Option<String>> {
-        let Some(patterns) = self
-            .patterns(entity.entity_type.as_str(), entity.subtype.as_str())
-            .await?
-        else {
-            return Ok(None);
-        };
-        if patterns.alias.is_empty() {
-            return Ok(None);
-        }
-        let settings = self.settings().await?;
-        let values = self.token_values(entity).await;
-        let rendered = patterns.alias.render(&values, |value| {
-            clean_segment(value, settings.transliterate)
-        });
-        let Ok(mut alias) = fit_alias(&rendered, settings.transliterate) else {
-            return Ok(None);
-        };
-        if self
-            .inner
-            .hooks
-            .idle([HOOK_ALIAS_GENERATE])
-            .is_ok_and(|idle| !idle)
-        {
-            let payload = json!({
-                "entity_type": entity.entity_type,
-                "subtype": entity.subtype,
-                "id": entity.id,
-                "title": entity.title,
-                "pattern": patterns.alias,
-                "alias": alias,
-            });
-            let reply = match self
-                .inner
-                .hooks
-                .try_filter(HOOK_ALIAS_GENERATE, payload)
-                .await
-            {
-                Ok(reply) => reply,
-                Err(error) => {
-                    tracing::warn!(%error, id = %entity.id, "{HOOK_ALIAS_GENERATE} failed; no alias generated");
-                    return Ok(None);
-                }
-            };
-            let Some(altered) = reply.get("alias").and_then(Value::as_str) else {
-                tracing::warn!(id = %entity.id, "{HOOK_ALIAS_GENERATE} returned no alias; none generated");
-                return Ok(None);
-            };
-            match fit_alias(altered, settings.transliterate) {
-                Ok(cleaned) => alias = cleaned,
-                Err(_) => return Ok(None),
-            }
-        }
-        if self.inner.reserved.is_reserved(&alias) {
-            tracing::warn!(id = %entity.id, %alias, "a generated alias starts with a reserved prefix; none generated");
-            return Ok(None);
-        }
-        Ok(Some(alias))
-    }
-
     /// Write `request` in a transaction of its own (with the invalidation of alias lookups
     /// recorded in it), retrying when a concurrent write took the same path.
     pub(crate) async fn write_alias(&self, request: &AliasRequest) -> Result<store::AliasChange> {
+        self.write_alias_from(request, &Read::default())
+            .await?
+            .ok_or_else(|| Error::internal("an alias that read nothing was stale"))
+    }
+
+    /// [`write_alias`](Self::write_alias) for an alias computed from the versions `read`: under
+    /// the path write lock, written only if each of them is still the one stored — otherwise
+    /// `None`, nothing written (twenty-second review N7: a writer that read an
+    /// older version never overwrites what a newer one wrote).
+    pub(crate) async fn write_alias_from(
+        &self,
+        request: &AliasRequest,
+        read: &Read,
+    ) -> Result<Option<store::AliasChange>> {
         let mut attempt = 0;
         loop {
             attempt += 1;
             let mut tx = self.inner.store.db().begin_write().await?;
+            store::lock_writes(&mut tx).await?;
+            if !read.current_in(&mut tx).await? {
+                tx.rollback().await?;
+                return Ok(None);
+            }
             match store::assign_alias(&mut tx, request).await {
                 Ok(change) => {
                     self.invalidate_in(&mut tx, &[ALIASES_TAG, REDIRECTS_TAG])
                         .await?;
                     tx.commit().await?;
                     self.invalidated(&[ALIASES_TAG, REDIRECTS_TAG]).await;
-                    return Ok(change);
+                    return Ok(Some(change));
                 }
                 Err(error) if attempt < 3 && corlith_db::unique_violation(&error).is_some() => {
                     tx.rollback().await?;
@@ -910,9 +831,11 @@ impl PathsService {
     }
 
     /// Remove item `id`'s alias (its path then redirects to the item).
-    pub(crate) async fn remove_alias(&self, id: Uuid) -> Result<Option<Alias>> {
+    pub(crate) async fn remove_alias(&self, entity_type: &str, id: Uuid) -> Result<Option<Alias>> {
+        let keep = self.settings().await?.redirects_per_item;
         let mut tx = self.inner.store.db().begin_write().await?;
-        let removed = store::remove_alias(&mut tx, crate::CONTENT, id, NO_LANGUAGE, true).await?;
+        let removed =
+            store::remove_alias(&mut tx, entity_type, id, NO_LANGUAGE, Some(keep)).await?;
         self.invalidate_in(&mut tx, &[ALIASES_TAG, REDIRECTS_TAG])
             .await?;
         tx.commit().await?;
@@ -920,12 +843,17 @@ impl PathsService {
         Ok(removed)
     }
 
-    /// Remove item `id`'s alias in language `code` (a translation's), leaving no redirect: the
-    /// translation is gone, and its path now answers with the item's other versions or not at
-    /// all.
-    pub(crate) async fn remove_alias_in(&self, id: Uuid, code: &str) -> Result<Option<Alias>> {
+    /// Remove item `id`'s alias in slot `code`, leaving no redirect: a translation's when the
+    /// translation is gone (its path now answers with the item's other versions or not at
+    /// all), or one the item form no longer wants.
+    pub(crate) async fn remove_alias_in(
+        &self,
+        entity_type: &str,
+        id: Uuid,
+        code: &str,
+    ) -> Result<Option<Alias>> {
         let mut tx = self.inner.store.db().begin_write().await?;
-        let removed = store::remove_alias(&mut tx, crate::CONTENT, id, code, false).await?;
+        let removed = store::remove_alias(&mut tx, entity_type, id, code, None).await?;
         self.invalidate_in(&mut tx, &[ALIASES_TAG, REDIRECTS_TAG])
             .await?;
         tx.commit().await?;
@@ -934,60 +862,24 @@ impl PathsService {
     }
 
     /// Store the metadata item `id` sets for itself.
-    pub(crate) async fn write_meta(&self, id: Uuid, meta: &ItemMeta) -> Result<()> {
+    pub(crate) async fn write_meta(
+        &self,
+        entity_type: &str,
+        id: Uuid,
+        meta: &ItemMeta,
+    ) -> Result<()> {
         let mut tx = self.inner.store.db().begin_write().await?;
-        store::set_metadata(&mut tx, crate::CONTENT, id, meta).await?;
+        store::set_metadata(&mut tx, entity_type, id, meta).await?;
         self.invalidate_in(&mut tx, &[META_TAG]).await?;
         tx.commit().await?;
         self.invalidated(&[META_TAG]).await;
         Ok(())
     }
 
-    /// After any save not made by the content form: a generated (not manual) alias follows
-    /// the pattern and the title; an item without an alias gets one when its type has a
-    /// pattern (a translation only once it is published).
-    pub async fn refresh_generated(&self, entity: &Entity) -> Result<()> {
-        if entity.entity_type.as_str() != crate::CONTENT {
-            return Ok(());
-        }
-        // A translation's alias is its item's alias in the translation's language.
-        let (item, langcode) = if entity.is_translation() {
-            (entity.item_id(), entity.langcode.as_str())
-        } else {
-            (entity.id, NO_LANGUAGE)
-        };
-        let current = self
-            .inner
-            .store
-            .alias_of(crate::CONTENT, item, langcode)
-            .await?;
-        if current.as_ref().is_some_and(|alias| alias.manual) {
-            return Ok(());
-        }
-        if awaits_publication(entity, current.as_ref()) {
-            return Ok(());
-        }
-        let Some(wanted) = self.generate(entity).await? else {
-            return Ok(());
-        };
-        if current.as_ref().is_some_and(|alias| alias.path == wanted) {
-            return Ok(());
-        }
-        self.write_alias(&AliasRequest {
-            entity_type: crate::CONTENT.to_owned(),
-            entity_id: item,
-            langcode: langcode.to_owned(),
-            path: wanted,
-            manual: false,
-        })
-        .await
-        .map(drop)
-    }
-
     /// Forget a deleted item: its alias, the redirects to it and its metadata.
-    pub async fn forget(&self, id: Uuid) -> Result<()> {
+    pub async fn forget(&self, entity_type: &str, id: Uuid) -> Result<()> {
         let mut tx = self.inner.store.db().begin_write().await?;
-        store::forget_item(&mut tx, crate::CONTENT, id).await?;
+        store::forget_item(&mut tx, entity_type, id).await?;
         self.invalidate_in(&mut tx, &[ALIASES_TAG, REDIRECTS_TAG, META_TAG])
             .await?;
         tx.commit().await?;
@@ -1072,6 +964,7 @@ impl PathsService {
 #[derive(Debug)]
 struct PathsSchema {
     reserved: Reserved,
+    routed: RoutedTypes,
 }
 
 impl ConfigSchema for PathsSchema {
@@ -1131,6 +1024,10 @@ impl ConfigSchema for PathsSchema {
                         != name
                     {
                         errors.add("", msg!("kernel-paths-other-type"));
+                    }
+                    // Only a type with public pages has patterns (twentieth review L10).
+                    if !self.routed.contains(patterns.entity_type.as_str()) {
+                        errors.add("", msg!("kernel-paths-not-routed"));
                     }
                     if let Some(problem) = changes::pattern_problem(&self.reserved, &patterns) {
                         errors.add("alias", problem);
@@ -1244,16 +1141,210 @@ impl Job for RegenerateAliases {
     const TYPE: &'static str = "paths.regenerate";
 
     fn summary(&self) -> Value {
-        json!({ "subtype": self.subtype })
+        json!({ "entity_type": self.entity_type, "subtype": self.subtype })
     }
 }
 
-/// Whether `entity` is a translation that was never published and has no alias (`current`):
-/// it gets no generated alias yet (fifteenth review F9, F20) — its slug would come from a
-/// title under embargo, and every later title would leave a redirect at the slug before it.
-/// It gets one when it is first published.
-pub(crate) fn awaits_publication(entity: &Entity, current: Option<&store::Alias>) -> bool {
-    entity.is_translation() && !entity.status && current.is_none()
+/// Whether the generated alias of `entity` (a version as stored: an original or a translation)
+/// is held where it is: it is not published — or it is a translation whose item is not
+/// (twenty-second review N3: nobody is shown a translation without its item) — so it gets
+/// none, and one it had (from when it was shown) is not changed (fifteenth review F9, F20;
+/// twentieth review L2) — its slug would come from a title under embargo, claim a path in the
+/// one namespace (a public writer's `-2` would tell that a hidden item holds it), and every
+/// later title would leave a redirect at the slug before it. It gets its alias when it is
+/// published (a translation: when its item is saved published, or it is).
+pub(crate) async fn holds_back(ctx: &AppContext, entity: &Entity) -> Result<bool> {
+    if !entity.status {
+        return Ok(true);
+    }
+    if !entity.is_translation() {
+        return Ok(false);
+    }
+    match ctx.entities.get_raw(entity.item_id()).await {
+        Ok(original) => Ok(!original.status),
+        Err(Error::NotFound(_)) => Ok(true),
+        Err(error) => Err(error),
+    }
+}
+
+/// The versions (id → revision) a generated address was computed from.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Read(BTreeMap<Uuid, Uuid>);
+
+impl Read {
+    /// `entity`, as read now.
+    pub(crate) fn saw(&mut self, entity: &Entity) {
+        self.0.insert(entity.id, entity.revision_id);
+    }
+
+    /// Whether every version read is still the one stored, read in `tx` (after the path write
+    /// lock: no alias is written meanwhile).
+    async fn current_in(&self, tx: &mut Tx) -> Result<bool> {
+        use corlith_db::sea_query::{Expr, ExprTrait, Query};
+        let ids: Vec<Uuid> = self.0.keys().copied().collect();
+        let mut found = 0;
+        for chunk in ids.chunks(500) {
+            let rows: Vec<(Uuid, Uuid)> = tx
+                .fetch_all(
+                    &Query::select()
+                        .columns(["id", "revision_id"])
+                        .from("entities")
+                        .and_where(Expr::col("id").is_in(chunk.iter().copied()))
+                        .to_owned(),
+                )
+                .await?;
+            for (id, revision) in rows {
+                if self.0.get(&id) != Some(&revision) {
+                    return Ok(false);
+                }
+                found += 1;
+            }
+        }
+        Ok(found == ids.len())
+    }
+}
+
+/// The URL prefix of a configured language that `path` (canonical) is at or under, if any: a
+/// request there is read in that language (`/fr/x` is `/x` in French), so no address may start
+/// with it (twentieth review L5). The paths store refuses such an address too, through the
+/// languages' claims; this is the same rule asked of the settings, for a clear refusal first.
+pub(crate) async fn language_prefix(ctx: &AppContext, path: &str) -> Result<Option<String>> {
+    let first = path
+        .trim_start_matches('/')
+        .split('/')
+        .next()
+        .unwrap_or_default();
+    if first.is_empty() {
+        return Ok(None);
+    }
+    let settings = ctx.languages.settings().await?;
+    Ok(settings
+        .languages
+        .iter()
+        .map(|language| settings.prefix_of(language))
+        .find(|prefix| !prefix.is_empty() && *prefix == first)
+        .map(str::to_owned))
+}
+
+/// A stored alias or redirect at or under a language's URL prefix (stored before the language
+/// claimed it): unreachable, because a request there is read in that language.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnderPrefix {
+    /// The language whose prefix it is under.
+    pub language: String,
+    pub path: String,
+    /// The slot it is stored in.
+    pub slot: String,
+    /// The item the alias names; `None` for a redirect.
+    pub item: Option<(String, Uuid)>,
+}
+
+/// Every stored alias and redirect at or under a configured language's URL prefix, at most
+/// [`store::MAX_COLLISIONS`]. Reported by `corlith db check-paths`; nothing is changed.
+pub async fn under_language_prefixes(ctx: &AppContext) -> Result<Vec<UnderPrefix>> {
+    const PAGE: u64 = 200;
+    // As stored (not cached): a check reads what is there now.
+    let settings = crate::language::LanguageService::load(&ctx.config).await?;
+    let limit = store::MAX_COLLISIONS as usize;
+    let mut out = Vec::new();
+    for language in &settings.languages {
+        let prefix = settings.prefix_of(language);
+        if prefix.is_empty() {
+            continue;
+        }
+        let whole = format!("/{prefix}");
+        let under = |path: &str| path == whole || path.starts_with(&format!("{whole}/"));
+        let mut offset = 0;
+        loop {
+            let found = ctx.paths.store().list_aliases(&whole, offset, PAGE).await?;
+            out.extend(
+                found
+                    .items
+                    .iter()
+                    .filter(|alias| under(&alias.path))
+                    .map(|alias| UnderPrefix {
+                        language: language.code.clone(),
+                        path: alias.path.clone(),
+                        slot: alias.language.clone(),
+                        item: Some((alias.entity_type.clone(), alias.entity_id)),
+                    }),
+            );
+            offset += PAGE;
+            if found.items.is_empty() || offset >= found.total || out.len() >= limit {
+                break;
+            }
+        }
+        let mut offset = 0;
+        loop {
+            let found = ctx
+                .paths
+                .store()
+                .list_redirects(&whole, offset, PAGE)
+                .await?;
+            out.extend(
+                found
+                    .items
+                    .iter()
+                    .filter(|redirect| under(&redirect.source))
+                    .map(|redirect| UnderPrefix {
+                        language: language.code.clone(),
+                        path: redirect.source.clone(),
+                        slot: redirect.language.clone(),
+                        item: None,
+                    }),
+            );
+            offset += PAGE;
+            if found.items.is_empty() || offset >= found.total || out.len() >= limit {
+                break;
+            }
+        }
+    }
+    out.truncate(limit);
+    Ok(out)
+}
+
+/// `text` as an alias someone asked for (the item form, the alias editor): cleaned, not empty,
+/// not starting with a reserved prefix nor a language's URL prefix. Errors keyed `field`.
+pub(crate) async fn check_address(ctx: &AppContext, text: &str, field: &str) -> Result<String> {
+    let cleaned = ctx.paths.check_alias(text, field).await?;
+    if let Some(prefix) = language_prefix(ctx, &cleaned).await? {
+        return Err(Error::invalid(
+            field,
+            msg!("paths-alias-language", prefix = prefix),
+        ));
+    }
+    Ok(cleaned)
+}
+
+/// The address of each of `ids` (items of `entity_type`) for a link: its alias, unless that
+/// names a title that may no longer be named publicly ([`sources`]), else its internal path
+/// (`/<prefix>/<id>`) — spelled for a link. Nothing for a type that is not routed.
+pub async fn addresses(
+    ctx: &AppContext,
+    entity_type: &str,
+    ids: &[Uuid],
+) -> Result<HashMap<Uuid, String>> {
+    let Some(routed) = ctx.paths.routed().get(entity_type).copied() else {
+        return Ok(HashMap::new());
+    };
+    let aliases = ctx
+        .paths
+        .store()
+        .aliases_with_sources(entity_type, ids, NO_LANGUAGE)
+        .await?;
+    let mut found = HashMap::new();
+    for id in ids {
+        let path = match aliases.get(id) {
+            Some((path, sources))
+                if sources::shown(ctx, entity_type, *id, NO_LANGUAGE, sources).await? =>
+            {
+                path.clone()
+            }
+            _ => routed.internal_path(*id),
+        };
+        found.insert(*id, corlith_paths::encode(&path));
+    }
+    Ok(found)
 }
 
 #[cfg(test)]
@@ -1270,37 +1361,85 @@ mod tests {
             .collect();
         assert_eq!(restricted, [REDIRECTS_EXTERNAL]);
         assert_eq!(permissions.len(), 4);
-        for hook in [HOOK_ALIAS_GENERATE, HOOK_PATH_RESOLVED, HOOK_MENU_LINKS] {
+        for hook in [
+            hook_alias_generate("term"),
+            hook_path_resolved("term"),
+            hook_menu_links("term"),
+        ] {
             let namespace = hook.split('.').next().expect("namespace");
             assert!(HOOK_NAMESPACES.contains(&namespace), "{hook}");
         }
     }
 
     #[test]
+    fn a_pattern_of_a_type_without_pages_is_refused_on_import() {
+        let schema = PathsSchema {
+            reserved: Reserved::default(),
+            routed: RoutedTypes::new([routed::CONTENT_ROUTE, routed::TERM_ROUTE]).expect("types"),
+        };
+        let document = |entity_type: &str| json!({ "entity_type": entity_type, "subtype": "x", "alias": "{title}" });
+        assert!(
+            schema
+                .validate("paths.pattern.term.x", &document("term"), None)
+                .is_empty()
+        );
+        assert!(
+            !schema
+                .validate("paths.pattern.card.x", &document("card"), None)
+                .is_empty()
+        );
+    }
+
+    #[test]
     fn the_hook_policy_classifies_every_hook_and_reserves_its_namespaces() {
+        use corlith_plugin::capability::Capability;
         use corlith_plugin::hook_policy::{Classification, Data, Effect};
-        let policy = crate::plugins::kernel_hook_policy([PATHS_MODULE]);
-        let plugin = MachineName::new("probe").expect("name");
+        let routed = RoutedTypes::new([routed::CONTENT_ROUTE, routed::TERM_ROUTE]).expect("types");
+        let policy = crate::plugins::kernel_hook_policy([PATHS_MODULE], &routed);
+        let plugin = Identifier::new("probe").expect("name");
         let class = |hook: &str| match policy.classify(&plugin, hook) {
             Classification::Class(class) => Some(class),
             _ => None,
         };
-        let content = Data::Entity(MachineName::new("content").expect("name"));
-        for (hook, effect) in [
-            (HOOK_ALIAS_GENERATE, Effect::Alter),
-            (HOOK_PATH_RESOLVED, Effect::Notify),
-            (HOOK_MENU_LINKS, Effect::Alter),
-        ] {
-            let found = class(hook).expect(hook);
-            assert_eq!(
-                (found.data, found.effect),
-                (content.clone(), effect),
-                "{hook}"
-            );
+        for entity_type in ["content", "term"] {
+            let data = Data::Entity(Identifier::new(entity_type).expect("name"));
+            for (hook, effect) in [
+                (hook_alias_generate(entity_type), Effect::Alter),
+                (hook_path_resolved(entity_type), Effect::Notify),
+                (hook_menu_links(entity_type), Effect::Alter),
+            ] {
+                let found = class(&hook).expect("classified");
+                assert_eq!((found.data, found.effect), (data.clone(), effect), "{hook}");
+            }
         }
+        // The untyped names, and the types without public pages, are never delivered.
+        for hook in [
+            "path_alias.generate",
+            "path.resolved",
+            "menu_link.prepare",
+            "menu_link.card.prepare",
+            "path_alias.card.generate",
+            "menu_link.media.prepare",
+        ] {
+            assert!(class(hook).is_none(), "{hook}");
+        }
+        // A term link reaches only a plugin that may read terms.
+        let content_only = std::collections::BTreeSet::from([Capability::EntityRead(
+            Identifier::new("content").expect("name"),
+        )]);
+        assert!(
+            policy
+                .problem(&plugin, &hook_menu_links("content"), &content_only)
+                .is_none()
+        );
+        assert!(
+            policy
+                .problem(&plugin, &hook_menu_links("term"), &content_only)
+                .is_some()
+        );
         // A plugin named like a namespace cannot claim it as its own.
         for namespace in HOOK_NAMESPACES.into_iter().chain([PATHS_MODULE]) {
-            let named = MachineName::new(namespace).expect("name");
+            let named = Identifier::new(namespace).expect("name");
             assert!(
                 !matches!(
                     policy.classify(&named, &format!("{namespace}.anything")),

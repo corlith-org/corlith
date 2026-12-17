@@ -4,14 +4,14 @@
 //! permission, and the term page's listing restricted in the query.
 
 use corlith_auth::{NewRole, NewUser, Principal, User};
-use corlith_core::{Error, MachineName};
+use corlith_core::{Error, Identifier};
 use corlith_db::Db;
 use corlith_display::document::EffectiveComponent;
 use corlith_display::replies::FormOffer;
 use corlith_entity::{Entity, EntityData, FieldDefinition, NewEntity, RevisionMeta, Subtype};
 use corlith_kernel::governance::{self, Actor};
 use corlith_kernel::terms::{
-    self, MAX_DEPTH, PARENT_FIELD, TreeEntry, WEIGHT_FIELD, create_typed_terms,
+    self, MAX_DEPTH, PARENT_FIELD, POSITION_FIELD, TreeEntry, create_typed_terms,
 };
 use corlith_kernel::{App, AppBuilder, AppContext, EntityEdit};
 use serde_json::{Value, json};
@@ -19,8 +19,8 @@ use uuid::Uuid;
 
 const PASSWORD: &str = "correct horse battery staple";
 
-fn name(value: &str) -> MachineName {
-    MachineName::new(value).expect("machine name")
+fn name(value: &str) -> Identifier {
+    Identifier::new(value).expect("identifier")
 }
 
 async fn app(db: Db) -> App {
@@ -34,7 +34,7 @@ async fn role(ctx: &AppContext, role: &str, permissions: &[&str]) {
         NewRole {
             name: role.to_owned(),
             label: role.to_owned(),
-            weight: 0,
+            position: 0,
             is_admin: false,
         },
     )
@@ -149,7 +149,7 @@ async fn hierarchy_cycles_and_excess_depth_are_refused_on_every_save(db: Db) {
         set.field(PARENT_FIELD).map(|f| f.field_type.as_str()),
         Some("entity_reference")
     );
-    assert!(set.field(WEIGHT_FIELD).is_some());
+    assert!(set.field(POSITION_FIELD).is_some());
     let a = term(ctx, "A", None).await;
     let b = term(ctx, "B", Some(&a)).await;
     let c = term(ctx, "C", Some(&b)).await;
@@ -224,10 +224,10 @@ async fn whole_tree_saves_are_checked_first_and_need_edit_access(db: Db) {
     let b = term(ctx, "B", None).await;
     let c = term(ctx, "C", Some(&b)).await;
     let admin = principal(ctx, Some(&user(ctx, "root", &["administrator"]).await)).await;
-    let entry = |term: &Entity, parent: Option<&Entity>, weight: i64| TreeEntry {
+    let entry = |term: &Entity, parent: Option<&Entity>, position: i64| TreeEntry {
         id: term.id,
         parent: parent.map(|p| p.id),
-        weight,
+        position,
     };
     // A submitted cycle (A under C, B under A, C under B) is refused before anything moves.
     let cycle = [
@@ -254,12 +254,12 @@ async fn whole_tree_saves_are_checked_first_and_need_edit_access(db: Db) {
         vec![TreeEntry {
             id: Uuid::now_v7(),
             parent: None,
-            weight: 0,
+            position: 0,
         }],
         vec![TreeEntry {
             id: a.id,
             parent: Some(Uuid::now_v7()),
-            weight: 0,
+            position: 0,
         }],
     ] {
         assert!(

@@ -3,7 +3,7 @@
 //! (docs/AGENTS.md rule 11).
 
 use corlith_auth::{NewRole, NewUser, Principal, User};
-use corlith_core::{Error, MachineName};
+use corlith_core::{Error, Identifier};
 use corlith_db::Db;
 use corlith_db::sea_query::{Expr, ExprTrait, Query};
 use corlith_entity::{Entity, EntityData, FieldDefinition, Subtype};
@@ -20,8 +20,8 @@ use serde_json::{Value, json};
 
 const PASSWORD: &str = "correct horse battery staple";
 
-fn name(value: &str) -> MachineName {
-    MachineName::new(value).expect("machine name")
+fn name(value: &str) -> Identifier {
+    Identifier::new(value).expect("identifier")
 }
 
 /// Uploads of PNG files, collected at once when unreferenced (grace 0).
@@ -46,7 +46,7 @@ async fn role(ctx: &AppContext, role: &str, permissions: &[&str]) {
         NewRole {
             name: role.to_owned(),
             label: role.to_owned(),
-            weight: 0,
+            position: 0,
             is_admin: false,
         },
     )
@@ -955,7 +955,7 @@ fn generated_secrets() -> Vec<(String, String)> {
     let file = uuid::Uuid::now_v7();
     out.push((
         signature.clone(),
-        format!("GET /files/styles/thumb/{file}?exp=1797360000&sig={signature}"),
+        format!("GET /files/renditions/thumb/{file}?exp=1797360000&sig={signature}"),
     ));
     let password = random_of(BASE64URL, 12);
     out.push((password.clone(), format!(r#"{{"password":"{password}"}}"#)));

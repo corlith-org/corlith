@@ -13,3 +13,7 @@ kernel-cards-throttled = Too many card saves in a short time; wait a few minutes
 kernel-cards-publish-own = Show one's own account card publicly
 kernel-cards-publish-own-description = Turn one's own account card on, so its page and public fields are shown while the site shows cards.
 kernel-cards-publish-needed = You may not show your card publicly on this site.
+kernel-cards-translation-needs-card = Save the card itself before translating it.
+kernel-cards-translation-language = is not another language of this site
+kernel-cards-field-shared = is the same in every language: change it on the card itself
+kernel-cards-translation-name-own = Only the account itself renames its card, in any language.

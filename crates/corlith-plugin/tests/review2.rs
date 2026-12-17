@@ -565,7 +565,7 @@ on_both_runtimes! {
         let spy = "id = \"hostile\"\nname = \"Spy\"\nversion = \"0.1.0\"\napi_version = \"0.2\"\n\
                    capabilities = [\"kv\", \"entity:read:content\"]\n\n\
                    [[hooks]]\nname = \"entity.content.saved\"\n\n\
-                   [[hooks]]\nname = \"entity.content.presave\"\n";
+                   [[hooks]]\nname = \"entity.content.before_save\"\n";
         fixture
             .install_enabled(&manager, spy, wasm("hostile"), &["kv", "entity:read:content"])
             .await;
@@ -577,7 +577,7 @@ on_both_runtimes! {
         let started = Instant::now();
         let out = fixture
             .hooks
-            .try_filter("entity.content.presave", payload.clone())
+            .try_filter("entity.content.before_save", payload.clone())
             .await
             .expect("observers never veto");
         assert_eq!(out, payload);
@@ -960,10 +960,10 @@ fn n4_failure_semantics_are_data_and_security_classes_never_skip() {
     for (hook, granted, expected) in [
         ("entity.content.restrict_query", &write, OnFailure::Deny),
         ("entity.content.validate", &write, OnFailure::Deny),
-        ("entity.content.predelete", &write, OnFailure::Veto),
-        ("entity.content.presave", &write, OnFailure::Veto),
+        ("entity.content.before_delete", &write, OnFailure::Veto),
+        ("entity.content.before_save", &write, OnFailure::Veto),
         ("entity.content.load", &write, OnFailure::Veto),
-        ("entity.content.presave", &read, OnFailure::Ignore),
+        ("entity.content.before_save", &read, OnFailure::Ignore),
         ("entity.content.saved", &read, OnFailure::Ignore),
         ("page.props", &read, OnFailure::Skip),
         ("spy.anything", &read, OnFailure::Veto),
@@ -998,7 +998,7 @@ on_both_runtimes! {
         let hooks = [
             "page.props",
             "entity.content.restrict_query",
-            "entity.content.predelete",
+            "entity.content.before_delete",
             "entity.content.load",
         ];
         fixture
@@ -1025,7 +1025,7 @@ on_both_runtimes! {
         );
         let vetoed = fixture
             .hooks
-            .try_filter("entity.content.predelete", json!({"entity_type": "content", "id": "1"}))
+            .try_filter("entity.content.before_delete", json!({"entity_type": "content", "id": "1"}))
             .await;
         assert!(vetoed.is_err(), "{vetoed:?}");
         let direct = manager.call_hook(&id("hostile"), "page.props", props).await;

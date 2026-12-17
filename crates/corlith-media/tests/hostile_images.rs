@@ -17,7 +17,7 @@ use cap::Cap;
 use common::memory::{self, MIB};
 use common::*;
 use corlith_media::image::{self as pipeline, structure};
-use corlith_media::{Animation, ImageLimits, ImageStyle, Operation, RasterFormat};
+use corlith_media::{Animation, ImageLimits, ImageRendition, Operation, RasterFormat};
 use image::{DynamicImage, ImageFormat, RgbImage};
 
 #[global_allocator]
@@ -276,11 +276,11 @@ fn webp_animation(width: u32, height: u32, frames: u32) -> Vec<u8> {
     out
 }
 
-/// What the child does: the input bytes, its format, the limits, and the style for a
+/// What the child does: the input bytes, its format, the limits, and the rendition for a
 /// derivative (normalisation otherwise).
-fn build(case: &str) -> (Vec<u8>, RasterFormat, ImageLimits, Option<ImageStyle>) {
+fn build(case: &str) -> (Vec<u8>, RasterFormat, ImageLimits, Option<ImageRendition>) {
     use RasterFormat::{Gif, Jpeg, Png, Webp};
-    let name = |n: &str| corlith_core::MachineName::new(n).expect("valid");
+    let name = |n: &str| corlith_core::Identifier::new(n).expect("valid");
     match case {
         "gif_frame_bomb_default_limits" => (gif_frame_bomb(816, 816, 300), Gif, limits(), None),
         "gif_frame_bomb_flattened" => (
@@ -387,7 +387,7 @@ fn build(case: &str) -> (Vec<u8>, RasterFormat, ImageLimits, Option<ImageStyle>)
             encode(&noise(1200, 1200), ImageFormat::Png),
             Png,
             limits(),
-            Some(ImageStyle::new(
+            Some(ImageRendition::new(
                 name("big"),
                 vec![Operation::Resize {
                     width: 1000,
@@ -399,7 +399,7 @@ fn build(case: &str) -> (Vec<u8>, RasterFormat, ImageLimits, Option<ImageStyle>)
             png(4000, 1),
             Png,
             limits(),
-            Some(ImageStyle::new(
+            Some(ImageRendition::new(
                 name("square"),
                 vec![Operation::ScaleAndCrop {
                     width: 1000,
@@ -431,21 +431,24 @@ fn corpus_child() {
         return;
     };
     let dir = tempfile::tempdir().expect("temp dir");
-    let (bytes, format, limits, style) = build(&case);
+    let (bytes, format, limits, rendition) = build(&case);
     let input = dir.path().join("input");
     let output = dir.path().join("output");
     std::fs::write(&input, &bytes).expect("written");
     drop(bytes);
     let base = memory::start(&ALLOCATOR);
-    let result = match &style {
+    let result = match &rendition {
         None => pipeline::inspect(&input, format, &limits)
             .and_then(|_| pipeline::normalize(&input, &output, format, &limits)),
-        Some(style) => pipeline::derive(&input, &output, format, style, &limits),
+        Some(rendition) => pipeline::derive(&input, &output, format, rendition, &limits),
     };
     let peak = memory::peak_since(&ALLOCATOR, base);
     let outcome = match result {
         Ok(info) => {
-            let written = style.as_ref().and_then(|s| s.format).unwrap_or(info.format);
+            let written = rendition
+                .as_ref()
+                .and_then(|s| s.format)
+                .unwrap_or(info.format);
             let count = if written == RasterFormat::Gif {
                 frames(&output, written)
             } else {

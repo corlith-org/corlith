@@ -10,7 +10,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use corlith_core::{Error, MachineName, Result};
+use corlith_core::{Error, Identifier, Result};
 use serde_json::Value;
 
 use crate::capability::HostName;
@@ -101,7 +101,7 @@ impl MemoryHost {
         self.inner.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn record(&self, plugin: &MachineName, operation: &str, detail: &str) {
+    fn record(&self, plugin: &Identifier, operation: &str, detail: &str) {
         self.lock().calls.push(HostCall {
             plugin: plugin.to_string(),
             operation: operation.to_owned(),
@@ -178,14 +178,14 @@ impl MemoryHost {
 
 #[async_trait]
 impl Host for MemoryHost {
-    async fn log(&self, plugin: &MachineName, level: LogLevel, message: &str) {
+    async fn log(&self, plugin: &Identifier, level: LogLevel, message: &str) {
         self.record(plugin, "log", message);
         self.lock()
             .logs
             .push((plugin.to_string(), level, message.to_owned()));
     }
 
-    async fn kv_get(&self, plugin: &MachineName, key: &str) -> Result<Option<String>> {
+    async fn kv_get(&self, plugin: &Identifier, key: &str) -> Result<Option<String>> {
         self.record(plugin, "kv_get", key);
         let delay = self.lock().kv_delay;
         if let Some(delay) = delay {
@@ -194,7 +194,7 @@ impl Host for MemoryHost {
         Ok(self.kv_value(plugin.as_str(), key))
     }
 
-    async fn kv_set(&self, plugin: &MachineName, key: &str, value: &str) -> Result<()> {
+    async fn kv_set(&self, plugin: &Identifier, key: &str, value: &str) -> Result<()> {
         self.record(plugin, "kv_set", key);
         self.lock()
             .kv
@@ -202,7 +202,7 @@ impl Host for MemoryHost {
         Ok(())
     }
 
-    async fn kv_delete(&self, plugin: &MachineName, key: &str) -> Result<()> {
+    async fn kv_delete(&self, plugin: &Identifier, key: &str) -> Result<()> {
         self.record(plugin, "kv_delete", key);
         self.lock().kv.remove(&(plugin.to_string(), key.to_owned()));
         Ok(())
@@ -210,7 +210,7 @@ impl Host for MemoryHost {
 
     async fn kv_list(
         &self,
-        plugin: &MachineName,
+        plugin: &Identifier,
         prefix: &str,
         limit: usize,
     ) -> Result<Vec<String>> {
@@ -227,8 +227,8 @@ impl Host for MemoryHost {
 
     async fn entity_get(
         &self,
-        plugin: &MachineName,
-        entity_type: &MachineName,
+        plugin: &Identifier,
+        entity_type: &Identifier,
         id: &str,
     ) -> Result<Option<Value>> {
         self.record(plugin, "entity_get", entity_type.as_str());
@@ -241,8 +241,8 @@ impl Host for MemoryHost {
 
     async fn entity_query(
         &self,
-        plugin: &MachineName,
-        entity_type: &MachineName,
+        plugin: &Identifier,
+        entity_type: &Identifier,
         _query: Value,
     ) -> Result<Value> {
         self.record(plugin, "entity_query", entity_type.as_str());
@@ -258,8 +258,8 @@ impl Host for MemoryHost {
 
     async fn entity_save(
         &self,
-        plugin: &MachineName,
-        entity_type: &MachineName,
+        plugin: &Identifier,
+        entity_type: &Identifier,
         entity: Value,
     ) -> Result<Value> {
         self.record(plugin, "entity_save", entity_type.as_str());
@@ -276,8 +276,8 @@ impl Host for MemoryHost {
 
     async fn entity_delete(
         &self,
-        plugin: &MachineName,
-        entity_type: &MachineName,
+        plugin: &Identifier,
+        entity_type: &Identifier,
         id: &str,
     ) -> Result<()> {
         self.record(plugin, "entity_delete", entity_type.as_str());
@@ -287,7 +287,7 @@ impl Host for MemoryHost {
         Ok(())
     }
 
-    async fn config_get(&self, plugin: &MachineName, key: &str) -> Result<Option<Value>> {
+    async fn config_get(&self, plugin: &Identifier, key: &str) -> Result<Option<Value>> {
         self.record(plugin, "config_get", key);
         Ok(self
             .lock()
@@ -306,7 +306,7 @@ impl Host for MemoryHost {
 
     async fn http_fetch(
         &self,
-        plugin: &MachineName,
+        plugin: &Identifier,
         request: OutboundRequest,
     ) -> Result<OutboundResponse> {
         self.record(plugin, "http_fetch", &request.url);

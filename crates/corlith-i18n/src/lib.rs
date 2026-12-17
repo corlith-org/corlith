@@ -172,6 +172,15 @@ pub fn current() -> Messages {
         .unwrap_or_else(|_| english().clone())
 }
 
+/// The language of the request this task serves (the code of its [`current`] messages), or
+/// `None` outside a request: what work queued for later records to be done in that language
+/// (account mail composed by a background job).
+pub fn current_language() -> Option<String> {
+    CURRENT
+        .try_with(|messages| messages.language().to_owned())
+        .ok()
+}
+
 /// Run `work` with `messages` as the [`current`] messages.
 pub async fn within<F: std::future::Future>(messages: Messages, work: F) -> F::Output {
     CURRENT.scope(messages, work).await

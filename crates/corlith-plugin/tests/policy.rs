@@ -5,19 +5,19 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use corlith_core::MachineName;
+use corlith_core::Identifier;
 use corlith_entity::{EntityHook, FieldHook, KvLimits, SubtypeHook};
 use corlith_plugin::hook_policy::{Classification, Data, HookPolicy};
 use corlith_plugin::manifest::{KV_NAMESPACE_PREFIX, MAX_ID_LEN, kv_namespace};
 use corlith_plugin::{Capability, Limits};
 use proptest::prelude::*;
 
-fn name(text: &str) -> MachineName {
-    MachineName::new(text).expect("machine name")
+fn name(text: &str) -> Identifier {
+    Identifier::new(text).expect("identifier")
 }
 
 /// Every name the entity crate builds, with whether it names the entity type.
-fn entity_crate_hooks(t: &MachineName, b: &MachineName, f: &MachineName) -> Vec<(String, bool)> {
+fn entity_crate_hooks(t: &Identifier, b: &Identifier, f: &Identifier) -> Vec<(String, bool)> {
     let mut names = Vec::new();
     for hook in EntityHook::ALL {
         let [broad, by_type, by_subtype] = hook.scoped(t, b);
@@ -37,7 +37,7 @@ fn entity_crate_hooks(t: &MachineName, b: &MachineName, f: &MachineName) -> Vec<
     }
     names.extend(
         [
-            corlith_entity::HOOK_PRESAVE,
+            corlith_entity::HOOK_BEFORE_SAVE,
             corlith_entity::HOOK_SAVED,
             corlith_entity::HOOK_DELETED,
         ]
@@ -108,7 +108,7 @@ proptest! {
         match kv_namespace(&id) {
             Ok(namespace) => {
                 prop_assert!(id.as_str().len() <= MAX_ID_LEN);
-                prop_assert!(namespace.as_str().len() <= MachineName::MAX_LEN);
+                prop_assert!(namespace.as_str().len() <= Identifier::MAX_LEN);
                 prop_assert_eq!(
                     namespace.as_str().strip_prefix(KV_NAMESPACE_PREFIX),
                     Some(id.as_str())
@@ -137,7 +137,7 @@ fn the_longest_ids_still_have_a_namespace() {
     let longest = "a".repeat(MAX_ID_LEN);
     assert_eq!(
         kv_namespace(&name(&longest)).expect("fits").as_str().len(),
-        MachineName::MAX_LEN
+        Identifier::MAX_LEN
     );
     assert!(kv_namespace(&name(&format!("{longest}a"))).is_err());
     let ids: BTreeSet<String> = ["a", "a_b", "ab", "a_"].map(str::to_owned).into();

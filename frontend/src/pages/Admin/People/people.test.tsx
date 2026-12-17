@@ -167,7 +167,7 @@ describe("Admin/People/RoleForm two-step requirement", () => {
   it("sends the requirement when it is ticked", async () => {
     const visits = spyVisits();
     renderPage(RoleForm, {
-      role: { name: "editor", label: "Editor", weight: 0, is_admin: false, locked: false, two_step_required: false },
+      role: { name: "editor", label: "Editor", position: 0, is_admin: false, locked: false, two_step_required: false },
       can_set_admin: true,
     });
     const box = screen.getByRole("checkbox", { name: "Require two-step sign-in" });
@@ -175,20 +175,20 @@ describe("Admin/People/RoleForm two-step requirement", () => {
     expect(box).toHaveAccessibleDescription(/Members must sign in with an authenticator app as well as their password/);
     await userEvent.click(box);
     await userEvent.click(screen.getByRole("button", { name: "Save role" }));
-    expect(visit(visits).data).toEqual({ label: "Editor", weight: 0, is_admin: false, two_step_required: true });
+    expect(visit(visits).data).toEqual({ label: "Editor", position: 0, is_admin: false, two_step_required: true });
   });
 
   it("is off, disabled and left out for the anonymous role", async () => {
     const visits = spyVisits();
     renderPage(RoleForm, {
-      role: { name: "anonymous", label: "Anonymous", weight: 0, is_admin: false, locked: true, two_step_required: false },
+      role: { name: "anonymous", label: "Anonymous", position: 0, is_admin: false, locked: true, two_step_required: false },
       can_set_admin: true,
     });
     const box = screen.getByRole("checkbox", { name: "Require two-step sign-in" });
     expect(box).toBeDisabled();
     expect(box).not.toBeChecked();
     await userEvent.click(screen.getByRole("button", { name: "Save role" }));
-    expect(visit(visits).data).toEqual({ label: "Anonymous", weight: 0, is_admin: false });
+    expect(visit(visits).data).toEqual({ label: "Anonymous", position: 0, is_admin: false });
   });
 
   it("shows an error from the server", () => {
@@ -299,9 +299,9 @@ describe("Admin/People/Permissions", () => {
 
 describe("Admin/People/Roles", () => {
   const roles: RoleRow[] = [
-    { name: "anonymous", label: "Anonymous", weight: 0, is_admin: false, locked: true, two_step_required: false },
-    { name: "editor", label: "Editor", weight: 5, is_admin: false, locked: false, two_step_required: true },
-    { name: "administrator", label: "Administrator", weight: 10, is_admin: true, locked: true, two_step_required: false },
+    { name: "anonymous", label: "Anonymous", position: 0, is_admin: false, locked: true, two_step_required: false },
+    { name: "editor", label: "Editor", position: 5, is_admin: false, locked: false, two_step_required: true },
+    { name: "administrator", label: "Administrator", position: 10, is_admin: true, locked: true, two_step_required: false },
   ];
 
   it("lists roles, protects the built-in ones and deletes others after confirmation", async () => {
@@ -334,62 +334,62 @@ describe("Admin/People/Roles", () => {
 });
 
 describe("Admin/People/RoleForm", () => {
-  it("creates a role, deriving the machine name from the label", async () => {
+  it("creates a role, deriving the key from the label", async () => {
     const visits = spyVisits();
     renderPage(RoleForm, { role: null, can_set_admin: true }, { errors: { name: "is already in use" } });
     expect(document.title).toBe("Add role");
     await userEvent.type(screen.getByRole("textbox", { name: /Label/ }), "Site Editor");
-    const name = screen.getByRole("textbox", { name: /Machine name/ });
+    const name = screen.getByRole("textbox", { name: /^Key/ });
     expect(name).toHaveValue("site_editor");
     expect(name).toHaveAccessibleDescription(/is already in use/);
-    fireEvent.change(screen.getByRole("spinbutton", { name: /Weight/ }), { target: { value: "3" } });
+    fireEvent.change(screen.getByRole("spinbutton", { name: /Position/ }), { target: { value: "3" } });
     await userEvent.click(screen.getByRole("checkbox", { name: "Administrator role" }));
     await userEvent.click(screen.getByRole("button", { name: "Save role" }));
     expect(visit(visits)).toMatchObject({
       url: "/admin/people/roles",
       method: "post",
-      data: { name: "site_editor", label: "Site Editor", weight: 3, is_admin: true, two_step_required: false },
+      data: { name: "site_editor", label: "Site Editor", position: 3, is_admin: true, two_step_required: false },
     });
   });
 
-  it("keeps a hand-edited machine name and treats an empty weight as 0", async () => {
+  it("keeps a hand-edited key and treats an empty position as 0", async () => {
     const visits = spyVisits();
     renderPage(RoleForm, { role: null, can_set_admin: false });
-    const name = screen.getByRole("textbox", { name: /Machine name/ });
+    const name = screen.getByRole("textbox", { name: /^Key/ });
     fireEvent.change(name, { target: { value: "custom" } });
     await userEvent.type(screen.getByRole("textbox", { name: /Label/ }), "Other");
     expect(name).toHaveValue("custom");
-    fireEvent.change(screen.getByRole("spinbutton", { name: /Weight/ }), { target: { value: "" } });
+    fireEvent.change(screen.getByRole("spinbutton", { name: /Position/ }), { target: { value: "" } });
     const admin = screen.getByRole("checkbox", { name: "Administrator role" });
     expect(admin).toBeDisabled();
     expect(admin).toHaveAccessibleDescription("Only administrators can change this.");
     await userEvent.click(screen.getByRole("button", { name: "Save role" }));
-    expect(visit(visits).data).toEqual({ name: "custom", label: "Other", weight: 0, is_admin: false, two_step_required: false });
+    expect(visit(visits).data).toEqual({ name: "custom", label: "Other", position: 0, is_admin: false, two_step_required: false });
   });
 
-  it("edits a built-in role without its machine name or administrator flag", async () => {
+  it("edits a built-in role without its key or administrator flag", async () => {
     const visits = spyVisits();
     renderPage(RoleForm, {
-      role: { name: "administrator", label: "Administrator", weight: 10, is_admin: true, locked: true, two_step_required: false },
+      role: { name: "administrator", label: "Administrator", position: 10, is_admin: true, locked: true, two_step_required: false },
       can_set_admin: true,
     });
     expect(document.title).toBe("Edit role Administrator");
-    expect(screen.getByRole("textbox", { name: /Machine name/ })).toHaveAttribute("readonly");
+    expect(screen.getByRole("textbox", { name: /^Key/ })).toHaveAttribute("readonly");
     const admin = screen.getByRole("checkbox", { name: "Administrator role" });
     expect(admin).toBeDisabled();
     expect(admin).toHaveAccessibleDescription("Built-in roles keep their administrator setting.");
     const label = screen.getByRole("textbox", { name: /Label/ });
     await userEvent.clear(label);
     await userEvent.type(label, "Admins");
-    expect(screen.getByRole("textbox", { name: /Machine name/ })).toHaveValue("administrator");
+    expect(screen.getByRole("textbox", { name: /^Key/ })).toHaveValue("administrator");
     await userEvent.click(screen.getByRole("button", { name: "Save role" }));
     const sent = visit(visits);
     expect(sent).toMatchObject({ url: "/admin/people/roles/administrator", method: "put" });
-    expect(sent.data).toEqual({ label: "Admins", weight: 10, is_admin: true, two_step_required: false });
+    expect(sent.data).toEqual({ label: "Admins", position: 10, is_admin: true, two_step_required: false });
   });
 
   it("describes the administrator flag for administrators", () => {
-    renderPage(RoleForm, { role: { name: "editor", label: "Editor", weight: 0, is_admin: false, locked: false, two_step_required: false }, can_set_admin: true });
+    renderPage(RoleForm, { role: { name: "editor", label: "Editor", position: 0, is_admin: false, locked: false, two_step_required: false }, can_set_admin: true });
     expect(screen.getByRole("checkbox", { name: "Administrator role" })).toHaveAccessibleDescription(
       "Holds every permission, including restricted ones.",
     );

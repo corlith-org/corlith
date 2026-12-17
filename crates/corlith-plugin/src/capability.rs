@@ -9,7 +9,7 @@ use std::fmt;
 use std::net::IpAddr;
 use std::str::FromStr;
 
-use corlith_core::{Error, MachineName, Result, Text, msg};
+use corlith_core::{Error, Identifier, Result, Text, msg};
 use serde::{Deserialize, Serialize};
 
 /// One grantable permission for a plugin to use a host service.
@@ -21,9 +21,9 @@ pub enum Capability {
     /// `kv`: the plugin's own key/value namespace.
     Kv,
     /// `entity:read:<type>`
-    EntityRead(MachineName),
+    EntityRead(Identifier),
     /// `entity:write:<type>`
-    EntityWrite(MachineName),
+    EntityWrite(Identifier),
     /// `config:read`: the plugin's own configuration subtree.
     ConfigRead,
     /// `http:fetch:<host>`: outbound HTTPS to exactly this host name.
@@ -101,8 +101,8 @@ impl FromStr for Capability {
             (Some("config"), Some("read"), None) => Self::ConfigRead,
             (Some("visitor"), Some("read"), None) => Self::VisitorRead,
             (Some("entity"), Some(access @ ("read" | "write")), Some(entity_type)) => {
-                let entity_type = MachineName::new(entity_type)
-                    .map_err(|_| invalid("the entity type must be a machine name"))?;
+                let entity_type = Identifier::new(entity_type)
+                    .map_err(|_| invalid("the entity type must be a key"))?;
                 // Account cards and any other closed type: only their own module reaches
                 // them, never a plugin (eighteenth review J1).
                 if corlith_core::is_closed_entity_type(entity_type.as_str()) {

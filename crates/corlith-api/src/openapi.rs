@@ -5,7 +5,7 @@
 use serde_json::{Map, Value, json};
 
 use crate::error::Code;
-use crate::operations::{OPERATIONS, Operation, errors_of};
+use crate::operations::{COMMON_PARAMS, OPERATIONS, Operation, errors_of};
 
 fn reference(schema: &str) -> Value {
     json!({ "$ref": format!("#/components/schemas/{schema}") })
@@ -164,9 +164,10 @@ pub fn schemas() -> Map<String, Value> {
                     "name": string(),
                     "public": { "type": "boolean" },
                     "url": nullable(string()),
+                    "language": { "type": "string", "description": "The language of the card's values shown (its translation's, or the card's own)." },
                     "fields": { "type": "object" },
                 }),
-                &["id", "name", "public", "url", "fields"],
+                &["id", "name", "public", "url", "language", "fields"],
             ),
         ),
         (
@@ -271,6 +272,15 @@ pub fn schemas() -> Map<String, Value> {
                     "owner": nullable(string()),
                     "created_at": time(),
                     "updated_at": time(),
+                    "language": { "type": "string", "description": "The language of the version shown: the request's when the caller may view the item's translation into it, else a fallback's, else the item's own." },
+                    "languages": { "type": "array", "items": string(), "description": "The languages the caller may read the item in: its own and those of the translations the caller may view." },
+                    "translation": {
+                        "description": "The translation shown, when the version shown is one: its revision (what `If-Match` of the translation names). `revision` stays the item's.",
+                        "anyOf": [
+                            { "type": "null" },
+                            object(json!({ "language": string(), "revision": uuid() }), &["language", "revision"]),
+                        ],
+                    },
                     "stage": reference("ItemStage"),
                     "fields": {
                         "type": "object",
@@ -285,7 +295,109 @@ pub fn schemas() -> Map<String, Value> {
                         },
                     },
                 }),
-                &["id", "type", "revision", "editable"],
+                &[
+                    "id",
+                    "type",
+                    "revision",
+                    "editable",
+                    "language",
+                    "languages",
+                    "translation",
+                ],
+            ),
+        ),
+        (
+            "TranslationSummary",
+            object(
+                json!({
+                    "language": string(),
+                    "name": string(),
+                    "published": { "type": "boolean" },
+                    "outdated": { "type": "boolean", "description": "The item's title or per-language values changed since the translation was last saved." },
+                    "source_language": nullable(string()),
+                    "revision": uuid(),
+                    "editable": { "type": "boolean" },
+                    "updated_at": time(),
+                }),
+                &[
+                    "language",
+                    "name",
+                    "published",
+                    "outdated",
+                    "source_language",
+                    "revision",
+                    "editable",
+                    "updated_at",
+                ],
+            ),
+        ),
+        (
+            "TranslationList",
+            object(
+                json!({
+                    "item": uuid(),
+                    "language": { "type": "string", "description": "The item's own language." },
+                    "items": { "type": "array", "items": reference("TranslationSummary") },
+                }),
+                &["item", "language", "items"],
+            ),
+        ),
+        (
+            "Translation",
+            object(
+                json!({
+                    "id": { "type": "string", "format": "uuid", "description": "The translation's own id (not the item's)." },
+                    "item": uuid(),
+                    "type": string(),
+                    "language": string(),
+                    "source_language": nullable(string()),
+                    "outdated": { "type": "boolean" },
+                    "revision": uuid(),
+                    "editable": { "type": "boolean" },
+                    "title": string(),
+                    "published": { "type": "boolean" },
+                    "created_at": time(),
+                    "updated_at": time(),
+                    "stage": reference("ItemStage"),
+                    "fields": { "type": "object", "description": "The translation's per-language values the caller may see (as Item fields)." },
+                }),
+                &[
+                    "id",
+                    "item",
+                    "type",
+                    "language",
+                    "source_language",
+                    "outdated",
+                    "revision",
+                    "editable",
+                    "title",
+                    "published",
+                    "created_at",
+                    "updated_at",
+                    "fields",
+                ],
+            ),
+        ),
+        (
+            "TranslationResult",
+            object(
+                json!({ "translation": reference("Translation") }),
+                &["translation"],
+            ),
+        ),
+        (
+            "TranslationChanges",
+            object(
+                json!({
+                    "title": { "type": "string", "description": "Required when the translation is added." },
+                    "published": { "type": "boolean", "description": "Only an editor of the item publishes a translation of an unpublished item; with review stages only its current value is accepted: use `move`." },
+                    "fields": { "type": "object", "description": "Per-language fields to set; null empties one; a shared field is refused." },
+                    "source_language": { "type": "string", "description": "When added: the language it is translated from (the item's own by default, or one the item has a translation in)." },
+                    "keep_outdated": { "type": "boolean", "default": false, "description": "Keep it marked outdated after this change." },
+                    "move": { "type": "string", "description": "A move to make with a change (content types with review stages)." },
+                    "note": string(),
+                }),
+                &[],
             ),
         ),
         (
@@ -405,7 +517,7 @@ pub fn schemas() -> Map<String, Value> {
                     "id": { "type": "string", "format": "uuid", "description": "The item." },
                     "entity_type": string(),
                     "subtype": string(),
-                    "langcode": string(),
+                    "language": string(),
                     "title": { "type": "array", "items": reference("SearchSegment") },
                     "snippet": { "type": "array", "items": reference("SearchSegment") },
                     "href": string(),
@@ -414,7 +526,7 @@ pub fn schemas() -> Map<String, Value> {
                     "id",
                     "entity_type",
                     "subtype",
-                    "langcode",
+                    "language",
                     "title",
                     "snippet",
                     "href",
@@ -523,7 +635,7 @@ pub fn schemas() -> Map<String, Value> {
                     "visibility": { "type": "string", "enum": ["public", "private"] },
                     "image": { "type": "boolean" },
                     "url": string(),
-                    "styles": { "type": "object", "additionalProperties": string() },
+                    "renditions": { "type": "object", "additionalProperties": string() },
                     "created_at": time(),
                 }),
                 &[
@@ -536,7 +648,7 @@ pub fn schemas() -> Map<String, Value> {
                     "visibility",
                     "image",
                     "url",
-                    "styles",
+                    "renditions",
                     "created_at",
                 ],
             ),
@@ -585,9 +697,11 @@ pub fn schemas() -> Map<String, Value> {
                             "kind": { "const": "item" },
                             "path": string(),
                             "item": uuid(),
+                            "entity_type": { "type": "string", "enum": ["content", "term"] },
                             "type": string(),
+                            "language": { "type": "string", "description": "The language of the version a visit shows." },
                         }),
-                        &["kind", "path", "item", "type"],
+                        &["kind", "path", "item", "entity_type", "type", "language"],
                     ),
                     object(
                         json!({
@@ -625,7 +739,15 @@ fn parameter(param: &crate::operations::Param) -> Value {
 fn operation(operation: &Operation) -> Value {
     let mut responses = Map::new();
     let (status, body) = operation.success;
-    let mut success = json!({ "description": "Success." });
+    let mut success = json!({
+        "description": "Success.",
+        "headers": {
+            "Content-Language": {
+                "description": "The language the response is written in.",
+                "schema": string(),
+            },
+        },
+    });
     if let Some(schema) = body {
         success["content"] = json!({ "application/json": { "schema": reference(schema) } });
     } else if status == 200 {
@@ -652,7 +774,12 @@ fn operation(operation: &Operation) -> Value {
         "operationId": operation.id.name(),
         "summary": operation.summary,
         "description": operation.description,
-        "parameters": operation.params.iter().map(parameter).collect::<Vec<_>>(),
+        "parameters": operation
+            .params
+            .iter()
+            .chain(COMMON_PARAMS.iter())
+            .map(parameter)
+            .collect::<Vec<_>>(),
         "responses": responses,
     });
     if operation.needs_account {
@@ -755,6 +882,18 @@ mod tests {
         assert!(missing.is_empty(), "undefined schemas: {missing:?}");
         let unused: Vec<&String> = defined.difference(&used).collect();
         assert!(unused.is_empty(), "unused schemas: {unused:?}");
+        // Every operation takes the language.
+        for item in doc["paths"].as_object().expect("paths").values() {
+            for op in item.as_object().expect("item").values() {
+                let names: Vec<&str> = op["parameters"]
+                    .as_array()
+                    .expect("parameters")
+                    .iter()
+                    .filter_map(|param| param["name"].as_str())
+                    .collect();
+                assert!(names.contains(&"language") && names.contains(&"Accept-Language"));
+            }
+        }
         // Every error code is in the error schema.
         let codes = &doc["components"]["schemas"]["Error"]["properties"]["error"]["properties"]["code"]
             ["enum"];

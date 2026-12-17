@@ -11,9 +11,10 @@ use corlith_core::msg;
 use crate::error::{ApiError, Code};
 
 /// Methods a cross-origin request may use.
-pub const ALLOW_METHODS: &str = "GET, POST, PATCH, DELETE";
+pub const ALLOW_METHODS: &str = "GET, POST, PUT, PATCH, DELETE";
 /// Request headers a cross-origin request may send.
-pub const ALLOW_HEADERS: &str = "authorization, content-type, if-match, idempotency-key";
+pub const ALLOW_HEADERS: &str =
+    "authorization, content-type, if-match, idempotency-key, accept-language";
 /// Response headers a cross-origin page may read.
 pub const EXPOSE_HEADERS: &str = "etag, location, retry-after, x-request-id";
 /// How long a browser may keep a preflight answer (seconds).

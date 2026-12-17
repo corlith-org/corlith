@@ -4,25 +4,25 @@
 
 use std::collections::BTreeSet;
 
-use corlith_core::MachineName;
+use corlith_core::Identifier;
 use corlith_db::{Backend, Db, Timestamp};
 use corlith_search::document::Source;
 use corlith_search::index::{self, Candidates, NativeIndex, Scope, SearchIndex, TermIndex};
 use corlith_search::{Document, SCHEMA, Terms};
 use uuid::Uuid;
 
-fn name(value: &str) -> MachineName {
-    MachineName::new(value).expect("name")
+fn name(value: &str) -> Identifier {
+    Identifier::new(value).expect("name")
 }
 
-fn document(id: Uuid, subtype: &str, langcode: &str, title: &str, body: &str) -> Document {
+fn document(id: Uuid, subtype: &str, language: &str, title: &str, body: &str) -> Document {
     Document::new(
         Source {
             entity_id: id,
             item_id: id,
             entity_type: name("content"),
             subtype: name(subtype),
-            langcode: langcode.to_owned(),
+            language: language.to_owned(),
             revision_id: id,
             source_revision: None,
             fields: vec![name("body")],
@@ -36,7 +36,7 @@ async fn proposed(
     db: &Db,
     index: &dyn SearchIndex,
     query: &str,
-    langcodes: Option<&[String]>,
+    languages: Option<&[String]>,
     open: &[&str],
     title_only: &[&str],
 ) -> BTreeSet<Uuid> {
@@ -44,7 +44,7 @@ async fn proposed(
     let title_only: Vec<String> = title_only.iter().map(|s| (*s).to_owned()).collect();
     let scope = Scope {
         entity_type: "content",
-        langcodes,
+        languages,
         open: &open,
         title_only: &title_only,
     };

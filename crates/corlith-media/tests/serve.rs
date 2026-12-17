@@ -9,11 +9,11 @@ use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use chrono::TimeDelta;
 use common::*;
 use corlith_cache::Clock;
-use corlith_core::{Error, MachineName};
+use corlith_core::{Error, Identifier};
 use corlith_db::Db;
 use corlith_media::{
-    Derivatives, FileServer, ImageStyle, Operation, RasterFormat, ServeOptions, Signature, Storage,
-    UploadPolicy, UrlSigner, Visibility,
+    Derivatives, FileServer, ImageRendition, Operation, RasterFormat, ServeOptions, Signature,
+    Storage, UploadPolicy, UrlSigner, Visibility,
 };
 use uuid::Uuid;
 
@@ -294,10 +294,10 @@ async fn non_inline_types_download_and_private_files_need_a_signature(db: Db) {
     assert_eq!(get(&response, header::CACHE_CONTROL), "private, no-store");
 }
 
-fn styles() -> Vec<ImageStyle> {
-    let name = |n: &str| MachineName::new(n).expect("valid");
+fn renditions() -> Vec<ImageRendition> {
+    let name = |n: &str| Identifier::new(n).expect("valid");
     vec![
-        ImageStyle::new(
+        ImageRendition::new(
             name("thumb"),
             vec![Operation::ScaleAndCrop {
                 width: 10,
@@ -305,7 +305,7 @@ fn styles() -> Vec<ImageStyle> {
             }],
         )
         .with_format(RasterFormat::Webp),
-        ImageStyle::new(
+        ImageRendition::new(
             name("wide"),
             vec![
                 Operation::Scale {
@@ -320,7 +320,7 @@ fn styles() -> Vec<ImageStyle> {
                 },
             ],
         ),
-        ImageStyle::new(
+        ImageRendition::new(
             name("exact"),
             vec![Operation::Resize {
                 width: 7,
@@ -328,7 +328,7 @@ fn styles() -> Vec<ImageStyle> {
             }],
         )
         .with_format(RasterFormat::Jpeg),
-        ImageStyle::new(
+        ImageRendition::new(
             name("tl"),
             vec![
                 Operation::Crop {
@@ -349,7 +349,7 @@ fn styles() -> Vec<ImageStyle> {
             ],
         )
         .with_format(RasterFormat::Gif),
-        ImageStyle::new(
+        ImageRendition::new(
             name("big"),
             vec![Operation::Scale {
                 width: Some(400),
@@ -367,7 +367,7 @@ async fn derivatives_need_a_signed_url_and_are_generated_once(db: Db) {
     let server = server(&env);
     let signer = UrlSigner::new(&KEY).expect("key");
     let derivatives =
-        Derivatives::new(env.media.clone(), styles(), signer.clone()).expect("styles");
+        Derivatives::new(env.media.clone(), renditions(), signer.clone()).expect("renditions");
     let image = env
         .media
         .upload(
@@ -379,9 +379,9 @@ async fn derivatives_need_a_signed_url_and_are_generated_once(db: Db) {
         .expect("stored")
         .file;
     let url = derivatives
-        .url("/files/styles/", "thumb", &image, None)
+        .url("/files/renditions/", "thumb", &image, None)
         .expect("signed");
-    assert!(url.starts_with(&format!("/files/styles/thumb/{}?sig=", image.id)));
+    assert!(url.starts_with(&format!("/files/renditions/thumb/{}?sig=", image.id)));
     let query = url.split_once('?').expect("query").1;
 
     let response = server
@@ -401,9 +401,9 @@ async fn derivatives_need_a_signed_url_and_are_generated_once(db: Db) {
     let decoded = image::load_from_memory(&bytes).expect("decodes");
     assert_eq!((decoded.width(), decoded.height()), (10, 10));
 
-    // Tampering: another style, another file, a changed signature, no signature, an
-    // unknown style.
-    let wrong_style = server
+    // Tampering: another rendition, another file, a changed signature, no signature, an
+    // unknown rendition.
+    let wrong_rendition = server
         .serve_derivative(
             &derivatives,
             "wide",
@@ -413,7 +413,7 @@ async fn derivatives_need_a_signed_url_and_are_generated_once(db: Db) {
             Some(query),
         )
         .await;
-    assert!(matches!(wrong_style, Err(Error::AccessDenied(_))));
+    assert!(matches!(wrong_rendition, Err(Error::AccessDenied(_))));
     let wrong_file = server
         .serve_derivative(
             &derivatives,
@@ -497,15 +497,15 @@ async fn derivatives_need_a_signed_url_and_are_generated_once(db: Db) {
     let decoded = image::load_from_memory(&stored).expect("decodes");
     assert_eq!((decoded.width(), decoded.height()), (20, 5));
     assert_eq!(wide.mime, "image/png", "the source format by default");
-    for (style, size) in [("exact", (7, 3)), ("tl", (3, 3)), ("big", (400, 300))] {
+    for (rendition, size) in [("exact", (7, 3)), ("tl", (3, 3)), ("big", (400, 300))] {
         let record = derivatives
-            .generate(style, &image)
+            .generate(rendition, &image)
             .await
             .expect("generated");
         let decoded =
             image::load_from_memory(&read_all(env.local.as_ref(), &record.storage_key).await)
                 .expect("decodes");
-        assert_eq!((decoded.width(), decoded.height()), size, "{style}");
+        assert_eq!((decoded.width(), decoded.height()), size, "{rendition}");
     }
     // A derivative whose bytes vanished is rendered again.
     env.local.delete(&wide.storage_key).await.expect("deleted");
@@ -528,12 +528,12 @@ async fn derivatives_need_a_signed_url_and_are_generated_once(db: Db) {
 async fn derivative_rules_for_private_and_non_image_files(db: Db) {
     let env = env(db).await;
     let signer = UrlSigner::new(&KEY).expect("key");
-    let derivatives = Derivatives::new(env.media.clone(), styles(), signer.clone())
-        .expect("styles")
+    let derivatives = Derivatives::new(env.media.clone(), renditions(), signer.clone())
+        .expect("renditions")
         .with_wait(Duration::from_secs(5))
         .with_limits(corlith_media::ImageLimits::default());
-    assert!(derivatives.style("thumb").is_some());
-    assert!(derivatives.style("nope").is_none());
+    assert!(derivatives.rendition("thumb").is_some());
+    assert!(derivatives.rendition("nope").is_none());
     let text = env
         .media
         .upload(
@@ -590,12 +590,12 @@ async fn derivative_rules_for_private_and_non_image_files(db: Db) {
             .is_err(),
         "expired"
     );
-    // Duplicate or invalid styles are refused.
-    let mut twice = styles();
-    twice.push(styles().remove(0));
+    // Duplicate or invalid renditions are refused.
+    let mut twice = renditions();
+    twice.push(renditions().remove(0));
     assert!(Derivatives::new(env.media.clone(), twice, signer.clone()).is_err());
-    let invalid = vec![ImageStyle::new(
-        MachineName::new("x").expect("valid"),
+    let invalid = vec![ImageRendition::new(
+        Identifier::new("x").expect("valid"),
         Vec::new(),
     )];
     assert!(Derivatives::new(env.media.clone(), invalid, signer).is_err());
@@ -603,7 +603,7 @@ async fn derivative_rules_for_private_and_non_image_files(db: Db) {
 
 fn derivatives_digest(derivatives: &Derivatives) -> String {
     derivatives
-        .style("thumb")
+        .rendition("thumb")
         .expect("defined")
         .digest()
         .expect("digest")

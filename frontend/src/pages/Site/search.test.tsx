@@ -16,7 +16,7 @@ function result(overrides: Partial<SearchResult> = {}): SearchResult {
     id: "0190a000-0000-7000-8000-0000000000a1",
     entity_type: "content",
     subtype: "article",
-    langcode: "en",
+    language: "en",
     title: [{ text: "Garden", mark: true }, { text: " tools" }],
     snippet: [{ text: "… spades for the " }, { text: "garden", mark: true }, { text: " …" }],
     href: "/garden-tools",

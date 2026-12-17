@@ -20,7 +20,7 @@ use std::fmt::Debug;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use corlith_core::{Error, MachineName, Result};
+use corlith_core::{Error, Identifier, Result};
 use corlith_db::sea_query::{
     Expr, ExprTrait, JoinType, Order, Query, SelectStatement, UpdateStatement,
 };
@@ -62,8 +62,8 @@ pub trait EntityTransaction: Send {
     /// Share-lock the stored document of a subtype and return it (`None` if absent).
     async fn lock_subtype(
         &mut self,
-        entity_type: &MachineName,
-        subtype: &MachineName,
+        entity_type: &Identifier,
+        subtype: &Identifier,
     ) -> Result<Option<Value>>;
     /// Share-lock those of `ids` that exist and return their kinds.
     async fn lock_targets(&mut self, ids: &[Uuid]) -> Result<BTreeMap<Uuid, EntityKind>>;
@@ -409,8 +409,8 @@ impl DbEntityTransaction {
 impl EntityTransaction for DbEntityTransaction {
     async fn lock_subtype(
         &mut self,
-        entity_type: &MachineName,
-        subtype: &MachineName,
+        entity_type: &Identifier,
+        subtype: &Identifier,
     ) -> Result<Option<Value>> {
         let statement =
             crate::config::select_one(&crate::Subtype::config_name(entity_type, subtype))

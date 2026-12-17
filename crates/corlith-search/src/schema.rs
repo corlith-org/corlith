@@ -32,7 +32,7 @@ const DOCUMENTS_TABLE: Table = Table::new(DOCUMENTS)
         Column::new("item_id", Type::Uuid),
         Column::new("entity_type", text(64)),
         Column::new("subtype", text(64)),
-        Column::new("langcode", text(12)),
+        Column::new("language", text(12)),
         Column::new("revision_id", Type::Uuid),
         Column::new("source_revision", Type::Uuid).nullable(),
         Column::new("fields", text(1024)),
@@ -63,7 +63,7 @@ pub const SCHEMA: &[Migration] = &[Migration::new(
         Step::CreateIndex(Index::new(
             "search_documents_scope_idx",
             DOCUMENTS,
-            &["entity_type", "langcode", "subtype"],
+            &["entity_type", "language", "subtype"],
         )),
         Step::CreateIndex(Index::new(
             "search_documents_item_idx",

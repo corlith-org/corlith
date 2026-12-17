@@ -32,7 +32,7 @@ use std::sync::{Arc, Mutex};
 
 use corlith_cache::{CacheBin, Computed};
 use corlith_core::{
-    Error, HookBus, MachineName, Permission, PermissionRegistry, Result, Text, ValidationErrors,
+    Error, HookBus, Identifier, Permission, PermissionRegistry, Result, Text, ValidationErrors,
     handler_fn, msg,
 };
 use corlith_entity::{ConfigSchema, ConfigStore, Entity, EntityHook, hook_depth};
@@ -88,7 +88,7 @@ pub fn no_set_for_pending() -> Text {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Stage {
-    pub name: MachineName,
+    pub name: Identifier,
     pub label: String,
     /// Items whose current revision is in this stage are published.
     #[serde(default)]
@@ -99,10 +99,10 @@ pub struct Stage {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StageMove {
-    pub name: MachineName,
+    pub name: Identifier,
     pub label: String,
-    pub from: Vec<MachineName>,
-    pub to: MachineName,
+    pub from: Vec<Identifier>,
+    pub to: Identifier,
     /// The own-work rule: whoever changed the version's content since it was last live may
     /// not make this move.
     #[serde(default)]
@@ -116,24 +116,24 @@ pub struct StageMove {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StageSet {
-    pub name: MachineName,
+    pub name: Identifier,
     pub label: String,
     #[serde(default)]
     pub description: String,
     pub stages: Vec<Stage>,
     /// Where new items and new versions of published items begin (not live).
-    pub start: MachineName,
+    pub start: Identifier,
     #[serde(default)]
     pub moves: Vec<StageMove>,
     /// The content types (subtypes of `content`) whose items pass through these stages.
     #[serde(default)]
-    pub subtypes: Vec<MachineName>,
+    pub subtypes: Vec<Identifier>,
     /// The move a publish schedule makes (into a live stage).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub scheduled_publish: Option<MachineName>,
+    pub scheduled_publish: Option<Identifier>,
     /// The move an unpublish schedule makes (out of the live stage, into one that is not).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub scheduled_unpublish: Option<MachineName>,
+    pub scheduled_unpublish: Option<Identifier>,
 }
 
 /// `stage_move.<set>.<move>`: making move `name` of stage set `set`.
@@ -543,8 +543,8 @@ impl StageService {
     /// The set content type `subtype` of `entity_type` uses, if any.
     pub async fn for_subtype(
         &self,
-        entity_type: &MachineName,
-        subtype: &MachineName,
+        entity_type: &Identifier,
+        subtype: &Identifier,
     ) -> Result<Option<StageSet>> {
         if entity_type.as_str() != STAGED_TYPE {
             return Ok(None);
@@ -738,8 +738,8 @@ async fn guard(service: &StageService, ticket: Option<Ticket>, payload: &Value) 
 mod tests {
     use super::*;
 
-    fn name(value: &str) -> MachineName {
-        MachineName::new(value).expect("valid")
+    fn name(value: &str) -> Identifier {
+        Identifier::new(value).expect("valid")
     }
 
     pub(crate) fn editorial() -> StageSet {

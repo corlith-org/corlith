@@ -150,7 +150,8 @@ async fn set_null_detaches_through_the_save_pipeline(db: Db) {
         .collect();
     assert_eq!(deltas, [0, 2], "multi-valued fields index every position");
 
-    let presaves = f.record(&EntityHook::Presave.for_subtype(&name("content"), &name("note")));
+    let before_saves =
+        f.record(&EntityHook::BeforeSave.for_subtype(&name("content"), &name("note")));
     let updates = f.record(EntityHook::Updated.name());
     let deleted = f.record(EntityHook::Deleted.name());
     f.entities.delete(t1.id).await.expect("deleted");
@@ -165,9 +166,9 @@ async fn set_null_detaches_through_the_save_pipeline(db: Db) {
         format!("Removed references to deleted entity {}", t1.id)
     );
     assert_eq!(
-        presaves.lock().expect("lock").len(),
+        before_saves.lock().expect("lock").len(),
         1,
-        "ran through presave"
+        "ran through before_save"
     );
     let updates = updates.lock().expect("lock").clone();
     assert_eq!(updates.len(), 1);
@@ -238,7 +239,7 @@ async fn cascade_follows_chains_cycles_and_self_references(db: Db) {
     // A self-reference through a restrict field does not block its own deletion.
     let grandchild = set(&f, &grandchild, "about", json!(grandchild.id.to_string())).await;
 
-    let predeletes = f.record(EntityHook::Predelete.name());
+    let before_deletes = f.record(EntityHook::BeforeDelete.name());
     let deleted = f.record(EntityHook::Deleted.name());
     f.entities.delete(root.id).await.expect("cascaded");
     for id in [root.id, child.id, grandchild.id] {
@@ -251,7 +252,7 @@ async fn cascade_follows_chains_cycles_and_self_references(db: Db) {
         .map(|p| p["title"].clone())
         .collect();
     assert_eq!(order, [json!("root"), json!("child"), json!("grandchild")]);
-    assert_eq!(predeletes.lock().expect("lock").len(), 3);
+    assert_eq!(before_deletes.lock().expect("lock").len(), 3);
 
     // A cycle: a and b point at each other with cascade.
     let a = note(&f, "a", json!({})).await;
@@ -295,7 +296,7 @@ async fn a_veto_or_restrict_anywhere_in_the_cascade_aborts_everything(db: Db) {
         .expect("updated");
 
     f.hooks.register(
-        EntityHook::Predelete.for_subtype(&name("content"), &name("note")),
+        EntityHook::BeforeDelete.for_subtype(&name("content"), &name("note")),
         "guard",
         0,
         handler_fn(|payload: Value| async move {
@@ -371,7 +372,7 @@ async fn large_fan_out_and_the_cascade_bound(db: Db) {
         "subtype",
         "title",
         "title_folded",
-        "langcode",
+        "language",
         "fields",
         "fields_search",
         "revision_id",
@@ -504,7 +505,7 @@ async fn a_reference_created_while_its_target_is_deleted_never_dangles(db: Db) {
     let created = Arc::new(Mutex::new(None));
     let slot = Arc::clone(&created);
     f.hooks.register(
-        EntityHook::Predelete.for_subtype(&name("content"), &name("article")),
+        EntityHook::BeforeDelete.for_subtype(&name("content"), &name("article")),
         "sneaky",
         0,
         handler_fn(move |payload: Value| {
@@ -581,7 +582,7 @@ async fn concurrent_creates_and_deletes_keep_references_whole(db: Db) {
 }
 
 #[corlith_db::test]
-async fn cascades_carry_the_deleters_context_to_every_predelete(db: Db) {
+async fn cascades_carry_the_deleters_context_to_every_before_delete(db: Db) {
     use corlith_core::handler_fn;
     use corlith_entity::EntityHook;
     use std::sync::{Arc, Mutex};
@@ -609,7 +610,7 @@ async fn cascades_carry_the_deleters_context_to_every_predelete(db: Db) {
     let seen = Arc::new(Mutex::new(Vec::<Value>::new()));
     let sink = Arc::clone(&seen);
     f.hooks.register(
-        EntityHook::Predelete.for_type(&name("term")),
+        EntityHook::BeforeDelete.for_type(&name("term")),
         "term_access",
         0,
         handler_fn(move |payload: Value| {

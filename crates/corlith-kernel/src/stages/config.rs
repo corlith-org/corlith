@@ -20,7 +20,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use corlith_core::{Error, MachineName, Result, Text, ValidationErrors, msg};
+use corlith_core::{Error, Identifier, Result, Text, ValidationErrors, msg};
 use corlith_db::Db;
 use corlith_db::sea_query::{Expr, ExprTrait, Query};
 use corlith_entity::Subtype;
@@ -34,7 +34,7 @@ use crate::context::AppContext;
 use crate::governance::{Actor, GovernanceLock, Target as AuditTarget};
 
 /// Whether an item of `subtypes` is in stage `stage` (current or pending).
-async fn stage_in_use(db: &Db, subtypes: &[MachineName], stage: &str) -> Result<bool> {
+async fn stage_in_use(db: &Db, subtypes: &[Identifier], stage: &str) -> Result<bool> {
     if subtypes.is_empty() {
         return Ok(false);
     }
@@ -42,7 +42,7 @@ async fn stage_in_use(db: &Db, subtypes: &[MachineName], stage: &str) -> Result<
         .expr(Expr::val(1))
         .from("entities")
         .and_where(Expr::col("entity_type").eq(STAGED_TYPE))
-        .and_where(Expr::col("subtype").is_in(subtypes.iter().map(MachineName::as_str)))
+        .and_where(Expr::col("subtype").is_in(subtypes.iter().map(Identifier::as_str)))
         .and_where(
             Expr::col("stage")
                 .eq(stage)
@@ -54,7 +54,7 @@ async fn stage_in_use(db: &Db, subtypes: &[MachineName], stage: &str) -> Result<
 }
 
 /// Whether an item of `subtype` has a pending version.
-async fn has_pending(db: &Db, subtype: &MachineName) -> Result<bool> {
+async fn has_pending(db: &Db, subtype: &Identifier) -> Result<bool> {
     let select = Query::select()
         .expr(Expr::val(1))
         .from("entities")
@@ -112,7 +112,7 @@ async fn change_problems(
 fn site_problems(
     set: &StageSet,
     sets: &[StageSet],
-    subtype_exists: impl Fn(&MachineName) -> bool,
+    subtype_exists: impl Fn(&Identifier) -> bool,
 ) -> ValidationErrors {
     let mut errors = set.problems();
     for subtype in &set.subtypes {
@@ -163,7 +163,7 @@ async fn settle(db: &Db, set: &StageSet) -> Result<()> {
                 .table("entities")
                 .value("stage", target.name.as_str())
                 .and_where(Expr::col("entity_type").eq(STAGED_TYPE))
-                .and_where(Expr::col("subtype").is_in(set.subtypes.iter().map(MachineName::as_str)))
+                .and_where(Expr::col("subtype").is_in(set.subtypes.iter().map(Identifier::as_str)))
                 .and_where(Expr::col("status").eq(published))
                 .and_where(
                     Expr::col("stage")
@@ -186,7 +186,7 @@ fn retired_moves(before: Option<&StageSet>, after: Option<&StageSet>) -> BTreeSe
         return BTreeSet::new();
     };
     let meaning = |set: &StageSet, mv: &super::StageMove| {
-        let mut from: Vec<&str> = mv.from.iter().map(MachineName::as_str).collect();
+        let mut from: Vec<&str> = mv.from.iter().map(Identifier::as_str).collect();
         from.sort_unstable();
         (
             from.join(","),
@@ -253,10 +253,10 @@ pub async fn save(
             msg!("kernel-stages-too-many-sets", max = MAX_SETS),
         ));
     }
-    let subtypes: BTreeSet<MachineName> = ctx
+    let subtypes: BTreeSet<Identifier> = ctx
         .subtypes
         .on(lock.db())
-        .list(&MachineName::new(STAGED_TYPE)?)
+        .list(&Identifier::new(STAGED_TYPE)?)
         .await?
         .into_iter()
         .map(|subtype| subtype.name)
@@ -299,7 +299,7 @@ pub async fn save(
 /// content types has pending versions; retires its move permissions' grants; audited
 /// [`SET_DELETE`].
 pub async fn delete(ctx: &AppContext, actor: &Actor, name: &str) -> Result<()> {
-    let name = MachineName::new(name).map_err(|_| Error::not_found("stage set"))?;
+    let name = Identifier::new(name).map_err(|_| Error::not_found("stage set"))?;
     let lock = ctx.governance.lock().await?;
     lock.require(actor, STAGES_ADMINISTER).await?;
     let Some(before) = stored_sets(&lock, ctx).await?.remove(name.as_str()) else {
@@ -352,9 +352,9 @@ pub(crate) async fn check_import(
     let mut errors = ValidationErrors::new();
     let (before, now) = (sets_in(stored), sets_in(after));
     let all: Vec<StageSet> = now.values().cloned().collect();
-    let content = MachineName::new(STAGED_TYPE)?;
+    let content = Identifier::new(STAGED_TYPE)?;
     let subtype_exists =
-        |subtype: &MachineName| after.contains_key(&Subtype::config_name(&content, subtype));
+        |subtype: &Identifier| after.contains_key(&Subtype::config_name(&content, subtype));
     if now.len() > MAX_SETS {
         errors.add(
             DOCUMENT_PREFIX.trim_end_matches('.'),

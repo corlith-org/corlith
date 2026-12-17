@@ -5,7 +5,7 @@
 //!   subtypes they describe: exported and imported (each document checked alone by its schema,
 //!   and against the subtype it names — from the same import or the stored ones — by
 //!   [`check_import`]), validated at start ([`DisplayService::start`]: a document that does
-//!   not parse stops the start; one that names a presenter, input or image style that is gone,
+//!   not parse stops the start; one that names a presenter, input or image rendition that is gone,
 //!   or no longer fits its subtype, is logged and applied as far as it still fits, the defaults
 //!   standing in), and changed only through the
 //!   authority gate ([`save_presentation`], [`save_entry_form`], [`reset_document`]), audited
@@ -43,7 +43,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use corlith_auth::Principal;
 use corlith_cache::{CacheBin, Computed, Tag};
-use corlith_core::{Error, HookBus, MachineName, Result, Text, ValidationErrors, msg};
+use corlith_core::{Error, HookBus, Identifier, Result, Text, ValidationErrors, msg};
 use corlith_display::build::build;
 use corlith_display::document::{ENTRY_FORM_PREFIX, PRESENTATION_PREFIX, parse_name};
 use corlith_display::replies::{FormOffer, apply_form, apply_present, present_items};
@@ -80,7 +80,7 @@ pub const MAX_REFERENCES: usize = 100;
 pub const MAX_DOCUMENTS_PER_SUBTYPE: usize = 20;
 
 /// The scoped names of an entity `event` for `entity_type`/`subtype`, broad to narrow.
-pub fn scoped(event: &str, entity_type: &MachineName, subtype: &MachineName) -> [String; 3] {
+pub fn scoped(event: &str, entity_type: &Identifier, subtype: &Identifier) -> [String; 3] {
     [
         format!("entity.{event}"),
         format!("entity.{entity_type}.{event}"),
@@ -158,8 +158,8 @@ pub(crate) struct DisplayWiring {
     pub entities: EntityService,
     pub hooks: Arc<HookBus>,
     pub bin: CacheBin,
-    /// The image styles of `[media]`.
-    pub image_styles: BTreeSet<String>,
+    /// The image renditions of `[media]`.
+    pub image_renditions: BTreeSet<String>,
 }
 
 /// The configuration schema of both document kinds: the document alone (parse, presenters,
@@ -301,7 +301,7 @@ impl DisplayService {
     pub(crate) fn new(wiring: DisplayWiring) -> Self {
         let registry = Arc::new(Registry::new());
         let context = SettingsContext {
-            image_styles: wiring.image_styles,
+            image_renditions: wiring.image_renditions,
         };
         for kind in [Kind::Presentation, Kind::EntryForm] {
             wiring.config.register_schema(Arc::new(DisplaySchema {
@@ -332,13 +332,13 @@ impl DisplayService {
         &self.inner.registry
     }
 
-    /// What settings may name (the image styles).
+    /// What settings may name (the image renditions).
     pub fn settings_context(&self) -> &SettingsContext {
         &self.inner.context
     }
 
     /// Check every stored document at start: one that does not parse stops the start; one
-    /// that is no longer valid on its own (a presenter, input or style that is gone) or no
+    /// that is no longer valid on its own (a presenter, input or rendition that is gone) or no
     /// longer fits its subtype is logged, and rendering falls back to the defaults for it.
     pub(crate) async fn start(&self) -> Result<()> {
         for kind in [Kind::Presentation, Kind::EntryForm] {
@@ -357,8 +357,8 @@ impl DisplayService {
                     ),
                 };
                 if !alone.is_empty() {
-                    // A presenter, input or image style that is gone (a module uninstalled, a
-                    // style removed from `[media] styles`): rendering falls back to the
+                    // A presenter, input or image rendition that is gone (a module uninstalled, a
+                    // rendition removed from `[media] renditions`): rendering falls back to the
                     // defaults, so the site starts (eleventh review B13).
                     tracing::warn!(document = %name, problems = %alone, "a display document names something that no longer exists; the defaults are used for it");
                     continue;
@@ -418,7 +418,7 @@ impl DisplayService {
     /// `summary`. A stored document that no longer parses is logged and replaced by the
     /// built-in (`full`'s for another name). Not found for an unknown custom name.
     pub async fn presentation(&self, subtype: &Subtype, name: &str) -> Result<Presentation> {
-        let name = MachineName::new(name).map_err(|_| Error::not_found("presentation"))?;
+        let name = Identifier::new(name).map_err(|_| Error::not_found("presentation"))?;
         let document = Presentation::document(
             subtype.entity_type.as_str(),
             subtype.name.as_str(),
@@ -445,7 +445,7 @@ impl DisplayService {
 
     /// Entry form `name` of `subtype`: the stored one, else the built-in `default`.
     pub async fn entry_form(&self, subtype: &Subtype, name: &str) -> Result<EntryForm> {
-        let name = MachineName::new(name).map_err(|_| Error::not_found("entry form"))?;
+        let name = Identifier::new(name).map_err(|_| Error::not_found("entry form"))?;
         let document = EntryForm::document(
             subtype.entity_type.as_str(),
             subtype.name.as_str(),
@@ -863,7 +863,7 @@ pub fn unsaved_item(subtype: &Subtype, principal: &Principal) -> Entity {
         title: String::new(),
         status: false,
         owner_id: principal.user_id(),
-        langcode: corlith_entity::EntityData::default().langcode,
+        language: corlith_entity::EntityData::default().language,
         fields: Map::new(),
         revision_id: Uuid::nil(),
         created_at: now,
@@ -963,7 +963,7 @@ pub(crate) async fn viewable_titles(
     let mut titles: BTreeMap<Uuid, String> = BTreeMap::new();
     let mut budget = MAX_REFERENCES;
     for (entity_type, ids) in wanted {
-        let Ok(entity_type) = MachineName::new(entity_type) else {
+        let Ok(entity_type) = Identifier::new(entity_type) else {
             continue;
         };
         if ctx.entity_types.get(entity_type.as_str()).is_none()
@@ -1081,11 +1081,11 @@ pub async fn item_urls(ctx: &AppContext, items: &[(String, Uuid)]) -> Result<Map
         ids
     };
     let mut out = Map::new();
-    for (id, href) in ctx.paths.addresses(&pick(crate::CONTENT)).await? {
-        out.insert(id.hyphenated().to_string(), Value::String(href));
-    }
-    for (id, href) in crate::terms::addresses(ctx, &pick(crate::terms::TERM)).await? {
-        out.insert(id.hyphenated().to_string(), Value::String(href));
+    for routed in ctx.paths.routed().iter() {
+        let ids = pick(routed.entity_type);
+        for (id, href) in crate::paths::addresses(ctx, routed.entity_type, &ids).await? {
+            out.insert(id.hyphenated().to_string(), Value::String(href));
+        }
     }
     Ok(out)
 }
@@ -1226,7 +1226,7 @@ pub async fn reset_document(
     subtype: &Subtype,
     name: &str,
 ) -> Result<()> {
-    let name = MachineName::new(name).map_err(|_| Error::not_found("document"))?;
+    let name = Identifier::new(name).map_err(|_| Error::not_found("document"))?;
     let document = match kind {
         Kind::Presentation => Presentation::document(
             subtype.entity_type.as_str(),
@@ -1252,8 +1252,8 @@ pub async fn reset_document(
 /// Inside a subtype deletion (under the gate): delete the subtype's documents.
 pub(crate) async fn delete_documents(
     config: &ConfigStore,
-    entity_type: &MachineName,
-    subtype: &MachineName,
+    entity_type: &Identifier,
+    subtype: &Identifier,
 ) -> Result<()> {
     for kind in [Kind::Presentation, Kind::EntryForm] {
         let prefix = format!("{}{entity_type}.{subtype}.", kind.prefix());
@@ -1346,14 +1346,17 @@ pub(crate) fn check_import(
 mod tests {
     use super::*;
 
-    fn name(text: &str) -> MachineName {
-        MachineName::new(text).expect("name")
+    fn name(text: &str) -> Identifier {
+        Identifier::new(text).expect("name")
     }
 
     #[test]
     fn the_hook_policy_classifies_the_display_events_for_typed_scopes_only() {
         use corlith_plugin::hook_policy::{Classification, Data, Effect};
-        let policy = crate::plugins::kernel_hook_policy([DISPLAY_MODULE]);
+        let policy = crate::plugins::kernel_hook_policy(
+            [DISPLAY_MODULE],
+            &crate::paths::RoutedTypes::default(),
+        );
         let plugin = name("probe");
         for (hook, effect) in [
             ("entity.content.view_fields", Effect::Collect),

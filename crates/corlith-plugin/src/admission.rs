@@ -60,7 +60,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use corlith_core::{Error, MachineName, Result};
+use corlith_core::{Error, Identifier, Result};
 use serde::Serialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -433,7 +433,7 @@ struct Decision {
 }
 
 /// Decisions of one plugin's restriction-class hooks (`access`, `restrict_query`,
-/// `validate`, `predelete`), keyed by the hook and the SHA-256 of the payload *as
+/// `validate`, `before_delete`), keyed by the hook and the SHA-256 of the payload *as
 /// delivered* — the entity (with its revision) or the query, and the minimised principal
 /// (so the principal class is part of the key; with `visitor:read` the account too).
 ///
@@ -639,9 +639,9 @@ pub(crate) struct SiteAdmission {
     pub(crate) clock: Arc<dyn Clock>,
     pub(crate) limits: Limits,
     lanes: Lanes,
-    guards: Mutex<HashMap<MachineName, Arc<PluginGuard>>>,
+    guards: Mutex<HashMap<Identifier, Arc<PluginGuard>>>,
     /// Plugins whose denying stubs are registered on the bus in this process.
-    pub(crate) held: Mutex<BTreeSet<MachineName>>,
+    pub(crate) held: Mutex<BTreeSet<Identifier>>,
     /// Package compilations per signer key in the current hour: `(window start, count)`.
     staging: Mutex<HashMap<String, (Instant, u32)>>,
     /// The shared decision epoch this process last observed.
@@ -678,12 +678,12 @@ impl SiteAdmission {
         self.clock.now()
     }
 
-    fn guards(&self) -> std::sync::MutexGuard<'_, HashMap<MachineName, Arc<PluginGuard>>> {
+    fn guards(&self) -> std::sync::MutexGuard<'_, HashMap<Identifier, Arc<PluginGuard>>> {
         self.guards.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// The admission state of plugin `id` (created on first use, then kept).
-    pub(crate) fn guard(&self, id: &MachineName) -> Arc<PluginGuard> {
+    pub(crate) fn guard(&self, id: &Identifier) -> Arc<PluginGuard> {
         self.guards()
             .entry(id.clone())
             .or_insert_with(|| Arc::new(PluginGuard::new(id.as_str(), &self.limits, &*self.clock)))
@@ -702,7 +702,7 @@ impl SiteAdmission {
         }
     }
 
-    pub(crate) fn stats(&self, id: &MachineName) -> Option<AdmissionStats> {
+    pub(crate) fn stats(&self, id: &Identifier) -> Option<AdmissionStats> {
         let guard = self.guards().get(id).cloned()?;
         Some(guard.stats(self.now()))
     }
@@ -731,7 +731,7 @@ impl SiteAdmission {
     }
 
     /// Forget the cached decisions of plugin `id` (its state changed).
-    pub(crate) fn forget_decisions(&self, id: &MachineName) {
+    pub(crate) fn forget_decisions(&self, id: &Identifier) {
         if let Some(guard) = self.guards().get(id) {
             guard.decisions.clear(None);
         }
@@ -927,7 +927,7 @@ mod tests {
             *node = json!({"changed": node.clone()});
             copy
         }
-        let content = MachineName::new("content").expect("name");
+        let content = Identifier::new("content").expect("name");
         let principal = json!({"kind": "principal", "account": "u1", "roles": ["editor"], "admin": false, "permissions": ["content.view"]});
         let cases = [
             (
@@ -957,7 +957,7 @@ mod tests {
                 }),
             ),
             (
-                "entity.content.predelete",
+                "entity.content.before_delete",
                 Effect::Veto,
                 json!({
                     "entity_type": "content", "subtype": "article", "id": "7", "context": principal,
@@ -1018,7 +1018,7 @@ mod tests {
     #[test]
     fn the_shared_epoch_forgets_and_refuses_older_decisions() {
         let site = SiteAdmission::new(Limits::default(), Arc::new(ManualClock::new()));
-        let guard = site.guard(&MachineName::new("x").expect("name"));
+        let guard = site.guard(&Identifier::new("x").expect("name"));
         let key = DecisionCache::key("s", "h", &json!({}));
         guard
             .decisions
@@ -1047,11 +1047,11 @@ mod tests {
         assert!(site.charge_compile(None).is_ok(), "per signer");
         clock.advance(Duration::from_secs(3600));
         assert!(site.charge_compile(Some("aa")).is_ok(), "a new hour");
-        assert!(site.stats(&MachineName::new("x").expect("name")).is_none());
-        let guard = site.guard(&MachineName::new("x").expect("name"));
+        assert!(site.stats(&Identifier::new("x").expect("name")).is_none());
+        let guard = site.guard(&Identifier::new("x").expect("name"));
         assert!(!guard.suspended(clock.now()));
         assert_eq!(
-            site.stats(&MachineName::new("x").expect("name"))
+            site.stats(&Identifier::new("x").expect("name"))
                 .expect("stats"),
             AdmissionStats::default()
         );

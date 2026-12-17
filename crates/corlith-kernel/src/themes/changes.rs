@@ -3,7 +3,7 @@
 //! the decision epoch and invalidates `kernel:authority`, so no cached page, layout or theme
 //! document outlives the change on any instance).
 
-use corlith_core::{Error, MachineName, Result, msg};
+use corlith_core::{Error, Identifier, Result, msg};
 use corlith_theme::settings::ThemeSettings;
 use serde_json::json;
 
@@ -17,7 +17,7 @@ use crate::governance::{Actor, Target};
 /// compile.
 pub(crate) async fn usable(
     ctx: &AppContext,
-    theme: &MachineName,
+    theme: &Identifier,
 ) -> Result<std::sync::Arc<corlith_theme::CompiledTheme>> {
     match ctx.themes.compiled(theme).await {
         Ok(compiled) => Ok(compiled),
@@ -47,7 +47,7 @@ pub(crate) async fn usable(
 pub async fn use_theme(
     ctx: &AppContext,
     actor: &Actor,
-    theme: Option<&MachineName>,
+    theme: Option<&Identifier>,
 ) -> Result<SiteTheme> {
     let version = match theme {
         Some(theme) => Some(usable(ctx, theme).await?.version.clone()),
@@ -85,7 +85,7 @@ pub async fn use_theme(
 pub async fn save_settings(
     ctx: &AppContext,
     actor: &Actor,
-    theme: &MachineName,
+    theme: &Identifier,
     settings: ThemeSettings,
 ) -> Result<ThemeSettings> {
     let compiled = usable(ctx, theme).await?;

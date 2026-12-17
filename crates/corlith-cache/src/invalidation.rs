@@ -23,7 +23,7 @@
 use std::sync::Arc;
 
 use corlith_core::hooks::{HookHandler, handler_fn};
-use corlith_core::{HookBus, MachineName, Result};
+use corlith_core::{HookBus, Identifier, Result};
 use corlith_entity::Subtype;
 use corlith_entity::hooks::{EntityHook, SubtypeHook};
 use serde_json::Value;
@@ -72,8 +72,8 @@ pub fn tags_for(hook: &str, payload: &Value) -> Vec<Tag> {
     tags
 }
 
-fn machine(value: &Value) -> Option<MachineName> {
-    value.as_str().and_then(|text| MachineName::new(text).ok())
+fn machine(value: &Value) -> Option<Identifier> {
+    value.as_str().and_then(|text| Identifier::new(text).ok())
 }
 
 /// The hooks handled here, with their handlers. Register each under [`PROVIDER`] with
@@ -144,7 +144,7 @@ mod tests {
             assert_eq!(strings(tags_for(hook, &payload)), expected, "{hook}");
         }
         // Unknown hooks and malformed payloads invalidate nothing.
-        assert!(tags_for("entity.presave", &payload).is_empty());
+        assert!(tags_for("entity.before_save", &payload).is_empty());
         assert!(
             tags_for(
                 "entity.saved",
@@ -189,8 +189,8 @@ mod tests {
             Arc::new(MemoryBackend::new(MemoryLimits::default(), clock.clone())),
             clock,
         );
-        let bin = cache.bin(MachineName::new("render").expect("valid"));
-        let list = Tag::entity_list(&MachineName::new("content").expect("valid"));
+        let bin = cache.bin(Identifier::new("render").expect("valid"));
+        let list = Tag::entity_list(&Identifier::new("content").expect("valid"));
         assert!(
             bin.put(
                 "front",

@@ -2,7 +2,7 @@
 
 admin-is-required = is required
 admin-must-not-be-empty = must not be empty
-admin-must-be-machine-name = must be a machine name
+admin-must-be-key = must be a key
 admin-not-a-revision-id = is not a revision id
 admin-not-a-list-of-subtypes = is not a list of subtypes
 admin-not-a-list-of-ids = is not a list of ids
@@ -67,6 +67,7 @@ admin-menu-roles = Roles
 admin-menu-cards = Account cards
 admin-menu-own-card = Your card
 admin-cards-saved = Saved the card of { $name }.
+admin-cards-translation-removed = Removed the translation of the card.
 admin-cards-settings-saved = Saved the card settings.
 admin-menu-permissions = Permissions
 admin-menu-plugins = Plugins
@@ -205,7 +206,7 @@ admin-two-step-password-needed = Enter your current password to confirm this cha
 admin-two-step-reset = Two-step sign-in of { $name } was reset.
 admin-two-step-none = { $name } had no two-step sign-in.
 admin-two-step-stepped-up = Confirmed. Now make the change again; for ten minutes you will not be asked.
-admin-view-field-name-invalid = must be a machine name (lowercase letters, digits, underscores)
+admin-view-field-name-invalid = must be a key (lowercase letters, digits, underscores)
 admin-view-field-type-unknown = is not a field type
 admin-view-cardinality-invalid = must be at least 1, or unlimited
 admin-view-settings-not-object = must be an object

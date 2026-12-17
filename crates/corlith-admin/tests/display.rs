@@ -259,7 +259,7 @@ async fn display_admin_pages_list_edit_check_and_reset(db: Db) {
             "customised",
             "built_in",
             "presenters",
-            "image_styles",
+            "image_renditions",
         ],
     );
     assert_eq!(shown.props["customised"], false);

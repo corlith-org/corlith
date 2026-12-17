@@ -530,7 +530,7 @@ impl ReleaseAgeSettings {
             )));
         }
         for (id, hours) in &self.overrides {
-            if crate::MachineName::new(id.as_str()).is_err() {
+            if crate::Identifier::new(id.as_str()).is_err() {
                 return Err(Error::config(format!(
                     "plugins.release_age.overrides: `{id}` is not a plugin id"
                 )));

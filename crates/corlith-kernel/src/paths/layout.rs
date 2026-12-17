@@ -19,20 +19,30 @@ use corlith_paths::config::{MAX_DESCRIPTION_CHARS, MAX_TITLE_CHARS};
 use corlith_paths::menu::{
     LinkTarget, MAX_TITLE_CHARS as MAX_LINK_TITLE, Menu, MenuLink, ResolvedLink, clean_text, trail,
 };
-use corlith_paths::pattern::TokenValues;
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
-use super::{ALIASES_TAG, HOOK_MENU_LINKS, MENUS_TAG, META_TAG};
+use super::{ALIASES_TAG, MENUS_TAG, META_TAG, hook_menu_links};
 use crate::context::AppContext;
 
-/// The items `ids` (of the `content` type), as a listing restricted like every list.
-fn ids_query(ids: Vec<Uuid>) -> Result<corlith_entity::EntityQuery> {
+/// The items `ids` of `entity_type`, as a listing restricted like every list.
+fn ids_query(entity_type: &str, ids: Vec<Uuid>) -> Result<corlith_entity::EntityQuery> {
     Ok(
-        corlith_entity::EntityQuery::new(corlith_core::MachineName::new(crate::CONTENT)?)
+        corlith_entity::EntityQuery::new(corlith_core::Identifier::new(entity_type)?)
             .restrict(corlith_entity::Restriction::Ids(ids))
             .limit(corlith_entity::MAX_LIMIT),
     )
+}
+
+/// The entity type of an item page's entity (a routed type: content when it says none).
+fn entity_type_of(entity: &Value) -> Result<&'static str> {
+    match entity.get("entity_type").and_then(Value::as_str) {
+        None | Some(crate::CONTENT) => Ok(crate::CONTENT),
+        Some(crate::terms::TERM) => Ok(crate::terms::TERM),
+        Some(other) => Err(Error::internal(format!(
+            "an item page of `{other}`, which has no public pages"
+        ))),
+    }
 }
 
 /// The page a layout is for.
@@ -69,23 +79,27 @@ async fn language_now(ctx: &AppContext) -> Result<(String, crate::language::Lang
     crate::language::translation::now(ctx).await
 }
 
-/// The visible items among `ids` for `principal`, with their titles and addresses in the
-/// current language (a translation's title where the visitor sees one).
+/// The visible items among `ids` (of `entity_type`) for `principal`, with their titles and
+/// addresses in the current language (a translation's title where the visitor sees one).
 async fn visible_items(
     ctx: &AppContext,
     principal: &Principal,
+    entity_type: &str,
     ids: &[Uuid],
 ) -> Result<HashMap<Uuid, Shown>> {
     let (code, languages) = language_now(ctx).await?;
     let mut shown = HashMap::new();
+    if !ctx.paths.routed().contains(entity_type) {
+        return Ok(shown);
+    }
     for chunk in ids.chunks(corlith_entity::MAX_LIMIT as usize) {
         let page = ctx
             .entity_access
-            .query(principal, ids_query(chunk.to_vec())?)
+            .query(principal, ids_query(entity_type, chunk.to_vec())?)
             .await?;
         let found: Vec<Uuid> = page.items.iter().map(|item| item.id).collect();
         let addresses: HashMap<Uuid, String> =
-            crate::language::translation::addresses_for(ctx, principal, &found, &code)
+            crate::language::translation::addresses_for(ctx, principal, entity_type, &found, &code)
                 .await?
                 .into_iter()
                 .map(|(id, path)| (id, languages.localized_path(&code, &path)))
@@ -106,71 +120,126 @@ async fn visible_items(
     Ok(shown)
 }
 
-fn resolve_links(links: &[MenuLink], items: &HashMap<Uuid, Shown>) -> Vec<ResolvedLink> {
+/// The visible items and terms a menu may show (content items and terms by id: ids are
+/// unique across both).
+struct Visible {
+    items: HashMap<Uuid, Shown>,
+    terms: HashMap<Uuid, Shown>,
+}
+
+fn resolve_links(links: &[MenuLink], visible: &Visible) -> Vec<ResolvedLink> {
     let mut out = Vec::new();
     for link in links.iter().filter(|link| link.enabled) {
-        let (title, href, item, external) = match &link.target {
-            LinkTarget::Item { id } => match items.get(id) {
-                Some(shown) => (
-                    if link.title.is_empty() {
-                        clean_text(&shown.title, MAX_LINK_TITLE)
-                    } else {
-                        link.title.clone()
-                    },
-                    shown.href.clone(),
-                    Some(*id),
-                    false,
-                ),
-                // Not visible (or gone): the link and the links below it are left out.
-                None => continue,
-            },
-            LinkTarget::Path { path } => (link.title.clone(), path.clone(), None, false),
-            LinkTarget::Url { url } => (link.title.clone(), url.clone(), None, true),
+        let entity = match &link.target {
+            LinkTarget::Item { id } => Some((visible.items.get(id), Some(*id), None)),
+            LinkTarget::Term { id } => Some((visible.terms.get(id), None, Some(*id))),
+            LinkTarget::Path { .. } | LinkTarget::Url { .. } => None,
+        };
+        let (title, href, item, term, external) = match (entity, &link.target) {
+            (Some((Some(shown), item, term)), _) => (
+                if link.title.is_empty() {
+                    clean_text(&shown.title, MAX_LINK_TITLE)
+                } else {
+                    link.title.clone()
+                },
+                shown.href.clone(),
+                item,
+                term,
+                false,
+            ),
+            // Not visible (or gone): the link and the links below it are left out.
+            (Some((None, _, _)), _) => continue,
+            (None, LinkTarget::Url { url }) => (link.title.clone(), url.clone(), None, None, true),
+            (None, LinkTarget::Path { path }) => {
+                (link.title.clone(), path.clone(), None, None, false)
+            }
+            (None, _) => continue,
         };
         out.push(ResolvedLink {
             id: link.id.clone(),
             title,
             href,
             item,
+            term,
             external,
             active: false,
             in_trail: false,
-            children: resolve_links(&link.children, items),
+            children: resolve_links(&link.children, visible),
         });
     }
     out
 }
 
-fn flatten(links: &[ResolvedLink], out: &mut Vec<Value>) {
-    for link in links {
-        out.push(
-            json!({ "id": link.id, "title": link.title, "href": link.href, "item": link.item }),
-        );
-        flatten(&link.children, out);
+/// Whether `link` goes to the `menu_link.<type>.prepare` handlers of `entity_type`: links to
+/// terms to the term's, everything else (items, paths, URLs) to the content's.
+fn hooked_as(link: &ResolvedLink, entity_type: &str) -> bool {
+    if link.term.is_some() {
+        entity_type == crate::terms::TERM
+    } else {
+        entity_type == crate::CONTENT
     }
 }
 
-fn retitle(links: &mut [ResolvedLink], titles: &mut std::vec::IntoIter<String>) {
+fn flatten(links: &[ResolvedLink], entity_type: &str, out: &mut Vec<Value>) {
     for link in links {
-        if let Some(title) = titles.next() {
+        if hooked_as(link, entity_type) {
+            out.push(json!({
+                "id": link.id,
+                "title": link.title,
+                "href": link.href,
+                "item": link.item.or(link.term),
+            }));
+        }
+        flatten(&link.children, entity_type, out);
+    }
+}
+
+fn retitle(links: &mut [ResolvedLink], entity_type: &str, titles: &mut std::vec::IntoIter<String>) {
+    for link in links {
+        if hooked_as(link, entity_type)
+            && let Some(title) = titles.next()
+        {
             link.title = title;
         }
-        retitle(&mut link.children, titles);
+        retitle(&mut link.children, entity_type, titles);
     }
 }
 
-/// Run the [`HOOK_MENU_LINKS`] handlers on one menu: only titles may change (see the hook's
-/// documentation); a failure or a refused reply leaves the menu out.
+/// Run the `menu_link.<type>.prepare` handlers of each routed type with subscribers on the
+/// links of one menu that point at that type: only titles may change (see
+/// [`hook_menu_links`]); a failure or a refused reply leaves the menu out.
 async fn alter_titles(ctx: &AppContext, menu: &str, links: &mut Vec<ResolvedLink>) {
-    let mut flat = Vec::new();
-    flatten(links, &mut flat);
-    let payload = json!({ "entity_type": crate::CONTENT, "menu": menu, "links": flat });
-    let reply = match ctx.hooks.try_filter(HOOK_MENU_LINKS, payload).await {
-        Ok(reply) => reply,
-        Err(error) => {
-            tracing::warn!(%error, menu, "{HOOK_MENU_LINKS} failed; the menu is left out");
+    for routed in ctx.paths.routed().iter() {
+        let hook = hook_menu_links(routed.entity_type);
+        if !ctx.hooks.idle([hook.as_str()]).is_ok_and(|idle| !idle) {
+            continue;
+        }
+        if !alter_titles_of(ctx, &hook, routed.entity_type, menu, links).await {
             links.clear();
             return;
+        }
+    }
+}
+
+/// One type's handlers on `links`: whether the menu may be shown.
+async fn alter_titles_of(
+    ctx: &AppContext,
+    hook: &str,
+    entity_type: &str,
+    menu: &str,
+    links: &mut [ResolvedLink],
+) -> bool {
+    let mut flat = Vec::new();
+    flatten(links, entity_type, &mut flat);
+    if flat.is_empty() {
+        return true;
+    }
+    let payload = json!({ "entity_type": entity_type, "menu": menu, "links": flat });
+    let reply = match ctx.hooks.try_filter(hook, payload).await {
+        Ok(reply) => reply,
+        Err(error) => {
+            tracing::warn!(%error, menu, "{hook} failed; the menu is left out");
+            return false;
         }
     };
     let titles: Option<Vec<String>> = reply
@@ -192,13 +261,16 @@ async fn alter_titles(ctx: &AppContext, menu: &str, links: &mut Vec<ResolvedLink
                 .collect()
         });
     match titles {
-        Some(titles) => retitle(links, &mut titles.into_iter()),
+        Some(titles) => {
+            retitle(links, entity_type, &mut titles.into_iter());
+            true
+        }
         None => {
             tracing::warn!(
                 menu,
-                "{HOOK_MENU_LINKS} changed more than titles; the menu is left out"
+                "{hook} changed more than titles; the menu is left out"
             );
-            links.clear();
+            false
         }
     }
 }
@@ -215,17 +287,20 @@ pub async fn resolved_menus(
             let document = corlith_paths::menu::document(menu.name.as_str());
             menus.push(ctx.config_translations.shown(&document, menu).await);
         }
-        let mut ids: Vec<Uuid> = menus.iter().flat_map(Menu::items).collect();
-        ids.sort_unstable();
-        ids.dedup();
-        let items = visible_items(ctx, principal, &ids).await?;
-        let hooked = ctx.hooks.idle([HOOK_MENU_LINKS]).is_ok_and(|idle| !idle);
+        let linked = |pick: fn(&Menu) -> Vec<Uuid>| {
+            let mut ids: Vec<Uuid> = menus.iter().flat_map(pick).collect();
+            ids.sort_unstable();
+            ids.dedup();
+            ids
+        };
+        let visible = Visible {
+            items: visible_items(ctx, principal, crate::CONTENT, &linked(Menu::items)).await?,
+            terms: visible_items(ctx, principal, crate::terms::TERM, &linked(Menu::terms)).await?,
+        };
         let mut resolved = BTreeMap::new();
         for menu in menus {
-            let mut links = resolve_links(&menu.links, &items);
-            if hooked {
-                alter_titles(ctx, menu.name.as_str(), &mut links).await;
-            }
+            let mut links = resolve_links(&menu.links, &visible);
+            alter_titles(ctx, menu.name.as_str(), &mut links).await;
             resolved.insert(menu.name.to_string(), links);
         }
         Ok::<_, Error>(resolved)
@@ -279,19 +354,38 @@ async fn path_crumbs(ctx: &AppContext, principal: &Principal, alias: &str) -> Re
     let mut found = Vec::new();
     for end in 1..segments.len() {
         let prefix = format!("/{}", segments[..end].join("/"));
-        if let Some(hit) = ctx.paths.alias_at(&prefix).await? {
-            found.push((prefix, hit.entity_id));
+        // Only an address that may be answered (twenty-second review N8).
+        if let Some(hit) = ctx.paths.alias_at(&prefix).await?
+            && super::address_shown(
+                ctx,
+                &hit.entity_type,
+                hit.entity_id,
+                corlith_paths::NO_LANGUAGE,
+                &hit.sources,
+            )
+            .await?
+        {
+            found.push((prefix, hit.entity_type, hit.entity_id));
         }
     }
     if found.is_empty() {
         return Ok(Vec::new());
     }
-    let ids: Vec<Uuid> = found.iter().map(|(_, id)| *id).collect();
-    let items = visible_items(ctx, principal, &ids).await?;
+    let mut items = HashMap::new();
+    for routed in ctx.paths.routed().iter() {
+        let ids: Vec<Uuid> = found
+            .iter()
+            .filter(|(_, entity_type, _)| entity_type == routed.entity_type)
+            .map(|(_, _, id)| *id)
+            .collect();
+        if !ids.is_empty() {
+            items.extend(visible_items(ctx, principal, routed.entity_type, &ids).await?);
+        }
+    }
     let (code, languages) = language_now(ctx).await?;
     Ok(found
         .into_iter()
-        .filter_map(|(prefix, id)| {
+        .filter_map(|(prefix, _, id)| {
             items.get(&id).map(|shown| {
                 crumb(
                     &clean_text(&shown.title, MAX_TITLE_CHARS),
@@ -334,8 +428,8 @@ async fn layout_without_zones(
     if ctx.pages.bypass_reason(principal).is_some() {
         return build_layout(ctx, principal, page).await;
     }
-    let (name, subtype) = match page {
-        LayoutPage::Home => ("home".to_owned(), None),
+    let (name, subtype, entity_type) = match page {
+        LayoutPage::Home => ("home".to_owned(), None, crate::CONTENT),
         // Titled by the caller: built per request.
         LayoutPage::Page { .. } | LayoutPage::Listing { .. } | LayoutPage::Search { .. } => {
             return build_layout(ctx, principal, page).await;
@@ -347,6 +441,7 @@ async fn layout_without_zones(
                 .ok_or_else(|| Error::internal("an entity page without an id"))?
                 .to_owned(),
             entity.get("subtype").and_then(Value::as_str),
+            entity_type_of(entity)?,
         ),
     };
     let tags = || -> Result<Vec<Tag>> {
@@ -358,14 +453,14 @@ async fn layout_without_zones(
             crate::pages::authority_tag()?,
         ];
         if let Some(subtype) = subtype {
-            let content = corlith_core::MachineName::new(crate::CONTENT)?;
+            let kind = corlith_core::Identifier::new(entity_type)?;
             tags.push(Tag::config(&corlith_paths::config::pattern_document(
-                crate::CONTENT,
+                entity_type,
                 subtype,
             ))?);
-            if let Ok(subtype) = corlith_core::MachineName::new(subtype) {
+            if let Ok(subtype) = corlith_core::Identifier::new(subtype) {
                 tags.push(Tag::config(&corlith_entity::Subtype::config_name(
-                    &content, &subtype,
+                    &kind, &subtype,
                 ))?);
             }
         }
@@ -423,11 +518,22 @@ async fn build_layout(
                 .and_then(|id| Uuid::parse_str(id).ok())
                 .ok_or_else(|| Error::internal("an entity page without an id"))?;
             (
-                crate::language::translation::path_for(ctx, principal, id, &code).await?,
+                crate::language::translation::path_for(
+                    ctx,
+                    principal,
+                    entity_type_of(entity)?,
+                    id,
+                    &code,
+                )
+                .await?,
                 Some(id),
                 Some(entity),
             )
         }
+    };
+    let entity_type = match entity {
+        Some(entity) => entity_type_of(entity)?,
+        None => crate::CONTENT,
     };
     let spelled = languages.localized_path(&code, &corlith_paths::encode(&path));
     let mut trails = BTreeMap::new();
@@ -460,47 +566,29 @@ async fn build_layout(
     }
     let canonical_url = ctx.paths.absolute(&spelled);
     let (alternates, switcher) =
-        language_links(ctx, principal, &languages, &code, &path, item).await?;
+        language_links(ctx, principal, &languages, &code, &path, entity_type, item).await?;
     let (title, description, noindex, kind) = match (entity, item) {
         (Some(entity), Some(id)) => {
             let meta = ctx.paths.item_meta(id).await?;
-            let patterns = match (
-                entity.get("entity_type").and_then(Value::as_str),
-                entity.get("subtype").and_then(Value::as_str),
-            ) {
-                (Some(kind), Some(subtype)) => ctx.paths.patterns(kind, subtype).await?,
-                _ => None,
+            let entity_type = entity_type_of(entity)?;
+            let patterns = match entity.get("subtype").and_then(Value::as_str) {
+                Some(subtype) => ctx.paths.patterns(entity_type, subtype).await?,
+                None => None,
             };
-            let subtype = entity
-                .get("subtype")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_owned();
-            let subtype_label = match (
-                corlith_core::MachineName::new(crate::CONTENT),
-                corlith_core::MachineName::new(subtype.as_str()),
-            ) {
-                (Ok(kind), Ok(name)) => ctx
-                    .subtypes
-                    .get(&kind, &name)
-                    .await
-                    .map(|found| found.label)
-                    .unwrap_or_else(|_| subtype.clone()),
-                _ => subtype.clone(),
-            };
-            let values = TokenValues {
-                title: title_of(entity),
-                subtype,
-                subtype_label,
-                id: id.hyphenated().to_string(),
-                created: entity
-                    .get("created_at")
-                    .and_then(Value::as_str)
-                    .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
-                    .map(|at| at.with_timezone(&chrono::Utc))
-                    .unwrap_or_default(),
-                site: site.name.clone(),
-            };
+            // The values of the version shown (its title and language) on the item as stored,
+            // with a term's parents as this viewer may know them.
+            let mut version = ctx.entities.get_raw(id).await?;
+            version.title = title_of(entity);
+            if let Some(language) = entity.get("language").and_then(Value::as_str)
+                && language != version.language
+            {
+                // A translation shown under its item's identity.
+                version.language = language.to_owned();
+                version.translation_of = Some(id);
+            }
+            let values =
+                super::token_values(ctx, super::generated::Audience::Viewer(principal), &version)
+                    .await?;
             let from_pattern =
                 |pick: fn(&corlith_paths::SubtypePatterns) -> &corlith_paths::Pattern,
                  max: usize| {
@@ -587,6 +675,7 @@ async fn language_links(
     languages: &crate::language::LanguageSettings,
     code: &str,
     path: &str,
+    entity_type: &str,
     item: Option<Uuid>,
 ) -> Result<(Vec<Value>, Vec<Value>)> {
     if languages.enabled().count() < 2 {
@@ -623,7 +712,7 @@ async fn language_links(
                 )
                 .await?
             {
-                found.push(translation.langcode);
+                found.push(translation.language);
             }
         }
         versions = Some(found);
@@ -633,8 +722,22 @@ async fn language_links(
     for language in languages.enabled() {
         let (target, public) = match (item, &anonymous) {
             (Some(id), Some(anonymous)) => (
-                crate::language::translation::address(ctx, principal, id, &language.code).await?,
-                crate::language::translation::address(ctx, anonymous, id, &language.code).await?,
+                crate::language::translation::address(
+                    ctx,
+                    principal,
+                    entity_type,
+                    id,
+                    &language.code,
+                )
+                .await?,
+                crate::language::translation::address(
+                    ctx,
+                    anonymous,
+                    entity_type,
+                    id,
+                    &language.code,
+                )
+                .await?,
             ),
             _ => {
                 let target = languages.localized_path(&language.code, &corlith_paths::encode(path));
@@ -689,7 +792,8 @@ pub async fn home_urls(
         .unwrap_or_default();
     let (code, languages) = language_now(ctx).await?;
     let addresses =
-        crate::language::translation::addresses_for(ctx, principal, &ids, &code).await?;
+        crate::language::translation::addresses_for(ctx, principal, crate::CONTENT, &ids, &code)
+            .await?;
     Ok(Value::Object(
         addresses
             .into_iter()

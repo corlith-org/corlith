@@ -18,7 +18,7 @@ use axum::Json;
 use axum::extract::{Path, State};
 use axum::response::Response;
 use corlith_auth::AUTHENTICATED_ROLE;
-use corlith_core::{Error, MachineName, msg};
+use corlith_core::{Error, Identifier, msg};
 use corlith_http::session::Session;
 use corlith_http::{HttpError, Inertia, Props};
 use corlith_kernel::governance::{self, grant_refusal};
@@ -317,7 +317,7 @@ pub async fn preview(
 ) -> Result<Json<Value>, HttpError> {
     principal.require(ADMIN_ACCESS)?;
     let input: PreviewInput = input.parse()?;
-    let format = MachineName::new(input.format.trim())
+    let format = Identifier::new(input.format.trim())
         .map_err(|_| Error::invalid("format", msg!("admin-text-formats-unknown")))?;
     let html = ctx
         .text

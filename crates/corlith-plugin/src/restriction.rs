@@ -131,7 +131,7 @@ mod tests {
         let wide = restriction("entity.content.access", OnFailure::Deny);
         let narrow = restriction("entity.content.article.access", OnFailure::Deny);
         let other = restriction("entity.user.access", OnFailure::Deny);
-        let veto = restriction("entity.content.predelete", OnFailure::Veto);
+        let veto = restriction("entity.content.before_delete", OnFailure::Veto);
         assert!(covers(&wide, &wide) && covers(&wide, &narrow));
         assert!(!covers(&narrow, &wide), "a narrower scope covers less");
         assert!(!covers(&other, &wide) && !covers(&veto, &wide));
@@ -159,7 +159,7 @@ mod tests {
         ]);
         assert_eq!(
             names(&both),
-            ["entity.content.access", "entity.content.predelete"]
+            ["entity.content.access", "entity.content.before_delete"]
         );
         let reasons = reasons(&[wide, veto], true);
         assert_eq!(reasons.len(), 3);

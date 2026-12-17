@@ -58,7 +58,7 @@ async fn index_search_and_forms(db: Db) {
     assert_eq!(
         new.props["roles"],
         json!([{ "name": "editor", "label": "editor" }, { "name": "administrator", "label": "Administrator" }]),
-        "role order: weight, then name"
+        "role order: position, then name"
     );
     let id = alice["id"].as_str().expect("id");
     let edit = page_form(&mut client, &format!("/admin/people/{id}/edit")).await;

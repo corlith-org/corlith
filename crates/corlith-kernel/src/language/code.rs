@@ -5,14 +5,14 @@
 //! Accepted: a primary language subtag (2–3 letters, or 5–8 letters), an optional script
 //! (4 letters), an optional region (2 letters or 3 digits) and variants (5–8 letters or
 //! digits, or a digit and 3 letters), separated by `-`, at most [`MAX_CODE_CHARS`] in all
-//! (the width of the `langcode` columns). Extensions, private use, grandfathered tags and the
+//! (the width of the `language` columns). Extensions, private use, grandfathered tags and the
 //! special codes `und`, `mul`, `mis` and `zxx` (which name no language a site is written in)
 //! are refused. Tags are case-insensitive in BCP 47; Corlith stores them in lower case
 //! (`pt-br`, `zh-hant`), which every browser and `hreflang` reader accepts.
 
 use corlith_core::{Message, msg};
 
-/// Longest accepted code (the `langcode` columns hold 12 characters).
+/// Longest accepted code (the `language` columns hold 12 characters).
 pub const MAX_CODE_CHARS: usize = 12;
 
 /// Codes that name no language content is written in.

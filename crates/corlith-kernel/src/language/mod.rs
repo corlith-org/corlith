@@ -426,7 +426,7 @@ impl LanguageService {
 
     /// The settings as stored (the defaults — English only — when none were saved; a stored
     /// document that does not parse is logged and replaced by the defaults).
-    async fn load(config: &ConfigStore) -> Result<LanguageSettings> {
+    pub(crate) async fn load(config: &ConfigStore) -> Result<LanguageSettings> {
         Ok(match config.get(SETTINGS_DOCUMENT).await? {
             Some(value) => serde_json::from_value(value).unwrap_or_else(|error| {
                 tracing::error!(%error, "the stored languages are malformed; using the defaults");
@@ -518,7 +518,7 @@ async fn content_in(db: &Db, code: &str) -> Result<bool> {
     let select = Query::select()
         .expr(Expr::val(1))
         .from("entities")
-        .and_where(Expr::col("langcode").eq(code))
+        .and_where(Expr::col("language").eq(code))
         .limit(1)
         .to_owned();
     Ok(db.fetch_optional::<(i32,)>(&select).await?.is_some())
@@ -565,6 +565,87 @@ fn route_problems(
         }
     }
     errors
+}
+
+/// The owner prefix of the languages' path claims (`language.<code>`).
+const CLAIM_OWNERS: &str = "language.";
+
+/// The path claims of `settings`' URL prefixes: each prefix and every path under it is the
+/// language's (twentieth review L5: a request for `/fr/x` is read as `/x` in French, so no
+/// alias, redirect or listing may be at `/fr/x`).
+fn prefix_claims(settings: &LanguageSettings) -> Vec<(usize, String, corlith_paths::store::Claim)> {
+    settings
+        .languages
+        .iter()
+        .enumerate()
+        .filter_map(|(index, language)| {
+            let prefix = settings.prefix_of(language);
+            (!prefix.is_empty()).then(|| {
+                (
+                    index,
+                    format!("{CLAIM_OWNERS}{}", language.code),
+                    corlith_paths::store::Claim {
+                        path: format!("/{prefix}"),
+                        parameter: false,
+                        feed: false,
+                        below: true,
+                    },
+                )
+            })
+        })
+        .collect()
+}
+
+/// Make the paths' language claims those of `settings`, in `db` (under the caller's lock).
+/// `checked`: a prefix an alias, a redirect or a listing already holds a path at or under is
+/// refused, keyed `languages.<index>.prefix` (a save or an import); otherwise each is stored as
+/// it is (adopting the stored languages at startup: `corlith db check-paths` reports what they
+/// shadow).
+pub(crate) async fn sync_claims(db: &Db, settings: &LanguageSettings, checked: bool) -> Result<()> {
+    let claims = prefix_claims(settings);
+    let mut tx = db.begin_write().await?;
+    if !checked {
+        let owned: Vec<(String, corlith_paths::store::Claim)> = claims
+            .into_iter()
+            .map(|(_, owner, claim)| (owner, claim))
+            .collect();
+        let left_out =
+            corlith_paths::store::replace_claims(&mut tx, CLAIM_OWNERS, &owned, false).await?;
+        tx.commit().await?;
+        // Another part of the site held its prefix (a listing's page stored before languages
+        // claimed theirs): the alias writers, the alias editor and the redirect editor still
+        // refuse addresses under it from the settings (twenty-second review N9).
+        if !left_out.is_empty() {
+            tracing::warn!(
+                languages = %left_out.join(", "),
+                "a language's URL prefix is another part of the site's path; run `corlith db check-paths`"
+            );
+        }
+        return Ok(());
+    }
+    corlith_paths::store::replace_claims(&mut tx, CLAIM_OWNERS, &[], false).await?;
+    let mut errors = ValidationErrors::new();
+    for (index, owner, claim) in &claims {
+        match corlith_paths::store::claim_paths(&mut tx, owner, Some(claim)).await {
+            Ok(()) => {}
+            Err(Error::Validation(problems)) => {
+                for (_, messages) in problems.iter() {
+                    for message in messages {
+                        errors.add(format!("languages.{index}.prefix"), message.clone());
+                    }
+                }
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    errors.into_result()?;
+    tx.commit().await
+}
+
+/// [`sync_claims`] for the languages stored in `config`.
+pub(crate) async fn sync_stored_claims(db: &Db, config: &ConfigStore, checked: bool) -> Result<()> {
+    let settings = LanguageService::load(config).await?;
+    sync_claims(db, &settings, checked).await
 }
 
 /// The codes of the languages `before` configures that `after` does not.
@@ -633,6 +714,8 @@ pub async fn save_settings(
     if !translations_of(&config, &removed).await?.is_empty() {
         crate::governance::require_step_up(actor)?;
     }
+    // Each URL prefix is claimed: refused where an address already starts with it.
+    sync_claims(&lock.db(), &settings, true).await?;
     config.set(SETTINGS_DOCUMENT, &value).await?;
     drop_translations(&config, &removed).await?;
     drop(config);

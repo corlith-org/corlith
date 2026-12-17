@@ -30,7 +30,7 @@
 
 use axum::extract::{Path, Query, State};
 use axum::response::Response;
-use corlith_core::MachineName;
+use corlith_core::Identifier;
 use corlith_entity::{Direction, EntityQuery, SortKey, Subtype};
 use corlith_http::{HttpError, Inertia, Props};
 use corlith_kernel::media::PageMedia;
@@ -103,11 +103,11 @@ async fn clamped_offset(
         return Ok(0);
     }
     let site = ctx.site().await?;
-    let mut query = EntityQuery::new(MachineName::new(CONTENT)?)
+    let mut query = EntityQuery::new(Identifier::new(CONTENT)?)
         .status(true)
         .limit(1);
     if !site.front_page_subtype.is_empty() {
-        query = query.subtype(MachineName::new(site.front_page_subtype)?);
+        query = query.subtype(Identifier::new(site.front_page_subtype)?);
     }
     let total = ctx.entity_access.query(principal, query).await?.total;
     Ok(clamp_to_pages(requested, total, HOME_PAGE_SIZE))
@@ -145,7 +145,7 @@ pub async fn home(
             // Everything is read in here: nothing the cache could store was read before its
             // snapshot.
             let site = ctx.site().await?;
-            let content = MachineName::new(CONTENT)?;
+            let content = Identifier::new(CONTENT)?;
             let mut query = EntityQuery::new(content.clone())
                 .status(true)
                 .sort(SortKey::CreatedAt, Direction::Desc)
@@ -156,7 +156,7 @@ pub async fn home(
                 .with_tag(Tag::config(SITE_CONFIG)?)
                 .with_tag(Tag::entity_list(&content));
             if !site.front_page_subtype.is_empty() {
-                let subtype = MachineName::new(site.front_page_subtype)?;
+                let subtype = Identifier::new(site.front_page_subtype)?;
                 metadata = metadata.with_tag(Tag::subtype_list(&content, &subtype));
                 query = query.subtype(subtype);
             }
@@ -174,7 +174,7 @@ pub async fn home(
             let mut shown = Vec::new();
             let mut displays = Map::new();
             let mut media = PageMedia::default();
-            let mut subtypes: BTreeMap<MachineName, Subtype> = BTreeMap::new();
+            let mut subtypes: BTreeMap<Identifier, Subtype> = BTreeMap::new();
             for entity in &page.items {
                 metadata = metadata.with_tag(Tag::entity(&content, entity.id));
                 if !subtypes.contains_key(&entity.subtype) {
@@ -296,7 +296,7 @@ pub async fn entity(
         .await?;
     // An item with an alias is at its alias: the internal path redirects there (only now,
     // once the page showed the visitor may view it).
-    if let Some(redirect) = paths::internal_redirect(&ctx, &principal, &via, id).await? {
+    if let Some(redirect) = paths::internal_redirect(&ctx, &principal, &via, CONTENT, id).await? {
         return Ok(redirect);
     }
     let mut page = page;

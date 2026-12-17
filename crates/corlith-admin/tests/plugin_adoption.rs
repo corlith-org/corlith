@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use axum::http::{Method, StatusCode};
 use common::*;
-use corlith_core::MachineName;
+use corlith_core::Identifier;
 use corlith_core::settings::{InstallGateSetting, PluginSettings};
 use corlith_db::Db;
 use corlith_http::testing::{TestClient, TestResponse};
@@ -26,7 +26,7 @@ use serde_json::{Value, json};
 const ACCESS: &str = "entity.content.access";
 const GRANT: [&str; 3] = ["kv", "entity:read:content", "entity:write:content"];
 
-fn guard() -> MachineName {
+fn guard() -> Identifier {
     name("guard")
 }
 
@@ -70,7 +70,7 @@ async fn install(ctx: &AppContext, bytes: &[u8]) -> corlith_plugin::InstalledPlu
         .expect("installed")
 }
 
-async fn enable(ctx: &AppContext, id: &MachineName, granted: &[&str]) {
+async fn enable(ctx: &AppContext, id: &Identifier, granted: &[&str]) {
     let review = ctx.plugins.review(id).await.expect("review");
     gate::enable(
         ctx,

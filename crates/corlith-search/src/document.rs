@@ -8,7 +8,7 @@
 
 use std::collections::BTreeSet;
 
-use corlith_core::MachineName;
+use corlith_core::Identifier;
 use uuid::Uuid;
 
 use crate::text;
@@ -29,9 +29,9 @@ pub struct Document {
     pub entity_id: Uuid,
     /// The item: the original's id.
     pub item_id: Uuid,
-    pub entity_type: MachineName,
-    pub subtype: MachineName,
-    pub langcode: String,
+    pub entity_type: Identifier,
+    pub subtype: Identifier,
+    pub language: String,
     /// The row's revision the text was taken from: an entry of another revision matches
     /// nothing (`EntityQuery::rows_at` names both).
     pub revision_id: Uuid,
@@ -63,7 +63,7 @@ fn cut_bytes(text: &str, bytes: usize) -> &str {
 }
 
 /// The comma-separated list of `fields` (what [`Document::fields`] records), bounded.
-pub fn field_list(fields: &[MachineName]) -> String {
+pub fn field_list(fields: &[Identifier]) -> String {
     let mut out = String::new();
     for field in fields {
         if out.len() + field.as_str().len() + 1 > MAX_FIELDS_CHARS {
@@ -105,12 +105,12 @@ pub fn terms_of(title: &str, body: &str) -> (String, String) {
 pub struct Source {
     pub entity_id: Uuid,
     pub item_id: Uuid,
-    pub entity_type: MachineName,
-    pub subtype: MachineName,
-    pub langcode: String,
+    pub entity_type: Identifier,
+    pub subtype: Identifier,
+    pub language: String,
     pub revision_id: Uuid,
     pub source_revision: Option<Uuid>,
-    pub fields: Vec<MachineName>,
+    pub fields: Vec<Identifier>,
 }
 
 impl Document {
@@ -124,7 +124,7 @@ impl Document {
             item_id: source.item_id,
             entity_type: source.entity_type,
             subtype: source.subtype,
-            langcode: source.langcode,
+            language: source.language,
             revision_id: source.revision_id,
             source_revision: source.source_revision,
             fields: field_list(&source.fields),
@@ -159,14 +159,14 @@ mod tests {
         Source {
             entity_id: Uuid::nil(),
             item_id: Uuid::nil(),
-            entity_type: MachineName::new("content").expect("name"),
-            subtype: MachineName::new("article").expect("name"),
-            langcode: "en".into(),
+            entity_type: Identifier::new("content").expect("name"),
+            subtype: Identifier::new("article").expect("name"),
+            language: "en".into(),
             revision_id: Uuid::nil(),
             source_revision: None,
             fields: vec![
-                MachineName::new("body").expect("name"),
-                MachineName::new("summary").expect("name"),
+                Identifier::new("body").expect("name"),
+                Identifier::new("summary").expect("name"),
             ],
         }
     }
@@ -200,8 +200,8 @@ mod tests {
         let (title, body) = terms_of("The Big Café", "big dogs and the cafés of Paris");
         assert_eq!(title, "big cafe");
         assert_eq!(body, "big dogs and cafes paris");
-        let long: Vec<MachineName> = (0..40)
-            .map(|i| MachineName::new(format!("field_with_a_long_name_{i:02}")).expect("name"))
+        let long: Vec<Identifier> = (0..40)
+            .map(|i| Identifier::new(format!("field_with_a_long_name_{i:02}")).expect("name"))
             .collect();
         assert!(field_list(&long).len() <= MAX_FIELDS_CHARS);
     }

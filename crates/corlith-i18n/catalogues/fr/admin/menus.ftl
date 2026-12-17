@@ -17,12 +17,14 @@ admin-menus-tree-move-label = { $verb } : { $label }
 
 ## Un lien.
 admin-menus-kind-item = Un élément de contenu
+admin-menus-kind-term = Un terme
 admin-menus-kind-path = Une page de ce site
 admin-menus-kind-url = Une adresse web
 admin-menus-link-text = Texte du lien
-admin-menus-link-text-help = Laissez vide pour afficher le titre de l'élément.
+admin-menus-link-text-help = Laissez vide pour afficher le titre de l'élément ou du terme.
 admin-menus-links-to = Pointe vers
 admin-menus-content-item = Élément de contenu
+admin-menus-term = Terme
 admin-menus-path = Chemin
 admin-menus-path-help = Un chemin de ce site, comme /about.
 admin-menus-web-address = Adresse web
@@ -31,7 +33,9 @@ admin-menus-show-link = Afficher ce lien
 
 ## L'éditeur d'arbre d'un menu.
 admin-menus-no-item = Aucun élément choisi
+admin-menus-no-term = Aucun terme choisi
 admin-menus-item = Élément : { $title }
+admin-menus-term-link = Terme : { $title }
 admin-menus-item-missing = un élément que vous ne pouvez pas voir, ou un élément manquant
 admin-menus-page = Page : { $path }
 admin-menus-address = Adresse : { $url }
@@ -54,12 +58,12 @@ admin-menus-add-link-button = Ajouter le lien
 
 ## Les pages des menus.
 admin-menus-form-title = Menu : { $label }
-admin-menus-form-description = Nom machine { $name }. Les liens sont affichés dans cet ordre, les liens imbriqués sous leur parent.
+admin-menus-form-description = Clé { $name }. Les liens sont affichés dans cet ordre, les liens imbriqués sous leur parent.
 admin-menus-name-shown = Nom affiché
 admin-menus-back = Retour aux menus
 admin-menus-add = Ajouter un menu
-admin-menus-machine-name = Nom machine
-admin-menus-machine-name-help = Lettres minuscules, chiffres, tirets bas et tirets. Il ne pourra pas être modifié ensuite.
+admin-menus-key = Clé
+admin-menus-key-help = Lettres minuscules, chiffres, tirets bas et tirets. Elle ne pourra pas être modifiée ensuite.
 admin-menus-add-button = Ajouter le menu
 admin-menus-title = Menus
 admin-menus-description = La navigation affichée sur le site public. Le menu principal est dans l'en-tête, le menu de pied de page dans le pied de page.

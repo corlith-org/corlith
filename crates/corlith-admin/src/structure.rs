@@ -3,7 +3,7 @@
 
 use axum::extract::{Path, State};
 use axum::response::Response;
-use corlith_core::{MachineName, msg};
+use corlith_core::{Identifier, msg};
 use corlith_http::session::Session;
 use corlith_http::{HttpError, Inertia, Props};
 use corlith_kernel::{AppContext, Input, Principal, subtype_rename};
@@ -42,7 +42,7 @@ pub async fn index(
 async fn form(
     ctx: &AppContext,
     inertia: Inertia,
-    entity_type: &MachineName,
+    entity_type: &Identifier,
     subtype: Option<SubtypeView>,
 ) -> Result<Response, HttpError> {
     let field_types: Vec<_> = ctx
@@ -179,7 +179,7 @@ pub struct RenameInput {
     new_name: String,
 }
 
-/// Change a subtype's machine name; its entities, permissions and role grants move with
+/// Change a subtype's identifier; its entities, permissions and role grants move with
 /// it (see `corlith_kernel::subtype_rename`). Errors are keyed `new_name`.
 pub async fn rename(
     State(ctx): State<AppContext>,
@@ -193,7 +193,7 @@ pub async fn rename(
     let input: RenameInput = input.parse()?;
     let entity_type = entity_type(&ctx, &kind)?;
     let current = subtype(&ctx, &entity_type, &name).await?;
-    let new_name = MachineName::new(input.new_name.trim())
+    let new_name = Identifier::new(input.new_name.trim())
         .map_err(|error| corlith_core::Error::invalid("new_name", error.to_string()))?;
     let renamed = subtype_rename::rename_subtype(
         &ctx,

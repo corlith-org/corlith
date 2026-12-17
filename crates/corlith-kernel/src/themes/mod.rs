@@ -39,7 +39,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use axum::http::request::Parts;
 use corlith_auth::Principal;
 use corlith_cache::{CacheBin, Computed, Tag};
-use corlith_core::{Error, MachineName, Permission, Result, Text, ValidationErrors, msg};
+use corlith_core::{Error, Identifier, Permission, Result, Text, ValidationErrors, msg};
 use corlith_entity::ConfigStore;
 use corlith_http::inertia::Page;
 use corlith_http::session::Session;
@@ -147,11 +147,11 @@ const LOGO_TTL: std::time::Duration = std::time::Duration::from_secs(60);
 pub struct SiteTheme {
     /// The theme the public pages use; `None`: the built-in look.
     #[serde(default)]
-    pub active: Option<MachineName>,
+    pub active: Option<Identifier>,
 }
 
 /// The settings document of theme `id`.
-pub fn settings_document(id: &MachineName) -> String {
+pub fn settings_document(id: &Identifier) -> String {
     format!("{}{id}", corlith_theme::SETTINGS_PREFIX)
 }
 
@@ -379,7 +379,7 @@ impl ThemeService {
     }
 
     /// The site's settings of theme `id` (defaults when none were saved).
-    pub async fn settings(&self, id: &MachineName) -> Result<ThemeSettings> {
+    pub async fn settings(&self, id: &Identifier) -> Result<ThemeSettings> {
         Ok(self
             .document(&settings_document(id))
             .await?
@@ -389,7 +389,7 @@ impl ThemeService {
     /// Theme `id`'s running version, compiled (from memory when it was compiled before).
     /// Not found when `id` is not a running theme; invalid (with every problem) when it
     /// does not compile.
-    pub async fn compiled(&self, id: &MachineName) -> Result<Arc<CompiledTheme>> {
+    pub async fn compiled(&self, id: &Identifier) -> Result<Arc<CompiledTheme>> {
         let manager = self.inner.plugins.manager();
         let identity = manager
             .running_identity(id)
@@ -472,7 +472,7 @@ impl ThemeService {
     /// at is answered without spending the slot (fifteenth review F15): computing again would
     /// give the same fingerprints, so requests naming random ones cost nothing and cannot use
     /// the slot up for the sheets another instance made after a change (a new epoch).
-    pub(crate) fn may_compute_missed_tokens(&self, id: &MachineName, epoch: i64) -> bool {
+    pub(crate) fn may_compute_missed_tokens(&self, id: &Identifier, epoch: i64) -> bool {
         // (Only while the sheets computed then are still held: one evicted is computed again.)
         let held = self.running(id.as_str()).is_some_and(|running| {
             lock(&self.inner.tokens)
@@ -490,7 +490,7 @@ impl ThemeService {
     }
 
     /// Record that the site theme `id`'s token sheets were computed at decision epoch `epoch`.
-    pub(crate) fn tokens_computed(&self, id: &MachineName, epoch: i64) {
+    pub(crate) fn tokens_computed(&self, id: &Identifier, epoch: i64) {
         *lock(&self.inner.tokens_known) = Some((id.to_string(), epoch));
     }
 
@@ -498,13 +498,13 @@ impl ThemeService {
     /// compile it: only the site's theme (bounded: one theme), so requests naming the other
     /// running themes cannot make this process compile them in turn (thirteenth review D15).
     /// A previewed theme is compiled when its preview page is rendered.
-    pub(crate) async fn may_compile_on_request(&self, id: &MachineName) -> bool {
+    pub(crate) async fn may_compile_on_request(&self, id: &Identifier) -> bool {
         self.site_theme()
             .await
             .is_ok_and(|site| site.active.as_ref() == Some(id))
     }
 
-    fn remember_tokens(&self, id: &MachineName, identity: &str, file: ThemeFile) {
+    fn remember_tokens(&self, id: &Identifier, identity: &str, file: ThemeFile) {
         let mut cached = lock(&self.inner.tokens);
         if !cached.iter().any(|entry| {
             entry.theme == id.as_str()
@@ -525,13 +525,13 @@ impl ThemeService {
 
     /// The running version of theme `id` (its identity), if it runs.
     fn running(&self, id: &str) -> Option<String> {
-        MachineName::new(id)
+        Identifier::new(id)
             .ok()
             .and_then(|id| self.inner.plugins.manager().running_identity(&id))
     }
 
     /// Theme `id` with the site's settings applied.
-    pub async fn applied(&self, id: &MachineName) -> Result<Applied> {
+    pub async fn applied(&self, id: &Identifier) -> Result<Applied> {
         let theme = self.compiled(id).await?;
         let identity = self
             .inner
@@ -638,7 +638,7 @@ pub async fn for_request(
     if principal.can(THEMES_ADMINISTER)
         && let Some(session) = parts.extensions.get::<Session>()
         && let Ok(Some(preview)) = session.get::<String>(PREVIEW_KEY).await
-        && let Ok(preview) = MachineName::new(preview)
+        && let Ok(preview) = Identifier::new(preview)
     {
         match ctx.themes.applied(&preview).await {
             Ok(applied) => return (Some(applied), true),
@@ -673,7 +673,7 @@ pub async fn start_preview(
     ctx: &AppContext,
     principal: &Principal,
     session: &Session,
-    theme: &MachineName,
+    theme: &Identifier,
 ) -> Result<()> {
     principal.require(THEMES_ADMINISTER)?;
     changes::usable(ctx, theme).await?;
@@ -920,7 +920,7 @@ impl corlith_entity::ConfigSchema for DocumentSchema {
         }
         let Some(id) = name
             .strip_prefix(corlith_theme::SETTINGS_PREFIX)
-            .and_then(|id| MachineName::new(id).ok())
+            .and_then(|id| Identifier::new(id).ok())
         else {
             errors.add("", msg!("kernel-language-unknown-document"));
             return errors;

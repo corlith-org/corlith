@@ -30,7 +30,7 @@ use corlith_composition::{
     COMPOSITION, ComposerInput, Composition, CompositionField, CompositionPresenter,
     CompositionSettings, InlineRules, PartKinds, check_links,
 };
-use corlith_core::{Error, HookBus, MachineName, Result, Text, ValidationErrors, handler_fn, msg};
+use corlith_core::{Error, HookBus, Identifier, Result, Text, ValidationErrors, handler_fn, msg};
 use corlith_display::Registry;
 use corlith_entity::hooks::EntityHook;
 use corlith_entity::{EntityService, Subtype, SubtypeStore};
@@ -49,7 +49,7 @@ pub const COMPOSITION_MODULE: &str = "composition";
 /// The message for an embedded item that does not exist or that the author may not view:
 /// the entity pipeline's own message for a reference to a missing item, so the two cannot be
 /// told apart.
-fn missing_item(entity_type: &MachineName) -> Text {
+fn missing_item(entity_type: &Identifier) -> Text {
     msg!(
         "entity-reference-must-exist",
         entity_type = entity_type.as_str()
@@ -179,7 +179,7 @@ impl Checks {
         }
         let subtype = self
             .subtypes
-            .get(&MachineName::new(entity_type)?, &MachineName::new(subtype)?)
+            .get(&Identifier::new(entity_type)?, &Identifier::new(subtype)?)
             .await?;
         let empty = Map::new();
         let fields = payload
@@ -280,7 +280,7 @@ impl Checks {
             // The site may embed anything; no author was refused above.
             return Ok(Vec::new());
         };
-        let added: Vec<(&MachineName, Uuid)> = composition
+        let added: Vec<(&Identifier, Uuid)> = composition
             .embeds()
             .into_iter()
             .filter(|(_, id)| !before.contains(id))

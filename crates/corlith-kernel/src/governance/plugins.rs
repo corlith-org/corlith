@@ -45,7 +45,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use corlith_core::{Error, MachineName, Message, Result, ValidationErrors, msg};
+use corlith_core::{Error, Identifier, Message, Result, ValidationErrors, msg};
 use corlith_plugin::{
     Capability, InstallPolicy, InstalledPlugin, ProbationEvent, RecoveryDecision, RecoveryRecord,
 };
@@ -134,7 +134,7 @@ pub fn ledger_adopt_admin_only() -> Message {
 /// | `config:read`, `http:fetch:<host>`, `visitor:read` | administrators only |
 pub fn capability_permissions(
     capability: &Capability,
-    subtypes: Option<&[MachineName]>,
+    subtypes: Option<&[Identifier]>,
 ) -> Option<Vec<String>> {
     match capability {
         Capability::Log | Capability::Kv => Some(Vec::new()),
@@ -468,7 +468,7 @@ pub async fn enable(
     ctx: &AppContext,
     actor: &Actor,
     password: Option<&str>,
-    id: &MachineName,
+    id: &Identifier,
     granted: BTreeSet<Capability>,
     consent_sha256: &str,
     acknowledged: &[String],
@@ -514,7 +514,7 @@ pub async fn approve(
     ctx: &AppContext,
     actor: &Actor,
     password: Option<&str>,
-    id: &MachineName,
+    id: &Identifier,
     version: &semver::Version,
     granted: BTreeSet<Capability>,
     consent_sha256: &str,
@@ -559,7 +559,7 @@ pub async fn approve(
 }
 
 /// Discard the candidate staged beside `id`'s running version: `plugin.reject`.
-pub async fn reject(ctx: &AppContext, actor: &Actor, id: &MachineName) -> Result<()> {
+pub async fn reject(ctx: &AppContext, actor: &Actor, id: &Identifier) -> Result<()> {
     super::require_step_up(actor)?;
     let lock = lock_with_current_plugins(ctx).await?;
     plugin_authority(&lock, actor).await?;
@@ -605,7 +605,7 @@ async fn removal_authority(
     ctx: &AppContext,
     actor: &Actor,
     password: Option<&str>,
-    id: &MachineName,
+    id: &Identifier,
 ) -> Result<bool> {
     if ctx.plugins.removal(id).await?.items.is_empty() {
         return Ok(false);
@@ -628,7 +628,7 @@ async fn removal_recheck(
     ctx: &AppContext,
     lock: &GovernanceLock,
     actor: &Actor,
-    id: &MachineName,
+    id: &Identifier,
     stepped_up: bool,
 ) -> Result<()> {
     if ctx.plugins.removal_now(id).await?.items.is_empty() {
@@ -652,7 +652,7 @@ pub async fn disable(
     ctx: &AppContext,
     actor: &Actor,
     password: Option<&str>,
-    id: &MachineName,
+    id: &Identifier,
     confirmed: Option<&RemovalConfirmation>,
 ) -> Result<()> {
     let stepped_up = removal_authority(ctx, actor, password, id).await?;
@@ -693,7 +693,7 @@ pub async fn uninstall(
     ctx: &AppContext,
     actor: &Actor,
     password: Option<&str>,
-    id: &MachineName,
+    id: &Identifier,
     confirmed: Option<&RemovalConfirmation>,
 ) -> Result<()> {
     let stepped_up = removal_authority(ctx, actor, password, id).await?;
@@ -779,7 +779,7 @@ pub async fn recover_version(
     ctx: &AppContext,
     actor: &Actor,
     password: Option<&str>,
-    id: &MachineName,
+    id: &Identifier,
     decision: &RecoveryDecision,
 ) -> Result<RecoveryRecord> {
     let mut decision = decision.clone();
@@ -821,7 +821,7 @@ pub async fn recover_version(
 /// The capabilities `version` of `id` runs with once active (its recorded grant).
 async fn grant_of(
     ctx: &AppContext,
-    id: &MachineName,
+    id: &Identifier,
     version: impl Fn(&corlith_plugin::InstalledVersion) -> bool,
 ) -> Result<Option<BTreeSet<Capability>>> {
     Ok(ctx
@@ -839,7 +839,7 @@ async fn grant_of(
 /// manager stages a switch that weakens a running plugin for approval besides).
 async fn removed_by_switch(
     ctx: &AppContext,
-    id: &MachineName,
+    id: &Identifier,
     target: impl Fn(&corlith_plugin::InstalledVersion) -> bool,
 ) -> Result<Vec<String>> {
     let versions = ctx.plugins.manager().versions(id).await?;
@@ -862,7 +862,7 @@ async fn removed_by_switch(
 pub async fn activate(
     ctx: &AppContext,
     actor: &Actor,
-    id: &MachineName,
+    id: &Identifier,
     version: &semver::Version,
 ) -> Result<InstalledPlugin> {
     super::require_step_up(actor)?;
@@ -894,11 +894,7 @@ pub async fn activate(
 
 /// Return to the version that was active before the current one: `plugin.rollback`. A
 /// limited actor must hold what that version runs with.
-pub async fn rollback(
-    ctx: &AppContext,
-    actor: &Actor,
-    id: &MachineName,
-) -> Result<InstalledPlugin> {
+pub async fn rollback(ctx: &AppContext, actor: &Actor, id: &Identifier) -> Result<InstalledPlugin> {
     super::require_step_up(actor)?;
     let lock = lock_with_current_plugins(ctx).await?;
     let removed = removed_by_switch(ctx, id, |installed| installed.previous).await?;
@@ -946,7 +942,7 @@ pub async fn save_settings(
     ctx: &AppContext,
     actor: &Actor,
     password: Option<&str>,
-    id: &MachineName,
+    id: &Identifier,
     values: &BTreeMap<String, Value>,
 ) -> Result<()> {
     let stepped_up = removal_authority(ctx, actor, password, id).await?;
@@ -973,7 +969,7 @@ pub async fn save_settings(
             continue;
         }
         if value.is_null() && !manifest.config.is_empty() {
-            if MachineName::new(key.as_str())
+            if Identifier::new(key.as_str())
                 .ok()
                 .is_none_or(|name| !manifest.config.contains_key(&name))
             {
@@ -1102,7 +1098,7 @@ pub async fn revoke_publisher_key(
     password: Option<&str>,
     key: &str,
     reason: &str,
-) -> Result<Vec<MachineName>> {
+) -> Result<Vec<Identifier>> {
     let reason = reason.trim();
     if reason.is_empty() {
         return Err(Error::invalid(
@@ -1211,7 +1207,7 @@ pub(crate) async fn restore_revocations(ctx: &AppContext) -> Result<Vec<String>>
 pub struct Maintenance {
     /// Releases that aged past the site's minimum release age and were activated
     /// (`plugin.promote_soaked`), as `(plugin, version)`.
-    pub promoted: Vec<(MachineName, semver::Version)>,
+    pub promoted: Vec<(Identifier, semver::Version)>,
     /// Versions that failed their probation and were rolled back, held or staged
     /// (`plugin.probation_failed`).
     pub probation: Vec<ProbationEvent>,
@@ -1268,7 +1264,7 @@ pub async fn maintain(ctx: &AppContext, now: Option<u64>) -> Result<Maintenance>
                 }
             })
             .await?;
-        let mut recorded: BTreeSet<(MachineName, semver::Version)> = BTreeSet::new();
+        let mut recorded: BTreeSet<(Identifier, semver::Version)> = BTreeSet::new();
         for event in &events {
             lock.record(
                 &actor,
@@ -1348,7 +1344,7 @@ pub async fn maintain(ctx: &AppContext, now: Option<u64>) -> Result<Maintenance>
 /// Whether the audit log already holds a `plugin.probation_failed` record of `version`.
 async fn probation_recorded(
     ctx: &AppContext,
-    id: &MachineName,
+    id: &Identifier,
     version: &semver::Version,
 ) -> Result<bool> {
     let page = super::audit::audit_log(
@@ -1643,14 +1639,14 @@ pub(crate) async fn subtype_changes(
     updated: &[String],
     before: &BTreeMap<String, Value>,
     after: &BTreeMap<String, Value>,
-) -> Result<(Vec<String>, Vec<(MachineName, MachineName, String)>)> {
+) -> Result<(Vec<String>, Vec<(Identifier, Identifier, String)>)> {
     let subtype_of = |name: &str| {
         let mut parts = name.split('.');
         match (parts.next(), parts.next(), parts.next(), parts.next()) {
             (Some("subtype"), Some(entity_type), Some(subtype), None) => {
-                MachineName::new(entity_type)
+                Identifier::new(entity_type)
                     .ok()
-                    .zip(MachineName::new(subtype).ok())
+                    .zip(Identifier::new(subtype).ok())
             }
             _ => None,
         }
@@ -1718,8 +1714,8 @@ pub(crate) async fn subtype_changes(
 mod tests {
     use super::*;
 
-    fn name(value: &str) -> MachineName {
-        MachineName::new(value).expect("name")
+    fn name(value: &str) -> Identifier {
+        Identifier::new(value).expect("name")
     }
 
     #[test]

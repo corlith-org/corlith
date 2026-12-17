@@ -5,7 +5,7 @@
 use corlith_kernel::governance::Actor;
 use std::time::Duration;
 
-use corlith_core::{Error, MachineName};
+use corlith_core::{Error, Identifier};
 use corlith_db::Db;
 use corlith_kernel::{App, AppBuilder};
 use corlith_plugin::testing::{example_guest, examples_dir};
@@ -30,8 +30,8 @@ async fn instance(db: Db, dir: &std::path::Path, watch: Option<Duration>) -> App
         .expect("builds")
 }
 
-fn hello_id() -> MachineName {
-    MachineName::new("hello").expect("id")
+fn hello_id() -> Identifier {
+    Identifier::new("hello").expect("id")
 }
 
 fn requested() -> std::collections::BTreeSet<Capability> {
@@ -163,7 +163,7 @@ async fn the_watcher_picks_up_changes_on_its_own(db: Db) {
 /// Enable with everything requested, bound to the reviewed manifest (as the admin does).
 async fn enable(
     ctx: &corlith_kernel::AppContext,
-    id: &corlith_core::MachineName,
+    id: &corlith_core::Identifier,
 ) -> corlith_core::Result<()> {
     let digest = ctx.plugins.review(id).await?.consent_sha256;
     corlith_kernel::governance::plugins::enable(
@@ -188,7 +188,7 @@ async fn t17_requests_never_wait_for_a_lifecycle_operation(db: Db) {
         .expect("builds");
     let plugins = std::sync::Arc::clone(&app.context().plugins);
     let _install = plugins.hold_lifecycle().await;
-    let id = corlith_core::MachineName::new("absent").expect("id");
+    let id = corlith_core::Identifier::new("absent").expect("id");
     let version = semver::Version::new(1, 0, 0);
     let answered = tokio::time::timeout(
         std::time::Duration::from_secs(5),

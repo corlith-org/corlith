@@ -3,7 +3,7 @@
 
 use std::fmt;
 
-use corlith_core::{Error, MachineName, Result};
+use corlith_core::{Error, Identifier, Result};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -39,18 +39,18 @@ impl Tag {
     }
 
     /// `entity:<type>:<id>`: one entity.
-    pub fn entity(entity_type: &MachineName, id: Uuid) -> Self {
+    pub fn entity(entity_type: &Identifier, id: Uuid) -> Self {
         Self::trusted(format!("entity:{entity_type}:{id}"))
     }
 
     /// `entity_list:<type>`: any listing of entities of a type (any save or delete of
     /// that type invalidates it).
-    pub fn entity_list(entity_type: &MachineName) -> Self {
+    pub fn entity_list(entity_type: &Identifier) -> Self {
         Self::trusted(format!("entity_list:{entity_type}"))
     }
 
     /// `entity_list:<type>:<subtype>`: listings restricted to one subtype.
-    pub fn subtype_list(entity_type: &MachineName, subtype: &MachineName) -> Self {
+    pub fn subtype_list(entity_type: &Identifier, subtype: &Identifier) -> Self {
         Self::trusted(format!("entity_list:{entity_type}:{subtype}"))
     }
 
@@ -59,7 +59,7 @@ impl Tag {
         Self::new(format!("config:{name}"))
     }
 
-    /// Built only from validated parts (machine names and UUIDs, at most 64 + 64 + 36
+    /// Built only from validated parts (identifiers and UUIDs, at most 64 + 64 + 36
     /// characters of `[a-z0-9_-]`), so it is always a valid tag.
     fn trusted(value: String) -> Self {
         Self(value)
@@ -134,8 +134,8 @@ mod tests {
 
     #[test]
     fn conventional_tags() {
-        let content = MachineName::new("content").expect("valid");
-        let article = MachineName::new("article").expect("valid");
+        let content = Identifier::new("content").expect("valid");
+        let article = Identifier::new("article").expect("valid");
         let id = Uuid::nil();
         assert_eq!(
             Tag::entity(&content, id).as_str(),
@@ -152,8 +152,8 @@ mod tests {
                 .as_str(),
             "config:subtype.content.article"
         );
-        // The longest machine names still make valid tags.
-        let long = MachineName::new("a".repeat(MachineName::MAX_LEN)).expect("valid");
+        // The longest identifiers still make valid tags.
+        let long = Identifier::new("a".repeat(Identifier::MAX_LEN)).expect("valid");
         assert!(Tag::new(Tag::subtype_list(&long, &long).as_str()).is_ok());
         assert!(Tag::new(Tag::entity(&long, id).as_str()).is_ok());
     }

@@ -198,10 +198,10 @@ async fn load_failures_veto_and_malformed_batches_are_discarded(db: Db) {
 }
 
 #[corlith_db::test]
-async fn presave_sees_the_original_and_runs_before_the_transaction(db: Db) {
+async fn before_save_sees_the_original_and_runs_before_the_transaction(db: Db) {
     let f = fixture(db).await;
-    let seen = record_visibility(&f, EntityHook::Presave.name());
-    let scoped = f.record(&EntityHook::Presave.for_subtype(&name("content"), &name("article")));
+    let seen = record_visibility(&f, EntityHook::BeforeSave.name());
+    let scoped = f.record(&EntityHook::BeforeSave.for_subtype(&name("content"), &name("article")));
     let entity = f.article("one").await;
     let updated = f
         .entities
@@ -226,9 +226,9 @@ async fn presave_sees_the_original_and_runs_before_the_transaction(db: Db) {
     assert_eq!(scoped.lock().expect("lock").len(), 2);
     assert_eq!(updated.title, "two");
 
-    // The scoped presave also vetoes, and only for its subtype.
+    // The scoped before_save also vetoes, and only for its subtype.
     f.hooks.register(
-        EntityHook::Presave.for_type(&name("term")),
+        EntityHook::BeforeSave.for_type(&name("term")),
         "no_terms",
         0,
         handler_fn(|_| async { Err(Error::access_denied("no terms today")) }),
@@ -549,13 +549,13 @@ async fn save_notifications_carry_payloads_after_commit_and_are_isolated(db: Db)
 }
 
 #[corlith_db::test]
-async fn predelete_vetoes_before_and_deleted_notifies_after_commit(db: Db) {
+async fn before_delete_vetoes_before_and_deleted_notifies_after_commit(db: Db) {
     let f = fixture(db).await;
     let keep = f.article("keep").await;
     let go = f.article("go").await;
-    let before = record_visibility(&f, EntityHook::Predelete.name());
+    let before = record_visibility(&f, EntityHook::BeforeDelete.name());
     f.hooks.register(
-        EntityHook::Predelete.for_subtype(&name("content"), &name("article")),
+        EntityHook::BeforeDelete.for_subtype(&name("content"), &name("article")),
         "guard",
         0,
         handler_fn(|payload: Value| async move {
@@ -579,14 +579,14 @@ async fn predelete_vetoes_before_and_deleted_notifies_after_commit(db: Db) {
     let json = serde_json::to_value(&go).expect("json");
     let before = before.lock().expect("lock").clone();
     assert_eq!(before.len(), 2);
-    // The predelete payload is the entity plus the deleter's context and the cascade root.
+    // The before_delete payload is the entity plus the deleter's context and the cascade root.
     let mut with_context = json.clone();
     with_context["context"] = Value::Null;
     with_context["deleted_with"] = Value::Null;
     assert_eq!(
         before[1],
         (with_context, true),
-        "still there during predelete"
+        "still there during before_delete"
     );
     assert_eq!(
         *after.lock().expect("lock"),
@@ -598,11 +598,11 @@ async fn predelete_vetoes_before_and_deleted_notifies_after_commit(db: Db) {
 #[corlith_db::test]
 async fn handlers_may_save_entities_and_recursion_is_bounded(db: Db) {
     let f = fixture(db).await;
-    // A presave handler that saves a page whenever an article is saved: no lock is held,
+    // A before_save handler that saves a page whenever an article is saved: no lock is held,
     // so the nested save completes.
     let nested = f.entities.clone();
     f.hooks.register(
-        EntityHook::Presave.for_subtype(&name("content"), &name("article")),
+        EntityHook::BeforeSave.for_subtype(&name("content"), &name("article")),
         "companion",
         0,
         handler_fn(move |payload: Value| {
@@ -658,7 +658,7 @@ async fn handlers_may_save_entities_and_recursion_is_bounded(db: Db) {
     // The same loop in a vetoing filter makes the outer operation fail.
     let again = f.entities.clone();
     f.hooks.register(
-        EntityHook::Presave.for_type(&name("term")),
+        EntityHook::BeforeSave.for_type(&name("term")),
         "loop",
         0,
         handler_fn(move |payload: Value| {
@@ -770,7 +770,7 @@ async fn load_handlers_cannot_change_identity_ownership_or_status(db: Db) {
             draft.revision_id,
             RevisionMeta::default(),
             |data| {
-                data.langcode = "en".into();
+                data.language = "en".into();
                 Ok(())
             },
         )

@@ -84,7 +84,7 @@ pub struct Limits {
     /// for that plugin alone ([`crate::AdmissionStats::dropped_background`]).
     pub max_background_calls_per_plugin: usize,
     /// How long a restriction-class decision (`access`, `restrict_query`, `validate`,
-    /// `predelete`) answers the same delivered payload without running the plugin again,
+    /// `before_delete`) answers the same delivered payload without running the plugin again,
     /// and how long it may answer instead of a failed call (see
     /// [`crate::admission`]). Zero turns the cache off.
     pub decision_ttl: Duration,

@@ -17,8 +17,8 @@
 //! **Scopes.** Entity, subtype and field hooks fire as `<kind>.<event>`,
 //! `<kind>.<type>.<event>` and `<kind>.<type>.<subtype>.<event>` (plus per field and per
 //! field type for `normalize_field`). Plugins may subscribe only to the forms that name
-//! the entity type (`entity.content.presave`, `entity.content.article.presave`,
-//! `entity.content.article.body.normalize_field`); the broad forms (`entity.presave`,
+//! the entity type (`entity.content.before_save`, `entity.content.article.before_save`,
+//! `entity.content.article.body.normalize_field`); the broad forms (`entity.before_save`,
 //! `field_type.text.normalize_field`) are refused. This is the safer of the two possible
 //! designs: what a plugin can see is decided entirely by its manifest, reviewable at
 //! consent time, and never by parsing a payload at dispatch; an entity type created later
@@ -27,7 +27,7 @@
 //! `entity_type` differs from the hook's is not delivered either.)
 //!
 //! **The visitor.** Access and listing hooks (`entity.<T>.access`, `restrict_query`,
-//! `predelete`) carry the principal they are evaluated for. Without
+//! `before_delete`) carry the principal they are evaluated for. Without
 //! [`Capability::VisitorRead`] a plugin sees only `authenticated` (whether the visitor is
 //! signed in) in place of `account` and `roles`, and a principal `context` reduced to
 //! `{kind, authenticated, admin, permissions}`, where `permissions` are the visitor's
@@ -43,16 +43,16 @@
 //! |---|---|---|---|---|---|
 //! | `notify` (reply ignored) | ignore | ignore | ignore | ignore | ignore |
 //! | `observe` (read-only delivery of any class) | ignore | ignore | ignore | ignore | ignore |
-//! | `veto` (`predelete`) | veto | veto | veto | veto | veto |
+//! | `veto` (`before_delete`) | veto | veto | veto | veto | veto |
 //! | `collect` (`validate`, `restrict_query`, `access`) | deny | deny | deny | deny | deny |
-//! | `alter` (`presave`, `normalize_field`, `load`, own hooks) | veto | veto | veto | veto | veto |
+//! | `alter` (`before_save`, `normalize_field`, `load`, own hooks) | veto | veto | veto | veto | veto |
 //! | `extend` (`page.props`) | skip | skip | skip | skip | skip |
 //!
 //! *deny*: the access check or listing is refused; *veto*: the operation fails with the
 //! error; *skip*: the payload passes on unchanged, as if the plugin were not subscribed;
 //! *ignore*: nothing depends on the reply, so nothing happens. Security-relevant classes
 //! (`veto`, `collect`, `alter`) always fail closed: an altering plugin may be sanitising
-//! what it alters (on `load` as much as on `presave`), so skipping it would serve what it
+//! what it alters (on `load` as much as on `before_save`), so skipping it would serve what it
 //! exists to clean. *busy* covers a full queue and an
 //! exhausted time budget; *denied* a delivery the current classification or grant no
 //! longer allows. The manager applies the table to bus deliveries itself (a failure of a
@@ -85,7 +85,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{PoisonError, RwLock};
 
-use corlith_core::{Error, MachineName, Result, Text, ValidationErrors, msg};
+use corlith_core::{Error, Identifier, Result, Text, ValidationErrors, msg};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -96,7 +96,7 @@ use crate::capability::Capability;
 #[serde(tag = "kind", content = "entity_type", rename_all = "snake_case")]
 pub enum Data {
     /// Entities (or subtype and field definitions) of exactly this entity type.
-    Entity(MachineName),
+    Entity(Identifier),
     /// The shared props of the page being rendered; visitor data is removed first.
     Page,
     /// The plugin's own namespace (`<id>.<…>`).
@@ -252,7 +252,7 @@ pub const FAILURE_TABLE: &[FailureRule] = &[
         "read-only deliveries of any class: the reply never counts",
         OnFailure::Ignore,
     ),
-    row("veto", "`predelete`", OnFailure::Veto),
+    row("veto", "`before_delete`", OnFailure::Veto),
     row(
         "collect",
         "`validate`, `restrict_query`, `access`",
@@ -260,7 +260,7 @@ pub const FAILURE_TABLE: &[FailureRule] = &[
     ),
     row(
         "alter",
-        "`presave`, `normalize_field`, `load`, hooks in the plugin's own namespace",
+        "`before_save`, `normalize_field`, `load`, hooks in the plugin's own namespace",
         OnFailure::Veto,
     ),
     row("extend", "`page.props`: additions only", OnFailure::Skip),
@@ -317,7 +317,7 @@ impl HookClass {
     }
 
     /// Whether this is a restriction-class hook whose decisions may be cached: a
-    /// `collect` (`access`, `restrict_query`, `validate`) or `veto` (`predelete`) hook on
+    /// `collect` (`access`, `restrict_query`, `validate`) or `veto` (`before_delete`) hook on
     /// entities. See [`crate::admission::DecisionCache`].
     pub fn is_restriction(&self) -> bool {
         matches!(self.data, Data::Entity(_))
@@ -697,7 +697,7 @@ pub struct RestrictionHook {
     pub priority: i32,
     /// The entity type the hook is about (a payload about another type passes).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub entity_type: Option<MachineName>,
+    pub entity_type: Option<Identifier>,
     /// `deny` or `veto` ([`FAILURE_TABLE`]).
     pub on_failure: OnFailure,
 }
@@ -735,7 +735,7 @@ pub struct HookPolicy {
 /// The entity lifecycle events `corlith_entity::hooks` fires, with their effect.
 pub const ENTITY_EVENTS: &[(&str, Effect)] = &[
     ("load", Effect::Alter),
-    ("presave", Effect::Alter),
+    ("before_save", Effect::Alter),
     ("normalize_field", Effect::Alter),
     ("validate", Effect::Collect),
     ("inserted", Effect::Notify),
@@ -743,17 +743,20 @@ pub const ENTITY_EVENTS: &[(&str, Effect)] = &[
     ("saved", Effect::Notify),
     ("revision_created", Effect::Notify),
     ("revision_reverted", Effect::Notify),
-    ("predelete", Effect::Veto),
+    ("before_delete", Effect::Veto),
     ("deleted", Effect::Notify),
     ("restrict_query", Effect::Collect),
 ];
 /// Subtype and field definition events (notifications).
 pub const SUBTYPE_EVENTS: &[&str] = &["created", "updated", "deleted", "renamed"];
 pub const FIELD_EVENTS: &[&str] = &["created", "updated", "deleted"];
-/// Namespaces no plugin id may use for its own hooks.
+/// Namespaces no plugin id may use for its own hooks (`bundle`, the subtype events' former
+/// namespace, stays reserved so no plugin can own the hooks an older plugin may still name:
+/// twentieth review L11).
 pub const RESERVED_NAMESPACES: &[&str] = &[
     "entity",
     "subtype",
+    "bundle",
     "field",
     "field_type",
     "page",
@@ -859,7 +862,7 @@ impl HookPolicy {
     }
 
     /// How `hook` is classified for `plugin`.
-    pub fn classify(&self, plugin: &MachineName, hook: &str) -> Classification {
+    pub fn classify(&self, plugin: &Identifier, hook: &str) -> Classification {
         let rules = self.read();
         if let Some(found) = rules.exact.get(hook) {
             return found.clone();
@@ -874,7 +877,7 @@ impl HookPolicy {
                 "`{hook}` fires for `{entity_type}` entities, which are not available to plugins"
             ));
         }
-        let typed = |entity_type: &str| MachineName::new(entity_type).ok().map(Data::Entity);
+        let typed = |entity_type: &str| Identifier::new(entity_type).ok().map(Data::Entity);
         let broad = |kind: &str, event: &str| {
             Classification::Refused(format!(
                 "`{hook}` fires for every entity type; subscribe to \
@@ -939,7 +942,7 @@ impl HookPolicy {
     /// Why `plugin`, holding `capabilities`, may not subscribe to `hook` (`None`: it may).
     pub fn problem(
         &self,
-        plugin: &MachineName,
+        plugin: &Identifier,
         hook: &str,
         capabilities: &BTreeSet<Capability>,
     ) -> Option<Text> {
@@ -966,7 +969,7 @@ impl HookPolicy {
     /// problem.
     pub fn check<'a>(
         &self,
-        plugin: &MachineName,
+        plugin: &Identifier,
         hooks: impl IntoIterator<Item = &'a str>,
         capabilities: &BTreeSet<Capability>,
     ) -> Result<()> {
@@ -982,7 +985,7 @@ impl HookPolicy {
     /// What `hooks` mean for `plugin` holding `capabilities`, for the consent screen.
     pub fn review<'a>(
         &self,
-        plugin: &MachineName,
+        plugin: &Identifier,
         hooks: impl IntoIterator<Item = &'a str>,
         capabilities: &BTreeSet<Capability>,
     ) -> Vec<HookReview> {
@@ -1019,7 +1022,7 @@ impl HookPolicy {
     /// hooks in its place (see [`crate::manager`]).
     pub fn restrictions<'a>(
         &self,
-        plugin: &MachineName,
+        plugin: &Identifier,
         hooks: impl IntoIterator<Item = (&'a str, i32)>,
         capabilities: &BTreeSet<Capability>,
     ) -> Vec<RestrictionHook> {
@@ -1050,7 +1053,7 @@ impl HookPolicy {
     /// fail-closed `veto` row applies.
     pub fn on_failure(
         &self,
-        plugin: &MachineName,
+        plugin: &Identifier,
         hook: &str,
         granted: &BTreeSet<Capability>,
         failure: Failure,
@@ -1069,7 +1072,7 @@ impl HookPolicy {
     /// Decide, at dispatch, how `hook` with `payload` reaches `plugin` holding `granted`.
     pub fn delivery(
         &self,
-        plugin: &MachineName,
+        plugin: &Identifier,
         hook: &str,
         granted: &BTreeSet<Capability>,
         payload: &Value,
@@ -1108,8 +1111,8 @@ mod tests {
 
     use super::*;
 
-    fn name(text: &str) -> MachineName {
-        MachineName::new(text).expect("machine name")
+    fn name(text: &str) -> Identifier {
+        Identifier::new(text).expect("identifier")
     }
 
     fn caps(list: &[&str]) -> BTreeSet<Capability> {
@@ -1130,10 +1133,10 @@ mod tests {
         let policy = HookPolicy::new();
         let content = Data::Entity(name("content"));
         for (hook, effect) in [
-            ("entity.content.presave", Effect::Alter),
+            ("entity.content.before_save", Effect::Alter),
             ("entity.content.article.saved", Effect::Notify),
             ("entity.content.article.body.normalize_field", Effect::Alter),
-            ("entity.content.predelete", Effect::Veto),
+            ("entity.content.before_delete", Effect::Veto),
             ("entity.content.validate", Effect::Collect),
             ("subtype.content.renamed", Effect::Notify),
             ("field.content.article.created", Effect::Notify),
@@ -1144,7 +1147,7 @@ mod tests {
             );
         }
         for hook in [
-            "entity.presave",
+            "entity.before_save",
             "entity.load",
             "subtype.created",
             "field.deleted",
@@ -1175,9 +1178,14 @@ mod tests {
         }
         assert_eq!(class(&policy, "page.props").data, Data::Page);
         assert_eq!(class(&policy, "spy.anything").data, Data::Own);
-        // A plugin cannot claim a reserved namespace as its own.
+        // A plugin cannot claim a reserved namespace as its own (nor the subtype events'
+        // former one: twentieth review L11).
         assert_eq!(
             policy.classify(&name("user"), "user.login"),
+            Classification::Unclassified
+        );
+        assert_eq!(
+            policy.classify(&name("bundle"), "bundle.content.created"),
             Classification::Unclassified
         );
     }
@@ -1222,7 +1230,11 @@ mod tests {
                 .is_ok()
         );
         let error = policy
-            .check(&spy, ["entity.content.presave", "entity.load"], &caps(&[]))
+            .check(
+                &spy,
+                ["entity.content.before_save", "entity.load"],
+                &caps(&[]),
+            )
             .expect_err("refused")
             .to_string();
         assert!(error.contains("entity:read:content") && error.contains("every entity type"));
@@ -1230,20 +1242,20 @@ mod tests {
             policy
                 .check(
                     &spy,
-                    ["entity.content.presave"],
+                    ["entity.content.before_save"],
                     &caps(&["entity:read:content"])
                 )
                 .is_ok()
         );
         let payload = json!({"entity_type": "content", "title": "x"});
         assert!(matches!(
-            policy.delivery(&spy, "entity.content.presave", &caps(&[]), &payload),
+            policy.delivery(&spy, "entity.content.before_save", &caps(&[]), &payload),
             Delivery::Skip(_)
         ));
         assert!(matches!(
             policy.delivery(
                 &spy,
-                "entity.content.presave",
+                "entity.content.before_save",
                 &caps(&["entity:read:content"]),
                 &payload
             ),
@@ -1252,7 +1264,7 @@ mod tests {
         assert!(matches!(
             policy.delivery(
                 &spy,
-                "entity.content.presave",
+                "entity.content.before_save",
                 &caps(&["entity:read:content", "entity:write:content"]),
                 &payload
             ),
@@ -1284,7 +1296,7 @@ mod tests {
         ));
         let review = policy.review(
             &spy,
-            ["entity.content.presave", "entity.load", "page.props"],
+            ["entity.content.before_save", "entity.load", "page.props"],
             &caps(&["entity:read:content"]),
         );
         assert!(!review[0].influences && review[0].problem.is_none());
@@ -1487,7 +1499,7 @@ mod tests {
             "alter"
         );
         assert_eq!(
-            rule(content(), Effect::Alter, "entity.content.presave", true),
+            rule(content(), Effect::Alter, "entity.content.before_save", true),
             "alter"
         );
         assert_eq!(rule(Data::Own, Effect::Alter, "x.y", true), "alter");

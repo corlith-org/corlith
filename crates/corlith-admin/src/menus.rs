@@ -1,16 +1,17 @@
 //! `Admin/Menus/*`: the site's menus (list, create, delete) and the menu editor, which saves
-//! a whole link tree at once. Gated by `menus.administer`; every change goes through the
+//! a whole link tree at once (links to content items, terms, paths and other sites). Gated by `menus.administer`; every change goes through the
 //! authority gate and is audited (`corlith_kernel::paths`).
 
 use std::collections::BTreeMap;
 
 use axum::extract::{Path, State};
 use axum::response::Response;
-use corlith_core::{MachineName, msg};
+use corlith_core::{Identifier, msg};
 use corlith_entity::{EntityQuery, Restriction};
 use corlith_http::session::Session;
 use corlith_http::{HttpError, Inertia, Props};
 use corlith_kernel::paths::{self, MENUS_ADMINISTER};
+use corlith_kernel::terms::TERM;
 use corlith_kernel::{AppContext, CONTENT, Input, Principal};
 use corlith_paths::menu::{BUILT_IN, MAX_DEPTH, MAX_LINKS, MenuLink};
 use serde::Deserialize;
@@ -81,25 +82,29 @@ pub async fn form(
 ) -> Result<Response, HttpError> {
     admin(&principal, MENUS_ADMINISTER)?;
     let menu = ctx.paths.menu(parse_name(&name)?.as_str()).await?;
-    // Labels of the items the menu links to, as far as the user may see them.
-    let ids = menu.items();
+    // Labels of the items and terms the menu links to, as far as the user may see them (by
+    // id: ids are unique across both).
     let mut items = BTreeMap::new();
-    if !ids.is_empty() {
+    for (entity_type, ids) in [(CONTENT, menu.items()), (TERM, menu.terms())] {
+        if ids.is_empty() {
+            continue;
+        }
         let page = ctx
             .entity_access
             .query(
                 &principal,
-                EntityQuery::new(MachineName::new(CONTENT)?)
+                EntityQuery::new(Identifier::new(entity_type)?)
                     .restrict(Restriction::Ids(ids))
                     .limit(corlith_entity::MAX_LIMIT),
             )
             .await?;
         let found: Vec<Uuid> = page.items.iter().map(|item| item.id).collect();
-        let addresses = ctx.paths.addresses(&found).await?;
+        let addresses = corlith_kernel::paths::addresses(&ctx, entity_type, &found).await?;
         for item in page.items {
             items.insert(
                 item.id.hyphenated().to_string(),
                 json!({
+                    "entity_type": entity_type,
                     "title": item.title,
                     "path": addresses.get(&item.id),
                     "published": item.status,

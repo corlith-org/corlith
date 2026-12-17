@@ -6,7 +6,7 @@ use std::sync::Arc;
 use corlith_ai::PluginAssistant;
 use corlith_auth::{AccessService, RoleService, UserService};
 use corlith_core::{
-    Error, HookBus, MachineName, PermissionRegistry, Result, Settings, ValidationErrors, msg,
+    Error, HookBus, Identifier, PermissionRegistry, Result, Settings, ValidationErrors, msg,
 };
 use corlith_db::Db;
 use corlith_entity::{
@@ -250,10 +250,10 @@ impl AppContext {
         };
         let mut errors = site_problems(&site);
         if !site.front_page_subtype.is_empty() && errors.get("front_page_subtype").is_empty() {
-            let known = match MachineName::new(site.front_page_subtype.as_str()) {
+            let known = match Identifier::new(site.front_page_subtype.as_str()) {
                 Ok(subtype) => match self
                     .subtypes
-                    .get(&MachineName::new(crate::CONTENT)?, &subtype)
+                    .get(&Identifier::new(crate::CONTENT)?, &subtype)
                     .await
                 {
                     Ok(_) => true,
@@ -298,7 +298,7 @@ pub fn site_problems(site: &SiteConfig) -> ValidationErrors {
         );
     }
     let subtype = site.front_page_subtype.trim();
-    if !subtype.is_empty() && MachineName::new(subtype).is_err() {
+    if !subtype.is_empty() && Identifier::new(subtype).is_err() {
         errors.add("front_page_subtype", msg!("kernel-site-front-page-subtype"));
     }
     errors

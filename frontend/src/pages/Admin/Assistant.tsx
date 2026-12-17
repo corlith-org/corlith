@@ -7,7 +7,7 @@ import { PageHeader } from "../../components/PageHeader";
 import { useAppForm } from "../../hooks/useAppForm";
 import { useT, type Translate } from "../../hooks/useMessages";
 import { messageId } from "../../lib/messages";
-import { MACHINE_NAME_PATTERN } from "../../lib/format";
+import { KEY_PATTERN } from "../../lib/format";
 import { StreamError, postStream } from "../../lib/stream";
 import type { AssistantEvent, AssistantPayload, AssistantProps, PluginDraft } from "../../types/contract";
 
@@ -289,7 +289,7 @@ export default function Assistant({ configured, draft }: AssistantProps) {
               <TextInput
                 {...control}
                 className="input--code"
-                pattern={MACHINE_NAME_PATTERN}
+                pattern={KEY_PATTERN}
                 value={form.data.plugin_id}
                 onValueChange={(value) => {
                   form.set("plugin_id", value);

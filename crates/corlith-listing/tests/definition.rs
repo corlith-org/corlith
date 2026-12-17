@@ -2,7 +2,7 @@
 //! restrictions and sorts, and visitor input.
 
 use chrono::{DateTime, Utc};
-use corlith_core::MachineName;
+use corlith_core::Identifier;
 use corlith_entity::{
     Condition, Direction, FieldDefinition, FieldRestriction, Quantifier, Restriction, SortKey,
     Subtype, TimeBound, TimeOp,
@@ -11,8 +11,8 @@ use corlith_listing::{Context, FieldMap, Listing, VisitorInput};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-fn name(text: &str) -> MachineName {
-    MachineName::new(text).expect("name")
+fn name(text: &str) -> Identifier {
+    Identifier::new(text).expect("name")
 }
 
 fn subtypes() -> Vec<Subtype> {
@@ -352,7 +352,7 @@ fn criteria_compile_to_typed_bound_restrictions() {
                 at: at("2026-05-01T00:00:00Z"),
             }),
             // The page's language, and the site language with items written before languages.
-            Restriction::Langcodes(vec!["fr".to_owned(), "und".to_owned(), "en".to_owned()]),
+            Restriction::Languages(vec!["fr".to_owned(), "und".to_owned(), "en".to_owned()]),
             Restriction::AnyOf(vec![
                 Restriction::Field(FieldRestriction {
                     name: name("rating"),

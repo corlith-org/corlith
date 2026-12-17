@@ -4,7 +4,7 @@ import { useT } from "../hooks/useMessages";
 import { moveItem, removeItem, replaceItem } from "../lib/array";
 import { errorList } from "../lib/errors";
 import { newField, ON_DELETE_OPTIONS, settingsKind, type EditableField } from "../lib/field-settings";
-import { MACHINE_NAME_PATTERN, toMachineName } from "../lib/format";
+import { KEY_PATTERN, toKey } from "../lib/format";
 import { messageId } from "../lib/messages";
 import type { FieldTypeOption, ValidationErrors } from "../types/contract";
 import type { JsonValue } from "../types/json";
@@ -156,7 +156,7 @@ function SettingsEditor({ field, id, onChange, errors }: SettingsEditorProps) {
             {(control) => (
               <TextInput
                 {...control}
-                pattern={MACHINE_NAME_PATTERN}
+                pattern={KEY_PATTERN}
                 value={str(s.target_type)}
                 onValueChange={(value) => {
                   set("target_type", value);
@@ -214,7 +214,7 @@ export interface FieldDefinitionEditorProps {
 export function FieldDefinitionEditor({ fields, onChange, fieldTypes, errors }: FieldDefinitionEditorProps) {
   const t = useT();
   const list = useListKeys(fields.length);
-  // Fields added in this session: their machine name is editable (existing names are fixed,
+  // Fields added in this session: their key is editable (existing names are fixed,
   // since renaming would orphan stored values).
   const [added, setAdded] = useState<ReadonlySet<string>>(new Set());
   const typeOptions = fieldTypes.map((type) => ({ value: type.name, label: type.label }));
@@ -247,24 +247,24 @@ export function FieldDefinitionEditor({ fields, onChange, fieldTypes, errors }: 
                         {...control}
                         value={field.label}
                         onValueChange={(label) => {
-                          const followName = isNew && field.name === toMachineName(field.label);
-                          update(index, followName ? { label, name: toMachineName(label) } : { label });
+                          const followName = isNew && field.name === toKey(field.label);
+                          update(index, followName ? { label, name: toKey(label) } : { label });
                         }}
                       />
                     )}
                   </Field>
                   <Field
                     id={`${id}-name`}
-                    label={t("admin-structure-machine-name")}
+                    label={t("admin-structure-key")}
                     errors={at("name")}
                     required
-                    description={isNew ? t("admin-structure-machine-name-new") : t("admin-structure-machine-name-fixed")}
+                    description={isNew ? t("admin-structure-key-new") : t("admin-structure-key-fixed")}
                   >
                     {(control) => (
                       <TextInput
                         {...control}
                         className="input--code"
-                        pattern={MACHINE_NAME_PATTERN}
+                        pattern={KEY_PATTERN}
                         readOnly={!isNew}
                         value={field.name}
                         onValueChange={(name) => {

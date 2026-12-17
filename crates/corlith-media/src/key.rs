@@ -1,7 +1,7 @@
 //! Storage keys: where an object lives inside a storage backend.
 //!
 //! Keys are generated here, never taken from user input: originals live under
-//! `files/<2 hex>/<file id>`, derivatives under `styles/<style>/<digest>/<file id>.<ext>`.
+//! `files/<2 hex>/<file id>`, derivatives under `renditions/<rendition>/<digest>/<file id>.<ext>`.
 //! [`StorageKey::parse`] accepts only that alphabet (`[a-z0-9_-]` segments with at most
 //! one inner dot, no empty, `.` or `..` segment, no leading slash, at most
 //! [`MAX_SEGMENTS`] segments and [`MAX_KEY_BYTES`] bytes), so a key read back from the
@@ -10,7 +10,7 @@
 use std::fmt;
 use std::path::{Path, PathBuf};
 
-use corlith_core::{Error, MachineName, Result, msg};
+use corlith_core::{Error, Identifier, Result, msg};
 use uuid::Uuid;
 
 /// Longest key, in bytes (the `files.storage_key` column holds 512 characters).
@@ -43,16 +43,16 @@ impl StorageKey {
         Self(format!("files/{}/{id}", &id[..2]))
     }
 
-    /// Where the derivative of file `id` for `style` (whose definition hashes to
+    /// Where the derivative of file `id` for `rendition` (whose definition hashes to
     /// `digest`, hex) is stored.
     pub fn derivative(
-        style: &MachineName,
+        rendition: &Identifier,
         digest: &str,
         id: Uuid,
         extension: &str,
     ) -> Result<Self> {
         Self::parse(&format!(
-            "styles/{style}/{digest}/{}.{extension}",
+            "renditions/{rendition}/{digest}/{}.{extension}",
             id.simple()
         ))
     }
@@ -109,10 +109,10 @@ mod tests {
             Some(original.clone())
         );
         assert_eq!(original.to_string(), original.as_str());
-        let style = MachineName::new("thumbnail").expect("valid");
-        let derivative = StorageKey::derivative(&style, "0a1b2c", id, "webp").expect("valid");
+        let rendition = Identifier::new("thumbnail").expect("valid");
+        let derivative = StorageKey::derivative(&rendition, "0a1b2c", id, "webp").expect("valid");
         assert!(derivative.as_str().ends_with(".webp"));
-        assert!(StorageKey::derivative(&style, "../x", id, "webp").is_err());
+        assert!(StorageKey::derivative(&rendition, "../x", id, "webp").is_err());
     }
 
     #[test]

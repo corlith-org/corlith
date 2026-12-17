@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
 import type { MenuLinkInput } from "../types/contract";
-import { applyMove, availableMoves, countLinks, height, locate, nextLinkId, removeLink, updateLink, withWeights } from "./menu-tree";
+import { applyMove, availableMoves, countLinks, height, locate, nextLinkId, removeLink, updateLink, withPositions } from "./menu-tree";
 
 function link(id: string, children: MenuLinkInput[] = []): MenuLinkInput {
-  return { id, title: id, target: { kind: "path", path: `/${id}` }, weight: 0, enabled: true, children };
+  return { id, title: id, target: { kind: "path", path: `/${id}` }, position: 0, enabled: true, children };
 }
 
 function ids(tree: readonly MenuLinkInput[]): string[] {
@@ -91,9 +91,9 @@ describe("editing helpers", () => {
     expect(nextLinkId(TREE)).toMatch(/^[a-z0-9_-]{1,32}$/);
   });
 
-  it("writes weights as positions among siblings", () => {
-    const weighted = withWeights(TREE);
-    expect(weighted.map((item) => item.weight)).toEqual([0, 1, 2]);
-    expect(weighted[1]?.children.map((item) => item.weight)).toEqual([0, 1]);
+  it("writes each link's index among its siblings as its position", () => {
+    const placed = withPositions(TREE);
+    expect(placed.map((item) => item.position)).toEqual([0, 1, 2]);
+    expect(placed[1]?.children.map((item) => item.position)).toEqual([0, 1]);
   });
 });

@@ -266,12 +266,12 @@ pub fn page(items: Vec<Value>, total: u64, next_cursor: Option<String>) -> Value
 
 #[cfg(test)]
 mod tests {
-    use corlith_core::MachineName;
+    use corlith_core::Identifier;
 
     use super::*;
 
-    fn name(value: &str) -> MachineName {
-        MachineName::new(value).expect("valid")
+    fn name(value: &str) -> Identifier {
+        Identifier::new(value).expect("valid")
     }
 
     fn subtype() -> Subtype {
@@ -311,7 +311,7 @@ mod tests {
             title: "Hello".into(),
             status: true,
             owner_id: None,
-            langcode: "und".into(),
+            language: "und".into(),
             fields,
             revision_id: Uuid::now_v7(),
             created_at: Utc::now(),

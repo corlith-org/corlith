@@ -194,15 +194,15 @@ async fn slot_time(
             match job {
                 Job::Normalize(format) => pipeline::normalize(&input, &output, format, &limits),
                 Job::Thumbnail(format) => {
-                    let style = corlith_media::ImageStyle::new(
-                        corlith_core::MachineName::new("thumb").expect("valid"),
+                    let rendition = corlith_media::ImageRendition::new(
+                        corlith_core::Identifier::new("thumb").expect("valid"),
                         vec![corlith_media::Operation::Scale {
                             width: Some(200),
                             height: Some(200),
                             upscale: false,
                         }],
                     );
-                    pipeline::derive(&input, &output, format, &style, &limits)
+                    pipeline::derive(&input, &output, format, &rendition, &limits)
                 }
             }
             .map(drop)
@@ -572,8 +572,8 @@ fn f10b_the_cost_model_is_an_upper_bound() {
             image::Rgb([a, b, c])
         }))
     };
-    let thumb = corlith_media::ImageStyle::new(
-        corlith_core::MachineName::new("thumb").expect("valid"),
+    let thumb = corlith_media::ImageRendition::new(
+        corlith_core::Identifier::new("thumb").expect("valid"),
         vec![corlith_media::Operation::Scale {
             width: Some(200),
             height: Some(200),
@@ -621,14 +621,16 @@ fn f10b_the_cost_model_is_an_upper_bound() {
             Some(&thumb),
         ),
     ];
-    for (name, bytes, format, style) in cases {
+    for (name, bytes, format, rendition) in cases {
         let input = dir.path().join(name);
         let output = dir.path().join(format!("{name}.out"));
         std::fs::write(&input, bytes).expect("written");
-        let estimate = pipeline::estimate(&input, format, style, &limits).expect("estimates");
+        let estimate = pipeline::estimate(&input, format, rendition, &limits).expect("estimates");
         let started = Instant::now();
-        match style {
-            Some(style) => pipeline::derive(&input, &output, format, style, &limits).map(drop),
+        match rendition {
+            Some(rendition) => {
+                pipeline::derive(&input, &output, format, rendition, &limits).map(drop)
+            }
             None => pipeline::normalize(&input, &output, format, &limits).map(drop),
         }
         .expect("processes");

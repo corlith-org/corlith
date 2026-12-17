@@ -7,10 +7,10 @@ test.describe("structure and content", () => {
 
   test("create a content type with fields", async ({ page }) => {
     const label = unique("Type");
-    const machineName = await createSubtype(page, label);
+    const key = await createSubtype(page, label);
     await page.getByRole("link", { name: label, exact: true }).click();
     await expect(page.getByRole("heading", { level: 1, name: `Edit ${label}` })).toBeVisible();
-    await expect(page.locator("#name")).toHaveValue(machineName);
+    await expect(page.locator("#name")).toHaveValue(key);
     await expect(page.locator("#def-0-name")).toHaveValue("summary");
     await expect(page.locator("#def-1-cardinality")).toHaveValue("unlimited");
   });

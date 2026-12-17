@@ -1,13 +1,13 @@
 //! Menus: named, hierarchical link trees stored as configuration (`menu.<name>`).
 //!
-//! A link points at a content item (by id: shown with the item's current alias, and only to
-//! visitors who may view the item), a path on this site, or an external `http`/`https`,
+//! A link points at a content item or a term (by id: shown with its current alias, and only to
+//! visitors who may view it), a path on this site, or an external `http`/`https`,
 //! `mailto:` or `tel:` URL. Trees are bounded ([`MAX_DEPTH`], [`MAX_LINKS`]); links are
-//! ordered by weight, then title. [`trail`] finds the active trail of the page being shown.
+//! ordered by position, then title. [`trail`] finds the active trail of the page being shown.
 
 use std::collections::BTreeSet;
 
-use corlith_core::{MachineName, ValidationErrors, msg};
+use corlith_core::{Identifier, ValidationErrors, msg};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -24,8 +24,8 @@ pub const MAX_MENUS: usize = 20;
 pub const MAX_TITLE_CHARS: usize = 128;
 /// Longest link id.
 pub const MAX_ID_CHARS: usize = 32;
-/// Weights are within `-MAX_WEIGHT..=MAX_WEIGHT`.
-pub const MAX_WEIGHT: i32 = 1000;
+/// Positions are within `-MAX_POSITION..=MAX_POSITION`.
+pub const MAX_POSITION: i32 = 1000;
 /// The menus every site has (they cannot be deleted).
 pub const BUILT_IN: [(&str, &str); 2] = [("main", "Main navigation"), ("footer", "Footer")];
 
@@ -35,6 +35,8 @@ pub const BUILT_IN: [(&str, &str); 2] = [("main", "Main navigation"), ("footer",
 pub enum LinkTarget {
     /// A content item, shown with its current alias.
     Item { id: Uuid },
+    /// A term, shown with its current alias.
+    Term { id: Uuid },
     /// A path on this site.
     Path { path: String },
     /// An external URL (`http`, `https`, `mailto`, `tel`).
@@ -47,12 +49,12 @@ pub enum LinkTarget {
 pub struct MenuLink {
     /// Stable within the menu: lower-case letters, digits, `-` and `_`.
     pub id: String,
-    /// The text shown. May be empty for an item link (the item's title is shown).
+    /// The text shown. May be empty for an item or term link (its title is shown).
     #[serde(default)]
     pub title: String,
     pub target: LinkTarget,
     #[serde(default)]
-    pub weight: i32,
+    pub position: i32,
     #[serde(default = "enabled")]
     pub enabled: bool,
     #[serde(default)]
@@ -67,7 +69,7 @@ fn enabled() -> bool {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Menu {
-    pub name: MachineName,
+    pub name: Identifier,
     pub label: String,
     #[serde(default)]
     pub links: Vec<MenuLink>,
@@ -108,7 +110,7 @@ fn valid_id(id: &str) -> bool {
 
 impl Menu {
     /// An empty menu.
-    pub fn new(name: MachineName, label: impl Into<String>) -> Self {
+    pub fn new(name: Identifier, label: impl Into<String>) -> Self {
         Self {
             name,
             label: label.into(),
@@ -136,13 +138,25 @@ impl Menu {
 
     /// The content items the menu links to.
     pub fn items(&self) -> Vec<Uuid> {
+        self.linked(|target| match target {
+            LinkTarget::Item { id } => Some(*id),
+            _ => None,
+        })
+    }
+
+    /// The terms the menu links to.
+    pub fn terms(&self) -> Vec<Uuid> {
+        self.linked(|target| match target {
+            LinkTarget::Term { id } => Some(*id),
+            _ => None,
+        })
+    }
+
+    fn linked(&self, pick: impl Fn(&LinkTarget) -> Option<Uuid>) -> Vec<Uuid> {
         let mut ids: Vec<Uuid> = self
             .flatten()
             .into_iter()
-            .filter_map(|(_, _, link)| match link.target {
-                LinkTarget::Item { id } => Some(id),
-                _ => None,
-            })
+            .filter_map(|(_, _, link)| pick(&link.target))
             .collect();
         ids.sort_unstable();
         ids.dedup();
@@ -150,7 +164,7 @@ impl Menu {
     }
 
     /// The menu cleaned and checked: titles and labels cleaned ([`clean_text`]), paths and
-    /// URLs in their checked spelling, children sorted by weight then title. Errors are
+    /// URLs in their checked spelling, children sorted by position then title. Errors are
     /// keyed `label`, `links` (the tree as a whole) and `links.<id>` (one link).
     pub fn normalised(mut self) -> Result<Self, ValidationErrors> {
         let mut errors = ValidationErrors::new();
@@ -182,11 +196,11 @@ impl Menu {
                     errors.add(key.clone(), msg!("paths-link-nested", max = MAX_DEPTH));
                 }
                 link.title = clean_text(&link.title, MAX_TITLE_CHARS);
-                if !(-MAX_WEIGHT..=MAX_WEIGHT).contains(&link.weight) {
-                    errors.add(key.clone(), msg!("paths-link-weight", max = MAX_WEIGHT));
+                if !(-MAX_POSITION..=MAX_POSITION).contains(&link.position) {
+                    errors.add(key.clone(), msg!("paths-link-position", max = MAX_POSITION));
                 }
                 match &mut link.target {
-                    LinkTarget::Item { .. } => {}
+                    LinkTarget::Item { .. } | LinkTarget::Term { .. } => {}
                     LinkTarget::Path { path } => match parse_target(path) {
                         Ok(Target::Internal(checked)) => *path = checked,
                         Ok(Target::External(_)) => {
@@ -206,13 +220,20 @@ impl Menu {
                         }
                     },
                 }
-                let needs_title = !matches!(link.target, LinkTarget::Item { .. });
+                let needs_title = !matches!(
+                    link.target,
+                    LinkTarget::Item { .. } | LinkTarget::Term { .. }
+                );
                 if needs_title && link.title.is_empty() {
                     errors.add(key.clone(), msg!("paths-link-needs-title"));
                 }
                 visit(&mut link.children, depth + 1, ids, count, errors);
             }
-            links.sort_by(|a, b| a.weight.cmp(&b.weight).then_with(|| a.title.cmp(&b.title)));
+            links.sort_by(|a, b| {
+                a.position
+                    .cmp(&b.position)
+                    .then_with(|| a.title.cmp(&b.title))
+            });
         }
         visit(&mut self.links, 1, &mut ids, &mut count, &mut errors);
         if count > MAX_LINKS {
@@ -234,6 +255,9 @@ pub struct ResolvedLink {
     pub href: String,
     /// The content item it points at, if any.
     pub item: Option<Uuid>,
+    /// The term it points at, if any.
+    #[serde(default)]
+    pub term: Option<Uuid>,
     /// Outside this site (`http`, `https`, `mailto`, `tel` to another place).
     pub external: bool,
     /// The page being shown.
@@ -244,8 +268,9 @@ pub struct ResolvedLink {
 }
 
 /// Mark the active trail in `links` for the page at `path` (its canonical spelling, as
-/// links are written) showing `item`, and return the trail from the top: the first link, in
-/// menu order, whose href is `path` or whose item is `item`, and its ancestors.
+/// links are written) showing `item` (a content item or a term: ids are unique across both),
+/// and return the trail from the top: the first link, in menu order, whose href is `path` or
+/// whose item or term is `item`, and its ancestors.
 pub fn trail(links: &mut [ResolvedLink], path: &str, item: Option<Uuid>) -> Vec<ResolvedLink> {
     fn find(
         links: &mut [ResolvedLink],
@@ -254,8 +279,8 @@ pub fn trail(links: &mut [ResolvedLink], path: &str, item: Option<Uuid>) -> Vec<
         stack: &mut Vec<ResolvedLink>,
     ) -> bool {
         for link in links.iter_mut() {
-            let here =
-                (!link.external && link.href == path) || (item.is_some() && link.item == item);
+            let here = (!link.external && link.href == path)
+                || (item.is_some() && (link.item == item || link.term == item));
             if here {
                 link.active = true;
                 link.in_trail = true;
@@ -292,7 +317,7 @@ mod tests {
             id: id.into(),
             title: title.into(),
             target,
-            weight: 0,
+            position: 0,
             enabled: true,
             children,
         }
@@ -304,7 +329,7 @@ mod tests {
 
     fn menu(links: Vec<MenuLink>) -> Menu {
         Menu {
-            name: MachineName::new("main").expect("name"),
+            name: Identifier::new("main").expect("name"),
             label: "Main".into(),
             links,
         }
@@ -313,7 +338,7 @@ mod tests {
     #[test]
     fn menus_are_checked_and_sorted() {
         let mut second = link("b", "B", path("/B/"), vec![]);
-        second.weight = -1;
+        second.position = -1;
         let checked = menu(vec![
             link("a", "  A\u{202e}  title ", path("/a"), vec![]),
             second,
@@ -344,6 +369,13 @@ mod tests {
             }
         );
         assert_eq!(checked.items(), vec![Uuid::nil()]);
+        assert!(checked.terms().is_empty());
+        let term = Uuid::now_v7();
+        let with_term = menu(vec![link("t", "", LinkTarget::Term { id: term }, vec![])])
+            .normalised()
+            .expect("a term link needs no title");
+        assert_eq!(with_term.terms(), vec![term]);
+        assert!(with_term.items().is_empty());
         assert_eq!(checked.flatten().len(), 4);
     }
 
@@ -393,6 +425,7 @@ mod tests {
             title: id.into(),
             href: href.into(),
             item: None,
+            term: None,
             external: false,
             active: false,
             in_trail: false,
@@ -413,5 +446,13 @@ mod tests {
         assert!(links[1].children[0].children[0].active);
         assert!(!links[0].in_trail);
         assert!(trail(&mut links, "/nowhere", None).is_empty());
+        // A term link is found by its term on the term's page, whatever its address.
+        let term = Uuid::now_v7();
+        let mut linked = resolved("t", "/topics/rust", vec![]);
+        linked.term = Some(term);
+        let mut links = vec![resolved("a", "/a", vec![linked])];
+        let crumbs = trail(&mut links, "/term/elsewhere", Some(term));
+        let ids: Vec<&str> = crumbs.iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(ids, ["a", "t"]);
     }
 }

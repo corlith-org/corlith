@@ -64,7 +64,7 @@ export default function ContentTranslations({ entity_type, item, languages }: Co
           {
             key: "source",
             header: t("admin-content-translated-from"),
-            render: (row) => row.translation?.source_langcode ?? "",
+            render: (row) => row.translation?.source_language ?? "",
           },
           {
             key: "updated",

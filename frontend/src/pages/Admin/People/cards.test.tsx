@@ -16,6 +16,9 @@ function formProps(overrides: Partial<CardFormProps> = {}): CardFormProps {
     account: { id: "a1", username: "ada" },
     own: true,
     action: "/admin/account/card",
+    base: "/admin/account/card",
+    translation: null,
+    languages: [],
     subtype: cardSubtype,
     entity: null,
     entry_form: entryForm(cardSubtype),
@@ -90,6 +93,73 @@ describe("Admin/People/Card", () => {
     await userEvent.type(screen.getByRole("textbox", { name: /Display name/ }), "Ada L.");
     await userEvent.click(screen.getByRole("button", { name: "Save" }));
     expect(visit(visits)).toMatchObject({ url: "/admin/account/card", method: "put", data: { published: false, agreed: terms } });
+  });
+
+  it("switches between the card's languages and marks those not translated yet", () => {
+    renderPage(
+      CardForm,
+      formProps({
+        entity: entity({ entity_type: "card", subtype: "card", title: "Ada L.", published: false, fields: { links: [] } }),
+        languages: [
+          { code: "en", name: "English", dir: "ltr", original: true, translated: true, current: true },
+          { code: "fr", name: "Français", dir: "ltr", original: false, translated: false, current: false },
+          { code: "ar", name: "العربية", dir: "rtl", original: false, translated: true, current: false },
+        ],
+      }),
+    );
+    const switcher = screen.getByRole("navigation", { name: "Languages of this card" });
+    expect(switcher).toBeInTheDocument();
+    expect(screen.getByText("English")).toHaveAttribute("aria-current", "true");
+    expect(screen.getByRole("link", { name: "Français" })).toHaveAttribute("href", "/admin/account/card?language=fr");
+    expect(screen.getByRole("link", { name: "العربية" })).toHaveAttribute("dir", "rtl");
+    expect(screen.getAllByText("(not translated)")).toHaveLength(1);
+    expect(screen.queryByText(/Translating into/)).not.toBeInTheDocument();
+  });
+
+  it("starts a translation from the card's values without a revision and without the public switch", async () => {
+    const visits = spyVisits();
+    renderPage(
+      CardForm,
+      formProps({
+        action: "/admin/account/card?language=fr",
+        can_publish: false,
+        card_settings: { pages: "chosen", bylines: false, audiences: {}, terms: { pages: "chosen", fields: {} }, consent_behind: false },
+        translation: { code: "fr", name: "Français", dir: "ltr", saved: false },
+        entity: entity({ entity_type: "card", subtype: "card", title: "Ada L.", published: true, fields: { links: [] } }),
+        languages: [
+          { code: "en", name: "English", dir: "ltr", original: true, translated: true, current: false },
+          { code: "fr", name: "Français", dir: "ltr", original: false, translated: false, current: true },
+        ],
+      }),
+    );
+    expect(screen.getByText("Translating into Français")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "English" })).toHaveAttribute("href", "/admin/account/card");
+    expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Remove the/ })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Save" }).closest("form")).toHaveAttribute("lang", "fr");
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    const sent = visit(visits);
+    expect(sent).toMatchObject({ url: "/admin/account/card?language=fr", method: "put" });
+    expect(sent.data).not.toHaveProperty("revision_id");
+  });
+
+  it("changes and removes a stored translation", async () => {
+    const visits = spyVisits();
+    const stored = entity({ entity_type: "card", subtype: "card", title: "Ada (fr)", published: false, fields: { links: [] } });
+    renderPage(
+      CardForm,
+      formProps({
+        own: false,
+        action: "/admin/people/a1/card?language=fr",
+        base: "/admin/people/a1/card",
+        translation: { code: "fr", name: "Français", dir: "ltr", saved: true },
+        entity: stored,
+      }),
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(visit(visits)).toMatchObject({ url: "/admin/people/a1/card?language=fr", method: "put", data: { revision_id: stored.revision_id } });
+    await userEvent.click(screen.getByRole("button", { name: "Remove the Français translation" }));
+    expect(visit(visits, 1)).toMatchObject({ url: "/admin/people/a1/card?language=fr", method: "delete", options: { preserveState: false } });
   });
 
   it("offers no switch to an account that may not show its card", () => {

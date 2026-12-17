@@ -13,9 +13,9 @@ use crate::{Error, msg};
 /// boundary means downstream code can interpolate these safely.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
-pub struct MachineName(String);
+pub struct Identifier(String);
 
-impl MachineName {
+impl Identifier {
     pub const MAX_LEN: usize = 64;
 
     pub fn new(value: impl Into<String>) -> Result<Self, Error> {
@@ -27,12 +27,8 @@ impl MachineName {
             Ok(Self(value))
         } else {
             Err(Error::invalid(
-                "machine_name",
-                msg!(
-                    "core-machine-name-invalid",
-                    value = value,
-                    max = Self::MAX_LEN
-                ),
+                "key",
+                msg!("core-key-invalid", value = value, max = Self::MAX_LEN),
             ))
         }
     }
@@ -42,19 +38,19 @@ impl MachineName {
     }
 }
 
-impl fmt::Display for MachineName {
+impl fmt::Display for Identifier {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.0)
     }
 }
 
-impl AsRef<str> for MachineName {
+impl AsRef<str> for Identifier {
     fn as_ref(&self) -> &str {
         &self.0
     }
 }
 
-impl FromStr for MachineName {
+impl FromStr for Identifier {
     type Err = Error;
 
     fn from_str(value: &str) -> Result<Self, Self::Err> {
@@ -62,7 +58,7 @@ impl FromStr for MachineName {
     }
 }
 
-impl TryFrom<String> for MachineName {
+impl TryFrom<String> for Identifier {
     type Error = Error;
 
     fn try_from(value: String) -> Result<Self, Self::Error> {
@@ -70,8 +66,8 @@ impl TryFrom<String> for MachineName {
     }
 }
 
-impl From<MachineName> for String {
-    fn from(name: MachineName) -> Self {
+impl From<Identifier> for String {
+    fn from(name: Identifier) -> Self {
         name.0
     }
 }
@@ -83,7 +79,7 @@ mod tests {
     #[test]
     fn accepts_valid_names() {
         for name in ["a", "article", "field_body_2", &"a".repeat(64)] {
-            assert_eq!(MachineName::new(name).expect("valid").as_str(), name);
+            assert_eq!(Identifier::new(name).expect("valid").as_str(), name);
         }
     }
 
@@ -94,7 +90,7 @@ mod tests {
             "", "1abc", "_abc", "Abc", "a-b", "a b", "a.b", "a'; drop", "é", &too_long,
         ] {
             assert!(
-                MachineName::new(name).is_err(),
+                Identifier::new(name).is_err(),
                 "{name:?} should be rejected"
             );
         }
@@ -102,15 +98,15 @@ mod tests {
 
     #[test]
     fn round_trips_through_serde_and_validates_on_input() {
-        let name: MachineName = serde_json::from_str("\"article\"").expect("valid");
+        let name: Identifier = serde_json::from_str("\"article\"").expect("valid");
         assert_eq!(name.to_string(), "article");
         assert_eq!(
             serde_json::to_string(&name).expect("serializes"),
             "\"article\""
         );
-        assert!(serde_json::from_str::<MachineName>("\"Bad Name\"").is_err());
+        assert!(serde_json::from_str::<Identifier>("\"Bad Name\"").is_err());
         assert_eq!(
-            "page".parse::<MachineName>().expect("valid").as_ref(),
+            "page".parse::<Identifier>().expect("valid").as_ref(),
             "page"
         );
         assert_eq!(String::from(name), "article");

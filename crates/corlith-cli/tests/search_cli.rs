@@ -47,8 +47,8 @@ async fn search_status_and_rebuild_run_from_the_command_line(db: Db) {
     // An item written straight to storage (no index job ran) is indexed by a rebuild.
     let setup = env.setup().await.expect("setup");
     let ctx = setup.context();
-    let content = corlith_core::MachineName::new("content").expect("name");
-    let article = corlith_core::MachineName::new("article").expect("name");
+    let content = corlith_core::Identifier::new("content").expect("name");
+    let article = corlith_core::Identifier::new("article").expect("name");
     ctx.entities
         .create(
             NewEntity::new(

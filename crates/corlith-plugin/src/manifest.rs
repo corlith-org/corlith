@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use corlith_core::permission::is_valid_permission_id;
-use corlith_core::{Error, MachineName, Permission, Result, ValidationErrors, msg};
+use corlith_core::{Error, Identifier, Permission, Result, ValidationErrors, msg};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -24,9 +24,9 @@ pub const MAX_DEPENDENCIES: usize = 32;
 /// Largest accepted `plugin.toml`.
 pub const MAX_MANIFEST_BYTES: usize = 64 * 1024;
 const MAX_ENTRIES: usize = 64;
-/// Longest plugin id: hosts namespace plugin data as `plugin_<id>`, which must itself be a
-/// machine name.
-pub const MAX_ID_LEN: usize = MachineName::MAX_LEN - "plugin_".len();
+/// Longest plugin id: hosts namespace plugin data as `plugin_<id>`, which must itself be an
+/// identifier.
+pub const MAX_ID_LEN: usize = Identifier::MAX_LEN - "plugin_".len();
 const MAX_SHORT_TEXT: usize = 200;
 const MAX_LONG_TEXT: usize = 2_000;
 const MAX_ROUTE_SEGMENTS: usize = 8;
@@ -39,7 +39,7 @@ pub const PRIORITY_RANGE: std::ops::RangeInclusive<i32> = -1_000..=1_000;
 #[serde(deny_unknown_fields)]
 pub struct Manifest {
     /// Unique id; also the plugin's namespace (`kv`, config, permission prefix, mount).
-    pub id: MachineName,
+    pub id: Identifier,
     /// Human-readable name.
     pub name: String,
     pub version: semver::Version,
@@ -62,16 +62,16 @@ pub struct Manifest {
     pub permissions: Vec<PermissionSpec>,
     /// Optional schema of the plugin's configuration subtree.
     #[serde(default)]
-    pub config: BTreeMap<MachineName, ConfigField>,
+    pub config: BTreeMap<Identifier, ConfigField>,
     /// Packages this one needs, with semver ranges: `dependencies = { other = "^1.2" }`.
     /// A package enables only while every dependency is installed, enabled and in range.
     /// Dependencies grant no authority: a dependent still talks to its dependency only
     /// through hooks, like any other code.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub dependencies: BTreeMap<MachineName, semver::VersionReq>,
+    pub dependencies: BTreeMap<Identifier, semver::VersionReq>,
     /// Declares the plugin security-critical even beyond what its hooks make it (a plugin
     /// subscribing to restriction hooks — `access`, `restrict_query`, `validate`,
-    /// `predelete`, or altering entity hooks — with the authority to influence them is
+    /// `before_delete`, or altering entity hooks — with the authority to influence them is
     /// security-critical anyway; there is no opt-out). The review says so, and an install
     /// policy may stage its upgrades ([`crate::manager::InstallGate`]).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -663,12 +663,12 @@ impl Manifest {
 }
 
 /// `/plugins/<id>/`.
-pub fn mount_for(id: &MachineName) -> String {
+pub fn mount_for(id: &Identifier) -> String {
     format!("/plugins/{id}/")
 }
 
 /// `plugin:<id>`, the provider name on the hook bus and permission registry.
-pub fn provider_for(id: &MachineName) -> String {
+pub fn provider_for(id: &Identifier) -> String {
     format!("plugin:{id}")
 }
 
@@ -678,23 +678,23 @@ pub const KV_NAMESPACE_PREFIX: &str = "plugin_";
 
 /// The key/value namespace of plugin `id`: `plugin_<id>`.
 ///
-/// Collision-free (a fixed prefix followed by the id, which is itself a machine name, is
+/// Collision-free (a fixed prefix followed by the id, which is itself an identifier, is
 /// injective) and length-safe: every id a manifest accepts (at most [`MAX_ID_LEN`]
-/// characters) yields a valid machine name of at most [`MachineName::MAX_LEN`]. Longer ids
+/// characters) yields a valid identifier of at most [`Identifier::MAX_LEN`]. Longer ids
 /// (which no installed plugin can have) are refused rather than truncated, since
 /// truncation is what would make two plugins share a namespace.
-pub fn kv_namespace(id: &MachineName) -> Result<MachineName> {
+pub fn kv_namespace(id: &Identifier) -> Result<Identifier> {
     if id.as_str().len() > MAX_ID_LEN {
         return Err(Error::invalid(
             "id",
             msg!("plugin-id-too-long-for-namespace", max = MAX_ID_LEN),
         ));
     }
-    MachineName::new(format!("{KV_NAMESPACE_PREFIX}{id}"))
+    Identifier::new(format!("{KV_NAMESPACE_PREFIX}{id}"))
 }
 
 /// The configuration subtree of plugin `id`: `plugin.<id>` (keys are `plugin.<id>.<key>`).
-pub fn config_prefix(id: &MachineName) -> String {
+pub fn config_prefix(id: &Identifier) -> String {
     format!("plugin.{id}")
 }
 
@@ -733,7 +733,7 @@ pub fn check_route_path(path: &str) -> std::result::Result<(), &'static str> {
     }
     for segment in segments {
         let ok = if let Some(name) = segment.strip_prefix('{').and_then(|s| s.strip_suffix('}')) {
-            MachineName::new(name).is_ok()
+            Identifier::new(name).is_ok()
         } else {
             !segment.is_empty()
                 && segment
@@ -777,7 +777,7 @@ mod tests {
         priority = 10
 
         [[hooks]]
-        name = "entity.presave"
+        name = "entity.before_save"
 
         [[routes]]
         method = "GET"
@@ -864,7 +864,7 @@ mod tests {
         };
         let longest = "a".repeat(MAX_ID_LEN);
         assert!(parse(&with_id(&longest)).is_ok());
-        assert!(MachineName::new(format!("plugin_{longest}")).is_ok());
+        assert!(Identifier::new(format!("plugin_{longest}")).is_ok());
         assert_invalid(&with_id(&format!("{longest}a")), "at most 57");
     }
 
@@ -963,7 +963,7 @@ mod tests {
         let valid = with("access content", "content.view");
         assert_invalid(&valid.replace("\"log\", \"kv\"", "\"kv\", \"kv\""), "twice");
         assert_invalid(
-            &valid.replace("name = \"entity.presave\"", "name = \"page.props\""),
+            &valid.replace("name = \"entity.before_save\"", "name = \"page.props\""),
             "twice",
         );
         assert_invalid(
@@ -991,7 +991,7 @@ mod tests {
         ))
         .expect("valid");
         assert_eq!(manifest.dependencies.len(), 2);
-        let base = &manifest.dependencies[&MachineName::new("base").expect("id")];
+        let base = &manifest.dependencies[&Identifier::new("base").expect("id")];
         assert!(base.matches(&semver::Version::new(1, 9, 0)));
         assert!(!base.matches(&semver::Version::new(2, 0, 0)));
         assert_invalid(

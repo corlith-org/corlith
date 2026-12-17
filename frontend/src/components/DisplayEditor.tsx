@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from "react";
 import { useT } from "../hooks/useMessages";
 import { moveItem, removeItem, replaceItem } from "../lib/array";
-import { toMachineName } from "../lib/format";
+import { toKey } from "../lib/format";
 import type { DisplaySection } from "../types/contract";
 import { Button } from "./Button";
 import { Field, FieldErrors } from "./Field";
@@ -109,7 +109,7 @@ export interface SectionsEditorProps {
 export function SectionsEditor({ sections, onChange, errorsOf }: SectionsEditorProps) {
   const t = useT();
   const [label, setLabel] = useState("");
-  const name = toMachineName(label);
+  const name = toKey(label);
   return (
     <div className="sections-editor">
       {sections.length === 0 ? (

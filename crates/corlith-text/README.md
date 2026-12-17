@@ -4,7 +4,7 @@ Text formats and safe rendering of user-supplied text. Rendered output is placed
 without escaping, so this crate is the main defence against stored cross-site scripting.
 See `docs/ARCHITECTURE.md`, "Text formats".
 
-- `TextFormat`: configuration (machine name, label, version, ordered filters, markup
+- `TextFormat`: configuration (key, label, version, ordered filters, markup
   policy, limits), serde with unknown keys refused. Built in: `plain`, `basic`, `rich`,
   `markdown`.
 - `CompiledFormat::render` runs the filters, then always the sanitiser, and returns
@@ -44,7 +44,7 @@ Each point says how Corlith does it and which test shows it.
    type). Text from `plain_text()`, `toc()` titles and format labels is plain text and is
    escaped.
 2. **Render on output from the stored source, or cache by `cache_key()`.** Store what the
-   author wrote plus the format's machine name, never only rendered HTML. To cache output,
+   author wrote plus the format's key, never only rendered HTML. To cache output,
    key it by `CompiledFormat::cache_key()` (it changes with the format's configuration,
    its filters' revisions and this crate's `RENDERER_REVISION`) and read it back with
    `CompiledFormat::restore()`, which sanitises it again. Cached text is data: never turn

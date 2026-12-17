@@ -195,7 +195,7 @@ an invalid one, or one using an unlisted image host, stops the start.
 Files and media (`[media]`): uploaded files live in `storage.files_dir` (default `storage/files`; never inside
 `assets.build_dir`, which stops the start), or in an S3-compatible bucket (`[media.s3]`, `media.public_backend` /
 `media.private_backend = "s3"`). `media.upload.max_bytes`, `media.upload.allowed_types`, quotas, upload slots and image
-styles are described in [docs/guide/self-hosting.md](self-hosting.md). Uploading needs the restricted
+renditions are described in [docs/guide/self-hosting.md](self-hosting.md). Uploading needs the restricted
 `media.upload` permission, which can never be granted to `anonymous` or `authenticated`. Back up the files directory
 together with the database.
 

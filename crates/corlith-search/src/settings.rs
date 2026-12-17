@@ -12,7 +12,7 @@
 
 use std::collections::BTreeMap;
 
-use corlith_core::{MachineName, ValidationErrors, msg};
+use corlith_core::{Identifier, ValidationErrors, msg};
 use serde::{Deserialize, Serialize};
 
 /// The configuration document.
@@ -40,7 +40,7 @@ fn default_page_size() -> u32 {
 pub struct SearchSettings {
     /// `<entity type>.<subtype>` → the fields whose text is indexed beside the title.
     #[serde(default)]
-    pub fields: BTreeMap<String, Vec<MachineName>>,
+    pub fields: BTreeMap<String, Vec<Identifier>>,
     /// `<entity type>.<subtype>` not searched at all.
     #[serde(default)]
     pub excluded: Vec<String>,
@@ -65,14 +65,14 @@ pub fn subtype_key(entity_type: &str, subtype: &str) -> String {
 
 /// The entity type and subtype of a settings key, if it is well-formed and names a searched
 /// type.
-pub fn parse_key(key: &str) -> Option<(MachineName, MachineName)> {
+pub fn parse_key(key: &str) -> Option<(Identifier, Identifier)> {
     let (entity_type, subtype) = key.split_once('.')?;
     if !SEARCHED_TYPES.contains(&entity_type) {
         return None;
     }
     Some((
-        MachineName::new(entity_type).ok()?,
-        MachineName::new(subtype).ok()?,
+        Identifier::new(entity_type).ok()?,
+        Identifier::new(subtype).ok()?,
     ))
 }
 
@@ -93,7 +93,7 @@ impl SearchSettings {
     }
 
     /// The fields indexed for subtype `subtype` of `entity_type` (beside the title).
-    pub fn fields_of(&self, entity_type: &str, subtype: &str) -> &[MachineName] {
+    pub fn fields_of(&self, entity_type: &str, subtype: &str) -> &[Identifier] {
         self.fields
             .get(&subtype_key(entity_type, subtype))
             .map_or(&[], Vec::as_slice)
@@ -265,7 +265,7 @@ mod tests {
         ] {
             assert!(text.contains(expected), "{expected} in\n{text}");
         }
-        let many: BTreeMap<String, Vec<MachineName>> = (0..=MAX_SUBTYPES)
+        let many: BTreeMap<String, Vec<Identifier>> = (0..=MAX_SUBTYPES)
             .map(|i| (format!("content.b{i}"), Vec::new()))
             .collect();
         let big = SearchSettings {
@@ -275,7 +275,7 @@ mod tests {
         };
         assert!(!big.problems().get("fields").is_empty());
         let fields = (0..=MAX_FIELDS)
-            .map(|i| MachineName::new(format!("f{i}")).expect("name"))
+            .map(|i| Identifier::new(format!("f{i}")).expect("name"))
             .collect();
         let wide = SearchSettings {
             fields: BTreeMap::from([("content.article".to_owned(), fields)]),

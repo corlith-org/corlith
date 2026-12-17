@@ -79,19 +79,19 @@ describe("RenderTreeView", () => {
     expect(screen.getAllByRole("listitem")).toHaveLength(5);
   });
 
-  it("shows images in their style and files as downloads, from the media prop only", () => {
-    const view = fileView({ styles: { thumbnail: "/files/styles/thumbnail/x?sig=1" } });
+  it("shows images in their rendition and files as downloads, from the media prop only", () => {
+    const view = fileView({ renditions: { thumbnail: "/files/renditions/thumbnail/x?sig=1" } });
     render(
       <RenderTreeView
         tree={field([
-          { kind: "image", file: FILE_ID, style: "thumbnail", alt: "A cat" },
+          { kind: "image", file: FILE_ID, rendition: "thumbnail", alt: "A cat" },
           { kind: "image", file: "unknown", alt: "Missing" },
           { kind: "file", file: FILE_ID },
         ], { multiple: true })}
         context={{ ...EMPTY, media: { [FILE_ID]: view } }}
       />,
     );
-    expect(screen.getByRole("img", { name: "A cat" })).toHaveAttribute("src", "/files/styles/thumbnail/x?sig=1");
+    expect(screen.getByRole("img", { name: "A cat" })).toHaveAttribute("src", "/files/renditions/thumbnail/x?sig=1");
     expect(screen.queryByRole("img", { name: "Missing" })).not.toBeInTheDocument();
     expect(screen.getByRole("link", { name: "photo.png" })).toHaveAttribute("download", "photo.png");
   });

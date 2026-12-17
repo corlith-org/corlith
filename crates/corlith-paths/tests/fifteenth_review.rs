@@ -19,8 +19,8 @@ async fn f19_an_items_own_aliases_do_not_hide_a_real_collision(db: Db) {
     // More self-pairs than the query's limit (500 × 4), before the real one alphabetically.
     for n in 0..2_100 {
         let id = Uuid::now_v7();
-        for langcode in [NO_LANGUAGE, "fr"] {
-            rows.push((format!("/a{n:05}"), langcode, id));
+        for language in [NO_LANGUAGE, "fr"] {
+            rows.push((format!("/a{n:05}"), language, id));
         }
     }
     rows.push(("/zz".to_owned(), NO_LANGUAGE, Uuid::now_v7()));
@@ -29,7 +29,7 @@ async fn f19_an_items_own_aliases_do_not_hide_a_real_collision(db: Db) {
         let mut insert = Query::insert();
         insert.into_table(ALIASES).columns([
             "id",
-            "langcode",
+            "language",
             "path",
             "entity_type",
             "entity_id",
@@ -37,11 +37,11 @@ async fn f19_an_items_own_aliases_do_not_hide_a_real_collision(db: Db) {
             "created_at",
             "updated_at",
         ]);
-        for (path, langcode, id) in chunk {
+        for (path, language, id) in chunk {
             insert
                 .values([
                     Uuid::now_v7().into(),
-                    (*langcode).into(),
+                    (*language).into(),
                     path.as_str().into(),
                     "content".into(),
                     (*id).into(),

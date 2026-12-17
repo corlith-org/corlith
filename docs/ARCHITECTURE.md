@@ -23,7 +23,7 @@ Dependencies point downward only.
 
 | Crate | Responsibility |
 |---|---|
-| `corlith-core` | `Error`/`Result`, `Settings`, `MachineName`, `ValidationErrors`, `HookBus`, `PermissionRegistry`, brand constants. No I/O. |
+| `corlith-core` | `Error`/`Result`, `Settings`, `Identifier`, `ValidationErrors`, `HookBus`, `PermissionRegistry`, brand constants. No I/O. |
 | `corlith-db` | `Db`/`Tx` over Postgres, MySQL/MariaDB and SQLite, `sqlx` → `Error` mapping (`.storage()`), the schema DSL and migrator, per-provider `Migration`s. |
 | `corlith-entity` | Entity types, subtypes, field types and definitions, validation, revisions, storage, queries, key/value config store. |
 | `corlith-auth` | Users, roles, role↔permission grants, password hashing, `Principal`, access checks. |
@@ -53,17 +53,17 @@ Outside the Cargo workspace: `sdk/` (guest-side plugin SDK, targets `wasm32-wasi
   `corlith_db::DbResultExt::storage()`. Never expose 5xx detail to clients
   (`Error::public_message`).
 - **Identifiers:** entity ids are UUID v7. Anything that becomes part of a URL, JSON key or
-  SQL JSON path is a `MachineName`.
+  SQL JSON path is an `Identifier`.
 - **Validation:** collect into `ValidationErrors`, finish with `.into_result()`.
 - **Hooks:** JSON in, JSON out, via `HookBus`. Naming: `<subject>.<event>` in the past
   tense for notifications (`entity.saved`), imperative `<subject>.<verb>` for filters
-  (`entity.presave`, `entity.access`, `page.props`).
+  (`entity.before_save`, `entity.access`, `page.props`).
 - **Permissions:** declared with `Permission::new(provider, id, title)`; ids are
   dot-separated (`content.article.create`). Checked through `corlith-auth`.
 - **Migrations:** each module exports `pub const MIGRATIONS: &[Migration]`; the kernel
   concatenates and applies them. Released migrations are immutable.
 - **SQL:** static strings only. Where SQL must be assembled (the entity query builder),
-  only `MachineName`-validated fragments and bind parameters are interpolated, then wrapped
+  only `Identifier`-validated fragments and bind parameters are interpolated, then wrapped
   in `sqlx::AssertSqlSafe` at that single site.
 
 ## Glossary (Corlith's own words for these concepts)
@@ -71,7 +71,8 @@ Outside the Cargo workspace: `sdk/` (guest-side plugin SDK, targets `wasm32-wasi
 | Term | Meaning |
 |---|---|
 | **entity type**, **subtype** | A kind of item (`content`, `term`, …) and its subtypes, each with its fields. |
-| *bundle* (former name) | Security reviews written before 2026-12-16 (`docs/security/reviews/`) call a subtype a "bundle"; the term was renamed and the reviews are kept as written. |
+| **key** | The short, fixed name by which the site stores and addresses something defined in it — a subtype, field, role, menu, listing, stage, presentation (`article`, `blog_post`): a lower-case letter, then lower-case letters, digits or `_`, at most 64 characters. In code the format is `corlith_core::Identifier`, which also checks plugin ids and the segments of configuration names. |
+| *former names* | Security reviews written before 2026-12-16 (`docs/security/reviews/`) use names since replaced, and are kept as written: "bundle" for a subtype; `langcode` for an item's `language` (also in column names and cache contexts); `presave` and `predelete` for the `before_save` and `before_delete` entity hooks; "machine name" (`MachineName`) for a key (`Identifier`); "image style" (`ImageStyle`, `[media] styles`, `/files/styles/…`) for an image rendition (`ImageRendition`, `[media] renditions`, `/files/renditions/…`); "weight" for the `position` that orders roles, menu links, admin menu entries and terms among their siblings; "taxonomy" (`frontend/e2e/taxonomy.spec.ts`) for term sets and terms (`frontend/e2e/terms.spec.ts`). |
 | **presentation** | A named way of showing the items of one subtype: which fields, in what order, through which presenter, where labels go, in which sections. `full` (an item's own page) and `summary` (listings) always exist. |
 | **presenter** | What turns one field value into render tree nodes (`plain`, `formatted`, `formatted_summary`, `number`, `yes_no`, `date_time`, `link`, `email_link`, `reference_label`, `image`, `file_link`, `code`), with typed settings. |
 | **entry form** | A named way of editing the items of one subtype: which fields are offered, in what order, through which input; it can only make validation stricter. `default` always exists. |
@@ -89,7 +90,7 @@ Outside the Cargo workspace: `sdk/` (guest-side plugin SDK, targets `wasm32-wasi
 | **schedule** | A publish-at or unpublish-at time of an item, performed by the jobs system as the scheduling account. |
 | **language** | A configured language of the site: a BCP 47 code (stored in lower case), a name, a writing direction, enabled or not, a URL prefix and an optional host name. |
 | **site language** | The default language: unprefixed addresses, new items, the last fallback. |
-| **language resolution** | How a request's language is decided: URL prefix, then (when enabled) host name and `Accept-Language`, then the site language; in the admin the account's own choice. Its result is the request's `RequestLanguage`. |
+| **language resolution** | How a request's language is decided: URL prefix, then (when enabled) host name and `Accept-Language`, then the site language; in the admin the account's own choice; in the web API the `language` parameter first and `Accept-Language` always. Its result is the request's `RequestLanguage`. |
 | **original**, **translation** | An item as first written, in its original language; and the same item in another language — an entity row of its own whose `translation_of` names the original. |
 | **per-language field**, **shared field** | A field with one value per language (each translation holds its own), or one value for every language (kept on the original only). The field definition's `per_language`. |
 | **outdated** | A translation whose original's title or per-language values changed since a translator last saved it. |
@@ -365,12 +366,12 @@ tables (`two_step_methods`, `two_step_recovery_codes`, `two_step_enrolment_codes
   `SubtypeStore` checks) and fail as a whole with per-file errors, dry run included. Subtypes
   can be renamed (`SubtypeStore::rename` moves the config key, the entities and other
   subtypes' `target_subtypes` in one transaction).
-- Save pipeline: `entity.presave` filter → `entity.normalize_field` filters → core
+- Save pipeline: `entity.before_save` filter → `entity.normalize_field` filters → core
   validation → `entity.validate` (additive) — all before the write transaction, holding no
   locks — then one transaction that share-locks the subtype document and referenced entities,
   re-checks them and writes row, revision and reference index — then, after commit,
   `entity.inserted`/`entity.updated`, `entity.saved`, `entity.revision_created`
-  (`entity.revision_reverted`). Delete: plan reference policies → `entity.predelete` (veto)
+  (`entity.revision_reverted`). Delete: plan reference policies → `entity.before_delete` (veto)
   → one transaction → `entity.deleted`. Reads pass through `entity.load` (one round per
   scope per batch; a reply is held to the field types, and a value of a type that carries
   authority when shown — formatted text, files, references: `FieldType::load_may_rewrite` —
@@ -382,7 +383,7 @@ tables (`two_step_methods`, `two_step_recovery_codes`, `two_step_enrolment_codes
   for values — the media rule (a new file reference needs `media.administer`, or `media.upload`
   and the file's ownership) and the formatted-text rule (the author's formats) — judge the
   principal who started a save, because the principal submitted the values. A value a hook
-  handler supplies on the save path (`entity.presave`, `entity.normalize_field`) is the
+  handler supplies on the save path (`entity.before_save`, `entity.normalize_field`) is the
   handler's, not the principal's, and a handler holds no such authority of its own. So, for
   every field type whose `load_may_rewrite` is `false` (formatted text, files, images: the
   same marker as the load-reply rule above), every item of the field after the alters must be
@@ -394,7 +395,7 @@ tables (`two_step_methods`, `two_step_recovery_codes`, `two_step_enrolment_codes
 - **Hook scopes.** Every entity hook fires as `entity.<event>`, `entity.<type>.<event>` and
   `entity.<type>.<subtype>.<event>` (broad to narrow); subtype and field definition events as
   `subtype.…` / `field.…` with the same scopes. Filters run before the transaction (a
-  handler error vetoes `presave`, `validate`, `predelete`, `restrict_query`; it is skipped
+  handler error vetoes `before_save`, `validate`, `before_delete`, `restrict_query`; it is skipped
   for `load`, `normalize_field`); notifications run after commit and are isolated. Nested
   entity operations from handlers are limited to `MAX_HOOK_DEPTH` (8) levels. The full
   payload table is the rustdoc of `corlith_entity::hooks`.
@@ -496,9 +497,25 @@ Accounts have site-defined fields without the entity layer ever reaching their a
   — a public card's display name and page while `card.settings.bylines` is on — and never by
   username (an API caller with `admin.access` and `user.view` still gets the username; the
   admin's previews and content, media and dashboard lists show usernames to editors).
-- **Not done** (open items): translations of card fields (cards are written in the site
-  language; the translation pages are not offered for them), a card column in the people list,
-  and the eighteenth review's open items (`docs/ROADMAP.md`).
+- **Languages** (`cards::save_translation`, `delete_translation`, `translations`): a card may
+  have a translation per other language of the site — a row of the card type whose
+  `translation_of` names the card, holding its display name and the values of the card fields
+  marked per-language — written and read **only by the cards module** (the generic translation
+  machinery refuses cards like every generic path: `generic_entry_points_refuse_cards`). Shared
+  fields are refused in a translation; it has no published state of its own. Its writers are
+  the card's, under the card's rules (own: `cards.edit_own`, the same save budget; someone
+  else's: `run_account_action`, audited `user.card` with the language, never renaming it).
+  **A card is shown in a language exactly as far as the card is** (`cards::seen`, bylines):
+  public state, audiences, consent and field access are decided on the card, then the
+  translation in the request's language or its fallbacks supplies the name and per-language
+  values (`translation::complete`, under the card's id). Its revisions are trimmed in its own
+  save's transaction; it is deleted with its card (the entity layer's delete of an original
+  takes its translations in the same transaction) and never by the orphan sweep (which takes
+  originals only). The card form switches languages (`?language=<code>`; per-language fields
+  only) and removes a translation (`DELETE`). Tested by
+  `crates/corlith-kernel/tests/card_translations.rs` and `crates/corlith-admin/tests/cards.rs`.
+- **Not done** (open items): a card column in the people list, and the eighteenth review's open
+  items (`docs/ROADMAP.md`).
 
 ## HTTP and frontend
 
@@ -562,8 +579,8 @@ REST layer for the UI.
   policy derive from it (fourth review F10d): `public` only when every source is the URL
   or an `Accept`, `Accept-Encoding` or `Accept-Language` header, with `Vary` naming every
   header; anything else — user, permissions, session, cookies, `Authorization` or any
-  other header, and a language or theme whose source is not declared (bare `langcode`,
-  `theme`; declare `langcode@url`, `langcode@header:accept-language`, `theme@cookie:<n>`,
+  other header, and a language or theme whose source is not declared (bare `language`,
+  `theme`; declare `language@url`, `language@header:accept-language`, `theme@cookie:<n>`,
   …) — is `private` with `Vary: cookie`, and uncacheable output `no-store`. A fragment must declare a
   context for every branch it takes on it, including the branch that does not use it.
 
@@ -618,7 +635,7 @@ REST layer for the UI.
 
 - **Storage.** The streaming `Storage` trait (put/get with ranges/delete/exists/metadata).
   `LocalStorage`: keys are generated (`files/<xx>/<file id>`,
-  `styles/<style>/<digest>/<file id>.<ext>`), validated segment by segment, so paths can
+  `renditions/<rendition>/<digest>/<file id>.<ext>`), validated segment by segment, so paths can
   never leave the root; atomic temp-file-and-rename writes; files `0640` on Unix; keep the
   root outside any web root. `S3Storage` (Apache Arrow `object_store`): path-style or
   virtual-host style, multipart above 8 MiB, plain HTTP only when allowed explicitly.
@@ -639,7 +656,7 @@ REST layer for the UI.
 - **Images** (`image`). Every job is bounded before decoding and while decoding: header
   dimensions; the container structure walked without decoding (GIF frames, APNG `acTL`,
   WebP `ANMF`: frame count, canvas × frames, frames inside the canvas); the job's whole
-  working set (input, decoder buffers, decoded image, rotation, each style operation's
+  working set (input, decoder buffers, decoded image, rotation, each rendition operation's
   intermediates, encoder) estimated per format and checked against `max_alloc_bytes`
   (decoders also run with that limit); JPEG scans and frame headers walked too (more than
   one frame header, or more than `max_scans` scans, is refused); a cost model (ns per
@@ -658,9 +675,9 @@ REST layer for the UI.
   signed-in users always keep one (fourth review F10a); a slot is held until the blocking
   job ends, and a watchdog answers the caller at the deadline plus `WATCHDOG_GRACE`. `tests/hostile_images.rs` measures a hostile-image corpus at the
   allocator. Images are re-encoded on upload, which drops EXIF (GPS), XMP and comments and
-  applies the orientation. Derivatives are named `ImageStyle`s ("scale and crop" crops
+  applies the orientation. Derivatives are named `ImageRendition`s ("scale and crop" crops
   first, so no intermediate exceeds the source or target), served only for URLs the site
-  signed (style, rendering digest and file id; private files' URLs expire), generated
+  signed (rendition, rendering digest and file id; private files' URLs expire), generated
   within the limits above, single flight, stored and recorded with the file.
 - **Records.** `files` (backend, key, size, SHA-256, sniffed type, owner, visibility,
   temporary/permanent), `file_references` (entity field → file), `file_derivatives`,
@@ -716,13 +733,13 @@ REST layer for the UI.
   - *Serving.* `GET /files/<id>` goes through the crate's `FileServer` only: public files to
     anyone; a private file with a valid signature, or to a principal who owns it, holds
     `media.administer` or may view an entity referencing it (`EntityAccess::load`), anyone else
-    the 404 of a missing file. `GET /files/styles/<style>/<id>` serves signed derivatives. The
+    the 404 of a missing file. `GET /files/renditions/<rendition>/<id>` serves signed derivatives. The
     crate's `nosniff`, sandboxing CSP and `Content-Disposition` survive the stack (the security
     layer keeps a handler's CSP); private files are `private, no-store`, public files
     `public, max-age` unless the answer sets a cookie (then `no-store`, `default_cache_control`).
     `Site/Entity` lists the files its fields show; a page showing a private file merges
     `CacheMetadata::uncacheable()` and is never stored or served to another visitor.
-  - *Jobs.* `media.derive` (one per configured style after an image upload, within the image
+  - *Jobs.* `media.derive` (one per configured rendition after an image upload, within the image
     limits) and the hourly `media.collect_garbage` schedule.
   - *Deletion* only while nothing references a file and no save claimed or released it in the
     last two minutes, checked by the deleting statement (`FileStore::delete_unreferenced`),
@@ -926,12 +943,24 @@ SQLite or several instances against one server behave the same.
   administrator mails the owner (`MailService::password_changed`, only for an active account with a confirmed
   address). The pages exist only when enabled (`accounts.registration`, `accounts.password_reset`, a configured
   transport); the mail administration (suppression list, queue counts) is audited under `mail.*`.
+- **Language of account mail** (`corlith_kernel::mail::MailLanguages`): the account's own
+  language choice when the mail is about an account that made one, else the language of the
+  request that caused it, else the site language — each only while it is one of the site's
+  enabled languages. Mail composed by a background job (sign-up, password reset) has the
+  request's language recorded in its job (`AccountRequest::language`, from
+  `corlith_i18n::current_language`: the language the site resolved, never a raw header;
+  checked for shape when queued and against the enabled languages when the job runs, so a
+  forged or stale value falls back); `AccountFlows::messages` gives the job the messages to
+  compose in. The language changes only a message's wording (the per-build markers and
+  single-line subjects of the templates hold in every language), never what is sent, to whom
+  or whether, and the request path does the same work whatever it names (tested by
+  `crates/corlith-kernel/tests/mail_languages.rs`).
 
 ## Text formats (`corlith-text`)
 
 *Wired (kernel `text` module, admin, frontend); awaiting independent verification.*
 
-- **Formats.** A `TextFormat` is configuration: machine name, label, version, an ordered
+- **Formats.** A `TextFormat` is configuration: key, label, version, an ordered
   list of filters (`escape_text`, `line_breaks`, `auto_link`, `markdown`, `heading_ids`, or
   `custom` filters a module registers in a `FilterRegistry`) and a `Policy` of the markup
   that survives, plus `Limits`. Built in: `plain`, `basic`, `rich`, `markdown`.
@@ -996,7 +1025,7 @@ SQLite or several instances against one server behave the same.
     The author is the principal of the `EntityAccess` operation (`text::as_author`, set by
     create, update and revert); compiled-in code may write as the site (`text::as_site`);
     without an author (a plugin's host writes, a save a hook handler makes inside another
-    save) a new value is refused. Values a `presave` or `normalize_field` handler (a
+    save) a new value is refused. Values a `before_save` or `normalize_field` handler (a
     plugin's included) altered are source text: checked like the author's own and sanitised
     on output. No new hook names: plugins see and alter formatted text only through the
     existing entity hooks, as JSON.
@@ -1036,22 +1065,44 @@ SQLite or several instances against one server behave the same.
 *Written, awaiting independent verification.* The crate holds the checks and the storage;
 `corlith_kernel::paths` (module `paths`, a reserved name) wires them in.
 
+- **Routed types.** The entity types whose items have public pages are declared by the
+  modules that own them (`Module::routed_types`, `corlith_kernel::paths::routed`): `content`
+  (pages at `/content/<id>`, declared by `system`) and `term` (pages at `/term/<id>`, declared
+  by `terms`). Each names its internal path prefix and its page kind; every part of this
+  section asks that registry rather than naming a type, and every routed type is shown to a
+  visitor exactly when the entity access `view` operation allows it (the decision its own page
+  makes). A closed entity type (account cards) can never be routed: building the registry
+  refuses one, as it refuses a type or a prefix declared twice. Aliases, redirects and claims
+  are **one namespace** for every type: one path names one item, whatever its type, under the
+  same path write lock on every backend.
+
 - **Resolution order.** Routes first; the router's fallback then resolves, for `GET`/`HEAD`
   only: a **listing's page** (see "Listings": its path was checked against every alias and
-  redirect when saved), then an **alias** (the request is re-dispatched to `/content/<id>` with the visitor's
-  address kept as the page URL, so the item's own access check and page cache apply; a 404
+  redirect when saved), then an **alias** (the request is re-dispatched to the item's internal
+  path, `/content/<id>` or `/term/<id>`, with the visitor's address kept as the page URL; an
+  alias of a type that is not routed answers like an unknown path, so the item's own access check and page cache apply; a 404
   from it becomes the same 404 as an unknown path), then a **redirect** (an item target is
   checked for visibility first), then 404. Lookups use only the canonical form
   (`canonical::canonicalise`: decoded once, NFC, lower case, no traversal); a request spelled
   otherwise (case, encoding, trailing slash) gets a 301 to the stored spelling, only after the
   item was found visible (case variants are 404 under the `not_found` case policy).
-  `/content/<id>` of an aliased item answers 301 to the alias, after its page proved the
-  visitor may view it. `path.resolved` is fired afterwards as a notification: no hook decides
-  where a visitor goes.
+  The internal path of an aliased item (`/content/<id>`, `/term/<id>`) answers 301 to the
+  alias, after its page proved the visitor may view it. `path.<type>.resolved` is fired
+  afterwards as a notification: no hook decides where a visitor goes. A term page is built as an
+  item page: its address, canonical URL, `hreflang` alternates, menu trail, breadcrumbs and
+  page metadata (from its set's patterns) come from the same code, and its `layout` prop is
+  cached for anonymous visitors like an item's.
 - **Reserved prefixes** are derived from the routes of every module (plus the asset prefix and
   the health check) when the application is built, compared after transliteration and lower
   casing (`/ΑDMIN` is `/admin`); no alias, generated alias, pattern or redirect source may take
-  one.
+  one. **Language URL prefixes** are claims (`path_claims`, `below`: the prefix and every path
+  under it, owner `language.<code>`), because a request for `/fr/x` is read as `/x` in French:
+  no alias (whatever its suffix), generated alias, redirect source or listing page may be at or
+  under one (the store's one "is this path taken" check refuses it for every writer; the item
+  form, the alias editor and generation refuse or avoid it first from the language settings).
+  Saving or importing languages claims each prefix and is refused when an address already
+  starts with it; at startup the stored languages' claims are adopted, and `corlith db
+  check-paths` reports what they shadow (twentieth review L5).
 - **Caching.** Lookups live in the `paths` bin, positive answers only (unknown paths make no
   entries), keyed by the canonical path, tagged `paths:aliases` / `paths:redirects` /
   `paths:meta`; every write records the invalidation in its own transaction
@@ -1065,21 +1116,76 @@ SQLite or several instances against one server behave the same.
 - **Writes.** Admin changes (aliases, redirects, patterns, settings, menus, regeneration) run
   under the authority gate's lock with an audit record in the same transaction
   (`paths.*`, `redirect.*`, `menu.*`). An item's alias and metadata are content, written after
-  the item's save (from the content form, or generated from the content type's pattern by the
-  `entity.content.saved` handler; a manual alias is kept when the title changes). A changed
-  alias leaves an automatic 301 to the item; redirect uses are counted in memory and written
-  in batches (every 30 s per process, or when the redirects list is shown).
+  the item's save (from the item form — content items and terms — or generated from its
+  subtype's pattern by the `entity.<type>.saved` handler of each routed type, always from the
+  item's current row, never a pending version; a manual alias is kept when the title changes).
+  **Patterns** are per subtype of a routed type (a content type or a term set). Their tokens
+  are public values only: `{title}`, `{type}`, `{type_label}`, `{id}`, `{created…}`, `{site}`,
+  `{language}`, and for terms `{parents}` — the titles of the term's parents, top first, one
+  segment each, only as far up as a visitor who is not signed in may view each parent through
+  a `parent` field such a visitor may see (field access decides it per term, and on a
+  translation's own version too; the walk stops at the first hidden parent or field, so
+  nothing above it is named). That visibility is not only the one at the last save: a
+  generated alias records the items whose titles it names besides its own item's (its
+  **sources**, `path_aliases.sources`, kept by the automatic redirects it leaves), and an alias
+  or redirect answers — as a page, a redirect, in links, the sitemap and the web API — only
+  while each source may still be named to such a visitor (`paths::sources`, decided again on
+  every answer, cached per change counter). One that may not answers like an unknown path for
+  everyone, whatever hid the source (a save, a deletion, a role's permissions, field access, a
+  plugin); answering writes nothing (twenty-second review N1). The alias is regenerated by the
+  parent's save (the follow job below) and by a change through the authority gate that may
+  change what visitors see (`Governance::on_change`: one follow job per term set whose pattern
+  uses `{parents}`); its old address stays as a redirect that keeps its sources — it answers
+  nobody while a source is hidden, answers again once it is public, and holds its path
+  meanwhile (twentieth review L1, twenty-second review N4). Sources belong to the path text: a
+  manual alias keeps those its path still names (N2). Addresses of terms stored before sources
+  existed are marked `unknown` (paths migration `0005_unknown_sources`), never shown, and
+  regenerated at startup (N5). A generated alias is written only if the versions it was
+  computed from are still stored, checked under the path write lock (N7). **Only published
+  versions claim addresses** (fifteenth review F20, twentieth review L2): an unpublished item or
+  translation — or a translation of an unpublished item (N3) — gets no generated alias, and one
+  hidden again keeps the alias it had whatever its title becomes, so no `-2` suffix reveals
+  that a hidden item holds a path. A **term update**
+  that changes what its descendants name — its title, publication, parent or language — under a
+  set whose pattern uses `{parents}` queues `paths.follow_term` for it (one waits per term; a
+  tree save queues one for the whole set; the job gives up its key when it starts, so a change
+  made while it runs queues the next one), which gives its descendants (at most
+  `terms::MAX_TERMS`, and each of their translations) their generated aliases again — one that
+  cannot be made is logged and skipped — and is audited `paths.alias.follow` when an address
+  changed or an old address was pushed out of a descendant's history (twentieth review L4, L6;
+  twenty-second review N4). A changed alias leaves an automatic 301 to the item; each item
+  keeps its newest `paths.settings` `redirects_per_item` (default 10) automatic redirects per
+  language slot, older ones are dropped. A new alias never takes another item's automatic
+  redirect: it takes the next free suffix; only the alias editor of someone who also holds
+  `redirects.administer` may take one over, audited with what it displaced (twentieth review
+  L3). Redirect uses are counted in memory and written in batches (every 30 s per process, or
+  when the redirects list is shown).
 - **Configuration and content.** `paths.settings`, `paths.pattern.<type>.<subtype>` (owner
   `paths.administer`) and `menu.<name>` (owner `menus.administer`) are configuration: exported,
-  imported, checked by their schemas. Aliases, redirects and per-item metadata are content.
+  imported, checked by their schemas (a pattern document of a type without public pages is
+  refused). Aliases, redirects and per-item metadata are content.
 - **Permissions.** `paths.administer`, `redirects.administer`, `menus.administer`, and the
   restricted `redirects.external` (a redirect to another site). Editors set the alias and
-  metadata of items they may edit; the content form's menu control needs `menus.administer`.
-- **Hooks** (classified in the plugin hook policy, `Data::Entity(content)`):
-  `path_alias.generate` (alter; the reply's alias is cleaned and checked again; any failure:
-  no alias is generated), `path.resolved` (notify; observe only), `menu_link.prepare` (alter;
-  titles only, cleaned as text; any other change or a failure leaves that menu out). The
-  namespaces `path`, `path_alias` and `menu_link` are reserved.
+  metadata of items they may edit; the item form's menu control needs `menus.administer`.
+  **Menu links** point at a content item, a term, a path or a URL; an item or term link is
+  shown only to visitors who may view its target (with the target's title in the page's
+  language when the link has none). A link a person adds must point at an item or term they
+  may view, of the kind the link names (one answer for every refusal); links already in the
+  menu are kept as they are. The item form's "add to menu" is held to the same rule (twentieth
+  review L7).
+- **Sitemap.** One cached, paged series per language: the front page, then each routed type's
+  published versions a visitor who is not signed in may view (content, then terms), oldest
+  first, each at its address in that language; a page reads only its own part of each type's
+  list (cached per change counter, tagged with every routed type's listing).
+- **Hooks** are typed per routed type, like the entity hooks, and classified in the plugin
+  hook policy as `Data::Entity(<type>)` for each: `path_alias.<type>.generate` (alter; the
+  reply's alias is cleaned and checked again; any failure: no alias is generated),
+  `path.<type>.resolved` (notify; observe only), `menu_link.<type>.prepare` (alter; titles only,
+  cleaned as text; any other change or a failure leaves that menu out). A plugin receives a
+  type's hooks only with `entity:read:<type>`: term links reach only plugins that may read terms
+  (`menu_link.content.prepare` gets the item, path and URL links). The untyped names and
+  any type without public pages are never delivered. The namespaces `path`, `path_alias` and
+  `menu_link` are reserved.
 
 ## Display: presentations and entry forms (`corlith-display`)
 
@@ -1097,8 +1203,8 @@ applies them; `corlith_kernel::terms` (module `terms`) builds classification on 
   labels plain text) on every import, and against their subtype (fields exist, types fit, no
   required field hidden from a form) when saved and on import (the subtype from the same import
   or the stored one). At start a document that does not parse stops the start; one that names
-  a presenter, input or image style that is gone (a module removed, a style dropped from
-  `[media] styles`), or is out of step with its subtype (a field removed since), is logged and
+  a presenter, input or image rendition that is gone (a module removed, a rendition dropped from
+  `[media] renditions`), or is out of step with its subtype (a field removed since), is logged and
   applied as far as it fits, the defaults standing in (eleventh review B13). A subtype
   rename moves its documents and a subtype deletion removes them, in the gate's transaction.
 - **Registry** (`corlith_display::Registry`): presenters and inputs per field type, every field
@@ -1176,7 +1282,7 @@ applies them; `corlith_kernel::terms` (module `terms`) builds classification on 
   export (term sets are `subtype.term.*`; terms are content).
 - **Hierarchy** is two fields every set made by `terms::create_set` has: `parent` (a reference to
   a term of the same set, `on_delete = set_null`: deleting a term moves its children to the top
-  level; a term content references is protected by that reference's own policy) and `weight`.
+  level; a term content references is protected by that reference's own policy) and `position`.
   The `entity.term.validate` handler refuses a parent that makes a term its own ancestor or the
   set deeper than `MAX_DEPTH` (8). `terms::save_tree` checks a whole arrangement first and saves
   each moved term with the editor's own access, each step judged against the planned tree.
@@ -1219,7 +1325,7 @@ frontend's `Composer` are the editor.
   `allow_relative`); every item embedded anew must be one the author may view, refused with the
   pipeline's own message for a missing item (existence is not revealed).
 - **Authority-carrying values.** The field type answers `load_may_rewrite() == false`: an
-  `entity.load` reply may keep or hide a composition, never change or add one, and a `presave` or
+  `entity.load` reply may keep or hide a composition, never change or add one, and a `before_save` or
   `normalize_field` handler may not introduce one (`hook_introduced`): plugins cannot inject
   parts. Items and files inside a value are reported by `FieldType::embedded`, so the
   system-wide rules cover them: embedded items are checked against storage and kept in the
@@ -1340,7 +1446,7 @@ frontend's `Composer` are the editor.
   at the depth they were issued at, so a hook's nested save never inherits one. So no path
   publishes or unpublishes without a move: the content form, autosave and preview (drafts are
   never written), the web API, `EntityAccess::update`/`update_many`/`revert`, translations, a
-  plugin's host write, a `presave` reply, a nested save, a schedule. Without a ticket nothing
+  plugin's host write, a `before_save` reply, a nested save, a schedule. Without a ticket nothing
   changes the title or fields of an item whose row is live (a delete's removal of references to
   what it deletes excepted): a plugin's host write of such an item is saved as a pending version
   in the starting stage, like any change, and a promotion that would undo a change made to the
@@ -1419,7 +1525,7 @@ reserved name; `corlith-entity`'s `translation_of`; admin `Admin/Languages/Index
   (also the task's current language, `translation::current`), and `corlith_http::DocumentLanguage`
   puts `lang` and `dir` on the HTML root.
 - **Storage: a translation is a row.** `corlith-entity` migration `0002_translations` adds
-  `entities.translation_of` (unique with `langcode`). A translation has the original's type,
+  `entities.translation_of` (unique with `language`). A translation has the original's type,
   subtype and owner, its own title, published state and **per-language** field values
   (`FieldDefinition::per_language`); the entity service refuses a shared value in a translation
   (submitted or introduced by a hook), skips `required` for shared fields there, refuses a
@@ -1429,10 +1535,10 @@ reserved name; `corlith-entity`'s `translation_of`; admin `Admin/Languages/Index
   validation, field access, the author rules (format permission, media writer rule,
   `hook_introduced`), reference integrity, file usage and compositions apply per language
   without a second path. Deleting an original deletes its translations in the same plan (each
-  through `predelete` with `deleted_with`, so one veto refuses the whole delete).
+  through `before_delete` with `deleted_with`, so one veto refuses the whole delete).
 - **Queries** read originals only by default (`Rows::Originals`), so every listing shows each
-  item once; `every_row`, `translations_of` and `langcodes` read translations, and the
-  restrictions `Translation(bool)`, `Langcodes` and `Original(restriction)` (a translation whose
+  item once; `every_row`, `translations_of` and `languages` read translations, and the
+  restrictions `Translation(bool)`, `Languages` and `Original(restriction)` (a translation whose
   original matches) exist for the access rule. A query reading translations returns a
   translation only when its **original passes every `restrict_query` handler's restrictions
   too** (thirteenth review D2): a restriction on a shared field or an item's id decides on the
@@ -1444,12 +1550,12 @@ reserved name; `corlith-entity`'s `translation_of`; admin `Admin/Languages/Index
   (declared from the settings, re-declared under the gate's lock on every instance). A
   translation row is updated, deleted and viewed by whoever may do so to the item, and by a
   translator holding the subtype's translate permission and the language's
-  (`Grants::can_translate`; the list form adds `AllOf[subtype, Translation(true), Langcodes]`).
+  (`Grants::can_translate`; the list form adds `AllOf[subtype, Translation(true), Languages]`).
   On top of that, every decision on a translation is made on its original as well, deny wins:
   the principal must be able to **view the original** (role permissions, `restrict_query` and
   the access hooks, as for the original itself); changing, adding or deleting a translation is a
   **change of the item**, so the original's `update` access hooks are asked; the hooks of a
-  translation receive `original` (as stored) beside `entity` (with its `langcode`) — and so do
+  translation receive `original` (as stored) beside `entity` (with its `language`) — and so do
   its field access hooks (`view_fields`, decided on the original as well: fourteenth review E1)
   and `load` hooks (`{"entities": […], "originals": {translation id: original}}`; plugin
   replies may not change `originals`); "own" is the
@@ -1502,7 +1608,7 @@ reserved name; `corlith-entity`'s `translation_of`; admin `Admin/Languages/Index
   principal (for anyone else it is an unknown path). An alias is still generated for an
   unpublished translation, but shown to nobody who may not see it.
 - **Page cache.** `PageCache::render` keys every page by the task's language and declares its
-  context with its source (`langcode@url`, or `langcode@header:accept-language`, which puts
+  context with its source (`language@url`, or `language@header:accept-language`, which puts
   `Accept-Language` in `Vary` — whenever `Accept-Language` may choose, also when it chose
   nothing and the site language answers: thirteenth review D20), so no page is served in another
   language; the layout and menus
@@ -1515,8 +1621,9 @@ reserved name; `corlith-entity`'s `translation_of`; admin `Admin/Languages/Index
   whether it is outdated (an original's title or per-language values changed: `entity.updated`);
   a translator's save marks it current unless they keep it marked. The state is a hint for
   translators, never an access decision.
-- **Not done** (open items): language parameters in the web API, working copies of a
-  translation not yet saved.
+- **Web API**: see "Web API" below (the request's language, items in their version for it,
+  translations as sub-resources written through `translation::add`/`save_moving`).
+- **Not done** (open items): working copies of a translation not yet saved.
 
 ### Configuration translation (`corlith_entity::config_translation`, `corlith_kernel::language::configuration`)
 
@@ -1524,7 +1631,7 @@ reserved name; `corlith-entity`'s `translation_of`; admin `Admin/Languages/Index
 translated per language without copying the configuration.
 
 - **Schemas mark text.** `ConfigSchema::translatable(name, data)` lists a document's text
-  members: a stable key made of machine names (`fields.body.label`, `links.<id>.title`, never an
+  members: a stable key made of identifiers (`fields.body.label`, `links.<id>.title`, never an
   array index), its JSON pointer, a length bound and a kind (`Line`, `Lines`, or `Formatted`:
   only its `value` is translated, its format kept). Marked: content types and term sets (label,
   description, field labels and descriptions), menus (label, link titles at any depth), listings
@@ -1906,14 +2013,14 @@ web API's `/api/v1/listings/{name}/items` are their outputs. Guide: [guide/site-
   subtypes it will hold (F14).
 - **Criteria compile to restrictions, never to SQL text** (`corlith_listing::compile`): properties
   to `Status`, `Owner`, `TitleContains`, `Created`/`Updated` (`TimeBound`, compared as the
-  backend's timestamps, clamped to what a column holds) and `Langcodes` (the original's language;
+  backend's timestamps, clamped to what a column holds) and `Languages` (the original's language;
   `page` is the request's, and the site language includes items written before languages,
   `und`); fields to `Field` restrictions with typed values (numbers as numbers, ids as lower-case
   hyphenated ids, times as RFC 3339) under their quantifier; groups to `AllOf`/`AnyOf`. The query
   builder binds every value and every field name. The listing's subtypes limit the query; the
   criteria, the visitor's filters and the parameter are ANDed onto it with `restrict`.
-- **Visitor input** (`corlith_listing::input`): only the keys the definition declares (each a
-  machine name, never `page` or `sort`), each at most 100 characters (20 values for an `in`),
+- **Visitor input** (`corlith_listing::input`): only the keys the definition declares (each an
+  identifier, never `page` or `sort`), each at most 100 characters (20 values for an `in`),
   held to its choices, typed like a criterion; `sort` names a declared sort order; `page` is 1–50.
   Pages read leniently — anything undeclared or invalid is dropped, never passed on — and the page
   cache's key is the canonical form of what was used; the web API reads strictly (400 for
@@ -2102,6 +2209,30 @@ reserved name; admin `Admin/Events/*`).
   with the credential epoch the token was made under), cut to its scope, never the
   administrator flag. The API offers no authority change: the only gate entry it calls is
   revoking the request's own token (audit source `api`).
+- **Languages** (`corlith_kernel::api::language`): every request has a language — the
+  `language` parameter (an enabled language's code, given once; else `invalid_query`, never
+  echoed), then the URL's language (prefix or host), then `Accept-Language` (read for every API
+  request with the pages' strict, bounded parser), then the site language — and runs inside it
+  (`language::interface::within`: messages and `translation::current`). `Content-Language`
+  names the languages of what the response shows (`handlers::served_in`: the items',
+  translation's or card's, a fallback or the original included), else the request's; `Vary`
+  gains `Accept-Language` when the header was consulted. The
+  operations see exactly one `language` pair holding the language decided, so every cursor's
+  fingerprint is bound to it. Items are shown through `translation::localize` (the version the
+  caller may view in the language, else its fallbacks, else the original; never a version it
+  may not view) and say their `language`, `languages` (the caller's) and the `translation`
+  shown; `revision` and the `ETag` stay the item's. A translation's own id is not an item:
+  translations are the item's sub-resources (`…/items/{id}/translations[/{language}]`: list,
+  read, `PUT` to add or change, `DELETE`), written through the admin's own
+  `translation::add`/`save_moving` and held to the translation's entry form (a shared or
+  hidden field is 422 by name), with `If-Match` and idempotency keys as items. Only a
+  translation the caller may view is ever looked at (`translation::visible_translation_in`):
+  one it may not view is an empty slot to it, and an add is authorised on the item alone
+  (`EntityAccess::authorize_translation`) before the source or the slot is looked at, so a
+  caller who may not add gets the same 403 either way and one who may learns only "taken"
+  (422 on `language`). Path resolution
+  shares the site's lookups (`paths::alias_for_visit`, `paths::redirect_location`). Tested by
+  `crates/corlith-kernel/tests/api_languages.rs`.
 - **Search** (`GET /api/v1/search`) is the search page's run for the token's or session's
   principal in the request's language (`search::run`, `search::describe`), strict about its
   parameters (`q`, `type`, `cursor`), and takes from the caller's search budget besides the API's.

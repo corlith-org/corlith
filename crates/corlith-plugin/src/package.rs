@@ -68,7 +68,7 @@ const ATTESTATION_DOMAIN: &[u8] = b"corlith-plugin-release-attestation-v1\0";
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RotationStatement {
-    pub plugin: corlith_core::MachineName,
+    pub plugin: corlith_core::Identifier,
     /// Hex public key being retired.
     pub previous_key: String,
     /// Hex public key taking over.
@@ -78,7 +78,7 @@ pub struct RotationStatement {
 }
 
 impl RotationStatement {
-    fn message(plugin: &corlith_core::MachineName, previous: &str, next: &str) -> Vec<u8> {
+    fn message(plugin: &corlith_core::Identifier, previous: &str, next: &str) -> Vec<u8> {
         let mut message = ROTATION_DOMAIN.to_vec();
         for part in [plugin.as_str(), previous, next] {
             message.extend_from_slice(part.to_ascii_lowercase().as_bytes());
@@ -88,7 +88,7 @@ impl RotationStatement {
     }
 
     /// Hand `plugin` over from `previous` to the key `next_key` (hex).
-    pub fn sign(previous: &SigningKey, plugin: &corlith_core::MachineName, next_key: &str) -> Self {
+    pub fn sign(previous: &SigningKey, plugin: &corlith_core::Identifier, next_key: &str) -> Self {
         let previous_key = hex::encode(previous.verifying_key().to_bytes());
         let next_key = next_key.trim().to_ascii_lowercase();
         let signature = previous.sign(&Self::message(plugin, &previous_key, &next_key));
@@ -103,7 +103,7 @@ impl RotationStatement {
     /// Whether this statement validly hands `plugin` from `previous` to `next` (hex keys).
     pub fn hands_over(
         &self,
-        plugin: &corlith_core::MachineName,
+        plugin: &corlith_core::Identifier,
         previous: &str,
         next: &str,
     ) -> bool {
@@ -144,7 +144,7 @@ impl RotationStatement {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReleaseAttestation {
-    pub plugin: corlith_core::MachineName,
+    pub plugin: corlith_core::Identifier,
     pub version: semver::Version,
     /// The package's [`Package::contents_digest`] (hex).
     pub contents_sha256: String,
@@ -160,7 +160,7 @@ pub struct ReleaseAttestation {
 
 impl ReleaseAttestation {
     fn message(
-        plugin: &corlith_core::MachineName,
+        plugin: &corlith_core::Identifier,
         version: &semver::Version,
         contents_sha256: &str,
         urgent: bool,
@@ -183,7 +183,7 @@ impl ReleaseAttestation {
     /// Attest a release with the registry's key.
     pub fn sign(
         registry: &SigningKey,
-        plugin: &corlith_core::MachineName,
+        plugin: &corlith_core::Identifier,
         version: &semver::Version,
         contents_sha256: &str,
         urgent: bool,
@@ -1247,8 +1247,8 @@ mod tests {
     fn rotation_statements_round_trip_and_bind_id_and_keys() {
         let (old, old_public) = generate_keypair();
         let (_, new_public) = generate_keypair();
-        let id = corlith_core::MachineName::new("demo").expect("id");
-        let other = corlith_core::MachineName::new("other").expect("id");
+        let id = corlith_core::Identifier::new("demo").expect("id");
+        let other = corlith_core::Identifier::new("other").expect("id");
         let statement = RotationStatement::sign(&old, &id, &new_public.to_uppercase());
         assert!(statement.hands_over(&id, &old_public, &new_public));
         assert!(!statement.hands_over(&other, &old_public, &new_public));

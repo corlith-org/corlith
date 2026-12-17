@@ -630,7 +630,7 @@ async fn content_term_and_menu_pieces_show_the_viewers_language(db: Db) {
             id: "news".into(),
             title: String::new(),
             target: corlith_paths::menu::LinkTarget::Item { id: story.id },
-            weight: 0,
+            position: 0,
             enabled: true,
             children: vec![],
         }],
@@ -695,7 +695,7 @@ async fn content_term_and_menu_pieces_show_the_viewers_language(db: Db) {
                 json!("À propos"),
                 "{viewer} {round}"
             );
-            assert_eq!(french[0]["item"]["langcode"], json!("fr"));
+            assert_eq!(french[0]["item"]["language"], json!("fr"));
             let shown = french[0].to_string();
             assert!(
                 shown.contains("Nous fabriquons des choses.") && !shown.contains("We make things."),
@@ -704,8 +704,8 @@ async fn content_term_and_menu_pieces_show_the_viewers_language(db: Db) {
             // No French version: the original, marked with its language.
             assert_eq!(french[1]["item"]["title"], json!("Opening hours"));
             assert_eq!(
-                french[1]["item"]["langcode"],
-                english[1]["item"]["langcode"]
+                french[1]["item"]["language"],
+                english[1]["item"]["language"]
             );
             assert_eq!(french[2]["terms"][0]["title"], json!("Météo"));
             assert_eq!(

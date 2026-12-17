@@ -11,7 +11,7 @@ use axum::extract::State;
 use axum::http::{Request, StatusCode};
 use axum::response::Response;
 use corlith_auth::{NewUser, Principal as AuthPrincipal};
-use corlith_core::{Error, MachineName, Permission, Result, handler_fn};
+use corlith_core::{Error, Identifier, Permission, Result, handler_fn};
 use corlith_db::Backend;
 use corlith_db::Db;
 use corlith_db::schema::{Column, Migration, Step, Table, Type};
@@ -32,8 +32,8 @@ use serde_json::{Value, json};
 
 const PASSWORD: &str = "correct horse battery staple";
 
-fn name(value: &str) -> MachineName {
-    MachineName::new(value).expect("machine name")
+fn name(value: &str) -> Identifier {
+    Identifier::new(value).expect("identifier")
 }
 
 struct Demo {

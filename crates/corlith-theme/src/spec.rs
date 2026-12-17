@@ -34,7 +34,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use corlith_core::{MachineName, ValidationErrors, msg};
+use corlith_core::{Identifier, ValidationErrors, msg};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -73,7 +73,7 @@ pub struct ThemeSpec {
     pub tokens: Tokens,
     /// The theme's own options, shown as classes on the page root.
     #[serde(default)]
-    pub options: BTreeMap<MachineName, OptionSpec>,
+    pub options: BTreeMap<Identifier, OptionSpec>,
 }
 
 /// One font file.
@@ -211,9 +211,9 @@ pub struct OptionSpec {
     pub title: String,
     #[serde(default)]
     pub description: String,
-    /// The values of a `choice` (machine names).
+    /// The values of a `choice` (identifiers).
     #[serde(default)]
-    pub choices: Vec<MachineName>,
+    pub choices: Vec<Identifier>,
     /// A choice's value or a boolean.
     #[serde(default)]
     pub default: Option<Value>,
@@ -586,11 +586,11 @@ mod tests {
         assert_eq!(spec.arrangement(PageKind::Item), Arrangement::SidebarEnd);
         assert_eq!(spec.arrangement(PageKind::Term), Arrangement::Single);
         assert_eq!(
-            spec.options[&MachineName::new("density").expect("name")].default_value(),
+            spec.options[&Identifier::new("density").expect("name")].default_value(),
             "compact"
         );
         assert_eq!(
-            spec.options[&MachineName::new("rounded").expect("name")].default_value(),
+            spec.options[&Identifier::new("rounded").expect("name")].default_value(),
             false
         );
     }

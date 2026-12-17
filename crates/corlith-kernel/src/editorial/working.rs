@@ -7,7 +7,7 @@ use std::time::Instant;
 
 use chrono::{DateTime, TimeDelta, Utc};
 use corlith_auth::Principal;
-use corlith_core::{Error, MachineName, Result, ValidationErrors, msg};
+use corlith_core::{Error, Identifier, Result, ValidationErrors, msg};
 use corlith_db::Timestamp;
 use corlith_db::sea_query::{Expr, ExprTrait, Order, Query};
 use corlith_db::sqlx::types::Json;
@@ -26,12 +26,12 @@ use crate::context::AppContext;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Subject {
     Item {
-        entity_type: MachineName,
+        entity_type: Identifier,
         id: Uuid,
     },
     New {
-        entity_type: MachineName,
-        subtype: MachineName,
+        entity_type: Identifier,
+        subtype: Identifier,
     },
 }
 
@@ -223,7 +223,7 @@ pub async fn save(
     if !ctx.editorial.autosave.admit(account, Instant::now()) {
         return Err(Error::invalid("working_copy", throttled()));
     }
-    let form = MachineName::new(form)
+    let form = Identifier::new(form)
         .map_err(|_| Error::invalid("entry_form", msg!("kernel-editorial-not-a-name")))?;
     let (draft, errors) = checked(
         ctx,

@@ -17,7 +17,7 @@ trusted roles; each point names where, and the test that shows it.
    (`corlith-admin/tests/media.rs` `y5_upload_slots_are_keyed_on_the_resolved_client`).
 2. Run every image job through `MediaService` (it uses the shared `ImageWork`); never call
    `image::normalize`/`derive` directly on a request path outside it.
-   *Done:* uploads through `MediaService::upload`, styles through `Derivatives::generate` (the
+   *Done:* uploads through `MediaService::upload`, renditions through `Derivatives::generate` (the
    `media.derive` job) and signed derivative requests.
 3. Keep `ImageWorkLimits` defaults unless measured; whatever is configured, `ImageWork`
    restores the shape (no requester or class can take every slot).

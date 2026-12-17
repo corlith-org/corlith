@@ -19,7 +19,7 @@
 
 use std::collections::BTreeMap;
 
-use corlith_core::{MachineName, Text, msg};
+use corlith_core::{Identifier, Text, msg};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -30,7 +30,7 @@ use crate::{MAX_BYTES, MAX_DEPTH, MAX_PARTS};
 #[serde(deny_unknown_fields)]
 struct Raw {
     #[serde(default)]
-    format: Option<MachineName>,
+    format: Option<Identifier>,
     #[serde(default)]
     kinds: Option<BTreeMap<String, Value>>,
     #[serde(default = "default_parts")]
@@ -54,7 +54,7 @@ fn default_bytes() -> u32 {
 /// Parsed and checked settings.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CompositionSettings {
-    pub format: MachineName,
+    pub format: Identifier,
     /// The kinds offered, each with its settings.
     pub kinds: BTreeMap<String, KindOptions>,
     pub max_parts: u32,
@@ -109,7 +109,7 @@ impl CompositionSettings {
         let format = match raw.format {
             Some(format) => format,
             None => {
-                MachineName::new("basic").map_err(|error| vec![Text::plain(error.to_string())])?
+                Identifier::new("basic").map_err(|error| vec![Text::plain(error.to_string())])?
             }
         };
         if !problems.is_empty() {

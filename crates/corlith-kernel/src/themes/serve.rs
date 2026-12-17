@@ -20,7 +20,7 @@ use axum::http::header::{
 use axum::http::{HeaderName, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
-use corlith_core::MachineName;
+use corlith_core::Identifier;
 use corlith_theme::spec::is_plain_path;
 
 use crate::context::AppContext;
@@ -70,7 +70,7 @@ async fn asset(
     State(ctx): State<AppContext>,
     Path((id, fingerprint, path)): Path<(String, String, String)>,
 ) -> Response {
-    let Ok(theme) = MachineName::new(id.as_str()) else {
+    let Ok(theme) = Identifier::new(id.as_str()) else {
         return not_found();
     };
     if !is_fingerprint(&fingerprint) || !is_plain_path(&path) {
@@ -94,7 +94,7 @@ async fn tokens(
     State(ctx): State<AppContext>,
     Path((id, file)): Path<(String, String)>,
 ) -> Response {
-    let Ok(theme) = MachineName::new(id.as_str()) else {
+    let Ok(theme) = Identifier::new(id.as_str()) else {
         return not_found();
     };
     let Some(fingerprint) = file.strip_suffix(".css").filter(|fp| is_fingerprint(fp)) else {

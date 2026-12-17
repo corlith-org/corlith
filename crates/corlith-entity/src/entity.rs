@@ -1,7 +1,7 @@
 //! Entity and revision values, and the one place they are mapped to and from rows.
 
 use chrono::{DateTime, SubsecRound, Utc};
-use corlith_core::{Error, MachineName, Result};
+use corlith_core::{Error, Identifier, Result};
 use corlith_db::Timestamp;
 use corlith_db::sea_query::{
     Expr, ExprTrait, InsertStatement, Order, Query, SelectStatement, UpdateStatement,
@@ -23,7 +23,7 @@ pub(crate) const ENTITY_COLUMNS: [&str; 15] = [
     "title",
     "status",
     "owner_id",
-    "langcode",
+    "language",
     "fields",
     "revision_id",
     "created_at",
@@ -56,7 +56,7 @@ pub(crate) struct EntityRow {
     title: String,
     status: bool,
     owner_id: Option<Uuid>,
-    langcode: String,
+    language: String,
     fields: Json<Value>,
     revision_id: Uuid,
     created_at: Timestamp,
@@ -127,7 +127,7 @@ fn select_revisions() -> SelectStatement {
 ///   "title": "Hello",
 ///   "status": true,             // published
 ///   "owner_id": "0190…",        // or null
-///   "langcode": "en",
+///   "language": "en",
 ///   "fields": { "body": "…", "tags": ["…"] },
 ///   "revision_id": "0190…",
 ///   "created_at": "2025-01-01T00:00:00.123456Z",
@@ -140,7 +140,7 @@ fn select_revisions() -> SelectStatement {
 ///
 /// A translation of an item is an entity of its own (same type and subtype) whose
 /// [`translation_of`](Self::translation_of) names the original — the item as first written —
-/// and whose `langcode` is the translation's language (at most one per original and language).
+/// and whose `language` is the translation's language (at most one per original and language).
 /// It holds the title, published state and the values of the subtype's **per-language** fields
 /// only ([`FieldDefinition::per_language`](crate::FieldDefinition::per_language)); the shared
 /// fields live on the original alone, so no translation can carry or change them. Everything
@@ -163,13 +163,13 @@ fn select_revisions() -> SelectStatement {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Entity {
     pub id: Uuid,
-    pub entity_type: MachineName,
-    pub subtype: MachineName,
+    pub entity_type: Identifier,
+    pub subtype: Identifier,
     pub title: String,
     /// Published.
     pub status: bool,
     pub owner_id: Option<Uuid>,
-    pub langcode: String,
+    pub language: String,
     /// Field values keyed by field name. Single-valued fields hold the value; multi-valued
     /// fields hold an array. Empty fields are absent.
     pub fields: Map<String, Value>,
@@ -223,7 +223,7 @@ impl Entity {
             title: self.title.clone(),
             status: self.status,
             owner_id: self.owner_id,
-            langcode: self.langcode.clone(),
+            language: self.language.clone(),
             fields: self.fields.clone(),
         }
     }
@@ -233,13 +233,13 @@ impl Entity {
         self.title = data.title;
         self.status = data.status;
         self.owner_id = data.owner_id;
-        self.langcode = data.langcode;
+        self.language = data.language;
         self.fields = data.fields;
     }
 }
 
 /// Language code used when none is given ("undetermined").
-pub const DEFAULT_LANGCODE: &str = "und";
+pub const DEFAULT_LANGUAGE: &str = "und";
 
 /// The editable part of an entity: what callers supply on create and update.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -249,14 +249,14 @@ pub struct EntityData {
     pub status: bool,
     #[serde(default)]
     pub owner_id: Option<Uuid>,
-    #[serde(default = "default_langcode")]
-    pub langcode: String,
+    #[serde(default = "default_language")]
+    pub language: String,
     #[serde(default)]
     pub fields: Map<String, Value>,
 }
 
-fn default_langcode() -> String {
-    DEFAULT_LANGCODE.to_owned()
+fn default_language() -> String {
+    DEFAULT_LANGUAGE.to_owned()
 }
 
 impl Default for EntityData {
@@ -265,7 +265,7 @@ impl Default for EntityData {
             title: String::new(),
             status: false,
             owner_id: None,
-            langcode: default_langcode(),
+            language: default_language(),
             fields: Map::new(),
         }
     }
@@ -292,8 +292,8 @@ impl EntityData {
     }
 
     #[must_use]
-    pub fn langcode(mut self, langcode: impl Into<String>) -> Self {
-        self.langcode = langcode.into();
+    pub fn language(mut self, language: impl Into<String>) -> Self {
+        self.language = language.into();
         self
     }
 
@@ -307,12 +307,12 @@ impl EntityData {
 /// A new entity: where it goes plus its data.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct NewEntity {
-    pub entity_type: MachineName,
-    pub subtype: MachineName,
+    pub entity_type: Identifier,
+    pub subtype: Identifier,
     #[serde(flatten)]
     pub data: EntityData,
     /// Make the new entity a translation of this original (same type and subtype; its
-    /// `data.langcode` is the translation's language). See [`Entity`]'s "Translations".
+    /// `data.language` is the translation's language). See [`Entity`]'s "Translations".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub translation_of: Option<Uuid>,
     /// The stage the new entity's first revision is in (see [`Entity`]'s "Stages").
@@ -321,7 +321,7 @@ pub struct NewEntity {
 }
 
 impl NewEntity {
-    pub fn new(entity_type: MachineName, subtype: MachineName, data: EntityData) -> Self {
+    pub fn new(entity_type: Identifier, subtype: Identifier, data: EntityData) -> Self {
         Self {
             entity_type,
             subtype,
@@ -338,7 +338,7 @@ impl NewEntity {
         self
     }
 
-    /// The new entity as a translation of `original` (its `data.langcode` is the language).
+    /// The new entity as a translation of `original` (its `data.language` is the language).
     #[must_use]
     pub fn translating(mut self, original: Uuid) -> Self {
         self.translation_of = Some(original);
@@ -406,8 +406,8 @@ pub(crate) fn fold_json(value: &Value) -> Value {
     }
 }
 
-pub(crate) fn stored_name(raw: String, column: &str) -> Result<MachineName> {
-    MachineName::new(raw).map_err(|_| Error::storage(format!("corrupt `{column}` in storage")))
+pub(crate) fn stored_name(raw: String, column: &str) -> Result<Identifier> {
+    Identifier::new(raw).map_err(|_| Error::storage(format!("corrupt `{column}` in storage")))
 }
 
 fn stored_fields(fields: Value) -> Result<Map<String, Value>> {
@@ -428,7 +428,7 @@ impl TryFrom<EntityRow> for Entity {
             title: row.title,
             status: row.status,
             owner_id: row.owner_id,
-            langcode: row.langcode,
+            language: row.language,
             fields: stored_fields(row.fields.0)?,
             revision_id: row.revision_id,
             created_at: row.created_at.as_datetime(),
@@ -481,7 +481,7 @@ fn written(entity: &Entity) -> Result<Vec<(&'static str, Expr)>> {
         ("title_folded", Expr::val(fold(&entity.title))),
         ("status", Expr::val(entity.status)),
         ("owner_id", Expr::val(entity.owner_id)),
-        ("langcode", Expr::val(entity.langcode.clone())),
+        ("language", Expr::val(entity.language.clone())),
         ("fields_search", Expr::val(fold_json(&fields))),
         ("fields", Expr::val(fields)),
         ("revision_id", Expr::val(entity.revision_id)),
@@ -603,14 +603,14 @@ mod tests {
         let data = EntityData::new("Hello")
             .published(true)
             .owner(Some(owner))
-            .langcode("en")
+            .language("en")
             .field("body", json!("text"));
         assert!(data.status);
         assert_eq!(data.owner_id, Some(owner));
         assert_eq!(data.fields["body"], json!("text"));
         let parsed: EntityData = serde_json::from_value(json!({ "title": "x" })).expect("de");
         assert_eq!(parsed, EntityData::new("x"));
-        assert_eq!(parsed.langcode, DEFAULT_LANGCODE);
+        assert_eq!(parsed.language, DEFAULT_LANGUAGE);
 
         let new: NewEntity = serde_json::from_value(json!({
             "entity_type": "content", "subtype": "page", "title": "T", "status": true

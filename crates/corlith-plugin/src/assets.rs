@@ -14,7 +14,7 @@
 //!   (`/plugin-assets/<id>/<version>/<path>`), so responses are cacheable forever
 //!   (`immutable`); a request for any other version than the active one is not found.
 
-use corlith_core::MachineName;
+use corlith_core::Identifier;
 
 /// Largest asset served (larger files stay in the package but are never served).
 pub const MAX_ASSET_BYTES: u64 = 8 * 1024 * 1024;
@@ -50,7 +50,7 @@ pub fn content_type(path: &str) -> Option<&'static str> {
 }
 
 /// The URL of `path` (relative to `assets/`) of version `version` of plugin `id`.
-pub fn asset_url(id: &MachineName, version: &semver::Version, path: &str) -> String {
+pub fn asset_url(id: &Identifier, version: &semver::Version, path: &str) -> String {
     format!("{ASSETS_MOUNT}{id}/{version}/{path}")
 }
 
@@ -114,7 +114,7 @@ mod tests {
         ] {
             assert_eq!(content_type(refused), None, "{refused}");
         }
-        let id = MachineName::new("hello").expect("id");
+        let id = Identifier::new("hello").expect("id");
         assert_eq!(
             asset_url(&id, &semver::Version::new(1, 2, 3), "img/a.png"),
             "/plugin-assets/hello/1.2.3/img/a.png"

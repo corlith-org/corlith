@@ -38,7 +38,7 @@ async fn roles_are_listed_created_edited_and_deleted(db: Db) {
         &[
             "name",
             "label",
-            "weight",
+            "position",
             "is_admin",
             "locked",
             "two_step_required",
@@ -57,7 +57,7 @@ async fn roles_are_listed_created_edited_and_deleted(db: Db) {
         &mut client,
         Method::POST,
         ROLES,
-        json!({ "name": "Bad Name", "label": "", "weight": 1 }),
+        json!({ "name": "Bad Name", "label": "", "position": 1 }),
         referer,
     )
     .await;
@@ -70,7 +70,7 @@ async fn roles_are_listed_created_edited_and_deleted(db: Db) {
         &mut client,
         Method::POST,
         ROLES,
-        json!({ "name": "editor", "label": "Editor", "weight": 5, "is_admin": false }),
+        json!({ "name": "editor", "label": "Editor", "position": 5, "is_admin": false }),
         referer,
     )
     .await;
@@ -93,26 +93,26 @@ async fn roles_are_listed_created_edited_and_deleted(db: Db) {
     let edit = page_of(&mut client, "/admin/people/roles/editor/edit").await;
     assert_eq!(
         edit.props["role"],
-        json!({ "name": "editor", "label": "Editor", "weight": 5, "is_admin": false, "locked": false, "two_step_required": false })
+        json!({ "name": "editor", "label": "Editor", "position": 5, "is_admin": false, "locked": false, "two_step_required": false })
     );
     let response = send(
         &mut client,
         Method::PUT,
         "/admin/people/roles/editor",
-        json!({ "label": "Writer", "weight": -3, "is_admin": false }),
+        json!({ "label": "Writer", "position": -3, "is_admin": false }),
         "/admin/people/roles/editor/edit",
     )
     .await;
     assert_redirect(&response, 303, ROLES);
     let editor = ctx.roles.get("editor").await.expect("editor");
-    assert_eq!((editor.label.as_str(), editor.weight), ("Writer", -3));
+    assert_eq!((editor.label.as_str(), editor.position), ("Writer", -3));
 
     // Built-in roles: renamed, but never deleted and never changing their admin flag.
     let response = send(
         &mut client,
         Method::PUT,
         "/admin/people/roles/authenticated",
-        json!({ "label": "Members", "weight": 0, "is_admin": true }),
+        json!({ "label": "Members", "position": 0, "is_admin": true }),
         "/admin/people/roles/authenticated/edit",
     )
     .await;
@@ -491,7 +491,7 @@ async fn concurrent_role_changes_keep_an_administrator(db: Db) {
     user(ctx, "righty", &["right"]).await;
     let mut lefty = login(&app, "lefty").await;
     let mut righty = login(&app, "righty").await;
-    let demote = json!({ "label": "Demoted", "weight": 0, "is_admin": false });
+    let demote = json!({ "label": "Demoted", "position": 0, "is_admin": false });
     let (first, second) = tokio::join!(
         send(
             &mut lefty,

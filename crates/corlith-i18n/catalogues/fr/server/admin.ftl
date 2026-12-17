@@ -3,7 +3,7 @@
 
 admin-is-required = est obligatoire
 admin-must-not-be-empty = ne doit pas être vide
-admin-must-be-machine-name = doit être un nom machine
+admin-must-be-key = doit être une clé
 admin-not-a-revision-id = n’est pas un identifiant de révision
 admin-not-a-list-of-subtypes = n’est pas une liste de sous-types
 admin-not-a-list-of-ids = n’est pas une liste d’identifiants
@@ -68,6 +68,7 @@ admin-menu-roles = Rôles
 admin-menu-cards = Cartes de compte
 admin-menu-own-card = Votre carte
 admin-cards-saved = Carte de { $name } enregistrée.
+admin-cards-translation-removed = Traduction de la carte supprimée.
 admin-cards-settings-saved = Réglages des cartes enregistrés.
 admin-menu-permissions = Permissions
 admin-menu-plugins = Extensions
@@ -206,7 +207,7 @@ admin-two-step-password-needed = Saisissez votre mot de passe actuel pour confir
 admin-two-step-reset = La connexion en deux étapes de { $name } a été réinitialisée.
 admin-two-step-none = { $name } n’avait pas de connexion en deux étapes.
 admin-two-step-stepped-up = Confirmé. Refaites maintenant la modification ; pendant dix minutes, cela ne vous sera plus demandé.
-admin-view-field-name-invalid = doit être un nom machine (lettres minuscules, chiffres, tirets bas)
+admin-view-field-name-invalid = doit être une clé (lettres minuscules, chiffres, tirets bas)
 admin-view-field-type-unknown = n’est pas un type de champ
 admin-view-cardinality-invalid = doit valoir au moins 1, ou être illimité
 admin-view-settings-not-object = doit être un objet

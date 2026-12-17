@@ -34,8 +34,8 @@ function CreateMenu() {
       </Field>
       <Field
         id="menu-name"
-        label={t("admin-menus-machine-name")}
-        description={t("admin-menus-machine-name-help")}
+        label={t("admin-menus-key")}
+        description={t("admin-menus-key-help")}
         errors={form.error("name")}
         required
       >
@@ -74,7 +74,7 @@ export default function MenusIndex({ menus }: MenusIndexProps) {
         empty={t("admin-menus-empty")}
         columns={[
           { key: "label", header: t("admin-menus-menu"), rowHeader: true, render: (row) => <Link href={menuUrl(row.name)}>{row.label}</Link> },
-          { key: "name", header: t("admin-menus-machine-name"), render: (row) => <code>{row.name}</code> },
+          { key: "name", header: t("admin-menus-key"), render: (row) => <code>{row.name}</code> },
           { key: "links", header: t("admin-menus-links"), render: (row) => row.links },
           { key: "built_in", header: t("admin-menus-kind"), render: (row) => (row.built_in ? <Badge tone="info">{t("admin-menus-built-in")}</Badge> : t("admin-menus-custom")) },
           {

@@ -44,7 +44,7 @@ use axum::http::header::{CACHE_CONTROL, VARY};
 use axum::response::Response;
 use corlith_cache::{Cache, CacheBin, ContextValues, HttpCachePolicy, MaxAge};
 use corlith_core::settings::{CacheBackendSetting, CacheSettings};
-use corlith_core::{Error, HookBus, HookHandler, MachineName, Result};
+use corlith_core::{Error, HookBus, HookHandler, Identifier, Result};
 use corlith_db::Db;
 use serde_json::{Map, Value};
 
@@ -271,7 +271,7 @@ impl ContextValues for PageRequest {
 }
 
 /// A [`PageRequest`] in a language: the page cache's own key, which answers the language
-/// contexts (`langcode@url`, `langcode@header:accept-language`) with the request's language
+/// contexts (`language@url`, `language@header:accept-language`) with the request's language
 /// as resolved, and nothing else beyond the URL.
 struct InLanguage<'a> {
     request: &'a PageRequest,
@@ -284,7 +284,7 @@ impl ContextValues for InLanguage<'_> {
             (Some(language), name) if name == language.source.cache_context() => {
                 Some(language.code.clone())
             }
-            (None, "langcode@url") => Some(String::new()),
+            (None, "language@url") => Some(String::new()),
             _ => self.request.value(context),
         }
     }
@@ -356,7 +356,7 @@ impl PageCache {
         plugins: Arc<Plugins>,
         settling: Settling,
     ) -> Result<Self> {
-        let bin = |name: &str| MachineName::new(name).map(|name| cache.bin(name));
+        let bin = |name: &str| Identifier::new(name).map(|name| cache.bin(name));
         Ok(Self {
             pages: bin(PAGES_BIN)?,
             kernel: bin(KERNEL_BIN)?,
@@ -445,7 +445,7 @@ impl PageCache {
         let language_context = Context::new(
             language
                 .as_ref()
-                .map_or("langcode@url", |language| language.source.cache_context()),
+                .map_or("language@url", |language| language.source.cache_context()),
         )?;
         let render = || async {
             let (props, metadata) = render().await?;
@@ -662,8 +662,8 @@ mod tests {
             "session",
             "cookie:theme",
             "header:accept-language",
-            "langcode@url",
-            "langcode@header:accept-language",
+            "language@url",
+            "language@header:accept-language",
             "theme@cookie:theme",
         ] {
             assert_eq!(request.value(&context(other)), None, "{other}");

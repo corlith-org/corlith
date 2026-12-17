@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::net::{IpAddr, Ipv4Addr};
 
 use corlith_auth::{NewRole, NewUser, Principal, User};
-use corlith_core::{Error, MachineName, ValidationErrors};
+use corlith_core::{Error, Identifier, ValidationErrors};
 use corlith_db::Db;
 use corlith_entity::{Entity, FieldDefinition, Subtype, overlay_document};
 use corlith_kernel::governance::{self, Actor, Bearer, Origin, STEP_UP_FIELD};
@@ -18,8 +18,8 @@ use serde_json::{Value, json};
 
 const PASSWORD: &str = "correct horse battery staple";
 
-fn name(value: &str) -> MachineName {
-    MachineName::new(value).expect("machine name")
+fn name(value: &str) -> Identifier {
+    Identifier::new(value).expect("identifier")
 }
 
 async fn app(db: Db) -> App {
@@ -33,7 +33,7 @@ async fn role(ctx: &AppContext, role: &str, permissions: &[&str]) {
         NewRole {
             name: role.to_owned(),
             label: role.to_owned(),
-            weight: 0,
+            position: 0,
             is_admin: false,
         },
     )

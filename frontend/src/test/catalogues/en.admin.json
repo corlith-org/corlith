@@ -158,7 +158,7 @@
     "admin-assistant-not-configured-title": "The assistant is not configured",
     "admin-assistant-output": "Model output",
     "admin-assistant-plugin-id": "Plugin id",
-    "admin-assistant-plugin-id-help": "Machine name for the new plugin.",
+    "admin-assistant-plugin-id-help": "Key of the new plugin.",
     "admin-assistant-progress": "Generating",
     "admin-assistant-rejected": [
       "The draft of round ",
@@ -423,6 +423,8 @@
     "admin-cards-description": "What the account says about itself. Sign-in details (username, address, password, roles) are never part of it.",
     "admin-cards-display-name": "Display name",
     "admin-cards-display-name-help": "Shown wherever the card is: on its page and in bylines when the site uses them.",
+    "admin-cards-language-missing": "(not translated)",
+    "admin-cards-languages": "Languages of this card",
     "admin-cards-own-title": "Your account card",
     "admin-cards-pages": "Public card pages",
     "admin-cards-pages-authors": "Accounts with published content that show theirs",
@@ -458,6 +460,20 @@
         "v": "username"
       }
     ],
+    "admin-cards-translating-body": "In this language the card has its own display name and the values of its per-language fields; everything else is the card's in every language. It is shown exactly as far as the card is.",
+    "admin-cards-translating-title": [
+      "Translating into ",
+      {
+        "v": "language"
+      }
+    ],
+    "admin-cards-translation-remove": [
+      "Remove the ",
+      {
+        "v": "language"
+      },
+      " translation"
+    ],
     "admin-config-apply": "Apply import",
     "admin-config-archive": "Configuration archive",
     "admin-config-archive-description": [
@@ -492,7 +508,7 @@
     "admin-config-export-description": "Download structure and settings as YAML files, to import into another environment.",
     "admin-config-export-title": "Configuration export",
     "admin-config-front-page": "Front page content type",
-    "admin-config-front-page-description": "Machine name of the subtype whose published items are listed on the home page.",
+    "admin-config-front-page-description": "Key of the subtype whose published items are listed on the home page.",
     "admin-config-import": "Import configuration",
     "admin-config-import-description": "An import makes this site's configuration match the archive exactly: documents missing from it are deleted. Preview the changes first; nothing changes until you apply them.",
     "admin-config-no-changes": "Nothing would change: the configuration already matches this archive.",
@@ -1018,7 +1034,7 @@
       {
         "v": "label"
       },
-      " items are edited. Machine name ",
+      " items are edited. Key ",
       {
         "v": "name"
       },
@@ -1029,7 +1045,7 @@
       {
         "v": "label"
       },
-      " items are edited unless another form is chosen. Machine name ",
+      " items are edited unless another form is chosen. Key ",
       {
         "v": "name"
       },
@@ -1057,7 +1073,7 @@
     "admin-display-hint-create-new": "create_new (true or false): editors who may add terms to the set can add one by typing its name.",
     "admin-display-hint-date-time": "style: \"date\", \"date_time\" or \"relative\".",
     "admin-display-hint-formatted-summary": "max_chars (50–5000, default 300).",
-    "admin-display-hint-image": "style: one of the site's image styles.",
+    "admin-display-hint-image": "rendition: one of the site's image renditions.",
     "admin-display-hint-link": "text: the link text (up to 128 characters; default the address).",
     "admin-display-hint-number": "decimals (0–10), thousands (true or false), prefix and suffix (up to 16 characters).",
     "admin-display-hint-placeholder": "placeholder (up to 128 characters).",
@@ -1065,13 +1081,15 @@
     "admin-display-hint-reference-label": "link (true or false): link to the item's page.",
     "admin-display-hint-rows": "rows (2–40).",
     "admin-display-hint-yes-no": "true_label and false_label (up to 64 characters).",
-    "admin-display-image-styles": [
-      "Image styles: ",
+    "admin-display-image-renditions": [
+      "Image renditions: ",
       {
-        "v": "styles"
+        "v": "renditions"
       },
       "."
     ],
+    "admin-display-key": "Key",
+    "admin-display-key-help": "Lower case letters, digits and underscores; derived from the name when empty.",
     "admin-display-kind": "Kind",
     "admin-display-kind-entry-form": "Entry form (how items are edited)",
     "admin-display-kind-presentation": "Presentation (how items are shown)",
@@ -1086,8 +1104,6 @@
       },
       " is required and cannot be hidden."
     ],
-    "admin-display-machine-name": "Machine name",
-    "admin-display-machine-name-help": "Lower case letters, digits and underscores; derived from the name when empty.",
     "admin-display-moved": [
       {
         "v": "label"
@@ -1113,7 +1129,7 @@
       {
         "v": "label"
       },
-      " items are shown. Machine name ",
+      " items are shown. Key ",
       {
         "v": "name"
       },
@@ -1124,7 +1140,7 @@
       {
         "v": "label"
       },
-      " items are shown on their own page. Machine name ",
+      " items are shown on their own page. Key ",
       {
         "v": "name"
       },
@@ -1135,7 +1151,7 @@
       {
         "v": "label"
       },
-      " items are shown in listings. Machine name ",
+      " items are shown in listings. Key ",
       {
         "v": "name"
       },
@@ -1744,13 +1760,13 @@
     ],
     "admin-formats-keep-heading-ids": "Keep anchors on headings",
     "admin-formats-keeps": "Keeps",
+    "admin-formats-key": "Key",
     "admin-formats-limit-depth": "Deepest nesting of elements",
     "admin-formats-limit-elements": "Most elements",
     "admin-formats-limit-input": "Largest text (bytes)",
     "admin-formats-limit-output": "Largest rendered output (bytes)",
     "admin-formats-limits": "Limits",
     "admin-formats-links": "Links and images",
-    "admin-formats-machine-name": "Machine name",
     "admin-formats-max-dimension": "Largest image width or height (pixels)",
     "admin-formats-max-dimension-help": "Larger sizes are removed. Images are always loaded lazily and without a referrer.",
     "admin-formats-more-than-basic": "More than basic HTML",
@@ -2200,7 +2216,7 @@
     "admin-listings-form-label": "Name shown",
     "admin-listings-form-layout": "Layout",
     "admin-listings-form-list": "List",
-    "admin-listings-form-name": "Machine name",
+    "admin-listings-form-name": "Key",
     "admin-listings-form-name-help": "Lower case letters, digits and underscores. It cannot be changed later.",
     "admin-listings-form-new-title": "New listing",
     "admin-listings-form-noindex": "Ask search engines not to index it",
@@ -2248,8 +2264,8 @@
       },
       " listings."
     ],
+    "admin-listings-key": "Key",
     "admin-listings-listing": "Listing",
-    "admin-listings-machine-name": "Machine name",
     "admin-listings-no-page": "No page",
     "admin-listings-on-author": "Author",
     "admin-listings-on-created": "Created",
@@ -2608,7 +2624,7 @@
     ],
     "admin-menus-empty": "There are no menus.",
     "admin-menus-form-description": [
-      "Machine name ",
+      "Key ",
       {
         "v": "name"
       },
@@ -2628,21 +2644,23 @@
       }
     ],
     "admin-menus-item-missing": "an item you cannot see, or a missing one",
+    "admin-menus-key": "Key",
+    "admin-menus-key-help": "Lower case letters, digits, underscores and hyphens. It cannot be changed later.",
     "admin-menus-kind": "Kind",
     "admin-menus-kind-item": "A content item",
     "admin-menus-kind-path": "A page on this site",
+    "admin-menus-kind-term": "A term",
     "admin-menus-kind-url": "A web address",
     "admin-menus-link": "Link",
     "admin-menus-link-text": "Link text",
-    "admin-menus-link-text-help": "Leave empty to show the item's title.",
+    "admin-menus-link-text-help": "Leave empty to show the title of the item or term.",
     "admin-menus-links": "Links",
     "admin-menus-links-to": "Links to",
-    "admin-menus-machine-name": "Machine name",
-    "admin-menus-machine-name-help": "Lower case letters, digits, underscores and hyphens. It cannot be changed later.",
     "admin-menus-menu": "Menu",
     "admin-menus-name-shown": "Name shown",
     "admin-menus-no-item": "No item chosen",
     "admin-menus-no-links": "This menu has no links yet.",
+    "admin-menus-no-term": "No term chosen",
     "admin-menus-page": [
       "Page: ",
       {
@@ -2721,6 +2739,13 @@
       " removed."
     ],
     "admin-menus-show-link": "Show this link",
+    "admin-menus-term": "Term",
+    "admin-menus-term-link": [
+      "Term: ",
+      {
+        "v": "title"
+      }
+    ],
     "admin-menus-title": "Menus",
     "admin-menus-tree-down": "Move down",
     "admin-menus-tree-indent": "Indent",
@@ -2799,8 +2824,8 @@
     "admin-menus-web-address": "Web address",
     "admin-menus-web-address-help": "An http(s) address, or a mailto: or tel: link.",
     "admin-paths-address": "Address",
-    "admin-paths-all-types": "all content types",
-    "admin-paths-all-types-option": "All content types",
+    "admin-paths-all-types": "every content type and term set",
+    "admin-paths-all-types-option": "All content types and term sets",
     "admin-paths-and": "and",
     "admin-paths-as-seen": "as visitors and search engines see them.",
     "admin-paths-case": "An address in the wrong letter case",
@@ -2809,6 +2834,7 @@
     "admin-paths-case-redirect": "Redirect to the stored spelling",
     "admin-paths-changed": "Changed",
     "admin-paths-content": "Content",
+    "admin-paths-content-types": "Content types",
     "admin-paths-delete": [
       "Delete the address ",
       {
@@ -2839,12 +2865,13 @@
     "admin-paths-nav-aliases": "Aliases",
     "admin-paths-nav-patterns": "Patterns",
     "admin-paths-nav-redirects": "Redirects",
+    "admin-paths-no-term-sets": "There are no term sets.",
     "admin-paths-no-tokens": "No tokens are available.",
     "admin-paths-no-types": "There are no content types.",
     "admin-paths-pattern-alias": "Address pattern",
     "admin-paths-pattern-description": "Description pattern",
     "admin-paths-pattern-title": "Page title pattern",
-    "admin-paths-patterns-description": "A pattern is text with tokens in braces. Leave a pattern empty for none. Generated addresses follow the pattern when content is saved.",
+    "admin-paths-patterns-description": "A pattern is text with tokens in braces. Leave a pattern empty for none. Generated addresses follow the pattern when content or a term is saved; a term's children follow when it moves.",
     "admin-paths-patterns-for": [
       "Patterns for ",
       {
@@ -2901,6 +2928,8 @@
       " changed."
     ],
     "admin-paths-progress-label": "Regeneration progress",
+    "admin-paths-redirects-per-item": "Old addresses kept per page",
+    "admin-paths-redirects-per-item-help": "When a page's address changes, its old one redirects to it. Each page keeps this many of its newest old addresses (1–1000); older ones stop redirecting.",
     "admin-paths-regenerate": "Regenerate aliases",
     "admin-paths-regenerate-help": "Rewrites the generated aliases from the patterns. Aliases set by hand are kept; old addresses redirect.",
     "admin-paths-regenerate-of": "Regenerate aliases of",
@@ -2924,6 +2953,13 @@
     "admin-paths-state-failed": "Failed",
     "admin-paths-state-queued": "Waiting to start",
     "admin-paths-state-running": "Running",
+    "admin-paths-term-set-option": [
+      "Term set: ",
+      {
+        "v": "label"
+      }
+    ],
+    "admin-paths-term-sets": "Term sets",
     "admin-paths-the-sitemap": "the sitemap",
     "admin-paths-title": "Addresses",
     "admin-paths-tokens": "Tokens",
@@ -2975,11 +3011,11 @@
       }
     ],
     "admin-people-keep-password": "Leave empty to keep the current password.",
+    "admin-people-key": "Key",
+    "admin-people-key-fixed": "The key cannot be changed.",
+    "admin-people-key-hint": "Lowercase letters, digits and underscores.",
     "admin-people-kind": "Kind",
     "admin-people-last-login": "Last login",
-    "admin-people-machine-name": "Machine name",
-    "admin-people-machine-name-fixed": "The machine name cannot be changed.",
-    "admin-people-machine-name-hint": "Lowercase letters, digits and underscores.",
     "admin-people-never": "Never",
     "admin-people-new-password": "New password",
     "admin-people-no-match": "No users match this search.",
@@ -2999,6 +3035,8 @@
     "admin-people-permissions": "Permissions",
     "admin-people-permissions-by-role": "Permissions by role",
     "admin-people-permissions-description": "Administrator roles have every permission. Restricted permissions give significant control over the site; grant them only to trusted roles.",
+    "admin-people-position": "Position",
+    "admin-people-position-hint": "Lower positions are listed first.",
     "admin-people-require-two-step": "Require two-step sign-in",
     "admin-people-require-two-step-hint": "Members must sign in with an authenticator app as well as their password; members without one set it up at their next sign-in.",
     "admin-people-resend": "Resend link",
@@ -3073,8 +3111,6 @@
     "admin-people-username": "Username",
     "admin-people-username-or-email": "Username or email",
     "admin-people-users": "Users",
-    "admin-people-weight": "Weight",
-    "admin-people-weight-hint": "Lower weights are listed first.",
     "admin-placements-add": "Add a piece",
     "admin-placements-add-button": "Add",
     "admin-placements-added": [
@@ -3818,7 +3854,7 @@
     "admin-search-state-running": "Running",
     "admin-search-status-title": "The index",
     "admin-search-title": "Search",
-    "admin-search-title-only": "Only titles are matched here: a module or plugin decides who sees which of these fields (or changes items as they are read), so their text never finds, ranks or quotes a result.",
+    "admin-search-title-only": "Only titles are matched here: a built-in feature or a plugin decides who sees which of these fields (or changes items as they are read), so their text never finds, ranks or quotes a result.",
     "admin-shell-language": "Admin language",
     "admin-shell-log-out": "Log out",
     "admin-shell-menu": "Menu",
@@ -3968,7 +4004,7 @@
       },
       " moves."
     ],
-    "admin-stages-name": "Machine name",
+    "admin-stages-name": "Key",
     "admin-stages-name-help": "Lower case letters, digits and underscores. It cannot be changed later.",
     "admin-stages-new-title": "New stage set",
     "admin-stages-no-types": "There are no content types yet.",
@@ -4005,7 +4041,7 @@
     "admin-stages-queue-translation": [
       "Translation (",
       {
-        "v": "langcode"
+        "v": "language"
       },
       ")"
     ],
@@ -4136,11 +4172,11 @@
     ],
     "admin-structure-fields": "Fields",
     "admin-structure-help-text": "Help text",
+    "admin-structure-key": "Key",
+    "admin-structure-key-fixed": "Cannot be changed.",
+    "admin-structure-key-new": "Lowercase letters, digits and underscores.",
+    "admin-structure-key-rename": "Change it with Rename below.",
     "admin-structure-label": "Label",
-    "admin-structure-machine-name": "Machine name",
-    "admin-structure-machine-name-fixed": "Cannot be changed.",
-    "admin-structure-machine-name-new": "Lowercase letters, digits and underscores.",
-    "admin-structure-machine-name-rename": "Change it with Rename below.",
     "admin-structure-max-height": "Maximum height (pixels)",
     "admin-structure-max-length": "Maximum length",
     "admin-structure-max-size": "Maximum size (bytes)",
@@ -4149,7 +4185,7 @@
     "admin-structure-minimum": "Minimum",
     "admin-structure-name": "Name",
     "admin-structure-new-field": "New field",
-    "admin-structure-new-name": "New machine name",
+    "admin-structure-new-name": "New key",
     "admin-structure-no-fields": "This subtype has no fields yet.",
     "admin-structure-on-delete": "When the referenced item is deleted",
     "admin-structure-on-delete-help": "Deleting is refused, the reference is removed (a new revision), or this item is deleted with it.",
@@ -4167,7 +4203,7 @@
       " field?"
     ],
     "admin-structure-rename": "Rename",
-    "admin-structure-rename-after": "a new machine name. Its content, its permissions and every role’s grants of them move with it; reference fields that target it are updated.",
+    "admin-structure-rename-after": "a new key. Its content, its permissions and every role’s grants of them move with it; reference fields that target it are updated.",
     "admin-structure-rename-before": "Gives",
     "admin-structure-rename-button": "Rename subtype",
     "admin-structure-reorder-down": [
@@ -4272,9 +4308,9 @@
       }
     ],
     "admin-terms-flat": "Flat list",
+    "admin-terms-key": "Key",
+    "admin-terms-key-help": "Lower case letters, digits and underscores; derived from the name when empty. It can be renamed later in Structure.",
     "admin-terms-kind": "Kind",
-    "admin-terms-machine-name": "Machine name",
-    "admin-terms-machine-name-help": "Lower case letters, digits and underscores; derived from the name when empty. It can be renamed later in Structure.",
     "admin-terms-name-shown": "Name shown",
     "admin-terms-noun": "Term",
     "admin-terms-page-description": "Term sets group the terms content is filed under (topics, tags, regions). Each set's terms form a tree.",

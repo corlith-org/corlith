@@ -357,7 +357,7 @@ async fn w3_surplus_ledger_entries_are_not_adopted_automatically(db: Db) {
         .await
         .expect("starts");
     install_tenancy(&unkeyed, &key).await.expect("installed");
-    let id = corlith_core::MachineName::new("tenancy").expect("name");
+    let id = corlith_core::Identifier::new("tenancy").expect("name");
     let review = unkeyed.context().plugins.review(&id).await.expect("review");
     governance::plugins::enable(
         unkeyed.context(),
@@ -624,8 +624,8 @@ async fn lifecycle(app: &App, key: &ed25519_dalek::SigningKey, id: &str, approve
     .expect("disabled");
 }
 
-fn name_of(value: &str) -> corlith_core::MachineName {
-    corlith_core::MachineName::new(value).expect("machine name")
+fn name_of(value: &str) -> corlith_core::Identifier {
+    corlith_core::Identifier::new(value).expect("identifier")
 }
 
 #[corlith_db::test]

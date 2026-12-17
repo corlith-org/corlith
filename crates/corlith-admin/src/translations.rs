@@ -11,7 +11,7 @@ use corlith_entity::Entity;
 use corlith_http::session::Session;
 use corlith_http::{HttpError, Inertia, Props};
 use corlith_kernel::language::translation;
-use corlith_kernel::{AppContext, Input, Principal};
+use corlith_kernel::{AppContext, Input, Operation, Principal, Target};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -37,7 +37,7 @@ pub async fn form_prop(
     };
     let settings = ctx.languages.settings().await?;
     let original = ctx.entities.get_raw(original_id).await?;
-    let language = settings.language(&entity.langcode);
+    let language = settings.language(&entity.language);
     let outdated = if adding {
         false
     } else {
@@ -49,13 +49,13 @@ pub async fn form_prop(
     Ok(json!({
         "mode": if adding { "add" } else { "edit" },
         "action": if adding {
-            format!("{}/{}", overview_url(entity.entity_type.as_str(), original_id), entity.langcode)
+            format!("{}/{}", overview_url(entity.entity_type.as_str(), original_id), entity.language)
         } else {
             format!("/admin/content/{}/{}", entity.entity_type, entity.id)
         },
         "language": {
-            "code": entity.langcode,
-            "name": language.map_or_else(|| entity.langcode.clone(), |language| language.name.clone()),
+            "code": entity.language,
+            "name": language.map_or_else(|| entity.language.clone(), |language| language.name.clone()),
             "dir": language.map_or("ltr", |language| language.direction.as_str()),
         },
         "original": {
@@ -122,12 +122,14 @@ async fn unsaved(
         .fields
         .retain(|name, _| subtype.field(name).is_some_and(|field| field.per_language));
     draft.translation_of = Some(original.id);
-    draft.langcode = code.to_owned();
+    draft.language = code.to_owned();
     draft.status = false;
     Ok(draft)
 }
 
-/// The original `id` of the type in the path, and a language the item may be translated into.
+/// The original `id` of the type in the path, if the principal may view it, and a language
+/// the item may be translated into. An item the principal may not view is answered exactly as
+/// one that does not exist, before anything else is decided about it (twenty-first review M2).
 async fn target(
     ctx: &AppContext,
     principal: &Principal,
@@ -137,9 +139,20 @@ async fn target(
 ) -> Result<Entity, HttpError> {
     principal.require(ADMIN_ACCESS)?;
     let entity_type = entity_type(ctx, kind)?;
-    let original = ctx.entities.get_raw(parse_id(id)?).await?;
-    if original.entity_type != entity_type || original.is_translation() {
-        return Err(Error::not_found("page").into());
+    let not_found = || HttpError::from(Error::not_found("page"));
+    let original = match ctx.entities.get_raw(parse_id(id)?).await {
+        Ok(original) => original,
+        Err(Error::NotFound(_)) => return Err(not_found()),
+        Err(error) => return Err(error.into()),
+    };
+    if original.entity_type != entity_type
+        || original.is_translation()
+        || !ctx
+            .entity_access
+            .allows(principal, Operation::View, &Target::entity(&original))
+            .await?
+    {
+        return Err(not_found());
     }
     let settings = ctx.languages.settings().await?;
     if settings.language(code).is_none()

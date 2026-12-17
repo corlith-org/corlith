@@ -18,7 +18,7 @@ pub struct MenuItem {
     /// Every one of these is required to see the item.
     pub permissions: Vec<String>,
     /// Lower comes first; ties keep registration order.
-    pub weight: i32,
+    pub position: i32,
     pub parent: Option<String>,
     /// When set, `(prefix, suffix)`: the viewer must also hold one permission starting with the
     /// prefix and ending with the suffix (for permissions declared per language or per set,
@@ -38,7 +38,7 @@ impl MenuItem {
             href: href.into(),
             icon: None,
             permissions: Vec::new(),
-            weight: 0,
+            position: 0,
             parent: None,
             any_permission: None,
         }
@@ -65,8 +65,8 @@ impl MenuItem {
     }
 
     #[must_use]
-    pub fn weight(mut self, weight: i32) -> Self {
-        self.weight = weight;
+    pub fn position(mut self, position: i32) -> Self {
+        self.position = position;
         self
     }
 
@@ -145,7 +145,7 @@ impl MenuRegistry {
                 })
             })
             .collect();
-        items.sort_by_key(|item| item.weight);
+        items.sort_by_key(|item| item.position);
         build(&items, None)
     }
 }
@@ -176,7 +176,7 @@ mod tests {
             "a",
             MenuItem::new("people", "People", "/people")
                 .requires("user.view")
-                .weight(5),
+                .position(5),
         );
         menu.add("a", MenuItem::new("home", "Home", "/").icon("house"));
         menu.add(

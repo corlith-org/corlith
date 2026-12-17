@@ -12,15 +12,22 @@ The interface is everything a plugin component and the host exchange:
 - the WIT package `corlith:plugin` in `wit/plugin.wit`: the `types` and `host` interfaces
   and the `plugin` world (`handle-hook`, `handle-request`);
 - the meaning of its values: the stable error `code`s (`capability_denied`, `invalid`,
-  `not_found`, `too_large`, `limit`, `unavailable`, `plugin`), the JSON shapes of
-  `principal`, hook payloads and results, and how the host treats a guest's answer (status,
-  headers, content types, UI documents);
+  `not_found`, `too_large`, `limit`, `unavailable`, `plugin`), the JSON shape of
+  `principal`, and how the host treats a guest's answer (status, headers, content types, UI
+  documents);
 - the WASI 0.2 imports the host links (with filesystem, sockets, environment and precise
   clocks removed or coarsened; see `docs/ARCHITECTURE.md`);
 - the manifest keys the host reads (`plugin.toml`), including `api_version`.
 
-Hook names and payloads belong to the hooks themselves (core and packages version those),
-not to this interface.
+**Core hook names and payload keys: not yet covered.** Today nothing versions the names of
+the hooks the kernel fires or the keys of their payloads: they changed (`bundle` →
+`subtype`, `langcode` → `language`, `presave` → `before_save`, `predelete` →
+`before_delete`) while `api_version` `0.2` and `0.1` were still accepted, so a plugin built
+against the old names is installed and reads nothing where it read a key. Whether such a
+change will bump `api_version`, or core hook names and payloads will be frozen per
+`api_version`, has not been decided; it is an open item in `docs/ROADMAP.md` ("Twentieth
+review L11"), to be settled before plugin authors are invited. Until then, do not rely on
+a core hook's name or payload staying the same between host versions.
 
 ## Versioning
 

@@ -17,11 +17,11 @@ function PatternForm({ subtype, tokenHelp }: { subtype: PathPatternRow; tokenHel
   // Errors are keyed by the field name, the same on every form of the page: show them only
   // under the form that was submitted.
   const [submitted, setSubmitted] = useState(false);
-  const prefix = `pattern-${subtype.name}`;
+  const prefix = `pattern-${subtype.entity_type}-${subtype.name}`;
   const onSubmit = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
     setSubmitted(true);
-    form.submit("put", pathPatternUrl(subtype.name), { preserveState: "errors" });
+    form.submit("put", pathPatternUrl(subtype.entity_type, subtype.name), { preserveState: "errors" });
   };
   const text = (name: keyof PatternPayload, label: string, description?: string) => (
     <Field id={`${prefix}-${name}`} label={label} description={description} errors={submitted ? form.error(name) : []}>
@@ -38,7 +38,7 @@ function PatternForm({ subtype, tokenHelp }: { subtype: PathPatternRow; tokenHel
   );
   return (
     <form className="card form" aria-label={t("admin-paths-patterns-for", { label: subtype.label })} onSubmit={onSubmit}>
-      <h2>{subtype.label}</h2>
+      <h3>{subtype.label}</h3>
       {text("alias", t("admin-paths-pattern-alias"), tokenHelp)}
       {text("title", t("admin-paths-pattern-title"))}
       {text("description", t("admin-paths-pattern-description"))}
@@ -51,9 +51,24 @@ function PatternForm({ subtype, tokenHelp }: { subtype: PathPatternRow; tokenHel
   );
 }
 
-/** How the address, page title and description of each content type are generated. */
+/** One group of forms: the content types, or the term sets. */
+function PatternGroup({ heading, empty, subtypes, tokenHelp }: { heading: string; empty: string; subtypes: PathPatternRow[]; tokenHelp: string }) {
+  return (
+    <section>
+      <h2>{heading}</h2>
+      {subtypes.length === 0 ? <p className="empty-state">{empty}</p> : null}
+      {subtypes.map((subtype) => (
+        <PatternForm key={`${subtype.entity_type}-${subtype.name}`} subtype={subtype} tokenHelp={tokenHelp} />
+      ))}
+    </section>
+  );
+}
+
+/** How the address, page title and description of each content type and term set are generated. */
 export default function PathsPatterns({ subtypes, tokens }: PathsPatternsProps) {
   const t = useT();
+  const contentTypes = subtypes.filter((subtype) => subtype.entity_type === "content");
+  const termSets = subtypes.filter((subtype) => subtype.entity_type === "term");
   const tokenHelp = tokens.length === 0 ? "" : t("admin-paths-tokens-help", { tokens: tokens.map((token) => `{${token.name}}`).join(" ") });
   return (
     <>
@@ -77,10 +92,8 @@ export default function PathsPatterns({ subtypes, tokens }: PathsPatternsProps) 
           ))}
         </dl>
       )}
-      {subtypes.length === 0 ? <p className="empty-state">{t("admin-paths-no-types")}</p> : null}
-      {subtypes.map((subtype) => (
-        <PatternForm key={subtype.name} subtype={subtype} tokenHelp={tokenHelp} />
-      ))}
+      <PatternGroup heading={t("admin-paths-content-types")} empty={t("admin-paths-no-types")} subtypes={contentTypes} tokenHelp={tokenHelp} />
+      <PatternGroup heading={t("admin-paths-term-sets")} empty={t("admin-paths-no-term-sets")} subtypes={termSets} tokenHelp={tokenHelp} />
     </>
   );
 }

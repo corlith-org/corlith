@@ -2,8 +2,8 @@
 
 admin-terms-add-set = Add a term set
 admin-terms-name-shown = Name shown
-admin-terms-machine-name = Machine name
-admin-terms-machine-name-help = Lower case letters, digits and underscores; derived from the name when empty. It can be renamed later in Structure.
+admin-terms-key = Key
+admin-terms-key-help = Lower case letters, digits and underscores; derived from the name when empty. It can be renamed later in Structure.
 admin-terms-description = Description
 admin-terms-add-set-button = Add term set
 admin-terms-title = Terms

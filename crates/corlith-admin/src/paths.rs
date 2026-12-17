@@ -1,5 +1,5 @@
 //! `Admin/Paths/*`: URL aliases (list, search, change, delete, regenerate in the background),
-//! the alias and page-title patterns of content types, and the path settings (transliteration,
+//! the alias and page-title patterns of content types and term sets, and the path settings (transliteration,
 //! case policy, sitemap, `robots.txt`). Gated by `paths.administer`; every change goes through
 //! the authority gate and is audited (`corlith_kernel::paths`).
 
@@ -7,12 +7,12 @@ use std::collections::HashMap;
 
 use axum::extract::{Path, Query, State};
 use axum::response::Response;
-use corlith_core::{MachineName, msg};
+use corlith_core::{Identifier, msg};
 use corlith_entity::{EntityQuery, Restriction};
 use corlith_http::session::Session;
 use corlith_http::{HttpError, Inertia, Props};
 use corlith_kernel::paths::{self, PATHS_ADMINISTER};
-use corlith_kernel::{AppContext, CONTENT, Input, Principal};
+use corlith_kernel::{AppContext, Input, Principal};
 use corlith_paths::PathSettings;
 use corlith_paths::pattern::Token;
 use serde::{Deserialize, Serialize};
@@ -42,29 +42,52 @@ struct AliasRow {
     edit_url: Option<String>,
 }
 
-/// The titles of the items `ids` the principal may view.
+/// The titles of the items `aliases` name (of every type with public pages) that the
+/// principal may view.
 async fn titles(
     ctx: &AppContext,
     principal: &Principal,
-    ids: Vec<Uuid>,
+    aliases: &[corlith_paths::Alias],
 ) -> corlith_core::Result<HashMap<Uuid, String>> {
-    if ids.is_empty() {
-        return Ok(HashMap::new());
+    let mut found = HashMap::new();
+    for routed in ctx.paths.routed().iter() {
+        let ids: Vec<Uuid> = aliases
+            .iter()
+            .filter(|alias| alias.entity_type == routed.entity_type)
+            .map(|alias| alias.entity_id)
+            .collect();
+        if ids.is_empty() {
+            continue;
+        }
+        let page = ctx
+            .entity_access
+            .query(
+                principal,
+                EntityQuery::new(Identifier::new(routed.entity_type)?)
+                    .restrict(Restriction::Ids(ids))
+                    .limit(corlith_entity::MAX_LIMIT),
+            )
+            .await?;
+        found.extend(page.items.into_iter().map(|item| (item.id, item.title)));
     }
-    let page = ctx
-        .entity_access
-        .query(
-            principal,
-            EntityQuery::new(MachineName::new(CONTENT)?)
-                .restrict(Restriction::Ids(ids))
-                .limit(corlith_entity::MAX_LIMIT),
-        )
-        .await?;
-    Ok(page
-        .items
-        .into_iter()
-        .map(|item| (item.id, item.title))
-        .collect())
+    Ok(found)
+}
+
+/// The subtypes with patterns, of every type with public pages: content types, then term sets.
+async fn routed_subtypes(
+    ctx: &AppContext,
+) -> corlith_core::Result<Vec<(&'static str, corlith_entity::Subtype)>> {
+    let mut found = Vec::new();
+    for routed in ctx.paths.routed().iter() {
+        for subtype in ctx
+            .subtypes
+            .list(&Identifier::new(routed.entity_type)?)
+            .await?
+        {
+            found.push((routed.entity_type, subtype));
+        }
+    }
+    Ok(found)
 }
 
 pub async fn aliases(
@@ -81,12 +104,7 @@ pub async fn aliases(
         .store()
         .list_aliases(&q, offset, u64::from(PAGE_SIZE))
         .await?;
-    let titles = titles(
-        &ctx,
-        &principal,
-        listing.items.iter().map(|alias| alias.entity_id).collect(),
-    )
-    .await?;
+    let titles = titles(&ctx, &principal, &listing.items).await?;
     let rows: Vec<AliasRow> = listing
         .items
         .into_iter()
@@ -110,15 +128,18 @@ pub async fn aliases(
         })
         .collect();
     let mut subtypes = Vec::new();
-    for subtype in ctx.subtypes.list(&MachineName::new(CONTENT)?).await? {
+    for (entity_type, subtype) in routed_subtypes(&ctx).await? {
         let has_pattern = ctx
             .paths
-            .patterns(CONTENT, subtype.name.as_str())
+            .patterns(entity_type, subtype.name.as_str())
             .await?
             .is_some_and(|patterns| !patterns.alias.is_empty());
-        subtypes.push(
-            json!({ "name": subtype.name, "label": subtype.label, "has_pattern": has_pattern }),
-        );
+        subtypes.push(json!({
+            "entity_type": entity_type,
+            "name": subtype.name,
+            "label": subtype.label,
+            "has_pattern": has_pattern,
+        }));
     }
     inertia
         .render(
@@ -178,6 +199,8 @@ pub async fn delete_alias(
 #[derive(Debug, Default, Deserialize)]
 struct RegenerateInput {
     #[serde(default)]
+    entity_type: String,
+    #[serde(default)]
     subtype: String,
 }
 
@@ -190,7 +213,7 @@ pub async fn regenerate(
 ) -> Result<Response, HttpError> {
     admin(&principal, PATHS_ADMINISTER)?;
     let input: RegenerateInput = input.parse_or_default()?;
-    paths::enqueue_regenerate(&ctx, &principal.actor(), &input.subtype).await?;
+    paths::enqueue_regenerate(&ctx, &principal.actor(), &input.entity_type, &input.subtype).await?;
     done(&inertia, &session, msg!("admin-paths-regenerating"), INDEX).await
 }
 
@@ -201,8 +224,11 @@ pub async fn patterns(
 ) -> Result<Response, HttpError> {
     admin(&principal, PATHS_ADMINISTER)?;
     let mut subtypes = Vec::new();
-    for subtype in ctx.subtypes.list(&MachineName::new(CONTENT)?).await? {
-        let patterns = ctx.paths.patterns(CONTENT, subtype.name.as_str()).await?;
+    for (entity_type, subtype) in routed_subtypes(&ctx).await? {
+        let patterns = ctx
+            .paths
+            .patterns(entity_type, subtype.name.as_str())
+            .await?;
         let source = |pick: fn(&corlith_paths::SubtypePatterns) -> &corlith_paths::Pattern| {
             patterns
                 .as_ref()
@@ -210,6 +236,7 @@ pub async fn patterns(
                 .unwrap_or_default()
         };
         subtypes.push(json!({
+            "entity_type": entity_type,
             "name": subtype.name,
             "label": subtype.label,
             "alias": source(|p| &p.alias),
@@ -244,17 +271,19 @@ struct PatternInput {
 pub async fn save_pattern(
     State(ctx): State<AppContext>,
     principal: Principal,
-    Path(subtype): Path<String>,
+    Path((entity_type, subtype)): Path<(String, String)>,
     inertia: Inertia,
     session: Session,
     input: Input,
 ) -> Result<Response, HttpError> {
     admin(&principal, PATHS_ADMINISTER)?;
+    let entity_type = parse_name(&entity_type)?;
     let subtype = parse_name(&subtype)?;
     let input: PatternInput = input.parse()?;
     paths::save_pattern(
         &ctx,
         &principal.actor(),
+        entity_type.as_str(),
         subtype.as_str(),
         &input.alias,
         &input.title,

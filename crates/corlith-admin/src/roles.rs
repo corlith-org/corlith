@@ -26,7 +26,7 @@ const INDEX: &str = "/admin/people/roles";
 pub struct RoleRow {
     name: String,
     label: String,
-    weight: i32,
+    position: i32,
     is_admin: bool,
     locked: bool,
     two_step_required: bool,
@@ -37,7 +37,7 @@ impl RoleRow {
         Self {
             name: role.name.clone(),
             label: role.label.clone(),
-            weight: role.weight,
+            position: role.position,
             is_admin: role.is_admin,
             locked: role.locked,
             two_step_required: marked.contains(&role.name),
@@ -45,7 +45,7 @@ impl RoleRow {
     }
 }
 
-/// `{ name?, label, weight, is_admin, two_step_required? }` (`name` only on create).
+/// `{ name?, label, position, is_admin, two_step_required? }` (`name` only on create).
 #[derive(Debug, Deserialize)]
 pub struct RoleInput {
     #[serde(default)]
@@ -53,7 +53,7 @@ pub struct RoleInput {
     #[serde(default)]
     label: String,
     #[serde(default)]
-    weight: i32,
+    position: i32,
     #[serde(default)]
     is_admin: bool,
     /// Members must sign in with two steps; absent: unchanged.
@@ -137,7 +137,7 @@ pub async fn create(
         NewRole {
             name: input.name.trim().to_owned(),
             label: input.label,
-            weight: input.weight,
+            position: input.position,
             is_admin: input.is_admin,
         },
     )
@@ -178,7 +178,7 @@ pub async fn update(
         &current.name,
         RoleUpdate {
             label: Some(input.label),
-            weight: Some(input.weight),
+            position: Some(input.position),
             is_admin: Some(input.is_admin),
         },
         input.two_step_required,

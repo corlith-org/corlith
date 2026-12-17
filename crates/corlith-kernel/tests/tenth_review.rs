@@ -4,7 +4,7 @@ use std::net::{IpAddr, Ipv4Addr};
 
 use axum::http::{HeaderMap, Method};
 use corlith_auth::{NewRole, NewUser, Principal, User};
-use corlith_core::{Error, MachineName, Settings};
+use corlith_core::{Error, Identifier, Settings};
 use corlith_db::Db;
 use corlith_entity::{FieldDefinition, RevisionMeta, Subtype};
 use corlith_kernel::governance::{self, Actor};
@@ -15,8 +15,8 @@ use serde_json::{Map, json};
 
 const PASSWORD: &str = "correct horse battery staple";
 
-fn name(value: &str) -> MachineName {
-    MachineName::new(value).expect("machine name")
+fn name(value: &str) -> Identifier {
+    Identifier::new(value).expect("identifier")
 }
 
 // -- images, built by hand ------------------------------------------------------------------
@@ -71,7 +71,7 @@ fn png(width: u32, height: u32) -> Vec<u8> {
 fn media_settings(settings: &mut Settings) {
     settings.media = serde_json::from_value(json!({
         "upload": { "max_bytes": 64 * 1024, "allowed_types": ["image/png", "text/plain"] },
-        "styles": [{ "name": "thumb", "operations": [{ "op": "scale", "width": 4 }] }],
+        "renditions": [{ "name": "thumb", "operations": [{ "op": "scale", "width": 4 }] }],
     }))
     .expect("media settings");
 }
@@ -91,7 +91,7 @@ async fn role(ctx: &AppContext, name: &str, permissions: &[&str]) {
         NewRole {
             name: name.to_owned(),
             label: name.to_owned(),
-            weight: 0,
+            position: 0,
             is_admin: false,
         },
     )
@@ -361,7 +361,7 @@ fn rewrite_on_load(ctx: &AppContext, field: &'static str, value: serde_json::Val
 }
 
 /// A3: a load handler named a private file of another user in an image field; the page
-/// described it (name, size, dimensions) and signed style URLs for it. Load replies may keep
+/// described it (name, size, dimensions) and signed rendition URLs for it. Load replies may keep
 /// or hide stored file references, never introduce one.
 #[corlith_db::test]
 async fn a3_a_load_hook_cannot_put_a_private_file_on_a_page(db: Db) {

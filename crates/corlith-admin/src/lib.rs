@@ -88,14 +88,14 @@ impl Module for AdminModule {
         let items = [
             MenuItem::new("dashboard", msg!("admin-menu-dashboard"), "/admin")
                 .icon("gauge")
-                .weight(0),
+                .position(0),
             MenuItem::new(
                 "content",
                 msg!("admin-menu-content"),
                 "/admin/content/content",
             )
             .icon("file-text")
-            .weight(10),
+            .position(10),
             MenuItem::new(
                 "structure",
                 msg!("admin-menu-structure"),
@@ -103,19 +103,19 @@ impl Module for AdminModule {
             )
             .icon("blocks")
             .requires(STRUCTURE_ADMINISTER)
-            .weight(20),
+            .position(20),
             MenuItem::new("people", msg!("admin-menu-people"), "/admin/people")
                 .icon("users")
                 .requires(USER_VIEW)
-                .weight(30),
+                .position(30),
             MenuItem::new("cards", msg!("admin-menu-cards"), cards::SETTINGS)
                 .requires(corlith_kernel::cards::CARDS_ADMINISTER)
-                .weight(3)
+                .position(3)
                 .parent("people"),
             MenuItem::new("own_card", msg!("admin-menu-own-card"), cards::OWN)
                 .icon("id-card")
                 .requires(corlith_kernel::cards::CARDS_EDIT_OWN)
-                .weight(96),
+                .position(96),
             MenuItem::new("roles", msg!("admin-menu-roles"), "/admin/people/roles")
                 .requires(ROLE_ADMINISTER)
                 .parent("people"),
@@ -129,7 +129,7 @@ impl Module for AdminModule {
             MenuItem::new("plugins", msg!("admin-menu-plugins"), "/admin/plugins")
                 .icon("puzzle")
                 .requires(PLUGIN_ADMINISTER)
-                .weight(40),
+                .position(40),
             MenuItem::new(
                 "assistant",
                 msg!("admin-menu-assistant"),
@@ -137,31 +137,31 @@ impl Module for AdminModule {
             )
             .icon("sparkles")
             .requires(ASSISTANT_USE)
-            .weight(50),
+            .position(50),
             MenuItem::new("config", msg!("admin-menu-config"), "/admin/config")
                 .icon("settings")
                 .requires(CONFIG_ADMINISTER)
-                .weight(60),
+                .position(60),
             MenuItem::new("audit", msg!("admin-menu-audit"), "/admin/audit")
                 .icon("scroll-text")
                 .requires(AUDIT_VIEW)
-                .weight(70),
+                .position(70),
             MenuItem::new("events", msg!("admin-menu-events"), events::INDEX)
                 .icon("activity")
                 .requires(corlith_kernel::events::EVENTS_VIEW)
-                .weight(75),
+                .position(75),
             MenuItem::new("jobs", msg!("admin-menu-jobs"), "/admin/jobs")
                 .icon("list-checks")
                 .requires(JOBS_ADMINISTER)
-                .weight(80),
+                .position(80),
             MenuItem::new("mail", msg!("admin-menu-mail"), "/admin/mail")
                 .icon("mail")
                 .requires(MAIL_ADMINISTER)
-                .weight(85),
+                .position(85),
             MenuItem::new("caches", msg!("admin-menu-caches"), "/admin/caches")
                 .icon("database-zap")
                 .requires(CACHE_ADMINISTER)
-                .weight(90),
+                .position(90),
             MenuItem::new(
                 "text_formats",
                 msg!("admin-menu-text-formats"),
@@ -169,15 +169,15 @@ impl Module for AdminModule {
             )
             .icon("type")
             .requires(corlith_kernel::text::TEXT_ADMINISTER)
-            .weight(95),
+            .position(95),
             MenuItem::new("media", msg!("admin-menu-media"), "/admin/media")
                 .icon("image")
                 .requires(corlith_kernel::media::MEDIA_UPLOAD)
-                .weight(15),
+                .position(15),
             MenuItem::new("paths", msg!("admin-menu-paths"), "/admin/paths")
                 .icon("link")
                 .requires(corlith_kernel::paths::PATHS_ADMINISTER)
-                .weight(25),
+                .position(25),
             MenuItem::new(
                 "redirects",
                 msg!("admin-menu-redirects"),
@@ -185,11 +185,11 @@ impl Module for AdminModule {
             )
             .icon("corner-up-right")
             .requires(corlith_kernel::paths::REDIRECTS_ADMINISTER)
-            .weight(26),
+            .position(26),
             MenuItem::new("menus", msg!("admin-menu-menus"), "/admin/menus")
                 .icon("menu")
                 .requires(corlith_kernel::paths::MENUS_ADMINISTER)
-                .weight(27),
+                .position(27),
             MenuItem::new(
                 "scheduled",
                 msg!("admin-menu-scheduled"),
@@ -200,14 +200,14 @@ impl Module for AdminModule {
             MenuItem::new("stages", msg!("admin-menu-stages"), stages::INDEX)
                 .icon("git-pull-request")
                 .requires(corlith_kernel::stages::STAGES_ADMINISTER)
-                .weight(31),
+                .position(31),
             MenuItem::new("terms", msg!("admin-menu-terms"), "/admin/terms")
                 .icon("tags")
-                .weight(12),
+                .position(12),
             MenuItem::new("themes", msg!("admin-menu-themes"), themes::INDEX)
                 .icon("palette")
                 .requires(corlith_kernel::themes::THEMES_ADMINISTER)
-                .weight(28),
+                .position(28),
             MenuItem::new(
                 "placements",
                 msg!("admin-menu-placements"),
@@ -215,19 +215,19 @@ impl Module for AdminModule {
             )
             .icon("layout-grid")
             .requires(corlith_kernel::themes::placements::PLACEMENTS_ADMINISTER)
-            .weight(29),
+            .position(29),
             MenuItem::new("listings", msg!("admin-menu-listings"), listings::INDEX)
                 .icon("list")
                 .requires(corlith_kernel::listings::LISTINGS_ADMINISTER)
-                .weight(30),
+                .position(30),
             MenuItem::new("search", msg!("admin-menu-search"), search::INDEX)
                 .icon("search")
                 .requires(corlith_kernel::search::SEARCH_ADMINISTER)
-                .weight(32),
+                .position(32),
             MenuItem::new("languages", msg!("admin-menu-languages"), languages::INDEX)
                 .icon("languages")
                 .requires(corlith_kernel::language::LANGUAGES_ADMINISTER)
-                .weight(96),
+                .position(96),
             MenuItem::new(
                 "config_translation",
                 msg!("admin-menu-config-translation"),
@@ -239,14 +239,14 @@ impl Module for AdminModule {
                 corlith_kernel::language::configuration::PERMISSION_START,
                 corlith_kernel::language::configuration::PERMISSION_END,
             )
-            .weight(97),
+            .position(97),
             MenuItem::new("interface", msg!("admin-menu-interface"), interface::INDEX)
                 .icon("languages")
                 .requires(corlith_kernel::language::interface::INTERFACE_OVERRIDE)
-                .weight(97),
+                .position(97),
             MenuItem::new("security", msg!("admin-menu-security"), two_step::SECURITY)
                 .icon("shield")
-                .weight(98),
+                .position(98),
             MenuItem::new(
                 "api_tokens",
                 msg!("admin-menu-api-tokens"),
@@ -254,7 +254,7 @@ impl Module for AdminModule {
             )
             .icon("key")
             .requires(corlith_kernel::governance::api_tokens::API_TOKENS_OWN)
-            .weight(97),
+            .position(97),
         ];
         for item in items {
             registrar.menu_item(item.requires(ADMIN_ACCESS));
@@ -301,10 +301,12 @@ impl Module for AdminModule {
             .page("/cards/{id}", cards::page)
             .get(cards::OWN, cards::own_form)
             .put(cards::OWN, cards::own_save)
+            .delete(cards::OWN, cards::own_delete_translation)
             .get(cards::SETTINGS, cards::settings_page)
             .put(cards::SETTINGS, cards::save_settings)
             .get("/admin/people/{id}/card", cards::person_form)
             .put("/admin/people/{id}/card", cards::person_save)
+            .delete("/admin/people/{id}/card", cards::person_delete_translation)
             // Listing pages, reached at their own paths through the router's fallback.
             .page("/listing/{name}", listings::page)
             .get("/listing/{name}/feed", listings::feed)
@@ -473,7 +475,10 @@ impl Module for AdminModule {
             .get("/admin/paths", paths::aliases)
             .post("/admin/paths/regenerate", paths::regenerate)
             .get("/admin/paths/patterns", paths::patterns)
-            .put("/admin/paths/patterns/{subtype}", paths::save_pattern)
+            .put(
+                "/admin/paths/patterns/{entity_type}/{subtype}",
+                paths::save_pattern,
+            )
             .get("/admin/paths/settings", paths::settings)
             .put("/admin/paths/settings", paths::save_settings)
             .put("/admin/paths/{id}", paths::update_alias)

@@ -4,13 +4,14 @@
 
 use axum::extract::{Path, Query, State};
 use axum::response::Response;
-use corlith_core::{Error, MachineName, msg};
+use corlith_core::{Error, Identifier, msg};
 use corlith_display::registry::{TermAutocompleteSettings, parse as parse_settings};
 use corlith_entity::Subtype;
 use corlith_http::session::Session;
 use corlith_http::{HttpError, Inertia, Props};
 use corlith_kernel::access::subtype_permission;
 use corlith_kernel::pages::{CacheMetadata, Context, PageRequest, Tag, authority_tag};
+use corlith_kernel::paths::Via;
 use corlith_kernel::terms::{self, MAX_DEPTH, PAGE_SIZE, TERM, TreeEntry};
 use corlith_kernel::{AppContext, Input, Principal};
 use serde::Deserialize;
@@ -23,8 +24,8 @@ use crate::view::{Paginated, SubtypeView};
 
 const INDEX: &str = "/admin/terms";
 
-fn term_type() -> corlith_core::Result<MachineName> {
-    MachineName::new(TERM)
+fn term_type() -> corlith_core::Result<Identifier> {
+    Identifier::new(TERM)
 }
 
 /// The term sets (every `term` subtype).
@@ -83,7 +84,7 @@ pub async fn create(
 ) -> Result<Response, HttpError> {
     admin(&principal, STRUCTURE_ADMINISTER)?;
     let input: SetInput = input.parse()?;
-    let name = MachineName::new(input.name.trim())
+    let name = Identifier::new(input.name.trim())
         .map_err(|_| Error::invalid("name", msg!("admin-display-name-invalid")))?;
     let created = terms::create_set(
         &ctx,
@@ -136,7 +137,7 @@ pub async fn tree(
         .await
 }
 
-/// `{ tree: [{ id, parent, weight }] }`.
+/// `{ tree: [{ id, parent, position }] }`.
 #[derive(Debug, Deserialize)]
 struct TreeInput {
     #[serde(default)]
@@ -229,7 +230,7 @@ pub async fn form_terms(
 async fn clamped(
     ctx: &AppContext,
     principal: &Principal,
-    set: &MachineName,
+    set: &Identifier,
     id: uuid::Uuid,
     requested: u64,
 ) -> corlith_core::Result<u64> {
@@ -246,12 +247,15 @@ async fn clamped(
 /// `Site/Term`: a term (in its `full` presentation), the terms below it and one page of the
 /// published content that references it — all as the visitor may see them, counted in the
 /// query (hidden items are neither listed nor counted). Cached for anonymous visitors like
-/// every public page.
+/// every public page. Reached at its alias (re-dispatched here) or at `/term/<id>`, which
+/// redirects to the alias once the page showed the visitor may view the term; a translation's
+/// own id redirects to its term's address in its language.
 pub async fn page(
     State(ctx): State<AppContext>,
     principal: Principal,
     Path(id): Path<String>,
     Query(params): Query<Params>,
+    via: Via,
     inertia: Inertia,
 ) -> Result<Response, HttpError> {
     let id = parse_id(&id)?;
@@ -262,6 +266,11 @@ pub async fn page(
     let stored = ctx.entities.get_raw(id).await?;
     if stored.entity_type.as_str() != TERM {
         return Err(Error::not_found("page").into());
+    }
+    if let Some(location) =
+        corlith_kernel::language::translation::translation_page(&ctx, &principal, id).await?
+    {
+        return Ok(corlith_kernel::paths::moved_to(&location));
     }
     let offset = clamped(&ctx, &principal, &stored.subtype, id, offset(&params)).await?;
     let request = PageRequest {
@@ -277,7 +286,7 @@ pub async fn page(
                 corlith_kernel::language::translation::load_shown(&ctx, &principal, id).await?;
             let set = ctx.subtypes.get(&term.entity_type, &term.subtype).await?;
             let presented = present(&ctx, &principal, &term, &set, corlith_display::FULL).await?;
-            let content = MachineName::new(corlith_kernel::CONTENT)?;
+            let content = Identifier::new(corlith_kernel::CONTENT)?;
             let mut metadata = CacheMetadata::new()
                 .with_max_age(ctx.pages.max_age())
                 .with_context(Context::new(Context::URL_PATH)?)
@@ -337,6 +346,13 @@ pub async fn page(
             Ok((props, metadata))
         })
         .await?;
+    // A term with an alias is at its alias (only now, once the page showed the visitor may
+    // view it); the page offset is kept.
+    if let Some(redirect) =
+        corlith_kernel::paths::internal_redirect(&ctx, &principal, &via, TERM, id).await?
+    {
+        return Ok(with_query(redirect, offset));
+    }
     let mut page = page;
     let mut entities: Vec<Value> = page
         .props
@@ -364,21 +380,13 @@ pub async fn page(
     }
     page.props.insert("markup".to_owned(), markup);
     page.props.insert("urls".to_owned(), urls);
-    let title = page
-        .props
-        .get("term")
-        .and_then(|term| term.get("title"))
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_owned();
-    let path = format!("/term/{}", id.hyphenated());
+    // The term's own page: its address, menu trail, breadcrumbs and page metadata (from its
+    // set's patterns) as for an item.
+    let term = page.props.get("term").cloned().unwrap_or(Value::Null);
     let layout = corlith_kernel::paths::layout(
         &ctx,
         &principal,
-        corlith_kernel::paths::LayoutPage::Page {
-            path: &path,
-            title: &title,
-        },
+        corlith_kernel::paths::LayoutPage::Entity { entity: &term },
     )
     .await?;
     page.props.insert("layout".to_owned(), layout);
@@ -412,6 +420,24 @@ fn children_ids(value: Option<&Value>) -> Vec<(String, uuid::Uuid)> {
         walk(nodes, &mut out);
     }
     out
+}
+
+/// `redirect` (to a term's alias) keeping the page of items the visitor asked for.
+fn with_query(mut redirect: Response, offset: u64) -> Response {
+    if offset == 0 {
+        return redirect;
+    }
+    let location = redirect
+        .headers()
+        .get(axum::http::header::LOCATION)
+        .and_then(|value| value.to_str().ok())
+        .map(|location| format!("{location}?offset={offset}"));
+    if let Some(value) = location.and_then(|location| location.parse().ok()) {
+        redirect
+            .headers_mut()
+            .insert(axum::http::header::LOCATION, value);
+    }
+    redirect
 }
 
 /// A page prop as JSON.

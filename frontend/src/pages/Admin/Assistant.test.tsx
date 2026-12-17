@@ -206,7 +206,7 @@ describe("Admin/Assistant streaming", () => {
   it("shows a refused request's message and field errors", async () => {
     mockFetch(() =>
       Promise.resolve(
-        new Response(JSON.stringify({ error: { code: "validation", message: "Invalid input.", fields: { plugin_id: ["must be a machine name"] } } }), {
+        new Response(JSON.stringify({ error: { code: "validation", message: "Invalid input.", fields: { plugin_id: ["must be a key"] } } }), {
           status: 422,
           headers: { "Content-Type": "application/json" },
         }),
@@ -215,7 +215,7 @@ describe("Admin/Assistant streaming", () => {
     renderPage(Assistant, { configured: true, draft: null });
     await fillAndSubmit();
     expect((await screen.findByText("The draft could not be generated")).closest("[role=alert]")).toHaveTextContent("Invalid input.");
-    expect(screen.getByRole("textbox", { name: /Plugin id/ })).toHaveAccessibleDescription(expect.stringContaining("must be a machine name") as string);
+    expect(screen.getByRole("textbox", { name: /Plugin id/ })).toHaveAccessibleDescription(expect.stringContaining("must be a key") as string);
   });
 
   it("reports a stream that ends without a result", async () => {

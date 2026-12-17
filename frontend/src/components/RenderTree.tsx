@@ -48,15 +48,15 @@ export function RenderedNode({ node, context }: { node: RenderNode; context: Ren
       if (view === undefined || !view.image) {
         return null;
       }
-      const styled = node.style === undefined ? undefined : own(view.styles, node.style);
+      const rendered = node.rendition === undefined ? undefined : own(view.renditions, node.rendition);
       return (
         <img
           className="entity-image"
-          src={styled ?? view.url}
+          src={rendered ?? view.url}
           alt={node.alt}
           title={node.title}
-          width={styled === undefined ? (view.width ?? undefined) : undefined}
-          height={styled === undefined ? (view.height ?? undefined) : undefined}
+          width={rendered === undefined ? (view.width ?? undefined) : undefined}
+          height={rendered === undefined ? (view.height ?? undefined) : undefined}
         />
       );
     }

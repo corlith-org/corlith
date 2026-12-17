@@ -150,11 +150,11 @@ pub enum Node {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         summary: Option<u32>,
     },
-    /// An image from the page's `media` prop, in image style `style` when given.
+    /// An image from the page's `media` prop, in image rendition `rendition` when given.
     Image {
         file: Uuid,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        style: Option<String>,
+        rendition: Option<String>,
         alt: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         title: Option<String>,

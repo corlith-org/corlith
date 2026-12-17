@@ -60,13 +60,13 @@ async function expectNoScript(page: Page, dialogs: string[]): Promise<void> {
 async function createFormattedSubtype(page: Page, label: string): Promise<string> {
   await page.goto("/admin/structure/content/new");
   await page.locator("#label").fill(label);
-  const machineName = await page.locator("#name").inputValue();
+  const key = await page.locator("#name").inputValue();
   await page.getByRole("button", { name: "Add field" }).click();
   await page.locator("#def-0-label").fill("Body");
   await page.locator("#def-0-type").selectOption("formatted_text");
   await page.getByRole("button", { name: "Save subtype" }).click();
   await expect(page.getByRole("link", { name: label, exact: true })).toBeVisible();
-  return machineName;
+  return key;
 }
 
 test.describe("formatted text", () => {

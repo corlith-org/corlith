@@ -117,8 +117,8 @@ async fn term_sets_are_created_and_their_trees_rearranged(db: Db) {
         Method::PUT,
         "/admin/terms/topics",
         json!({ "tree": [
-            { "id": a.id, "parent": null, "weight": 0 },
-            { "id": b.id, "parent": a.id, "weight": 0 }
+            { "id": a.id, "parent": null, "position": 0 },
+            { "id": b.id, "parent": a.id, "position": 0 }
         ] }),
         "/admin/terms/topics",
     )
@@ -132,8 +132,8 @@ async fn term_sets_are_created_and_their_trees_rearranged(db: Db) {
         Method::PUT,
         "/admin/terms/topics",
         json!({ "tree": [
-            { "id": a.id, "parent": b.id, "weight": 0 },
-            { "id": b.id, "parent": a.id, "weight": 0 }
+            { "id": a.id, "parent": b.id, "position": 0 },
+            { "id": b.id, "parent": a.id, "position": 0 }
         ] }),
         "/admin/terms/topics",
     )

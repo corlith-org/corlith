@@ -16,12 +16,19 @@
 //! not exist (`not_found`), before any other check that could tell the two apart: an update,
 //! delete or revision read first asks whether the caller may *view* the item, and only then
 //! whether they may change it (403 for an item they can see but not change).
+//!
+//! **Languages.** Every item is shown in the request's language ([`super::language`]) through
+//! `crate::language::translation` (`localize`: its translation into that language when the
+//! caller may view it — and so the item — else the language's fallbacks, else the item's
+//! original; values completed and cut by one field access decision), and says its `language`
+//! and the `languages` the caller may read it in. A translation's own id is not an item: it is
+//! read and written as a sub-resource of its item ([`super::translations`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use axum::body::{Body, Bytes};
 use axum::extract::{FromRequestParts, Path, Query, Request};
-use axum::http::header::{CONTENT_TYPE, ETAG, IF_MATCH, LOCATION};
+use axum::http::header::{CONTENT_LANGUAGE, CONTENT_TYPE, ETAG, IF_MATCH, LOCATION};
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -31,7 +38,7 @@ use corlith_api::query::{ListRequest, Selection};
 use corlith_api::shape::{self, ItemView};
 use corlith_api::{ApiError, Code, body, etag, query};
 use corlith_auth::{Principal, UserQuery};
-use corlith_core::{Error, MachineName, msg};
+use corlith_core::{Error, Identifier, msg};
 use corlith_db::Timestamp;
 use corlith_db::sea_query::{Expr, ExprTrait, Query as Sql};
 use corlith_entity::{Entity, Subtype};
@@ -63,39 +70,45 @@ const USER_ADMINISTER: &str = "user.administer";
 const ADMIN_ACCESS: &str = "admin.access";
 
 /// One call of an operation.
-struct Call {
-    state: ApiState,
-    caller: Caller,
-    op: &'static Operation,
+pub(super) struct Call {
+    pub(super) state: ApiState,
+    pub(super) caller: Caller,
+    pub(super) op: &'static Operation,
     params: BTreeMap<String, String>,
-    query: Vec<(String, String)>,
-    headers: HeaderMap,
-    body: Bytes,
+    /// The query, holding exactly one `language` pair: the language decided
+    /// ([`super::language::normalise`]).
+    pub(super) query: Vec<(String, String)>,
+    pub(super) headers: HeaderMap,
+    pub(super) body: Bytes,
     /// The client's address (behind trusted proxies, the forwarded one).
     client: Option<std::net::IpAddr>,
 }
 
 impl Call {
-    fn ctx(&self) -> &AppContext {
+    pub(super) fn ctx(&self) -> &AppContext {
         &self.state.ctx
     }
 
-    fn principal(&self) -> &Principal {
+    pub(super) fn principal(&self) -> &Principal {
         &self.caller.principal
     }
 
-    fn param(&self, name: &str) -> &str {
+    pub(super) fn param(&self, name: &str) -> &str {
         self.params.get(name).map_or("", String::as_str)
     }
 
     /// The id in path parameter `name`; anything else is not found.
-    fn id(&self, name: &str) -> std::result::Result<Uuid, ApiError> {
+    pub(super) fn id(&self, name: &str) -> std::result::Result<Uuid, ApiError> {
         Uuid::try_parse(self.param(name)).map_err(|_| ApiError::not_found())
     }
 
-    /// No query parameters at all.
-    fn no_query(&self) -> std::result::Result<(), ApiError> {
-        match self.query.first() {
+    /// No query parameters but the language.
+    pub(super) fn no_query(&self) -> std::result::Result<(), ApiError> {
+        match self
+            .query
+            .iter()
+            .find(|(key, _)| !super::language::is_language(key))
+        {
             None => Ok(()),
             Some((key, _)) => Err(ApiError::query(msg!(
                 "kernel-api-unknown-parameter",
@@ -105,15 +118,46 @@ impl Call {
     }
 }
 
-fn json(status: StatusCode, value: &Value) -> Response {
+pub(super) fn json(status: StatusCode, value: &Value) -> Response {
     (status, axum::Json(value)).into_response()
 }
 
-fn with_etag(mut response: Response, revision: Uuid) -> Response {
+pub(super) fn with_etag(mut response: Response, revision: Uuid) -> Response {
     if let Ok(value) = HeaderValue::from_str(&etag::of(revision)) {
         response.headers_mut().insert(ETAG, value);
     }
     response
+}
+
+/// `response` naming in `Content-Language` the languages of what it shows (twenty-first review
+/// M6): `languages` in order, each once — an item shown in a fallback or as written names
+/// that language, not the one asked for. With none, the request's language stays (set when
+/// the response is finished: `super::finish`).
+pub(super) fn served_in<'a>(
+    mut response: Response,
+    languages: impl IntoIterator<Item = &'a str>,
+) -> Response {
+    let mut named: Vec<&str> = Vec::new();
+    for language in languages {
+        if !named.contains(&language) {
+            named.push(language);
+        }
+    }
+    // Configured codes (checked when the languages were saved), so always a header value.
+    if !named.is_empty()
+        && let Ok(value) = HeaderValue::from_str(&named.join(", "))
+    {
+        response.headers_mut().insert(CONTENT_LANGUAGE, value);
+    }
+    response
+}
+
+/// The `language` of each item of `values` (as [`present`] made them).
+fn languages_shown<'a>(values: impl IntoIterator<Item = &'a Value>) -> Vec<&'a str> {
+    values
+        .into_iter()
+        .filter_map(|value| value.get("language").and_then(Value::as_str))
+        .collect()
 }
 
 /// Read the request into a [`Call`] and run the operation (see [`super::mount`] for what
@@ -155,8 +199,14 @@ async fn prepare(
     } else {
         BTreeMap::new()
     };
-    let Query(query): Query<Vec<(String, String)>> = Query::try_from_uri(&parts.uri)
+    let Query(mut query): Query<Vec<(String, String)>> = Query::try_from_uri(&parts.uri)
         .map_err(|_| ApiError::query(msg!("kernel-api-query-string-invalid")))?;
+    let language = parts
+        .extensions
+        .get::<crate::language::RequestLanguage>()
+        .map(|language| language.code.clone())
+        .ok_or_else(|| ApiError::new(Code::Internal))?;
+    super::language::normalise(&mut query, &language);
     let max = state.settings().max_body_bytes;
     let declared = parts
         .headers
@@ -218,6 +268,10 @@ async fn run(call: Call) -> Outcome {
         OperationId::ListRevisions => list_revisions(&call).await,
         OperationId::GetRevision => get_revision(&call).await,
         OperationId::MoveItem => move_item(&call).await,
+        OperationId::ListTranslations => super::translations::list(&call).await,
+        OperationId::GetTranslation => super::translations::get(&call).await,
+        OperationId::PutTranslation => super::translations::put(&call).await,
+        OperationId::DeleteTranslation => super::translations::delete(&call).await,
         OperationId::GetFile => get_file(&call).await,
         OperationId::ListMenus => list_menus(&call).await,
         OperationId::GetMenu => get_menu(&call).await,
@@ -438,8 +492,9 @@ async fn get_user(call: &Call) -> Outcome {
     ))
 }
 
-/// An account card as the caller may see it (`crate::cards::seen`); formatted text as the
-/// items' (rendered; the source only to whoever may change the card).
+/// An account card as the caller may see it (`crate::cards::seen`), in the request's language
+/// where it has a translation; formatted text as the items' (rendered; the source only to
+/// whoever may change the card).
 async fn get_card(call: &Call) -> Outcome {
     call.no_query()?;
     let id = call.id("id")?;
@@ -456,15 +511,19 @@ async fn get_card(call: &Call) -> Outcome {
         .await
         .map_err(framework_error)?;
     let editable = seen.reach == crate::cards::Audience::Own;
-    Ok(json(
-        StatusCode::OK,
-        &json!({
-            "id": seen.card.id,
-            "name": seen.card.title,
-            "public": seen.public,
-            "url": seen.public.then(|| crate::cards::page_path(seen.card.id)),
-            "fields": shape::fields(&subtype, &seen.card.fields, &rendered, editable, None),
-        }),
+    Ok(served_in(
+        json(
+            StatusCode::OK,
+            &json!({
+                "id": seen.card.id,
+                "name": seen.card.title,
+                "public": seen.public,
+                "url": seen.public.then(|| crate::cards::page_path(seen.card.id)),
+                "language": seen.language,
+                "fields": shape::fields(&subtype, &seen.card.fields, &rendered, editable, None),
+            }),
+        ),
+        [seen.language.as_str()],
     ))
 }
 
@@ -472,8 +531,8 @@ async fn get_card(call: &Call) -> Outcome {
 // Content types
 // ---------------------------------------------------------------------------------------
 
-fn content_type_name() -> std::result::Result<MachineName, ApiError> {
-    MachineName::new(crate::CONTENT).map_err(framework_error)
+fn content_type_name() -> std::result::Result<Identifier, ApiError> {
+    Identifier::new(crate::CONTENT).map_err(framework_error)
 }
 
 /// Whether the principal may read or write items of `subtype` at all (otherwise the type is
@@ -494,8 +553,8 @@ fn type_visible(principal: &Principal, subtype: &Subtype) -> bool {
 }
 
 /// The content type in the path, if the caller may see it.
-async fn visible_type(call: &Call) -> std::result::Result<Subtype, ApiError> {
-    let name = MachineName::new(call.param("type")).map_err(|_| ApiError::not_found())?;
+pub(super) async fn visible_type(call: &Call) -> std::result::Result<Subtype, ApiError> {
+    let name = Identifier::new(call.param("type")).map_err(|_| ApiError::not_found())?;
     let subtype = call
         .ctx()
         .subtypes
@@ -536,7 +595,7 @@ async fn get_type(call: &Call) -> Outcome {
 // ---------------------------------------------------------------------------------------
 
 /// Not found for everything that tells the caller nothing more than "no".
-fn hidden(error: Error) -> ApiError {
+pub(super) fn hidden(error: Error) -> ApiError {
     match error {
         Error::NotFound(_) | Error::AccessDenied(_) | Error::Unauthenticated => {
             ApiError::not_found()
@@ -546,7 +605,8 @@ fn hidden(error: Error) -> ApiError {
 }
 
 /// The item `id` of `subtype` as the principal may view it (load hooks applied), or not found.
-async fn viewable(
+/// A translation's own id is not an item (its item's translations are a sub-resource).
+pub(super) async fn viewable(
     ctx: &AppContext,
     principal: &Principal,
     subtype: &Subtype,
@@ -557,7 +617,10 @@ async fn viewable(
         .load(principal, id, Access::View)
         .await
         .map_err(hidden)?;
-    if entity.entity_type != subtype.entity_type || entity.subtype != subtype.name {
+    if entity.entity_type != subtype.entity_type
+        || entity.subtype != subtype.name
+        || entity.is_translation()
+    {
         return Err(ApiError::not_found());
     }
     Ok(entity)
@@ -565,7 +628,7 @@ async fn viewable(
 
 /// The item `id` as stored, after checking the principal may view it (else not found) and
 /// may `operation` it (else forbidden: they know it exists).
-async fn changeable(
+pub(super) async fn changeable(
     ctx: &AppContext,
     principal: &Principal,
     subtype: &Subtype,
@@ -626,6 +689,17 @@ async fn present(
             .map(|(id, byline)| (id, byline.name))
             .collect()
     };
+    let settings = ctx.languages.settings().await.map_err(framework_error)?;
+    // The translations the caller may view, decided once for the page (twenty-first review
+    // M3: not per item and language).
+    let versions = if settings.languages.len() > 1 {
+        crate::language::translation::viewable_versions(ctx, principal, &stored)
+            .await
+            .map_err(framework_error)?
+    } else {
+        BTreeMap::new()
+    };
+    let none = BTreeMap::new();
     let mut out = Vec::with_capacity(items.len());
     let mut shown = Vec::with_capacity(items.len());
     for item in items {
@@ -664,7 +738,7 @@ async fn present(
             .owner_id
             .and_then(|id| names.get(&id))
             .map(String::as_str);
-        out.push(shape::item(
+        let mut value = shape::item(
             item,
             &ItemView {
                 subtype,
@@ -673,10 +747,62 @@ async fn present(
                 rendered: &rendered,
                 select,
             },
-        ));
+        );
+        languages_of(
+            &settings,
+            raw,
+            versions.get(&raw.id).unwrap_or(&none),
+            item,
+            &mut value,
+        );
+        out.push(value);
         shown.push(item.clone());
     }
     Ok((out, shown))
+}
+
+/// What `value` (item `shown`, the version of `stored` shown to the principal) says of its
+/// languages: the `language` of the version shown, the `languages` the principal may read the
+/// item in (its own and, of `versions` — its translations the principal may view, by
+/// language — the enabled ones), and the translation shown, if one is (its revision; the
+/// item's `revision` stays the original's, what `If-Match` of the item names).
+fn languages_of(
+    settings: &crate::language::LanguageSettings,
+    stored: &Entity,
+    versions: &BTreeMap<String, Entity>,
+    shown: &Entity,
+    value: &mut Value,
+) {
+    let own = crate::language::translation::original_language(stored, settings);
+    let mut languages = vec![own.clone()];
+    languages.extend(
+        versions
+            .keys()
+            .filter(|code| {
+                settings
+                    .language(code)
+                    .is_some_and(|language| language.enabled)
+            })
+            .cloned(),
+    );
+    let translated = shown.language != stored.language && shown.language != own;
+    let Value::Object(map) = value else {
+        return;
+    };
+    map.insert(
+        "language".to_owned(),
+        json!(if translated { &shown.language } else { &own }),
+    );
+    map.insert("languages".to_owned(), json!(languages));
+    if translated {
+        map.insert("revision".to_owned(), json!(stored.revision_id));
+        map.insert(
+            "translation".to_owned(),
+            json!({ "language": shown.language, "revision": shown.revision_id }),
+        );
+    } else {
+        map.insert("translation".to_owned(), Value::Null);
+    }
 }
 
 fn one_subtype(subtype: &Subtype) -> BTreeMap<(String, String), Subtype> {
@@ -694,7 +820,7 @@ async fn expanded(
     ctx: &AppContext,
     principal: &Principal,
     items: &[Entity],
-    fields: &[MachineName],
+    fields: &[Identifier],
 ) -> std::result::Result<Map<String, Value>, ApiError> {
     let mut wanted: Vec<Uuid> = Vec::new();
     for item in items {
@@ -741,6 +867,10 @@ async fn expanded(
         .get_many(&visible)
         .await
         .map_err(framework_error)?;
+    // Each in the request's language, as the caller may view it.
+    let shown = crate::language::translation::localize(ctx, principal, shown)
+        .await
+        .map_err(framework_error)?;
     let mut subtypes = BTreeMap::new();
     for item in &shown {
         let key = (item.entity_type.to_string(), item.subtype.to_string());
@@ -763,9 +893,10 @@ async fn expanded(
 }
 
 /// The fields a write may set: `submitted` held to what the default entry form offers the
-/// principal for `stored` (a new item: `None`), as the admin's content form is. Naming a
-/// field the form does not offer is a validation error (never silently dropped).
-async fn offered_fields(
+/// principal for `stored` (a new item: `None`; a translation: its per-language fields only),
+/// as the admin's content form is. Naming a field the form does not offer is a validation
+/// error (never silently dropped); a shared field named for a translation says so.
+pub(super) async fn offered_fields(
     ctx: &AppContext,
     principal: &Principal,
     subtype: &Subtype,
@@ -779,12 +910,20 @@ async fn offered_fields(
         .await
         .map_err(framework_error)?;
     let offered = offer.fields();
+    let translation = stored.is_some_and(Entity::is_translation);
     let mut problems = BTreeMap::new();
     for name in named {
         if !offered.contains(name) {
+            let shared =
+                translation && subtype.field(name).is_some_and(|field| !field.per_language);
+            let problem = if shared {
+                msg!("kernel-api-field-shared")
+            } else {
+                msg!("kernel-api-field-not-offered")
+            };
             problems.insert(
                 format!("fields.{name}"),
-                vec!["is not offered to you by this content type's entry form".to_owned()],
+                vec![corlith_core::Text::from(problem).current()],
             );
         }
     }
@@ -812,23 +951,34 @@ async fn list_items(call: &Call) -> Outcome {
         .query(principal, request.to_query(&subtype, principal.user_id()))
         .await
         .map_err(framework_error)?;
+    // Each in the request's language (conditions and sorts were decided on the originals).
+    let localized = crate::language::translation::localize(ctx, principal, page.items.clone())
+        .await
+        .map_err(framework_error)?;
     let (items, shown) = present(
         ctx,
         principal,
         &one_subtype(&subtype),
-        &page.items,
+        &localized,
         request.select.as_ref(),
     )
     .await?;
     let expanded = expanded(ctx, principal, &shown, &request.expand).await?;
-    Ok(json(
-        StatusCode::OK,
-        &json!({
-            "items": items,
-            "total": page.total,
-            "next_cursor": request.next_cursor(page.items.len(), page.total),
-            "expanded": expanded,
-        }),
+    let languages: Vec<String> = languages_shown(items.iter().chain(expanded.values()))
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    Ok(served_in(
+        json(
+            StatusCode::OK,
+            &json!({
+                "items": items,
+                "total": page.total,
+                "next_cursor": request.next_cursor(page.items.len(), page.total),
+                "expanded": expanded,
+            }),
+        ),
+        languages.iter().map(String::as_str),
     ))
 }
 
@@ -846,7 +996,7 @@ async fn list_listing_items(call: &Call) -> Outcome {
         Err(error) => return Err(framework_error(error)),
     };
     if call.query.iter().any(|(key, _)| key == "page") {
-        return Err(ApiError::query("page through the results with `cursor`"));
+        return Err(ApiError::query(msg!("kernel-api-page-with-cursor")));
     }
     let prepared = crate::listings::prepare(ctx, &listing)
         .await
@@ -856,7 +1006,7 @@ async fn list_listing_items(call: &Call) -> Outcome {
         &prepared.fields,
         &call.query,
         true,
-        &["cursor", "param"],
+        &["cursor", "param", corlith_api::LANGUAGE_PARAM],
     )
     .map_err(|errors| {
         let message = errors.iter().next().map_or_else(
@@ -949,14 +1099,21 @@ async fn list_listing_items(call: &Call) -> Outcome {
         ),
         None => None,
     };
-    Ok(json(
-        StatusCode::OK,
-        &json!({
-            "listing": listing.name,
-            "items": items,
-            "total": results.total,
-            "next_cursor": next_cursor,
-        }),
+    let languages: Vec<String> = languages_shown(&items)
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    Ok(served_in(
+        json(
+            StatusCode::OK,
+            &json!({
+                "listing": listing.name,
+                "items": items,
+                "total": results.total,
+                "next_cursor": next_cursor,
+            }),
+        ),
+        languages.iter().map(String::as_str),
     ))
 }
 
@@ -976,6 +1133,7 @@ async fn search(call: &Call) -> Outcome {
             "q" => &mut q,
             "type" => &mut entity_type,
             "cursor" => &mut cursor,
+            key if super::language::is_language(key) => continue,
             other => {
                 return Err(ApiError::query(msg!(
                     "kernel-api-unknown-parameter",
@@ -1049,17 +1207,15 @@ async fn item_response(
     subtype: &Subtype,
     entity: &Entity,
     select: Option<&Selection>,
-    expand: &[MachineName],
+    expand: &[Identifier],
     status: StatusCode,
 ) -> Outcome {
-    let (mut items, shown) = present(
-        ctx,
-        principal,
-        &one_subtype(subtype),
-        std::slice::from_ref(entity),
-        select,
-    )
-    .await?;
+    // In the request's language, as the caller may view it.
+    let localized = crate::language::translation::localize(ctx, principal, vec![entity.clone()])
+        .await
+        .map_err(framework_error)?;
+    let (mut items, shown) =
+        present(ctx, principal, &one_subtype(subtype), &localized, select).await?;
     let mut item = items.pop().ok_or_else(|| ApiError::new(Code::Internal))?;
     // An item of a staged content type carries its stage (its pending version only for
     // callers who may view it unpublished) and the moves the caller may make.
@@ -1081,9 +1237,16 @@ async fn item_response(
         );
     }
     let expanded = expanded(ctx, principal, &shown, expand).await?;
-    Ok(with_etag(
-        json(status, &json!({ "item": item, "expanded": expanded })),
-        entity.revision_id,
+    let languages: Vec<String> = languages_shown(std::iter::once(&item).chain(expanded.values()))
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    Ok(served_in(
+        with_etag(
+            json(status, &json!({ "item": item, "expanded": expanded })),
+            entity.revision_id,
+        ),
+        languages.iter().map(String::as_str),
     ))
 }
 
@@ -1106,7 +1269,9 @@ async fn get_item(call: &Call) -> Outcome {
 }
 
 /// The `Idempotency-Key` of the request, if any (checked).
-fn idempotency_key(headers: &HeaderMap) -> std::result::Result<Option<String>, ApiError> {
+pub(super) fn idempotency_key(
+    headers: &HeaderMap,
+) -> std::result::Result<Option<String>, ApiError> {
     let Some(value) = headers.get("idempotency-key") else {
         return Ok(None);
     };
@@ -1127,7 +1292,7 @@ fn idempotency_key(headers: &HeaderMap) -> std::result::Result<Option<String>, A
 
 /// What an idempotent create found: run it (the claim is ours), or the item an earlier
 /// create with the key made (answered with a fresh read for the caller).
-enum Claim {
+pub(super) enum Claim {
     Run(Uuid),
     Replay(Uuid),
 }
@@ -1135,7 +1300,7 @@ enum Claim {
 /// The stored form of `key` for the credential `credential` (a token, or the account's
 /// session): keys are per credential, so one token's create is never answered to another
 /// credential of the same account (eleventh review B11).
-fn credential_key(credential: &Credential, key: &str) -> String {
+pub(super) fn credential_key(credential: &Credential, key: &str) -> String {
     let tag = match credential {
         Credential::Token { id, .. } => format!("token:{id}"),
         Credential::Session => "session".to_owned(),
@@ -1150,7 +1315,7 @@ fn credential_key(credential: &Credential, key: &str) -> String {
 
 /// Claim `key` (as [`credential_key`] stores it) for `user`'s create with `digest`, or find
 /// the item it made.
-async fn claim(
+pub(super) async fn claim(
     ctx: &AppContext,
     user: Uuid,
     key: &str,
@@ -1227,7 +1392,7 @@ async fn claim(
 }
 
 /// Store the result of claim `id` (or give the claim up after a failure).
-async fn settle(ctx: &AppContext, id: Uuid, result: Option<(StatusCode, &Value)>) {
+pub(super) async fn settle(ctx: &AppContext, id: Uuid, result: Option<(StatusCode, &Value)>) {
     let written = match result {
         Some((status, body)) => {
             ctx.db
@@ -1372,7 +1537,7 @@ async fn replay(call: &Call, subtype: &Subtype, id: Uuid) -> Outcome {
 /// Content writes need what the admin's content forms need (`admin.access`) beside the
 /// content permission itself, so a role that cannot reach the forms cannot write through
 /// the API either (eleventh review B4).
-fn may_write(principal: &Principal) -> std::result::Result<(), ApiError> {
+pub(super) fn may_write(principal: &Principal) -> std::result::Result<(), ApiError> {
     if principal.can(ADMIN_ACCESS) {
         Ok(())
     } else {
@@ -1384,7 +1549,10 @@ fn may_write(principal: &Principal) -> std::result::Result<(), ApiError> {
 }
 
 /// The revision `If-Match` names: required for updates (428 without), optional for deletes.
-fn if_match(headers: &HeaderMap, required: bool) -> std::result::Result<Option<Uuid>, ApiError> {
+pub(super) fn if_match(
+    headers: &HeaderMap,
+    required: bool,
+) -> std::result::Result<Option<Uuid>, ApiError> {
     let mut values = headers.get_all(IF_MATCH).iter();
     let Some(value) = values.next() else {
         return if required {
@@ -1611,7 +1779,7 @@ async fn get_revision(call: &Call) -> Outcome {
 }
 
 /// The move named in a body, if one is (an empty name is none).
-fn move_request(
+pub(super) fn move_request(
     name: Option<&str>,
     note: Option<&str>,
 ) -> Option<crate::stages::items::MoveRequest> {
@@ -1706,12 +1874,18 @@ async fn get_menu(call: &Call) -> Outcome {
     ))
 }
 
+/// `GET /api/v1/paths/resolve`: what a visit of the caller to `path` in the request's language
+/// finds — the same lookups as the site's own (`crate::paths::alias_for_visit`,
+/// `crate::paths::redirect_location`): the language's alias (a translation's, only for callers
+/// who may view that translation), then the site-wide one, then a redirect; an item the caller
+/// may not view, or of a type without pages, answers like an unknown path.
 async fn resolve_path(call: &Call) -> Outcome {
     let ctx = call.ctx();
     let principal = call.principal();
     let mut path = None;
     for (key, value) in &call.query {
         match (key.as_str(), &path) {
+            (key, _) if super::language::is_language(key) => {}
             ("path", None) => path = Some(value.clone()),
             ("path", Some(_)) => return Err(ApiError::query(msg!("kernel-api-path-once"))),
             _ => {
@@ -1728,50 +1902,72 @@ async fn resolve_path(call: &Call) -> Outcome {
     }
     let canonical =
         corlith_paths::canonical::canonicalise(&path).ok_or_else(ApiError::not_found)?;
-    if let Some(alias) = ctx
-        .paths
-        .alias_at(&canonical)
+    let (code, _) = crate::language::translation::now(ctx)
+        .await
+        .map_err(framework_error)?;
+    match crate::paths::alias_for_visit(ctx, principal, &canonical, &code)
         .await
         .map_err(framework_error)?
     {
-        if alias.entity_type != crate::CONTENT {
-            return Err(ApiError::not_found());
+        crate::paths::AliasFound::Hidden => return Err(ApiError::not_found()),
+        crate::paths::AliasFound::Item(alias) => {
+            // Only items of a type with public pages (content, terms), and only one the
+            // caller may view: the same answer as an unknown path otherwise.
+            if !ctx.paths.routed().contains(&alias.entity_type) {
+                return Err(ApiError::not_found());
+            }
+            let entity = ctx
+                .entity_access
+                .load(principal, alias.entity_id, Access::View)
+                .await
+                .map_err(hidden)?;
+            let shown = crate::language::translation::localize(ctx, principal, vec![entity])
+                .await
+                .map_err(framework_error)?
+                .pop()
+                .ok_or_else(ApiError::not_found)?;
+            let settings = ctx.languages.settings().await.map_err(framework_error)?;
+            let stored = ctx
+                .entities
+                .get_raw(shown.id)
+                .await
+                .map_err(framework_error)?;
+            let language = if shown.language == stored.language {
+                crate::language::translation::original_language(&stored, &settings)
+            } else {
+                shown.language.clone()
+            };
+            return Ok(served_in(
+                json(
+                    StatusCode::OK,
+                    &json!({
+                        "kind": "item",
+                        "path": alias.path,
+                        "item": shown.id,
+                        "entity_type": shown.entity_type,
+                        "type": shown.subtype,
+                        "language": language,
+                    }),
+                ),
+                [language.as_str()],
+            ));
         }
-        let entity = ctx
-            .entity_access
-            .load(principal, alias.entity_id, Access::View)
-            .await
-            .map_err(hidden)?;
-        return Ok(json(
-            StatusCode::OK,
-            &json!({
-                "kind": "item",
-                "path": alias.path,
-                "item": entity.id,
-                "type": entity.subtype,
-            }),
-        ));
+        crate::paths::AliasFound::Nothing => {}
     }
     if let Some(redirect) = ctx
         .paths
-        .redirect_at(&canonical)
+        .redirect_at_in(&canonical, &code)
         .await
         .map_err(framework_error)?
     {
         use corlith_paths::store::StoredTarget;
+        let location = crate::paths::redirect_location(ctx, principal, &redirect, &code)
+            .await
+            .map_err(framework_error)?
+            .ok_or_else(ApiError::not_found)?;
         let location = match &redirect.target {
-            StoredTarget::Path { path } => corlith_paths::encode(path),
-            StoredTarget::Url { url } => url.clone(),
-            StoredTarget::Item { id, .. } => {
-                ctx.entity_access
-                    .load(principal, *id, Access::View)
-                    .await
-                    .map_err(hidden)?;
-                match ctx.paths.alias_of(*id).await.map_err(framework_error)? {
-                    Some(alias) => corlith_paths::encode(&alias),
-                    None => format!("/content/{}", id.hyphenated()),
-                }
-            }
+            StoredTarget::Path { .. } => corlith_paths::encode(&location),
+            StoredTarget::Url { .. } | StoredTarget::Item { .. } => location,
         };
         return Ok(json(
             StatusCode::OK,

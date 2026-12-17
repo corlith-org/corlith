@@ -40,7 +40,7 @@ async fn original(f: &Fixture) -> Entity {
                 name("story"),
                 EntityData::new("Hello")
                     .published(true)
-                    .langcode("en")
+                    .language("en")
                     .field("summary", json!("Greeting"))
                     .field("code", json!("S-1")),
             ),
@@ -59,7 +59,7 @@ async fn translate(
     let Value::Object(fields) = fields else {
         panic!("an object")
     };
-    let mut data = EntityData::new(format!("{code} title")).langcode(code);
+    let mut data = EntityData::new(format!("{code} title")).language(code);
     data.fields = fields;
     f.entities
         .create(
@@ -95,7 +95,7 @@ async fn a_translation_holds_per_language_fields_only(db: Db) {
     assert_eq!(french.item_id(), original.id);
     // Its language and original never change; no second French one; not the original's.
     let mut moved = french.data();
-    moved.langcode = "de".into();
+    moved.language = "de".into();
     let refused = f
         .entities
         .update(
@@ -105,11 +105,11 @@ async fn a_translation_holds_per_language_fields_only(db: Db) {
             RevisionMeta::default(),
         )
         .await;
-    assert!(refused_on(&refused, "langcode"), "{refused:?}");
+    assert!(refused_on(&refused, "language"), "{refused:?}");
     let twice = translate(&f, &original, "fr", json!({ "summary": "Encore" })).await;
-    assert!(refused_on(&twice, "langcode"), "{twice:?}");
+    assert!(refused_on(&twice, "language"), "{twice:?}");
     let same = translate(&f, &original, "en", json!({ "summary": "Again" })).await;
-    assert!(refused_on(&same, "langcode"), "{same:?}");
+    assert!(refused_on(&same, "language"), "{same:?}");
     // A translation of a translation, or of nothing, is refused.
     let nested = translate(&f, &french, "de", json!({ "summary": "Hallo" })).await;
     assert!(refused_on(&nested, "translation_of"), "{nested:?}");
@@ -119,7 +119,7 @@ async fn a_translation_holds_per_language_fields_only(db: Db) {
     assert!(refused_on(&orphaned, "translation_of"), "{orphaned:?}");
     // The original cannot take the language of one of its translations.
     let mut renamed = original.data();
-    renamed.langcode = "fr".into();
+    renamed.language = "fr".into();
     let refused = f
         .entities
         .update(
@@ -129,16 +129,16 @@ async fn a_translation_holds_per_language_fields_only(db: Db) {
             RevisionMeta::default(),
         )
         .await;
-    assert!(refused_on(&refused, "langcode"), "{refused:?}");
+    assert!(refused_on(&refused, "language"), "{refused:?}");
 }
 
-/// A presave handler cannot put a shared value into a translation either.
+/// A before_save handler cannot put a shared value into a translation either.
 #[corlith_db::test]
 async fn hooks_cannot_give_a_translation_a_shared_value(db: Db) {
     let f = stories(db).await;
     let original = original(&f).await;
     f.hooks.register(
-        "entity.presave",
+        "entity.before_save",
         "probe",
         0,
         handler_fn(|mut payload: Value| async move {
@@ -190,7 +190,7 @@ async fn listings_read_originals_unless_asked(db: Db) {
     assert_eq!(
         ids(f
             .entities
-            .query(&content().every_row().langcodes(["fr".to_owned()]))
+            .query(&content().every_row().languages(["fr".to_owned()]))
             .await
             .expect("query")),
         [french.id]
@@ -199,8 +199,8 @@ async fn listings_read_originals_unless_asked(db: Db) {
     for (restriction, expected) in [
         (Restriction::Translation(true), vec![french.id]),
         (Restriction::Translation(false), vec![original.id]),
-        (Restriction::Langcodes(vec!["en".into()]), vec![original.id]),
-        (Restriction::Langcodes(Vec::new()), Vec::new()),
+        (Restriction::Languages(vec!["en".into()]), vec![original.id]),
+        (Restriction::Languages(Vec::new()), Vec::new()),
     ] {
         let found = ids(f
             .entities
@@ -210,12 +210,12 @@ async fn listings_read_originals_unless_asked(db: Db) {
         assert_eq!(found, expected, "{restriction:?}");
     }
     assert_eq!(
-        Restriction::Langcodes(vec!["a".into(), "b".into()]).size(),
+        Restriction::Languages(vec!["a".into(), "b".into()]).size(),
         3
     );
 }
 
-/// Deleting an original deletes its translations, each through `predelete` (with
+/// Deleting an original deletes its translations, each through `before_delete` (with
 /// `deleted_with`) and `deleted`; deleting a translation leaves the original.
 #[corlith_db::test]
 async fn translations_go_with_their_original(db: Db) {
@@ -232,7 +232,7 @@ async fn translations_go_with_their_original(db: Db) {
     let seen: Arc<Mutex<Vec<Value>>> = Arc::default();
     let log = Arc::clone(&seen);
     f.hooks.register(
-        "entity.predelete",
+        "entity.before_delete",
         "probe",
         0,
         handler_fn(move |payload: Value| {
@@ -256,14 +256,14 @@ async fn translations_go_with_their_original(db: Db) {
         seen.contains(&json!({ "id": french.id, "deleted_with": original.id })),
         "{seen:?}"
     );
-    // A predelete veto on a translation refuses the original's delete as a whole.
+    // A before_delete veto on a translation refuses the original's delete as a whole.
     let original = self::original(&f).await;
     let french = translate(&f, &original, "fr", json!({ "summary": "Salut" }))
         .await
         .expect("translated");
     let vetoed = french.id.to_string();
     f.hooks.register(
-        "entity.predelete",
+        "entity.before_delete",
         "veto",
         1,
         handler_fn(move |payload: Value| {

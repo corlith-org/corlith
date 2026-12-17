@@ -8,7 +8,7 @@
 
 use std::collections::BTreeSet;
 
-use corlith_core::{MachineName, Text, ValidationErrors, msg};
+use corlith_core::{Identifier, Text, ValidationErrors, msg};
 use corlith_entity::{Quantifier, Subtype};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -25,13 +25,13 @@ use crate::{
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Listing {
-    pub name: MachineName,
+    pub name: Identifier,
     pub label: String,
     #[serde(default)]
     pub description: String,
-    pub entity_type: MachineName,
+    pub entity_type: Identifier,
     /// The subtypes it covers (at least one).
-    pub subtypes: Vec<MachineName>,
+    pub subtypes: Vec<Identifier>,
     #[serde(default)]
     pub criteria: Criteria,
     /// Earlier keys first; none: newest first. Ties always fall back to the item's id.
@@ -155,7 +155,7 @@ pub enum Criterion {
         on: On,
         /// The field, when `on` is `field`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        field: Option<MachineName>,
+        field: Option<Identifier>,
         op: Op,
         #[serde(default, skip_serializing_if = "Value::is_null")]
         value: Value,
@@ -188,7 +188,7 @@ pub struct SortSpec {
     pub by: SortBy,
     /// The field, when `by` is `field` (a sortable one).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub field: Option<MachineName>,
+    pub field: Option<Identifier>,
     #[serde(default)]
     pub descending: bool,
 }
@@ -216,11 +216,11 @@ pub struct Choice {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct VisitorFilter {
-    pub key: MachineName,
+    pub key: Identifier,
     pub label: String,
     pub on: On,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub field: Option<MachineName>,
+    pub field: Option<Identifier>,
     pub op: Op,
     /// When not empty, the only values a visitor may give.
     #[serde(default)]
@@ -231,7 +231,7 @@ pub struct VisitorFilter {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct VisitorSort {
-    pub key: MachineName,
+    pub key: Identifier,
     pub label: String,
     pub sort: Vec<SortSpec>,
 }
@@ -242,7 +242,7 @@ pub struct VisitorSort {
 pub enum AddressParameter {
     /// A term (by id) the item references through `field`, a reference field to terms.
     Term {
-        field: MachineName,
+        field: Identifier,
         #[serde(default)]
         required: bool,
     },
@@ -277,11 +277,11 @@ pub enum Show {
     /// Through a presentation of the item's subtype (its render tree); none named: `summary`.
     Presentation {
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        presentation: Option<MachineName>,
+        presentation: Option<Identifier>,
     },
     /// The item's title (linked) and these fields, each through its type's default presenter.
     Fields {
-        fields: Vec<MachineName>,
+        fields: Vec<Identifier>,
         #[serde(default)]
         layout: Layout,
     },
@@ -301,7 +301,7 @@ impl Show {
             Self::Presentation { presentation } => Some(
                 presentation
                     .as_ref()
-                    .map_or(corlith_display::SUMMARY, MachineName::as_str),
+                    .map_or(corlith_display::SUMMARY, Identifier::as_str),
             ),
             Self::Fields { .. } => None,
         }
@@ -356,9 +356,9 @@ impl Listing {
     /// Every field the definition itself always selects or sorts on (its criteria, its sort
     /// order, the address parameter's field) — not what visitors may choose. While a viewer
     /// could be refused one of them, the listing cannot run (the kernel's field access rule).
-    pub fn fixed_fields(&self) -> BTreeSet<MachineName> {
+    pub fn fixed_fields(&self) -> BTreeSet<Identifier> {
         let mut out = BTreeSet::new();
-        fn walk(items: &[Criterion], out: &mut BTreeSet<MachineName>) {
+        fn walk(items: &[Criterion], out: &mut BTreeSet<Identifier>) {
             for item in items {
                 match item {
                     Criterion::Condition {

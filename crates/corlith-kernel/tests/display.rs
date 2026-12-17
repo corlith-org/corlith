@@ -6,7 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use corlith_auth::{NewRole, NewUser, Principal, User};
-use corlith_core::{Error, MachineName, handler_fn};
+use corlith_core::{Error, Identifier, handler_fn};
 use corlith_db::Db;
 use corlith_display::tree::Node;
 use corlith_display::{Component, EntryForm, FormComponent, LabelPlacement, Presentation};
@@ -19,8 +19,8 @@ use serde_json::{Value, json};
 
 const PASSWORD: &str = "correct horse battery staple";
 
-fn name(value: &str) -> MachineName {
-    MachineName::new(value).expect("machine name")
+fn name(value: &str) -> Identifier {
+    Identifier::new(value).expect("identifier")
 }
 
 async fn app(db: Db) -> App {
@@ -34,7 +34,7 @@ async fn role(ctx: &AppContext, role: &str, permissions: &[&str]) {
         NewRole {
             name: role.to_owned(),
             label: role.to_owned(),
-            weight: 0,
+            position: 0,
             is_admin: false,
         },
     )

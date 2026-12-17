@@ -10,7 +10,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use corlith_core::{Error, MachineName, Result};
+use corlith_core::{Error, Identifier, Result};
 use serde_json::Value;
 
 use crate::capability::HostName;
@@ -59,7 +59,7 @@ pub struct OutboundResponse {
 #[async_trait]
 pub trait Host: Send + Sync + 'static {
     /// Record a message from `plugin`. The default writes to `tracing`.
-    async fn log(&self, plugin: &MachineName, level: LogLevel, message: &str) {
+    async fn log(&self, plugin: &Identifier, level: LogLevel, message: &str) {
         let plugin = plugin.as_str();
         match level {
             LogLevel::Trace => tracing::trace!(plugin, "{message}"),
@@ -71,45 +71,41 @@ pub trait Host: Send + Sync + 'static {
     }
 
     /// Value of `key` in `plugin`'s private namespace.
-    async fn kv_get(&self, plugin: &MachineName, key: &str) -> Result<Option<String>>;
-    async fn kv_set(&self, plugin: &MachineName, key: &str, value: &str) -> Result<()>;
-    async fn kv_delete(&self, plugin: &MachineName, key: &str) -> Result<()>;
+    async fn kv_get(&self, plugin: &Identifier, key: &str) -> Result<Option<String>>;
+    async fn kv_set(&self, plugin: &Identifier, key: &str, value: &str) -> Result<()>;
+    async fn kv_delete(&self, plugin: &Identifier, key: &str) -> Result<()>;
     /// Keys in `plugin`'s namespace starting with `prefix`, sorted, at most `limit`.
-    async fn kv_list(
-        &self,
-        plugin: &MachineName,
-        prefix: &str,
-        limit: usize,
-    ) -> Result<Vec<String>>;
+    async fn kv_list(&self, plugin: &Identifier, prefix: &str, limit: usize)
+    -> Result<Vec<String>>;
 
     async fn entity_get(
         &self,
-        plugin: &MachineName,
-        entity_type: &MachineName,
+        plugin: &Identifier,
+        entity_type: &Identifier,
         id: &str,
     ) -> Result<Option<Value>>;
     async fn entity_query(
         &self,
-        plugin: &MachineName,
-        entity_type: &MachineName,
+        plugin: &Identifier,
+        entity_type: &Identifier,
         query: Value,
     ) -> Result<Value>;
     /// Create or update; returns the stored entity.
     async fn entity_save(
         &self,
-        plugin: &MachineName,
-        entity_type: &MachineName,
+        plugin: &Identifier,
+        entity_type: &Identifier,
         entity: Value,
     ) -> Result<Value>;
     async fn entity_delete(
         &self,
-        plugin: &MachineName,
-        entity_type: &MachineName,
+        plugin: &Identifier,
+        entity_type: &Identifier,
         id: &str,
     ) -> Result<()>;
 
     /// `key` within `plugin`'s own configuration subtree.
-    async fn config_get(&self, plugin: &MachineName, key: &str) -> Result<Option<Value>>;
+    async fn config_get(&self, plugin: &Identifier, key: &str) -> Result<Option<Value>>;
 
     /// Resolve `host` for an outbound request. The default uses the system resolver.
     async fn resolve(&self, host: &HostName) -> Result<Vec<IpAddr>> {
@@ -124,7 +120,7 @@ pub trait Host: Send + Sync + 'static {
     /// [`crate::fetch::fetch_pinned`] does exactly this and is the intended implementation.
     async fn http_fetch(
         &self,
-        plugin: &MachineName,
+        plugin: &Identifier,
         request: OutboundRequest,
     ) -> Result<OutboundResponse>;
 }

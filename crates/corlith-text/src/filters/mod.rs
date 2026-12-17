@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
 
-use corlith_core::{MachineName, msg};
+use corlith_core::{Identifier, msg};
 use serde::{Deserialize, Serialize};
 
 use crate::error::TextError;
@@ -80,13 +80,13 @@ pub enum FilterConfig {
     /// Give every heading an anchor id derived from its text.
     HeadingIds,
     /// A filter registered under this name in the [`FilterRegistry`].
-    Custom { name: MachineName },
+    Custom { name: Identifier },
 }
 
 /// Filters supplied by modules, by name.
 #[derive(Debug, Clone, Default)]
 pub struct FilterRegistry {
-    custom: BTreeMap<MachineName, Arc<dyn Filter>>,
+    custom: BTreeMap<Identifier, Arc<dyn Filter>>,
 }
 
 impl FilterRegistry {
@@ -95,11 +95,7 @@ impl FilterRegistry {
     }
 
     /// Registers `filter` as `name`; refuses a second filter with the same name.
-    pub fn register(
-        &mut self,
-        name: MachineName,
-        filter: Arc<dyn Filter>,
-    ) -> Result<(), TextError> {
+    pub fn register(&mut self, name: Identifier, filter: Arc<dyn Filter>) -> Result<(), TextError> {
         if self.custom.contains_key(&name) {
             return Err(TextError::InvalidFormat(msg!(
                 "text-filter-registered",
@@ -155,7 +151,7 @@ mod tests {
     #[test]
     fn resolves_built_in_and_registered_filters() {
         let mut registry = FilterRegistry::new();
-        let name = MachineName::new("upper").expect("name");
+        let name = Identifier::new("upper").expect("name");
         registry
             .register(name.clone(), Arc::new(Upper))
             .expect("registered");
@@ -171,7 +167,7 @@ mod tests {
         assert_eq!(
             registry
                 .resolve(&FilterConfig::Custom {
-                    name: MachineName::new("missing").expect("name")
+                    name: Identifier::new("missing").expect("name")
                 })
                 .err(),
             Some(TextError::UnknownFilter("missing".into()))
@@ -206,7 +202,7 @@ mod tests {
                     strikethrough: false
                 },
                 FilterConfig::Custom {
-                    name: MachineName::new("upper").expect("name")
+                    name: Identifier::new("upper").expect("name")
                 },
             ]
         );

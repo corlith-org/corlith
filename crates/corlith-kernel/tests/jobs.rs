@@ -489,20 +489,44 @@ async fn the_kernels_own_jobs_run(db: Db) {
 }
 
 /// Two applications on one database run every schedule's scheduler, and exactly one of them
-/// fires each tick.
+/// fires each tick: no tick fires twice (the ticks the two instances report firing are
+/// distinct), no job runs twice, and the count fits the time both ran — measured from before
+/// the first instance starts, not assumed (building the second one takes time too, more on a
+/// loaded machine, so a fixed bound of five ticks in "four seconds" fails without any tick
+/// firing twice).
 #[corlith_db::test]
 async fn two_instances_fire_a_scheduled_job_once(db: Db) {
     let (first, second) = (Probe::default(), Probe::default());
     let dir = tempfile::tempdir().expect("dir");
+    let fired: Arc<Mutex<Vec<String>>> = Arc::default();
     let build = |probe: Probe| {
-        let (db, dir) = (db.clone(), dir.path().to_owned());
+        let (db, dir, fired) = (db.clone(), dir.path().to_owned(), fired.clone());
         async move {
-            fast_worker(AppBuilder::testing(db).plugins_dir(dir).module(probe))
+            let app = fast_worker(AppBuilder::testing(db).plugins_dir(dir).module(probe))
                 .build()
                 .await
-                .expect("builds")
+                .expect("builds");
+            app.context().hooks.register(
+                "schedule.fired",
+                "probe",
+                0,
+                corlith_core::handler_fn(move |payload: serde_json::Value| {
+                    let fired = fired.clone();
+                    async move {
+                        if payload["schedule"] == serde_json::json!("probe.tick") {
+                            fired
+                                .lock()
+                                .expect("lock")
+                                .push(payload["tick"].to_string());
+                        }
+                        Ok(payload)
+                    }
+                }),
+            );
+            app
         }
     };
+    let started = std::time::Instant::now();
     let one = build(first.clone()).await;
     let two = build(second.clone()).await;
     // Ticks fall on whole seconds; let several pass.
@@ -516,14 +540,22 @@ async fn two_instances_fire_a_scheduled_job_once(db: Db) {
         .chain(second.seen.ticks.lock().expect("lock").iter())
         .copied()
         .collect();
+    let window = started.elapsed().as_secs() + 1;
     let distinct: std::collections::BTreeSet<_> = ran.iter().collect();
     assert_eq!(distinct.len(), ran.len(), "no job ran twice");
     assert!(ran.len() >= 3, "it fired: {ran:?}");
-    // Four seconds hold at most five ticks; two uncoordinated schedulers would fire twice
-    // as many.
+    let ticks = fired.lock().expect("lock").clone();
+    let distinct_ticks: std::collections::BTreeSet<_> = ticks.iter().collect();
+    assert_eq!(
+        distinct_ticks.len(),
+        ticks.len(),
+        "a tick fired twice: {ticks:?}"
+    );
+    // A whole-second tick at most per second both ran; two uncoordinated schedulers would fire
+    // twice as many.
     assert!(
-        ran.len() <= 5,
-        "fired once per tick, not per instance: {}",
+        ran.len() as u64 <= window,
+        "fired once per tick, not per instance: {} in {window} seconds",
         ran.len()
     );
     let rows = one
@@ -537,7 +569,11 @@ async fn two_instances_fire_a_scheduled_job_once(db: Db) {
         })
         .await
         .expect("lists");
-    assert!(rows.len() <= 6, "{} jobs", rows.len());
+    assert!(
+        rows.len() as u64 <= window + 1,
+        "{} jobs in {window} seconds",
+        rows.len()
+    );
     drop((one, two));
 }
 
@@ -710,7 +746,7 @@ async fn bad_declarations_fail_the_build(db: Db) {
 async fn job_hooks_are_classified_for_plugins(db: Db) {
     let app = AppBuilder::testing(db).build().await.expect("builds");
     let policy = app.context().plugins.hook_policy();
-    let probe = corlith_core::MachineName::new("probe").expect("name");
+    let probe = corlith_core::Identifier::new("probe").expect("name");
     for hook in corlith_jobs::hooks::ALL {
         assert!(
             matches!(policy.classify(&probe, hook), Classification::Refused(_)),
@@ -718,7 +754,7 @@ async fn job_hooks_are_classified_for_plugins(db: Db) {
         );
     }
     for namespace in ["job", "schedule"] {
-        let id = corlith_core::MachineName::new(namespace).expect("name");
+        let id = corlith_core::Identifier::new(namespace).expect("name");
         assert!(
             !matches!(
                 policy.classify(&id, &format!("{namespace}.anything")),

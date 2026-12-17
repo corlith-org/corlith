@@ -62,7 +62,7 @@ test.describe("references and subtype renames", () => {
     // Rename the note subtype: its content follows.
     const renamed = `${noteSubtype}_r`;
     await page.goto(`/admin/structure/content/${noteSubtype}/edit`);
-    await page.getByRole("textbox", { name: /New machine name/ }).fill(renamed);
+    await page.getByRole("textbox", { name: /New key/ }).fill(renamed);
     await submit(page, () => page.getByRole("button", { name: "Rename subtype" }).click());
     await expect(page).toHaveURL(new RegExp(`/admin/structure/content/${renamed}/edit$`));
     await expect(page.getByText(new RegExp(`Renamed ${noteLabel} to`))).toBeVisible();
@@ -71,7 +71,7 @@ test.describe("references and subtype renames", () => {
 
     // A taken name is refused in place.
     await page.goto(`/admin/structure/content/${renamed}/edit`);
-    await page.getByRole("textbox", { name: /New machine name/ }).fill(targetSubtype);
+    await page.getByRole("textbox", { name: /New key/ }).fill(targetSubtype);
     await submit(page, () => page.getByRole("button", { name: "Rename subtype" }).click());
     await expect(page.getByText(/already exists/)).toBeVisible();
   });

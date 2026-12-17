@@ -5,7 +5,7 @@
 //! Statements are sea-query trees; the only custom SQL comes from `corlith_db::json` and
 //! `corlith_db::frag_with`, which accept static text only. Every caller-controlled input —
 //! subtypes, owner, title search, field names, condition values, limit and offset — is a
-//! bind parameter. Field names are [`MachineName`]s *and* are bound (as JSON paths or
+//! bind parameter. Field names are [`Identifier`]s *and* are bound (as JSON paths or
 //! keys), so not even a validated identifier is written into the SQL text.
 //!
 //! # Semantics
@@ -15,7 +15,7 @@
 //! text compare.
 
 use chrono::{DateTime, Utc};
-use corlith_core::{Error, MachineName, Result};
+use corlith_core::{Error, Identifier, Result};
 use corlith_db::Db;
 use corlith_db::json::{self, Cmp, JsonDialect, Scalar, Test};
 use corlith_db::sea_query::{Asterisk, Expr, ExprTrait, Func, Order, Query, SelectStatement};
@@ -290,7 +290,7 @@ pub enum TimeOp {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FieldRestriction {
-    pub name: MachineName,
+    pub name: Identifier,
     #[serde(default)]
     pub quantifier: Quantifier,
     pub condition: Condition,
@@ -308,7 +308,7 @@ pub struct FieldRestriction {
 /// JSON form (externally tagged): `{"status": true}`, `{"owner": "<uuid>"}`,
 /// `{"subtypes": ["article"]}`, `{"ids": ["<uuid>"]}`,
 /// `{"field": {"name": "rating", "quantifier": "all", "condition": {"op": "gt", "value": 3}}}`,
-/// `{"langcodes": ["fr"]}` (the row's language), `{"translation": true}` (the row is a
+/// `{"languages": ["fr"]}` (the row's language), `{"translation": true}` (the row is a
 /// translation of another item; `false`: an original), `{"original": {...}}` (the row is a
 /// translation whose original matches the inner restriction), `{"title_contains": "x"}`
 /// (case-insensitive, as [`EntityQuery::title_contains`]), `{"created": {"op": "gte", "at":
@@ -316,7 +316,7 @@ pub struct FieldRestriction {
 /// `{"stages": ["draft"]}` (the current revision's stage, see [`Entity`](crate::Entity)'s
 /// "Stages"), `{"pending_stages": ["in_review"]}` (the row has a pending revision in one of
 /// these stages), `{"all_of": [...]}`, `{"any_of": [...]}`, `{"not": {...}}`. Empty `subtypes`,
-/// `ids`, `langcodes`, `stages`, `pending_stages` and `any_of` match nothing; an empty `all_of`
+/// `ids`, `languages`, `stages`, `pending_stages` and `any_of` match nothing; an empty `all_of`
 /// matches everything.
 ///
 /// **Translations answer to their original's restrictions too** (thirteenth review D2): a
@@ -335,10 +335,10 @@ pub struct FieldRestriction {
 pub enum Restriction {
     Status(bool),
     Owner(Uuid),
-    Subtypes(Vec<MachineName>),
+    Subtypes(Vec<Identifier>),
     Ids(Vec<Uuid>),
     Field(FieldRestriction),
-    Langcodes(Vec<String>),
+    Languages(Vec<String>),
     Translation(bool),
     Original(Box<Restriction>),
     TitleContains(String),
@@ -365,7 +365,7 @@ impl Restriction {
             | Self::TitleContains(_)
             | Self::Created(_)
             | Self::Updated(_) => 1,
-            Self::Langcodes(items) | Self::Stages(items) | Self::PendingStages(items) => {
+            Self::Languages(items) | Self::Stages(items) | Self::PendingStages(items) => {
                 1 + items.len()
             }
             Self::Subtypes(items) => 1 + items.len(),
@@ -391,7 +391,7 @@ pub enum SortKey {
     /// A field value: ranked by JSON type (boolean, number, string, list, object), then by
     /// number, then by text in byte order. Entities without the field (or with `null`)
     /// sort last in both directions; a list sorts by its type only.
-    Field(MachineName),
+    Field(Identifier),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -426,23 +426,23 @@ pub enum Rows {
 /// and [`translations_of`](Self::translations_of) read translations too.
 #[derive(Debug, Clone, PartialEq)]
 pub struct EntityQuery {
-    entity_type: MachineName,
+    entity_type: Identifier,
     rows: Rows,
-    langcodes: Vec<String>,
-    subtypes: Vec<MachineName>,
+    languages: Vec<String>,
+    subtypes: Vec<Identifier>,
     status: Option<bool>,
     owner: Option<Uuid>,
     title_contains: Option<String>,
-    conditions: Vec<(MachineName, Quantifier, Condition)>,
+    conditions: Vec<(Identifier, Quantifier, Condition)>,
     /// ANDed predicates the caller asked for.
-    restrictions: Vec<(Option<MachineName>, Restriction)>,
+    restrictions: Vec<(Option<Identifier>, Restriction)>,
     /// Statements naming `(id, revision_id)` pairs a row must be one of (see
     /// [`rows_at`](Self::rows_at)).
     rows_at: Vec<SelectStatement>,
     /// ANDed predicates of the `restrict_query` handlers (access); `Some(subtype)` confines
     /// one to rows of that subtype. A translation row must also have an original that passes
     /// them (see [`Restriction`]).
-    access: Vec<(Option<MachineName>, Restriction)>,
+    access: Vec<(Option<Identifier>, Restriction)>,
     context: Value,
     sorts: Vec<(SortKey, Direction)>,
     limit: u32,
@@ -451,11 +451,11 @@ pub struct EntityQuery {
 
 impl EntityQuery {
     /// Every entity of `entity_type`, newest first, [`DEFAULT_LIMIT`] per page.
-    pub fn new(entity_type: MachineName) -> Self {
+    pub fn new(entity_type: Identifier) -> Self {
         Self {
             entity_type,
             rows: Rows::Originals,
-            langcodes: Vec::new(),
+            languages: Vec::new(),
             subtypes: Vec::new(),
             status: None,
             owner: None,
@@ -487,8 +487,8 @@ impl EntityQuery {
 
     /// Only rows in these languages (cumulative; empty: every language).
     #[must_use]
-    pub fn langcodes(mut self, langcodes: impl IntoIterator<Item = String>) -> Self {
-        self.langcodes.extend(langcodes);
+    pub fn languages(mut self, languages: impl IntoIterator<Item = String>) -> Self {
+        self.languages.extend(languages);
         self
     }
 
@@ -499,13 +499,13 @@ impl EntityQuery {
 
     /// Restrict to these subtypes (cumulative).
     #[must_use]
-    pub fn subtypes(mut self, subtypes: impl IntoIterator<Item = MachineName>) -> Self {
+    pub fn subtypes(mut self, subtypes: impl IntoIterator<Item = Identifier>) -> Self {
         self.subtypes.extend(subtypes);
         self
     }
 
     #[must_use]
-    pub fn subtype(self, subtype: MachineName) -> Self {
+    pub fn subtype(self, subtype: Identifier) -> Self {
         self.subtypes([subtype])
     }
 
@@ -533,7 +533,7 @@ impl EntityQuery {
     /// Add a field condition (all conditions must hold), matching when any value of the
     /// field does (see [`Condition`]).
     #[must_use]
-    pub fn field(self, name: MachineName, condition: Condition) -> Self {
+    pub fn field(self, name: Identifier, condition: Condition) -> Self {
         self.field_quantified(name, Quantifier::Any, condition)
     }
 
@@ -541,7 +541,7 @@ impl EntityQuery {
     #[must_use]
     pub fn field_quantified(
         mut self,
-        name: MachineName,
+        name: Identifier,
         quantifier: Quantifier,
         condition: Condition,
     ) -> Self {
@@ -573,7 +573,7 @@ impl EntityQuery {
     /// rows of `subtype`.
     pub(crate) fn restrict_access(
         &mut self,
-        subtype: Option<MachineName>,
+        subtype: Option<Identifier>,
         restriction: Restriction,
     ) {
         self.access.push((subtype, restriction));
@@ -592,7 +592,7 @@ impl EntityQuery {
     }
 
     /// The subtypes the query is limited to (empty: all).
-    pub fn subtype_filter(&self) -> &[MachineName] {
+    pub fn subtype_filter(&self) -> &[Identifier] {
         &self.subtypes
     }
 
@@ -620,7 +620,7 @@ impl EntityQuery {
                 Rows::All => json!("all"),
                 Rows::TranslationsOf(ids) => json!({ "translations_of": ids }),
             },
-            "langcodes": self.langcodes,
+            "languages": self.languages,
             "subtypes": self.subtypes,
             "status": self.status,
             "owner": self.owner,
@@ -653,7 +653,7 @@ impl EntityQuery {
         self
     }
 
-    pub fn entity_type(&self) -> &MachineName {
+    pub fn entity_type(&self) -> &Identifier {
         &self.entity_type
     }
 
@@ -734,11 +734,11 @@ impl EntityQuery {
                     .and(col("translation_of").is_in(ids.iter().copied())),
             ),
         }
-        if !self.langcodes.is_empty() {
-            parts.push(col("langcode").is_in(self.langcodes.iter().map(String::as_str)));
+        if !self.languages.is_empty() {
+            parts.push(col("language").is_in(self.languages.iter().map(String::as_str)));
         }
         if !self.subtypes.is_empty() {
-            parts.push(col("subtype").is_in(self.subtypes.iter().map(MachineName::as_str)));
+            parts.push(col("subtype").is_in(self.subtypes.iter().map(Identifier::as_str)));
         }
         if let Some(status) = self.status {
             parts.push(col("status").eq(status));
@@ -822,12 +822,12 @@ fn restriction_expr(json: &dyn JsonDialect, restriction: &Restriction) -> Result
             .and(col("owner_id").eq(*owner)),
         Restriction::Subtypes(subtypes) if subtypes.is_empty() => constant(false),
         Restriction::Subtypes(subtypes) => {
-            col("subtype").is_in(subtypes.iter().map(MachineName::as_str))
+            col("subtype").is_in(subtypes.iter().map(Identifier::as_str))
         }
         Restriction::Ids(ids) if ids.is_empty() => constant(false),
         Restriction::Ids(ids) => col("id").is_in(ids.iter().copied()),
-        Restriction::Langcodes(codes) if codes.is_empty() => constant(false),
-        Restriction::Langcodes(codes) => col("langcode").is_in(codes.iter().map(String::as_str)),
+        Restriction::Languages(codes) if codes.is_empty() => constant(false),
+        Restriction::Languages(codes) => col("language").is_in(codes.iter().map(String::as_str)),
         Restriction::Translation(true) => col("translation_of").is_not_null(),
         Restriction::Translation(false) => col("translation_of").is_null(),
         Restriction::Stages(stages) => in_list(col("stage"), stages),
@@ -892,7 +892,7 @@ const ROW_TIMES: (i64, i64) = (86_400, 2_147_397_247);
 /// A field condition under its quantifier; never NULL.
 fn quantified(
     json: &dyn JsonDialect,
-    field: &MachineName,
+    field: &Identifier,
     quantifier: Quantifier,
     condition: &Condition,
 ) -> Result<Expr> {
@@ -989,8 +989,8 @@ mod tests {
             .collect()
     }
 
-    fn name(s: &str) -> MachineName {
-        MachineName::new(s).expect("valid")
+    fn name(s: &str) -> Identifier {
+        Identifier::new(s).expect("valid")
     }
 
     #[test]

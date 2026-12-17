@@ -82,6 +82,9 @@ const ENTRY_POINTS: &[(&str, &str, Rule)] = &[
     // Someone else's card is a people change, through `run_account_action`; one's own is
     // the session's own content.
     ("kernel/cards.rs", "save", Exempt(CONTENT)),
+    // A card's translation is written and deleted by the same rules as the card.
+    ("kernel/cards.rs", "save_translation", Exempt(CONTENT)),
+    ("kernel/cards.rs", "delete_translation", Exempt(CONTENT)),
     // Configuration transfer.
     (
         "kernel/config_transfer.rs",
@@ -405,6 +408,11 @@ const ENTRY_POINTS: &[(&str, &str, Rule)] = &[
     ("kernel/paths/changes.rs", "create_menu", Exempt(CONTENT)),
     ("kernel/paths/changes.rs", "save_menu", Exempt(CONTENT)),
     ("kernel/paths/changes.rs", "delete_menu", Exempt(CONTENT)),
+    (
+        "kernel/paths/changes.rs",
+        "check_new_targets",
+        Exempt(CHECK),
+    ),
     (
         "kernel/paths/changes.rs",
         "enqueue_regenerate",

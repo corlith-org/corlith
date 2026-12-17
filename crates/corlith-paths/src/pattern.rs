@@ -23,7 +23,7 @@ pub const MAX_TOKENS: usize = 32;
 pub enum Token {
     /// The item's title.
     Title,
-    /// The machine name of its content type (subtype).
+    /// The identifier of its content type (subtype).
     Type,
     /// The label of its content type.
     TypeLabel,
@@ -36,12 +36,18 @@ pub enum Token {
     CreatedDay,
     /// The site's name.
     Site,
+    /// The titles of a term's parents, top first, each as one segment of an alias (nothing
+    /// for content items): only the parents a visitor who is not signed in may view, through
+    /// a `parent` field such a visitor may see.
+    Parents,
+    /// The language of the version the value comes from (its code).
+    Language,
 }
 
 impl Token {
     /// Every token, as written in a pattern (the admin lists them with
     /// [`description`](Self::description)).
-    pub const ALL: [(Token, &'static str); 9] = [
+    pub const ALL: [(Token, &'static str); 11] = [
         (Token::Title, "title"),
         (Token::Type, "type"),
         (Token::TypeLabel, "type_label"),
@@ -51,6 +57,8 @@ impl Token {
         (Token::CreatedMonth, "created_month"),
         (Token::CreatedDay, "created_day"),
         (Token::Site, "site"),
+        (Token::Parents, "parents"),
+        (Token::Language, "language"),
     ];
 
     /// What the token stands for.
@@ -65,6 +73,8 @@ impl Token {
             Self::CreatedMonth => msg!("paths-token-created-month"),
             Self::CreatedDay => msg!("paths-token-created-day"),
             Self::Site => msg!("paths-token-site"),
+            Self::Parents => msg!("paths-token-parents"),
+            Self::Language => msg!("paths-token-language"),
         }
     }
 
@@ -149,6 +159,10 @@ pub struct TokenValues {
     pub id: String,
     pub created: DateTime<Utc>,
     pub site: String,
+    /// A term's parents' titles, top first (empty for anything else).
+    pub parents: Vec<String>,
+    /// The version's language code.
+    pub language: String,
 }
 
 impl TokenValues {
@@ -163,6 +177,8 @@ impl TokenValues {
             Token::CreatedMonth => self.created.format("%m").to_string(),
             Token::CreatedDay => self.created.format("%d").to_string(),
             Token::Site => self.site.clone(),
+            Token::Parents => self.parents.join("/"),
+            Token::Language => self.language.clone(),
         }
     }
 }
@@ -244,11 +260,18 @@ impl Pattern {
 
     /// The pattern filled with `values`, each value passed through `value` first (an alias
     /// pattern cleans each value as one segment, so a `/` in a title cannot add a segment).
+    /// `{parents}` is each parent's title passed through `value` on its own, joined by `/`:
+    /// one segment per parent, however a title is spelled.
     pub fn render(&self, values: &TokenValues, value: impl Fn(&str) -> String) -> String {
         let mut out = String::new();
         for part in &self.parts {
             match part {
                 Part::Text(text) => out.push_str(text),
+                Part::Token(Token::Parents) => {
+                    let parents: Vec<String> =
+                        values.parents.iter().map(|title| value(title)).collect();
+                    out.push_str(&parents.join("/"));
+                }
                 Part::Token(token) => out.push_str(&value(&values.get(*token))),
             }
         }
@@ -289,7 +312,22 @@ mod tests {
                 .expect("date")
                 .with_timezone(&Utc),
             site: "Corlith".into(),
+            parents: vec!["Top / level".into(), "Middle".into()],
+            language: "fr".into(),
         }
+    }
+
+    #[test]
+    fn parents_are_one_segment_each() {
+        let pattern = Pattern::parse("{language}/{parents}/{title}").expect("valid");
+        let slug = |text: &str| text.replace('/', "-").replace(' ', "");
+        assert_eq!(
+            pattern.render(&values(), slug),
+            "fr/Top-level/Middle/Hello{id}World"
+        );
+        let mut flat = values();
+        flat.parents.clear();
+        assert_eq!(pattern.render(&flat, slug), "fr//Hello{id}World");
     }
 
     #[test]

@@ -11,11 +11,11 @@ use corlith_cache::{
     DatabaseBackend, Entry, ManualClock, MemoryBackend, MemoryLimits, SCHEMA, SetOptions, Stamp,
     Tag, invalidation,
 };
-use corlith_core::{Error, HookBus, MachineName, Result};
+use corlith_core::{Error, HookBus, Identifier, Result};
 use corlith_db::Db;
 
-fn name(value: &str) -> MachineName {
-    MachineName::new(value).expect("valid")
+fn name(value: &str) -> Identifier {
+    Identifier::new(value).expect("valid")
 }
 
 fn tag(value: &str) -> Tag {
@@ -182,12 +182,12 @@ fn t18_credential_varying_output_is_never_public() {
         assert!(metadata.is_private(), "{context}");
     }
     // Fourth review F10d: a language or theme is public only when its source is the URL
-    // (`langcode@url`); a bare `langcode` or `theme` (source undeclared) is private, see
+    // (`language@url`); a bare `language` or `theme` (source undeclared) is private, see
     // `review4::f10d_language_and_theme_of_unknown_source_are_private`.
     for context in [
         "url",
         "url.query",
-        "langcode@url",
+        "language@url",
         "theme@url",
         "header:accept-language",
     ] {

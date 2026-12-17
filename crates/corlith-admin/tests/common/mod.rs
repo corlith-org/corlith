@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 use axum::http::{Method, StatusCode};
 use corlith_admin::AdminModule;
 use corlith_auth::{NewRole, NewUser, User};
-use corlith_core::MachineName;
+use corlith_core::Identifier;
 use corlith_db::Db;
 use corlith_entity::{Entity, EntityData, NewEntity, RevisionMeta};
 use corlith_http::inertia::Page;
@@ -17,8 +17,8 @@ use serde_json::{Value, json};
 
 pub const PASSWORD: &str = "correct horse battery staple";
 
-pub fn name(value: &str) -> MachineName {
-    MachineName::new(value).expect("machine name")
+pub fn name(value: &str) -> Identifier {
+    Identifier::new(value).expect("identifier")
 }
 
 /// The app with the admin module, built through `AppBuilder::testing`.
@@ -284,7 +284,7 @@ pub const ENTITY_KEYS: [&str; 11] = [
     "revision_id",
     "created_at",
     "fields",
-    "langcode",
+    "language",
 ];
 pub const SUBTYPE_KEYS: [&str; 5] = ["entity_type", "name", "label", "description", "fields"];
 pub const FIELD_KEYS: [&str; 8] = [

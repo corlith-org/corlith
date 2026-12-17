@@ -71,14 +71,14 @@ async function postFile(page: Page, name: string, mimeType: string, buffer: Buff
 async function createImageSubtype(page: Page, label: string): Promise<string> {
   await page.goto("/admin/structure/content/new");
   await page.locator("#label").fill(label);
-  const machineName = await page.locator("#name").inputValue();
+  const key = await page.locator("#name").inputValue();
   await page.getByRole("button", { name: "Add field" }).click();
   await page.locator("#def-0-label").fill("Photo");
   await page.locator("#def-0-type").selectOption("image");
   await expect(page.getByRole("checkbox", { name: "Alternative text is required" })).toBeChecked();
   await page.getByRole("button", { name: "Save subtype" }).click();
   await expect(page.getByRole("link", { name: label, exact: true })).toBeVisible();
-  return machineName;
+  return key;
 }
 
 async function createRole(page: Page, label: string): Promise<void> {

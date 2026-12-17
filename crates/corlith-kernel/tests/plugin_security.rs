@@ -5,7 +5,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-use corlith_core::MachineName;
+use corlith_core::Identifier;
 use corlith_db::Db;
 use corlith_entity::KvLimits;
 use corlith_kernel::{App, AppBuilder};
@@ -23,8 +23,8 @@ fn hello() -> Vec<u8> {
         .expect("archive")
 }
 
-fn id(name: &str) -> MachineName {
-    MachineName::new(name).expect("id")
+fn id(name: &str) -> Identifier {
+    Identifier::new(name).expect("id")
 }
 
 async fn app_with(db: Db, configure: impl FnOnce(AppBuilder) -> AppBuilder) -> App {
@@ -308,7 +308,7 @@ async fn a_dropped_app_releases_its_hook_bus_and_kernel_handlers_fail_closed(db:
         "context": { "user_id": null, "permissions": [] },
     });
     let refused = hooks
-        .try_filter(corlith_entity::EntityHook::Predelete.name(), delete)
+        .try_filter(corlith_entity::EntityHook::BeforeDelete.name(), delete)
         .await
         .expect_err("a delete is refused once entity access is gone");
     assert!(
@@ -333,8 +333,8 @@ async fn a_closed_bus_denies_access_decisions(db: Db) {
     let ctx = app.context();
     let access = ctx.entity_access.clone();
     let hooks = Arc::clone(&ctx.hooks);
-    let content = corlith_core::MachineName::new("content").expect("name");
-    let article = corlith_core::MachineName::new("article").expect("name");
+    let content = corlith_core::Identifier::new("content").expect("name");
+    let article = corlith_core::Identifier::new("article").expect("name");
     let editor = corlith_auth::Principal {
         user: Some(corlith_auth::UserSummary {
             id: uuid::Uuid::now_v7(),
@@ -385,8 +385,8 @@ async fn access_hooks_are_not_told_who_is_asking(db: Db) {
             }
         }),
     );
-    let content = MachineName::new("content").expect("name");
-    let article = MachineName::new("article").expect("name");
+    let content = Identifier::new("content").expect("name");
+    let article = Identifier::new("article").expect("name");
     let editor = corlith_auth::Principal {
         user: Some(corlith_auth::UserSummary {
             id: uuid::Uuid::now_v7(),

@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 
 use axum::response::Response;
-use corlith_core::{Error, MachineName, Result, Text, msg};
+use corlith_core::{Error, Identifier, Result, Text, msg};
 use corlith_entity::Subtype;
 use corlith_http::session::{self, Flash, Session};
 use corlith_http::{HttpError, Inertia};
@@ -27,13 +27,13 @@ pub fn parse_id(id: &str) -> Result<Uuid> {
     Uuid::parse_str(id).map_err(|_| Error::not_found("page"))
 }
 
-/// A path machine name; anything invalid is simply not found.
-pub fn parse_name(name: &str) -> Result<MachineName> {
-    MachineName::new(name).map_err(|_| Error::not_found("page"))
+/// A path identifier; anything invalid is simply not found.
+pub fn parse_name(name: &str) -> Result<Identifier> {
+    Identifier::new(name).map_err(|_| Error::not_found("page"))
 }
 
 /// A registered entity type named in the path.
-pub fn entity_type(ctx: &AppContext, name: &str) -> Result<MachineName> {
+pub fn entity_type(ctx: &AppContext, name: &str) -> Result<Identifier> {
     let name = parse_name(name)?;
     ctx.entity_types
         .get(name.as_str())
@@ -42,7 +42,7 @@ pub fn entity_type(ctx: &AppContext, name: &str) -> Result<MachineName> {
 }
 
 /// An existing subtype named in the path.
-pub async fn subtype(ctx: &AppContext, entity_type: &MachineName, name: &str) -> Result<Subtype> {
+pub async fn subtype(ctx: &AppContext, entity_type: &Identifier, name: &str) -> Result<Subtype> {
     ctx.subtypes.get(entity_type, &parse_name(name)?).await
 }
 

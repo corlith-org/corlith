@@ -156,15 +156,15 @@ impl FileServer {
     pub async fn serve_derivative(
         &self,
         derivatives: &Derivatives,
-        style: &str,
+        rendition: &str,
         id: Uuid,
         method: &Method,
         headers: &HeaderMap,
         query: Option<&str>,
     ) -> Result<Response<Body>> {
         let signature = Signature::from_query(query.unwrap_or_default())?;
-        let (file, derivative) = derivatives.resolve(style, id, &signature).await?;
-        self.send_derivative(&file, &derivative, style, method, headers)
+        let (file, derivative) = derivatives.resolve(rendition, id, &signature).await?;
+        self.send_derivative(&file, &derivative, rendition, method, headers)
             .await
     }
 
@@ -172,7 +172,7 @@ impl FileServer {
         &self,
         file: &FileRecord,
         derivative: &DerivativeRecord,
-        style: &str,
+        rendition: &str,
         method: &Method,
         headers: &HeaderMap,
     ) -> Result<Response<Body>> {
@@ -190,7 +190,7 @@ impl FileServer {
             key: &derivative.storage_key,
             mime: &derivative.mime,
             size: derivative.size,
-            etag: format!("\"{}-{style}-{}\"", file.sha256, derivative.size),
+            etag: format!("\"{}-{rendition}-{}\"", file.sha256, derivative.size),
             last_modified: derivative.created_at.as_datetime(),
             filename: format!("{stem}.{extension}"),
             private: file.visibility == Visibility::Private,

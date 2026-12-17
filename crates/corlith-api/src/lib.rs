@@ -13,8 +13,9 @@
 //! * [`body`]: strict JSON request bodies (size checked by the caller, nesting depth bounded
 //!   before parsing, unknown members refused).
 //! * [`query`]: list parameters (`limit`, `cursor`, `order`, `select`, `expand`,
-//!   `where.<field>.<op>`), bounded and typed against the content type's fields, turned into
-//!   an [`corlith_entity::EntityQuery`]; [`cursor`]: opaque page cursors bound to the query.
+//!   `where.<field>.<op>`, and [`LANGUAGE_PARAM`] on every operation), bounded and typed
+//!   against the content type's fields, turned into an [`corlith_entity::EntityQuery`];
+//!   [`cursor`]: opaque page cursors bound to the query (its language included).
 //! * [`shape`]: what items, content types, revisions, users and tokens look like.
 //! * [`token`]: API token text, its keyed digest and the narrowing of a token's owner to the
 //!   token's scope ([`token::effective_principal`]).
@@ -43,3 +44,8 @@ pub const PREFIX: &str = "/api";
 pub const BASE: &str = "/api/v1";
 /// The version named in the OpenAPI document.
 pub const VERSION: &str = "1.0.0";
+/// The query parameter every operation takes to choose the request's language (a configured,
+/// enabled language's code). The kernel resolves it, with `Accept-Language`, before the
+/// operation runs and hands every operation exactly one `language` pair holding the language
+/// it resolved, so each list cursor is bound to the language it was made in.
+pub const LANGUAGE_PARAM: &str = "language";

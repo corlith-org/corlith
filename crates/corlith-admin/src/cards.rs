@@ -8,10 +8,16 @@
 //! someone else's with `user.administer`, the takeover rule and the step-up). The form never
 //! shows or takes the account's sign-in details: those are the person form's, through the
 //! authority gate.
+//!
+//! **Languages.** Once a card is saved, the form switches between its language and the site's
+//! others (`?language=<code>`): in another language it edits the card's translation there —
+//! its display name and per-language fields only (`cards::save_translation`, the same rules),
+//! and removes it (`DELETE`, `cards::delete_translation`).
 
 use axum::extract::{Path, Query, State};
 use axum::response::Response;
 use corlith_core::{Error, msg};
+use corlith_entity::Entity;
 use corlith_http::session::Session;
 use corlith_http::{HttpError, Inertia, Props};
 use corlith_kernel::cards::{self, Audience, CardSettings, Consent, Pages};
@@ -38,6 +44,99 @@ fn person_path(account: Uuid) -> String {
     format!("/admin/people/{}/card", account.hyphenated())
 }
 
+/// `path` for the card's translation into `code` (`None`: the card itself).
+fn in_language(path: &str, code: Option<&str>) -> String {
+    match code {
+        Some(code) => format!("{path}?language={code}"),
+        None => path.to_owned(),
+    }
+}
+
+/// The language the form edits: the card's translation into `?language=` when it names another
+/// language of the site and the card exists (anything else that names a language is not
+/// found); `None` for the card itself.
+async fn translating(
+    ctx: &AppContext,
+    card: Option<&Entity>,
+    params: &Params,
+) -> Result<Option<String>, HttpError> {
+    let Some(code) = params.get("language").filter(|code| !code.is_empty()) else {
+        return Ok(None);
+    };
+    let settings = ctx.languages.settings().await?;
+    let own = card.map_or_else(
+        || settings.default.clone(),
+        |card| cards::card_language(card, &settings),
+    );
+    if *code == own {
+        return Ok(None);
+    }
+    match card {
+        Some(_) if settings.language(code).is_some() => Ok(Some(code.clone())),
+        _ => Err(Error::not_found("page").into()),
+    }
+}
+
+/// The card's translation into `code` as the form starts from it: the stored one, or a new one
+/// holding the card's name and per-language values (as the principal may see them).
+async fn translation_draft(
+    ctx: &AppContext,
+    principal: &Principal,
+    card: &Entity,
+    code: &str,
+) -> corlith_core::Result<(Entity, bool)> {
+    if let Some(stored) = cards::translation_in(ctx, card, code).await? {
+        return Ok((stored, true));
+    }
+    let subtype = cards::subtype(ctx).await?;
+    let mut draft = ctx
+        .display
+        .restrict(principal, card, card, &subtype)
+        .await?;
+    draft
+        .fields
+        .retain(|name, _| subtype.field(name).is_some_and(|field| field.per_language));
+    draft.translation_of = Some(card.id);
+    draft.language = code.to_owned();
+    draft.status = false;
+    Ok((draft, false))
+}
+
+/// The language switcher of a saved card: its own language, then the site's others, each with
+/// whether the card has a translation there.
+async fn languages_prop(
+    ctx: &AppContext,
+    card: Option<&Entity>,
+    current: Option<&str>,
+) -> Result<Value, HttpError> {
+    let Some(card) = card else {
+        return Ok(json!([]));
+    };
+    let settings = ctx.languages.settings().await?;
+    if settings.languages.len() < 2 {
+        return Ok(json!([]));
+    }
+    let own = cards::card_language(card, &settings);
+    let translated: Vec<String> = cards::translations(ctx, card)
+        .await?
+        .into_iter()
+        .map(|translation| translation.language)
+        .collect();
+    let mut out = Vec::new();
+    for language in &settings.languages {
+        let original = language.code == own;
+        out.push(json!({
+            "code": language.code,
+            "name": language.name,
+            "dir": language.direction.as_str(),
+            "original": original,
+            "translated": original || translated.contains(&language.code),
+            "current": current.map_or(original, |code| code == language.code),
+        }));
+    }
+    Ok(Value::Array(out))
+}
+
 // ---------------------------------------------------------------------------------------
 // The form
 // ---------------------------------------------------------------------------------------
@@ -59,22 +158,34 @@ async fn form(
     let subtype = cards::subtype(ctx).await?;
     let card = cards::card_with_consent(ctx, account.id).await?;
     let stored = card.as_ref().map(|(card, _)| card);
+    let code = translating(ctx, stored, params).await?;
     let settings = cards::settings(ctx).await?;
     let form_name = if own {
         corlith_display::DEFAULT_FORM.to_owned()
     } else {
         requested_form(params)
     };
-    let entry_form = entry_form_prop(ctx, principal, &subtype, stored, &form_name).await?;
+    // In another language: the card's translation there, whose form offers its per-language
+    // fields only.
+    let draft = match (&code, stored) {
+        (Some(code), Some(card)) => Some(translation_draft(ctx, principal, card, code).await?),
+        _ => None,
+    };
+    let edited = match &draft {
+        Some((translation, _)) => Some(translation),
+        None => stored,
+    };
+    let entry_form = entry_form_prop(ctx, principal, &subtype, edited, &form_name).await?;
     let offered = Consent::offered(&settings, &subtype);
     let behind = card
         .as_ref()
         .is_some_and(|(_, consent)| consent.behind(&settings, &subtype));
     let (entity, media, public) = match &card {
         Some((stored, consent)) => {
+            let shown = edited.unwrap_or(stored);
             let entity = ctx
                 .display
-                .restrict(principal, stored, stored, &subtype)
+                .restrict(principal, shown, shown, &subtype)
                 .await?;
             let media = ctx.media.page_media(&subtype, &entity.fields).await?;
             let user = ctx.users.get(account.id).await?;
@@ -86,6 +197,24 @@ async fn form(
             )
         }
         None => (None, Map::new(), None),
+    };
+    let base = if own {
+        OWN.to_owned()
+    } else {
+        person_path(account.id)
+    };
+    let language = match &code {
+        Some(code) => {
+            let languages = ctx.languages.settings().await?;
+            let language = languages.language(code);
+            json!({
+                "code": code,
+                "name": language.map_or_else(|| code.clone(), |language| language.name.clone()),
+                "dir": language.map_or("ltr", |language| language.direction.as_str()),
+                "saved": draft.as_ref().is_some_and(|(_, saved)| *saved),
+            })
+        }
+        None => Value::Null,
     };
     let audiences: Map<String, Value> = subtype
         .fields
@@ -103,13 +232,12 @@ async fn form(
             json!({ "id": account.id, "username": account.username }),
         )
         .value("own", own)
+        .value("action", in_language(&base, code.as_deref()))
+        .value("base", base.clone())
+        .value("translation", language)
         .value(
-            "action",
-            if own {
-                OWN.to_owned()
-            } else {
-                person_path(account.id)
-            },
+            "languages",
+            languages_prop(ctx, stored, code.as_deref()).await?,
         )
         .value(
             "subtype",
@@ -136,7 +264,7 @@ async fn form(
         )
         .value(
             "can_publish",
-            own && principal.can(cards::CARDS_PUBLISH_OWN),
+            own && code.is_none() && principal.can(cards::CARDS_PUBLISH_OWN),
         )
         .value("public_url", public);
     inertia.render("Admin/People/Card", props).await
@@ -149,16 +277,29 @@ struct AgreedInput {
     agreed: Option<Consent>,
 }
 
-/// Save the submitted card of `account` and go back to `to`.
+/// How a card form is answered: through the page and the session, back to the form's address
+/// (`to`, in the card's own language).
+struct Reply<'a> {
+    inertia: &'a Inertia,
+    session: &'a Session,
+    to: &'a str,
+}
+
+/// Save the submitted card of `account` (or its translation, `?language=`) and go back to the
+/// form (in the same language).
 async fn save(
     ctx: &AppContext,
     principal: &Principal,
     account: Uuid,
-    inertia: &Inertia,
-    session: &Session,
+    reply: &Reply<'_>,
     input: Input,
-    to: &str,
+    params: &Params,
 ) -> Result<Response, HttpError> {
+    let stored = cards::card_of(ctx, account).await?;
+    if let Some(code) = translating(ctx, stored.as_ref(), params).await? {
+        let card = stored.ok_or_else(|| Error::not_found("page"))?;
+        return save_translation(ctx, principal, account, reply, input, &card, &code).await;
+    }
     let own = principal.user_id() == Some(account);
     let agreed = if own {
         input.parse::<AgreedInput>()?.agreed
@@ -173,7 +314,6 @@ async fn save(
     };
     let (mut edit, revision) = input.edit();
     let subtype = cards::subtype(ctx).await?;
-    let stored = cards::card_of(ctx, account).await?;
     edit.fields = offered_fields(
         ctx,
         principal,
@@ -207,10 +347,99 @@ async fn save(
         other => entity_errors(other),
     })?;
     done(
-        inertia,
-        session,
+        reply.inertia,
+        reply.session,
         msg!("admin-cards-saved", name = saved.title),
-        to,
+        reply.to,
+    )
+    .await
+}
+
+/// Save the submitted translation of `account`'s `card` into `code`.
+async fn save_translation(
+    ctx: &AppContext,
+    principal: &Principal,
+    account: Uuid,
+    reply: &Reply<'_>,
+    input: Input,
+    card: &Entity,
+    code: &str,
+) -> Result<Response, HttpError> {
+    let input: EntityInput = input.parse()?;
+    let form_name = if principal.user_id() == Some(account) {
+        corlith_display::DEFAULT_FORM.to_owned()
+    } else {
+        input.form_name()
+    };
+    let (mut edit, revision) = input.edit();
+    let subtype = cards::subtype(ctx).await?;
+    let (draft, saved) = translation_draft(ctx, principal, card, code).await?;
+    // Held to the translation's form: its per-language fields only.
+    edit.fields = offered_fields(
+        ctx,
+        principal,
+        &subtype,
+        Some(&Entity {
+            fields: if saved {
+                draft.fields.clone()
+            } else {
+                Map::new()
+            },
+            ..draft
+        }),
+        &form_name,
+        std::mem::take(&mut edit.fields),
+    )
+    .await
+    .map_err(entity_errors)?;
+    let revision = match revision.as_deref().map(str::trim) {
+        None | Some("") => None,
+        Some(revision) => Some(
+            Uuid::parse_str(revision)
+                .map_err(|_| Error::invalid("revision_id", msg!("admin-not-a-revision-id")))?,
+        ),
+    };
+    let written = cards::save_translation(
+        ctx,
+        principal,
+        &principal.actor(),
+        account,
+        code,
+        revision,
+        edit,
+    )
+    .await
+    .map_err(|error| match error {
+        Error::Conflict(_) if saved => Error::invalid("revision_id", stale()),
+        other => entity_errors(other),
+    })?;
+    done(
+        reply.inertia,
+        reply.session,
+        msg!("admin-cards-saved", name = written.title),
+        &in_language(reply.to, Some(code)),
+    )
+    .await
+}
+
+/// Remove the translation of `account`'s card named by `?language=`, then the card's form.
+async fn delete_translation(
+    ctx: &AppContext,
+    principal: &Principal,
+    account: Uuid,
+    reply: &Reply<'_>,
+    params: &Params,
+) -> Result<Response, HttpError> {
+    let stored = cards::card_of(ctx, account).await?;
+    let code = translating(ctx, stored.as_ref(), params)
+        .await?
+        .ok_or_else(|| Error::not_found("page"))?;
+    cards::delete_translation(ctx, principal, &principal.actor(), account, &code).await?;
+    done(
+        reply.inertia,
+        reply.session,
+        msg!("admin-cards-translation-removed"),
+        reply.to,
     )
     .await
 }
@@ -232,13 +461,37 @@ pub async fn own_form(
 pub async fn own_save(
     State(ctx): State<AppContext>,
     principal: Principal,
+    Query(params): Query<Params>,
     inertia: Inertia,
     session: Session,
     input: Input,
 ) -> Result<Response, HttpError> {
     let account = principal.user_id().ok_or(Error::Unauthenticated)?;
     principal.require(cards::CARDS_EDIT_OWN)?;
-    save(&ctx, &principal, account, &inertia, &session, input, OWN).await
+    let reply = Reply {
+        inertia: &inertia,
+        session: &session,
+        to: OWN,
+    };
+    save(&ctx, &principal, account, &reply, input, &params).await
+}
+
+/// Remove a translation of one's own card (`?language=`).
+pub async fn own_delete_translation(
+    State(ctx): State<AppContext>,
+    principal: Principal,
+    Query(params): Query<Params>,
+    inertia: Inertia,
+    session: Session,
+) -> Result<Response, HttpError> {
+    let account = principal.user_id().ok_or(Error::Unauthenticated)?;
+    principal.require(cards::CARDS_EDIT_OWN)?;
+    let reply = Reply {
+        inertia: &inertia,
+        session: &session,
+        to: OWN,
+    };
+    delete_translation(&ctx, &principal, account, &reply, &params).await
 }
 
 /// Someone's card, from the people pages (`user.administer`; the save adds the takeover rule
@@ -260,22 +513,40 @@ pub async fn person_save(
     State(ctx): State<AppContext>,
     principal: Principal,
     Path(id): Path<String>,
+    Query(params): Query<Params>,
     inertia: Inertia,
     session: Session,
     input: Input,
 ) -> Result<Response, HttpError> {
     admin(&principal, USER_ADMINISTER)?;
     let account = parse_id(&id)?;
-    save(
-        &ctx,
-        &principal,
-        account,
-        &inertia,
-        &session,
-        input,
-        &person_path(account),
-    )
-    .await
+    let to = person_path(account);
+    let reply = Reply {
+        inertia: &inertia,
+        session: &session,
+        to: &to,
+    };
+    save(&ctx, &principal, account, &reply, input, &params).await
+}
+
+/// Remove a translation of someone's card (`?language=`; the save's rules).
+pub async fn person_delete_translation(
+    State(ctx): State<AppContext>,
+    principal: Principal,
+    Path(id): Path<String>,
+    Query(params): Query<Params>,
+    inertia: Inertia,
+    session: Session,
+) -> Result<Response, HttpError> {
+    admin(&principal, USER_ADMINISTER)?;
+    let account = parse_id(&id)?;
+    let to = person_path(account);
+    let reply = Reply {
+        inertia: &inertia,
+        session: &session,
+        to: &to,
+    };
+    delete_translation(&ctx, &principal, account, &reply, &params).await
 }
 
 // ---------------------------------------------------------------------------------------

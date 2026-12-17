@@ -135,7 +135,7 @@ async fn x4_a_pending_sign_up_gets_no_roles(db: Db) {
         corlith_auth::NewRole {
             name: "editor".to_owned(),
             label: "Editor".to_owned(),
-            weight: 0,
+            position: 0,
             is_admin: false,
         },
     )

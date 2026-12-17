@@ -13,3 +13,7 @@ kernel-cards-throttled = Trop d’enregistrements de carte en peu de temps ; att
 kernel-cards-publish-own = Afficher publiquement sa propre carte de compte
 kernel-cards-publish-own-description = Activer sa propre carte de compte, pour que sa page et ses champs publics soient affichés tant que le site affiche les cartes.
 kernel-cards-publish-needed = Vous ne pouvez pas afficher votre carte publiquement sur ce site.
+kernel-cards-translation-needs-card = Enregistrez d’abord la carte elle-même avant de la traduire.
+kernel-cards-translation-language = n’est pas une autre langue de ce site
+kernel-cards-field-shared = est le même dans toutes les langues : modifiez-le sur la carte elle-même
+kernel-cards-translation-name-own = Seul le compte lui-même renomme sa carte, dans quelque langue que ce soit.

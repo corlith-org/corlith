@@ -19,12 +19,21 @@
 //!   start.
 //! * **Client addresses** passed to the mail crate come from the proxy-aware resolution of
 //!   [`crate::client`], never from a header the site does not control.
+//! * **The language of account mail** ([`MailLanguages`]): the account's own language choice
+//!   when the mail is about an account that made one (and the language is still enabled), else
+//!   the language of the request that caused it — recorded in the request job for mail composed
+//!   later (sign-up, password reset: `corlith_mail::AccountRequest::language`), checked against
+//!   the site's enabled languages when the job runs — else the site language. It changes only
+//!   the wording: never what is sent, to whom, or whether, so it is no way to learn whether an
+//!   address has an account (the request path is the same whatever it names).
 
 use std::net::IpAddr;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use corlith_auth::{AccountNotifier, RequestOutcome, SelfServiceConfig, SignUp, User, UserService};
+use corlith_auth::{
+    AccountNotice, AccountNotifier, RequestOutcome, SelfServiceConfig, SignUp, User, UserService,
+};
 use corlith_core::settings::{Registration, Settings};
 use corlith_core::{Error, Message, Result, Text};
 use corlith_jobs::{Grants, Jobs, Producer};
@@ -158,6 +167,7 @@ pub struct MailService {
     password_reset: bool,
     links: AccountLinks,
     site_name: String,
+    languages: MailLanguages,
 }
 
 impl std::fmt::Debug for MailService {
@@ -171,6 +181,61 @@ impl std::fmt::Debug for MailService {
     }
 }
 
+/// Chooses the language account mail is written in (see the module documentation).
+#[derive(Clone)]
+pub(crate) struct MailLanguages {
+    pub languages: crate::language::LanguageService,
+    pub interface: crate::language::interface::InterfaceService,
+    pub kv: corlith_entity::KvStore,
+}
+
+impl MailLanguages {
+    /// The messages of mail about `account` caused by a request in `requested`: the account's
+    /// own choice, else `requested`, else the site language — each only while it is one of the
+    /// site's enabled languages (anything else is passed over).
+    pub(crate) async fn messages(
+        &self,
+        account: Option<uuid::Uuid>,
+        requested: Option<&str>,
+    ) -> corlith_i18n::Messages {
+        let settings = match self.languages.settings().await {
+            Ok(settings) => settings,
+            Err(error) => {
+                tracing::warn!(%error, "could not read the languages; mail is written in the site defaults");
+                crate::language::LanguageSettings::default()
+            }
+        };
+        let enabled = |code: &str| settings.enabled().find(|language| language.code == code);
+        let mut chosen = None;
+        if let Some(account) = account {
+            match crate::language::resolve::preference_in(&self.kv, account).await {
+                Ok(Some(code)) => chosen = enabled(&code),
+                Ok(None) => {}
+                Err(error) => tracing::warn!(%error, "could not read an account's language"),
+            }
+        }
+        let language = chosen
+            .or_else(|| requested.and_then(enabled))
+            .unwrap_or_else(|| settings.default_language());
+        self.interface
+            .messages(
+                &language.code,
+                language.direction == crate::language::Direction::Rtl,
+            )
+            .await
+    }
+}
+
+/// The account a notice is about (`None` for a kind this module does not know).
+fn notice_account(notice: &AccountNotice) -> Option<uuid::Uuid> {
+    match notice {
+        AccountNotice::VerifyEmail { user_id, .. }
+        | AccountNotice::AlreadyRegistered { user_id, .. }
+        | AccountNotice::PasswordReset { user_id, .. } => Some(*user_id),
+        _ => None,
+    }
+}
+
 /// What [`MailService::build`] needs besides the settings.
 pub(crate) struct MailWiring {
     pub jobs: Jobs,
@@ -180,6 +245,8 @@ pub(crate) struct MailWiring {
     pub governance: crate::governance::Governance,
     /// A transport supplied by the builder instead of `[mail]`'s.
     pub transport: Option<Arc<dyn Transport>>,
+    /// What account mail is written in.
+    pub languages: MailLanguages,
 }
 
 /// The account flows of the request jobs: through the authority gate, and only while the
@@ -188,6 +255,7 @@ struct GateFlows {
     governance: crate::governance::Governance,
     registration: bool,
     password_reset: bool,
+    languages: MailLanguages,
 }
 
 #[async_trait]
@@ -206,6 +274,18 @@ impl AccountFlows for GateFlows {
             return Ok(RequestOutcome::Accepted);
         }
         crate::governance::start_registration(&self.governance, sign_up).await
+    }
+
+    async fn messages(
+        &self,
+        requested: Option<&str>,
+        notice: &AccountNotice,
+    ) -> Option<corlith_i18n::Messages> {
+        Some(
+            self.languages
+                .messages(notice_account(notice), requested)
+                .await,
+        )
     }
 }
 
@@ -248,6 +328,7 @@ impl MailService {
             governance: wiring.governance,
             registration,
             password_reset,
+            languages: wiring.languages.clone(),
         });
         let requests = AccountRequests::new(
             mailer.clone(),
@@ -268,7 +349,16 @@ impl MailService {
             settings: mail,
             links,
             site_name: name,
+            languages: wiring.languages,
         })
+    }
+
+    /// The messages of mail to `user` now: its own language choice, else the language of the
+    /// request this task serves, else the site language ([`MailLanguages`]).
+    async fn messages_for(&self, user: &User) -> corlith_i18n::Messages {
+        self.languages
+            .messages(Some(user.id), corlith_i18n::current_language().as_deref())
+            .await
     }
 
     /// The mailer, for mail the site itself decides to send (`send`), and for mail a
@@ -334,7 +424,7 @@ impl MailService {
     /// never returned: the change has happened. With `client` the mail is charged to that
     /// client's admission (the request caused it), without it the site sends it itself.
     pub async fn password_changed(&self, user: &User, client: Option<&ClientKey>) {
-        self.notice(user, template::PASSWORD_CHANGED, json!({}), client)
+        self.notice(user, template::PASSWORD_CHANGED, || json!({}), client)
             .await;
     }
 
@@ -344,7 +434,7 @@ impl MailService {
         self.notice(
             user,
             template::TWO_STEP_CHANGED,
-            json!({ "change": Text::from(change).current() }),
+            move || json!({ "change": Text::from(change).current() }),
             client,
         )
         .await;
@@ -369,11 +459,13 @@ impl MailService {
             "code": code,
             "expires_at": expires_at,
         });
-        let email = self
-            .mailer
-            // Sensitive: the code is erased from the job once delivered, never kept in the
-            // queue or its backups (sixteenth review G22).
-            .compose(template::TWO_STEP_ENROLMENT, to, &context, true)?;
+        // Sensitive: the code is erased from the job once delivered, never kept in the queue or
+        // its backups (sixteenth review G22).
+        let email = corlith_i18n::within(self.messages_for(user).await, async {
+            self.mailer
+                .compose(template::TWO_STEP_ENROLMENT, to, &context, true)
+        })
+        .await?;
         Ok(match self.mailer.send_for(client, email).await? {
             Admitted::Queued(_) => true,
             Admitted::Throttled { .. } => {
@@ -389,13 +481,23 @@ impl MailService {
         Ok(user.is_active() && self.users.email_verified_at(user.id).await?.is_some())
     }
 
-    /// Send notice `name` to `user` (with `site_name` and `reset_link` besides `extra`); a
-    /// failure is logged, never returned.
-    async fn notice(&self, user: &User, name: &str, extra: Value, client: Option<&ClientKey>) {
+    /// Send notice `name` to `user` (with `site_name` and `reset_link` besides `extra`, made in
+    /// the mail's language); a failure is logged, never returned.
+    async fn notice(
+        &self,
+        user: &User,
+        name: &str,
+        extra: impl FnOnce() -> Value,
+        client: Option<&ClientKey>,
+    ) {
         if !self.configured {
             return;
         }
-        if let Err(error) = self.send_notice(user, name, extra, client).await {
+        let sent = corlith_i18n::within(self.messages_for(user).await, async {
+            self.send_notice(user, name, extra(), client).await
+        })
+        .await;
+        if let Err(error) = sent {
             tracing::warn!(%error, template = name, "could not queue an account notice");
         }
     }

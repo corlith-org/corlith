@@ -8,12 +8,12 @@ use corlith_db::schema::{
 
 use crate::PROVIDER;
 
-/// Longest machine name (entity type, subtype, field, namespace).
+/// Longest identifier (entity type, subtype, field, namespace).
 const NAME: Type = Type::Text { max: Some(64) };
 
 const CONFIG: Table = Table::new("config")
     .columns(&[
-        // Dotted machine names: `subtype.<type>.<subtype>` is at most 136 characters.
+        // Dotted identifiers: `subtype.<type>.<subtype>` is at most 136 characters.
         Column::new("name", Type::Text { max: Some(255) }),
         Column::new("data", Type::Json),
         Column::new("updated_at", Type::Timestamp),
@@ -51,7 +51,7 @@ const ENTITIES: Table = Table::new("entities")
         Column::new("status", Type::Bool).default(ColumnDefault::Bool(false)),
         // Users live in corlith-auth; no foreign key so this crate stays independent of it.
         Column::new("owner_id", Type::Uuid).nullable(),
-        Column::new("langcode", Type::Text { max: Some(12) }).default(ColumnDefault::Text("und")),
+        Column::new("language", Type::Text { max: Some(12) }).default(ColumnDefault::Text("und")),
         Column::new("fields", Type::Json).default(ColumnDefault::Json("{}")),
         // `fields` with every string value folded in Rust, for case-insensitive search.
         Column::new("fields_search", Type::Json).default(ColumnDefault::Json("{}")),
@@ -188,7 +188,7 @@ pub const SCHEMA: &[Migration] = &[
                 Index::new(
                     "entities_translation",
                     "entities",
-                    &["translation_of", "langcode"],
+                    &["translation_of", "language"],
                 )
                 .unique(),
             ),
@@ -249,7 +249,7 @@ pub const SCHEMA: &[Migration] = &[
     ),
 ];
 
-/// A stage label: a machine name.
+/// A stage label: an identifier.
 const STAGE: Type = Type::Text { max: Some(64) };
 
 #[cfg(test)]

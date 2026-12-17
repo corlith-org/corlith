@@ -6,7 +6,7 @@
 
 use std::collections::BTreeSet;
 
-use corlith_core::{MachineName, Text, msg};
+use corlith_core::{Identifier, Text, msg};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -210,12 +210,12 @@ impl Default for ListOptions {
     }
 }
 
-/// `code`: the language names an author may give (empty: any machine name).
+/// `code`: the language names an author may give (empty: any identifier).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CodeOptions {
     #[serde(default)]
-    pub languages: BTreeSet<MachineName>,
+    pub languages: BTreeSet<Identifier>,
 }
 
 /// `columns`: most columns side by side (2 to 4).
@@ -273,12 +273,12 @@ impl Default for TableOptions {
 #[serde(deny_unknown_fields)]
 pub struct EmbedOptions {
     #[serde(default = "EmbedOptions::default_types")]
-    pub types: BTreeSet<MachineName>,
+    pub types: BTreeSet<Identifier>,
 }
 
 impl EmbedOptions {
-    fn default_types() -> BTreeSet<MachineName> {
-        MachineName::new("content").into_iter().collect()
+    fn default_types() -> BTreeSet<Identifier> {
+        Identifier::new("content").into_iter().collect()
     }
 }
 
@@ -301,7 +301,7 @@ mod tests {
         let kinds = PartKinds;
         assert_eq!(kinds.all().len(), 12);
         for kind in kinds.all() {
-            assert!(MachineName::new(kind.name).is_ok());
+            assert!(Identifier::new(kind.name).is_ok());
             assert!(
                 kinds.options(kind.name, &Value::Null).is_ok(),
                 "{}",

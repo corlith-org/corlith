@@ -5,17 +5,19 @@ import { CheckboxField, Field } from "./Field";
 import { Select, TextInput } from "./inputs";
 import { ReferencePicker } from "./ReferencePicker";
 
-/** What the user chooses for one link: the rest (id, weight, children) belongs to the tree. */
+/** What the user chooses for one link: the rest (id, position, children) belongs to the tree. */
 export type LinkDraft = Pick<MenuLinkInput, "title" | "target" | "enabled">;
 
 const KINDS = [
   { value: "item", label: messageId("admin-menus-kind-item") },
+  { value: "term", label: messageId("admin-menus-kind-term") },
   { value: "path", label: messageId("admin-menus-kind-path") },
   { value: "url", label: messageId("admin-menus-kind-url") },
 ];
 
 const EMPTY_TARGETS: Record<MenuLinkTarget["kind"], MenuLinkTarget> = {
   item: { kind: "item", id: "" },
+  term: { kind: "term", id: "" },
   path: { kind: "path", path: "" },
   url: { kind: "url", url: "" },
 };
@@ -24,6 +26,7 @@ const EMPTY_TARGETS: Record<MenuLinkTarget["kind"], MenuLinkTarget> = {
 export function hasTarget(target: MenuLinkTarget): boolean {
   switch (target.kind) {
     case "item":
+    case "term":
       return target.id !== "";
     case "path":
       return target.path.trim() !== "";
@@ -49,7 +52,7 @@ export function MenuLinkFields({ idPrefix, value, onChange, errors = [] }: MenuL
       <Field
         id={`${idPrefix}-title`}
         label={t("admin-menus-link-text")}
-        description={target.kind === "item" ? t("admin-menus-link-text-help") : undefined}
+        description={target.kind === "item" || target.kind === "term" ? t("admin-menus-link-text-help") : undefined}
         errors={errors}
       >
         {(control) => (
@@ -69,23 +72,23 @@ export function MenuLinkFields({ idPrefix, value, onChange, errors = [] }: MenuL
             value={target.kind}
             options={KINDS.map((kind) => ({ value: kind.value, label: t(kind.label) }))}
             onValueChange={(kind) => {
-              if (kind === "item" || kind === "path" || kind === "url") {
+              if (kind === "item" || kind === "term" || kind === "path" || kind === "url") {
                 onChange({ ...value, target: EMPTY_TARGETS[kind] });
               }
             }}
           />
         )}
       </Field>
-      {target.kind === "item" && (
-        <Field id={`${idPrefix}-item`} label={t("admin-menus-content-item")}>
+      {(target.kind === "item" || target.kind === "term") && (
+        <Field id={`${idPrefix}-${target.kind}`} label={t(target.kind === "item" ? "admin-menus-content-item" : "admin-menus-term")}>
           {(control) => (
             <ReferencePicker
-              targetType="content"
+              targetType={target.kind === "item" ? "content" : "term"}
               targetSubtypes={[]}
               value={target.id}
               control={control}
               onChange={(id) => {
-                onChange({ ...value, target: { kind: "item", id } });
+                onChange({ ...value, target: { kind: target.kind, id } });
               }}
             />
           )}

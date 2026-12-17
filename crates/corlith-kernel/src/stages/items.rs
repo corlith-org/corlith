@@ -33,7 +33,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use corlith_auth::Principal;
-use corlith_core::{Error, MachineName, Message, Result, Text, msg};
+use corlith_core::{Error, Identifier, Message, Result, Text, msg};
 use corlith_entity::{Entity, EntityData, EntityQuery, Restriction, Revision, RevisionMeta};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -90,7 +90,7 @@ impl MoveRequest {
 /// A stage as the admin and the web API show it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct StageView {
-    pub name: MachineName,
+    pub name: Identifier,
     pub label: String,
     pub live: bool,
 }
@@ -108,7 +108,7 @@ impl From<&Stage> for StageView {
 /// A move a principal may make on an item now.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct MoveView {
-    pub name: MachineName,
+    pub name: Identifier,
     pub label: String,
     pub to: StageView,
     pub version: Version,
@@ -127,7 +127,7 @@ pub struct PendingView {
 /// What a principal sees of an item's stage.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ItemStage {
-    pub set: MachineName,
+    pub set: Identifier,
     pub set_label: String,
     /// The current version's stage.
     pub stage: StageView,
@@ -164,11 +164,11 @@ pub struct HistoryEntry {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct QueueItem {
     pub id: Uuid,
-    pub subtype: MachineName,
+    pub subtype: Identifier,
     pub title: String,
-    pub langcode: String,
+    pub language: String,
     pub translation_of: Option<Uuid>,
-    pub set: MachineName,
+    pub set: Identifier,
     pub stage: StageView,
     /// The waiting version is the pending one (the item is published meanwhile).
     pub pending: bool,
@@ -773,7 +773,7 @@ impl EntityAccess {
                     title: String::new(),
                     status: false,
                     owner_id: principal.user_id(),
-                    langcode: new.data.langcode.clone(),
+                    language: new.data.language.clone(),
                     fields: serde_json::Map::new(),
                     revision_id: Uuid::nil(),
                     created_at: chrono::Utc::now(),
@@ -960,7 +960,7 @@ impl EntityAccess {
             if waiting.is_empty() || set.subtypes.is_empty() {
                 continue;
             }
-            let query = EntityQuery::new(MachineName::new(super::STAGED_TYPE)?)
+            let query = EntityQuery::new(Identifier::new(super::STAGED_TYPE)?)
                 .every_row()
                 .subtypes(set.subtypes.iter().cloned())
                 .restrict(Restriction::AnyOf(vec![
@@ -1006,7 +1006,7 @@ impl EntityAccess {
                     id: stored.id,
                     subtype: stored.subtype.clone(),
                     title,
-                    langcode: stored.langcode.clone(),
+                    language: stored.language.clone(),
                     translation_of: stored.translation_of,
                     set: set.name.clone(),
                     stage,
@@ -1123,7 +1123,7 @@ mod tests {
         }
         let mut stored: Entity = serde_json::from_value(json!({
             "id": Uuid::nil(), "entity_type": "content", "subtype": "report", "title": "Live",
-            "status": true, "owner_id": null, "langcode": "en", "fields": {},
+            "status": true, "owner_id": null, "language": "en", "fields": {},
             "revision_id": current, "created_at": chrono::Utc::now(),
             "updated_at": chrono::Utc::now(), "stage": "published",
         }))

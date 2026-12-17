@@ -8,7 +8,7 @@ import { expect, login, submit, test, unique } from "./support";
 
 const token = unique("x").slice(2);
 const setLabel = `Topics ${token}`;
-// Equal weights list by title, so the parent must sort first.
+// Equal positions list by title, so the parent must sort first.
 const parent = `Alpha parent ${token}`;
 const child = `Beta child ${token}`;
 

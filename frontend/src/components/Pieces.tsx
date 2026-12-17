@@ -59,7 +59,7 @@ function ContentView({ piece }: { piece: ContentPiece }) {
   const { language } = useShared();
   return (
     <Titled piece={piece} label={piece.item.title}>
-      <div className="piece-content" {...contentLanguageAttributes(piece.item.langcode, language)}>
+      <div className="piece-content" {...contentLanguageAttributes(piece.item.language, language)}>
         <RenderTreeView tree={piece.display} context={{ markup: piece.markup, media: piece.media, urls: piece.urls }} />
       </div>
     </Titled>

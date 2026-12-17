@@ -29,16 +29,16 @@
 //!
 //! | Hook (`entity.` + event) | Style | Payload → reply | Failure | When |
 //! |---|---|---|---|---|
-//! | `load` | filter chain | `{"entities": [E…], "originals": {translation id: E}}` (for each translation in the batch, the item it is a version of, as stored: a module keying on shared values or the item's id decides on it) → same; only the presentation (title, langcode and fields) of each entity is taken back — `id`, type, subtype, `status`, `owner_id`, revision and timestamps never change, so access decisions are unaffected (and should use `EntityService::get_raw`); adding, dropping or re-ordering entities discards the result | veto | after a read, once per scope per batch |
-//! | `presave` | filter chain | `E` + `original` (`E` or `null`) → `E`; a field whose values carry authority (`FieldType::load_may_rewrite` is `false`: formatted text, files, compositions) may only keep, reorder or drop items that were submitted or are stored — a new item is a validation error (the handler's value is not the saving principal's). The handler **may** change `title`, `status` (published) and `owner_id` (and the other fields) under the saving principal's save: no more than a plugin holding `entity:write` can do with its own host write, but a subscriber can publish or re-own what the principal saves (twelfth review C11) | veto | before the transaction |
-//! | `normalize_field` | filter chain | `{entity_type, subtype, field, field_type, settings, value}` → same with `value` changed; held to the same rule as `presave` | veto | before validation, per non-empty field |
+//! | `load` | filter chain | `{"entities": [E…], "originals": {translation id: E}}` (for each translation in the batch, the item it is a version of, as stored: a module keying on shared values or the item's id decides on it) → same; only the presentation (title, language and fields) of each entity is taken back — `id`, type, subtype, `status`, `owner_id`, revision and timestamps never change, so access decisions are unaffected (and should use `EntityService::get_raw`); adding, dropping or re-ordering entities discards the result | veto | after a read, once per scope per batch |
+//! | `before_save` | filter chain | `E` + `original` (`E` or `null`) → `E`; a field whose values carry authority (`FieldType::load_may_rewrite` is `false`: formatted text, files, compositions) may only keep, reorder or drop items that were submitted or are stored — a new item is a validation error (the handler's value is not the saving principal's). The handler **may** change `title`, `status` (published) and `owner_id` (and the other fields) under the saving principal's save: no more than a plugin holding `entity:write` can do with its own host write, but a subscriber can publish or re-own what the principal saves (twelfth review C11) | veto | before the transaction |
+//! | `normalize_field` | filter chain | `{entity_type, subtype, field, field_type, settings, value}` → same with `value` changed; held to the same rule as `before_save` | veto | before validation, per non-empty field |
 //! | `validate` | collect | `E` + `original` + `errors` (core errors), and `"draft": true` when an unsaved edit (a working copy, a live preview) is checked like a save (`EntityService::check_draft`: nothing is written; a handler should report only what makes the values unfit to hold or show, not that they are incomplete) → `{"errors": {key: [msg…]}}` (additions only) | veto | before the transaction; for a draft, before it is stored or shown |
 //! | `inserted` | notify | `E` | isolated | after commit (create) |
 //! | `updated` | notify | `E` + `original` | isolated | after commit (update, revert, `set_null`) |
 //! | `saved` | notify | `E` | isolated | after commit, after `inserted`/`updated` |
 //! | `revision_created` | notify | `E` + `revision` | isolated | after commit, after `saved` |
 //! | `revision_reverted` | notify | `E` + `revision` + `reverted_from` (the restored revision) | isolated | after commit, after `revision_created` |
-//! | `predelete` | veto check | `E` + `context` (the deleter's, from `EntityService::delete_with_context`; `null` otherwise) + `deleted_with` (the id of the entity whose deletion cascades to this one; `null` for that entity itself) (reply ignored) | veto | before the transaction, for every entity a delete removes, cascaded ones included |
+//! | `before_delete` | veto check | `E` + `context` (the deleter's, from `EntityService::delete_with_context`; `null` otherwise) + `deleted_with` (the id of the entity whose deletion cascades to this one; `null` for that entity itself) (reply ignored) | veto | before the transaction, for every entity a delete removes, cascaded ones included |
 //! | `deleted` | notify | `E` | isolated | after commit, per removed entity |
 //! | `restrict_query` | collect | `{entity_type, subtype, query, context}` → `{"restrictions": [Restriction…]}` | veto (fail closed) | before a query runs |
 //!
@@ -62,7 +62,7 @@
 
 use std::future::Future;
 
-use corlith_core::{Error, HookBus, MachineName, Result};
+use corlith_core::{Error, HookBus, Identifier, Result};
 use serde_json::Value;
 
 /// How deeply entity operations may nest through hook handlers.
@@ -93,7 +93,7 @@ pub(crate) async fn nested<T>(operation: impl Future<Output = Result<T>>) -> Res
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum EntityHook {
     Load,
-    Presave,
+    BeforeSave,
     /// Field value normalisation. Besides the three usual scopes it fires per field type
     /// ([`for_field_type`](Self::for_field_type)) and per field
     /// ([`for_field`](Self::for_field)), in the order: every entity, field type, entity
@@ -105,7 +105,7 @@ pub enum EntityHook {
     Saved,
     RevisionCreated,
     RevisionReverted,
-    Predelete,
+    BeforeDelete,
     Deleted,
     RestrictQuery,
 }
@@ -113,7 +113,7 @@ pub enum EntityHook {
 impl EntityHook {
     pub const ALL: [Self; 12] = [
         Self::Load,
-        Self::Presave,
+        Self::BeforeSave,
         Self::NormalizeField,
         Self::Validate,
         Self::Inserted,
@@ -121,7 +121,7 @@ impl EntityHook {
         Self::Saved,
         Self::RevisionCreated,
         Self::RevisionReverted,
-        Self::Predelete,
+        Self::BeforeDelete,
         Self::Deleted,
         Self::RestrictQuery,
     ];
@@ -130,7 +130,7 @@ impl EntityHook {
     pub const fn event(self) -> &'static str {
         match self {
             Self::Load => "load",
-            Self::Presave => "presave",
+            Self::BeforeSave => "before_save",
             Self::NormalizeField => "normalize_field",
             Self::Validate => "validate",
             Self::Inserted => "inserted",
@@ -138,7 +138,7 @@ impl EntityHook {
             Self::Saved => "saved",
             Self::RevisionCreated => "revision_created",
             Self::RevisionReverted => "revision_reverted",
-            Self::Predelete => "predelete",
+            Self::BeforeDelete => "before_delete",
             Self::Deleted => "deleted",
             Self::RestrictQuery => "restrict_query",
         }
@@ -148,7 +148,7 @@ impl EntityHook {
     pub const fn name(self) -> &'static str {
         match self {
             Self::Load => "entity.load",
-            Self::Presave => "entity.presave",
+            Self::BeforeSave => "entity.before_save",
             Self::NormalizeField => "entity.normalize_field",
             Self::Validate => "entity.validate",
             Self::Inserted => "entity.inserted",
@@ -156,7 +156,7 @@ impl EntityHook {
             Self::Saved => "entity.saved",
             Self::RevisionCreated => "entity.revision_created",
             Self::RevisionReverted => "entity.revision_reverted",
-            Self::Predelete => "entity.predelete",
+            Self::BeforeDelete => "entity.before_delete",
             Self::Deleted => "entity.deleted",
             Self::RestrictQuery => "entity.restrict_query",
         }
@@ -166,7 +166,7 @@ impl EntityHook {
     pub const fn vetoes(self) -> bool {
         matches!(
             self,
-            Self::Presave | Self::Validate | Self::Predelete | Self::RestrictQuery
+            Self::BeforeSave | Self::Validate | Self::BeforeDelete | Self::RestrictQuery
         )
     }
 
@@ -185,32 +185,32 @@ impl EntityHook {
     }
 
     /// e.g. `entity.content.saved`.
-    pub fn for_type(self, entity_type: &MachineName) -> String {
+    pub fn for_type(self, entity_type: &Identifier) -> String {
         format!("entity.{entity_type}.{}", self.event())
     }
 
     /// e.g. `entity.content.article.saved`.
-    pub fn for_subtype(self, entity_type: &MachineName, subtype: &MachineName) -> String {
+    pub fn for_subtype(self, entity_type: &Identifier, subtype: &Identifier) -> String {
         format!("entity.{entity_type}.{subtype}.{}", self.event())
     }
 
     /// e.g. `entity.content.article.body.normalize_field`.
     pub fn for_field(
         self,
-        entity_type: &MachineName,
-        subtype: &MachineName,
-        field: &MachineName,
+        entity_type: &Identifier,
+        subtype: &Identifier,
+        field: &Identifier,
     ) -> String {
         format!("entity.{entity_type}.{subtype}.{field}.{}", self.event())
     }
 
     /// e.g. `field_type.text.normalize_field`.
-    pub fn for_field_type(self, field_type: &MachineName) -> String {
+    pub fn for_field_type(self, field_type: &Identifier) -> String {
         format!("field_type.{field_type}.{}", self.event())
     }
 
     /// The three scoped names, broad to narrow.
-    pub fn scoped(self, entity_type: &MachineName, subtype: &MachineName) -> [String; 3] {
+    pub fn scoped(self, entity_type: &Identifier, subtype: &Identifier) -> [String; 3] {
         [
             self.name().to_owned(),
             self.for_type(entity_type),
@@ -251,16 +251,16 @@ impl SubtypeHook {
     }
 
     /// e.g. `subtype.content.created`.
-    pub fn for_type(self, entity_type: &MachineName) -> String {
+    pub fn for_type(self, entity_type: &Identifier) -> String {
         format!("subtype.{entity_type}.{}", self.event())
     }
 
     /// e.g. `subtype.content.article.created`.
-    pub fn for_subtype(self, entity_type: &MachineName, subtype: &MachineName) -> String {
+    pub fn for_subtype(self, entity_type: &Identifier, subtype: &Identifier) -> String {
         format!("subtype.{entity_type}.{subtype}.{}", self.event())
     }
 
-    pub fn scoped(self, entity_type: &MachineName, subtype: &MachineName) -> [String; 3] {
+    pub fn scoped(self, entity_type: &Identifier, subtype: &Identifier) -> [String; 3] {
         [
             self.name().to_owned(),
             self.for_type(entity_type),
@@ -298,16 +298,16 @@ impl FieldHook {
     }
 
     /// e.g. `field.content.created`.
-    pub fn for_type(self, entity_type: &MachineName) -> String {
+    pub fn for_type(self, entity_type: &Identifier) -> String {
         format!("field.{entity_type}.{}", self.event())
     }
 
     /// e.g. `field.content.article.created`.
-    pub fn for_subtype(self, entity_type: &MachineName, subtype: &MachineName) -> String {
+    pub fn for_subtype(self, entity_type: &Identifier, subtype: &Identifier) -> String {
         format!("field.{entity_type}.{subtype}.{}", self.event())
     }
 
-    pub fn scoped(self, entity_type: &MachineName, subtype: &MachineName) -> [String; 3] {
+    pub fn scoped(self, entity_type: &Identifier, subtype: &Identifier) -> [String; 3] {
         [
             self.name().to_owned(),
             self.for_type(entity_type),
@@ -365,8 +365,8 @@ mod tests {
 
     use super::*;
 
-    fn name(s: &str) -> MachineName {
-        MachineName::new(s).expect("valid")
+    fn name(s: &str) -> Identifier {
+        Identifier::new(s).expect("valid")
     }
 
     #[tokio::test]
@@ -432,7 +432,7 @@ mod tests {
             EntityHook::NormalizeField.for_field_type(&name("text")),
             "field_type.text.normalize_field"
         );
-        assert_eq!(crate::HOOK_PRESAVE, EntityHook::Presave.name());
+        assert_eq!(crate::HOOK_BEFORE_SAVE, EntityHook::BeforeSave.name());
         assert_eq!(crate::HOOK_SAVED, EntityHook::Saved.name());
         assert_eq!(crate::HOOK_DELETED, EntityHook::Deleted.name());
     }
@@ -446,7 +446,7 @@ mod tests {
             .collect();
         assert_eq!(
             vetoing,
-            ["presave", "validate", "predelete", "restrict_query"]
+            ["before_save", "validate", "before_delete", "restrict_query"]
         );
         let after: Vec<&str> = EntityHook::ALL
             .iter()

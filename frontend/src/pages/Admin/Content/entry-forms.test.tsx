@@ -34,7 +34,7 @@ function props(overrides: Partial<ContentFormProps> = {}): ContentFormProps {
         { ...offer.components[3]!, control: "term_select", input: "term_select" },
       ],
     },
-    terms: { topic: { set: "topics", tree: [{ id: "t1", title: "Rust", published: true, weight: 0, children: [] }], can_create: false } },
+    terms: { topic: { set: "topics", tree: [{ id: "t1", title: "Rust", published: true, position: 0, children: [] }], can_create: false } },
     text_formats: [],
     media: {},
     upload: uploadRules(),

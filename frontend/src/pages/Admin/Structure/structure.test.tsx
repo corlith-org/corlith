@@ -35,12 +35,12 @@ describe("Admin/Structure/Index", () => {
 });
 
 describe("Admin/Structure/Form", () => {
-  it("creates a subtype with fields, deriving machine names", async () => {
+  it("creates a subtype with fields, deriving keys", async () => {
     const visits = spyVisits();
     renderPage(StructureForm, { entity_type: "content", subtype: null, field_types: FIELD_TYPES });
     expect(document.title).toBe("Add Content subtype");
     await userEvent.type(screen.getByRole("textbox", { name: /^Name/ }), "Blog post");
-    expect(screen.getAllByRole("textbox", { name: /^Machine name/ })[0]!).toHaveValue("blog_post");
+    expect(screen.getAllByRole("textbox", { name: /^Key/ })[0]!).toHaveValue("blog_post");
     fireEvent.change(screen.getByRole("textbox", { name: "Description" }), { target: { value: "Posts." } });
     await userEvent.click(screen.getByRole("button", { name: "Add field" }));
     const item = within(screen.getAllByRole("listitem")[0]!);
@@ -69,14 +69,14 @@ describe("Admin/Structure/Form", () => {
     });
   });
 
-  it("stops deriving the machine name once edited", async () => {
+  it("stops deriving the key once edited", async () => {
     renderPage(StructureForm, { entity_type: "content", subtype: null, field_types: FIELD_TYPES });
-    fireEvent.change(screen.getAllByRole("textbox", { name: /^Machine name/ })[0]!, { target: { value: "custom" } });
+    fireEvent.change(screen.getAllByRole("textbox", { name: /^Key/ })[0]!, { target: { value: "custom" } });
     await userEvent.type(screen.getByRole("textbox", { name: /^Name/ }), "Other");
-    expect(screen.getAllByRole("textbox", { name: /^Machine name/ })[0]!).toHaveValue("custom");
+    expect(screen.getAllByRole("textbox", { name: /^Key/ })[0]!).toHaveValue("custom");
   });
 
-  it("edits an existing subtype with a fixed machine name", async () => {
+  it("edits an existing subtype with a fixed key", async () => {
     const visits = spyVisits();
     renderPage(
       StructureForm,
@@ -84,10 +84,10 @@ describe("Admin/Structure/Form", () => {
       { errors: { label: "Label taken." } },
     );
     expect(document.title).toBe("Edit Article");
-    expect(screen.getAllByRole("textbox", { name: /^Machine name/ })[0]!).toHaveAttribute("readonly");
+    expect(screen.getAllByRole("textbox", { name: /^Key/ })[0]!).toHaveAttribute("readonly");
     expect(screen.getByRole("textbox", { name: /^Name/ })).toHaveAccessibleDescription("Label taken.");
     await userEvent.type(screen.getByRole("textbox", { name: /^Name/ }), "s");
-    expect(screen.getAllByRole("textbox", { name: /^Machine name/ })[0]!).toHaveValue("article");
+    expect(screen.getAllByRole("textbox", { name: /^Key/ })[0]!).toHaveValue("article");
     await userEvent.click(screen.getByRole("button", { name: "Save subtype" }));
     const sent = visit(visits);
     expect(sent).toMatchObject({ url: "/admin/structure/content/article", method: "put" });
@@ -102,7 +102,7 @@ describe("Admin/Structure/Form", () => {
       { errors: { new_name: "a subtype named `page` already exists" } },
     );
     expect(screen.getByRole("heading", { name: "Rename" })).toBeInTheDocument();
-    const input = screen.getByRole("textbox", { name: /New machine name/ });
+    const input = screen.getByRole("textbox", { name: /New key/ });
     expect(input).toHaveAccessibleDescription(/already exists/);
     const button = screen.getByRole("button", { name: "Rename subtype" });
     expect(button).toBeDisabled();

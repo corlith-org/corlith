@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use common::*;
-use corlith_core::{Error, HookBus, MachineName};
+use corlith_core::{Error, HookBus, Identifier};
 use corlith_db::Db;
 use corlith_entity::{
     Cardinality, ConfigStore, EntityData, EntityService, EntityTypeRegistry, FieldDefinition,
@@ -17,8 +17,8 @@ use corlith_media::{FileField, FileStatus, Storage, UploadPolicy};
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
-fn name(value: &str) -> MachineName {
-    MachineName::new(value).expect("valid")
+fn name(value: &str) -> Identifier {
+    Identifier::new(value).expect("valid")
 }
 
 struct Site {
@@ -75,7 +75,7 @@ fn data(owner: Option<Uuid>, fields: Value) -> EntityData {
         title: "Gallery".to_owned(),
         status: true,
         owner_id: owner,
-        langcode: "en".to_owned(),
+        language: "en".to_owned(),
         fields,
     }
 }
@@ -436,7 +436,7 @@ async fn settings_build_the_services(db: Db) {
             "access_key_id": "a", "secret_access_key": "s"
         },
         "private_backend": "s3",
-        "styles": [{"name": "thumb", "operations": [{"op": "scale", "width": 10}]}],
+        "renditions": [{"name": "thumb", "operations": [{"op": "scale", "width": 10}]}],
         "quotas": {"user_bytes": 1000},
     }))
     .expect("parses");
@@ -444,7 +444,7 @@ async fn settings_build_the_services(db: Db) {
     let media = settings
         .build(db.clone(), Arc::clone(&clock), &KEY)
         .expect("built");
-    assert!(media.derivatives.style("thumb").is_some());
+    assert!(media.derivatives.rendition("thumb").is_some());
     let file = media
         .service
         .upload(

@@ -247,6 +247,35 @@ impl InterfaceService {
     }
 }
 
+impl InterfaceService {
+    /// The server's messages of `code` (written right to left when `rtl`): English when they
+    /// cannot be built (logged).
+    pub async fn messages(&self, code: &str, rtl: bool) -> Messages {
+        match self.built(code, rtl).await {
+            Ok(built) => built.messages.clone(),
+            Err(error) => {
+                tracing::warn!(%error, "could not build the interface's messages; using English");
+                corlith_i18n::english().clone()
+            }
+        }
+    }
+}
+
+/// Run `work` in `language` without a page: its messages are the task's current ones and the
+/// language itself is [`super::translation::current`] (what [`enter`] does for a page, without
+/// the page's catalogue). The web API answers inside it once it has decided its language.
+pub async fn within<F: std::future::Future>(
+    ctx: &AppContext,
+    language: super::RequestLanguage,
+    work: F,
+) -> F::Output {
+    let messages = ctx
+        .interface
+        .messages(&language.code, language.direction == super::Direction::Rtl)
+        .await;
+    corlith_i18n::within(messages, super::translation::within(language, work)).await
+}
+
 /// Whether `path` (without a language prefix) is an admin page: it is shown with the admin's
 /// catalogue. A plugin's pages (`/plugins/<id>/…`) are admin pages served outside `/admin`
 /// (their component, `Admin/Plugins/Page`, is shown in the admin's shell).

@@ -30,7 +30,7 @@ async fn role(ctx: &AppContext, name: &str, permissions: &[&str]) {
             NewRole {
                 name: name.to_owned(),
                 label: name.to_owned(),
-                weight: 0,
+                position: 0,
                 is_admin: false,
             },
         )
@@ -293,7 +293,7 @@ async fn plugins_and_visitors_have_no_authority(db: Db) {
     let ctx = app.context();
     let root = user(ctx, "root", &["administrator"]).await;
     let target = user(ctx, "target", &[]).await;
-    let plugin = Actor::plugin(corlith_core::MachineName::new("evil").expect("id"));
+    let plugin = Actor::plugin(corlith_core::Identifier::new("evil").expect("id"));
     let anonymous = Actor::principal(&corlith_auth::Principal::default());
     for actor in [&plugin, &anonymous] {
         denied(

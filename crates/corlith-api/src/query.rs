@@ -5,9 +5,13 @@
 //! | `limit` | items per page, 1–[`MAX_PAGE`] (default [`DEFAULT_PAGE`]) |
 //! | `cursor` | the `next_cursor` of the previous page (same other parameters) |
 //! | `order` | up to [`MAX_ORDER`] keys `key:asc` / `key:desc`, comma-separated: `title`, `created_at`, `updated_at` or a sortable field (default `created_at:desc`) |
-//! | `select` | the members to return: `title`, `published`, `owner`, `created_at`, `updated_at` and field names (`id`, `type`, `revision` and `editable` always come) |
+//! | `select` | the members to return: `title`, `published`, `owner`, `created_at`, `updated_at` and field names (`id`, `type`, `revision`, `editable` and the kernel's `language`, `languages` and `translation` always come) |
 //! | `expand` | up to [`MAX_EXPAND`] reference fields whose items to return beside the page (`expanded`) |
 //! | `where.<name>.<op>` | a condition, up to [`MAX_FILTERS`]; see below |
+//! | `language` | the language items are shown in (resolved by the kernel, which hands every operation exactly one, so the cursor is bound to it) |
+//!
+//! Conditions and sort orders apply to each item's original (its own language's values);
+//! the kernel then shows each item in the request's language.
 //!
 //! Conditions (`where.<name>.<op>=<value>`): `title.contains`, `published.eq` (`true` or
 //! `false`), `owner.eq=me` (the caller's own items), and on fields by type —
@@ -28,7 +32,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::{DateTime, Utc};
-use corlith_core::{MachineName, msg};
+use corlith_core::{Identifier, msg};
 use corlith_entity::{
     Comparable, Condition, Direction, EntityQuery, Restriction, SortKey, Subtype,
 };
@@ -76,7 +80,7 @@ pub enum Filter {
     /// Items owned by the caller (`owner.eq=me`).
     OwnedByCaller,
     Field {
-        name: MachineName,
+        name: Identifier,
         condition: Condition,
     },
 }
@@ -87,7 +91,7 @@ pub enum OrderKey {
     Title,
     CreatedAt,
     UpdatedAt,
-    Field(MachineName),
+    Field(Identifier),
 }
 
 /// What `select` kept.
@@ -115,7 +119,7 @@ pub struct ListRequest {
     pub filters: Vec<Filter>,
     pub order: Vec<(OrderKey, Direction)>,
     pub select: Option<Selection>,
-    pub expand: Vec<MachineName>,
+    pub expand: Vec<Identifier>,
     fingerprint: String,
 }
 
@@ -144,7 +148,7 @@ fn too_long(value: &str) -> bool {
 }
 
 /// The field `name` of `subtype`, if it has one.
-fn field_kind(subtype: &Subtype, name: &str) -> Option<(MachineName, Kind)> {
+fn field_kind(subtype: &Subtype, name: &str) -> Option<(Identifier, Kind)> {
     subtype
         .fields
         .iter()
@@ -378,7 +382,7 @@ fn selection(subtype: &Subtype, value: &str) -> Result<Selection, ApiError> {
     Ok(selection)
 }
 
-fn expand(subtype: &Subtype, value: &str) -> Result<Vec<MachineName>, ApiError> {
+fn expand(subtype: &Subtype, value: &str) -> Result<Vec<Identifier>, ApiError> {
     let names = list(value);
     if names.is_empty() || names.len() > MAX_EXPAND {
         return Err(ApiError::query(msg!(
@@ -386,7 +390,7 @@ fn expand(subtype: &Subtype, value: &str) -> Result<Vec<MachineName>, ApiError> 
             max = MAX_EXPAND
         )));
     }
-    let mut out: Vec<MachineName> = Vec::new();
+    let mut out: Vec<Identifier> = Vec::new();
     for name in names {
         match field_kind(subtype, name) {
             Some((name, Kind::Reference)) => {
@@ -415,10 +419,10 @@ fn expand(subtype: &Subtype, value: &str) -> Result<Vec<MachineName>, ApiError> 
 pub fn read_options(
     subtype: &Subtype,
     pairs: &[(String, String)],
-) -> Result<(Option<Selection>, Vec<MachineName>), ApiError> {
+) -> Result<(Option<Selection>, Vec<Identifier>), ApiError> {
     let params = group(pairs)?;
     for key in params.keys() {
-        if !matches!(*key, "select" | "expand") {
+        if !matches!(*key, "select" | "expand" | crate::LANGUAGE_PARAM) {
             return Err(ApiError::query(msg!("api-query-unknown-param", key = *key)));
         }
     }
@@ -451,7 +455,7 @@ fn group(pairs: &[(String, String)]) -> Result<BTreeMap<&str, Vec<&str>>, ApiErr
 pub fn page(pairs: &[(String, String)], allowed: &[&str]) -> Result<(u32, u64), ApiError> {
     let params = group(pairs)?;
     for key in params.keys() {
-        if !matches!(*key, "limit" | "cursor") && !allowed.contains(key) {
+        if !matches!(*key, "limit" | "cursor" | crate::LANGUAGE_PARAM) && !allowed.contains(key) {
             return Err(ApiError::query(msg!("api-query-unknown-param", key = *key)));
         }
     }
@@ -480,7 +484,7 @@ impl ListRequest {
         let mut filters = Vec::new();
         for (key, values) in &params {
             match *key {
-                "limit" | "cursor" | "order" | "select" | "expand" => {}
+                "limit" | "cursor" | "order" | "select" | "expand" | crate::LANGUAGE_PARAM => {}
                 _ => {
                     let Some(rest) = key.strip_prefix("where.") else {
                         return Err(ApiError::query(msg!("api-query-unknown-param", key = *key)));
@@ -587,8 +591,8 @@ mod tests {
     use super::*;
     use crate::error::Code;
 
-    fn name(value: &str) -> MachineName {
-        MachineName::new(value).expect("valid")
+    fn name(value: &str) -> Identifier {
+        Identifier::new(value).expect("valid")
     }
 
     fn subtype() -> Subtype {
@@ -781,6 +785,29 @@ mod tests {
         assert_eq!(error.code, Code::InvalidCursor);
         // No cursor past the bound.
         assert_eq!(next_cursor("f", MAX_OFFSET, 1, u64::MAX), None);
+    }
+
+    #[test]
+    fn a_cursor_is_bound_to_its_language() {
+        let french = parse(&[("order", "title:asc"), ("language", "fr")]).expect("valid");
+        let cursor = french.next_cursor(20, 50).expect("more");
+        let next = parse(&[
+            ("order", "title:asc"),
+            ("language", "fr"),
+            ("cursor", &cursor),
+        ])
+        .expect("same language");
+        assert_eq!(next.offset, 20);
+        let german = parse(&[
+            ("order", "title:asc"),
+            ("language", "de"),
+            ("cursor", &cursor),
+        ])
+        .expect_err("another language");
+        assert_eq!(german.code, Code::InvalidCursor);
+        // Every reader takes the key.
+        assert!(read_options(&subtype(), &pairs(&[("language", "fr")])).is_ok());
+        assert!(page(&pairs(&[("language", "fr")]), &[]).is_ok());
     }
 
     #[test]

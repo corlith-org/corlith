@@ -10,7 +10,7 @@ import { useAppForm } from "../../../hooks/useAppForm";
 import { useListKeys } from "../../../hooks/useListKeys";
 import { useT, type Translate } from "../../../hooks/useMessages";
 import { moveItem, replaceItem } from "../../../lib/array";
-import { MACHINE_NAME_PATTERN, toMachineName } from "../../../lib/format";
+import { KEY_PATTERN, toKey } from "../../../lib/format";
 import { STAGES_URL, stageSetUrl } from "../../../lib/routes";
 import {
   emptyStageSet,
@@ -76,7 +76,7 @@ export default function StageSetForm({ set, content_types, limits }: StagesFormP
   const data = form.data;
   const stageKeys = useListKeys(data.stages.length);
   const moveKeys = useListKeys(data.moves.length);
-  // Stages and moves added here: their machine names follow their labels. Stored ones keep
+  // Stages and moves added here: their keys follow their labels. Stored ones keep
   // theirs (items and permissions name them) unless changed by hand.
   const [fresh, setFresh] = useState<ReadonlySet<string>>(() => new Set());
   const isFresh = (kind: "stage" | "move", key: string | undefined) => !existing || fresh.has(`${kind}:${String(key)}`);
@@ -105,9 +105,9 @@ export default function StageSetForm({ set, content_types, limits }: StagesFormP
       return { ...renamed, moves: replaceItem(renamed.moves, index, after) };
     });
   };
-  /** The label's change, with the machine name following it while it was derived from it. */
+  /** The label's change, with the key following it while it was derived from it. */
   const labelled = (item: { name: string; label: string }, label: string, follow = true) =>
-    follow && item.name === toMachineName(item.label) ? { label, name: toMachineName(label) } : { label };
+    follow && item.name === toKey(item.label) ? { label, name: toKey(label) } : { label };
   return (
     <>
       <PageHeader
@@ -145,7 +145,7 @@ export default function StageSetForm({ set, content_types, limits }: StagesFormP
               {(control) => (
                 <TextInput
                   {...control}
-                  pattern={MACHINE_NAME_PATTERN}
+                  pattern={KEY_PATTERN}
                   value={data.name}
                   onValueChange={(name) => {
                     form.set("name", name);
@@ -193,7 +193,7 @@ export default function StageSetForm({ set, content_types, limits }: StagesFormP
                     {(control) => (
                       <TextInput
                         {...control}
-                        pattern={MACHINE_NAME_PATTERN}
+                        pattern={KEY_PATTERN}
                         value={stage.name}
                         onValueChange={(name) => {
                           setStage(index, { name });
@@ -282,7 +282,7 @@ export default function StageSetForm({ set, content_types, limits }: StagesFormP
                   {(control) => (
                     <TextInput
                       {...control}
-                      pattern={MACHINE_NAME_PATTERN}
+                      pattern={KEY_PATTERN}
                       value={move.name}
                       onValueChange={(name) => {
                         setMove(index, { name });

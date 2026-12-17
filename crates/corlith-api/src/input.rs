@@ -53,6 +53,32 @@ pub struct MoveBody {
     pub note: Option<String>,
 }
 
+/// `PUT /api/v1/types/{type}/items/{id}/translations/{language}`: a translation's title,
+/// published state and per-language values. Creating one needs `title`; changing one changes
+/// the members given (a field set to null is emptied; a field not named keeps its value).
+/// A shared field is refused (it is the item's, in every language), so is a field the caller's
+/// entry form does not offer.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TranslationBody {
+    pub title: Option<String>,
+    pub published: Option<bool>,
+    /// Per-language fields to set; `null` empties one.
+    pub fields: Option<Map<String, Value>>,
+    /// The language it is translated from, when it is added: the item's own (the default) or
+    /// one the item has a translation in.
+    pub source_language: Option<String>,
+    /// Keep the translation marked outdated after this change (it is current again
+    /// otherwise).
+    #[serde(default)]
+    pub keep_outdated: bool,
+    /// A move to make with a change (a content type with review stages).
+    #[serde(default, rename = "move")]
+    pub stage_move: Option<String>,
+    #[serde(default)]
+    pub note: Option<String>,
+}
+
 /// Refuse field names `subtype` does not have (as validation problems keyed
 /// `fields.<name>`).
 pub fn known_fields(subtype: &Subtype, fields: &Map<String, Value>) -> Result<(), ApiError> {
@@ -94,7 +120,7 @@ pub fn merge(stored: &Map<String, Value>, changes: Map<String, Value>) -> Map<St
 
 #[cfg(test)]
 mod tests {
-    use corlith_core::MachineName;
+    use corlith_core::Identifier;
     use corlith_entity::FieldDefinition;
     use serde_json::json;
 
@@ -102,8 +128,8 @@ mod tests {
     use crate::Code;
     use crate::body::decode;
 
-    fn name(value: &str) -> MachineName {
-        MachineName::new(value).expect("valid")
+    fn name(value: &str) -> Identifier {
+        Identifier::new(value).expect("valid")
     }
 
     #[test]
@@ -119,7 +145,7 @@ mod tests {
             "id",
             "type",
             "subtype",
-            "langcode",
+            "language",
             "log",
         ] {
             let body = json!({ "title": "x", member: "y" }).to_string();
@@ -139,6 +165,29 @@ mod tests {
         }
         let ok: NewItem = decode(br#"{"title": "x", "fields": {"a": 1}}"#).expect("valid");
         assert!(!ok.published);
+        // A translation body names no owner, language, original or revision either.
+        for member in [
+            "owner",
+            "language",
+            "translation_of",
+            "original",
+            "revision",
+            "status",
+            "id",
+        ] {
+            let body = json!({ "title": "x", member: "y" }).to_string();
+            assert_eq!(
+                decode::<TranslationBody>(body.as_bytes())
+                    .expect_err(member)
+                    .code,
+                Code::InvalidBody,
+                "{member}"
+            );
+        }
+        let body: TranslationBody =
+            decode(br#"{"title": "x", "source_language": "de", "keep_outdated": true}"#)
+                .expect("valid");
+        assert!(body.keep_outdated && body.fields.is_none());
     }
 
     #[test]

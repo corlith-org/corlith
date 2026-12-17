@@ -8,7 +8,7 @@
 
 use axum::extract::{Path, State};
 use axum::response::Response;
-use corlith_core::{Error, MachineName, msg};
+use corlith_core::{Error, Identifier, msg};
 use corlith_http::session::{self as flash, Flash, Session};
 use corlith_http::{HttpError, Inertia, Props};
 use corlith_kernel::themes::{self, THEMES_ADMINISTER, changes};
@@ -153,7 +153,7 @@ pub async fn use_theme(
     let input: UseInput = input.parse()?;
     let theme =
         match input.theme.as_deref().filter(|theme| !theme.is_empty()) {
-            Some(theme) => Some(MachineName::new(theme).map_err(|_| {
+            Some(theme) => Some(Identifier::new(theme).map_err(|_| {
                 Error::invalid("theme", msg!("admin-themes-unknown", theme = theme))
             })?),
             None => None,

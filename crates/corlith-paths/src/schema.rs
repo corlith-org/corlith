@@ -1,6 +1,6 @@
 //! The paths schema, in the dialect-neutral DSL of `corlith_db::schema`.
 //!
-//! * `path_aliases`: one canonical alias per item and language slot (`langcode`, `und`
+//! * `path_aliases`: one canonical alias per item and language slot (`language`, `und`
 //!   until translations exist), unique per path and language; `manual` records that the
 //!   author chose it, so a title change does not replace it.
 //! * `path_redirects`: a source path (canonical, unique per language) answered with a
@@ -16,7 +16,15 @@
 //! * `path_claims`: the paths another part of the site answers before aliases — a listing's
 //!   page path, one segment below it when it takes an address parameter, `<path>/feed` when it
 //!   has a feed (`crate::store::Claim`) — written under the same lock, so no alias, redirect or
-//!   other claim is stored at a path a claim covers (fifteenth review F7).
+//!   other claim is stored at a path a claim covers (fifteenth review F7); `below` marks a
+//!   claim of every path under it too (a language's URL prefix: twentieth review L5).
+//! * `sources` (aliases and redirects): the items whose titles a generated address names
+//!   besides its own item's (a term's parents, top first, comma-separated ids), so an address
+//!   naming one that is no longer public answers like an unknown path (twentieth review L1).
+//!   A redirect left by an alias keeps the alias's sources. Addresses of terms stored before
+//!   sources existed were generated from patterns that may have named parents: migration
+//!   `0005_unknown_sources` marks them [`UNKNOWN_SOURCES`], read as an item nobody may name,
+//!   so they answer like an unknown path until regenerated (twenty-second review N5).
 
 use corlith_db::schema::{
     Check, Column, ColumnDefault, Index, Migration, Sql, Step, Table, Type, Unique,
@@ -46,7 +54,7 @@ pub const REDIRECT_SOURCE_KEY: &str = "path_redirects_source_key";
 const ALIAS_TABLE: Table = Table::new(ALIASES)
     .columns(&[
         Column::new("id", Type::Uuid),
-        Column::new("langcode", text(12)),
+        Column::new("language", text(12)),
         Column::new("path", text(255)),
         Column::new("entity_type", text(64)),
         Column::new("entity_id", Type::Uuid),
@@ -56,14 +64,14 @@ const ALIAS_TABLE: Table = Table::new(ALIASES)
     ])
     .primary_key(&["id"])
     .uniques(&[
-        Unique::new(ALIAS_PATH_KEY, &["langcode", "path"]),
-        Unique::new(ALIAS_ITEM_KEY, &["entity_type", "entity_id", "langcode"]),
+        Unique::new(ALIAS_PATH_KEY, &["language", "path"]),
+        Unique::new(ALIAS_ITEM_KEY, &["entity_type", "entity_id", "language"]),
     ]);
 
 const REDIRECT_TABLE: Table = Table::new(REDIRECTS)
     .columns(&[
         Column::new("id", Type::Uuid),
-        Column::new("langcode", text(12)),
+        Column::new("language", text(12)),
         Column::new("source", text(255)),
         Column::new("target_kind", text(8)),
         Column::new("target", text(2048)),
@@ -77,7 +85,7 @@ const REDIRECT_TABLE: Table = Table::new(REDIRECTS)
         Column::new("updated_at", Type::Timestamp),
     ])
     .primary_key(&["id"])
-    .uniques(&[Unique::new(REDIRECT_SOURCE_KEY, &["langcode", "source"])])
+    .uniques(&[Unique::new(REDIRECT_SOURCE_KEY, &["language", "source"])])
     .checks(&[
         Check::new(
             "path_redirects_kind_check",
@@ -121,6 +129,24 @@ const CLAIM_TABLE: Table = Table::new(CLAIMS)
 /// The lock row exists from the start, so locking is a plain row update everywhere.
 const SEED_WRITE_LOCK: &str = "INSERT INTO path_write_lock (id, writes) VALUES (1, 0)";
 
+/// Longest `sources` value: at most [`MAX_SOURCES`] ids and their separators.
+const SOURCES_CHARS: u32 = 37 * 10;
+/// Most items one address may name besides its own (`terms::MAX_DEPTH` parents fit; the
+/// kernel asserts it at compile time). More is refused, never cut short.
+pub const MAX_SOURCES: usize = 10;
+
+/// The `sources` of an address stored before sources existed, whose sources are unknown.
+pub const UNKNOWN_SOURCES: &str = "unknown";
+
+/// Terms are the routed type whose addresses name other items (their parents, `{parents}`):
+/// their generated aliases and automatic redirects stored before `sources` existed are
+/// unknown. Manual aliases, manually managed redirects and other types' addresses named
+/// nobody, as `''` says.
+const UNKNOWN_ALIASES: &str = "UPDATE path_aliases SET sources = 'unknown' \
+     WHERE entity_type = 'term' AND NOT manual AND sources = ''";
+const UNKNOWN_REDIRECTS: &str = "UPDATE path_redirects SET sources = 'unknown' \
+     WHERE entity_type = 'term' AND automatic AND sources = ''";
+
 /// The paths schema.
 pub const SCHEMA: &[Migration] = &[
     Migration::new(
@@ -154,6 +180,42 @@ pub const SCHEMA: &[Migration] = &[
         "0003_path_claims",
         &[Step::CreateTable(CLAIM_TABLE)],
     ),
+    Migration::new(
+        PROVIDER,
+        "0004_address_sources",
+        &[
+            Step::AddColumn {
+                table: ALIASES,
+                column: Column::new("sources", text(SOURCES_CHARS))
+                    .default(ColumnDefault::Text("")),
+            },
+            Step::AddColumn {
+                table: REDIRECTS,
+                column: Column::new("sources", text(SOURCES_CHARS))
+                    .default(ColumnDefault::Text("")),
+            },
+            Step::AddColumn {
+                table: CLAIMS,
+                column: Column::new("below", Type::Bool).default(ColumnDefault::Bool(false)),
+            },
+        ],
+    ),
+    Migration::new(
+        PROVIDER,
+        "0005_unknown_sources",
+        &[
+            Step::Raw {
+                postgres: Sql::Run(UNKNOWN_ALIASES),
+                mysql: Sql::Run(UNKNOWN_ALIASES),
+                sqlite: Sql::Run(UNKNOWN_ALIASES),
+            },
+            Step::Raw {
+                postgres: Sql::Run(UNKNOWN_REDIRECTS),
+                mysql: Sql::Run(UNKNOWN_REDIRECTS),
+                sqlite: Sql::Run(UNKNOWN_REDIRECTS),
+            },
+        ],
+    ),
 ];
 
 #[cfg(test)]
@@ -167,8 +229,16 @@ mod tests {
     fn schema_renders_on_every_dialect() {
         for dialect in [Dialect::Postgres, Dialect::MySql, Dialect::Sqlite] {
             // Four statements for the tables, two for the write lock and its row, one for the
-            // path claims.
-            assert_eq!(render(SCHEMA, dialect).expect("valid").len(), 7);
+            // path claims, three for the address sources and claims below a path, two marking
+            // the sources of older terms' addresses unknown.
+            assert_eq!(render(SCHEMA, dialect).expect("valid").len(), 12);
+        }
+    }
+
+    #[test]
+    fn the_migration_marks_what_the_store_reads_as_unknown() {
+        for statement in [UNKNOWN_ALIASES, UNKNOWN_REDIRECTS] {
+            assert!(statement.contains(&format!("'{UNKNOWN_SOURCES}'")));
         }
     }
 }

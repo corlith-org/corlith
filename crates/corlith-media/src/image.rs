@@ -8,7 +8,7 @@
 //!    of a GIF, the declared frames of an animated PNG, the frames of an animated WebP.
 //!    Frame count and canvas × frames are checked, and frames must lie inside the canvas.
 //! 3. **Working set.** The peak memory of the whole job (the input bytes, the decoder's
-//!    own buffers, the decoded image, rotation, each style operation's intermediate
+//!    own buffers, the decoded image, rotation, each rendition operation's intermediate
 //!    buffers and the encoder's) is estimated from the header with per-format factors
 //!    ([`working_set`]) and refused if it exceeds `max_alloc_bytes`. The decoders also
 //!    run with that allocation limit, as a second line.
@@ -51,7 +51,7 @@ use image::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::style::{Anchor, ImageStyle, Operation};
+use crate::rendition::{Anchor, ImageRendition, Operation};
 
 /// What happens to an animated image (GIF, APNG, animated WebP).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -828,13 +828,13 @@ fn check_cost(job: &Job<'_>, limits: &ImageLimits, deadline: Deadline) -> Result
     deadline.admit(millis(total, limits))
 }
 
-/// The time the cost model allows for normalising (no `style`) or deriving `style` from the
+/// The time the cost model allows for normalising (no `rendition`) or deriving `rendition` from the
 /// image at `input`, at `limits`' throughput, from its header and structure only. A job is
 /// refused when this exceeds its budget.
 pub fn estimate(
     input: &Path,
     format: RasterFormat,
-    style: Option<&ImageStyle>,
+    rendition: Option<&ImageRendition>,
     limits: &ImageLimits,
 ) -> Result<Duration> {
     let bytes = read_input(input)?;
@@ -846,16 +846,18 @@ pub fn estimate(
     let orientation = decoder
         .orientation()
         .unwrap_or(image::metadata::Orientation::NoTransforms);
-    let operations = style.map_or(&[][..], |style| style.operations.as_slice());
+    let operations = rendition.map_or(&[][..], |rendition| rendition.operations.as_slice());
     let job = Job {
         format,
         size: decoder.dimensions(),
         found,
         rotates: rotates(orientation),
         operations,
-        output: style.and_then(|style| style.format).unwrap_or(format),
+        output: rendition
+            .and_then(|rendition| rendition.format)
+            .unwrap_or(format),
     };
-    let nanos = if style.is_none() && streams(format, &found, limits) {
+    let nanos = if rendition.is_none() && streams(format, &found, limits) {
         streamed_nanos(job.size, &found)
     } else {
         steps(&job).into_iter().fold(0, u64::saturating_add)
@@ -1211,20 +1213,27 @@ impl<T: ImageEncoder> ImageEncoderIcc for T {
     }
 }
 
-/// Render `style` from the image at `input` into `output`; returns the output's format
+/// Render `rendition` from the image at `input` into `output`; returns the output's format
 /// and dimensions. The whole job (decode, every operation, encode) is checked against
 /// the allocation limit before decoding.
 pub fn derive(
     input: &Path,
     output: &Path,
     source: RasterFormat,
-    style: &ImageStyle,
+    rendition: &ImageRendition,
     limits: &ImageLimits,
 ) -> Result<ImageInfo> {
     let deadline = Deadline::new(limits);
-    let format = style.format.unwrap_or(source);
-    let (mut image, icc) = decode(input, source, limits, deadline, &style.operations, format)?;
-    for operation in &style.operations {
+    let format = rendition.format.unwrap_or(source);
+    let (mut image, icc) = decode(
+        input,
+        source,
+        limits,
+        deadline,
+        &rendition.operations,
+        format,
+    )?;
+    for operation in &rendition.operations {
         // Each step starts only while the rest of the budget covers it.
         let (width, height) = (image.width(), image.height());
         let (nw, nh) = after(width, height, operation);
@@ -1239,7 +1248,7 @@ pub fn derive(
         deadline.check()?;
     }
     admit_encode(&image, format, limits, deadline)?;
-    encode(&image, icc, output, format, style.quality, deadline)?;
+    encode(&image, icc, output, format, rendition.quality, deadline)?;
     Ok(ImageInfo {
         format,
         width: image.width(),

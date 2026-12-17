@@ -6,7 +6,7 @@
 //! index lookup instead of a scan of every entity's JSON. The index is written in the same
 //! transaction as the entity row, and rows disappear with their source entity.
 
-use corlith_core::MachineName;
+use corlith_core::Identifier;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
@@ -46,7 +46,7 @@ impl OnDelete {
 /// One value of a reference field, as stored in the reference index.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct IndexedReference {
-    pub field: MachineName,
+    pub field: Identifier,
     /// Position within a multi-valued field (0 for a single value).
     pub delta: u32,
     pub target_id: Uuid,
@@ -56,9 +56,9 @@ pub struct IndexedReference {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Referrer {
     pub source_id: Uuid,
-    pub entity_type: MachineName,
-    pub subtype: MachineName,
-    pub field: MachineName,
+    pub entity_type: Identifier,
+    pub subtype: Identifier,
+    pub field: Identifier,
     pub delta: u32,
     pub target_id: Uuid,
     /// Held by the source's pending version (see [`Entity`](crate::Entity)'s "Stages"), not
@@ -69,8 +69,8 @@ pub struct Referrer {
 /// The type and subtype of a stored entity.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EntityKind {
-    pub entity_type: MachineName,
-    pub subtype: MachineName,
+    pub entity_type: Identifier,
+    pub subtype: Identifier,
 }
 
 /// The index rows for `entity`'s current reference values.
@@ -133,7 +133,7 @@ pub(crate) fn index_rows(
 /// changed. A single-valued field is removed entirely; a list keeps its other items.
 pub(crate) fn detach(
     entity: &mut Entity,
-    field: &MachineName,
+    field: &Identifier,
     targets: &std::collections::BTreeSet<Uuid>,
 ) -> bool {
     let points_at = |value: &Value| {
@@ -166,8 +166,8 @@ mod tests {
     use crate::entity::now;
     use crate::subtype::{Cardinality, FieldDefinition};
 
-    fn name(s: &str) -> MachineName {
-        MachineName::new(s).expect("valid")
+    fn name(s: &str) -> Identifier {
+        Identifier::new(s).expect("valid")
     }
 
     #[test]
@@ -220,7 +220,7 @@ mod tests {
             title: "t".into(),
             status: false,
             owner_id: None,
-            langcode: "en".into(),
+            language: "en".into(),
             fields,
             revision_id: Uuid::now_v7(),
             created_at: now(),
@@ -313,7 +313,7 @@ mod tests {
             title: "t".into(),
             status: false,
             owner_id: None,
-            langcode: "en".into(),
+            language: "en".into(),
             fields,
             revision_id: Uuid::now_v7(),
             created_at: now(),

@@ -76,9 +76,17 @@ async fn site(ctx: &AppContext) {
     stages::config::save(ctx, &Actor::operator(), set, true)
         .await
         .expect("stage set");
-    corlith_kernel::paths::save_pattern(ctx, &Actor::operator(), "report", "{title}", "", "")
-        .await
-        .expect("pattern");
+    corlith_kernel::paths::save_pattern(
+        ctx,
+        &Actor::operator(),
+        "content",
+        "report",
+        "{title}",
+        "",
+        "",
+    )
+    .await
+    .expect("pattern");
     let settings: SearchSettings =
         serde_json::from_value(json!({ "fields": { "content.report": ["body"] } }))
             .expect("search settings");
@@ -231,7 +239,7 @@ async fn attack_a_pending_version_cannot_name_the_items_address(db: Db) {
     let report = live_report(ctx, "Harbour report", "Ships come and go.").await;
     assert_eq!(
         ctx.paths
-            .alias_of(report.id)
+            .alias_of("content", report.id)
             .await
             .expect("alias")
             .as_deref(),
@@ -253,7 +261,10 @@ async fn attack_a_pending_version_cannot_name_the_items_address(db: Db) {
     assert!(!french.status);
     assert_eq!(french.stage.as_deref(), Some("draft"));
     assert_eq!(
-        ctx.paths.alias_of_in(report.id, "fr").await.expect("alias"),
+        ctx.paths
+            .alias_of_in("content", report.id, "fr")
+            .await
+            .expect("alias"),
         None,
         "a translation never live has an alias from its title"
     );
@@ -280,7 +291,7 @@ async fn attack_a_pending_version_cannot_name_the_items_address(db: Db) {
     assert!(row.pending.is_some(), "a pending version was written");
     assert_eq!(
         ctx.paths
-            .alias_of(report.id)
+            .alias_of("content", report.id)
             .await
             .expect("alias")
             .as_deref(),
@@ -302,7 +313,7 @@ async fn attack_a_pending_version_cannot_name_the_items_address(db: Db) {
     make_live(ctx, french.id).await;
     assert_eq!(
         ctx.paths
-            .alias_of_in(report.id, "fr")
+            .alias_of_in("content", report.id, "fr")
             .await
             .expect("alias")
             .as_deref(),
@@ -311,7 +322,7 @@ async fn attack_a_pending_version_cannot_name_the_items_address(db: Db) {
     form_save(&mut wanda, french.id, "Fusion cachee", "Plans.").await;
     assert_eq!(
         ctx.paths
-            .alias_of_in(report.id, "fr")
+            .alias_of_in("content", report.id, "fr")
             .await
             .expect("alias")
             .as_deref(),
@@ -327,7 +338,7 @@ async fn attack_a_pending_version_cannot_name_the_items_address(db: Db) {
     make_live(ctx, report.id).await;
     assert_eq!(
         ctx.paths
-            .alias_of(report.id)
+            .alias_of("content", report.id)
             .await
             .expect("alias")
             .as_deref(),
@@ -565,7 +576,7 @@ async fn the_search_page_keeps_its_address(db: Db) {
         );
     }
     let item = live_report(ctx, "Search", "A report called Search.").await;
-    let generated = ctx.paths.alias_of(item.id).await.expect("alias");
+    let generated = ctx.paths.alias_of("content", item.id).await.expect("alias");
     assert_ne!(generated.as_deref(), Some("/search"));
     assert!(
         corlith_kernel::paths::set_alias(ctx, &Actor::operator(), item.id, "/search")

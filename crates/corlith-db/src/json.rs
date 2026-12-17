@@ -21,14 +21,14 @@
 //!   array, object), then by number, then by text; a missing or `null` value has no rank
 //!   and the caller sorts it last.
 //!
-//! Field names are [`MachineName`]s; the JSON path is built from them here and always bound
+//! Field names are [`Identifier`]s; the JSON path is built from them here and always bound
 //! as a value, never written into the SQL text. Everything is built with [`frag_with`].
 //!
 //! [`Type::Json`]: crate::schema::Type::Json
 
 use std::fmt::Debug;
 
-use corlith_core::{MachineName, Result};
+use corlith_core::{Identifier, Result};
 use sea_query::{Expr, ExprTrait, Value};
 use serde_json::Number;
 
@@ -100,7 +100,7 @@ pub struct SortKeys {
 }
 
 /// The JSON path of a top-level field, `$."name"` (bound, never spliced).
-pub fn path(field: &MachineName) -> String {
+pub fn path(field: &Identifier) -> String {
     format!("$.\"{field}\"")
 }
 
@@ -111,7 +111,7 @@ pub trait JsonDialect: Send + Sync + Debug {
 
     /// `true` when some element of `doc`'s `field` satisfies `predicate`, which refers to
     /// the element through [`null`](Self::null), [`number`](Self::number) and the like.
-    fn elements(&self, doc: Expr, field: &MachineName, predicate: Expr) -> Result<Expr>;
+    fn elements(&self, doc: Expr, field: &Identifier, predicate: Expr) -> Result<Expr>;
     /// The element is JSON `null` (`Some(false)`: anything else; `None`: either).
     fn null(&self, is: bool) -> Result<Expr>;
     /// The element is the JSON boolean `value`.
@@ -129,14 +129,14 @@ pub trait JsonDialect: Send + Sync + Debug {
     /// Text in byte order, for `ORDER BY`.
     fn text_order(&self, text: Expr) -> Result<Expr>;
     /// `doc` without the top-level key `field`.
-    fn remove_key(&self, doc: Expr, field: &MachineName) -> Result<Expr>;
+    fn remove_key(&self, doc: Expr, field: &Identifier) -> Result<Expr>;
     /// `doc` has the top-level key `field` (with any value, `null` included).
-    fn has_key(&self, doc: Expr, field: &MachineName) -> Result<Expr>;
+    fn has_key(&self, doc: Expr, field: &Identifier) -> Result<Expr>;
     /// How `doc`'s `field` sorts (see the module docs).
-    fn sort_keys(&self, doc: Expr, field: &MachineName) -> Result<SortKeys>;
+    fn sort_keys(&self, doc: Expr, field: &Identifier) -> Result<SortKeys>;
 
     /// `true` when some element of `doc`'s `field` passes `test`; never `NULL`.
-    fn any_element(&self, doc: Expr, field: &MachineName, test: &Test) -> Result<Expr> {
+    fn any_element(&self, doc: Expr, field: &Identifier, test: &Test) -> Result<Expr> {
         let predicate = self.test(test)?;
         self.elements(doc, field, predicate)
     }
@@ -195,14 +195,14 @@ pub trait JsonDialect: Send + Sync + Debug {
     }
 
     /// `doc` without any of `fields`.
-    fn remove_keys(&self, doc: Expr, fields: &[MachineName]) -> Result<Expr> {
+    fn remove_keys(&self, doc: Expr, fields: &[Identifier]) -> Result<Expr> {
         fields
             .iter()
             .try_fold(doc, |doc, field| self.remove_key(doc, field))
     }
 
     /// `doc` has at least one of `fields` (none: false).
-    fn has_any_key(&self, doc: Expr, fields: &[MachineName]) -> Result<Expr> {
+    fn has_any_key(&self, doc: Expr, fields: &[Identifier]) -> Result<Expr> {
         let keys = fields
             .iter()
             .map(|field| self.has_key(doc.clone(), field))
@@ -247,11 +247,11 @@ pub fn for_backend(backend: Backend) -> &'static dyn JsonDialect {
     }
 }
 
-fn key(field: &MachineName) -> Expr {
+fn key(field: &Identifier) -> Expr {
     Expr::val(field.as_str())
 }
 
-fn json_path(field: &MachineName) -> Expr {
+fn json_path(field: &Identifier) -> Expr {
     Expr::val(path(field))
 }
 
@@ -264,7 +264,7 @@ impl JsonDialect for Postgres {
         Dialect::Postgres
     }
 
-    fn elements(&self, doc: Expr, field: &MachineName, predicate: Expr) -> Result<Expr> {
+    fn elements(&self, doc: Expr, field: &Identifier, predicate: Expr) -> Result<Expr> {
         frag_with(
             Dialect::Postgres,
             "EXISTS (SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(? -> ?) = \
@@ -339,7 +339,7 @@ impl JsonDialect for Postgres {
         frag_with(Dialect::Postgres, "(? COLLATE \"C\")", [text])
     }
 
-    fn remove_key(&self, doc: Expr, field: &MachineName) -> Result<Expr> {
+    fn remove_key(&self, doc: Expr, field: &Identifier) -> Result<Expr> {
         frag_with(
             Dialect::Postgres,
             "(? - CAST(? AS text))",
@@ -347,7 +347,7 @@ impl JsonDialect for Postgres {
         )
     }
 
-    fn has_key(&self, doc: Expr, field: &MachineName) -> Result<Expr> {
+    fn has_key(&self, doc: Expr, field: &Identifier) -> Result<Expr> {
         frag_with(
             Dialect::Postgres,
             "((? -> ?) IS NOT NULL)",
@@ -355,7 +355,7 @@ impl JsonDialect for Postgres {
         )
     }
 
-    fn sort_keys(&self, doc: Expr, field: &MachineName) -> Result<SortKeys> {
+    fn sort_keys(&self, doc: Expr, field: &Identifier) -> Result<SortKeys> {
         let value = frag_with(Dialect::Postgres, "(? -> ?)", [doc, key(field)])?;
         Ok(SortKeys {
             rank: frag_with(
@@ -392,7 +392,7 @@ impl JsonDialect for MySql {
         Dialect::MySql
     }
 
-    fn elements(&self, doc: Expr, field: &MachineName, predicate: Expr) -> Result<Expr> {
+    fn elements(&self, doc: Expr, field: &Identifier, predicate: Expr) -> Result<Expr> {
         frag_with(
             Dialect::MySql,
             "((SELECT 1 FROM JSON_TABLE(IF(JSON_TYPE(JSON_EXTRACT(?, ?)) = 'ARRAY', \
@@ -471,11 +471,11 @@ impl JsonDialect for MySql {
         frag_with(Dialect::MySql, "CAST(? AS BINARY)", [text])
     }
 
-    fn remove_key(&self, doc: Expr, field: &MachineName) -> Result<Expr> {
+    fn remove_key(&self, doc: Expr, field: &Identifier) -> Result<Expr> {
         frag_with(Dialect::MySql, "JSON_REMOVE(?, ?)", [doc, json_path(field)])
     }
 
-    fn has_key(&self, doc: Expr, field: &MachineName) -> Result<Expr> {
+    fn has_key(&self, doc: Expr, field: &Identifier) -> Result<Expr> {
         frag_with(
             Dialect::MySql,
             "(JSON_CONTAINS_PATH(?, 'one', ?) = 1)",
@@ -483,7 +483,7 @@ impl JsonDialect for MySql {
         )
     }
 
-    fn sort_keys(&self, doc: Expr, field: &MachineName) -> Result<SortKeys> {
+    fn sort_keys(&self, doc: Expr, field: &Identifier) -> Result<SortKeys> {
         let value = frag_with(
             Dialect::MySql,
             "JSON_EXTRACT(?, ?)",
@@ -523,7 +523,7 @@ impl JsonDialect for Sqlite {
         Dialect::Sqlite
     }
 
-    fn elements(&self, doc: Expr, field: &MachineName, predicate: Expr) -> Result<Expr> {
+    fn elements(&self, doc: Expr, field: &Identifier, predicate: Expr) -> Result<Expr> {
         // `json_each` would walk an object's members, so anything but an array is wrapped
         // in one (a missing field becomes `[null]`), as on the other backends.
         frag_with(
@@ -601,7 +601,7 @@ impl JsonDialect for Sqlite {
         Ok(text)
     }
 
-    fn remove_key(&self, doc: Expr, field: &MachineName) -> Result<Expr> {
+    fn remove_key(&self, doc: Expr, field: &Identifier) -> Result<Expr> {
         frag_with(
             Dialect::Sqlite,
             "json_remove(?, ?)",
@@ -609,7 +609,7 @@ impl JsonDialect for Sqlite {
         )
     }
 
-    fn has_key(&self, doc: Expr, field: &MachineName) -> Result<Expr> {
+    fn has_key(&self, doc: Expr, field: &Identifier) -> Result<Expr> {
         frag_with(
             Dialect::Sqlite,
             "(json_type(?, ?) IS NOT NULL)",
@@ -617,7 +617,7 @@ impl JsonDialect for Sqlite {
         )
     }
 
-    fn sort_keys(&self, doc: Expr, field: &MachineName) -> Result<SortKeys> {
+    fn sort_keys(&self, doc: Expr, field: &Identifier) -> Result<SortKeys> {
         let (d, p) = (doc, json_path(field));
         Ok(SortKeys {
             rank: frag_with(
@@ -655,8 +655,8 @@ mod tests {
 
     use super::*;
 
-    fn name(s: &str) -> MachineName {
-        MachineName::new(s).expect("valid")
+    fn name(s: &str) -> Identifier {
+        Identifier::new(s).expect("valid")
     }
 
     fn render(backend: Backend, expr: Expr) -> (String, Vec<sea_query::Value>) {

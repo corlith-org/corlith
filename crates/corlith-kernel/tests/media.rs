@@ -2,7 +2,7 @@
 //! permission never held by the broad built-in roles), the upload slots keyed on the account
 //! and the client (eighth review Y5), every hostile class through the crate's pipeline,
 //! private files and their access checks, signed URLs, usage and deletion, audit records,
-//! the `file.scan` veto, image styles through the jobs system, the settings checks, the
+//! the `file.scan` veto, image renditions through the jobs system, the settings checks, the
 //! object-store backend and same-site images in rich text.
 
 use std::net::{IpAddr, Ipv4Addr};
@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use axum::http::{HeaderMap, Method};
 use corlith_auth::{ANONYMOUS_ROLE, AUTHENTICATED_ROLE, NewRole, NewUser, Principal, User};
-use corlith_core::{Error, HookBus, MachineName, Settings, Text, handler_fn, msg};
+use corlith_core::{Error, HookBus, Identifier, Settings, Text, handler_fn, msg};
 use corlith_db::Db;
 use corlith_entity::{FieldDefinition, FormattedText, Subtype};
 use corlith_jobs::JobFilter;
@@ -30,8 +30,8 @@ use serde_json::{Map, Value, json};
 
 const PASSWORD: &str = "correct horse battery staple";
 
-fn name(value: &str) -> MachineName {
-    MachineName::new(value).expect("machine name")
+fn name(value: &str) -> Identifier {
+    Identifier::new(value).expect("identifier")
 }
 
 // -- images, built by hand (no image library needed) -------------------------------------
@@ -98,7 +98,7 @@ fn media_settings(settings: &mut Settings) {
             "max_bytes": 64 * 1024,
             "allowed_types": ["image/png", "image/jpeg", "image/svg+xml", "text/plain", "application/pdf"],
         },
-        "styles": [{ "name": "thumb", "operations": [{ "op": "scale", "width": 4 }] }],
+        "renditions": [{ "name": "thumb", "operations": [{ "op": "scale", "width": 4 }] }],
     }))
     .expect("media settings");
 }
@@ -118,7 +118,7 @@ async fn role(ctx: &AppContext, name: &str, permissions: &[&str]) {
         NewRole {
             name: name.to_owned(),
             label: name.to_owned(),
-            weight: 0,
+            position: 0,
             is_admin: false,
         },
     )
@@ -316,7 +316,7 @@ async fn uploading_is_for_trusted_roles_only(db: Db) {
         NewRole {
             name: "editor".to_owned(),
             label: "Editor".to_owned(),
-            weight: 0,
+            position: 0,
             is_admin: false,
         },
     )
@@ -649,7 +649,10 @@ async fn file_scan_is_a_veto_hook(db: Db) {
     let ctx = app.context();
     // For plugins: a veto, open data (the payload carries no account or name), every
     // failure refuses; other `file.*` hooks belong to no plugin.
-    let policy = corlith_kernel::plugins::kernel_hook_policy(["media"]);
+    let policy = corlith_kernel::plugins::kernel_hook_policy(
+        ["media"],
+        &corlith_kernel::paths::RoutedTypes::default(),
+    );
     let plugin = name("scanner");
     match policy.classify(&plugin, corlith_media::HOOK_SCAN) {
         Classification::Class(class) => {
@@ -859,10 +862,13 @@ async fn private_files_are_served_only_to_whom_may_see_them(db: Db) {
     assert!(!page.metadata().is_cacheable());
     let view = &page.files[&private.id.to_string()];
     assert_eq!(view["url"], format!("/files/{}", private.id));
-    let thumb = view["styles"]["thumb"]
+    let thumb = view["renditions"]["thumb"]
         .as_str()
-        .expect("a signed style URL");
-    assert!(thumb.contains("expires="), "private styles expire: {thumb}");
+        .expect("a signed rendition URL");
+    assert!(
+        thumb.contains("expires="),
+        "private renditions expire: {thumb}"
+    );
 }
 
 // -- usage, deletion and audit ---------------------------------------------------------------
@@ -1026,10 +1032,10 @@ async fn files_in_use_are_kept_and_every_change_is_audited(db: Db) {
         && entry.summary["phase"] == "failed"));
 }
 
-// -- image styles through the jobs system ----------------------------------------------------
+// -- image renditions through the jobs system ----------------------------------------------------
 
 #[corlith_db::test]
-async fn image_styles_are_generated_by_jobs(db: Db) {
+async fn image_renditions_are_generated_by_jobs(db: Db) {
     let app = app(db).await;
     let ctx = app.context();
     role(ctx, "editor", &[MEDIA_UPLOAD]).await;
@@ -1054,35 +1060,35 @@ async fn image_styles_are_generated_by_jobs(db: Db) {
         })
         .await
         .expect("jobs");
-    assert_eq!(queued.len(), 1, "one job per configured style");
+    assert_eq!(queued.len(), 1, "one job per configured rendition");
     InlineRunner::new(ctx.jobs.jobs().clone())
         .run_due()
         .await
         .expect("ran");
-    let style = name("thumb");
+    let rendition = name("thumb");
     let digest = ctx
         .media
         .media()
         .derivatives
-        .style("thumb")
-        .expect("style")
+        .rendition("thumb")
+        .expect("rendition")
         .digest()
         .expect("digest");
     let derivative = ctx
         .media
         .files()
-        .derivative(file.id, &style, &digest)
+        .derivative(file.id, &rendition, &digest)
         .await
         .expect("read")
         .expect("generated by the job");
     assert_eq!(derivative.mime, "image/png");
     // Its URL is signed; without the signature nothing is served.
     let view = ctx.media.view(&file);
-    let url = view.styles["thumb"].clone();
+    let url = view.renditions["thumb"].clone();
     let (path, query) = url.split_once('?').expect("signed");
-    assert_eq!(path, format!("/files/styles/thumb/{}", file.id));
+    assert_eq!(path, format!("/files/renditions/thumb/{}", file.id));
     ctx.media
-        .serve_style(
+        .serve_rendition(
             "thumb",
             file.id,
             &Method::GET,
@@ -1093,7 +1099,7 @@ async fn image_styles_are_generated_by_jobs(db: Db) {
         .expect("served");
     assert!(
         ctx.media
-            .serve_style("thumb", file.id, &Method::GET, &HeaderMap::new(), None)
+            .serve_rendition("thumb", file.id, &Method::GET, &HeaderMap::new(), None)
             .await
             .is_err()
     );
@@ -1130,7 +1136,7 @@ fn media_settings_are_checked_before_anything_starts() {
     assert!(!refused.to_string().contains("hunter2"), "{refused}");
     let refused = with(json!({ "uplaod": {} })).expect_err("unknown key");
     assert!(refused.to_string().contains("media"), "{refused}");
-    assert!(with(json!({ "styles": [{ "name": "x", "operations": [] }] })).is_err());
+    assert!(with(json!({ "renditions": [{ "name": "x", "operations": [] }] })).is_err());
 }
 
 #[corlith_db::test]

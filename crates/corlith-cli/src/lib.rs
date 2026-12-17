@@ -370,7 +370,7 @@ pub enum UserCommand {
 pub enum RoleCommand {
     /// Create a role (not an administrator role) with the given permissions.
     Create {
-        /// Machine name, e.g. `editor`.
+        /// Key, e.g. `editor`.
         name: String,
         /// Human-readable label, e.g. `Editor`.
         label: String,

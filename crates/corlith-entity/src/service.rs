@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use corlith_core::{Error, HookBus, MachineName, Message, Result, Text, ValidationErrors, msg};
+use corlith_core::{Error, HookBus, Identifier, Message, Result, Text, ValidationErrors, msg};
 use corlith_db::Db;
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -21,8 +21,8 @@ use crate::references::{
 use crate::storage::{DbEntityStorage, EntityStorage, EntityTransaction};
 use crate::subtype::{Subtype, SubtypeStore};
 
-/// `entity.presave`; see [`crate::hooks`].
-pub const HOOK_PRESAVE: &str = EntityHook::Presave.name();
+/// `entity.before_save`; see [`crate::hooks`].
+pub const HOOK_BEFORE_SAVE: &str = EntityHook::BeforeSave.name();
 /// `entity.saved`; see [`crate::hooks`].
 pub const HOOK_SAVED: &str = EntityHook::Saved.name();
 /// `entity.deleted`; see [`crate::hooks`].
@@ -44,7 +44,7 @@ pub const MAX_PENDING_WALK: usize = 1000;
 pub fn pending_base_moved(id: Uuid) -> Message {
     msg!("entity-pending-base-moved", id = id.to_string())
 }
-const MAX_LANGCODE_CHARS: usize = 12;
+const MAX_LANGUAGE_CHARS: usize = 12;
 /// Entities per batch when rebuilding the reference index.
 const SCAN_BATCH: u32 = 200;
 
@@ -52,7 +52,7 @@ const SCAN_BATCH: u32 = 200;
 ///
 /// Save pipeline (create, update, revert, and `set_null` reference removal):
 ///
-/// 1. `presave` filter (veto) → `normalize_field` filters → core normalisation and
+/// 1. `before_save` filter (veto) → `normalize_field` filters → core normalisation and
 ///    validation (including that referenced entities exist) → `validate` (veto, additive).
 ///    No transaction is open and no lock is held while these run.
 /// 2. One transaction: share-lock the subtype document and the referenced entities, re-check
@@ -61,7 +61,7 @@ const SCAN_BATCH: u32 = 200;
 /// 3. After commit: `inserted` or `updated`, `saved`, `revision_created`
 ///    (and `revision_reverted`), all isolated.
 ///
-/// Delete pipeline: plan the reference policies ([`OnDelete`]), `predelete` (veto) for
+/// Delete pipeline: plan the reference policies ([`OnDelete`]), `before_delete` (veto) for
 /// every entity to be removed, the `set_null` updates through steps 1 above, then one
 /// transaction that locks the entities, re-checks the references and writes everything,
 /// then the notifications. Access control is the caller's concern, except that list
@@ -90,7 +90,7 @@ struct DeletePlan {
     /// The entity asked for first, then cascaded ones in discovery order.
     deletes: Vec<Entity>,
     /// Referrers that lose references, with the fields to clear.
-    detach: Vec<(Entity, BTreeSet<MachineName>)>,
+    detach: Vec<(Entity, BTreeSet<Identifier>)>,
 }
 
 impl EntityService {
@@ -126,7 +126,7 @@ impl EntityService {
     }
 
     /// Refuse a write of an entity of a closed type unless this service owns them.
-    fn refuse_closed(&self, entity_type: &MachineName) -> Result<()> {
+    fn refuse_closed(&self, entity_type: &Identifier) -> Result<()> {
         if !self.owns_closed && corlith_core::is_closed_entity_type(entity_type.as_str()) {
             return Err(Error::access_denied(
                 corlith_core::Text::from(msg!(
@@ -169,7 +169,7 @@ impl EntityService {
             title: String::new(),
             status: false,
             owner_id: None,
-            langcode: String::new(),
+            language: String::new(),
             fields: serde_json::Map::new(),
             revision_id: Uuid::now_v7(),
             created_at: at,
@@ -604,7 +604,7 @@ impl EntityService {
     }
 
     /// [`delete`](Self::delete) on behalf of someone: `context` (for example the account and
-    /// its roles) reaches the `predelete` handlers of *every* entity the delete removes,
+    /// its roles) reaches the `before_delete` handlers of *every* entity the delete removes,
     /// cascaded ones included, beside `deleted_with` (the entity whose deletion cascades to
     /// this one). A cascade therefore cannot remove an entity its initiator's access hooks
     /// would refuse to delete: one veto refuses the whole delete.
@@ -623,7 +623,7 @@ impl EntityService {
             self.refuse_closed(&entity.entity_type)?;
         }
         for entity in &plan.deletes {
-            let names = EntityHook::Predelete.scoped(&entity.entity_type, &entity.subtype);
+            let names = EntityHook::BeforeDelete.scoped(&entity.entity_type, &entity.subtype);
             let deleted_with = if entity.id == id {
                 Value::Null
             } else {
@@ -674,7 +674,7 @@ impl EntityService {
                 "entities affected by deleting {id} changed meanwhile; try again"
             )));
         }
-        let allowed: BTreeSet<(Uuid, &MachineName)> = plan
+        let allowed: BTreeSet<(Uuid, &Identifier)> = plan
             .detach
             .iter()
             .flat_map(|(entity, fields)| fields.iter().map(|field| (entity.id, field)))
@@ -794,7 +794,7 @@ impl EntityService {
             }
         }
 
-        let mut detach: BTreeMap<Uuid, BTreeSet<MachineName>> = BTreeMap::new();
+        let mut detach: BTreeMap<Uuid, BTreeSet<Identifier>> = BTreeMap::new();
         for referrer in edges {
             if deleting.contains(&referrer.source_id) {
                 continue;
@@ -851,7 +851,7 @@ impl EntityService {
 
     /// The stored translations of those of `entities` that are originals.
     async fn translations_of_entities(&self, entities: &[Entity]) -> Result<Vec<Entity>> {
-        let mut by_type: BTreeMap<MachineName, Vec<Uuid>> = BTreeMap::new();
+        let mut by_type: BTreeMap<Identifier, Vec<Uuid>> = BTreeMap::new();
         for entity in entities.iter().filter(|entity| !entity.is_translation()) {
             by_type
                 .entry(entity.entity_type.clone())
@@ -889,7 +889,7 @@ impl EntityService {
     /// original of the same type and subtype (never another translation), into a language that
     /// is not the original's and that the item has no other translation in, and keeps its
     /// language; an original cannot take the language of one of its translations. Errors are
-    /// keyed `translation_of` and `langcode`.
+    /// keyed `translation_of` and `language`.
     async fn language_errors(
         &self,
         entity: &Entity,
@@ -921,33 +921,33 @@ impl EntityService {
                     return Ok(());
                 };
                 if let Some(stored) = stored
-                    && stored.langcode != entity.langcode
+                    && stored.language != entity.language
                 {
-                    errors.add("langcode", msg!("entity-translation-language-fixed"));
+                    errors.add("language", msg!("entity-translation-language-fixed"));
                     return Ok(());
                 }
-                if original.langcode == entity.langcode {
-                    errors.add("langcode", msg!("entity-translation-language-of-original"));
+                if original.language == entity.language {
+                    errors.add("language", msg!("entity-translation-language-of-original"));
                     return Ok(());
                 }
                 let taken = self
                     .storage
-                    .query(&siblings(original_id).langcodes([entity.langcode.clone()]))
+                    .query(&siblings(original_id).languages([entity.language.clone()]))
                     .await?;
                 if taken.items.iter().any(|other| other.id != entity.id) {
-                    errors.add("langcode", msg!("entity-translation-language-taken"));
+                    errors.add("language", msg!("entity-translation-language-taken"));
                 }
             }
             None => {
                 if let Some(stored) = stored
-                    && stored.langcode != entity.langcode
+                    && stored.language != entity.language
                 {
                     let taken = self
                         .storage
-                        .query(&siblings(entity.id).langcodes([entity.langcode.clone()]))
+                        .query(&siblings(entity.id).languages([entity.language.clone()]))
                         .await?;
                     if taken.total > 0 {
-                        errors.add("langcode", msg!("entity-translation-language-in-use"));
+                        errors.add("language", msg!("entity-translation-language-in-use"));
                     }
                 }
             }
@@ -963,7 +963,7 @@ impl EntityService {
     /// item could pin it against deletion by its owner).
     async fn policy(
         &self,
-        subtypes: &mut BTreeMap<(MachineName, MachineName), Option<Subtype>>,
+        subtypes: &mut BTreeMap<(Identifier, Identifier), Option<Subtype>>,
         referrer: &Referrer,
     ) -> Result<Option<OnDelete>> {
         let key = (referrer.entity_type.clone(), referrer.subtype.clone());
@@ -1000,7 +1000,7 @@ impl EntityService {
     pub async fn rebuild_reference_index(&self) -> Result<u64> {
         let mut after = Uuid::nil();
         let mut written = 0_u64;
-        let mut subtypes: BTreeMap<(MachineName, MachineName), Option<Subtype>> = BTreeMap::new();
+        let mut subtypes: BTreeMap<(Identifier, Identifier), Option<Subtype>> = BTreeMap::new();
         loop {
             let batch = self.storage.scan(after, SCAN_BATCH).await?;
             let Some(last) = batch.last() else {
@@ -1057,7 +1057,7 @@ impl EntityService {
     }
 
     /// One entity, after the `load` filters (which may change only its presentation: title,
-    /// langcode and fields).
+    /// language and fields).
     pub async fn get(&self, id: Uuid) -> Result<Entity> {
         let entity = self.load_raw(id).await?;
         self.loaded(vec![entity])
@@ -1202,8 +1202,8 @@ impl EntityService {
     async fn restrictions(
         &self,
         name: &str,
-        entity_type: &MachineName,
-        subtype: Option<&MachineName>,
+        entity_type: &Identifier,
+        subtype: Option<&Identifier>,
         description: &Value,
         context: &Value,
     ) -> Result<Vec<Restriction>> {
@@ -1322,7 +1322,7 @@ impl EntityService {
             tracing::warn!(hook, "load handlers returned a malformed batch; discarded");
             return Ok(());
         };
-        let mut subtypes: BTreeMap<(MachineName, MachineName), Option<Subtype>> = BTreeMap::new();
+        let mut subtypes: BTreeMap<(Identifier, Identifier), Option<Subtype>> = BTreeMap::new();
         for (new, &i) in altered.into_iter().zip(indices) {
             let Some(entity) = entities.get_mut(i) else {
                 continue;
@@ -1341,7 +1341,7 @@ impl EntityService {
             // stay as stored whatever a handler returns, and the fields stay values of
             // their field types (ninth review Z1).
             entity.title = new.title;
-            entity.langcode = new.langcode;
+            entity.language = new.language;
             entity.fields = typed_load_fields(
                 new.fields,
                 &entity.fields,
@@ -1352,18 +1352,14 @@ impl EntityService {
         Ok(())
     }
 
-    async fn subtype_for(
-        &self,
-        entity_type: &MachineName,
-        subtype: &MachineName,
-    ) -> Result<Subtype> {
+    async fn subtype_for(&self, entity_type: &Identifier, subtype: &Identifier) -> Result<Subtype> {
         match self.subtypes.get(entity_type, subtype).await {
             Err(Error::NotFound(_)) => Err(unknown_subtype(entity_type, subtype)),
             other => other,
         }
     }
 
-    /// Presave, field normalisation, validation and the validate hook.
+    /// The before_save hook, field normalisation, validation and the validate hook.
     async fn prepare(
         &self,
         entity: Entity,
@@ -1385,12 +1381,12 @@ impl EntityService {
         self.refuse_closed(&entity.entity_type)?;
         // What the writer submitted, before any handler altered it (eleventh review B1).
         let submitted = entity.fields.clone();
-        let names = EntityHook::Presave.scoped(&entity.entity_type, &entity.subtype);
+        let names = EntityHook::BeforeSave.scoped(&entity.entity_type, &entity.subtype);
         let payload = with_keys(to_json(&entity), [("original", to_json(&original))]);
         let altered = hooks::filter_veto(&self.hooks, &names, payload).await?;
         let altered: Entity = serde_json::from_value(altered).map_err(|error| {
             Error::plugin(format!(
-                "{HOOK_PRESAVE} returned an invalid entity: {error}"
+                "{HOOK_BEFORE_SAVE} returned an invalid entity: {error}"
             ))
         })?;
         entity.apply(altered.data());
@@ -1430,7 +1426,7 @@ impl EntityService {
         original: Option<&Entity>,
         subtype: &Subtype,
         check: Check,
-        introduced: &[MachineName],
+        introduced: &[Identifier],
     ) -> Result<(ValidationErrors, Vec<Reference>)> {
         let field_types = self.subtypes.field_types();
         let (mut errors, mut references) = check_entity(entity, subtype, field_types, check);
@@ -1464,7 +1460,7 @@ impl EntityService {
     /// The problems of `entity` (an unsaved edit: a working copy) as a save of it by the
     /// operation's author would find them — the same checks as a save ([`Self::validate_values`]:
     /// field values, references, and the `validate` hook with the system's author rules),
-    /// without the `required` rules and without the save hooks that change values (`presave`,
+    /// without the `required` rules and without the save hooks that change values (`before_save`,
     /// `normalize_field`). `original` is the item as stored (`None`: a new item). Nothing is
     /// written. Run it inside the author's scope as a save would be.
     pub async fn check_draft(
@@ -1486,7 +1482,7 @@ impl EntityService {
     }
 
     /// Run the `normalize_field` filters over each non-empty field value.
-    /// A failing handler fails the save (fail closed), as for `presave`.
+    /// A failing handler fails the save (fail closed), as for `before_save`.
     async fn normalize_fields(&self, entity: &mut Entity, subtype: &Subtype) -> Result<()> {
         let hook = EntityHook::NormalizeField;
         let (entity_type, subtype_name) = (entity.entity_type.clone(), entity.subtype.clone());
@@ -1744,7 +1740,7 @@ fn reference_message(target: &ReferenceTarget) -> Message {
             entity_type = target.entity_type.as_str()
         );
     }
-    let allowed: Vec<&str> = target.subtypes.iter().map(MachineName::as_str).collect();
+    let allowed: Vec<&str> = target.subtypes.iter().map(Identifier::as_str).collect();
     msg!(
         "entity-reference-must-exist-subtypes",
         entity_type = target.entity_type.as_str(),
@@ -1752,7 +1748,7 @@ fn reference_message(target: &ReferenceTarget) -> Message {
     )
 }
 
-fn unknown_subtype(entity_type: &MachineName, subtype: &MachineName) -> Error {
+fn unknown_subtype(entity_type: &Identifier, subtype: &Identifier) -> Error {
     Error::invalid(
         "subtype",
         msg!(
@@ -1787,7 +1783,7 @@ enum Check {
 /// A reference value that needs an existence check.
 #[derive(Debug)]
 struct Reference {
-    field: MachineName,
+    field: Identifier,
     id: Uuid,
     target: ReferenceTarget,
     /// Held inside a structured value ([`crate::FieldType::embedded`]), not a reference field.
@@ -1799,7 +1795,7 @@ fn held_embeds(
     entity: &Entity,
     subtype: &Subtype,
     field_types: &FieldTypeRegistry,
-) -> BTreeSet<(MachineName, Uuid)> {
+) -> BTreeSet<(Identifier, Uuid)> {
     let mut held = BTreeSet::new();
     for definition in &subtype.fields {
         let (Some(value), Some(field_type)) = (
@@ -2017,7 +2013,7 @@ fn stored_items_only(
     fits.then_some(value)
 }
 
-/// The fields whose value a `presave` or `normalize_field` handler introduced although the
+/// The fields whose value a `before_save` or `normalize_field` handler introduced although the
 /// field's values carry authority (eleventh review B1): fields of a type whose
 /// [`FieldType::load_may_rewrite`](crate::FieldType::load_may_rewrite) is `false` (formatted
 /// text: its format is the author's privilege; files and images: attaching one is the
@@ -2034,7 +2030,7 @@ fn hook_introduced(
     stored: Option<&serde_json::Map<String, Value>>,
     subtype: &Subtype,
     field_types: &FieldTypeRegistry,
-) -> Vec<MachineName> {
+) -> Vec<Identifier> {
     let mut introduced = Vec::new();
     for definition in &subtype.fields {
         let name = definition.name.as_str();
@@ -2096,14 +2092,14 @@ fn check_entity(
     } else if entity.title.chars().count() > MAX_TITLE_CHARS {
         errors.add("title", msg!("entity-too-long", max = MAX_TITLE_CHARS));
     }
-    let langcode_ok = !entity.langcode.is_empty()
-        && entity.langcode.len() <= MAX_LANGCODE_CHARS
+    let language_ok = !entity.language.is_empty()
+        && entity.language.len() <= MAX_LANGUAGE_CHARS
         && entity
-            .langcode
+            .language
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '-');
-    if !langcode_ok {
-        errors.add("langcode", msg!("entity-langcode-invalid"));
+    if !language_ok {
+        errors.add("language", msg!("entity-language-invalid"));
     }
 
     // A translation holds the per-language fields only: the shared ones are the original's,
@@ -2162,8 +2158,8 @@ mod tests {
     use super::*;
     use crate::subtype::{Cardinality, FieldDefinition};
 
-    fn name(s: &str) -> MachineName {
-        MachineName::new(s).expect("valid")
+    fn name(s: &str) -> Identifier {
+        Identifier::new(s).expect("valid")
     }
 
     fn subtype() -> Subtype {
@@ -2195,7 +2191,7 @@ mod tests {
             title: title.into(),
             status: false,
             owner_id: None,
-            langcode: "en".into(),
+            language: "en".into(),
             fields,
             revision_id: Uuid::now_v7(),
             created_at: now(),
@@ -2246,11 +2242,11 @@ mod tests {
                 "extra": 1,
             }),
         );
-        e.langcode = "en_US!".into();
+        e.language = "en_US!".into();
         let (errors, references) = check(&mut e);
         assert!(references.is_empty());
         assert_eq!(errors.get("title"), ["is required"]);
-        assert_eq!(errors.get("langcode").len(), 1);
+        assert_eq!(errors.get("language").len(), 1);
         assert_eq!(errors.get("fields.body"), ["is required"]);
         assert_eq!(
             errors.get("fields.tags"),
@@ -2272,15 +2268,15 @@ mod tests {
     }
 
     #[test]
-    fn titles_langcodes_and_null_items() {
+    fn titles_languages_and_null_items() {
         let mut e = entity(
             &"t".repeat(MAX_TITLE_CHARS + 1),
             json!({ "body": "b", "tags": [null] }),
         );
-        e.langcode = String::new();
+        e.language = String::new();
         let (errors, _) = check(&mut e);
         assert_eq!(errors.get("title"), ["must be at most 255 characters"]);
-        assert_eq!(errors.get("langcode").len(), 1);
+        assert_eq!(errors.get("language").len(), 1);
         assert_eq!(errors.get("fields.tags"), ["item 1: must not be empty"]);
 
         let mut e = entity("ok", json!({ "body": "", "tags": [] }));

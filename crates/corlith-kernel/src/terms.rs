@@ -7,7 +7,7 @@
 //!   `.edit_own`, `.edit_any`, `.delete_own`, `.delete_any`) and reference integrity.
 //! * **Hierarchy** is two ordinary fields every set made here has: `parent` (a reference to
 //!   a term of the same set, `on_delete = set_null`: deleting a term moves its children to
-//!   the top level) and `weight` (an integer ordering siblings, then the title). The
+//!   the top level) and `position` (an integer ordering siblings, then the title). The
 //!   `entity.term.validate` handler refuses a parent that would make a term its own ancestor
 //!   and a tree deeper than [`MAX_DEPTH`] levels; [`save_tree`] needs an edit permission of
 //!   the set, checks a whole new tree and authorises every move first, then saves the moves
@@ -28,7 +28,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 
 use corlith_auth::Principal;
-use corlith_core::{Error, HookBus, MachineName, Result, Text, ValidationErrors, handler_fn, msg};
+use corlith_core::{Error, HookBus, Identifier, Result, Text, ValidationErrors, handler_fn, msg};
 use corlith_display::registry::{TermAutocompleteSettings, parse as parse_settings};
 use corlith_display::replies::FormOffer;
 use corlith_entity::{
@@ -49,7 +49,7 @@ pub const TERMS_MODULE: &str = "terms";
 pub const TERM: &str = "term";
 /// The hierarchy fields of a term set.
 pub const PARENT_FIELD: &str = "parent";
-pub const WEIGHT_FIELD: &str = "weight";
+pub const POSITION_FIELD: &str = "position";
 /// Deepest nesting of a term set (the top level is 1).
 pub const MAX_DEPTH: usize = 8;
 /// Most terms of a set the tree reads and edits.
@@ -59,8 +59,8 @@ pub const MAX_NEW_TERMS: usize = 10;
 /// Items per term page.
 pub const PAGE_SIZE: u32 = 20;
 
-fn term() -> Result<MachineName> {
-    MachineName::new(TERM)
+fn term() -> Result<Identifier> {
+    Identifier::new(TERM)
 }
 
 /// The terms module: the `term.validate` hierarchy check is wired by the application; on
@@ -83,6 +83,11 @@ impl crate::module::Module for TermsModule {
         &[crate::system::SYSTEM]
     }
 
+    /// Terms have public pages at `/term/<id>`.
+    fn routed_types(&self) -> Vec<crate::paths::RoutedType> {
+        vec![crate::paths::routed::TERM_ROUTE]
+    }
+
     async fn install(&self, ctx: &AppContext) -> Result<()> {
         let view = crate::access::view_permission(TERM, true);
         for role in [
@@ -101,7 +106,7 @@ fn site_context() -> Value {
 }
 
 /// A new term set: a `term` subtype with the hierarchy fields.
-pub fn new_set(name: MachineName, label: &str, description: &str) -> Result<Subtype> {
+pub fn new_set(name: Identifier, label: &str, description: &str) -> Result<Subtype> {
     let mut subtype = Subtype::new(term()?, name.clone(), label.trim());
     subtype.description = description.trim().to_owned();
     subtype.fields = hierarchy_fields(&name)?;
@@ -109,20 +114,20 @@ pub fn new_set(name: MachineName, label: &str, description: &str) -> Result<Subt
 }
 
 /// `parent` (a reference to a term of the same set; deleting it moves the children up) and
-/// `weight` (siblings' order).
-pub fn hierarchy_fields(set: &MachineName) -> Result<Vec<FieldDefinition>> {
+/// `position` (siblings' order).
+pub fn hierarchy_fields(set: &Identifier) -> Result<Vec<FieldDefinition>> {
     Ok(vec![
         FieldDefinition::new(
-            MachineName::new(PARENT_FIELD)?,
+            Identifier::new(PARENT_FIELD)?,
             "Parent",
-            MachineName::new("entity_reference")?,
+            Identifier::new("entity_reference")?,
         )
         .settings(json!({ "target_type": TERM, "target_subtypes": [set], "on_delete": "set_null" }))
         .description("The term this one is filed under (none: the top level)."),
         FieldDefinition::new(
-            MachineName::new(WEIGHT_FIELD)?,
-            "Weight",
-            MachineName::new("integer")?,
+            Identifier::new(POSITION_FIELD)?,
+            "Position",
+            Identifier::new("integer")?,
         )
         .settings(json!({ "min": -100_000, "max": 100_000 }))
         .description("Orders terms with the same parent: lower first."),
@@ -150,7 +155,7 @@ pub fn hierarchical(subtype: &Subtype) -> bool {
 pub async fn create_set(
     ctx: &AppContext,
     actor: &Actor,
-    name: MachineName,
+    name: Identifier,
     label: &str,
     description: &str,
 ) -> Result<Subtype> {
@@ -169,7 +174,7 @@ pub struct Place {
     pub id: Uuid,
     pub title: String,
     pub parent: Option<Uuid>,
-    pub weight: i64,
+    pub position: i64,
     pub published: bool,
 }
 
@@ -183,9 +188,9 @@ impl Place {
                 .get(PARENT_FIELD)
                 .and_then(Value::as_str)
                 .and_then(|id| Uuid::parse_str(id).ok()),
-            weight: entity
+            position: entity
                 .fields
-                .get(WEIGHT_FIELD)
+                .get(POSITION_FIELD)
                 .and_then(Value::as_i64)
                 .unwrap_or(0),
             published: entity.status,
@@ -195,7 +200,7 @@ impl Place {
 
 /// Every term of `set` as stored (up to [`MAX_TERMS`]), in pages, with the site's context
 /// (this is the hierarchy's own bookkeeping, never shown as such).
-async fn stored_places(entities: &EntityService, set: &MachineName) -> Result<Vec<Place>> {
+async fn stored_places(entities: &EntityService, set: &Identifier) -> Result<Vec<Place>> {
     let mut places = Vec::new();
     let mut offset = 0_u64;
     loop {
@@ -221,17 +226,51 @@ async fn stored_places(entities: &EntityService, set: &MachineName) -> Result<Ve
     Ok(places)
 }
 
+/// The stored parent of every term of `set` (up to [`MAX_TERMS`]), by term.
+pub(crate) async fn set_parents(
+    entities: &EntityService,
+    set: &Identifier,
+) -> Result<BTreeMap<Uuid, Option<Uuid>>> {
+    Ok(stored_places(entities, set)
+        .await?
+        .into_iter()
+        .map(|place| (place.id, place.parent))
+        .collect())
+}
+
+/// Whether some term of `set` has `id` as its stored parent (one bounded query).
+pub(crate) async fn has_children(
+    entities: &EntityService,
+    set: &Identifier,
+    id: Uuid,
+) -> Result<bool> {
+    let page = entities
+        .query(
+            &EntityQuery::new(term()?)
+                .subtype(set.clone())
+                .restrict(Restriction::Field(FieldRestriction {
+                    name: Identifier::new(PARENT_FIELD)?,
+                    quantifier: Quantifier::Any,
+                    condition: Condition::Eq(Value::String(id.to_string())),
+                }))
+                .limit(1)
+                .with_context(site_context()),
+        )
+        .await?;
+    Ok(!page.items.is_empty())
+}
+
 /// One node of a term tree as a page shows it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TreeNode {
     pub id: Uuid,
     pub title: String,
     pub published: bool,
-    pub weight: i64,
+    pub position: i64,
     pub children: Vec<TreeNode>,
 }
 
-/// `places` as a forest: siblings by weight then title. A term whose parent is not among
+/// `places` as a forest: siblings by position then title. A term whose parent is not among
 /// `places` (not visible, gone) or whose ancestry loops is placed at the top level, so every
 /// term appears exactly once; nesting stops at [`MAX_DEPTH`] (deeper terms are put at the
 /// deepest level allowed).
@@ -258,8 +297,8 @@ pub fn forest(places: &[Place]) -> Vec<TreeNode> {
     }
     for list in children.values_mut() {
         list.sort_by(|a, b| {
-            a.weight
-                .cmp(&b.weight)
+            a.position
+                .cmp(&b.position)
                 .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
                 .then_with(|| a.id.cmp(&b.id))
         });
@@ -276,7 +315,7 @@ pub fn forest(places: &[Place]) -> Vec<TreeNode> {
                 id: place.id,
                 title: place.title.clone(),
                 published: place.published,
-                weight: place.weight,
+                position: place.position,
                 children: Vec::new(),
             };
             if depth < MAX_DEPTH {
@@ -295,7 +334,7 @@ pub fn forest(places: &[Place]) -> Vec<TreeNode> {
 }
 
 /// The places of `items` (terms of `set`) as `principal` may see them: with field access
-/// handlers on the set, a term whose `parent` (or `weight`) the principal may not see is
+/// handlers on the set, a term whose `parent` (or `position`) the principal may not see is
 /// placed as if it had none (eleventh review B3: the hierarchy is a field like any other).
 async fn places_as_seen(
     ctx: &AppContext,
@@ -323,7 +362,7 @@ async fn places_as_seen(
 pub async fn tree(
     ctx: &AppContext,
     principal: &Principal,
-    set: &MachineName,
+    set: &Identifier,
 ) -> Result<Vec<TreeNode>> {
     let subtype = ctx.subtypes.get(&term()?, set).await?;
     let mut places = Vec::new();
@@ -358,7 +397,7 @@ pub async fn tree(
 /// half-saved set, and without reading the set again for each step (eleventh review B10).
 #[derive(Debug, Clone)]
 struct Plan {
-    set: MachineName,
+    set: Identifier,
     parents: BTreeMap<Uuid, Option<Uuid>>,
     /// The entity nesting depth the plan was set at: only the saves of the tree save itself
     /// (one level deeper) are judged against it, not saves its hook handlers make (twelfth
@@ -376,7 +415,7 @@ async fn with_plan<F: Future>(plan: Plan, work: F) -> F::Output {
 
 /// One lock per term set for whole-tree saves in this process: two arrangements of one set
 /// never interleave (each is checked against the set as it is when it holds the lock).
-async fn set_lock(set: &MachineName) -> Result<tokio::sync::OwnedMutexGuard<()>> {
+async fn set_lock(set: &Identifier) -> Result<tokio::sync::OwnedMutexGuard<()>> {
     static LOCKS: std::sync::OnceLock<
         std::sync::Mutex<BTreeMap<String, std::sync::Arc<tokio::sync::Mutex<()>>>>,
     > = std::sync::OnceLock::new();
@@ -520,11 +559,11 @@ pub struct TreeEntry {
     #[serde(default)]
     pub parent: Option<Uuid>,
     #[serde(default)]
-    pub weight: i64,
+    pub position: i64,
 }
 
 /// Save the hierarchy of `set` as `principal` arranged it: `entries` name terms of the set
-/// with their new parent and weight. All or nothing (eleventh review B7, B8):
+/// with their new parent and position. All or nothing (eleventh review B7, B8):
 ///
 /// 1. The principal needs an edit permission of the set (`term.<set>.edit_own` or
 ///    `.edit_any`) before anything is read.
@@ -547,7 +586,7 @@ pub struct TreeEntry {
 pub async fn save_tree(
     ctx: &AppContext,
     principal: &Principal,
-    set: &MachineName,
+    set: &Identifier,
     entries: &[TreeEntry],
 ) -> Result<usize> {
     let subtype = ctx.subtypes.get(&term()?, set).await?;
@@ -599,11 +638,11 @@ pub async fn save_tree(
         {
             return Err(unknown());
         }
-        if !(-100_000..=100_000).contains(&entry.weight) {
-            return Err(Error::invalid("tree", msg!("kernel-terms-weight-range")));
+        if !(-100_000..=100_000).contains(&entry.position) {
+            return Err(Error::invalid("tree", msg!("kernel-terms-position-range")));
         }
         plan.insert(entry.id, entry.parent);
-        if place.parent != entry.parent || place.weight != entry.weight {
+        if place.parent != entry.parent || place.position != entry.position {
             changed.push(entry.clone());
         }
     }
@@ -662,14 +701,19 @@ pub async fn save_tree(
             EntityEdit {
                 title: current.title.clone(),
                 published: current.status,
-                fields: placed(&current.fields, entry.parent, entry.weight),
+                fields: placed(&current.fields, entry.parent, entry.position),
             },
         ));
     }
-    with_plan(
-        plan,
-        ctx.entity_access
-            .update_many(principal, moves, "Rearranged the term set"),
+    // The moved terms' descendants follow in one background job for the set.
+    crate::paths::by_tree(
+        ctx,
+        set,
+        with_plan(
+            plan,
+            ctx.entity_access
+                .update_many(principal, moves, "Rearranged the term set"),
+        ),
     )
     .await
     .map_err(|error| match error {
@@ -685,8 +729,8 @@ pub async fn save_tree(
     Ok(count)
 }
 
-/// `fields` with the hierarchy fields set to `parent` and `weight`.
-fn placed(fields: &Map<String, Value>, parent: Option<Uuid>, weight: i64) -> Map<String, Value> {
+/// `fields` with the hierarchy fields set to `parent` and `position`.
+fn placed(fields: &Map<String, Value>, parent: Option<Uuid>, position: i64) -> Map<String, Value> {
     let mut fields = fields.clone();
     match parent {
         Some(parent) => {
@@ -696,7 +740,7 @@ fn placed(fields: &Map<String, Value>, parent: Option<Uuid>, weight: i64) -> Map
             fields.remove(PARENT_FIELD);
         }
     }
-    fields.insert(WEIGHT_FIELD.to_owned(), Value::from(weight));
+    fields.insert(POSITION_FIELD.to_owned(), Value::from(position));
     fields
 }
 
@@ -719,7 +763,7 @@ fn planned_depth(id: Uuid, parents: &BTreeMap<Uuid, Option<Uuid>>) -> usize {
 async fn listable_terms(
     ctx: &AppContext,
     principal: &Principal,
-    set: &MachineName,
+    set: &Identifier,
 ) -> Result<BTreeSet<Uuid>> {
     let mut ids = BTreeSet::new();
     let mut offset = 0_u64;
@@ -749,13 +793,13 @@ async fn listable_terms(
 // ---------------------------------------------------------------------------------------
 
 /// The term set a term reference field picks from: its only `target_subtypes` entry.
-pub fn field_set(field: &FieldDefinition) -> Option<MachineName> {
+pub fn field_set(field: &FieldDefinition) -> Option<Identifier> {
     if !corlith_display::registry::references_terms(field) {
         return None;
     }
     let sets = field.settings.get("target_subtypes")?.as_array()?;
     match sets.as_slice() {
-        [only] => only.as_str().and_then(|set| MachineName::new(set).ok()),
+        [only] => only.as_str().and_then(|set| Identifier::new(set).ok()),
         _ => None,
     }
 }
@@ -860,7 +904,7 @@ pub async fn create_typed_terms(
 async fn existing_term(
     ctx: &AppContext,
     principal: &Principal,
-    set: &MachineName,
+    set: &Identifier,
     name: &str,
 ) -> Result<Option<Uuid>> {
     let page = ctx
@@ -885,14 +929,6 @@ async fn existing_term(
 // Term pages
 // ---------------------------------------------------------------------------------------
 
-/// The addresses of terms `ids`: `/term/<id>`.
-pub async fn addresses(_ctx: &AppContext, ids: &[Uuid]) -> Result<BTreeMap<Uuid, String>> {
-    Ok(ids
-        .iter()
-        .map(|id| (*id, format!("/term/{}", id.hyphenated())))
-        .collect())
-}
-
 /// The published content items that reference term `id` of `set` through a term reference
 /// field that may hold terms of that set, newest first: every content subtype's such fields,
 /// each confined to its subtype (an item matches when any value of one is the term). The
@@ -902,8 +938,8 @@ pub async fn addresses(_ctx: &AppContext, ids: &[Uuid]) -> Result<BTreeMap<Uuid,
 /// The fields of a subtype with field access handlers are left out (eleventh review B3):
 /// which items a listing selects and counts would reveal values of fields the visitor may
 /// not see, so a listing selects only on fields no handler can hide.
-pub async fn items_query(ctx: &AppContext, set: &MachineName, id: Uuid) -> Result<EntityQuery> {
-    let content = MachineName::new(crate::CONTENT)?;
+pub async fn items_query(ctx: &AppContext, set: &Identifier, id: Uuid) -> Result<EntityQuery> {
+    let content = Identifier::new(crate::CONTENT)?;
     let mut any = Vec::new();
     for subtype in ctx.subtypes.list(&content).await? {
         if ctx.display.field_access_hooked(&subtype) {
@@ -946,7 +982,7 @@ pub async fn items_query(ctx: &AppContext, set: &MachineName, id: Uuid) -> Resul
 pub async fn children(
     ctx: &AppContext,
     principal: &Principal,
-    set: &MachineName,
+    set: &Identifier,
     id: Uuid,
 ) -> Result<Vec<TreeNode>> {
     let subtype = ctx.subtypes.get(&term()?, set).await?;
@@ -957,7 +993,7 @@ pub async fn children(
             EntityQuery::new(term()?)
                 .subtype(set.clone())
                 .restrict(Restriction::Field(FieldRestriction {
-                    name: MachineName::new(PARENT_FIELD)?,
+                    name: Identifier::new(PARENT_FIELD)?,
                     quantifier: Quantifier::Any,
                     condition: Condition::Eq(Value::String(id.to_string())),
                 }))
@@ -998,12 +1034,12 @@ mod tests {
         (0..count).map(|_| Uuid::now_v7()).collect()
     }
 
-    fn place(id: Uuid, parent: Option<Uuid>, weight: i64, title: &str) -> Place {
+    fn place(id: Uuid, parent: Option<Uuid>, position: i64, title: &str) -> Place {
         Place {
             id,
             title: title.into(),
             parent,
-            weight,
+            position,
             published: true,
         }
     }
@@ -1084,16 +1120,16 @@ mod tests {
         assert_eq!(typed_name(&json!({ "new": "Rust", "id": "x" })), None);
         assert_eq!(typed_name(&json!("Rust")), None);
         let field = FieldDefinition::new(
-            MachineName::new("tags").expect("name"),
+            Identifier::new("tags").expect("name"),
             "Tags",
-            MachineName::new("entity_reference").expect("name"),
+            Identifier::new("entity_reference").expect("name"),
         )
         .settings(json!({ "target_type": "term", "target_subtypes": ["topics"] }));
         assert_eq!(
             field_set(&field).map(|set| set.to_string()),
             Some("topics".into())
         );
-        let set = new_set(MachineName::new("topics").expect("name"), "Topics", "").expect("set");
+        let set = new_set(Identifier::new("topics").expect("name"), "Topics", "").expect("set");
         assert!(hierarchical(&set));
         let mut flat = set.clone();
         flat.fields.clear();

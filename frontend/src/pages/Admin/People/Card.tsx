@@ -25,14 +25,33 @@ interface CardFormData {
  * An account card: the display name, whether it is shown publicly (only the account turns it on; others may turn it off),
  * what showing it makes public, and the card's fields with who sees each. One's own save agrees to the terms shown.
  */
-export default function CardForm({ account, own, action, subtype, entity, entry_form, terms, text_formats, media, upload, card_settings, can_publish, public_url }: CardFormProps) {
+export default function CardForm({
+  account,
+  own,
+  action,
+  base,
+  translation,
+  languages,
+  subtype,
+  entity,
+  entry_form,
+  terms,
+  text_formats,
+  media,
+  upload,
+  card_settings,
+  can_publish,
+  public_url,
+}: CardFormProps) {
   const t = useT();
+  // A translation not stored yet starts from the card's values but has no revision of its own.
+  const revision = entity !== null && (translation === null || translation.saved) ? { revision_id: entity.revision_id } : {};
   const form = useAppForm<CardFormData>({
     title: entity?.title ?? "",
     // Under `authors` a new card of an account that may show it is proposed shown (it may opt out).
     published: entity?.published ?? (own && can_publish && card_settings.pages === "authors"),
     fields: initialValues(subtype, entity),
-    ...(entity ? { revision_id: entity.revision_id } : {}),
+    ...revision,
   });
   const offered = entry_form.components;
   form.transform((data) => {
@@ -82,9 +101,14 @@ export default function CardForm({ account, own, action, subtype, entity, entry_
   };
   const conflict = form.error("revision_id");
   const publicFields = subtype.fields.filter((field) => card_settings.audiences[field.name] === "public").map((field) => field.label);
-  // Only the account turns its card on (it needs `cards.publish_own`); anyone else sees the switch only to turn it off.
+  // Only the account turns its card on (it needs `cards.publish_own`); anyone else sees the switch only to turn it off. A
+  // translation has no switch: the card's decides in every language.
   const stored = entity?.published ?? false;
-  const showSwitch = card_settings.pages !== "hidden" && (own ? can_publish || stored : stored);
+  const showSwitch = translation === null && card_settings.pages !== "hidden" && (own ? can_publish || stored : stored);
+  // The answer is the card's form in its own language: a fresh form, not the translation's values.
+  const removeTranslation = () => {
+    router.delete(action, { preserveState: false });
+  };
   return (
     <>
       <PageHeader
@@ -112,6 +136,31 @@ export default function CardForm({ account, own, action, subtype, entity, entry_
           {publicFields.length > 0 ? t("admin-cards-public-summary", { fields: publicFields.join(", ") }) : t("admin-cards-public-summary-name")}
         </p>
       )}
+      {languages.length > 1 && (
+        <nav aria-label={t("admin-cards-languages")} className="language-switcher">
+          <ul className="language-switcher__list">
+            {languages.map((language) => (
+              <li key={language.code} className="language-switcher__item">
+                {language.current ? (
+                  <span aria-current="true" lang={language.code} dir={language.dir}>
+                    {language.name}
+                  </span>
+                ) : (
+                  <Link href={language.original ? base : `${base}?language=${encodeURIComponent(language.code)}`} lang={language.code} dir={language.dir}>
+                    {language.name}
+                  </Link>
+                )}{" "}
+                {!language.translated && <span className="field__description">{t("admin-cards-language-missing")}</span>}
+              </li>
+            ))}
+          </ul>
+        </nav>
+      )}
+      {translation !== null && (
+        <Notice level="info" title={t("admin-cards-translating-title", { language: translation.name })}>
+          <p>{t("admin-cards-translating-body")}</p>
+        </Notice>
+      )}
       {conflict.length > 0 && (
         <Notice level="error" title={t("admin-content-stale-title")}>
           {conflict.map((message) => (
@@ -126,7 +175,7 @@ export default function CardForm({ account, own, action, subtype, entity, entry_
           </Button>
         </Notice>
       )}
-      <form className="form" onSubmit={onSubmit}>
+      <form className="form" onSubmit={onSubmit} lang={translation?.code} dir={translation?.dir}>
         <Field id="title" label={t("admin-cards-display-name")} description={t("admin-cards-display-name-help")} errors={form.error("title")} required>
           {(control) => (
             <TextInput
@@ -164,6 +213,11 @@ export default function CardForm({ account, own, action, subtype, entity, entry_
         <Button type="submit" variant="primary" disabled={form.processing}>
           {t("common-save")}
         </Button>
+        {translation?.saved === true && (
+          <Button variant="danger" onClick={removeTranslation} disabled={form.processing}>
+            {t("admin-cards-translation-remove", { language: translation.name })}
+          </Button>
+        )}
       </form>
     </>
   );
