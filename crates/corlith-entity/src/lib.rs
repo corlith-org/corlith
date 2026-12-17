@@ -50,7 +50,7 @@ pub use crate::query::{
 pub use crate::references::{
     EntityKind, IndexedReference, MAX_REFERENCE_CASCADE, OnDelete, Referrer,
 };
-pub use crate::schema::SCHEMA;
+pub use crate::schema::{SCHEMA, TRANSLATION_SLOT};
 pub use crate::service::{
     EntityService, HOOK_BEFORE_SAVE, HOOK_DELETED, HOOK_PENDING_SAVED, HOOK_SAVED,
     MAX_PENDING_WALK, MAX_TITLE_CHARS, pending_base_moved,

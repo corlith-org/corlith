@@ -44,7 +44,8 @@ use uuid::Uuid;
 use crate::config::ItemMeta;
 use crate::redirect::{ChainError, ChainWalk, Status};
 use crate::schema::{
-    ALIASES, CLAIMS, MAX_SOURCES, METADATA, NO_LANGUAGE, REDIRECTS, UNKNOWN_SOURCES, WRITE_LOCK,
+    ALIASES, CLAIMS, HELD_SOURCES, MAX_SOURCES, METADATA, NO_LANGUAGE, REDIRECTS, UNKNOWN_SOURCES,
+    WRITE_LOCK,
 };
 use crate::slug::with_suffix;
 
@@ -1613,14 +1614,15 @@ pub async fn assign_alias(tx: &mut Tx, request: &AliasRequest) -> Result<AliasCh
 
 /// Remove an item's alias in `language`; with `redirect` (`Some(keep)`), its path redirects to
 /// the item (now shown at its internal path), and the item keeps its newest `keep` automatic
-/// redirects there. Returns the removed alias.
+/// redirects there. Returns the removed alias and the sources of the redirects the cap pushed
+/// out (as [`AliasChange::evicted`]).
 pub async fn remove_alias(
     tx: &mut Tx,
     entity_type: &str,
     entity_id: Uuid,
     language: &str,
     redirect: Option<u32>,
-) -> Result<Option<Alias>> {
+) -> Result<(Option<Alias>, Vec<String>)> {
     let previous: Option<Alias> = tx
         .fetch_optional::<AliasRow>(&alias_of_query(entity_type, entity_id, language))
         .await?
@@ -1634,7 +1636,7 @@ pub async fn remove_alias(
         )
         .await?;
         if let Some(keep) = redirect {
-            insert_automatic_redirect(
+            let evicted = insert_automatic_redirect(
                 tx,
                 language,
                 &old.path,
@@ -1644,9 +1646,34 @@ pub async fn remove_alias(
                 keep,
             )
             .await?;
+            return Ok((previous, evicted));
         }
     }
-    Ok(previous)
+    Ok((previous, Vec::new()))
+}
+
+/// Mark item `entity_id`'s alias in `language` held ([`HELD_SOURCES`]) if its sources are
+/// unknown ([`UNKNOWN_SOURCES`]): a regeneration looked at it and could not make it again (its
+/// version is held back, or the pattern gives nothing), so it answers like an unknown path as
+/// before, but [`PathStore::unknown_sources`] no longer lists it for regeneration (twenty-third
+/// review P8). The next write of the item's alias replaces it. Returns how many were marked.
+pub async fn hold_unknown(
+    tx: &mut Tx,
+    entity_type: &str,
+    entity_id: Uuid,
+    language: &str,
+) -> Result<u64> {
+    tx.execute(
+        &Query::update()
+            .table(ALIASES)
+            .value("sources", HELD_SOURCES)
+            .and_where(Expr::col("entity_type").eq(entity_type))
+            .and_where(Expr::col("entity_id").eq(entity_id))
+            .and_where(Expr::col("language").eq(language))
+            .and_where(Expr::col("sources").eq(UNKNOWN_SOURCES))
+            .to_owned(),
+    )
+    .await
 }
 
 /// Forget an item: its aliases, the redirects to it and its metadata (it was deleted).
@@ -1837,13 +1864,17 @@ pub async fn delete_redirect(tx: &mut Tx, id: Uuid) -> Result<Option<Redirect>> 
 }
 
 /// Delete an alias by id; its path redirects to the item with `redirect` (see
-/// [`remove_alias`]).
-pub async fn delete_alias(tx: &mut Tx, id: Uuid, redirect: Option<u32>) -> Result<Option<Alias>> {
+/// [`remove_alias`], whose answer it returns).
+pub async fn delete_alias(
+    tx: &mut Tx,
+    id: Uuid,
+    redirect: Option<u32>,
+) -> Result<(Option<Alias>, Vec<String>)> {
     let row: Option<AliasRow> = tx
         .fetch_optional(&alias_select().and_where(Expr::col("id").eq(id)).to_owned())
         .await?;
     let Some(alias) = row.map(Alias::from) else {
-        return Ok(None);
+        return Ok((None, Vec::new()));
     };
     remove_alias(
         tx,
@@ -1855,24 +1886,64 @@ pub async fn delete_alias(tx: &mut Tx, id: Uuid, redirect: Option<u32>) -> Resul
     .await
 }
 
-/// Delete automatic redirects not used since `cutoff` (never used: made before it).
-pub async fn prune_automatic(tx: &mut Tx, cutoff: DateTime<Utc>) -> Result<u64> {
-    let cutoff = Timestamp::saturating(cutoff);
-    tx.execute(
-        &Query::delete()
-            .from_table(REDIRECTS)
-            .and_where(Expr::col("automatic").eq(true))
-            .cond_where(
-                Cond::any().add(Expr::col("last_used_at").lt(cutoff)).add(
-                    Cond::all()
-                        .add(Expr::col("last_used_at").is_null())
-                        .add(Expr::col("created_at").lt(cutoff)),
-                ),
-            )
-            .to_owned(),
-    )
-    .await
+/// What [`prune_automatic`] removed.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Pruned {
+    /// How many redirects.
+    pub deleted: u64,
+    /// The first of their source paths (at most the `listed` asked for), oldest first: the
+    /// paths now free for anyone to take (twenty-fourth review Q7).
+    pub sources: Vec<String>,
 }
+
+/// Delete automatic redirects not used since `cutoff` (never used: made before it), listing
+/// the source paths of the first `listed` of them.
+pub async fn prune_automatic(tx: &mut Tx, cutoff: DateTime<Utc>, listed: usize) -> Result<Pruned> {
+    let cutoff = Timestamp::saturating(cutoff);
+    let unused = || {
+        Cond::all().add(Expr::col("automatic").eq(true)).add(
+            Cond::any().add(Expr::col("last_used_at").lt(cutoff)).add(
+                Cond::all()
+                    .add(Expr::col("last_used_at").is_null())
+                    .add(Expr::col("created_at").lt(cutoff)),
+            ),
+        )
+    };
+    let mut pruned = Pruned::default();
+    loop {
+        let rows: Vec<(Uuid, String)> = tx
+            .fetch_all(
+                &Query::select()
+                    .columns(["id", "source"])
+                    .from(REDIRECTS)
+                    .cond_where(unused())
+                    .order_by("created_at", Order::Asc)
+                    .order_by("id", Order::Asc)
+                    .limit(PRUNE_BATCH)
+                    .to_owned(),
+            )
+            .await?;
+        if rows.is_empty() {
+            return Ok(pruned);
+        }
+        let ids: Vec<Uuid> = rows.iter().map(|(id, _)| *id).collect();
+        pruned.deleted += tx
+            .execute(
+                &Query::delete()
+                    .from_table(REDIRECTS)
+                    .and_where(Expr::col("id").is_in(ids))
+                    .to_owned(),
+            )
+            .await?;
+        let room = listed.saturating_sub(pruned.sources.len());
+        pruned
+            .sources
+            .extend(rows.into_iter().take(room).map(|(_, source)| source));
+    }
+}
+
+/// How many redirects [`prune_automatic`] reads and deletes at once.
+const PRUNE_BATCH: u64 = 500;
 
 /// Store the page metadata an item sets for itself (removed when it sets nothing).
 pub async fn set_metadata(

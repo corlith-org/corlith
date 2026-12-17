@@ -99,6 +99,13 @@ pub const PERMISSION_PROVIDER: &str = "entity_access";
 /// Hook provider of the kernel's own entity handlers.
 pub const HOOK_PROVIDER: &str = crate::module::KERNEL_PROVIDER;
 
+/// The one answer for an entity that is not there and for one the principal may not view:
+/// the same error, naming neither the id nor the type, from every door (twenty-third review
+/// P2: a hidden item and a missing id were told apart by their messages).
+pub fn unseen() -> Error {
+    Error::not_found("entity")
+}
+
 /// The access hooks for an entity of `subtype`, broad to narrow.
 pub fn access_hooks(entity_type: &Identifier, subtype: &Identifier) -> [String; 3] {
     [
@@ -106,6 +113,87 @@ pub fn access_hooks(entity_type: &Identifier, subtype: &Identifier) -> [String; 
         format!("entity.{entity_type}.{ACCESS_EVENT}"),
         format!("entity.{entity_type}.{subtype}.{ACCESS_EVENT}"),
     ]
+}
+
+tokio::task_local! {
+    /// The decisions already made in this request ([`EntityAccess::deciding_once`]).
+    static DECIDED: std::cell::RefCell<Vec<(Decided, bool)>>;
+}
+
+/// One question decided in a request, keyed by everything the decision reads from its caller:
+/// who asked, which decision, the target's facts as given (type, subtype, owner, published) and
+/// the entity itself, every field of it, as given — so a copy that differs in anything (its
+/// status, fields, subtype, dates, pending version) is another question, decided again
+/// (twenty-fifth review R1: a `status = false` copy of a published row was answered from the
+/// row's decision). What a decision reads outside its input — the time, other tables, plugin
+/// state — is read once per request.
+#[derive(Debug, PartialEq)]
+struct Decided {
+    principal: Principal,
+    what: &'static str,
+    operation: Operation,
+    entity_type: Identifier,
+    subtype: Identifier,
+    owner: Option<Uuid>,
+    published: bool,
+    language: String,
+    entity: Entity,
+}
+
+impl Decided {
+    /// The question `what` about `entity`, as `target` presents it.
+    fn of(
+        principal: &Principal,
+        what: &'static str,
+        operation: Operation,
+        target: &Target<'_>,
+        entity: &Entity,
+        language: &str,
+    ) -> Self {
+        Self {
+            principal: principal.clone(),
+            what,
+            operation,
+            entity_type: target.entity_type.clone(),
+            subtype: target.subtype.clone(),
+            owner: target.owner,
+            published: target.published,
+            language: language.to_owned(),
+            entity: entity.clone(),
+        }
+    }
+}
+
+/// `decide`, or its answer if exactly the same question was decided before in this request
+/// (inside [`EntityAccess::deciding_once`] only; elsewhere always decided). An item never
+/// saved (a nil id: no stored row it could be the same as) is always decided.
+async fn once<F>(key: impl FnOnce() -> Decided, decide: F) -> Result<bool>
+where
+    F: std::future::Future<Output = Result<bool>>,
+{
+    if DECIDED.try_with(|_| ()).is_err() {
+        return decide.await;
+    }
+    let key = key();
+    if key.entity.id.is_nil() {
+        return decide.await;
+    }
+    let recalled = DECIDED
+        .try_with(|decided| {
+            decided
+                .borrow()
+                .iter()
+                .find(|(asked, _)| *asked == key)
+                .map(|(_, answer)| *answer)
+        })
+        .ok()
+        .flatten();
+    if let Some(answer) = recalled {
+        return Ok(answer);
+    }
+    let answer = decide.await?;
+    let _ = DECIDED.try_with(|decided| decided.borrow_mut().push((key, answer)));
+    Ok(answer)
 }
 
 /// What is being done to an entity.
@@ -163,6 +251,30 @@ pub fn view_permission(entity_type: &str, published: bool) -> String {
         "unpublished"
     };
     format!("{entity_type}.view_{which}")
+}
+
+/// The refusal of a change of `original`'s versions in `language` ([`EntityAccess::authorize_versions`]).
+fn refused_versions(
+    principal: &Principal,
+    original: &Entity,
+    language: &str,
+    operation: Operation,
+) -> Error {
+    if !principal.is_authenticated() {
+        return Error::Unauthenticated;
+    }
+    let subtype = original.subtype.as_str();
+    Error::access_denied(
+        Text::from(match operation {
+            Operation::Delete => msg!("kernel-access-refused-delete", subtype = subtype),
+            _ => msg!(
+                "kernel-access-refused-translate",
+                subtype = subtype,
+                language = language
+            ),
+        })
+        .current(),
+    )
 }
 
 /// Why publishing a translation of an unpublished item is refused, in the language of the
@@ -1054,14 +1166,15 @@ impl EntityAccess {
     }
 
     /// Whether the principal's restricted query still returns `entity` (so every
-    /// `restrict_query` handler, not only the kernel's, decides detail pages too).
+    /// `restrict_query` handler, not only the kernel's, decides detail pages too). Asked with
+    /// exactly the query a batch of ids is asked with ([`Self::restricted_visible_ids`]), so no
+    /// handler can tell one decision from a batched one and answer them differently
+    /// (twenty-fourth review Q9).
     async fn restricted_visible(&self, principal: &Principal, entity: &Entity) -> Result<bool> {
-        let query = EntityQuery::new(entity.entity_type.clone())
-            .every_row()
-            .restrict(Restriction::Ids(vec![entity.id]))
-            .limit(1)
-            .with_context(query_context(principal, &entity.entity_type));
-        Ok(self.inner.entities.query(&query).await?.total > 0)
+        Ok(self
+            .restricted_visible_ids(principal, &entity.entity_type, &[entity.id])
+            .await?
+            .contains(&entity.id))
     }
 
     /// The full decision: permissions, for viewing the restricted query, then the
@@ -1104,11 +1217,7 @@ impl EntityAccess {
             return Ok(false);
         }
         let class = principal_class(principal);
-        if operation != Operation::View
-            && !self
-                .hooks_allow(Operation::Update, &item, None, class)
-                .await
-        {
+        if operation != Operation::View && !self.versions_hooks_allow(principal, &original).await? {
             return Ok(false);
         }
         let mut target = Target::entity(translation);
@@ -1124,8 +1233,26 @@ impl EntityAccess {
             .await)
     }
 
-    /// The decision on an item that is not a translation (or a new one).
+    /// The decision on an item that is not a translation (or a new one); made once per
+    /// request for a stored one ([`Self::deciding_once`]).
     async fn allows_item(
+        &self,
+        principal: &Principal,
+        operation: Operation,
+        target: &Target<'_>,
+    ) -> Result<bool> {
+        let Some(entity) = target.entity else {
+            return self.decide_item(principal, operation, target).await;
+        };
+        once(
+            || Decided::of(principal, "item", operation, target, entity, ""),
+            self.decide_item(principal, operation, target),
+        )
+        .await
+    }
+
+    /// [`Self::allows_item`], decided now.
+    async fn decide_item(
         &self,
         principal: &Principal,
         operation: Operation,
@@ -1300,9 +1427,10 @@ impl EntityAccess {
         Err(Error::access_denied(publish_translation_refused()))
     }
 
-    /// `Ok` when allowed. A refused view is reported as not found (existence is not
-    /// revealed); other refusals as the principal's usual error (login for anonymous
-    /// visitors, access denied for users).
+    /// `Ok` when allowed. A refused view is reported as not found ([`unseen`]: existence is
+    /// not revealed), and so is any refusal on an entity the principal may not view either;
+    /// other refusals as the principal's usual error (login for anonymous visitors, access
+    /// denied for users).
     pub async fn authorize(
         &self,
         principal: &Principal,
@@ -1312,8 +1440,14 @@ impl EntityAccess {
         if self.allows(principal, operation, target).await? {
             return Ok(());
         }
+        if operation != Operation::View
+            && target.entity.is_some()
+            && !self.allows(principal, Operation::View, target).await?
+        {
+            return Err(unseen());
+        }
         Err(match operation {
-            Operation::View => Error::not_found(format!("{} entity", target.entity_type)),
+            Operation::View => unseen(),
             _ if principal.is_authenticated() => Error::access_denied(
                 Text::from(match operation {
                     Operation::Create => {
@@ -1339,6 +1473,24 @@ impl EntityAccess {
         })
     }
 
+    /// Entity `id` as stored; a missing one is [`unseen`], as a hidden one is to
+    /// [`authorize`](Self::authorize).
+    async fn stored(&self, id: Uuid) -> Result<Entity> {
+        match self.inner.entities.get_raw(id).await {
+            Err(Error::NotFound(_)) => Err(unseen()),
+            found => found,
+        }
+    }
+
+    /// Entity `id` as stored, if `principal` may view it; otherwise [`unseen`], exactly as when
+    /// there is no such entity (twenty-third review P2).
+    pub async fn viewable(&self, principal: &Principal, id: Uuid) -> Result<Entity> {
+        let stored = self.stored(id).await?;
+        self.authorize(principal, Operation::View, &Target::entity(&stored))
+            .await?;
+        Ok(stored)
+    }
+
     /// Load an entity and authorize `operation` on it, deciding on the stored entity.
     /// Returns the entity for display (after `load` handlers) when viewing, and as stored
     /// otherwise (the base of an edit form).
@@ -1348,7 +1500,7 @@ impl EntityAccess {
         id: Uuid,
         operation: Operation,
     ) -> Result<Entity> {
-        let stored = self.inner.entities.get_raw(id).await?;
+        let stored = self.stored(id).await?;
         self.authorize(principal, operation, &Target::entity(&stored))
             .await?;
         if operation == Operation::View {
@@ -1536,59 +1688,139 @@ impl EntityAccess {
     /// Whether `principal` may add a translation of `original` (as stored) into `language`,
     /// decided on the original alone — never on a stored translation, so whether one is there,
     /// and whether the principal may view it, changes nothing in the answer (twenty-first
-    /// review M1, M2): who may see the original (else not found) and either edit it or
-    /// translate it into that language ([`Grants::can_translate`]), with the access hooks'
-    /// consent — the original's `update` hooks, and those for a new item of the subtype, told
-    /// which item it is a version of (deny wins). `Ok` when allowed; else access denied (login
-    /// for an anonymous visitor). Publishing is decided on the edit, by
-    /// [`create_translation`](Self::create_translation).
+    /// review M1, M2): whoever may change its versions in that language
+    /// ([`authorize_versions`](Self::authorize_versions) for `Update`), with the consent of the
+    /// hooks for a new item of the subtype, told which item it is a version of (deny wins).
+    /// `Ok` when allowed; else access denied (login for an anonymous visitor). Publishing is
+    /// decided on the edit, by [`create_translation`](Self::create_translation).
     pub async fn authorize_translation(
         &self,
         principal: &Principal,
         original: &Entity,
         language: &str,
     ) -> Result<()> {
+        self.authorize_versions(principal, original, language, Operation::Update)
+            .await?;
+        // The hooks for a new item of the subtype are told which item it is a version of
+        // (thirteenth review D5).
+        let mut new = Target::new_entity(&original.entity_type, &original.subtype);
+        new.owner = original.owner_id;
+        let consents = once(
+            || {
+                Decided::of(
+                    principal,
+                    "add",
+                    Operation::Create,
+                    &new,
+                    original,
+                    language,
+                )
+            },
+            async {
+                Ok(self
+                    .hooks_allow(
+                        Operation::Create,
+                        &new,
+                        Some(original),
+                        principal_class(principal),
+                    )
+                    .await)
+            },
+        )
+        .await?;
+        if !consents {
+            return Err(refused_versions(
+                principal,
+                original,
+                language,
+                Operation::Update,
+            ));
+        }
+        Ok(())
+    }
+
+    /// Whether `principal` may change (`Update`: edit or add) or delete (`Delete`) versions of
+    /// `original` (as stored, an item) in `language`, decided on the original alone, before any
+    /// stored translation is looked at (twenty-third review P1: a caller refused here causes no
+    /// decision and no hook call on a translation it may not see): who may see the original
+    /// (else [`unseen`]) and whose grants allow the operation on a translation of it into that
+    /// language — the item's own edit or delete grants, or translating it into that language
+    /// ([`Grants::can_translate`]) — with the original's `update` hooks' consent (any change of
+    /// a version is a change of the item). Necessary, not sufficient: the decision on the
+    /// translation itself ([`allows`](Self::allows)) follows. Refused: access denied (login for
+    /// an anonymous visitor).
+    pub async fn authorize_versions(
+        &self,
+        principal: &Principal,
+        original: &Entity,
+        language: &str,
+        operation: Operation,
+    ) -> Result<()> {
         if original.is_translation() {
-            return Err(Error::not_found(format!("{} entity", original.entity_type)));
+            return Err(unseen());
         }
         let target = Target::entity(original);
         self.authorize(principal, Operation::View, &target).await?;
         let grants = Grants::of(principal);
-        let may = grants.permitted(Operation::Update, &target)
-            || grants.can_translate(
-                &original.entity_type,
-                &original.subtype,
-                original.owner_id,
-                language,
-            );
-        let class = principal_class(principal);
-        // Adding a version of an item is a change of that item: the original's own `update`
-        // hooks are asked, and the hooks for a new item of the subtype are told which item it
-        // is a version of (thirteenth review D5).
-        let mut new = Target::new_entity(&original.entity_type, &original.subtype);
-        new.owner = original.owner_id;
-        if !may
-            || !self
-                .hooks_allow(Operation::Update, &target, None, class)
-                .await
-            || !self
-                .hooks_allow(Operation::Create, &new, Some(original), class)
-                .await
-        {
-            return Err(if principal.is_authenticated() {
-                Error::access_denied(
-                    Text::from(msg!(
-                        "kernel-access-refused-translate",
-                        subtype = original.subtype.as_str(),
-                        language = language
-                    ))
-                    .current(),
-                )
-            } else {
-                Error::Unauthenticated
-            });
+        let may = matches!(operation, Operation::Update | Operation::Delete)
+            && (grants.permitted(operation, &target)
+                || grants.can_translate(
+                    &original.entity_type,
+                    &original.subtype,
+                    original.owner_id,
+                    language,
+                ));
+        if !may || !self.versions_hooks_allow(principal, original).await? {
+            return Err(refused_versions(principal, original, language, operation));
         }
         Ok(())
+    }
+
+    /// Whether the `update` hooks of `original` (stored, an item) consent to a change of its
+    /// versions — any change of a version is a change of the item; asked once per request
+    /// ([`Self::deciding_once`]).
+    async fn versions_hooks_allow(&self, principal: &Principal, original: &Entity) -> Result<bool> {
+        let target = Target::entity(original);
+        once(
+            || {
+                Decided::of(
+                    principal,
+                    "versions",
+                    Operation::Update,
+                    &target,
+                    original,
+                    "",
+                )
+            },
+            async {
+                Ok(self
+                    .hooks_allow(Operation::Update, &target, None, principal_class(principal))
+                    .await)
+            },
+        )
+        .await
+    }
+
+    /// Run `work` (one request, one task) deciding each question once: an item's own decision
+    /// (`allows` on a stored item, exactly as given), the consent of its `update` hooks to a change
+    /// of its versions, and the consent of the hooks for a new version in a language — so an
+    /// add through the web API asks each hook once, not once per layer it passes (twenty-fourth
+    /// review Q8). Inside another such run it is that run. A decision is reused only for
+    /// exactly the question it answered (see `Decided`), never for another principal, and never
+    /// in a task `work` spawns (the run is the task's own). Crate-only: each door that adopts
+    /// it is one request (twenty-fifth review R1).
+    pub(crate) async fn deciding_once<F: std::future::Future>(work: F) -> F::Output {
+        if DECIDED.try_with(|_| ()).is_ok() {
+            work.await
+        } else {
+            DECIDED.scope(std::cell::RefCell::default(), work).await
+        }
+    }
+
+    /// [`Self::deciding_once`], for tests outside the crate (the `testing` feature only).
+    #[cfg(feature = "testing")]
+    pub async fn deciding_once_for_tests<F: std::future::Future>(work: F) -> F::Output {
+        Self::deciding_once(work).await
     }
 
     /// Update an entity the principal may edit, starting from its stored data (owner and

@@ -442,7 +442,9 @@ where
 }
 
 /// Run `work` and count the statements it sends to the database from this task (tasks it
-/// spawns are not counted): a test measures what an operation costs with it.
+/// spawns are not counted): a test measures what an operation costs with it. Only with the
+/// `statement-count` feature, which no production build enables.
+#[cfg(any(test, feature = "statement-count"))]
 pub async fn count<F: Future>(work: F) -> (F::Output, u64) {
     crate::exec::counted(work).await
 }

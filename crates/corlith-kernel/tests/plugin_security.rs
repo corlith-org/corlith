@@ -293,6 +293,15 @@ async fn a_dropped_app_releases_its_hook_bus_and_kernel_handlers_fail_closed(db:
     let hooks = Arc::clone(&app.context().hooks);
     assert!(!hooks.providers("page.props").is_empty(), "hello is hooked");
     drop(app);
+    // Enabling the plugin was a change through the gate: what follows it for the addresses is
+    // carried out just after it, holding the application while that work runs (twenty-fourth
+    // review Q1). Released once it is done (five seconds at most).
+    for _ in 0..100 {
+        if Arc::strong_count(&hooks) == 1 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
     assert_eq!(
         Arc::strong_count(&hooks),
         1,

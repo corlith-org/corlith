@@ -284,3 +284,30 @@ async fn a_refused_job_loses_its_tick_but_the_schedule_moves_on(db: Db) {
     let jobs = f.jobs.list(&JobFilter::default()).await.expect("lists");
     assert_eq!(jobs[0].state, JobState::Pending);
 }
+
+/// Twenty-fourth review Q6: the compare-and-swap that makes each tick fire once, shown
+/// deterministically on every backend. Two instances read the same due tick before either fires
+/// it — the interleaving a concurrent test reaches only by chance — and exactly one fires it:
+/// the other's advance finds `next_at` moved and changes nothing.
+#[corlith_db::test]
+async fn of_two_instances_that_read_one_tick_exactly_one_fires_it(db: Db) {
+    let f = fixture(db).await;
+    f.jobs
+        .add_schedule(every_minute(&f.app, "report.raced"))
+        .expect("registers");
+    // The first run makes the schedule's row; nothing is due yet.
+    assert_eq!(f.jobs.run_schedules().await.expect("runs"), 0);
+    for tick in 1..=3 {
+        f.clock.advance(Duration::from_secs(60));
+        assert_eq!(
+            f.jobs
+                .fire_tick_read_twice("report.raced")
+                .await
+                .expect("fires"),
+            1,
+            "Q6: tick {tick} fired by both instances that read it"
+        );
+        assert_eq!(count(&f.db, None).await, tick);
+    }
+    assert_eq!(f.hooks.named(hooks::SCHEDULE_FIRED).len(), 3);
+}

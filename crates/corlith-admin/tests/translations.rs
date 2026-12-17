@@ -550,7 +550,7 @@ async fn attack_the_add_form_tells_no_hidden_item_from_a_missing_one(db: Db) {
         )
         .await
         .expect("draft");
-    translation::add(
+    let french = translation::add(
         ctx,
         &root,
         draft.id,
@@ -594,6 +594,26 @@ async fn attack_the_add_form_tells_no_hidden_item_from_a_missing_one(db: Db) {
         ));
     }
     assert_eq!(seen[0], seen[1], "the add form");
+    // Twenty-third review P2: the translation overview answers the hidden item, its hidden
+    // translation's own id and an id nobody holds alike, and so does the item's edit form
+    // (`EntityAccess::load`).
+    for page in ["translations", "edit"] {
+        let mut seen = Vec::new();
+        for item in [draft.id, french.id, nowhere] {
+            let response = client
+                .inertia_get(&format!("/admin/content/content/{item}/{page}"))
+                .await;
+            seen.push((
+                response.status,
+                response.text().replace(&item.to_string(), "ITEM"),
+            ));
+        }
+        assert_eq!(seen[0], seen[2], "P2: the {page} page of a hidden item");
+        assert_eq!(
+            seen[1], seen[2],
+            "P2: the {page} page of a hidden translation"
+        );
+    }
     assert!(
         translation::translation_in(ctx, &draft, "ar")
             .await

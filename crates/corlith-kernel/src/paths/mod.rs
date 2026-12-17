@@ -31,6 +31,7 @@
 //!   failure semantics; the plugin hook policy classifies them ([`hook_classes`]).
 
 mod changes;
+mod follow_ups;
 mod generated;
 mod layout;
 mod resolve;
@@ -71,8 +72,30 @@ pub use changes::{
     parse_form, prune_redirects, regenerate, regenerate_status, save_menu, save_pattern,
     save_redirect, save_settings, set_alias,
 };
+pub use follow_ups::{
+    CarryOutFollowUps, STUCK_AFTER as FOLLOW_UPS_STUCK_AFTER, StuckFollowUp,
+    stuck as stuck_follow_ups,
+};
+pub(crate) use follow_ups::{
+    Wake as FollowUpWake, follow_gate_changes, remove as remove_follow_ups,
+};
 pub use generated::{FollowTerm, by_tree, refresh_generated};
 pub(crate) use generated::{follow_unknown_sources, register_hooks, token_values};
+
+/// At the end of the start: carry out the follow-ups of address writes and gate changes waiting
+/// (recorded while the application was built, before this process stopped, or by other
+/// instances), then start this process's runner for those recorded from now on. The start
+/// waits at most [`follow_ups::CARRY_OUT_LIMIT`] (the gate or the job queue held by another
+/// instance); a failure is logged as an error and left to the runner's retries.
+pub(crate) async fn start_follow_ups(ctx: &AppContext) {
+    if let Err(error) = follow_ups::carry_out_within(ctx, follow_ups::CARRY_OUT_LIMIT).await {
+        tracing::error!(%error, "could not carry out the address follow-ups waiting at startup; tried again shortly");
+        follow_ups::start(ctx, ctx.paths.follow_ups()).await;
+        ctx.paths.follow_ups().wake();
+        return;
+    }
+    follow_ups::start(ctx, ctx.paths.follow_ups()).await;
+}
 pub use layout::{LayoutPage, home_urls, layout, resolved_menus};
 pub(crate) use resolve::fallback;
 pub(crate) use resolve::{AliasFound, alias_for_visit, redirect_location};
@@ -159,6 +182,11 @@ pub const ALIAS_REGENERATE: &str = "paths.alias.regenerate";
 /// A term's descendants' (or a term set's) aliases brought in line after a save, when an
 /// address changed (twentieth review L4).
 pub const ALIAS_FOLLOW: &str = "paths.alias.follow";
+/// Old addresses of an item that the redirect cap pushed out of its history, whoever's write
+/// did it (twenty-third review P3; the alias editor's and deletion's own records list them).
+/// Recorded with the write and audited after its commit ([`follow_ups`]: twenty-fourth review
+/// Q2), with when it happened (`at`).
+pub const ALIAS_EVICT: &str = "paths.alias.evict";
 pub const PATTERN_UPDATE: &str = "paths.pattern.update";
 pub const SETTINGS_UPDATE: &str = "paths.settings.update";
 pub const REDIRECT_CREATE: &str = "redirect.create";
@@ -269,6 +297,12 @@ impl Module for PathsModule {
                 .map(drop)
                 .map_err(JobError::retry)
         });
+        registrar.job::<CarryOutFollowUps, _, _>(|_, _, app| async move {
+            follow_ups::carry_out(&app).await.map_err(JobError::from)
+        });
+        if let Ok(every) = crate::jobs::Every::interval(follow_ups::PERIOD) {
+            registrar.schedule(CarryOutFollowUps::TYPE, every, CarryOutFollowUps::default());
+        }
     }
 
     fn routes(&self) -> Routes {
@@ -339,6 +373,27 @@ fn saved_by_form() -> bool {
         .unwrap_or(false)
 }
 
+tokio::task_local! {
+    /// The account whose request writes addresses in this task ([`acting_for`]).
+    static ACTING: Option<Uuid>;
+}
+
+/// Run `work` (address writes of a request) as `account`'s: what they push out is audited as
+/// that account's (twenty-fifth review R3).
+pub(crate) async fn acting_for<F: Future>(account: Option<Uuid>, work: F) -> F::Output {
+    ACTING.scope(account, work).await
+}
+
+/// The account whose write this is: the request's ([`acting_for`]), else the author of the
+/// entity operation it follows (an item's own save), else none (a job, the start, the site).
+fn acting_account() -> Option<Uuid> {
+    ACTING
+        .try_with(|account| *account)
+        .ok()
+        .flatten()
+        .or_else(crate::text::acting_account)
+}
+
 // ---------------------------------------------------------------------------------------
 // The service
 // ---------------------------------------------------------------------------------------
@@ -371,6 +426,8 @@ struct Inner {
     default_site_name: String,
     producer: Arc<OnceLock<Producer>>,
     hits: Mutex<Hits>,
+    /// Wakes the runner of the follow-ups an address write records ([`follow_ups`]).
+    follow_ups: follow_ups::Wake,
 }
 
 /// What [`PathsService::new`] needs.
@@ -383,6 +440,7 @@ pub(crate) struct PathsWiring {
     pub origin: String,
     pub default_site_name: String,
     pub producer: Arc<OnceLock<Producer>>,
+    pub follow_ups: follow_ups::Wake,
 }
 
 /// What an alias lookup finds: the item shown at the path.
@@ -406,6 +464,67 @@ impl From<Alias> for AliasHit {
     }
 }
 
+/// One write of an item's address ([`PathsService::write`]).
+enum AliasWrite<'a> {
+    /// Give it an alias.
+    Assign(&'a AliasRequest),
+    /// Remove its alias in `language`, leaving a redirect and keeping the newest `keep` of the
+    /// item's automatic redirects there when `keep` is given.
+    Remove {
+        entity_type: &'a str,
+        id: Uuid,
+        language: &'a str,
+        keep: Option<u32>,
+    },
+}
+
+impl AliasWrite<'_> {
+    /// The item and slot written, and its path afterwards (none when removed).
+    fn subject(&self, wrote: &Wrote) -> (String, Uuid, String, Option<String>) {
+        let path = match wrote {
+            Wrote::Assigned(change) => Some(change.current.path.clone()),
+            Wrote::Removed(_) => None,
+        };
+        match self {
+            Self::Assign(request) => (
+                request.entity_type.clone(),
+                request.entity_id,
+                request.language.clone(),
+                path,
+            ),
+            Self::Remove {
+                entity_type,
+                id,
+                language,
+                ..
+            } => ((*entity_type).to_owned(), *id, (*language).to_owned(), path),
+        }
+    }
+}
+
+/// What a write did.
+enum Wrote {
+    Assigned(Box<store::AliasChange>),
+    Removed(Option<Alias>),
+}
+
+/// What one try of a write came to.
+enum Attempt {
+    /// Something it was computed from changed: nothing written.
+    Stale,
+    /// Written, or nothing to change.
+    Done(Box<Done>),
+}
+
+/// A write made ([`Attempt::Done`]).
+struct Done {
+    wrote: Wrote,
+    /// The addresses it pushed out of the item's history.
+    evicted: Vec<String>,
+    /// Something was written (else rolled back).
+    changed: bool,
+}
+
 impl PathsService {
     pub(crate) fn new(wiring: PathsWiring) -> Result<Self> {
         let service = Self {
@@ -419,6 +538,7 @@ impl PathsService {
                 origin: wiring.origin.trim_end_matches('/').to_owned(),
                 default_site_name: wiring.default_site_name,
                 producer: wiring.producer,
+                follow_ups: wiring.follow_ups,
                 hits: Mutex::new(Hits {
                     counts: HashMap::new(),
                     flushed: Instant::now(),
@@ -460,6 +580,11 @@ impl PathsService {
 
     pub(crate) fn producer(&self) -> Option<&Producer> {
         self.inner.producer.get()
+    }
+
+    /// What wakes the runner of this process's follow-ups.
+    pub(crate) fn follow_ups(&self) -> &follow_ups::Wake {
+        &self.inner.follow_ups
     }
 
     /// The entity types with public pages.
@@ -797,50 +922,36 @@ impl PathsService {
     }
 
     /// [`write_alias`](Self::write_alias) for an alias computed from the versions `read`: under
-    /// the path write lock, written only if each of them is still the one stored — otherwise
-    /// `None`, nothing written (twenty-second review N7: a writer that read an
-    /// older version never overwrites what a newer one wrote).
+    /// the path write lock, written only if each of them is still what it was — otherwise
+    /// `None`, nothing written (twenty-second review N7: a writer that read an older version
+    /// never overwrites what a newer one wrote). Whether the alias is already in line is
+    /// decided there too, under the lock (twenty-third review P4).
     pub(crate) async fn write_alias_from(
         &self,
         request: &AliasRequest,
         read: &Read,
     ) -> Result<Option<store::AliasChange>> {
-        let mut attempt = 0;
-        loop {
-            attempt += 1;
-            let mut tx = self.inner.store.db().begin_write().await?;
-            store::lock_writes(&mut tx).await?;
-            if !read.current_in(&mut tx).await? {
-                tx.rollback().await?;
-                return Ok(None);
-            }
-            match store::assign_alias(&mut tx, request).await {
-                Ok(change) => {
-                    self.invalidate_in(&mut tx, &[ALIASES_TAG, REDIRECTS_TAG])
-                        .await?;
-                    tx.commit().await?;
-                    self.invalidated(&[ALIASES_TAG, REDIRECTS_TAG]).await;
-                    return Ok(Some(change));
-                }
-                Err(error) if attempt < 3 && corlith_db::unique_violation(&error).is_some() => {
-                    tx.rollback().await?;
-                }
-                Err(error) => return Err(error),
-            }
-        }
+        Ok(
+            match self.write(&AliasWrite::Assign(request), read).await? {
+                Some(Wrote::Assigned(change)) => Some(*change),
+                _ => None,
+            },
+        )
     }
 
     /// Remove item `id`'s alias (its path then redirects to the item).
     pub(crate) async fn remove_alias(&self, entity_type: &str, id: Uuid) -> Result<Option<Alias>> {
         let keep = self.settings().await?.redirects_per_item;
-        let mut tx = self.inner.store.db().begin_write().await?;
-        let removed =
-            store::remove_alias(&mut tx, entity_type, id, NO_LANGUAGE, Some(keep)).await?;
-        self.invalidate_in(&mut tx, &[ALIASES_TAG, REDIRECTS_TAG])
-            .await?;
-        tx.commit().await?;
-        self.invalidated(&[ALIASES_TAG, REDIRECTS_TAG]).await;
-        Ok(removed)
+        let write = AliasWrite::Remove {
+            entity_type,
+            id,
+            language: NO_LANGUAGE,
+            keep: Some(keep),
+        };
+        Ok(match self.write(&write, &Read::default()).await? {
+            Some(Wrote::Removed(removed)) => removed,
+            _ => None,
+        })
     }
 
     /// Remove item `id`'s alias in slot `code`, leaving no redirect: a translation's when the
@@ -852,13 +963,116 @@ impl PathsService {
         id: Uuid,
         code: &str,
     ) -> Result<Option<Alias>> {
+        let write = AliasWrite::Remove {
+            entity_type,
+            id,
+            language: code,
+            keep: None,
+        };
+        Ok(match self.write(&write, &Read::default()).await? {
+            Some(Wrote::Removed(removed)) => removed,
+            _ => None,
+        })
+    }
+
+    /// Mark item `id`'s alias in `language` held if its sources are unknown (see
+    /// [`store::hold_unknown`]); it answers as before (twenty-third review P8).
+    pub(crate) async fn hold_unknown(
+        &self,
+        entity_type: &str,
+        id: Uuid,
+        language: &str,
+    ) -> Result<()> {
         let mut tx = self.inner.store.db().begin_write().await?;
-        let removed = store::remove_alias(&mut tx, entity_type, id, code, None).await?;
-        self.invalidate_in(&mut tx, &[ALIASES_TAG, REDIRECTS_TAG])
-            .await?;
-        tx.commit().await?;
-        self.invalidated(&[ALIASES_TAG, REDIRECTS_TAG]).await;
-        Ok(removed)
+        store::lock_writes(&mut tx).await?;
+        store::hold_unknown(&mut tx, entity_type, id, language).await?;
+        tx.commit().await
+    }
+
+    /// Make `write` (computed from `read`) in a transaction of its own under the path write
+    /// lock: `None` when something read changed meanwhile, nothing written. A write that pushes
+    /// old addresses out of an item's history (the redirect cap) frees their paths for anyone
+    /// to take, so it records, in its own transaction, the audit record listing them
+    /// (`paths.alias.evict`, twenty-third review P3), written after the commit
+    /// ([`follow_ups`]): every writer — the after-save handler, the item form, the follow job,
+    /// a regeneration — is covered here, where the eviction happens. It never takes the
+    /// authority gate (twenty-fourth review Q2: pushing an address out changes no authority,
+    /// and a save made by a task holding the gate would wait for itself).
+    async fn write(&self, write: &AliasWrite<'_>, read: &Read) -> Result<Option<Wrote>> {
+        let db = self.inner.store.db().clone();
+        let Attempt::Done(done) = self.attempt(&db, write, read).await? else {
+            return Ok(None);
+        };
+        if done.changed {
+            self.invalidated(&[ALIASES_TAG, REDIRECTS_TAG]).await;
+        }
+        if !done.evicted.is_empty() {
+            self.inner.follow_ups.wake();
+        }
+        Ok(Some(done.wrote))
+    }
+
+    /// One try of [`write`](Self::write) on `db`. A write that changes nothing is rolled back
+    /// (no lookup is invalidated).
+    async fn attempt(&self, db: &Db, write: &AliasWrite<'_>, read: &Read) -> Result<Attempt> {
+        let mut tries = 0;
+        loop {
+            tries += 1;
+            let mut tx = db.begin_write().await?;
+            store::lock_writes(&mut tx).await?;
+            if !read.current_in(&mut tx).await? {
+                tx.rollback().await?;
+                return Ok(Attempt::Stale);
+            }
+            let (wrote, evicted, unchanged) = match write {
+                AliasWrite::Assign(request) => match store::assign_alias(&mut tx, request).await {
+                    Ok(change) => {
+                        let unchanged = change.previous.as_ref() == Some(&change.current);
+                        let evicted = change.evicted.clone();
+                        (Wrote::Assigned(Box::new(change)), evicted, unchanged)
+                    }
+                    Err(error) if tries < 3 && corlith_db::unique_violation(&error).is_some() => {
+                        tx.rollback().await?;
+                        continue;
+                    }
+                    Err(error) => return Err(error),
+                },
+                AliasWrite::Remove {
+                    entity_type,
+                    id,
+                    language,
+                    keep,
+                } => {
+                    let (removed, evicted) =
+                        store::remove_alias(&mut tx, entity_type, *id, language, *keep).await?;
+                    let unchanged = removed.is_none();
+                    (Wrote::Removed(removed), evicted, unchanged)
+                }
+            };
+            if !evicted.is_empty() {
+                let (entity_type, id, language, path) = write.subject(&wrote);
+                follow_ups::record_evicted(
+                    &mut tx,
+                    json!({
+                        "entity_type": entity_type, "id": id, "language": language,
+                        "path": path, "evicted": evicted, "by": acting_account(),
+                    }),
+                )
+                .await?;
+            }
+            if unchanged {
+                tx.rollback().await?;
+            } else {
+                self.invalidate_in(&mut tx, &[ALIASES_TAG, REDIRECTS_TAG])
+                    .await?;
+                tx.commit().await?;
+            }
+            return Ok(Attempt::Done(Box::new(Done {
+                wrote,
+                evicted,
+                changed: !unchanged,
+            })));
+        }
     }
 
     /// Store the metadata item `id` sets for itself.
@@ -1153,7 +1367,7 @@ impl Job for RegenerateAliases {
 /// one namespace (a public writer's `-2` would tell that a hidden item holds it), and every
 /// later title would leave a redirect at the slug before it. It gets its alias when it is
 /// published (a translation: when its item is saved published, or it is).
-pub(crate) async fn holds_back(ctx: &AppContext, entity: &Entity) -> Result<bool> {
+pub(crate) async fn holds_back(ctx: &AppContext, entity: &Entity, read: &mut Read) -> Result<bool> {
     if !entity.status {
         return Ok(true);
     }
@@ -1161,46 +1375,212 @@ pub(crate) async fn holds_back(ctx: &AppContext, entity: &Entity) -> Result<bool
         return Ok(false);
     }
     match ctx.entities.get_raw(entity.item_id()).await {
-        Ok(original) => Ok(!original.status),
+        Ok(original) => {
+            // What is decided on the item is checked again under the lock with the rest: an
+            // item unpublished meanwhile makes the write compute again (twenty-third review P4).
+            read.named(&original);
+            Ok(!original.status)
+        }
         Err(Error::NotFound(_)) => Ok(true),
         Err(error) => Err(error),
     }
 }
 
-/// The versions (id → revision) a generated address was computed from.
+/// What an address may depend on of a version other than the one it is for: every column of its
+/// row but its revision and dates. Not only what the address names of it (title, publication,
+/// parent, language) but every input of the decisions made about it — whether visitors may
+/// view it (owner, stage, a field an access hook or `restrict_query` handler reads) and see its
+/// `parent` field (field access may read any field) — so a save changing any of them makes a
+/// writer compute again and queues the follow job (twenty-fourth review Q4). A save that changes
+/// nothing (an idle save) changes none of it (twenty-third review P5).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Named {
+    entity_type: String,
+    subtype: String,
+    title: String,
+    status: bool,
+    owner: Option<Uuid>,
+    language: String,
+    fields: serde_json::Map<String, Value>,
+    translation_of: Option<Uuid>,
+    stage: Option<String>,
+    pending: Option<(Uuid, String)>,
+}
+
+impl Named {
+    fn of(entity: &Entity) -> Self {
+        Self {
+            entity_type: entity.entity_type.to_string(),
+            subtype: entity.subtype.to_string(),
+            title: entity.title.clone(),
+            status: entity.status,
+            owner: entity.owner_id,
+            language: entity.language.clone(),
+            fields: entity.fields.clone(),
+            translation_of: entity.translation_of,
+            stage: entity.stage.clone(),
+            pending: entity
+                .pending
+                .as_ref()
+                .map(|pending| (pending.revision_id, pending.stage.clone())),
+        }
+    }
+}
+
+/// How a version was read for an address.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Seen {
+    revision: Uuid,
+    /// `None`: the version the address is for (any new revision of it counts); otherwise what
+    /// the address uses of it, so a save that changes none of it does not count.
+    named: Option<Named>,
+}
+
+/// The versions a generated address was computed from (id → how it was read).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct Read(BTreeMap<Uuid, Uuid>);
+pub(crate) struct Read(BTreeMap<Uuid, Seen>);
 
 impl Read {
-    /// `entity`, as read now.
+    /// `entity`, the version the address is for, as read now: any new revision of it means
+    /// the address is computed again.
     pub(crate) fn saw(&mut self, entity: &Entity) {
-        self.0.insert(entity.id, entity.revision_id);
+        self.0.insert(
+            entity.id,
+            Seen {
+                revision: entity.revision_id,
+                named: None,
+            },
+        );
     }
 
-    /// Whether every version read is still the one stored, read in `tx` (after the path write
+    /// `entity`, another version the address names or depends on (a parent, a parent's
+    /// translation, a translation's item): only a change of what the address may depend on of
+    /// it ([`Named`]) means the address is computed again — a save that changes nothing of it
+    /// does not make a writer give up (twenty-third review P5; such a change queues its own
+    /// follow job). Never weakens a version read with [`saw`](Self::saw).
+    pub(crate) fn named(&mut self, entity: &Entity) {
+        self.0.entry(entity.id).or_insert_with(|| Seen {
+            revision: entity.revision_id,
+            named: Some(Named::of(entity)),
+        });
+    }
+
+    /// Everything `other` read too (a version read both ways counts as [`saw`](Self::saw)).
+    pub(crate) fn extend(&mut self, other: Read) {
+        for (id, seen) in other.0 {
+            if seen.named.is_none() {
+                self.0.insert(id, seen);
+            } else {
+                self.0.entry(id).or_insert(seen);
+            }
+        }
+    }
+
+    /// Whether every version read is still what it was, read in `tx` (after the path write
     /// lock: no alias is written meanwhile).
     async fn current_in(&self, tx: &mut Tx) -> Result<bool> {
         use corlith_db::sea_query::{Expr, ExprTrait, Query};
         let ids: Vec<Uuid> = self.0.keys().copied().collect();
         let mut found = 0;
         for chunk in ids.chunks(500) {
-            let rows: Vec<(Uuid, Uuid)> = tx
+            let rows: Vec<StoredRow> = tx
                 .fetch_all(
                     &Query::select()
-                        .columns(["id", "revision_id"])
+                        .columns([
+                            "id",
+                            "revision_id",
+                            "entity_type",
+                            "subtype",
+                            "title",
+                            "status",
+                            "owner_id",
+                            "language",
+                            "fields",
+                            "translation_of",
+                            "stage",
+                            "pending_revision_id",
+                            "pending_stage",
+                        ])
                         .from("entities")
                         .and_where(Expr::col("id").is_in(chunk.iter().copied()))
                         .to_owned(),
                 )
                 .await?;
-            for (id, revision) in rows {
-                if self.0.get(&id) != Some(&revision) {
+            for row in rows {
+                let Some(seen) = self.0.get(&row.0) else {
+                    return Ok(false);
+                };
+                let same = seen.revision == row.1
+                    || seen
+                        .named
+                        .as_ref()
+                        .is_some_and(|named| Some(named) == Named::stored(row).as_ref());
+                if !same {
                     return Ok(false);
                 }
                 found += 1;
             }
         }
         Ok(found == ids.len())
+    }
+}
+
+/// An `entities` row as [`Read::current_in`] reads it: id, revision, then what [`Named`] holds.
+type StoredRow = (
+    Uuid,
+    Uuid,
+    String,
+    String,
+    String,
+    bool,
+    Option<Uuid>,
+    String,
+    corlith_db::sqlx::types::Json<Value>,
+    Option<Uuid>,
+    Option<String>,
+    Option<Uuid>,
+    Option<String>,
+);
+
+impl Named {
+    /// What [`Named::of`] gives for the entity stored as `row` (a row it could not have come
+    /// from — fields that are not an object, half a pending revision — compares unequal).
+    fn stored(row: StoredRow) -> Option<Self> {
+        let (
+            _,
+            _,
+            entity_type,
+            subtype,
+            title,
+            status,
+            owner,
+            language,
+            fields,
+            translation_of,
+            stage,
+            pending_revision,
+            pending_stage,
+        ) = row;
+        let Value::Object(fields) = fields.0 else {
+            return None;
+        };
+        let pending = match (pending_revision, pending_stage) {
+            (Some(revision), Some(stage)) => Some((revision, stage)),
+            (None, None) => None,
+            _ => return None,
+        };
+        Some(Self {
+            entity_type,
+            subtype,
+            title,
+            status,
+            owner,
+            language,
+            fields,
+            translation_of,
+            stage,
+            pending,
+        })
     }
 }
 

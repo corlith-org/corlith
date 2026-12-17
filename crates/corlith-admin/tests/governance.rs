@@ -519,3 +519,50 @@ async fn the_audit_log_lists_authority_changes(db: Db) {
     let response = manager.inertia_get("/admin/audit").await;
     assert_eq!(response.status, StatusCode::FORBIDDEN);
 }
+
+/// Twenty-fifth review R8: the paths an address or redirect record lists (evicted, pruned,
+/// changed) may name hidden titles; a reader of the audit log who administers neither
+/// addresses nor redirects sees those records without their summary.
+#[corlith_db::test]
+async fn attack_an_auditor_without_path_rights_reads_no_listed_paths(db: Db) {
+    let app = app(db).await;
+    let ctx = app.context();
+    admin(ctx).await;
+    role(ctx, "auditor", &["admin.access", "audit.view"]).await;
+    user(ctx, "auditor", &["auditor"]).await;
+    corlith_kernel::paths::prune_redirects(ctx, &corlith_kernel::governance::Actor::operator(), 30)
+        .await
+        .expect("pruned");
+    let prune_summary = |listed: &corlith_http::inertia::Page| {
+        listed.props["entries"]["items"]
+            .as_array()
+            .expect("entries")
+            .iter()
+            .find(|entry| entry["action"] == json!("redirect.prune"))
+            .expect("the prune is listed")["summary"]
+            .clone()
+    };
+    let mut root = login(&app, "root").await;
+    let listed = page(
+        &mut root,
+        "/admin/audit?action=redirect.",
+        "Admin/Audit/Index",
+    )
+    .await;
+    assert!(
+        prune_summary(&listed)["pruned"].is_array(),
+        "an administrator reads it"
+    );
+    let mut auditor = login(&app, "auditor").await;
+    let listed = page(
+        &mut auditor,
+        "/admin/audit?action=redirect.",
+        "Admin/Audit/Index",
+    )
+    .await;
+    assert_eq!(
+        prune_summary(&listed),
+        json!({ "redacted": true }),
+        "R8: an auditor without path rights read the paths a prune freed"
+    );
+}

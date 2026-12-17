@@ -831,6 +831,11 @@ impl AppBuilder {
             Arc::clone(&permissions),
             mint,
         );
+        // What follows a change through the gate for the site's addresses is recorded with it
+        // from the gate's first use on — the permissions synchronised below included — and
+        // carried out after it (twenty-fourth review Q1).
+        let follow_ups = crate::paths::FollowUpWake::default();
+        crate::paths::follow_gate_changes(&governance, follow_ups.clone());
         let entity_access = EntityAccess::new(
             Arc::clone(&hooks),
             Arc::clone(&permissions),
@@ -998,6 +1003,7 @@ impl AppBuilder {
             origin: BaseUrl::parse(&settings.app.base_url)?.origin().to_string(),
             default_site_name: settings.app.name.clone(),
             producer: Arc::clone(&paths_producer),
+            follow_ups: follow_ups.clone(),
         })?;
         // Term hierarchies: no term may become its own ancestor, no set too deep.
         crate::terms::register_hooks(&hooks, entities.clone())?;
@@ -1214,6 +1220,11 @@ impl AppBuilder {
                 "revoked permissions the anonymous or authenticated role may not hold"
             );
         }
+
+        // What follows the changes recorded before this point (while the application was built,
+        // the revocations just above, by this process before it stopped, or by other instances)
+        // is carried out now, then the runner takes over (twenty-fourth review Q1).
+        crate::paths::start_follow_ups(&ctx).await;
 
         // What installing the modules invalidated (subtype events run their invalidation on a
         // task of their own) lands before the first request, not in the middle of it.

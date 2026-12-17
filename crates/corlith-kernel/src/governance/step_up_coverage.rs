@@ -115,6 +115,11 @@ const ENTRY_POINTS: &[(&str, &str, Rule)] = &[
     ),
     (
         "kernel/governance/mod.rs",
+        "RecordLock::record",
+        Exempt(AUDIT),
+    ),
+    (
+        "kernel/governance/mod.rs",
         "require_step_up",
         Gate("the session's step-up window; refuses an unstated origin and a token"),
     ),

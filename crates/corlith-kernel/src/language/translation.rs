@@ -521,18 +521,28 @@ pub async fn completed(
     Ok(Some(shown))
 }
 
+/// Entity `id` as stored, or [`crate::access::unseen`] when there is none (the answer a hidden
+/// one gets: no door tells a missing id from a hidden one).
+async fn stored_or_unseen(ctx: &AppContext, id: Uuid) -> Result<Entity> {
+    match ctx.entities.get_raw(id).await {
+        Ok(stored) => Ok(stored),
+        Err(Error::NotFound(_)) => Err(crate::access::unseen()),
+        Err(error) => Err(error),
+    }
+}
+
 /// Item `id`'s page entity for `principal` in the current request's language: the version
 /// [`shown`] picks, or not found (so is a translation's own id: its page is its item's, see
-/// [`translation_page`]).
+/// [`translation_page`]). A missing id, a hidden item and a translation's id give one error,
+/// [`crate::access::unseen`], behind every door (twenty-fourth review Q3).
 pub async fn load_shown(ctx: &AppContext, principal: &Principal, id: Uuid) -> Result<Entity> {
-    let stored = ctx.entities.get_raw(id).await?;
-    let not_found = || Error::not_found(format!("{} entity", stored.entity_type));
+    let stored = stored_or_unseen(ctx, id).await?;
     if stored.is_translation() {
-        return Err(not_found());
+        return Err(crate::access::unseen());
     }
     shown(ctx, principal, &stored, None)
         .await?
-        .ok_or_else(not_found)
+        .ok_or_else(crate::access::unseen)
 }
 
 /// Each of `items` (originals, as a listing read them for `principal`) replaced by the version
@@ -772,13 +782,12 @@ pub async fn overview(
     principal: &Principal,
     id: Uuid,
 ) -> Result<(Entity, Vec<LanguageRow>)> {
-    let original = ctx.entities.get_raw(id).await?;
+    // A missing id, an item the principal may not view and a translation's own id: one answer
+    // (twenty-third review P2).
+    let original = ctx.entity_access.viewable(principal, id).await?;
     if original.is_translation() {
-        return Err(Error::not_found(format!("{} entity", original.entity_type)));
+        return Err(crate::access::unseen());
     }
-    ctx.entity_access
-        .authorize(principal, Operation::View, &Target::entity(&original))
-        .await?;
     let settings = ctx.languages.settings().await?;
     let written_in = original_language(&original, &settings);
     let mut translations: BTreeMap<String, Entity> = translations_of(ctx, &original)
@@ -859,6 +868,27 @@ pub async fn add(
     source: Option<&str>,
     edit: EntityEdit,
 ) -> Result<Entity> {
+    // Who may add is asked once, not again by the entity layer's own check (twenty-fourth
+    // review Q8).
+    crate::access::EntityAccess::deciding_once(add_deciding(
+        ctx,
+        principal,
+        original_id,
+        code,
+        source,
+        edit,
+    ))
+    .await
+}
+
+async fn add_deciding(
+    ctx: &AppContext,
+    principal: &Principal,
+    original_id: Uuid,
+    code: &str,
+    source: Option<&str>,
+    edit: EntityEdit,
+) -> Result<Entity> {
     let settings = ctx.languages.settings().await?;
     if settings.language(code).is_none() {
         return Err(Error::invalid(
@@ -866,7 +896,17 @@ pub async fn add(
             msg!("kernel-language-not-a-site-language"),
         ));
     }
-    let original = ctx.entities.get_raw(original_id).await?;
+    let original = match ctx.entities.get_raw(original_id).await {
+        Ok(original) => original,
+        Err(Error::NotFound(_)) => return Err(crate::access::unseen()),
+        Err(error) => return Err(error),
+    };
+    // Who may add is decided first, on the original alone: nothing below — its language, the
+    // source, the slot — is looked at for a principal who may not (twenty-first review M1, M2;
+    // twenty-third review P10).
+    ctx.entity_access
+        .authorize_translation(principal, &original, code)
+        .await?;
     let written_in = original_language(&original, &settings);
     if code == written_in {
         return Err(Error::invalid(
@@ -874,11 +914,6 @@ pub async fn add(
             msg!("kernel-language-is-original"),
         ));
     }
-    // Who may add is decided first, on the original alone: nothing below — the source, the
-    // slot — is looked at for a principal who may not (twenty-first review M1, M2).
-    ctx.entity_access
-        .authorize_translation(principal, &original, code)
-        .await?;
     // Translated from the original's language or from one the item has a translation in
     // that the principal may view (thirteenth review D21; one it may not view is no source:
     // twenty-first review M2): checked before anything is written.
@@ -893,16 +928,25 @@ pub async fn add(
     }
     // A translation already there (one the principal may not view, for the web API's `PUT`):
     // one answer, whatever it is (published, unpublished, in review) — the language is taken.
+    // One added meanwhile by another request is refused by the slot's unique index: the same
+    // answer (twenty-third review P10), not a conflict.
+    let taken = || Error::invalid("language", msg!("kernel-language-translation-taken"));
     if translation_in(ctx, &original, code).await?.is_some() {
-        return Err(Error::invalid(
-            "language",
-            msg!("kernel-language-translation-taken"),
-        ));
+        return Err(taken());
     }
-    let created = ctx
+    let created = match ctx
         .entity_access
         .create_translation(principal, original_id, code, edit)
-        .await?;
+        .await
+    {
+        Ok(created) => created,
+        Err(error)
+            if corlith_db::unique_violation(&error) == Some(corlith_entity::TRANSLATION_SLOT) =>
+        {
+            return Err(taken());
+        }
+        Err(error) => return Err(error),
+    };
     record(&ctx.db, &created, &source, original.revision_id, false).await?;
     Ok(created)
 }
@@ -940,9 +984,10 @@ pub async fn save_moving(
     keep_outdated: bool,
     request: Option<&crate::stages::items::MoveRequest>,
 ) -> Result<Entity> {
-    let stored = ctx.entities.get_raw(id).await?;
+    // A missing id answers as a hidden one or an item's (twenty-fourth review Q3).
+    let stored = stored_or_unseen(ctx, id).await?;
     let Some(original_id) = stored.translation_of else {
-        return Err(Error::not_found(format!("{} entity", stored.entity_type)));
+        return Err(crate::access::unseen());
     };
     let saved = ctx
         .entity_access

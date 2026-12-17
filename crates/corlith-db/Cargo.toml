@@ -10,6 +10,11 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+# `testing::count`: the statement counter at the execution boundary. Tests only (a crate's
+# dev-dependency enables it); production builds have no counter.
+statement-count = []
+
 [dependencies]
 chrono.workspace = true
 corlith-core.workspace = true

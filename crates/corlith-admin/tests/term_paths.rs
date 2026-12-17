@@ -37,10 +37,17 @@ async fn site(db: Db) -> corlith_kernel::App {
     .await
 }
 
+/// Create the `topics` term set, and wait until what follows its creation (a gate change) is
+/// carried out: carried out after a test gives the set a pattern naming the parents, it would
+/// queue the set's follow job then, which the test does not expect.
 async fn topics(ctx: &AppContext) {
     corlith_kernel::terms::create_set(ctx, &Actor::operator(), name("topics"), "Topics", "")
         .await
         .expect("set");
+    until("the set's follow-up was carried out", || async {
+        waiting_follow_ups(ctx).await == 0
+    })
+    .await;
 }
 
 async fn term(ctx: &AppContext, title: &str, published: bool, parent: Option<&Entity>) -> Entity {
@@ -1371,6 +1378,12 @@ async fn the_follow_job_runs_only_when_needed_and_redirects_are_capped(db: Db) {
     let ctx = app.context();
     topics(ctx).await;
     admin(ctx).await;
+    // What follows the role changes above is carried out after their commits (twenty-fourth
+    // review Q1): done before jobs are counted.
+    until("the gate changes' follow-ups were carried out", || async {
+        waiting_follow_ups(ctx).await == 0
+    })
+    .await;
     let top = term(ctx, "Top", true, None).await;
     let below = term(ctx, "Below", true, Some(&top)).await;
     let other = term(ctx, "Other", true, None).await;
@@ -1909,6 +1922,12 @@ async fn attack_a_visitor_queues_no_work(db: Db) {
         Some("/codename/docs")
     );
     hide_parent_field(ctx);
+    // The follow-ups of the gate changes made so far are carried out after their commits
+    // (twenty-fourth review Q1): done before jobs are counted.
+    until("the gate changes' follow-ups were carried out", || async {
+        waiting_follow_ups(ctx).await == 0
+    })
+    .await;
     let before = follow_jobs(ctx).await;
     let mut visitor = visitor(&app).await;
     for _ in 0..3 {
@@ -1964,10 +1983,13 @@ async fn a_permission_change_hides_a_stale_address_at_once_and_queues_its_regene
     let answer = root.get("/falcon/specs").await;
     assert_eq!(answer.status, StatusCode::NOT_FOUND);
     assert!(answer.location().is_none());
-    assert!(
-        follow_jobs(ctx).await > before,
-        "N1: the change that hid the title queued no regeneration"
-    );
+    // Queued just after the change's commit, from what the change recorded with it
+    // (twenty-fourth review Q1).
+    until(
+        "N1: the change that hid the title queued no regeneration",
+        || async { follow_jobs(ctx).await > before },
+    )
+    .await;
 }
 
 /// N7 and the follow job's key (twenty-second review, missing test 6): a change made while the
@@ -2260,5 +2282,929 @@ async fn attack_the_forms_menu_placement_links_only_what_its_author_may_view(db:
         !linked.contains(&item.id.to_string()),
         "L7: a link to an item its author may not view was added ({})",
         response.status
+    );
+}
+
+// ---------------------------------------------------------------------------------------
+// Twenty-third review (`docs/security/reviews/2026-12-17-twenty-third-review.md`)
+// ---------------------------------------------------------------------------------------
+
+/// Whether an audit record lists `path` among the addresses the redirect cap pushed out.
+async fn eviction_audited(ctx: &AppContext, path: &str) -> bool {
+    let audit = corlith_kernel::governance::audit_log(
+        ctx,
+        &corlith_kernel::governance::AuditQuery {
+            action: Some("paths.".to_owned()),
+            limit: 500,
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("audit");
+    audit.entries.iter().any(|entry| {
+        entry.summary["evicted"]
+            .as_array()
+            .is_some_and(|evicted| evicted.iter().any(|old| old == &json!(path)))
+    })
+}
+
+/// The actor (kind, account id) of the audit record of `path`'s eviction, if there is one.
+async fn eviction_actor(ctx: &AppContext, path: &str) -> Option<(String, Option<String>)> {
+    let audit = corlith_kernel::governance::audit_log(
+        ctx,
+        &corlith_kernel::governance::AuditQuery {
+            action: Some("paths.alias.evict".to_owned()),
+            limit: 500,
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("audit");
+    audit
+        .entries
+        .into_iter()
+        .find(|entry| {
+            entry.summary["evicted"]
+                .as_array()
+                .is_some_and(|evicted| evicted.iter().any(|old| old == &json!(path)))
+        })
+        .map(|entry| (entry.actor_kind, entry.actor_id))
+}
+
+/// Attack (P3): an address pushed out of an item's history by the redirect cap is free for
+/// anyone to take, so pushing it out is audited whoever's write did it — the item's own saves
+/// (the after-save handler), the item form, the alias editor and a regeneration — not only the
+/// follow job. The record is written after the write's commit from what the write recorded with
+/// it (twenty-fourth review Q2), so it is waited for.
+#[corlith_db::test]
+async fn attack_every_address_the_cap_pushes_out_is_audited(db: Db) {
+    let app = site(db).await;
+    let ctx = app.context();
+    topics(ctx).await;
+    pattern(ctx, "content", "article", "{title}", "").await;
+    pattern(ctx, "term", "topics", "{title}", "").await;
+    let kept = ctx
+        .paths
+        .settings()
+        .await
+        .expect("settings")
+        .redirects_per_item;
+    // The item's own renames.
+    let item = article(ctx, "Saved 0", true, None).await;
+    for index in 1..=kept + 1 {
+        rename_article(ctx, item.id, &format!("Saved {index}")).await;
+    }
+    until(
+        "P3: a rename of the item pushed out its address unaudited",
+        || async { eviction_audited(ctx, "/saved-0").await },
+    )
+    .await;
+    // The item form, a manual address each time.
+    let mut root = setup_root(&app).await;
+    let tag = term(ctx, "Formed", true, None).await;
+    for index in 1..=kept + 1 {
+        let response = edit_term(
+            &mut root,
+            ctx,
+            tag.id,
+            "Formed",
+            json!({ "path": { "alias": format!("/formed-{index}"), "manual": true } }),
+        )
+        .await;
+        assert!(response.status.is_redirection(), "{}", response.text());
+    }
+    until(
+        "P3: the item form pushed out an address unaudited",
+        || async { eviction_audited(ctx, "/formed").await },
+    )
+    .await;
+    // R3 (twenty-fifth review): audited as the account whose save pushed it out, not as the
+    // system; the item's own saves made by no account (here: the entity service) as the system.
+    let root_id = ctx
+        .users
+        .find_by_username("root")
+        .await
+        .expect("read")
+        .expect("root")
+        .id;
+    assert_eq!(
+        eviction_actor(ctx, "/formed").await,
+        Some(("user".to_owned(), Some(root_id.to_string()))),
+        "R3: the item form's eviction was not audited as the account that saved"
+    );
+    assert_eq!(
+        eviction_actor(ctx, "/saved-0").await,
+        Some(("system".to_owned(), None))
+    );
+    // An account's own saves of the item (the after-save handler) are audited as its.
+    let root = ctx
+        .access
+        .principal_for(Some(root_id))
+        .await
+        .expect("principal");
+    let renamed = article(ctx, "Renamed 0", true, None).await;
+    for index in 1..=kept + 1 {
+        let stored = ctx.entities.get_raw(renamed.id).await.expect("stored");
+        ctx.entity_access
+            .update(
+                &root,
+                renamed.id,
+                stored.revision_id,
+                corlith_kernel::EntityEdit {
+                    title: format!("Renamed {index}"),
+                    published: true,
+                    fields: stored.fields.clone(),
+                },
+            )
+            .await
+            .expect("renamed");
+    }
+    until(
+        "P3: an account's rename pushed out an address unaudited",
+        || async { eviction_audited(ctx, "/renamed-0").await },
+    )
+    .await;
+    assert_eq!(
+        eviction_actor(ctx, "/renamed-0").await,
+        Some(("user".to_owned(), Some(root_id.to_string()))),
+        "R3: an account's save was audited as the system"
+    );
+    // The alias editor.
+    let edited = term(ctx, "Edited", true, None).await;
+    for index in 1..=kept + 1 {
+        paths::set_alias(
+            ctx,
+            &Actor::operator(),
+            stored_alias_id(ctx, "term", edited.id).await,
+            &format!("/edited-{index}"),
+        )
+        .await
+        .expect("set");
+    }
+    until(
+        "P3: the alias editor pushed out an address unaudited",
+        || async { eviction_audited(ctx, "/edited").await },
+    )
+    .await;
+    // A regeneration under a new pattern.
+    let moved = article(ctx, "Moved 0", true, None).await;
+    for index in 1..kept {
+        rename_article(ctx, moved.id, &format!("Moved {index}")).await;
+    }
+    rename_article(ctx, moved.id, "Moved").await;
+    pattern(ctx, "content", "article", "library/{title}", "").await;
+    paths::enqueue_regenerate(ctx, &Actor::operator(), "content", "article")
+        .await
+        .expect("queued");
+    until("the regeneration moved the item", || async {
+        alias(ctx, "content", moved.id).await.as_deref() == Some("/library/moved")
+    })
+    .await;
+    until("the regeneration finished", || async {
+        paths::regenerate_status(ctx)
+            .await
+            .expect("status")
+            .is_some_and(|status| status["state"] == json!("done"))
+    })
+    .await;
+    until(
+        "P3: a regeneration pushed out an address unaudited",
+        || async { eviction_audited(ctx, "/moved-0").await },
+    )
+    .await;
+}
+
+/// Attack (P4a): the "already in line" decision made outside the path write lock. A writer
+/// that computed `/beta` holds the lock while the term is saved back to "Alpha"; the save's own
+/// handler, which reads `/alpha` as current, must wait for that writer and bring the alias back
+/// in line, not return early and leave `/beta` on a term titled "Alpha".
+#[corlith_db::test]
+async fn attack_an_alias_already_in_line_is_decided_under_the_lock(db: Db) {
+    use corlith_paths::store::{self, AliasRequest};
+    let app = app(db).await;
+    let ctx = app.context();
+    topics(ctx).await;
+    pattern(ctx, "term", "topics", "{title}", "").await;
+    let alpha = term(ctx, "Alpha", true, None).await;
+    assert_eq!(
+        alias(ctx, "term", alpha.id).await.as_deref(),
+        Some("/alpha")
+    );
+    // A writer that computed `/beta` from a "Beta" revision, holding the lock (it passed its
+    // check of what it read) while the term is saved as "Alpha" again.
+    let mut held = ctx.paths.store().db().begin_write().await.expect("begin");
+    store::lock_writes(&mut held).await.expect("locked");
+    store::assign_alias(
+        &mut held,
+        &AliasRequest {
+            entity_type: "term".to_owned(),
+            entity_id: alpha.id,
+            language: corlith_paths::NO_LANGUAGE.to_owned(),
+            path: "/beta".to_owned(),
+            manual: false,
+            sources: Vec::new(),
+            leave_redirect: true,
+            displace: false,
+            keep_redirects: 5,
+        },
+    )
+    .await
+    .expect("written");
+    // The save's handler reads `/alpha` as current: the held writer has not committed.
+    let back = {
+        let ctx = ctx.clone();
+        tokio::spawn(async move { resave(&ctx, alpha.id, "Alpha", true).await })
+    };
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    held.commit().await.expect("the held writer commits");
+    back.await.expect("saved back");
+    let stored = ctx
+        .paths
+        .store()
+        .alias_of("term", alpha.id, corlith_paths::NO_LANGUAGE)
+        .await
+        .expect("read")
+        .expect("an alias");
+    assert_eq!(
+        stored.path, "/alpha",
+        "P4: a term titled Alpha was left at the held writer's address"
+    );
+}
+
+/// Attack (P4b): a translation's alias written while its item is unpublished. The translation's
+/// writer computed its address while the item was published and is held; meanwhile the item is
+/// unpublished. Its write must see that the item changed (the item is part of what it read) and
+/// claim nothing.
+#[corlith_db::test]
+async fn attack_a_translation_alias_is_not_written_past_its_items_unpublishing(db: Db) {
+    use corlith_kernel::language::translation;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let app = app(db).await;
+    let ctx = app.context();
+    french(ctx).await;
+    topics(ctx).await;
+    pattern(ctx, "term", "topics", "{title}", "").await;
+    admin(ctx).await;
+    let root = root_principal(ctx).await;
+    pattern(ctx, "content", "article", "{title}", "").await;
+    // A content item: its translations' addresses name no parent, so the item is read only by
+    // the check whether it holds them back.
+    let acme = article(ctx, "Acme", true, None).await;
+    let french_version = translation::add(ctx, &root, acme.id, "fr", None, edit("Acme FR", true))
+        .await
+        .expect("translated");
+    let in_french = || async {
+        ctx.paths
+            .store()
+            .alias_of("content", acme.id, "fr")
+            .await
+            .expect("alias")
+            .map(|alias| alias.path)
+    };
+    assert_eq!(in_french().await.as_deref(), Some("/acme-fr"));
+    let armed = Arc::new(AtomicBool::new(false));
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    {
+        let (armed, entered, release) = (armed.clone(), entered.clone(), release.clone());
+        let id = json!(french_version.id.to_string());
+        ctx.hooks.register(
+            "path_alias.content.generate",
+            "probe",
+            0,
+            handler_fn(move |payload: Value| {
+                let (armed, entered, release, id) =
+                    (armed.clone(), entered.clone(), release.clone(), id.clone());
+                async move {
+                    if payload["id"] == id && armed.swap(false, Ordering::SeqCst) {
+                        entered.notify_one();
+                        release.notified().await;
+                    }
+                    Ok(payload)
+                }
+            }),
+        );
+    }
+    armed.store(true, Ordering::SeqCst);
+    let renamed = {
+        let (ctx, root) = (ctx.clone(), root.clone());
+        let (id, revision) = (french_version.id, french_version.revision_id);
+        tokio::spawn(async move {
+            translation::save(
+                &ctx,
+                &root,
+                id,
+                revision,
+                edit("Rachat secret", true),
+                false,
+            )
+            .await
+        })
+    };
+    tokio::time::timeout(Duration::from_secs(20), entered.notified())
+        .await
+        .expect("the translation's writer computed its address");
+    resave(ctx, acme.id, "Acme", false).await;
+    release.notify_one();
+    renamed.await.expect("joined").expect("saved");
+    assert_eq!(
+        in_french().await.as_deref(),
+        Some("/acme-fr"),
+        "P4: a translation of an unpublished item claimed an address"
+    );
+    let public = term(ctx, "Rachat secret", true, None).await;
+    assert_eq!(
+        alias(ctx, "term", public.id).await.as_deref(),
+        Some("/rachat-secret")
+    );
+}
+
+/// Attack (P5): an editor of an ancestor saving it again and again without changing anything a
+/// descendant's address names, while the follow job runs. Every descendant still ends in line:
+/// such a save does not make the job's writes give up.
+#[corlith_db::test]
+async fn attack_an_ancestors_idle_saves_stop_no_follow_write(db: Db) {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    let app = site(db).await;
+    let ctx = app.context();
+    topics(ctx).await;
+    pattern(ctx, "term", "topics", "{parents}/{title}", "").await;
+    let falcon = term(ctx, "Falcon", true, None).await;
+    let specs = term(ctx, "Specs", true, Some(&falcon)).await;
+    assert_eq!(
+        alias(ctx, "term", specs.id).await.as_deref(),
+        Some("/falcon/specs")
+    );
+    // Each time the job computes the child's address, the parent is saved unchanged before the
+    // write (what an editor's scripted saves do in that window).
+    let armed = Arc::new(AtomicBool::new(false));
+    let saves = Arc::new(AtomicU64::new(0));
+    {
+        let (armed, saves, weak) = (armed.clone(), saves.clone(), ctx.downgrade());
+        let (child, parent) = (json!(specs.id.to_string()), falcon.id);
+        ctx.hooks.register(
+            "path_alias.term.generate",
+            "probe",
+            0,
+            handler_fn(move |payload: Value| {
+                let (armed, saves, weak, child) =
+                    (armed.clone(), saves.clone(), weak.clone(), child.clone());
+                async move {
+                    if payload["id"] == child
+                        && armed.load(Ordering::SeqCst)
+                        && saves.fetch_add(1, Ordering::SeqCst) < 20
+                        && let Some(ctx) = weak.upgrade()
+                    {
+                        let stored = ctx.entities.get_raw(parent).await.expect("parent");
+                        let mut data = EntityData::new(stored.title.clone()).published(true);
+                        data.fields = stored.fields.clone();
+                        ctx.entities
+                            .update(parent, stored.revision_id, data, RevisionMeta::default())
+                            .await
+                            .expect("saved unchanged");
+                    }
+                    Ok(payload)
+                }
+            }),
+        );
+    }
+    armed.store(true, Ordering::SeqCst);
+    resave(ctx, falcon.id, "Hawk", true).await;
+    until("every follow job finished", || async {
+        unfinished_follows(ctx).await == 0
+    })
+    .await;
+    armed.store(false, Ordering::SeqCst);
+    assert!(saves.load(Ordering::SeqCst) > 0, "the probe ran");
+    assert_eq!(
+        alias(ctx, "term", specs.id).await.as_deref(),
+        Some("/hawk/specs"),
+        "P5: the ancestor's idle saves left the child out of line"
+    );
+}
+
+/// P7: redirects that answer nobody — stale ones (a source hidden) and those whose sources are
+/// unknown (paths migration `0005_unknown_sources`) — have an end: they record no use while
+/// they answer like an unknown path, so the audited prune of unused automatic redirects
+/// removes them, and their paths are free again.
+#[corlith_db::test]
+async fn redirects_that_answer_nobody_are_pruned(db: Db) {
+    use corlith_db::sea_query::{Expr, ExprTrait, Query};
+    let app = site(db).await;
+    let ctx = app.context();
+    topics(ctx).await;
+    pattern(ctx, "term", "topics", "{parents}/{title}", "").await;
+    let falcon = term(ctx, "Falcon", true, None).await;
+    let specs = term(ctx, "Specs", true, Some(&falcon)).await;
+    resave(ctx, specs.id, "Spec sheet", true).await;
+    resave(ctx, specs.id, "Specification", true).await;
+    // `/falcon/specs`: unknown sources, as the migration leaves them; `/falcon/spec-sheet`:
+    // stale once the parent is hidden.
+    ctx.db
+        .execute(
+            &Query::update()
+                .table("path_redirects")
+                .value("sources", "unknown")
+                .and_where(Expr::col("source").eq("/falcon/specs"))
+                .to_owned(),
+        )
+        .await
+        .expect("written behind the store's back");
+    resave(ctx, falcon.id, "Falcon", false).await;
+    eventually(ctx, specs.id, "/specification").await;
+    let mut visitor = visitor(&app).await;
+    for path in ["/falcon/specs", "/falcon/spec-sheet"] {
+        for _ in 0..3 {
+            assert_eq!(visitor.get(path).await.status, StatusCode::NOT_FOUND);
+        }
+    }
+    ctx.paths.flush_hits().await.expect("hits flushed");
+    // Made two days ago; no use recorded since.
+    ctx.db
+        .execute(
+            &Query::update()
+                .table("path_redirects")
+                .value(
+                    "created_at",
+                    corlith_db::Timestamp::saturating(
+                        chrono::Utc::now() - chrono::TimeDelta::days(2),
+                    ),
+                )
+                .to_owned(),
+        )
+        .await
+        .expect("aged");
+    let pruned = paths::prune_redirects(ctx, &Actor::operator(), 1)
+        .await
+        .expect("pruned");
+    assert!(pruned >= 2, "{pruned}");
+    let left = redirects_naming(ctx, "/falcon/").await;
+    assert!(left.is_empty(), "P7: {left:?}");
+    // Twenty-fourth review Q7: the paths the prune freed are in its audit record.
+    let audit = corlith_kernel::governance::audit_log(
+        ctx,
+        &corlith_kernel::governance::AuditQuery {
+            action: Some("redirect.prune".to_owned()),
+            limit: 10,
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("audit");
+    let listed: Vec<Value> = audit
+        .entries
+        .iter()
+        .flat_map(|entry| {
+            entry.summary["pruned"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+        })
+        .collect();
+    for path in ["/falcon/specs", "/falcon/spec-sheet"] {
+        assert!(
+            listed.contains(&json!(path)),
+            "Q7: the prune freed {path} without recording it ({listed:?})"
+        );
+    }
+}
+
+/// Attack (P8): an alias whose sources are unknown and whose term is unpublished cannot be
+/// regenerated, so every start of every instance queued a whole-set walk for it again. Once
+/// a run has looked at it, it is held (still answering like an unknown path) and no start
+/// queues it again; published, it gets its address back.
+#[corlith_db::test]
+async fn an_unknown_address_held_back_is_not_queued_at_every_start(db: Db) {
+    use corlith_db::sea_query::{Expr, ExprTrait, Query};
+    let first = site(db.clone()).await;
+    let ctx = first.context();
+    topics(ctx).await;
+    pattern(ctx, "term", "topics", "{parents}/{title}", "").await;
+    let falcon = term(ctx, "Falcon", true, None).await;
+    let specs = term(ctx, "Specs", true, Some(&falcon)).await;
+    resave(ctx, specs.id, "Specs", false).await;
+    ctx.db
+        .execute(
+            &Query::update()
+                .table("path_aliases")
+                .value("sources", "unknown")
+                .and_where(Expr::col("entity_id").eq(specs.id))
+                .to_owned(),
+        )
+        .await
+        .expect("written behind the store's back");
+    let second = site(db.clone()).await;
+    let ctx = second.context();
+    until("the startup's walk finished", || async {
+        follow_jobs(ctx).await > 0 && unfinished_follows(ctx).await == 0
+    })
+    .await;
+    let after_second = follow_jobs(ctx).await;
+    let third = site(db).await;
+    let ctx = third.context();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(
+        follow_jobs(ctx).await,
+        after_second,
+        "P8: a start queued the walk again for an address nobody can regenerate"
+    );
+    let mut visitor = visitor(&third).await;
+    assert_eq!(
+        visitor.get("/falcon/specs").await.status,
+        StatusCode::NOT_FOUND
+    );
+    resave(ctx, specs.id, "Specs", true).await;
+    let stored = ctx
+        .paths
+        .store()
+        .alias_of("term", specs.id, corlith_paths::NO_LANGUAGE)
+        .await
+        .expect("read")
+        .expect("an alias");
+    assert_eq!(
+        (stored.path.as_str(), stored.sources.clone()),
+        ("/falcon/specs", vec![falcon.id])
+    );
+    drop((first, second));
+}
+
+/// Attack (P12): a manual alias at another path keeps every source it cannot tell it no longer
+/// names — a segment edited around the title, a source renamed since — and drops only those
+/// that share no word with it.
+#[corlith_db::test]
+async fn attack_a_manual_alias_keeps_every_source_it_may_still_name(db: Db) {
+    let app = site(db).await;
+    let ctx = app.context();
+    topics(ctx).await;
+    pattern(ctx, "term", "topics", "{parents}/{title}", "").await;
+    let falcon = term(ctx, "Project Falcon", true, None).await;
+    let specs = term(ctx, "Specs", true, Some(&falcon)).await;
+    let notes = term(ctx, "Notes", true, Some(&falcon)).await;
+    let plans = term(ctx, "Plans", true, Some(&falcon)).await;
+    let sources = |id: Uuid| async move {
+        ctx.paths
+            .store()
+            .alias_of("term", id, corlith_paths::NO_LANGUAGE)
+            .await
+            .expect("read")
+            .expect("an alias")
+            .sources
+    };
+    let set = |id: Uuid, path: &'static str| async move {
+        paths::set_alias(
+            ctx,
+            &Actor::operator(),
+            stored_alias_id(ctx, "term", id).await,
+            path,
+        )
+        .await
+        .expect("set")
+    };
+    set(specs.id, "/project-falcon-v2/specs").await;
+    assert_eq!(
+        sources(specs.id).await,
+        [falcon.id],
+        "P12: a segment edited around the title"
+    );
+    set(notes.id, "/project-falcon/notes").await;
+    resave(ctx, falcon.id, "Eagle", true).await;
+    eventually(ctx, plans.id, "/eagle/plans").await;
+    set(notes.id, "/project-falcon/notes-again").await;
+    assert_eq!(
+        sources(notes.id).await,
+        [falcon.id],
+        "P12: a source renamed since the manual alias was made"
+    );
+    set(plans.id, "/elsewhere").await;
+    assert_eq!(sources(plans.id).await, Vec::<Uuid>::new());
+}
+
+// ---------------------------------------------------------------------------------------
+// Twenty-fourth review (`docs/security/reviews/2026-12-17-twenty-fourth-review.md`)
+// ---------------------------------------------------------------------------------------
+
+/// How many follow-ups of address writes and gate changes wait to be carried out.
+async fn waiting_follow_ups(ctx: &AppContext) -> i64 {
+    use corlith_db::sea_query::{Expr, Func, Query};
+    let (count,): (i64,) = ctx
+        .db
+        .fetch_one(
+            &Query::select()
+                .expr(Func::count(Expr::col("id")))
+                .from("path_follow_ups")
+                .to_owned(),
+        )
+        .await
+        .expect("count");
+    count
+}
+
+/// Remove `permission` from the anonymous role through the gate.
+async fn revoke_from_anonymous(ctx: &AppContext, permission: &str) -> corlith_core::Result<()> {
+    let mut kept = ctx
+        .roles
+        .permissions_of("anonymous")
+        .await
+        .expect("permissions");
+    kept.retain(|held| held != permission);
+    corlith_kernel::governance::save_grants(
+        ctx,
+        &Actor::operator(),
+        std::collections::BTreeMap::from([("anonymous".to_owned(), kept)]),
+        false,
+        &[],
+    )
+    .await
+}
+
+/// Attack (Q1): an authority change that reduces what anyone may do — a role's permission
+/// removed, a plugin publisher key revoked — is made whatever the job queue says: the paths
+/// producer at its quota, or its row locked by another transaction. What follows it for the
+/// addresses (the follow jobs of the term sets naming their parents) is recorded with the change
+/// and carried out once the queue has room.
+#[corlith_db::test]
+async fn attack_a_revocation_is_made_whatever_the_job_queue_says(db: Db) {
+    use corlith_db::sea_query::{Expr, ExprTrait, Query};
+    let first = app_with(db.clone(), |builder| {
+        builder.settings(|settings| settings.jobs.quotas.module_max_pending = 1)
+    })
+    .await;
+    let ctx = first.context();
+    // What the start's own gate changes recorded is carried out (no set names its parents yet).
+    until("the start's follow-ups were carried out", || async {
+        waiting_follow_ups(ctx).await == 0
+    })
+    .await;
+    topics(ctx).await;
+    pattern(ctx, "term", "topics", "{parents}/{title}", "").await;
+    let falcon = term(ctx, "Falcon", true, None).await;
+    let specs = term(ctx, "Specs", true, Some(&falcon)).await;
+    assert_eq!(
+        alias(ctx, "term", specs.id).await.as_deref(),
+        Some("/falcon/specs")
+    );
+    // The paths module's producer at its quota: a job of its own waits (no worker runs here).
+    paths::enqueue_regenerate(ctx, &Actor::operator(), "term", "topics")
+        .await
+        .expect("queued");
+    let before = follow_jobs(ctx).await;
+    revoke_from_anonymous(ctx, "term.view_published")
+        .await
+        .expect("Q1: a role's permission removal was refused because the job queue was full");
+    let (_, key) = corlith_plugin::generate_keypair();
+    corlith_kernel::governance::plugins::revoke_publisher_key(
+        ctx,
+        &Actor::operator(),
+        None,
+        &key,
+        "incident",
+    )
+    .await
+    .expect("Q1: a publisher key revocation was refused because the job queue was full");
+    // The job queue's producer rows locked by another transaction (SQLite has one writer at a
+    // time: there, any open write transaction holds back the gate itself, whatever it locks).
+    if db.dialect() != corlith_db::Dialect::Sqlite {
+        let mut held = ctx.db.begin_write().await.expect("begin");
+        let _: Vec<(String,)> = held
+            .fetch_all(
+                &Query::select()
+                    .column("producer")
+                    .from("job_producers")
+                    .lock_exclusive()
+                    .to_owned(),
+            )
+            .await
+            .expect("locked");
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            revoke_from_anonymous(ctx, "content.view_published"),
+        )
+        .await
+        .expect("Q1: a revocation waited for a lock of the job queue")
+        .expect("revoked");
+        held.rollback().await.expect("released");
+    }
+    assert_eq!(follow_jobs(ctx).await, before, "the queue had no room");
+    assert!(
+        waiting_follow_ups(ctx).await > 0,
+        "Q1: the revocations recorded no follow-up for the addresses"
+    );
+    // Later: the queue has room again, and the next start carries the follow-up out.
+    ctx.db
+        .execute(
+            &Query::update()
+                .table("jobs")
+                .value("state", "cancelled")
+                .and_where(Expr::col("job_type").eq("paths.regenerate"))
+                .to_owned(),
+        )
+        .await
+        .expect("cancelled");
+    let second = site(db).await;
+    let ctx = second.context();
+    until(
+        "Q1: the recorded follow-up was never carried out",
+        || async { waiting_follow_ups(ctx).await == 0 && follow_jobs(ctx).await > before },
+    )
+    .await;
+    eventually(ctx, specs.id, "/specs").await;
+    drop(first);
+}
+
+/// Q2: pushing an old address out of an item's history is not an authority change. A routed
+/// item saved by the task that holds the authority gate (an import, an installer) is not made
+/// to wait for the gate (it would wait for itself), and the addresses pushed out are still
+/// audited, after the commit, from what was recorded with the write.
+#[corlith_db::test]
+async fn an_eviction_waits_for_no_gate_and_is_still_audited(db: Db) {
+    let sqlite = db.dialect() == corlith_db::Dialect::Sqlite;
+    let app = app(db).await;
+    let ctx = app.context();
+    pattern(ctx, "content", "article", "{title}", "").await;
+    let kept = ctx
+        .paths
+        .settings()
+        .await
+        .expect("settings")
+        .redirects_per_item;
+    let item = article(ctx, "Held 0", true, None).await;
+    for index in 1..=kept {
+        rename_article(ctx, item.id, &format!("Held {index}")).await;
+    }
+    assert!(!eviction_audited(ctx, "/held-0").await);
+    let gate = ctx.governance.lock().await.expect("the gate");
+    if !sqlite {
+        // SQLite has one writer at a time: there the gate's open transaction holds back every
+        // other write, so the save is made once the gate is released.
+        tokio::time::timeout(
+            Duration::from_secs(10),
+            rename_article(ctx, item.id, "Held last"),
+        )
+        .await
+        .expect("Q2: a save made while the gate was held waited for the gate");
+    }
+    drop(gate);
+    if sqlite {
+        rename_article(ctx, item.id, "Held last").await;
+    }
+    until("Q2: the address pushed out was never audited", || async {
+        eviction_audited(ctx, "/held-0").await
+    })
+    .await;
+}
+
+/// Attack (Q4): an ancestor hidden from visitors by an access hook reading a field that is not
+/// its title, publication, parent or language. Saved with only that field changed, its
+/// descendants' addresses are made again without its title; and a write computed before the
+/// change (the follow job held while it was made) is not made from what it read.
+#[corlith_db::test]
+async fn attack_an_ancestor_hidden_by_any_field_is_not_named(db: Db) {
+    use corlith_kernel::terms::POSITION_FIELD;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let app = site(db).await;
+    let ctx = app.context();
+    topics(ctx).await;
+    pattern(ctx, "term", "topics", "{parents}/{title}", "").await;
+    // A term at position 99 is under embargo: nobody may view it.
+    ctx.hooks.register(
+        "entity.term.access",
+        "embargo",
+        0,
+        handler_fn(|payload: Value| async move {
+            let embargoed = payload["operation"] == json!("view")
+                && payload["entity"]["fields"][POSITION_FIELD] == json!(99);
+            Ok(json!({ "allowed": !embargoed }))
+        }),
+    );
+    let embargo = |id: Uuid| async move {
+        let stored = ctx.entities.get_raw(id).await.expect("stored");
+        let mut data = EntityData::new(stored.title.clone()).published(stored.status);
+        data.fields = stored.fields.clone();
+        data.fields.insert(POSITION_FIELD.to_owned(), json!(99));
+        ctx.entities
+            .update(id, stored.revision_id, data, RevisionMeta::default())
+            .await
+            .expect("saved");
+    };
+    // Saved with only the field the hook reads changed.
+    let falcon = term(ctx, "Falcon", true, None).await;
+    let specs = term(ctx, "Specs", true, Some(&falcon)).await;
+    assert_eq!(
+        alias(ctx, "term", specs.id).await.as_deref(),
+        Some("/falcon/specs")
+    );
+    embargo(falcon.id).await;
+    until(
+        "Q4: a descendant still names an ancestor hidden by a field",
+        || async { alias(ctx, "term", specs.id).await.as_deref() == Some("/specs") },
+    )
+    .await;
+    // A follow job held after it computed a descendant's address while the ancestor is hidden.
+    let eagle = term(ctx, "Eagle", true, None).await;
+    let plans = term(ctx, "Plans", true, Some(&eagle)).await;
+    let armed = Arc::new(AtomicBool::new(false));
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    {
+        let (armed, entered, release) = (armed.clone(), entered.clone(), release.clone());
+        let id = json!(plans.id.to_string());
+        ctx.hooks.register(
+            "path_alias.term.generate",
+            "probe",
+            0,
+            handler_fn(move |payload: Value| {
+                let (armed, entered, release, id) =
+                    (armed.clone(), entered.clone(), release.clone(), id.clone());
+                async move {
+                    if payload["id"] == id && armed.swap(false, Ordering::SeqCst) {
+                        entered.notify_one();
+                        release.notified().await;
+                    }
+                    Ok(payload)
+                }
+            }),
+        );
+    }
+    armed.store(true, Ordering::SeqCst);
+    resave(ctx, eagle.id, "Hawk", true).await;
+    tokio::time::timeout(Duration::from_secs(20), entered.notified())
+        .await
+        .expect("the follow job computed the descendant's address");
+    embargo(eagle.id).await;
+    release.notify_one();
+    until("every follow job finished", || async {
+        unfinished_follows(ctx).await == 0
+    })
+    .await;
+    assert_eq!(
+        alias(ctx, "term", plans.id).await.as_deref(),
+        Some("/plans")
+    );
+    assert!(
+        redirects_naming(ctx, "/hawk").await.is_empty(),
+        "Q4: an address computed before its ancestor was hidden was written"
+    );
+}
+
+/// Attack (Q5): a manual alias keeps a source its path still names in another form — its title
+/// joined to the next segment, its initials, or spelled with the other transliteration setting
+/// than the one its address was cleaned with — failing closed.
+#[corlith_db::test]
+async fn attack_a_manual_alias_keeps_a_source_named_in_another_form(db: Db) {
+    let app = app(db).await;
+    let ctx = app.context();
+    topics(ctx).await;
+    pattern(ctx, "term", "topics", "{parents}/{title}", "").await;
+    let sources = |id: Uuid| async move {
+        ctx.paths
+            .store()
+            .alias_of("term", id, corlith_paths::NO_LANGUAGE)
+            .await
+            .expect("read")
+            .expect("an alias")
+            .sources
+    };
+    let set = |id: Uuid, path: String| async move {
+        paths::set_alias(
+            ctx,
+            &Actor::operator(),
+            stored_alias_id(ctx, "term", id).await,
+            &path,
+        )
+        .await
+        .expect("set")
+    };
+    let falcon = term(ctx, "Falcon", true, None).await;
+    let specs = term(ctx, "Specs", true, Some(&falcon)).await;
+    set(specs.id, "/falconspecs".into()).await;
+    assert_eq!(sources(specs.id).await, [falcon.id], "Q5: joined words");
+    let project = term(ctx, "Project Falcon", true, None).await;
+    let notes = term(ctx, "Notes", true, Some(&project)).await;
+    set(notes.id, "/pfn".into()).await;
+    assert_eq!(sources(notes.id).await, [project.id], "Q5: initials");
+    // Cleaned without transliteration, then the setting turned on and the source renamed.
+    let mut settings = ctx.paths.settings().await.expect("settings");
+    settings.transliterate = false;
+    paths::save_settings(ctx, &Actor::operator(), settings.clone())
+        .await
+        .expect("saved");
+    let accented = term(ctx, "Fálcon", true, None).await;
+    let plans = term(ctx, "Plans", true, Some(&accented)).await;
+    // Made manual where it is: it keeps its sources.
+    let made = alias(ctx, "term", plans.id).await.expect("an alias");
+    set(plans.id, made).await;
+    settings.transliterate = true;
+    paths::save_settings(ctx, &Actor::operator(), settings)
+        .await
+        .expect("saved");
+    resave(ctx, accented.id, "Osprey", true).await;
+    set(plans.id, "/falcon-records".into()).await;
+    assert_eq!(
+        sources(plans.id).await,
+        [accented.id],
+        "Q5: the other transliteration"
     );
 }

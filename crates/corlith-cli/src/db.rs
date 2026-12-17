@@ -1,5 +1,6 @@
 //! `db harden`: the low-privilege runtime role (see `corlith_kernel::harden`); `db
-//! check-paths`: paths that name two items (`corlith_paths::store::PathStore::collisions`);
+//! check-paths`: paths that name two items (`corlith_paths::store::PathStore::collisions`), and
+//! follow-ups of address writes stuck waiting (`corlith_kernel::paths::stuck_follow_ups`);
 //! `db site-key-reset`: replace a site key that cannot be read
 //! (`corlith_kernel::governance::reset_site_key`).
 
@@ -98,7 +99,8 @@ async fn check_paths(env: &Environment, io: &mut Io<'_>) -> Result<()> {
     let found = ctx.paths.store().collisions().await?;
     let shadowed = corlith_kernel::listings::shadowed(ctx).await?;
     let prefixed = corlith_kernel::paths::under_language_prefixes(ctx).await?;
-    if found.is_empty() && shadowed.is_empty() && prefixed.is_empty() {
+    let stuck = corlith_kernel::paths::stuck_follow_ups(ctx.paths.store().db()).await?;
+    if found.is_empty() && shadowed.is_empty() && prefixed.is_empty() && stuck.is_empty() {
         return io.line("No path names more than one item.");
     }
     let slot = |language: &str| {
@@ -142,6 +144,13 @@ async fn check_paths(env: &Environment, io: &mut Io<'_>) -> Result<()> {
             hidden.path, hidden.language
         ))?;
     }
+    for waiting in &stuck {
+        io.line(format!(
+            "a follow-up ({}) recorded at {} is still waiting",
+            waiting.kind,
+            waiting.recorded_at.to_text()
+        ))?;
+    }
     let mut problems = Vec::new();
     if !found.is_empty() {
         problems.push(format!(
@@ -162,6 +171,15 @@ async fn check_paths(env: &Environment, io: &mut Io<'_>) -> Result<()> {
             "{} alias(es) or redirect(s) are under a language's URL prefix: move them (Paths), \
              or change the language's prefix (Languages)",
             prefixed.len()
+        ));
+    }
+    if !stuck.is_empty() {
+        problems.push(format!(
+            "{} follow-up(s) of address writes or authority changes have waited more than {} \
+             minutes (an eviction's audit record reaches the audit log only once carried out): \
+             see the log for why carrying them out fails",
+            stuck.len(),
+            corlith_kernel::paths::FOLLOW_UPS_STUCK_AFTER.as_secs() / 60
         ));
     }
     Err(Error::conflict(problems.join("; ")))

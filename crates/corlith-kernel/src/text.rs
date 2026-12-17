@@ -260,6 +260,18 @@ pub(crate) fn current_author() -> Option<AuthorKind> {
         .flatten()
 }
 
+/// The account of the entity operation running in this task, at any depth (what its hooks
+/// write is caused by it); `None` for the site and outside any operation.
+pub(crate) fn acting_account() -> Option<uuid::Uuid> {
+    AUTHOR
+        .try_with(|author| match &author.kind {
+            AuthorKind::Principal(principal) => principal.user_id(),
+            AuthorKind::Site => None,
+        })
+        .ok()
+        .flatten()
+}
+
 pub(crate) fn may_use(author: &AuthorKind, format: &TextFormat) -> bool {
     match author {
         AuthorKind::Site => true,

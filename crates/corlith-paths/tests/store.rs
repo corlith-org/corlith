@@ -393,9 +393,10 @@ async fn removing_forgetting_and_pruning(db: Db) {
     let item = Uuid::now_v7();
     assign(&store, item, "/gone", false).await;
     let mut tx = store.db().begin_write().await.expect("tx");
-    let removed = store::remove_alias(&mut tx, "content", item, NO_LANGUAGE, Some(10))
+    let (removed, evicted) = store::remove_alias(&mut tx, "content", item, NO_LANGUAGE, Some(10))
         .await
         .expect("removed");
+    assert!(evicted.is_empty());
     tx.commit().await.expect("commit");
     assert_eq!(removed.map(|a| a.path).as_deref(), Some("/gone"));
     assert!(
@@ -437,10 +438,13 @@ async fn removing_forgetting_and_pruning(db: Db) {
     let mut tx = store.db().begin_write().await.expect("tx");
     let future = at + chrono::TimeDelta::days(1);
     assert_eq!(
-        store::prune_automatic(&mut tx, future)
+        store::prune_automatic(&mut tx, future, 10)
             .await
             .expect("pruned"),
-        1
+        store::Pruned {
+            deleted: 1,
+            sources: vec!["/gone".to_owned()],
+        }
     );
     tx.commit().await.expect("commit");
     assert!(

@@ -385,7 +385,9 @@ async fn load_handlers_never_grant_access_or_persist(db: Db) {
                 },
             )
             .await,
-        Err(Error::AccessDenied(_))
+        // Refused; and since the writer may not see the draft either, refused as not found,
+        // like an id nobody holds (twenty-third review P2).
+        Err(Error::NotFound(_))
     ));
     // An administrator's update writes the stored owner and language back, not the
     // displayed ones.

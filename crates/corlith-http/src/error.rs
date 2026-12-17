@@ -53,8 +53,12 @@ impl HttpError {
         }
     }
 
+    /// Safe for the client. Every "not found" reads the same (`page not found`), whatever it
+    /// was about: no page tells a missing id from a thing hidden from its visitor by the
+    /// message (twenty-third review P2).
     pub fn public_message(&self) -> String {
         match self {
+            Self::App(Error::NotFound(_)) => Error::not_found("page").public_message(),
             Self::App(error) => error.public_message(),
             Self::Csrf => Self::CSRF_MESSAGE.to_owned(),
         }
@@ -153,6 +157,17 @@ mod tests {
             json,
             json!({ "error": { "code": "storage", "message": "Something went wrong." } })
         );
+    }
+
+    #[tokio::test]
+    async fn every_not_found_reads_the_same() {
+        for what in ["page", "entity 0190", "content entity", "alias"] {
+            let json = body(HttpError::from(Error::not_found(what)).into_response()).await;
+            assert_eq!(
+                json,
+                json!({ "error": { "code": "not_found", "message": "page not found" } })
+            );
+        }
     }
 
     #[tokio::test]

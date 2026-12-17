@@ -930,7 +930,9 @@ async fn attack_a_write_tells_no_hidden_translation_from_a_missing_one(db: Db) {
         )
         .await;
         assert_alike(&one, &other, "DELETE");
-        assert_eq!(one.status, StatusCode::NOT_FOUND, "{}", one.text());
+        // Refused on the item alone before the slot is read (twenty-third review P1): one who
+        // may not delete German versions is told so, whatever is there.
+        assert_eq!(one.status, StatusCode::FORBIDDEN, "{}", one.text());
     }
     let kept = ctx.entities.get_raw(german.id).await.expect("still there");
     assert_eq!(kept.revision_id, german.revision_id, "nothing was written");
@@ -965,6 +967,406 @@ async fn attack_a_write_tells_no_hidden_translation_from_a_missing_one(db: Db) {
             .expect("read")
             .is_none(),
         "nothing was added"
+    );
+}
+
+/// Twenty-third review P1: a caller who may not write into a language causes no decision on a
+/// translation it cannot see — the slot is not read before its right is decided on the item
+/// alone. A French translator's `PUT` and `DELETE` for German, to an item whose published German
+/// translation an access rule hides and to one without, ask no access hook anything about the
+/// German translation and cost the same statements; the answers are alike.
+#[corlith_db::test]
+async fn attack_a_refused_write_looks_at_no_hidden_translation(db: Db) {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    let site = site(db).await;
+    let ctx = site.app.context();
+    let asked = Arc::new(AtomicU64::new(0));
+    {
+        let asked = asked.clone();
+        ctx.hooks.register(
+            "entity.content.story.access",
+            "embargo",
+            0,
+            handler_fn(move |payload: Value| {
+                let asked = asked.clone();
+                async move {
+                    if payload["entity"]["language"] == json!("de") {
+                        asked.fetch_add(1, Ordering::SeqCst);
+                    }
+                    let embargoed = payload["operation"] == json!("view")
+                        && payload["entity"]["title"] == json!("Geheim");
+                    Ok(json!({ "allowed": !embargoed }))
+                }
+            }),
+        );
+    }
+    let hidden = story(&site, "Embargoed").await;
+    translation::add(
+        ctx,
+        &site.editor,
+        hidden.id,
+        "de",
+        None,
+        edit("Geheim", true, json!({ "summary": "Noch nicht" })),
+    )
+    .await
+    .expect("German, hidden by the rule");
+    let missing = story(&site, "Plain").await;
+    let at = |item: Uuid| format!("/api/v1/types/story/items/{item}/translations/de");
+    let body = json!({ "title": "Hallo", "fields": { "summary": "x" } });
+    for method in [Method::PUT, Method::DELETE] {
+        let sent = if method == Method::PUT {
+            Some(&body)
+        } else {
+            None
+        };
+        // Once each first: what is cached after a first request is cached for both.
+        for item in [hidden.id, missing.id] {
+            call(
+                &site.app,
+                method.clone(),
+                &at(item),
+                Some(&site.translator_token),
+                sent,
+                &[],
+            )
+            .await;
+        }
+        asked.store(0, Ordering::SeqCst);
+        let (one, on_hidden) = corlith_db::testing::count(call(
+            &site.app,
+            method.clone(),
+            &at(hidden.id),
+            Some(&site.translator_token),
+            sent,
+            &[],
+        ))
+        .await;
+        let (other, on_missing) = corlith_db::testing::count(call(
+            &site.app,
+            method.clone(),
+            &at(missing.id),
+            Some(&site.translator_token),
+            sent,
+            &[],
+        ))
+        .await;
+        assert_alike(&one, &other, &format!("{method}"));
+        assert_eq!(
+            one.status,
+            StatusCode::FORBIDDEN,
+            "{method}: {}",
+            one.text()
+        );
+        assert_eq!(
+            asked.load(Ordering::SeqCst),
+            0,
+            "P1: {method} asked an access hook about the hidden German translation"
+        );
+        assert_eq!(
+            on_hidden, on_missing,
+            "P1: {method} did more work for the hidden German translation"
+        );
+    }
+}
+
+/// Twenty-third review, missing test 1: the batched decision `viewable_translations` is the
+/// per-item `allows(View)`, translation by translation, for every kind of principal, over a
+/// mixed page — published and unpublished originals and translations, items and translations
+/// in review stages, a translation in a disabled language, a field hidden by field access, an
+/// access hook and a `restrict_query` handler that each deny their own subset.
+#[corlith_db::test]
+async fn the_batched_translation_decision_is_the_per_item_one(db: Db) {
+    use std::collections::BTreeSet;
+    let site = site(db).await;
+    let ctx = site.app.context();
+    let set: StageSet = serde_json::from_value(json!({
+        "name": "editorial",
+        "label": "Editorial review",
+        "stages": [
+            { "name": "draft", "label": "Draft" },
+            { "name": "published", "label": "Published", "live": true }
+        ],
+        "start": "draft",
+        "moves": [
+            { "name": "publish", "label": "Publish", "from": ["draft"], "to": "published" }
+        ],
+        "subtypes": ["brief"]
+    }))
+    .expect("set");
+    stages::config::save(ctx, &Actor::operator(), set, true)
+        .await
+        .expect("stage set");
+    // Twenty-fourth review Q9: an owner-dependent grant over items of different owners (there
+    // is no `view_own_unpublished`: an owner holding `edit_own` views her own unpublished
+    // items, and only hers).
+    role(
+        ctx,
+        "owner",
+        &[
+            "content.view_published",
+            "content.story.create",
+            "content.story.edit_own",
+        ],
+    )
+    .await;
+    let olga = user(ctx, "olga", &["owner"]).await;
+    let olga = principal(ctx, &olga).await;
+    let mut originals = Vec::new();
+    for (index, published) in [true, false, true, true, false, true]
+        .into_iter()
+        .enumerate()
+    {
+        let subtype = if index % 3 == 2 { "brief" } else { "story" };
+        let title = match index {
+            3 => "Denied item".to_owned(),
+            _ => format!("Item {index}"),
+        };
+        // Two unpublished stories are Olga's own.
+        let author = if index == 1 || index == 4 {
+            &olga
+        } else {
+            &site.editor
+        };
+        let original = ctx
+            .entity_access
+            .create(
+                author,
+                name("content"),
+                name(subtype),
+                // A staged item's publication follows its stage.
+                edit(
+                    &title,
+                    published && subtype == "story",
+                    json!({ "summary": "x" }),
+                ),
+            )
+            .await
+            .expect("original");
+        for (code, translated) in [("fr", true), ("de", false), ("es", true)] {
+            let title = if index == 0 && code == "de" {
+                "Denied version".to_owned()
+            } else {
+                format!("{title} {code}")
+            };
+            translation::add(
+                ctx,
+                &site.editor,
+                original.id,
+                code,
+                None,
+                edit(
+                    &title,
+                    translated && published && subtype == "story",
+                    json!({ "summary": "y" }),
+                ),
+            )
+            .await
+            .expect("translation");
+        }
+        originals.push(original.id);
+    }
+    // An access hook denies viewing what is titled "Denied …"; a restricted query hides the
+    // French translation of the first item and the whole fifth item.
+    ctx.hooks.register(
+        "entity.content.access",
+        "denier",
+        0,
+        handler_fn(|payload: Value| async move {
+            let denied = payload["operation"] == json!("view")
+                && payload["entity"]["title"]
+                    .as_str()
+                    .is_some_and(|title| title.starts_with("Denied"));
+            Ok(json!({ "allowed": !denied }))
+        }),
+    );
+    let first_french = translation::translation_in(
+        ctx,
+        &ctx.entities.get_raw(originals[0]).await.expect("first"),
+        "fr",
+    )
+    .await
+    .expect("read")
+    .expect("French");
+    let hidden = vec![first_french.id, originals[5]];
+    ctx.hooks.register(
+        "entity.content.restrict_query",
+        "narrower",
+        0,
+        handler_fn(move |_: Value| {
+            let hidden = hidden.clone();
+            async move { Ok(json!({ "restrictions": [{ "not": { "ids": hidden } }] })) }
+        }),
+    );
+    // A handler that narrows a query asking for one row differently from one asking for many
+    // (twenty-fourth review Q9): it hides the Spanish translation of the first item only from
+    // a query with a limit of one.
+    let shaped = translation::translation_in(
+        ctx,
+        &ctx.entities.get_raw(originals[0]).await.expect("first"),
+        "es",
+    )
+    .await
+    .expect("read")
+    .expect("Spanish")
+    .id;
+    ctx.hooks.register(
+        "entity.content.restrict_query",
+        "shaped",
+        0,
+        handler_fn(move |payload: Value| async move {
+            Ok(if payload["query"]["limit"] == json!(1) {
+                json!({ "restrictions": [{ "not": { "ids": [shaped] } }] })
+            } else {
+                json!({ "restrictions": [] })
+            })
+        }),
+    );
+    let stored = ctx.entities.get_many_raw(&originals).await.expect("stored");
+    let mut principals = vec![(
+        "anonymous",
+        ctx.access.principal_for(None).await.expect("anonymous"),
+    )];
+    for username in ["eddie", "tom", "rita", "olga"] {
+        let account = ctx
+            .users
+            .find_by_username(username)
+            .await
+            .expect("read")
+            .expect("account");
+        principals.push((username, principal(ctx, &account).await));
+    }
+    let mut decided = 0;
+    for (who, principal) in &principals {
+        let batched: BTreeSet<Uuid> = ctx
+            .entity_access
+            .viewable_translations(principal, &stored)
+            .await
+            .expect("batched")
+            .into_iter()
+            .map(|translation| translation.id)
+            .collect();
+        let mut single = BTreeSet::new();
+        for original in &stored {
+            for version in translation::translations_of(ctx, original)
+                .await
+                .expect("translations")
+            {
+                decided += 1;
+                if ctx
+                    .entity_access
+                    .allows(
+                        principal,
+                        corlith_kernel::Operation::View,
+                        &corlith_kernel::Target::entity(&version),
+                    )
+                    .await
+                    .expect("decided")
+                {
+                    single.insert(version.id);
+                }
+            }
+        }
+        assert_eq!(batched, single, "{who}");
+    }
+    assert_eq!(decided, principals.len() * originals.len() * 3);
+}
+
+/// Twenty-third review P10: the kernel's add decides who may add before it answers anything
+/// about the item — a caller who may not view an unpublished item learns nothing of its
+/// language by naming it — and a translation another request adds after the kernel's slot
+/// check answers as a taken language (422 on `language`). The simulated race reaches the entity
+/// layer's own check; the narrower window between that check and the insert (the unique
+/// index, mapped to the same answer) is not reached by this test.
+#[corlith_db::test]
+async fn attack_the_kernels_add_tells_nothing_before_it_decides(db: Db) {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let site = site(db).await;
+    let ctx = site.app.context();
+    let draft = ctx
+        .entity_access
+        .create(
+            &site.editor,
+            name("content"),
+            name("story"),
+            edit("Draft", false, json!({ "summary": "x" })),
+        )
+        .await
+        .expect("draft");
+    let rita = ctx
+        .users
+        .find_by_username("rita")
+        .await
+        .expect("read")
+        .expect("rita");
+    let rita = principal(ctx, &rita).await;
+    let mut answers = Vec::new();
+    for code in ["en", "fr"] {
+        let refused = translation::add(
+            ctx,
+            &rita,
+            draft.id,
+            code,
+            None,
+            edit("x", false, json!({})),
+        )
+        .await
+        .expect_err("may not view the draft");
+        answers.push(format!("{refused:?}"));
+    }
+    assert_eq!(
+        answers[0], answers[1],
+        "P10: the original's language was told before the decision"
+    );
+    // A concurrent add, simulated by a handler that adds the same language first.
+    let armed = Arc::new(AtomicBool::new(true));
+    {
+        let (armed, weak) = (armed.clone(), ctx.downgrade());
+        let editor = site.editor.clone();
+        ctx.hooks.register(
+            "entity.content.before_save",
+            "racer",
+            0,
+            handler_fn(move |payload: Value| {
+                let (armed, weak, editor) = (armed.clone(), weak.clone(), editor.clone());
+                async move {
+                    if payload["language"] == json!("de")
+                        && !payload["translation_of"].is_null()
+                        && armed.swap(false, Ordering::SeqCst)
+                        && let Some(ctx) = weak.upgrade()
+                    {
+                        let original = uuid(&payload["translation_of"]);
+                        ctx.entity_access
+                            .create_translation(
+                                &editor,
+                                original,
+                                "de",
+                                edit("Zuerst", false, json!({})),
+                            )
+                            .await
+                            .expect("the other request's add");
+                    }
+                    Ok(payload)
+                }
+            }),
+        );
+    }
+    let item = story(&site, "Raced").await;
+    let raced = translation::add(
+        ctx,
+        &site.editor,
+        item.id,
+        "de",
+        None,
+        edit("Zweiter", false, json!({})),
+    )
+    .await
+    .expect_err("taken meanwhile");
+    assert!(
+        matches!(&raced, corlith_core::Error::Validation(problems) if !problems.get("language").is_empty()),
+        "P10: a race answered {raced:?}"
     );
 }
 
@@ -1716,5 +2118,148 @@ async fn the_cost_of_a_list_in_a_language(db: Db) {
                 "{languages}: {of_row} statements against {of_one} with one translation"
             );
         }
+    }
+}
+
+/// Twenty-fourth review Q3: behind every door, not only HTTP's, the kernel answers a missing id
+/// exactly as it answers an id the caller may not view — the page entity (`load_shown`), the
+/// translation overview (`overview`) and a translation's save (`save_moving`) give one error.
+#[corlith_db::test]
+async fn a_missing_id_and_a_hidden_one_are_one_error_in_the_kernel(db: Db) {
+    let site = site(db).await;
+    let ctx = site.app.context();
+    let draft = ctx
+        .entity_access
+        .create(
+            &site.editor,
+            name("content"),
+            name("story"),
+            edit("Draft", false, json!({ "summary": "x" })),
+        )
+        .await
+        .expect("draft");
+    let hidden = translation::add(
+        ctx,
+        &site.editor,
+        draft.id,
+        "fr",
+        None,
+        edit("Brouillon", false, json!({ "summary": "y" })),
+    )
+    .await
+    .expect("translation");
+    let rita = ctx
+        .users
+        .find_by_username("rita")
+        .await
+        .expect("read")
+        .expect("rita");
+    let rita = principal(ctx, &rita).await;
+    let missing = Uuid::now_v7();
+    let shown = |id: Uuid| {
+        let (ctx, rita) = (ctx.clone(), rita.clone());
+        async move {
+            format!(
+                "{:?}",
+                translation::load_shown(&ctx, &rita, id)
+                    .await
+                    .expect_err("not shown")
+            )
+        }
+    };
+    assert_eq!(
+        shown(draft.id).await,
+        shown(missing).await,
+        "Q3: load_shown"
+    );
+    let overview = |id: Uuid| {
+        let (ctx, rita) = (ctx.clone(), rita.clone());
+        async move {
+            format!(
+                "{:?}",
+                translation::overview(&ctx, &rita, id)
+                    .await
+                    .expect_err("no overview")
+            )
+        }
+    };
+    assert_eq!(
+        overview(draft.id).await,
+        overview(missing).await,
+        "Q3: overview"
+    );
+    let saved = |id: Uuid, revision: Uuid| {
+        let (ctx, rita) = (ctx.clone(), rita.clone());
+        async move {
+            format!(
+                "{:?}",
+                translation::save_moving(
+                    &ctx,
+                    &rita,
+                    id,
+                    revision,
+                    edit("Changé", false, json!({})),
+                    false,
+                    None,
+                )
+                .await
+                .expect_err("not saved")
+            )
+        }
+    };
+    assert_eq!(
+        saved(hidden.id, hidden.revision_id).await,
+        saved(missing, Uuid::now_v7()).await,
+        "Q3: save_moving"
+    );
+}
+
+/// Twenty-fourth review Q8: an add through the web API asks each access hook once about the
+/// item — its view, the consent of its `update` hooks to a change of its versions, and the
+/// consent to a new version — not once per layer the add passes (the API, the kernel's add, the
+/// entity layer's).
+#[corlith_db::test]
+async fn an_api_add_asks_each_hook_once(db: Db) {
+    use std::collections::BTreeMap;
+    use std::sync::{Arc, Mutex};
+    let site = site(db).await;
+    let ctx = site.app.context();
+    let item = story(&site, "Asked once").await;
+    let asked: Arc<Mutex<BTreeMap<String, u32>>> = Arc::default();
+    {
+        let (asked, id) = (asked.clone(), json!(item.id.to_string()));
+        ctx.hooks.register(
+            "entity.content.story.access",
+            "counter",
+            0,
+            handler_fn(move |payload: Value| {
+                let (asked, id) = (asked.clone(), id.clone());
+                async move {
+                    let operation = payload["operation"].as_str().unwrap_or_default().to_owned();
+                    if payload["entity"]["id"] == id || operation == "create" {
+                        *asked.lock().expect("counts").entry(operation).or_default() += 1;
+                    }
+                    Ok(json!({ "allowed": true }))
+                }
+            }),
+        );
+    }
+    let response = call(
+        &site.app,
+        Method::PUT,
+        &format!("/api/v1/types/story/items/{}/translations/fr", item.id),
+        Some(&site.editor_token),
+        Some(&json!({ "title": "Demandé une fois", "fields": { "summary": "x" } })),
+        &[],
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::CREATED, "{}", response.text());
+    let asked = asked.lock().expect("counts").clone();
+    for operation in ["view", "update", "create"] {
+        assert_eq!(
+            asked.get(operation).copied(),
+            Some(1),
+            "Q8: the {operation} hooks were asked {asked:?}"
+        );
     }
 }

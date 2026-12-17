@@ -1674,3 +1674,263 @@ async fn with_changes(ctx: &AppContext, changes: &[(&str, Option<Value>)]) -> Do
     }
     Documents::from_dir(dir.path()).expect("documents")
 }
+
+// -- a decision made once per request is reused only for the same question -----------------
+
+/// A published item of the staged subtype with a pending version, made by a publisher.
+async fn live_with_pending(site: &Site) -> Entity {
+    let publisher = site.as_user(&site.publisher).await;
+    let live = site
+        .ctx
+        .entity_access
+        .create_moving(
+            &publisher,
+            name("content"),
+            name("report"),
+            edit("Live", false, "one"),
+            Some(&MoveRequest::new("direct", "")),
+        )
+        .await
+        .expect("published");
+    site.ctx
+        .entity_access
+        .update(
+            &publisher,
+            live.id,
+            live.revision_id,
+            edit("Secret plan", false, "two"),
+        )
+        .await
+        .expect("pending");
+    site.row(live.id).await
+}
+
+#[corlith_db::test]
+async fn attack_a_decision_on_the_published_row_is_not_reused_for_its_unpublished_copy(db: Db) {
+    let app = app(db).await;
+    let site = Site::new(app.context().clone()).await;
+    let ctx = &site.ctx;
+    let row = live_with_pending(&site).await;
+    assert!(row.status && row.pending.is_some());
+    let reader = site.as_user(&site.reader).await;
+    let access = &ctx.entity_access;
+    let (published, unpublished, stage) =
+        corlith_kernel::EntityAccess::deciding_once_for_tests(async {
+            let published = access
+                .allows(
+                    &reader,
+                    corlith_kernel::Operation::View,
+                    &corlith_kernel::Target::entity(&row),
+                )
+                .await
+                .expect("decided");
+            let unpublished = access
+                .may_view_unpublished(&reader, &row)
+                .await
+                .expect("decided");
+            let stage = access
+                .item_stage(&reader, &row)
+                .await
+                .expect("state")
+                .expect("staged");
+            (published, unpublished, stage)
+        })
+        .await;
+    // Whoever may view published content only sees the published row, never its pending
+    // version, however many questions one request asks.
+    assert!(published);
+    assert!(!unpublished);
+    assert!(stage.pending.is_none());
+    assert_eq!(stage.latest_revision_id, row.revision_id);
+}
+
+#[corlith_db::test]
+async fn attack_unsaved_items_of_two_subtypes_are_decided_separately(db: Db) {
+    let app = app(db).await;
+    let site = Site::new(app.context().clone()).await;
+    let ctx = &site.ctx;
+    let memo = Subtype::new(name("content"), name("memo"), "Memo");
+    ctx.entity_access
+        .create_subtype(&Actor::operator(), memo.clone())
+        .await
+        .expect("subtype");
+    let report = Subtype::new(name("content"), name("report"), "Report");
+    // The writer may create reports, not memos.
+    let writer = site.as_user(&site.writer).await;
+    let unsaved_report = corlith_kernel::display::unsaved_item(&report, &writer);
+    let unsaved_memo = corlith_kernel::display::unsaved_item(&memo, &writer);
+    let access = &ctx.entity_access;
+    let create = corlith_kernel::Operation::Create;
+    let (report_allowed, memo_allowed) =
+        corlith_kernel::EntityAccess::deciding_once_for_tests(async {
+            let report_allowed = access
+                .allows(
+                    &writer,
+                    create,
+                    &corlith_kernel::Target::entity(&unsaved_report),
+                )
+                .await
+                .expect("decided");
+            let memo_allowed = access
+                .allows(
+                    &writer,
+                    create,
+                    &corlith_kernel::Target::entity(&unsaved_memo),
+                )
+                .await
+                .expect("decided");
+            (report_allowed, memo_allowed)
+        })
+        .await;
+    assert!(report_allowed);
+    assert!(!memo_allowed);
+}
+
+#[corlith_db::test]
+async fn a_decision_is_made_again_after_the_item_changes_in_the_same_request(db: Db) {
+    let app = app(db).await;
+    let site = Site::new(app.context().clone()).await;
+    let ctx = &site.ctx;
+    let publisher = site.as_user(&site.publisher).await;
+    let live = ctx
+        .entity_access
+        .create_moving(
+            &publisher,
+            name("content"),
+            name("report"),
+            edit("Live", false, "one"),
+            Some(&MoveRequest::new("direct", "")),
+        )
+        .await
+        .expect("published");
+    let reader = site.as_user(&site.reader).await;
+    let access = &ctx.entity_access;
+    let view = corlith_kernel::Operation::View;
+    let (before, after, stale_copy) =
+        corlith_kernel::EntityAccess::deciding_once_for_tests(async {
+            let row = site.row(live.id).await;
+            let before = access
+                .allows(&reader, view, &corlith_kernel::Target::entity(&row))
+                .await
+                .expect("decided");
+            // Unpublished in the same request.
+            access
+                .make_move(
+                    &publisher,
+                    live.id,
+                    row.revision_id,
+                    Version::Live,
+                    &MoveRequest::new("retire", "Out of date"),
+                )
+                .await
+                .expect("retired");
+            let retired = site.row(live.id).await;
+            let after = access
+                .allows(&reader, view, &corlith_kernel::Target::entity(&retired))
+                .await
+                .expect("decided");
+            // The same revision with another status is another question, too.
+            let mut copy = row.clone();
+            copy.status = false;
+            let stale_copy = access
+                .allows(&reader, view, &corlith_kernel::Target::entity(&copy))
+                .await
+                .expect("decided");
+            (before, after, stale_copy)
+        })
+        .await;
+    assert!(before);
+    assert!(!after);
+    assert!(!stale_copy);
+}
+
+#[corlith_db::test]
+async fn a_decision_never_crosses_principals_or_tasks(db: Db) {
+    let app = app(db).await;
+    let site = Site::new(app.context().clone()).await;
+    let ctx = &site.ctx;
+    let publisher = site.as_user(&site.publisher).await;
+    let live = ctx
+        .entity_access
+        .create_moving(
+            &publisher,
+            name("content"),
+            name("report"),
+            edit("Live", false, "one"),
+            Some(&MoveRequest::new("direct", "")),
+        )
+        .await
+        .expect("published");
+    let row = site.row(live.id).await;
+    let asked = Arc::new(Mutex::new(0_usize));
+    let counter = asked.clone();
+    ctx.hooks.register(
+        "entity.content.report.access",
+        "test",
+        0,
+        handler_fn(move |payload: Value| {
+            let counter = counter.clone();
+            async move {
+                if payload["operation"] == json!("view") {
+                    *counter.lock().expect("counter") += 1;
+                }
+                Ok(Value::Null)
+            }
+        }),
+    );
+    let reader = site.as_user(&site.reader).await;
+    let writer = site.as_user(&site.writer).await;
+    let access = ctx.entity_access.clone();
+    let view = corlith_kernel::Operation::View;
+    corlith_kernel::EntityAccess::deciding_once_for_tests(async {
+        let target = corlith_kernel::Target::entity(&row);
+        assert!(
+            access
+                .allows(&reader, view, &target)
+                .await
+                .expect("decided")
+        );
+        assert!(
+            access
+                .allows(&reader, view, &target)
+                .await
+                .expect("decided")
+        );
+        assert_eq!(
+            *asked.lock().expect("counter"),
+            1,
+            "asked once for one principal"
+        );
+        assert!(
+            access
+                .allows(&writer, view, &target)
+                .await
+                .expect("decided")
+        );
+        assert_eq!(
+            *asked.lock().expect("counter"),
+            2,
+            "another principal is asked"
+        );
+        let (spawned_access, spawned_reader, spawned_row) =
+            (access.clone(), reader.clone(), row.clone());
+        tokio::spawn(async move {
+            spawned_access
+                .allows(
+                    &spawned_reader,
+                    view,
+                    &corlith_kernel::Target::entity(&spawned_row),
+                )
+                .await
+                .expect("decided")
+        })
+        .await
+        .expect("joined");
+        assert_eq!(
+            *asked.lock().expect("counter"),
+            3,
+            "a spawned task decides anew"
+        );
+    })
+    .await;
+}

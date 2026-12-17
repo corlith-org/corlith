@@ -12,13 +12,17 @@
 //! **Existence.** The item comes first: an item the caller may not view is not found, whatever
 //! its translations. Then only a translation the caller may view is ever looked at
 //! ([`translation::visible_translation_in`]): one it may not view answers exactly like one that
-//! does not exist — status, headers and body. A read or a delete of it is not found. A `PUT`
-//! to it is an add, decided first on the item alone (`EntityAccess::authorize_translation`):
-//! whoever may not add into the language is refused (403) alike whether a translation is
-//! there or not; whoever may add learns only that the language is taken (422 on `language`),
-//! whatever the hidden translation is (twenty-first review M1). A `source_language` the caller
-//! may not view is no source (M2). A caller who may view a translation but not change it gets
-//! 403. A language the site does not have is not found.
+//! does not exist — status, headers and body. A write's right is decided on the item alone
+//! before the slot is read (`EntityAccess::authorize_versions`, twenty-third review P1): a
+//! caller who may not change or delete versions of the item in that language is refused (403)
+//! before its body is read, and no decision or hook call is made on a translation it cannot
+//! see. Only then is the slot looked at: a read or a delete of a hidden translation is not
+//! found; a `PUT` to it is an add, whose own decision (`authorize_translation`) comes before
+//! `If-Match`, the title, the fields, the idempotency claim and the add, and whoever may add
+//! learns only that the language is taken (422 on `language`), whatever the hidden translation
+//! is (twenty-first review M1). A `source_language` the caller may not view is no source (M2).
+//! A caller who may view a translation but not change it gets 403. A language the site does
+//! not have is not found.
 
 use axum::http::header::{IF_MATCH, LOCATION};
 use axum::http::{HeaderValue, StatusCode};
@@ -245,14 +249,25 @@ fn location(response: &mut Response, subtype: &Subtype, item: Uuid, code: &str) 
     }
 }
 
-/// `PUT …/translations/{language}`: add the translation (201) or change it (200).
+/// `PUT …/translations/{language}`: add the translation (201) or change it (200). Each access
+/// decision is made once in the request (twenty-fourth review Q8).
 pub(super) async fn put(call: &Call) -> Outcome {
+    crate::access::EntityAccess::deciding_once(put_deciding(call)).await
+}
+
+async fn put_deciding(call: &Call) -> Outcome {
     call.no_query()?;
     let (subtype, original) = item(call).await?;
     // Before the language: only a writer tells a configured language from an unknown one
     // (twenty-first review M5; the admin's translation overview shows them all to writers).
     may_write(call.principal())?;
     let code = path_language(call).await?;
+    // Decided on the item alone, before the body or the slot (twenty-third review P1).
+    call.ctx()
+        .entity_access
+        .authorize_versions(call.principal(), &original, &code, Access::Update)
+        .await
+        .map_err(framework_error)?;
     let input: TranslationBody = body::decode(&call.body)?;
     if let Some(fields) = &input.fields {
         known_fields(&subtype, fields)?;
@@ -512,11 +527,25 @@ async fn change(
 /// `DELETE …/translations/{language}`: the translation only (the item and its other
 /// translations stay), as the admin deletes it.
 pub(super) async fn delete(call: &Call) -> Outcome {
+    crate::access::EntityAccess::deciding_once(delete_deciding(call)).await
+}
+
+async fn delete_deciding(call: &Call) -> Outcome {
     call.no_query()?;
     let ctx = call.ctx();
     let principal = call.principal();
     let (_, original) = item(call).await?;
     let code = path_language(call).await?;
+    let forbidden =
+        || ApiError::with_message(Code::Forbidden, msg!("kernel-api-translation-forbidden"));
+    // Decided on the item alone, before the slot is read (twenty-third review P1).
+    ctx.entity_access
+        .authorize_versions(principal, &original, &code, Access::Delete)
+        .await
+        .map_err(|error| match error {
+            Error::AccessDenied(_) => forbidden(),
+            other => framework_error(other),
+        })?;
     let stored = visible_translation(ctx, principal, &original, &code)
         .await?
         .ok_or_else(ApiError::not_found)?;
@@ -526,10 +555,7 @@ pub(super) async fn delete(call: &Call) -> Outcome {
         .await
         .map_err(framework_error)?
     {
-        return Err(ApiError::with_message(
-            Code::Forbidden,
-            msg!("kernel-api-translation-forbidden"),
-        ));
+        return Err(forbidden());
     }
     may_write(principal)?;
     if let Some(expected) = if_match(&call.headers, false)?

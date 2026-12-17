@@ -25,6 +25,12 @@
 //!   sources existed were generated from patterns that may have named parents: migration
 //!   `0005_unknown_sources` marks them [`UNKNOWN_SOURCES`], read as an item nobody may name,
 //!   so they answer like an unknown path until regenerated (twenty-second review N5).
+//! * `path_follow_ups`: what is to follow a write, recorded in that write's own transaction
+//!   and carried out after it (twenty-fourth review Q1, Q2): `follow` after a change through
+//!   the authority gate that may change what visitors see (the term sets naming their parents
+//!   are queued again), `evict` after an address write that pushed old addresses out of an
+//!   item's history (the audit record listing them). A plain insert with a fresh key: nothing
+//!   else can make it wait or refuse it, so it never holds back the write it follows.
 
 use corlith_db::schema::{
     Check, Column, ColumnDefault, Index, Migration, Sql, Step, Table, Type, Unique,
@@ -42,6 +48,7 @@ pub const REDIRECTS: &str = "path_redirects";
 pub const METADATA: &str = "page_metadata";
 pub const WRITE_LOCK: &str = "path_write_lock";
 pub const CLAIMS: &str = "path_claims";
+pub const FOLLOW_UPS: &str = "path_follow_ups";
 
 /// The language slot of everything until translations exist.
 pub const NO_LANGUAGE: &str = "und";
@@ -126,6 +133,19 @@ const CLAIM_TABLE: Table = Table::new(CLAIMS)
     .primary_key(&["path"])
     .uniques(&[Unique::new("path_claims_owner_key", &["owner"])]);
 
+const FOLLOW_UP_TABLE: Table = Table::new(FOLLOW_UPS)
+    .columns(&[
+        Column::new("id", Type::Uuid),
+        Column::new("kind", text(16)),
+        Column::new("summary", Type::Json),
+        Column::new("created_at", Type::Timestamp),
+    ])
+    .primary_key(&["id"])
+    .checks(&[Check::new(
+        "path_follow_ups_kind_check",
+        "kind IN ('follow', 'evict')",
+    )]);
+
 /// The lock row exists from the start, so locking is a plain row update everywhere.
 const SEED_WRITE_LOCK: &str = "INSERT INTO path_write_lock (id, writes) VALUES (1, 0)";
 
@@ -137,6 +157,11 @@ pub const MAX_SOURCES: usize = 10;
 
 /// The `sources` of an address stored before sources existed, whose sources are unknown.
 pub const UNKNOWN_SOURCES: &str = "unknown";
+
+/// The `sources` of an address whose sources were unknown and that a regeneration could not
+/// make again (its version held back): read as unknown too, but not queued again at every
+/// start (twenty-third review P8).
+pub const HELD_SOURCES: &str = "held";
 
 /// Terms are the routed type whose addresses name other items (their parents, `{parents}`):
 /// their generated aliases and automatic redirects stored before `sources` existed are
@@ -216,6 +241,11 @@ pub const SCHEMA: &[Migration] = &[
             },
         ],
     ),
+    Migration::new(
+        PROVIDER,
+        "0006_follow_ups",
+        &[Step::CreateTable(FOLLOW_UP_TABLE)],
+    ),
 ];
 
 #[cfg(test)]
@@ -230,8 +260,8 @@ mod tests {
         for dialect in [Dialect::Postgres, Dialect::MySql, Dialect::Sqlite] {
             // Four statements for the tables, two for the write lock and its row, one for the
             // path claims, three for the address sources and claims below a path, two marking
-            // the sources of older terms' addresses unknown.
-            assert_eq!(render(SCHEMA, dialect).expect("valid").len(), 12);
+            // the sources of older terms' addresses unknown, one for the follow-ups.
+            assert_eq!(render(SCHEMA, dialect).expect("valid").len(), 13);
         }
     }
 

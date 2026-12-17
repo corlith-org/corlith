@@ -338,6 +338,19 @@ impl Jobs {
 
     async fn tick(&self, schedule: &Schedule) -> Result<bool> {
         let now = self.now().await?;
+        match self.read_tick(schedule, now).await? {
+            Some(next_at) => self.fire(schedule, now, next_at).await,
+            None => Ok(false),
+        }
+    }
+
+    /// The tick of `schedule` stored as next (its row made, or its timing restarted, first:
+    /// `None` then, as when nothing is stored).
+    async fn read_tick(
+        &self,
+        schedule: &Schedule,
+        now: DateTime<Utc>,
+    ) -> Result<Option<Timestamp>> {
         let stamp = Timestamp::saturating(now);
         let spec = schedule.every.spec();
         let db = self.db();
@@ -367,7 +380,7 @@ impl Jobs {
                     .to_owned(),
             )
             .await?;
-            return Ok(false);
+            return Ok(None);
         };
         if stored_spec != spec {
             // The timing changed in code: start over from now (compare-and-swap, so
@@ -386,8 +399,24 @@ impl Jobs {
                     .to_owned(),
             )
             .await?;
-            return Ok(false);
+            return Ok(None);
         }
+        Ok(Some(next_at))
+    }
+
+    /// Fire (or skip) tick `next_at` of `schedule`, read before: only if no other instance
+    /// advanced it meanwhile (compare-and-swap on `next_at`), so each tick fires once across
+    /// instances.
+    async fn fire(
+        &self,
+        schedule: &Schedule,
+        now: DateTime<Utc>,
+        next_at: Timestamp,
+    ) -> Result<bool> {
+        let stamp = Timestamp::saturating(now);
+        let spec = schedule.every.spec();
+        let row_name = schedule.qualified_name();
+        let db = self.db();
         let due = next_at.as_datetime();
         if now < due {
             return Ok(false);
@@ -447,6 +476,31 @@ impl Jobs {
         )
         .await;
         Ok(true)
+    }
+
+    /// Two instances that both read the next tick of schedule `name` before either fires it
+    /// (the race the compare-and-swap exists for, made deterministic): how many of the two
+    /// fired it. Twenty-fourth review Q6.
+    #[cfg(feature = "testing")]
+    pub async fn fire_tick_read_twice(&self, name: &str) -> Result<usize> {
+        let Some(schedule) = self
+            .registered_schedules()
+            .into_iter()
+            .find(|schedule| schedule.name == name)
+        else {
+            return Err(Error::invalid("name", format!("no schedule `{name}`")));
+        };
+        let now = self.now().await?;
+        let Some(next_at) = self.read_tick(&schedule, now).await? else {
+            return Ok(0);
+        };
+        let mut fired = 0;
+        for _ in 0..2 {
+            if self.fire(&schedule, now, next_at).await? {
+                fired += 1;
+            }
+        }
+        Ok(fired)
     }
 }
 

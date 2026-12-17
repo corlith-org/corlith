@@ -1,7 +1,9 @@
 //! `Admin/Audit/Index`: the audit log of authority changes (accounts, credentials, roles,
 //! grants, configuration imports, plugin trust and consent, content structure), newest first,
 //! with the result of verifying its hash chain (`chain`), filtered by action family, source and a
-//! search in the actor's name or the target. Gated by the restricted `audit.view`.
+//! search in the actor's name or the target. Gated by the restricted `audit.view`; the
+//! summaries of address and redirect records are shown only to those who administer addresses
+//! or redirects.
 
 use axum::extract::{Query, State};
 use axum::response::Response;
@@ -35,6 +37,29 @@ pub const ACTIONS: [&str; 15] = [
     "listing.",
 ];
 
+/// The action families whose records list addresses (evicted, pruned, changed paths), which may
+/// name titles hidden from visitors (stale redirects).
+const PATH_FAMILIES: [&str; 2] = ["paths.", "redirect."];
+
+/// Hide the summaries of [`PATH_FAMILIES`] records from a reader who administers neither
+/// addresses nor redirects (twenty-fifth review R8): who did what, when and to which item is
+/// still listed; the paths are not. The chain is verified on the stored records.
+fn redact_paths(principal: &Principal, entries: &mut [governance::AuditEntry]) {
+    if principal.can(corlith_kernel::paths::PATHS_ADMINISTER)
+        || principal.can(corlith_kernel::paths::REDIRECTS_ADMINISTER)
+    {
+        return;
+    }
+    for entry in entries {
+        if PATH_FAMILIES
+            .iter()
+            .any(|family| entry.action.starts_with(family))
+        {
+            entry.summary = json!({ "redacted": true });
+        }
+    }
+}
+
 pub async fn index(
     State(ctx): State<AppContext>,
     principal: Principal,
@@ -62,7 +87,9 @@ pub async fn index(
         },
     )
     .await?;
-    let entries = Paginated::new(page.entries, page.total, PAGE_SIZE, offset);
+    let mut entries = page.entries;
+    redact_paths(&principal, &mut entries);
+    let entries = Paginated::new(entries, page.total, PAGE_SIZE, offset);
     let chain = governance::verify_audit_chain(&ctx).await?;
     inertia
         .render(

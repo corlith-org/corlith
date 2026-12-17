@@ -120,6 +120,10 @@ const PENDING_REFERENCES: Table = Table::new("entity_pending_references")
     )
     .on_delete(OnDelete::Cascade)]);
 
+/// The unique index of a translation's slot: one per original and language (a duplicate is
+/// reported as a conflict naming it, on every backend).
+pub const TRANSLATION_SLOT: &str = "entities_translation";
+
 /// Schema for config, key/value, entities, revisions and the reference index; then the
 /// translation link (`0002_translations`): a translation of an item is a row of its own whose
 /// `translation_of` names the original (`NULL` for originals), at most one per language.
@@ -186,7 +190,7 @@ pub const SCHEMA: &[Migration] = &[
             // backend counts as equal to another `NULL` in a unique index).
             Step::CreateIndex(
                 Index::new(
-                    "entities_translation",
+                    TRANSLATION_SLOT,
                     "entities",
                     &["translation_of", "language"],
                 )

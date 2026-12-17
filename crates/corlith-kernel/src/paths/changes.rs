@@ -103,7 +103,11 @@ pub async fn set_alias(ctx: &AppContext, actor: &Actor, id: Uuid, path: &str) ->
         actor,
         ALIAS_UPDATE,
         Target::of("alias", current.entity_id.to_string()),
-        json!({ "before": current.path, "after": path, "displaced": change.displaced }),
+        json!({
+            "before": current.path, "after": path, "displaced": change.displaced,
+            // Old addresses the redirect cap pushed out: free again (twenty-third review P3).
+            "evicted": change.evicted,
+        }),
     )
     .await?;
     Ok(path)
@@ -116,9 +120,8 @@ pub async fn delete_alias(ctx: &AppContext, actor: &Actor, id: Uuid) -> Result<(
     let lock = ctx.governance.lock().await?;
     lock.require(actor, PATHS_ADMINISTER).await?;
     let mut tx = lock.db().begin_write().await?;
-    let removed = store::delete_alias(&mut tx, id, Some(keep))
-        .await?
-        .ok_or_else(|| Error::not_found("alias"))?;
+    let (removed, evicted) = store::delete_alias(&mut tx, id, Some(keep)).await?;
+    let removed = removed.ok_or_else(|| Error::not_found("alias"))?;
     finish(
         ctx,
         lock,
@@ -127,7 +130,7 @@ pub async fn delete_alias(ctx: &AppContext, actor: &Actor, id: Uuid) -> Result<(
         actor,
         ALIAS_DELETE,
         Target::of("alias", removed.entity_id.to_string()),
-        json!({ "path": removed.path }),
+        json!({ "path": removed.path, "evicted": evicted }),
     )
     .await
 }
@@ -264,8 +267,13 @@ pub async fn delete_redirect(ctx: &AppContext, actor: &Actor, id: Uuid) -> Resul
     .await
 }
 
+/// At most how many freed paths one prune's audit record lists (it counts all).
+const MAX_AUDITED_PRUNED: usize = 200;
+
 /// Delete the automatic redirects not used for `unused_days` days (1–3650; errors keyed
-/// `unused_days`), as `actor` (`redirects.administer`). Audited `redirect.prune`.
+/// `unused_days`), as `actor` (`redirects.administer`). Audited `redirect.prune`, with the
+/// paths it freed (the first [`MAX_AUDITED_PRUNED`]; twenty-fourth review Q7: a freed path may
+/// be taken by another item).
 pub async fn prune_redirects(ctx: &AppContext, actor: &Actor, unused_days: u32) -> Result<u64> {
     if !(1..=3650).contains(&unused_days) {
         return Err(Error::invalid(
@@ -277,7 +285,7 @@ pub async fn prune_redirects(ctx: &AppContext, actor: &Actor, unused_days: u32) 
     let lock = ctx.governance.lock().await?;
     lock.require(actor, REDIRECTS_ADMINISTER).await?;
     let mut tx = lock.db().begin_write().await?;
-    let deleted = store::prune_automatic(&mut tx, cutoff).await?;
+    let pruned = store::prune_automatic(&mut tx, cutoff, MAX_AUDITED_PRUNED).await?;
     finish(
         ctx,
         lock,
@@ -286,10 +294,12 @@ pub async fn prune_redirects(ctx: &AppContext, actor: &Actor, unused_days: u32) 
         actor,
         REDIRECT_PRUNE,
         Target::of("redirect", "automatic"),
-        json!({ "unused_days": unused_days, "deleted": deleted }),
+        json!({
+            "unused_days": unused_days, "deleted": pruned.deleted, "pruned": pruned.sources,
+        }),
     )
     .await?;
-    Ok(deleted)
+    Ok(pruned.deleted)
 }
 
 // ---------------------------------------------------------------------------------------
@@ -998,8 +1008,23 @@ pub async fn check_held(
 /// The addresses follow the item's **current** version as stored (its row), not `entity`: a
 /// save of an item in review stages may have written a pending version, which changes nothing
 /// anyone sees — its title must never name a generated alias (nor leave a redirect at the
-/// slug before it) while the published version stays current.
+/// slug before it) while the published version stays current. What its writes push out of the
+/// item's history is audited as `principal`'s.
 pub async fn apply_form(
+    ctx: &AppContext,
+    principal: &Principal,
+    entity: &Entity,
+    form: FormPaths,
+) -> Result<Option<String>> {
+    super::acting_for(
+        principal.user_id(),
+        apply_form_now(ctx, principal, entity, form),
+    )
+    .await
+}
+
+/// [`apply_form`], in the principal's name.
+async fn apply_form_now(
     ctx: &AppContext,
     principal: &Principal,
     entity: &Entity,

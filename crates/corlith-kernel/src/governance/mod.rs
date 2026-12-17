@@ -1238,7 +1238,7 @@ pub struct Governance {
     mint: Arc<GateMint>,
     local: Arc<tokio::sync::Mutex<()>>,
     committed: Arc<std::sync::OnceLock<CommitHook>>,
-    /// Run after every committed change with the audit actions it recorded.
+    /// Run in every change's transaction with the audit actions it recorded.
     changed: Arc<std::sync::Mutex<Vec<ChangeHook>>>,
     /// The application's cache, invalidated inside every change's transaction.
     cache: Arc<std::sync::OnceLock<corlith_cache::Cache>>,
@@ -1363,14 +1363,27 @@ impl fmt::Debug for CommitHook {
 /// decisions there, so none outlives a revocation).
 pub type Committed = Arc<dyn Fn() + Send + Sync>;
 
-/// Run after a committed change, awaited before [`GovernanceLock::release`] returns, with the
-/// audit actions the change recorded (what follows from a kind of change: the paths module
-/// regenerates addresses after a change of who may see what). It cannot undo the change.
+/// Run in a change's own transaction, as [`GovernanceLock::release`] commits it, with the
+/// audit actions the change recorded and a handle in that transaction: what follows from a
+/// kind of change is recorded with it — nothing is lost to a crash or a failure after the
+/// commit (twenty-third review P6). Registered by the kernel only ([`Governance::on_change`]
+/// is not public: no module or plugin adds one), before the gate is first used. It runs while
+/// the gate is held, so it must only write through the handle it is given; it is bounded by
+/// [`CHANGE_HOOK_LIMIT`], and failing or running out of time fails the change — which may be a
+/// revocation, so a callback only *records* what is to follow, with writes that cannot wait on
+/// or be refused by anything else (no quota, no shared row, no unique key: twenty-fourth review
+/// Q1); the work itself is carried out after the commit (the paths module's follow-ups).
 pub type Changed = Arc<
-    dyn Fn(Vec<String>) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>
+    dyn Fn(
+            Db,
+            Vec<String>,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + Send>>
         + Send
         + Sync,
 >;
+
+/// How long the [`Changed`] callbacks of one change may take together.
+pub const CHANGE_HOOK_LIMIT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// A [`Changed`] callback, shown in debug output by its presence only.
 #[derive(Clone)]
@@ -1416,6 +1429,12 @@ impl GovernanceLock {
 
     /// Commit the change and release the lock.
     pub async fn release(self) -> Result<()> {
+        self.commit(true).await
+    }
+
+    /// Commit, and when `authority` (anything but [`RecordLock`]) forget every cached
+    /// authority-dependent entry and move the decision epoch.
+    async fn commit(self, authority: bool) -> Result<()> {
         let Self {
             users,
             roles,
@@ -1429,6 +1448,25 @@ impl GovernanceLock {
             ..
         } = self;
         drop((users, roles, access));
+        let actions = actions
+            .into_inner()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !actions.is_empty() {
+            let follow = async {
+                for ChangeHook(hook) in &changed {
+                    hook(scope.db(), actions.clone()).await?;
+                }
+                Ok::<_, Error>(())
+            };
+            tokio::time::timeout(CHANGE_HOOK_LIMIT, follow)
+                .await
+                .map_err(|_| Error::internal("what follows an authority change took too long"))??;
+        }
+        if !authority {
+            scope.commit().await?;
+            drop(_local);
+            return Ok(());
+        }
         if let Some(cache) = &cache {
             // Last in the transaction (it holds the cache's sequence lock until the end):
             // every cached entry that depends on authority is invalid from the instant this
@@ -1462,16 +1500,7 @@ impl GovernanceLock {
         if let Some(CommitHook(committed)) = committed {
             committed();
         }
-        // The gate is free again before what follows a change runs (it may take it itself).
         drop(_local);
-        let actions = actions
-            .into_inner()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if !actions.is_empty() {
-            for ChangeHook(hook) in changed {
-                hook(actions.clone()).await;
-            }
-        }
         Ok(())
     }
 
@@ -1553,6 +1582,49 @@ impl GovernanceLock {
     }
 }
 
+/// The gate held only to write audit records of what changes no authority
+/// ([`Governance::lock_for_records`]). It offers no authority service and no database handle:
+/// in the lock's transaction it reads (a select), removes carried-out follow-ups of address
+/// writes, and writes audit records — nothing else, so nothing made through it can be an
+/// authority change that would need the caches forgotten (twenty-fifth review R4).
+#[derive(Debug)]
+pub(crate) struct RecordLock(GovernanceLock);
+
+impl RecordLock {
+    /// Read in the lock's transaction.
+    pub(crate) async fn fetch_all<T: corlith_db::FromAnyRow>(
+        &self,
+        select: &corlith_db::sea_query::SelectStatement,
+    ) -> Result<Vec<T>> {
+        self.0.db().fetch_all(select).await
+    }
+
+    /// Remove the follow-ups `ids` of address writes, carried out, in the lock's transaction.
+    pub(crate) async fn remove_follow_ups(&self, ids: Vec<Uuid>) -> Result<()> {
+        self.0
+            .db()
+            .execute(&crate::paths::remove_follow_ups(ids))
+            .await
+            .map(drop)
+    }
+
+    /// Write an audit record in the lock's transaction, chained to the record before it.
+    pub(crate) async fn record(
+        &self,
+        actor: &Actor,
+        action: &str,
+        target: Target,
+        summary: Value,
+    ) -> Result<()> {
+        self.0.record(actor, action, target, summary).await
+    }
+
+    /// Commit the records and release the lock.
+    pub(crate) async fn release(self) -> Result<()> {
+        self.0.commit(false).await
+    }
+}
+
 impl Governance {
     /// The gate over `db` (an unguarded handle). `mint` is the one the user and role
     /// services are bound to ([`corlith_auth::UserService::bound_to`]); the gate owns it.
@@ -1597,12 +1669,26 @@ impl Governance {
         let _ = self.committed.set(CommitHook(committed));
     }
 
-    /// Run `changed` after every committed change that recorded an audit entry, from now on.
-    pub fn on_change(&self, changed: Changed) {
+    /// Run `changed` in every change that recorded an audit entry, from now on (see
+    /// [`Changed`]; the kernel's own only).
+    pub(crate) fn on_change(&self, changed: Changed) {
         self.changed
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .push(ChangeHook(changed));
+    }
+
+    /// Wait until no change of this process holds the gate (one that was being made when this
+    /// was called has committed or rolled back). Takes nothing in the database.
+    pub(crate) async fn idle(&self) {
+        drop(self.local.lock().await);
+    }
+
+    /// The gate for writing audit records of what is no authority change (twenty-fourth review
+    /// Q2): serialised with every change, so the records stay one chain, but its release
+    /// neither forgets cached authority decisions nor moves the decision epoch.
+    pub(crate) async fn lock_for_records(&self) -> Result<RecordLock> {
+        Ok(RecordLock(self.lock().await?))
     }
 
     /// Wait for the lock; the services are rebound to its transaction.

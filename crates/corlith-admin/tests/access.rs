@@ -16,7 +16,10 @@ async fn every_admin_page_is_gated(db: Db) {
     admin(ctx).await;
     let target = user(ctx, "target", &[]).await;
     let entity = article(ctx, "Gated", false, None).await;
-    role(ctx, "staff", &["admin.access"]).await;
+    // The staffer may see the (unpublished) item: refused an operation on an item one may not
+    // see is answered as not found, like a missing id (twenty-third review P2), so the 403 of a
+    // missing grant is asked of someone who sees it.
+    role(ctx, "staff", &["admin.access", "content.view_unpublished"]).await;
     user(ctx, "staffer", &["staff"]).await;
     user(ctx, "nobody", &[]).await;
 

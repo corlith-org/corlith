@@ -519,6 +519,12 @@ parents a visitor who is not signed in may see (an unpublished parent, or one hi
 access, is left out together with everything above it), so an address never gives away a
 hidden term. When a term moves in the tree or is renamed, the addresses of the terms below it
 follow in the background, and their old addresses redirect to the new ones.
+An address that names parents answers only while each of them may be seen; when you type a
+term's alias by hand, it keeps depending on a parent as long as the path still names it by a
+word of its title, by the title's initials or by a part of the address it replaces. A parent
+named only another way (another abbreviation such as `/falc/…`, a number written out, a
+translation of its title, words reordered or misspelt) is no longer checked: if that parent is
+hidden, the path you typed may still show what you wrote of it.
 
 **Redirects.** When an address changes, the old one keeps working: it answers with a
 permanent redirect to the page. Under **Redirects** you can also make your own from any free

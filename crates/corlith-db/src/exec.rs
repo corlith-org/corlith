@@ -139,18 +139,27 @@ macro_rules! per_backend {
     };
 }
 
+#[cfg(any(test, feature = "statement-count"))]
 tokio::task_local! {
     /// The statements run so far by the task [`counted`] measures.
     static STATEMENTS: std::cell::Cell<u64>;
 }
 
-/// Count one statement for the task being measured, if any (a no-op otherwise).
+/// Count one statement for the task being measured, if any (a no-op otherwise). Compiled only
+/// with the `statement-count` feature (tests): production builds carry no counter (twenty-third
+/// review P9).
+#[cfg(any(test, feature = "statement-count"))]
 fn tally() {
     let _ = STATEMENTS.try_with(|count| count.set(count.get().saturating_add(1)));
 }
 
+#[cfg(not(any(test, feature = "statement-count")))]
+#[inline(always)]
+fn tally() {}
+
 /// Run `work`, counting the statements it sends to the database from this task (tasks it
 /// spawns are not counted): how the cost of an operation is measured (`testing::count`).
+#[cfg(any(test, feature = "statement-count"))]
 pub(crate) async fn counted<F: std::future::Future>(work: F) -> (F::Output, u64) {
     STATEMENTS
         .scope(std::cell::Cell::new(0), async {

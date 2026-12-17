@@ -61,6 +61,7 @@ tracing-subscriber.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+corlith-db = { workspace = true, features = ["statement-count"] }
 proc-macro2 = { workspace = true, features = ["span-locations"] }
 quote.workspace = true
 syn = { workspace = true, features = ["full", "visit", "extra-traits"] }

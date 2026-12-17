@@ -11,7 +11,8 @@
 //!   the alias answers only while they may still be named ([`super::sources`]): visibility is
 //!   checked again on every answer, not only when the alias was made (twentieth review L1).
 //!   A change through the authority gate that may change what such a visitor sees queues the
-//!   aliases of every term set whose pattern names the parents again ([`after_gate_change`]).
+//!   aliases of every term set whose pattern names the parents again (recorded with the change,
+//!   carried out after it: [`super::follow_ups`]).
 //! * **Published versions only** (fifteenth review F20, twentieth review L2, twenty-second
 //!   review N3). An address is claimed in the one namespace only for a version that is
 //!   published — a translation only while its item is published too: an unpublished item or
@@ -27,8 +28,10 @@
 //! * **The current version.** An alias follows the item as stored (its row), never a pending
 //!   version of an item in review stages: a pending title never names a public address.
 //! * **Moves follow down the tree** ([`FollowTerm`]). A term's descendants get their generated
-//!   aliases again when the term changed in a way they name — its title, publication, parent
-//!   or language, under a set whose pattern uses `{parents}` (twentieth review L4) — each move
+//!   aliases again when the term changed in a way they may depend on — anything but its
+//!   revision and dates (its title, publication, parent and language, and every field an access
+//!   or field-access decision may read: twenty-fourth review Q4), under a set whose pattern
+//!   uses `{parents}` (twentieth review L4) — each move
 //!   leaving a redirect at the old address, which keeps the sources it had (twenty-second
 //!   review N4: a hidden parent's name answers in no redirect, but the history is not lost and
 //!   its paths are not freed). One job waits per term (a tree save: one per set) however
@@ -133,7 +136,7 @@ async fn term_parents(
         Err(Error::NotFound(_)) => return Ok((Vec::new(), read)),
         Err(error) => return Err(error),
     };
-    read.saw(&at);
+    read.named(&at);
     let language = version
         .is_translation()
         .then_some(version.language.as_str());
@@ -165,7 +168,7 @@ async fn term_parents(
             Err(Error::NotFound(_)) => break,
             Err(error) => return Err(error),
         };
-        read.saw(&parent);
+        read.named(&parent);
         if parent.entity_type != at.entity_type
             || parent.subtype != at.subtype
             || parent.is_translation()
@@ -182,7 +185,7 @@ async fn term_parents(
             None => None,
         };
         if let Some(translation) = &translation {
-            read.saw(translation);
+            read.named(translation);
         }
         if let Some(translation) = translation
             && ctx
@@ -329,7 +332,17 @@ pub(crate) async fn follow_pattern(
         if manual && !replace_manual {
             return Ok(Refreshed::default());
         }
-        let wanted = if super::holds_back(ctx, &entity).await? {
+        // Sources a migration could not know: once looked at here and not made again, it is
+        // held, not queued again at every start (twenty-third review P8).
+        let unknown = current.as_ref().is_some_and(|alias| {
+            !alias.manual
+                && alias
+                    .sources
+                    .contains(&corlith_paths::store::UNKNOWN_SOURCE)
+        });
+        let mut read = Read::default();
+        read.saw(&entity);
+        let wanted = if super::holds_back(ctx, &entity, &mut read).await? {
             None
         } else {
             generate(ctx, &entity).await?
@@ -339,14 +352,12 @@ pub(crate) async fn follow_pattern(
             // version's generated one, from when it was published, stays where it is).
             if manual {
                 remove_manual(ctx, &entity).await?;
+            } else if unknown {
+                ctx.paths.hold_unknown(entity_type, item, language).await?;
             }
             return Ok(Refreshed::default());
         };
-        if current.as_ref().is_some_and(|alias| {
-            !alias.manual && alias.path == wanted.path && alias.sources == wanted.sources
-        }) {
-            return Ok(Refreshed::default());
-        }
+        read.extend(wanted.read);
         let keep = ctx.paths.settings().await?.redirects_per_item;
         let request = AliasRequest {
             entity_type: entity_type.to_owned(),
@@ -359,12 +370,24 @@ pub(crate) async fn follow_pattern(
             displace: false,
             keep_redirects: keep,
         };
-        // `None`: something it was computed from changed meanwhile; computed again.
-        if let Some(change) = ctx.paths.write_alias_from(&request, &wanted.read).await? {
-            return Ok(Refreshed {
-                moved: change.moved() || change.previous.is_none(),
-                evicted: change.evicted,
-            });
+        // Whether it is already in line is decided under the path write lock, with what it
+        // was computed from (twenty-third review P4). `None`: something it was computed from
+        // changed meanwhile; computed again.
+        match ctx.paths.write_alias_from(&request, &read).await {
+            Ok(Some(change)) => {
+                return Ok(Refreshed {
+                    moved: change.moved() || change.previous.is_none(),
+                    evicted: change.evicted,
+                });
+            }
+            Ok(None) => {}
+            Err(Error::Validation(problems)) => {
+                if unknown {
+                    ctx.paths.hold_unknown(entity_type, item, language).await?;
+                }
+                return Err(Error::Validation(problems));
+            }
+            Err(error) => return Err(error),
         }
     }
     tracing::warn!(id = %version.id, "what an alias is made from kept changing while it was written; left to the change that moves it");
@@ -389,8 +412,16 @@ async fn remove_manual(ctx: &AppContext, version: &Entity) -> Result<()> {
 }
 
 /// The sources a manual alias at `path` keeps of the address `current` it replaces (twenty-second
-/// review N2): all of them at the same path; at another, each whose title's segment is still
-/// one of `path`'s — or whose title cannot be read any more (it is kept: failing closed).
+/// review N2): all of them at the same path; at another, every one it cannot tell the path no
+/// longer names — failing closed (twenty-third review P12, twenty-fourth review Q5). A source is
+/// dropped only when none of these is found anywhere in the new path's text (its letters and
+/// digits, joined): a word of the source's current title, its initials, or a word (or the
+/// initials) of a segment of the address being replaced (which named it when it was made, under
+/// whatever title it had then) — each cleaned with transliteration and without, so a change of
+/// that setting since does not hide it. A source whose title cannot be read any more is kept.
+/// So a segment edited around the title (`/project-falcon-v2/…`), words joined
+/// (`/falconspecs`), initials (`/pf/…`) or a source renamed since keep it; only a path sharing
+/// none of those drops it.
 pub(crate) async fn manual_sources(
     ctx: &AppContext,
     current: &corlith_paths::store::Alias,
@@ -399,12 +430,39 @@ pub(crate) async fn manual_sources(
     if current.path == path {
         return Ok(current.sources.clone());
     }
-    let transliterate = ctx.paths.settings().await?.transliterate;
-    let segments: BTreeSet<&str> = path.trim_start_matches('/').split('/').collect();
+    let joined = |text: &str| -> String { text.chars().filter(|c| c.is_alphanumeric()).collect() };
+    // The new path's text, as typed and transliterated.
+    let wanted = [
+        joined(path),
+        joined(&corlith_paths::slug::clean_alias(path, true).unwrap_or_default()),
+    ];
+    let named_in = |form: &str| !form.is_empty() && wanted.iter().any(|text| text.contains(form));
+    // The forms of `text` (a title or a segment) a path may name it by.
+    let forms = |text: &str| -> Vec<String> {
+        let mut forms = Vec::new();
+        for transliterate in [true, false] {
+            let cleaned = clean_segment(text, transliterate);
+            let words: Vec<&str> = cleaned.split('-').filter(|word| !word.is_empty()).collect();
+            forms.extend(words.iter().map(|word| joined(word)));
+            if words.len() > 1 {
+                forms.push(
+                    words
+                        .iter()
+                        .filter_map(|word| word.chars().next())
+                        .collect(),
+                );
+            }
+        }
+        forms
+    };
+    let before: Vec<String> = current.path.split('/').flat_map(&forms).collect();
+    if before.iter().any(|form| named_in(form)) {
+        return Ok(current.sources.clone());
+    }
     let mut kept = Vec::new();
     for source in &current.sources {
         let named = match ctx.entities.get_raw(*source).await {
-            Ok(named) => segments.contains(clean_segment(&named.title, transliterate).as_str()),
+            Ok(named) => forms(&named.title).iter().any(|form| named_in(form)),
             Err(Error::NotFound(_)) => true,
             Err(error) => return Err(error),
         };
@@ -496,17 +554,6 @@ async fn names_parents(ctx: &AppContext, set: &str) -> Result<bool> {
         .is_some_and(|patterns| patterns.alias.tokens().any(|token| token == Token::Parents)))
 }
 
-/// What a term's descendants name of it: its title, whether it is published, its parent and
-/// its language.
-fn named_state(term: &Entity) -> (&str, bool, Option<&Value>, &str) {
-    (
-        term.title.as_str(),
-        term.status,
-        term.fields.get(PARENT_FIELD),
-        term.language.as_str(),
-    )
-}
-
 tokio::task_local! {
     /// Set while a tree save runs: its moves queue one job for the set, not one each.
     static TREE_SAVE: ();
@@ -540,7 +587,9 @@ where
 }
 
 /// After term `term` was updated from `original`: queue [`FollowTerm`] for it when its set's
-/// pattern names the parents, something they name changed, and it has children.
+/// pattern names the parents, anything its descendants' addresses may depend on changed
+/// ([`super::Named`]: not only what they name of it, but every field an access or field-access
+/// decision about it may read; twenty-fourth review Q4), and it has children.
 async fn follow_term_later(
     ctx: &AppContext,
     term: &Entity,
@@ -549,7 +598,7 @@ async fn follow_term_later(
     if TREE_SAVE.try_with(|()| ()).is_ok() {
         return Ok(());
     }
-    if original.is_some_and(|original| named_state(original) == named_state(term)) {
+    if original.is_some_and(|original| super::Named::of(original) == super::Named::of(term)) {
         return Ok(());
     }
     if !names_parents(ctx, term.subtype.as_str()).await? {
@@ -685,7 +734,8 @@ pub(crate) async fn follow_term(
         }
     }
     if changed > 0 || evicted_count > 0 {
-        let lock = ctx.governance.lock().await?;
+        // No authority change: the gate is held for the record only (twenty-fourth review Q2).
+        let lock = ctx.governance.lock_for_records().await?;
         lock.record(
             &Actor::system(),
             super::ALIAS_FOLLOW,
@@ -704,58 +754,46 @@ pub(crate) async fn follow_term(
     Ok(refreshed)
 }
 
-/// The audit actions of the gate's changes that may change what a visitor who is not signed in
-/// may see — roles and their grants, plugins (their access and field access handlers),
-/// configuration imports, content types, presentations, stages, languages — by prefix.
-const VISIBILITY_CHANGES: [&str; 8] = [
-    "role.",
-    "plugin.",
-    "plugins.",
-    "config.import",
-    "subtype.",
-    "display.",
-    "stage_set.",
-    "language.",
-];
-
-/// After a change through the authority gate that recorded `actions`: when one of them may
-/// change what a visitor who is not signed in sees ([`VISIBILITY_CHANGES`]), the aliases of
-/// every term set whose pattern names the parents are brought in line — one job waiting per set
-/// however many changes are made (twenty-second review N1: an address naming a title no longer
-/// public answers like an unknown path from the moment of the change; this removes it).
-pub(crate) async fn after_gate_change(ctx: &AppContext, actions: &[String]) {
-    let visible = actions.iter().any(|action| {
-        VISIBILITY_CHANGES
-            .iter()
-            .any(|prefix| action.starts_with(prefix))
-    });
-    if !visible {
-        return;
-    }
-    if let Err(error) = follow_sets_naming_parents(ctx).await {
-        tracing::warn!(%error, "could not queue the aliases of term sets after a change of who may see what");
-    }
-}
-
-/// Queue [`FollowTerm`] for every term set whose alias pattern names the parents.
-async fn follow_sets_naming_parents(ctx: &AppContext) -> Result<()> {
+/// The term sets whose alias pattern names the parents (read before any transaction is begun:
+/// on SQLite a read through the pool while holding a write transaction can wait for itself).
+pub(super) async fn sets_naming_parents(ctx: &AppContext) -> Result<Vec<String>> {
     let prefix = corlith_paths::config::pattern_document(TERM, "");
+    let mut sets = Vec::new();
     for (_, data) in ctx.config.list(&prefix).await? {
         let Ok(patterns) = serde_json::from_value::<corlith_paths::config::SubtypePatterns>(data)
         else {
             continue;
         };
         if patterns.alias.tokens().any(|token| token == Token::Parents) {
-            enqueue_follow(
-                ctx,
-                &FollowTerm {
-                    root: None,
-                    set: Some(patterns.subtype.to_string()),
-                    with_root: false,
-                },
+            sets.push(patterns.subtype.to_string());
+        }
+    }
+    Ok(sets)
+}
+
+/// Queue [`FollowTerm`] in `tx` for each of `sets` (a follow-up of a change through the gate:
+/// [`super::follow_ups`]).
+pub(super) async fn follow_sets(
+    ctx: &AppContext,
+    sets: &[String],
+    tx: &mut corlith_db::Tx,
+) -> Result<()> {
+    for set in sets {
+        let job = FollowTerm {
+            root: None,
+            set: Some(set.clone()),
+            with_root: false,
+        };
+        let Some(producer) = ctx.paths.producer() else {
+            return Err(Error::internal("the paths module has no job producer"));
+        };
+        ctx.jobs
+            .jobs()
+            .enqueue_in(
+                tx,
+                NewJob::new(producer, &job)?.unique_key(follow_key(&job)),
             )
             .await?;
-        }
     }
     Ok(())
 }
@@ -789,20 +827,9 @@ pub(crate) async fn follow_unknown_sources(ctx: &AppContext) -> Result<()> {
     Ok(())
 }
 
-/// The after-save, after-update and after-delete handlers of every routed type, and what runs
-/// after a change through the gate (registered once the application exists: generating an
-/// alias reads access, field access and languages).
+/// The after-save, after-update and after-delete handlers of every routed type (registered once
+/// the application exists: generating an alias reads access, field access and languages).
 pub(crate) fn register_hooks(ctx: &AppContext) -> Result<()> {
-    let weak = ctx.downgrade();
-    ctx.governance
-        .on_change(std::sync::Arc::new(move |actions: Vec<String>| {
-            let weak = weak.clone();
-            Box::pin(async move {
-                if let Some(ctx) = weak.upgrade() {
-                    after_gate_change(&ctx, &actions).await;
-                }
-            })
-        }));
     for routed in ctx.paths.routed().iter() {
         let entity_type = Identifier::new(routed.entity_type)?;
         let weak = ctx.downgrade();
