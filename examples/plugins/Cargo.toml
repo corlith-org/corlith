@@ -17,7 +17,7 @@ publish = false
 [workspace.dependencies]
 corlith-plugin-sdk = { path = "../../sdk/corlith-plugin-sdk" }
 # Raw WASI 0.2 imports, for the hostile fixture's clock and resource probes.
-wasip2 = "1"
+wasip2 = "2"
 # The `legacy` fixture binds the frozen interface directly, without the SDK.
 wit-bindgen = { version = "0.64", default-features = false, features = ["macros", "realloc", "std"] }
 
