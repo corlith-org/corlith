@@ -3738,3 +3738,287 @@ async fn attack_a_manual_alias_keeps_a_source_named_in_another_form(db: Db) {
         "Q5: the other transliteration"
     );
 }
+
+/// Attack (twenty-ninth review V1): a holder of `audit.view` alone learns from the log neither
+/// the review stage an item was moved to, nor when an embargo lifts, nor a token's name — none
+/// of which the feature's own pages show them (an item's stage and schedules are shown to
+/// whoever may view it unpublished, a token to its owner and to token administrators). The
+/// records stay listed, open to every auditor for the stage and schedule, to token
+/// administrators for the token.
+#[corlith_db::test]
+async fn attack_an_auditor_reads_no_stage_no_embargo_time_and_no_token_name(db: Db) {
+    use corlith_kernel::editorial::schedule::{self, Action};
+    let app = site(db).await;
+    let ctx = app.context();
+    let root_user = admin(ctx).await;
+    role(ctx, "auditor", &["admin.access", "audit.view"]).await;
+    user(ctx, "auditor", &["auditor"]).await;
+    role(
+        ctx,
+        "token_auditor",
+        &["admin.access", "audit.view", "api.tokens.administer"],
+    )
+    .await;
+    user(ctx, "token_auditor", &["token_auditor"]).await;
+    ctx.entity_access
+        .create_subtype(
+            &Actor::operator(),
+            corlith_entity::Subtype::new(name("content"), name("report"), "Report"),
+        )
+        .await
+        .expect("subtype");
+    let set: corlith_kernel::stages::StageSet = serde_json::from_value(json!({
+        "name": "legal", "label": "Legal",
+        "stages": [
+            { "name": "draft", "label": "Draft" },
+            { "name": "quarantined_by_counsel", "label": "Quarantined" },
+            { "name": "published", "label": "Published", "live": true },
+        ],
+        "start": "draft",
+        "moves": [{ "name": "hold", "label": "Hold", "from": ["draft"],
+                    "to": "quarantined_by_counsel" }],
+        "subtypes": ["report"],
+    }))
+    .expect("set");
+    corlith_kernel::stages::config::save(ctx, &Actor::operator(), set, true)
+        .await
+        .expect("stage set");
+    // An item, moved by root into the stage.
+    let mut root = login(&app, "root").await;
+    let created = send(
+        &mut root,
+        Method::POST,
+        "/admin/content/content/new/report",
+        json!({ "title": "Merger memo", "published": false, "fields": {}, "entry_form": "default" }),
+        "/admin/content/content/new/report",
+    )
+    .await;
+    assert!(created.status.is_redirection(), "{}", created.text());
+    let item = ctx
+        .entities
+        .storage()
+        .query(&corlith_entity::EntityQuery::new(name("content")).title_contains("Merger memo"))
+        .await
+        .expect("query")
+        .items
+        .pop()
+        .expect("created");
+    let edit = format!("/admin/content/content/{}/edit", item.id);
+    let form = page(&mut root, &edit, "Admin/Content/Form").await;
+    let latest = form.props["stages"]["latest_revision_id"].clone();
+    let moved = send(
+        &mut root,
+        Method::POST,
+        &format!("/admin/content/content/{}/moves", item.id),
+        json!({ "move": "hold", "version": "latest", "revision_id": latest }),
+        &edit,
+    )
+    .await;
+    assert!(moved.status.is_redirection(), "{}", moved.text());
+    // An embargo: an unpublished article scheduled to publish at a time of its own.
+    let principal = root_principal(ctx).await;
+    let embargoed = article(ctx, "Quarterly results", false, Some(&root_user)).await;
+    schedule::set(
+        ctx,
+        &principal,
+        &Actor::principal(&principal),
+        &name("content"),
+        embargoed.id,
+        Action::Publish,
+        Some(
+            chrono::DateTime::parse_from_rfc3339("2031-03-14T09:26:53Z")
+                .expect("time")
+                .to_utc(),
+        ),
+        Some(embargoed.revision_id),
+    )
+    .await
+    .expect("scheduled");
+    // A token whose name its creator chose.
+    corlith_kernel::governance::api_tokens::create(
+        ctx,
+        &Actor::operator(),
+        corlith_kernel::governance::api_tokens::NewToken {
+            owner: root_user.id,
+            name: "Falcon acquisition bot".to_owned(),
+            scopes: None,
+            expires_in_days: None,
+        },
+    )
+    .await
+    .expect("token");
+    for (reader, reads_tokens) in [("auditor", false), ("token_auditor", true)] {
+        let mut client = login(&app, reader).await;
+        let (everything, _) = audit_pages(&mut client, "action=").await;
+        let of = |family: &str| -> Vec<&Value> {
+            everything
+                .iter()
+                .filter(|entry| {
+                    entry["action"]
+                        .as_str()
+                        .is_some_and(|action| action.starts_with(family))
+                })
+                .collect()
+        };
+        let content = of("content.");
+        assert!(
+            content
+                .iter()
+                .any(|e| e["action"] == json!("content.stage.move")),
+            "{reader}: the move is listed"
+        );
+        assert!(
+            content
+                .iter()
+                .any(|e| e["action"] == json!("content.schedule.set")),
+            "{reader}: the schedule is listed"
+        );
+        let shown = serde_json::to_string(&content).expect("json");
+        for secret in [
+            "quarantined_by_counsel",
+            "Quarantined",
+            "hold",
+            "2031-03-14",
+        ] {
+            assert!(
+                !shown.contains(secret),
+                "V1: {reader} reads {secret} in {shown}"
+            );
+        }
+        for entry in &content {
+            assert_eq!(entry["redacted"], json!(false), "{reader}: {entry}");
+        }
+        let tokens = of("api.token.");
+        assert!(!tokens.is_empty(), "{reader}: the token's record is listed");
+        assert_eq!(
+            serde_json::to_string(&tokens)
+                .expect("json")
+                .contains("Falcon acquisition bot"),
+            reads_tokens,
+            "V1: {reader} reading the token's name"
+        );
+        for entry in &tokens {
+            assert_eq!(entry["redacted"], json!(!reads_tokens), "{reader}: {entry}");
+        }
+    }
+}
+
+/// Twenty-ninth review V3: records of a menu's and of the placements' translation written
+/// before the twenty-eighth review's U1 — under `config.translation.update`, the action every
+/// auditor reads, a name the chain keeps — are read, listed and searched as the records written
+/// today are: by the readers of their original only. A record of an overlay every auditor reads
+/// stays open.
+#[corlith_db::test]
+async fn attack_older_translation_records_are_hidden_as_newer_ones_are(db: Db) {
+    use corlith_db::sea_query::Query;
+    let app = site(db.clone()).await;
+    let ctx = app.context();
+    admin(ctx).await;
+    let readers: [(&str, &[&str]); 4] = [
+        ("auditor", &[]),
+        ("path_auditor", &["paths.administer"]),
+        ("menu_auditor", &["menus.administer"]),
+        ("placement_auditor", &["placements.administer"]),
+    ];
+    for (name, extra) in readers {
+        let mut permissions = vec!["admin.access", "audit.view"];
+        permissions.extend_from_slice(extra);
+        role(ctx, name, &permissions).await;
+        user(ctx, name, &[name]).await;
+    }
+    // Three rows as the release before U1 wrote them (outside the chain: the read rule does
+    // not depend on it).
+    let rows = [
+        ("config_translation.fr.menu.main", "Rachat de Falcon Corp"),
+        (
+            "config_translation.fr.theme.placements",
+            "Texte réservé aux membres",
+        ),
+        ("config_translation.fr.listing.news", "Actualités publiques"),
+    ];
+    for (target, text) in rows {
+        // Written as the release before U1 did, with the test's own handle (the application's
+        // writes the log only through the gate).
+        db.execute(
+            &Query::insert()
+                .into_table(corlith_kernel::governance::AUDIT_TABLE)
+                .columns([
+                    "id",
+                    "at",
+                    "source",
+                    "actor_kind",
+                    "actor_name",
+                    "action",
+                    "target_kind",
+                    "target",
+                    "summary",
+                ])
+                .values([
+                    Uuid::now_v7().into(),
+                    corlith_db::Timestamp::now().into(),
+                    "admin".into(),
+                    "operator".into(),
+                    "operator".into(),
+                    "config.translation.update".into(),
+                    "config".into(),
+                    target.into(),
+                    json!({ "before": null, "after": { "texts": { "x": text } } }).into(),
+                ])
+                .expect("values")
+                .to_owned(),
+        )
+        .await
+        .expect("an older record");
+    }
+    let secrets: [(&str, &str, &[&str]); 3] = [
+        (
+            "Rachat de Falcon Corp",
+            "config_translation.fr.menu",
+            &["path_auditor", "menu_auditor"],
+        ),
+        (
+            "Texte réservé aux membres",
+            "config_translation.fr.theme",
+            &["path_auditor", "placement_auditor"],
+        ),
+        (
+            "Actualités publiques",
+            "config_translation.fr.listing",
+            &[
+                "auditor",
+                "path_auditor",
+                "menu_auditor",
+                "placement_auditor",
+            ],
+        ),
+    ];
+    for (reader, _) in readers {
+        let mut client = login(&app, reader).await;
+        let (everything, _) = audit_pages(&mut client, "action=").await;
+        let older: Vec<&Value> = everything
+            .iter()
+            .filter(|entry| entry["action"] == json!("config.translation.update"))
+            .collect();
+        assert_eq!(older.len(), 3, "{reader}: every older record is listed");
+        let shown = serde_json::to_string(&older).expect("json");
+        for (secret, target, admitted) in secrets {
+            let admitted = admitted.contains(&reader);
+            assert_eq!(
+                shown.contains(secret),
+                admitted,
+                "V3: {reader} reading {secret}"
+            );
+            assert_eq!(
+                shown.contains(target),
+                admitted,
+                "V3: {reader} reading {target}"
+            );
+            let (found, total) = audit_pages(&mut client, &format!("q={target}")).await;
+            assert_eq!(
+                (found.len() as u64, total),
+                if admitted { (1, 1) } else { (0, 0) },
+                "V3: {reader} searching {target}: {found:?}"
+            );
+        }
+    }
+}

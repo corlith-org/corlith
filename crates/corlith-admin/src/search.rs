@@ -73,7 +73,7 @@ pub async fn page(
     }
     if throttled.is_none() && !terms.is_empty() {
         let request = PageRequest {
-            name: "site.search",
+            page: corlith_kernel::pages::CachedPage::Search,
             path: search::PAGE_PATH.to_owned(),
             query: format!("q={}&page={page}", terms.canonical()),
         };

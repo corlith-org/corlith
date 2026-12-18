@@ -4,11 +4,10 @@
 use std::convert::Infallible;
 
 use axum::Router;
-use axum::body::Body;
 use axum::extract::{FromRequestParts, OriginalUri, Path, Request, State};
-use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE, LOCATION};
+use axum::http::header::LOCATION;
 use axum::http::request::Parts;
-use axum::http::{HeaderValue, Method, StatusCode, Uri};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use corlith_auth::Principal;
 use corlith_core::{Error, Result};
@@ -373,24 +372,28 @@ pub async fn internal_redirect(
     }
 }
 
-fn text_response(content_type: &'static str, body: String) -> Response {
-    let mut response = Response::new(Body::from(body));
-    response
-        .headers_mut()
-        .insert(CONTENT_TYPE, HeaderValue::from_static(content_type));
-    // Public site data only, the same for everyone: shared caches may keep it briefly.
-    response.headers_mut().insert(
-        CACHE_CONTROL,
-        HeaderValue::from_static("public, max-age=300"),
-    );
-    response
+/// A public document the same for every visitor, under the pages' HTTP policy
+/// ([`crate::pages::PageCache::public_document`]; twenty-ninth review V7).
+fn text_response(
+    ctx: &AppContext,
+    headers: &HeaderMap,
+    content_type: &'static str,
+    body: String,
+) -> Response {
+    ctx.pages
+        .public_document(headers, content_type, body.into_bytes())
 }
 
 /// `GET /robots.txt`.
-pub(crate) async fn robots(State(ctx): State<AppContext>) -> Result<Response, HttpError> {
+pub(crate) async fn robots(
+    State(ctx): State<AppContext>,
+    headers: HeaderMap,
+) -> Result<Response, HttpError> {
     let settings = ctx.paths.settings().await?;
     let sitemap = settings.sitemap.then(|| ctx.paths.absolute("/sitemap.xml"));
     Ok(text_response(
+        &ctx,
+        &headers,
         "text/plain; charset=utf-8",
         robots::render(&settings.robots, sitemap.as_deref()),
     ))
@@ -463,7 +466,10 @@ where
 
 /// `GET /sitemap.xml`: the index of the sitemap pages — one series per enabled language
 /// (`/sitemap/<n>.xml` for the site language, `/<prefix>/sitemap/<n>.xml` for the others).
-pub(crate) async fn sitemap_index(State(ctx): State<AppContext>) -> Result<Response, HttpError> {
+pub(crate) async fn sitemap_index(
+    State(ctx): State<AppContext>,
+    headers: HeaderMap,
+) -> Result<Response, HttpError> {
     if !ctx.paths.settings().await?.sitemap {
         return Err(Error::not_found("page").into());
     }
@@ -484,6 +490,8 @@ pub(crate) async fn sitemap_index(State(ctx): State<AppContext>) -> Result<Respo
         }
     }
     Ok(text_response(
+        &ctx,
+        &headers,
         "application/xml; charset=utf-8",
         sitemap::index(&pages),
     ))
@@ -547,6 +555,7 @@ pub(crate) async fn sitemap_page(
     State(ctx): State<AppContext>,
     language: RequestLanguage,
     Path(page): Path<String>,
+    headers: HeaderMap,
 ) -> Result<Response, HttpError> {
     let number: u64 = page
         .strip_suffix(".xml")
@@ -575,7 +584,12 @@ pub(crate) async fn sitemap_page(
         })
         .await?;
     let document = document.ok_or_else(|| Error::not_found("page"))?;
-    Ok(text_response("application/xml; charset=utf-8", document))
+    Ok(text_response(
+        &ctx,
+        &headers,
+        "application/xml; charset=utf-8",
+        document,
+    ))
 }
 
 /// Sitemap page `number` (from 1) of language `code` as `principal` may see it; `None` past

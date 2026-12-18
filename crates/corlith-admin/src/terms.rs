@@ -274,7 +274,7 @@ pub async fn page(
     }
     let offset = clamped(&ctx, &principal, &stored.subtype, id, offset(&params)).await?;
     let request = PageRequest {
-        name: "site.term",
+        page: corlith_kernel::pages::CachedPage::Term,
         path: format!("/term/{}", id.hyphenated()),
         query: format!("offset={offset}"),
     };

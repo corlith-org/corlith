@@ -369,6 +369,18 @@ impl ConfigStore {
             .any(|prefix| name.starts_with(prefix.as_str()))
     }
 
+    /// The prefix of every registered schema ([`ConfigSchema::prefix`]): what a caller
+    /// classifying documents by kind walks.
+    pub fn schema_prefixes(&self) -> Vec<String> {
+        self.shared
+            .schemas
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .map(|schema| schema.prefix().to_owned())
+            .collect()
+    }
+
     /// The schemas governing document `name`.
     pub(crate) fn schemas_for(&self, name: &str) -> Vec<Arc<dyn ConfigSchema>> {
         self.shared

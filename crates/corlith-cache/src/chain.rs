@@ -14,9 +14,15 @@
 //! commit) or follows a sync that began after `T`. The database tier is strict, so a
 //! memory miss never returns invalidated data. `sync_interval = 0` syncs on every read.
 //!
-//! Stamps come from the database sequence, so an entry one instance computes while
-//! another invalidates one of its tags carries a stamp below the new version and is
-//! invalid everywhere.
+//! **Stamps come from this instance's view** (twenty-ninth review): the sequence its tag
+//! versions were last synced at, never a later one. A value computed within the window may be
+//! built from memory-tier reads that are as old as that view (which the bound allows); stamped
+//! with the database's sequence *now*, it would claim to be newer than what it was built from
+//! and stay valid after the window — on every instance, through the database tier. Stamped with
+//! the view's sequence, it is invalid wherever an invalidation after that view is known: on
+//! this instance from its next sync, on the others and in the database tier at once. So the
+//! bound holds for what is computed from cached values too, and an entry one instance computes
+//! while another invalidates one of its tags is invalid everywhere.
 
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -39,6 +45,10 @@ pub struct ChainBackend {
     versions: Mutex<TagVersions>,
     /// When the last sync began; held across the sync so concurrent readers wait for it.
     synced: tokio::sync::Mutex<Option<DateTime<Utc>>>,
+    /// The highest sequence of an invalidation made through this instance: while it is ahead
+    /// of the synced view, a snapshot syncs first, so what this instance computes after its
+    /// own invalidation is not stamped below it.
+    ahead: Mutex<Stamp>,
     interval: Duration,
     clock: Arc<dyn Clock>,
 }
@@ -55,6 +65,7 @@ impl ChainBackend {
             back,
             versions: Mutex::new(TagVersions::new(limits.max_tracked_tags)),
             synced: tokio::sync::Mutex::new(None),
+            ahead: Mutex::new(0),
             interval: sync_interval,
             clock,
         }
@@ -69,18 +80,29 @@ impl ChainBackend {
         self.front.usage()
     }
 
+    fn note_ahead(&self, seq: Stamp) {
+        let mut ahead = self.ahead.lock().unwrap_or_else(PoisonError::into_inner);
+        *ahead = (*ahead).max(seq);
+    }
+
     fn versions(&self) -> std::sync::MutexGuard<'_, TagVersions> {
         self.versions.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Sync tag versions from the database if the last sync began `interval` or longer ago.
     async fn sync(&self) -> Result<()> {
+        self.sync_if(false).await
+    }
+
+    /// [`sync`](Self::sync), or now whatever the interval when `forced`.
+    async fn sync_if(&self, forced: bool) -> Result<()> {
         let mut synced = self.synced.lock().await;
         let started = self.clock.now();
-        let due = match *synced {
-            None => true,
-            Some(last) => after(last, self.interval).is_none_or(|next| next <= started),
-        };
+        let due = forced
+            || match *synced {
+                None => true,
+                Some(last) => after(last, self.interval).is_none_or(|next| next <= started),
+            };
         if !due {
             return Ok(());
         }
@@ -103,8 +125,13 @@ impl ChainBackend {
 
 #[async_trait]
 impl CacheBackend for ChainBackend {
+    /// The sequence this instance's view of the tag versions was synced at (syncing first
+    /// when due): see the module documentation.
     async fn snapshot(&self) -> Result<Stamp> {
-        self.back.snapshot().await
+        let ahead = *self.ahead.lock().unwrap_or_else(PoisonError::into_inner);
+        let behind = self.versions().seq < ahead;
+        self.sync_if(behind).await?;
+        Ok(self.versions().seq)
     }
 
     async fn get(&self, bin: &BinSpec, key: &str) -> Result<Option<Entry>> {
@@ -150,6 +177,7 @@ impl CacheBackend for ChainBackend {
             return Ok(());
         }
         let seq = self.back.invalidate(tags).await?;
+        self.note_ahead(seq);
         let mut versions = self.versions();
         let floor = versions.floor;
         // Only the version: the sequence cursor stays where the last sync left it, so the
@@ -165,6 +193,7 @@ impl CacheBackend for ChainBackend {
 
     async fn invalidate_all(&self) -> Result<()> {
         let seq = self.back.invalidate_everything().await?;
+        self.note_ahead(seq);
         let mut versions = self.versions();
         let cursor = versions.seq;
         versions.apply(cursor, seq, []);

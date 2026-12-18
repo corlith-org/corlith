@@ -1484,3 +1484,130 @@ async fn a_rename_does_not_adopt_an_orphaned_translation(db: Db) {
         .expect("the renamed subtype");
     assert_eq!(shown["label"], "Article");
 }
+
+/// Twenty-ninth review V2: every kind of configuration document — each registered schema — is
+/// classified by the audit table with the readers of its own records, and every translatable
+/// document the site holds is recorded, when translated, under an action of exactly those
+/// readers. A schema added without a classification fails here; until it is classified, its
+/// translations are recorded under the readers of an unknown action's records, never under the
+/// action every auditor reads.
+#[corlith_db::test]
+async fn every_translatable_document_kind_is_read_by_its_originals_readers(db: Db) {
+    use corlith_kernel::governance::Readers;
+    use corlith_kernel::governance::actions::{self, *};
+    let app = app(db).await;
+    let ctx = app.context();
+    site(ctx).await;
+    // The readers of each kind's own records, by the action they are recorded under: the
+    // test's own account of the site, kept apart from the table it checks.
+    let own: &[(&str, Readers)] = &[
+        ("system.site", Readers::Auditors),
+        ("editorial.", EDITORIAL_SETTINGS_UPDATE.readers()),
+        ("language.", LANGUAGE_SETTINGS_UPDATE.readers()),
+        ("listing.", LISTING_UPDATE.readers()),
+        ("stage_set.", STAGE_SET_UPDATE.readers()),
+        ("search.settings", SEARCH_SETTINGS_UPDATE.readers()),
+        ("card.settings", CARD_SETTINGS_UPDATE.readers()),
+        ("theme.", THEME_SETTINGS_UPDATE.readers()),
+        ("theme.placements", THEME_PLACEMENTS_UPDATE.readers()),
+        ("interface.", INTERFACE_OVERRIDES_UPDATE.readers()),
+        ("paths.", PATTERN_UPDATE.readers()),
+        ("menu.", MENU_UPDATE.readers()),
+        ("text.format.", TEXT_FORMAT_UPDATE.readers()),
+        ("subtype.", SUBTYPE_UPDATE.readers()),
+        ("presentation.", PRESENTATION_UPDATE.readers()),
+        ("entry_form.", ENTRY_FORM_UPDATE.readers()),
+    ];
+    let expected = |document: &str| {
+        own.iter()
+            .filter(|(prefix, _)| document.starts_with(prefix))
+            .max_by_key(|(prefix, _)| prefix.len())
+            .map(|(_, readers)| *readers)
+    };
+    // Every registered kind is classified, as the test knows it.
+    let prefixes = ctx.config.schema_prefixes();
+    assert!(
+        prefixes.len() > 10,
+        "the schemas are registered: {prefixes:?}"
+    );
+    for prefix in &prefixes {
+        if prefix == corlith_entity::config_translation::OVERLAY_PREFIX {
+            continue;
+        }
+        let sample = format!("{prefix}sample");
+        assert!(
+            expected(&sample).is_some(),
+            "V2: the test does not know documents `{prefix}`"
+        );
+        assert_eq!(
+            actions::document_readers(&sample),
+            expected(&sample),
+            "V2: documents `{prefix}` are not classified with their records' readers"
+        );
+    }
+    // Every translatable document the site holds, translated through the gate, is recorded
+    // under an action of its original's readers.
+    let mut walked = std::collections::BTreeSet::new();
+    for (document, data) in ctx.config.list("").await.expect("documents") {
+        let members = ctx.config.translatable(&document, &data);
+        let Some(member) = members.first() else {
+            continue;
+        };
+        let readers =
+            expected(&document).unwrap_or_else(|| panic!("V2: `{document}` is of no known kind"));
+        let action = actions::translation_update(&document);
+        assert_eq!(action.readers(), readers, "V2: {document}");
+        configuration::save(
+            ctx,
+            &Actor::operator(),
+            "fr",
+            &document,
+            texts(&[(&member.key, "Traduit")]),
+        )
+        .await
+        .unwrap_or_else(|error| panic!("{document}: {error}"));
+        let recorded = audit_log(
+            ctx,
+            &AuditQuery {
+                search: Some(overlay_document("fr", &document)),
+                limit: 1,
+                ..AuditQuery::default()
+            },
+        )
+        .await
+        .expect("log");
+        let entry = recorded.entries.first().expect("recorded");
+        assert_eq!(entry.action, action.name(), "{document}");
+        assert_eq!(
+            actions::readers_of(&entry.action, &entry.target),
+            readers,
+            "V2: {document}"
+        );
+        walked.insert(
+            own.iter()
+                .filter(|(prefix, _)| document.starts_with(prefix))
+                .max_by_key(|(prefix, _)| prefix.len())
+                .map(|(prefix, _)| *prefix)
+                .expect("known"),
+        );
+    }
+    // The kinds whose documents carry text, each walked at least once.
+    for kind in [
+        "system.site",
+        "listing.",
+        "stage_set.",
+        "theme.placements",
+        "menu.",
+        "subtype.",
+    ] {
+        assert!(
+            walked.contains(kind),
+            "V2: no `{kind}` document was walked: {walked:?}"
+        );
+    }
+    // A kind the table does not know fails closed.
+    assert_eq!(
+        actions::translation_update("unknown_kind.sample"),
+        CONFIG_TRANSLATION_UNCLASSIFIED
+    );
+}

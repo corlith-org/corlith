@@ -477,3 +477,99 @@ async fn a_lost_after_commit_invalidation_never_leaves_a_stale_page(db: Db) {
         "a revocation"
     );
 }
+
+/// Twenty-ninth review V7: the public documents the same for every visitor — `robots.txt`, the
+/// sitemaps and a listing's feed — follow the pages' HTTP policy instead of a fixed five minutes
+/// for every shared cache: by default (`cache.page_http_max_age_secs = 0`) no cache may serve
+/// one again without asking (`no-cache`), and asking costs a `304` when nothing changed (an
+/// `ETag`); with a longer setting, that long and no longer. An item unpublished by mistake is
+/// gone from them at the next request.
+#[corlith_db::test]
+async fn public_documents_follow_the_pages_http_policy(db: Db) {
+    for (max_age, expected) in [(0, "no-cache"), (60, "public, max-age=60")] {
+        let app = app_with(db.clone(), move |builder| {
+            builder.settings(move |settings| settings.cache.page_http_max_age_secs = max_age)
+        })
+        .await;
+        let ctx = app.context();
+        let listing: corlith_listing::Listing = serde_json::from_value(json!({
+            "name": format!("news{max_age}"), "label": "News", "entity_type": "content",
+            "subtypes": ["article"], "page_size": 10, "sort": [{ "by": "title" }],
+            "page": { "path": format!("/news{max_age}"), "title": "News", "feed": "atom" },
+        }))
+        .expect("a listing");
+        corlith_kernel::listings::save(ctx, &Actor::operator(), listing, true)
+            .await
+            .expect("listing");
+        article(ctx, &format!("Mapped {max_age}"), true, None).await;
+        let mut anonymous = visitor(&app).await;
+        for path in [
+            "/robots.txt".to_owned(),
+            "/sitemap.xml".to_owned(),
+            "/sitemap/1.xml".to_owned(),
+            format!("/news{max_age}/feed"),
+        ] {
+            let response = anonymous.get(&path).await;
+            assert_eq!(
+                response.status,
+                StatusCode::OK,
+                "{path}: {}",
+                response.text()
+            );
+            assert_eq!(
+                response.header("cache-control"),
+                Some(expected),
+                "V7: {path} is shared outside the pages' policy"
+            );
+            let tag = response.header("etag").expect("an etag").to_owned();
+            let request = axum::http::Request::get(&path)
+                .header("if-none-match", &tag)
+                .body(axum::body::Body::empty())
+                .expect("request");
+            let again = anonymous.send(request).await;
+            assert_eq!(again.status, StatusCode::NOT_MODIFIED, "{path}");
+            assert_eq!(again.header("cache-control"), Some(expected), "{path}");
+            assert!(again.text().is_empty(), "{path}");
+        }
+        // A change: the tag no longer matches, and the new document is sent.
+        let before = anonymous.get("/sitemap/1.xml").await;
+        article(ctx, &format!("Fresh {max_age}"), true, None).await;
+        let request = axum::http::Request::get("/sitemap/1.xml")
+            .header("if-none-match", before.header("etag").expect("etag"))
+            .body(axum::body::Body::empty())
+            .expect("request");
+        let after = anonymous.send(request).await;
+        assert_eq!(after.status, StatusCode::OK);
+        assert_ne!(after.text(), before.text());
+    }
+}
+
+/// Twenty-ninth review V6, found by the cache harness: the search index's own job changes what
+/// a search page shows after the write that queued it, and moves no change counter; a search
+/// page cached in between — the item saved, not indexed yet — must not be served once the job
+/// has indexed it.
+#[corlith_db::test]
+async fn a_search_page_follows_the_index_job(db: Db) {
+    let app = app(db).await;
+    let ctx = app.context();
+    let item = article(ctx, "Zebra crossing", true, None).await;
+    let mut anonymous = visitor(&app).await;
+    let found = |page: corlith_http::inertia::Page| page.props["found"]["total"].clone();
+    // Not indexed yet (no worker runs the job): nothing found, and that is cached.
+    for _ in 0..2 {
+        let shown = page(&mut anonymous, "/search?q=zebra", "Site/Search").await;
+        assert_eq!(found(shown), json!(0));
+    }
+    let (hits, _, _) = stats(ctx);
+    assert!(hits >= 1, "the search page is cached");
+    // The job runs.
+    corlith_kernel::search::index_item(ctx, item.id)
+        .await
+        .expect("indexed");
+    let shown = page(&mut anonymous, "/search?q=zebra", "Site/Search").await;
+    assert_eq!(
+        found(shown),
+        json!(1),
+        "a search page cached before the item was indexed is still served"
+    );
+}

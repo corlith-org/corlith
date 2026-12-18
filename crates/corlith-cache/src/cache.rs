@@ -479,6 +479,20 @@ impl CacheBin {
         Ok(())
     }
 
+    /// Note a read of `key` answered from an entry (feature `observe`; nothing otherwise).
+    #[cfg_attr(not(any(test, feature = "observe")), allow(unused_variables))]
+    fn note_hit(&self, key: &str) {
+        #[cfg(any(test, feature = "observe"))]
+        crate::observe::hit(&self.spec.storage_name(), key);
+    }
+
+    /// Note a computation or render of `key` (feature `observe`; nothing otherwise).
+    #[cfg_attr(not(any(test, feature = "observe")), allow(unused_variables))]
+    fn note_computed(&self, key: &str) {
+        #[cfg(any(test, feature = "observe"))]
+        crate::observe::computed(&self.spec.storage_name(), key);
+    }
+
     /// The invalidation sequence now. Taken by this crate *before* it runs the caller's
     /// computation, so an invalidation that happens while computing is never lost; never
     /// public (a caller could take it after reading its data).
@@ -491,7 +505,11 @@ impl CacheBin {
 
     pub async fn get(&self, key: &str) -> Result<Option<Cached>> {
         Self::check_key(key)?;
-        self.read(&plain_key(key)).await
+        let found = self.read(&plain_key(key)).await?;
+        if found.is_some() {
+            self.note_hit(key);
+        }
+        Ok(found)
     }
 
     /// A read under an internal key. Misses while a failed invalidation is pending.
@@ -685,6 +703,7 @@ impl CacheBin {
                 }
             }
             let snapshot = self.take_snapshot().await?;
+            self.note_computed(key);
             let computed = compute().await?;
             let options = SetOptions {
                 ttl: computed.ttl,
@@ -777,9 +796,11 @@ impl CacheBin {
         Fut: Future<Output = Result<(Vec<u8>, CacheMetadata)>>,
     {
         if let Some(page) = self.read_rendered(base, values).await? {
+            self.note_hit(base);
             return Ok(page);
         }
         let snapshot = self.take_snapshot().await?;
+        self.note_computed(base);
         let (output, metadata) = render().await?;
         self.put_rendered(base, output.clone(), &metadata, values, &snapshot)
             .await?;

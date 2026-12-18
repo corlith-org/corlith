@@ -14,6 +14,9 @@ workspace = true
 # Exposes `corlith_cache::testing` (the raw snapshot-and-write path, for this crate's own
 # tests). Never enable it in production builds.
 testing = []
+# Exposes `corlith_cache::observe` (what the cache did for one task: its hits and its
+# computations), for tests of the cached surfaces. Never enabled in production builds.
+observe = []
 
 [dependencies]
 async-trait.workspace = true

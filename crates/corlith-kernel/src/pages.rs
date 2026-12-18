@@ -245,11 +245,52 @@ struct Counters {
     bypassed: AtomicU64,
 }
 
+/// Declares [`CachedPage`] and its list together, so neither can leave a kind out.
+macro_rules! cached_pages {
+    ($($(#[$doc:meta])* $variant:ident = $name:literal,)*) => {
+        /// Every kind of page the page cache holds: each is a surface of the cache harness
+        /// (`crates/corlith-admin/tests/cache_surfaces.rs`), which matches on this type
+        /// exhaustively, so a new kind does not build until the harness checks its inputs
+        /// (twenty-ninth review V5).
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+        pub enum CachedPage {
+            $($(#[$doc])* $variant,)*
+        }
+
+        impl CachedPage {
+            /// Every kind.
+            pub const ALL: &'static [Self] = &[$(Self::$variant),*];
+
+            /// Its name, the first part of its cache key.
+            pub const fn name(self) -> &'static str {
+                match self {
+                    $(Self::$variant => $name,)*
+                }
+            }
+        }
+    };
+}
+
+cached_pages! {
+    /// `Site/Home`.
+    Home = "site.home",
+    /// `Site/Entity`: an item's page.
+    Entity = "site.entity",
+    /// `Site/Term`.
+    Term = "site.term",
+    /// `Site/Listing`.
+    Listing = "site.listing",
+    /// `Site/Search`.
+    Search = "site.search",
+    /// `Site/Card`: an account's card.
+    Card = "site.card",
+}
+
 /// What a page request asks for, in the terms the cache keys on.
 #[derive(Debug, Clone)]
 pub struct PageRequest {
-    /// The page (`site.home`, `site.entity`): part of the key.
-    pub name: &'static str,
+    /// The kind of page: part of the key.
+    pub page: CachedPage,
     /// The canonical path (identifiers normalised): the `url.path` context.
     pub path: String,
     /// The canonical query: only the parameters the page reads, in a fixed form: the
@@ -333,7 +374,7 @@ struct Pacing {
     epoch: i64,
     evicted_epoch: i64,
     evicted_at: Option<std::time::Instant>,
-    variants: std::collections::HashMap<(&'static str, String), BTreeSet<String>>,
+    variants: std::collections::HashMap<(CachedPage, String), BTreeSet<String>>,
 }
 
 impl Default for Pacing {
@@ -480,7 +521,7 @@ impl PageCache {
         let code = language
             .as_ref()
             .map_or("", |language| language.code.as_str());
-        let base = format!("{}:{code}:e{epoch}", request.request.name);
+        let base = format!("{}:{code}:e{epoch}", request.request.page.name());
         let started = std::sync::atomic::AtomicBool::new(false);
         let cached = self
             .pages
@@ -533,7 +574,7 @@ impl PageCache {
             pacing.epoch = epoch;
             pacing.variants.clear();
         }
-        let key = (request.name, request.path.clone());
+        let key = (request.page, request.path.clone());
         if pacing.variants.len() >= MAX_TRACKED_PATHS && !pacing.variants.contains_key(&key) {
             return false;
         }
@@ -591,6 +632,59 @@ impl PageCache {
     }
 }
 
+impl PageCache {
+    /// A public document the same for every visitor in a language — a sitemap, `robots.txt`, a
+    /// listing's feed — answered under the pages' HTTP policy (twenty-ninth review V7): `public,
+    /// max-age=N` with N `cache.page_http_max_age_secs`, and at 0 (the default) `no-cache`, so no
+    /// shared cache or browser serves it again without asking the server, which an unpublished
+    /// item's title or address must not outlive. An `ETag` (a digest of the body) lets asking
+    /// cost a `304 Not Modified` when nothing changed.
+    pub fn public_document(
+        &self,
+        request: &axum::http::HeaderMap,
+        content_type: &'static str,
+        body: Vec<u8>,
+    ) -> Response {
+        use axum::http::header::{CONTENT_TYPE, ETAG, IF_NONE_MATCH};
+        use sha2::Digest;
+        let digest = sha2::Sha256::digest(&body);
+        let tag = format!("\"{}\"", hex::encode(&digest[..16]));
+        let unchanged = request
+            .get_all(IF_NONE_MATCH)
+            .iter()
+            .filter_map(|value| value.to_str().ok())
+            .flat_map(|value| value.split(','))
+            .any(|candidate| {
+                let candidate = candidate.trim();
+                candidate == "*" || candidate.trim_start_matches("W/") == tag
+            });
+        let mut response = if unchanged {
+            let mut response = Response::new(axum::body::Body::empty());
+            *response.status_mut() = axum::http::StatusCode::NOT_MODIFIED;
+            response
+        } else {
+            let mut response = Response::new(axum::body::Body::from(body));
+            response
+                .headers_mut()
+                .insert(CONTENT_TYPE, HeaderValue::from_static(content_type));
+            response
+        };
+        let headers = response.headers_mut();
+        let policy = if self.http_max_age == 0 {
+            "no-cache".to_owned()
+        } else {
+            format!("public, max-age={}", self.http_max_age)
+        };
+        if let Ok(value) = HeaderValue::from_str(&policy) {
+            headers.insert(CACHE_CONTROL, value);
+        }
+        if let Ok(value) = HeaderValue::from_str(&tag) {
+            headers.insert(ETAG, value);
+        }
+        response
+    }
+}
+
 /// Set `Cache-Control` and `Vary` of `response` from `policy`. (The Inertia layer adds
 /// `Vary: X-Inertia` itself.)
 pub fn apply_policy(response: &mut Response, policy: &HttpCachePolicy) {
@@ -641,7 +735,7 @@ mod tests {
     #[test]
     fn a_request_answers_only_the_contexts_the_url_decides() {
         let request = PageRequest {
-            name: "site.home",
+            page: CachedPage::Home,
             path: "/".to_owned(),
             query: "offset=10".to_owned(),
         };

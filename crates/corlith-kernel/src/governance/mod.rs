@@ -782,11 +782,7 @@ where
         (done, _) => {
             let summary = match &done {
                 Ok(value) => phased("completed", &intent, Some(outcome(value))),
-                Err(error) => phased(
-                    "failed",
-                    &intent,
-                    Some(json!({ "error": truncate(&error.to_string(), 200) })),
-                ),
+                Err(error) => phased("failed", &intent, Some(failure(error))),
             };
             (done, summary)
         }
@@ -867,12 +863,11 @@ where
             .await
         }
         Err(error) => {
-            let reason = truncate(&error.to_string(), 200);
             lock.record(
                 actor,
                 action,
                 target,
-                phased("failed", &intent, Some(json!({ "error": reason }))),
+                phased("failed", &intent, Some(failure(error))),
             )
             .await
         }
@@ -880,6 +875,15 @@ where
     recorded?;
     lock.release().await?;
     done
+}
+
+/// What a failed operation's record says of `error`: its kind (`not_found`, `validation`, …),
+/// never its text, which may carry a value — an address, a field's text, a server's reply —
+/// that the action's readers are not shown elsewhere (twenty-ninth review V1). The text is
+/// logged.
+fn failure(error: &Error) -> Value {
+    tracing::warn!(%error, "an audited operation failed");
+    json!({ "error": error.code() })
 }
 
 /// An audit summary: `intent` (and `result`, when there is one) as one object with `phase`.
@@ -1398,6 +1402,16 @@ pub const CHANGE_HOOK_LIMIT: std::time::Duration = std::time::Duration::from_sec
 /// U5). A single slow statement is bounded only in its lock waits ([`CHANGE_HOOK_LIMIT`]).
 pub const CHANGE_HOOKS_DEADLINE: std::time::Duration = std::time::Duration::from_secs(10);
 
+/// [`CHANGE_HOOKS_DEADLINE`], or in a test the deadline its task set
+/// ([`tests::HOOKS_DEADLINE`]): what [`GovernanceLock::release`] holds the hooks to.
+fn change_hooks_deadline() -> std::time::Duration {
+    #[cfg(test)]
+    if let Ok(deadline) = tests::HOOKS_DEADLINE.try_with(|deadline| *deadline) {
+        return deadline;
+    }
+    CHANGE_HOOKS_DEADLINE
+}
+
 /// Run `hooks` in order on `db` (the change's transaction) with the change's `actions`. Once
 /// they have taken `deadline` together, the next is not begun and the change fails (it is
 /// rolled back by the caller): the gate is not held by an ever longer list of callbacks.
@@ -1498,7 +1512,7 @@ impl GovernanceLock {
                 // bound (none, or the one it was taken with) restored for what follows.
                 let bound = limit.map_or(CHANGE_HOOK_LIMIT, |own| own.min(CHANGE_HOOK_LIMIT));
                 scope.bound_lock_waits(Some(bound)).await?;
-                run_change_hooks(&changed, &scope.db(), &actions, CHANGE_HOOKS_DEADLINE).await?;
+                run_change_hooks(&changed, &scope.db(), &actions, change_hooks_deadline()).await?;
                 scope.bound_lock_waits(limit).await?;
                 #[cfg(test)]
                 tests::after_change_hooks(&scope.db()).await;
@@ -3477,6 +3491,12 @@ mod tests {
         static LOCK_WAIT_AFTER_HOOKS: Arc<std::sync::Mutex<Option<String>>>;
     }
 
+    tokio::task_local! {
+        /// The deadline of the change hooks of the changes this task makes
+        /// ([`super::change_hooks_deadline`]).
+        pub(super) static HOOKS_DEADLINE: std::time::Duration;
+    }
+
     /// The bound on lock waits of the connection `db` runs on, as the server reports it (`None`
     /// on SQLite, which has none).
     async fn lock_wait_setting(db: &Db) -> Option<String> {
@@ -3597,6 +3617,112 @@ mod tests {
             .await
             .expect("within the deadline");
         assert_eq!(*ran.lock().expect("not poisoned"), ["slow", "next"]);
+    }
+
+    /// Twenty-ninth review V8: the deadline holds through the gate itself — two hooks
+    /// registered on the application, a change released past the deadline — not only when the
+    /// function is called directly: the second hook is not begun, the change fails and is rolled
+    /// back (its record is not there); within the deadline both run and the change stands.
+    #[corlith_db::test]
+    async fn a_change_whose_hooks_pass_their_deadline_is_rolled_back_by_the_gate(db: Db) {
+        let app = crate::AppBuilder::testing(db.clone())
+            .build()
+            .await
+            .expect("builds");
+        let ctx = app.context();
+        let ran = Arc::new(std::sync::Mutex::new(Vec::new()));
+        for (name, pause) in [
+            ("slow", std::time::Duration::from_millis(300)),
+            ("next", std::time::Duration::ZERO),
+        ] {
+            let ran = Arc::clone(&ran);
+            ctx.governance
+                .on_change(Arc::new(move |_: Db, recorded: Vec<String>| {
+                    let ran = Arc::clone(&ran);
+                    Box::pin(async move {
+                        if recorded
+                            .iter()
+                            .any(|action| action == actions::CACHE_CLEAR.name())
+                        {
+                            tokio::time::sleep(pause).await;
+                            ran.lock().expect("not poisoned").push(name);
+                        }
+                        Ok(())
+                    })
+                }));
+        }
+        let change = |probe: &'static str| async move {
+            let lock = ctx.governance.lock().await.expect("the gate");
+            lock.record(
+                &Actor::system(),
+                actions::CACHE_CLEAR,
+                Target::cache(probe),
+                serde_json::json!({}),
+            )
+            .await
+            .expect("recorded");
+            lock.release().await
+        };
+        let recorded = |probe: &'static str| async move {
+            crate::governance::audit_log(
+                ctx,
+                &crate::governance::AuditQuery {
+                    search: Some(probe.to_owned()),
+                    limit: 10,
+                    ..crate::governance::AuditQuery::default()
+                },
+            )
+            .await
+            .expect("log")
+            .total
+        };
+        let late = HOOKS_DEADLINE
+            .scope(std::time::Duration::from_millis(100), change("late-probe"))
+            .await;
+        assert!(late.is_err(), "V8: a change past its hooks' deadline stood");
+        assert_eq!(
+            *ran.lock().expect("not poisoned"),
+            ["slow"],
+            "V8: the next hook was begun past the deadline"
+        );
+        assert_eq!(
+            recorded("late-probe").await,
+            0,
+            "V8: the change was not rolled back"
+        );
+        ran.lock().expect("not poisoned").clear();
+        change("timely-probe").await.expect("within the deadline");
+        assert_eq!(*ran.lock().expect("not poisoned"), ["slow", "next"]);
+        assert_eq!(recorded("timely-probe").await, 1);
+    }
+
+    /// Twenty-ninth review V1: a failed operation's record names the error's kind, never its
+    /// text, which may carry a value its readers are not shown elsewhere.
+    #[test]
+    fn a_failed_operations_record_names_the_errors_kind_only() {
+        for (error, kind) in [
+            (
+                Error::invalid("path", "/embargoed-merger is taken"),
+                "validation",
+            ),
+            (
+                Error::conflict("duplicate key /embargoed-merger"),
+                "conflict",
+            ),
+            (
+                Error::internal("sending failed: 550 smtp.example.org"),
+                "internal",
+            ),
+            (Error::not_found("/embargoed-merger"), "not_found"),
+        ] {
+            let summary = failure(&error);
+            assert_eq!(summary, serde_json::json!({ "error": kind }));
+            let text = summary.to_string();
+            assert!(
+                !text.contains("embargoed") && !text.contains("smtp"),
+                "{text}"
+            );
+        }
     }
 
     #[test]

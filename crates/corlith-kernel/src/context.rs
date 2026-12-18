@@ -166,6 +166,12 @@ impl WeakContext {
     pub fn upgrade(&self) -> Option<AppContext> {
         self.0.upgrade().map(AppContext)
     }
+
+    /// One whose application is already gone (tests of what holds one).
+    #[cfg(test)]
+    pub(crate) fn gone() -> Self {
+        Self(std::sync::Weak::new())
+    }
 }
 
 impl AppContext {

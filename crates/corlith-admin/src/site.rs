@@ -135,7 +135,7 @@ pub async fn home(
     // The one query parameter the page reads, in a fixed form: other parameters cannot
     // make more entries.
     let request = PageRequest {
-        name: "site.home",
+        page: corlith_kernel::pages::CachedPage::Home,
         path: "/".to_owned(),
         query: format!("offset={offset}"),
     };
@@ -251,7 +251,7 @@ pub async fn entity(
     }
     // The canonical path: every spelling of the id is the same page.
     let request = PageRequest {
-        name: "site.entity",
+        page: corlith_kernel::pages::CachedPage::Entity,
         path: format!("/content/{}", id.hyphenated()),
         query: String::new(),
     };

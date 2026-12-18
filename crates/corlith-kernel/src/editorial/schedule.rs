@@ -365,7 +365,9 @@ pub async fn set(
             SCHEDULE_CANCEL
         },
         id,
-        json!({ "action": action, "run_at": run_at, "revision": base }),
+        // Never when: an embargo's time is shown only to whoever may view the item (twenty-ninth
+        // review V1); the schedule itself keeps it.
+        json!({ "action": action, "revision": base }),
     )
     .await?;
     Ok(created)
@@ -644,7 +646,7 @@ async fn already_performed(ctx: &AppContext, schedule: &Scheduled) -> Result<boo
 async fn perform(ctx: &AppContext, schedule: &Scheduled) -> Outcome {
     let principal = match ctx.access.principal_for(Some(schedule.scheduled_by)).await {
         Ok(principal) => principal,
-        Err(error) => return Outcome::Failed(format!("could not resolve the account: {error}")),
+        Err(error) => return failed("could not resolve the account", &error),
     };
     // A blocked or deleted account resolves to nobody.
     if principal.user_id() != Some(schedule.scheduled_by) {
@@ -663,7 +665,7 @@ async fn perform(ctx: &AppContext, schedule: &Scheduled) -> Outcome {
             Err(Error::NotFound(_)) => {
                 return Outcome::Skipped("the item no longer exists".to_owned());
             }
-            Err(error) => return Outcome::Failed(format!("could not read the item: {error}")),
+            Err(error) => return failed("could not read the item", &error),
         };
         // A published item whose pending version a publish schedule is to publish is not done.
         if stored.status == wanted
@@ -682,7 +684,7 @@ async fn perform(ctx: &AppContext, schedule: &Scheduled) -> Outcome {
             }
             Ok(false) => {}
             Err(error) => {
-                return Outcome::Failed(format!("could not read the item's history: {error}"));
+                return failed("could not read the item's history", &error);
             }
         }
         if schedule.action == Action::Publish
@@ -760,8 +762,16 @@ fn refused(error: Error) -> Outcome {
             "the item does not pass validation ({} problem(s))",
             errors.iter().count()
         )),
-        error => Outcome::Failed(format!("the save failed: {error}")),
+        error => failed("the save failed", &error),
     }
+}
+
+/// A failure, recorded (in the schedule and its audit record) as `what` only: the error is
+/// logged, never recorded, as its text may carry a value of the item — an address, a field's
+/// text (twenty-ninth review V1).
+fn failed(what: &str, error: &Error) -> Outcome {
+    tracing::warn!(%error, "a scheduled change failed: {what}");
+    Outcome::Failed(what.to_owned())
 }
 
 tokio::task_local! {
@@ -975,14 +985,43 @@ async fn finish(
         &Actor::unattended(schedule.scheduled_by).via(Source::System),
         action,
         schedule.entity_id,
+        // Never when (as `set`); the outcome is one of this module's fixed texts.
         json!({
             "schedule": schedule.id,
             "action": schedule.action,
-            "run_at": schedule.run_at,
             "state": state,
             "outcome": message,
         }),
     )
     .await?;
     Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Twenty-ninth review V1: what a run records of an error (in the schedule and in its audit
+    /// record, which every holder of `audit.view` reads) is one of this module's fixed texts,
+    /// never the error's own, which may carry an address or a field's text.
+    #[test]
+    fn a_failed_run_records_a_fixed_text_only() {
+        for error in [
+            Error::conflict("duplicate key value (path)=(/embargoed-merger)"),
+            Error::internal("storage: /embargoed-merger"),
+            Error::config("/embargoed-merger"),
+        ] {
+            let Outcome::Failed(text) = refused(error) else {
+                panic!("a failure");
+            };
+            assert_eq!(text, "the save failed");
+        }
+        let Outcome::Failed(text) = failed(
+            "could not read the item",
+            &Error::internal("the title is Embargoed merger"),
+        ) else {
+            panic!("a failure");
+        };
+        assert_eq!(text, "could not read the item");
+    }
 }

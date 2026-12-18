@@ -271,7 +271,13 @@ pub(crate) async fn carry_out_detached(
 ) -> Result<Ended> {
     let flag = Arc::new(AtomicBool::new(false));
     let _stop = StopOnDrop(Arc::clone(&flag));
+    #[cfg(test)]
+    let probe = tests::DETACHED_PROBE.try_with(Clone::clone).ok();
     detached(async move {
+        #[cfg(test)]
+        if let Some(probe) = probe {
+            return probe.ended().await;
+        }
         carry_out_while(CARRY_OUT_LIMIT, || {
             if flag.load(Ordering::Acquire) || stopped() {
                 return None;
@@ -284,23 +290,35 @@ pub(crate) async fn carry_out_detached(
 }
 
 /// Run `work` in a task of its own that no abort of the caller reaches, and wait for it. A
-/// panic of `work` is logged (through `tracing`) by a watcher that outlives the caller: once
-/// the caller is aborted nothing else would see it (twenty-eighth review U6).
+/// panic of `work`, and an error it ends with once the caller is gone, are logged (through
+/// `tracing`) by a watcher that outlives the caller: once the caller is aborted nothing else
+/// would see them (twenty-eighth review U6, twenty-ninth review V9).
 async fn detached<T: Send + 'static>(
     work: impl std::future::Future<Output = Result<T>> + Send + 'static,
 ) -> Result<T> {
     let (sender, receiver) = tokio::sync::oneshot::channel();
     let task = tokio::spawn(work);
     tokio::spawn(async move {
-        let outcome = task.await.map_err(|error| {
-            if error.is_panic() {
-                tracing::error!(%error, "a carry-out of follow-ups panicked; what it left waits for the next try");
+        let (outcome, logged) = match task.await {
+            Ok(outcome) => (outcome, false),
+            Err(error) => {
+                let panicked = error.is_panic();
+                if panicked {
+                    tracing::error!(%error, "a carry-out of follow-ups panicked; what it left waits for the next try");
+                }
+                (
+                    Err(Error::internal(format!("the carry-out stopped: {error}"))),
+                    panicked,
+                )
             }
-            Error::internal(format!("the carry-out stopped: {error}"))
-        })
-        .and_then(std::convert::identity);
-        // The caller may be gone (its job aborted): then nobody waits for the outcome.
-        drop(sender.send(outcome));
+        };
+        // The caller may be gone (its job aborted): then nobody waits for the outcome, and an
+        // error it ended with is logged here or nowhere.
+        if let Err(Err(error)) = sender.send(outcome)
+            && !logged
+        {
+            tracing::error!(%error, "a carry-out of follow-ups failed after its job was gone; what it left waits for the next try");
+        }
     });
     receiver
         .await
@@ -1287,6 +1305,113 @@ mod tests {
         );
     }
 
+    /// Twenty-ninth review V9: the scheduled job's handler stopped because its lease could not
+    /// be renewed in time (the job system's expiry path, `stop_within`: here the renewal waits
+    /// for a lock on the job's row past the lease) while its carry-out waits inside a batch
+    /// finishes that batch, begins no other, and is recorded as failed and to be tried again —
+    /// not as succeeded, not as cancelled, not dead after one attempt.
+    #[corlith_db::test]
+    async fn a_carry_out_job_whose_lease_runs_out_is_tried_again(db: Db) {
+        let app = crate::AppBuilder::testing(db)
+            .without_follow_up_runner()
+            .jobs_workers(true)
+            .worker_config(|config| {
+                config.poll_interval = Duration::from_millis(50);
+                // The one renewal before the lease runs out (at five seconds) is held up below:
+                // the handler is stopped at four fifths of the lease (eight seconds) and given a
+                // tenth of it (one second) to stop.
+                config.lease = Duration::from_secs(10);
+                config.heartbeat = Duration::from_secs(5);
+                config.recovery_interval = Duration::from_secs(600);
+                config.schedule_interval = None;
+            })
+            .build()
+            .await
+            .expect("builds");
+        let ctx = app.context();
+        carry_out(ctx).await.expect("carried out");
+        let before = eviction_count(ctx).await;
+        evicted_many(ctx, BATCH + 5).await;
+        let gate = ctx.governance.hold_local().await;
+        let producer = ctx.paths.producer().expect("a producer");
+        let job = ctx
+            .jobs
+            .jobs()
+            .enqueue(
+                crate::jobs::NewJob::new(producer, &CarryOutFollowUps::default()).expect("job"),
+            )
+            .await
+            .expect("queued")
+            .id;
+        let info = |ctx: AppContext| async move {
+            ctx.jobs
+                .jobs()
+                .get(job)
+                .await
+                .expect("read")
+                .expect("the job")
+        };
+        let running = tokio::time::timeout(Duration::from_secs(10), async {
+            while info(ctx.clone()).await.state != corlith_jobs::JobState::Running {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await;
+        assert!(running.is_ok(), "the job was claimed");
+        // The job's row locked (on SQLite: every write waits), so its renewal waits.
+        let mut row = ctx.db.begin_write().await.expect("transaction");
+        row.execute(
+            &Query::update()
+                .table("jobs")
+                .value("priority", Expr::col("priority"))
+                .and_where(Expr::col("id").eq(job))
+                .to_owned(),
+        )
+        .await
+        .expect("locked");
+        // Past the point where the handler is told to stop (eight seconds after the claim),
+        // within its grace: the batch under way is let finish.
+        tokio::time::sleep(Duration::from_millis(8300)).await;
+        row.rollback().await.expect("let go");
+        drop(gate);
+        let finished = tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                let now = info(ctx.clone()).await;
+                if now.state != corlith_jobs::JobState::Running {
+                    return now;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .expect("the job finished");
+        assert_eq!(
+            finished.state,
+            corlith_jobs::JobState::Pending,
+            "V9: a carry-out stopped on its lease's expiry is not tried again: {finished:?}"
+        );
+        assert_eq!(finished.attempts, 1, "{finished:?}");
+        assert!(
+            finished
+                .last_error
+                .as_deref()
+                .is_some_and(|error| error.contains("stopped before every follow-up")),
+            "V9: {finished:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let store = ctx.paths.store().db().clone();
+        assert_eq!(
+            eviction_count(ctx).await - before,
+            usize::try_from(BATCH).expect("small"),
+            "the batch under way was not carried out whole"
+        );
+        assert_eq!(
+            waiting(&store, EVICT).await.expect("read").len(),
+            5,
+            "a stopped job began another batch"
+        );
+    }
+
     /// Twenty-eighth review U4: a runner waiting for the gate keeps its place in the queue
     /// across its checks of whether the application is gone. Two changes take the gate in
     /// turn, each holding it longer than a check and queued again before the other lets go:
@@ -1337,70 +1462,114 @@ mod tests {
         );
     }
 
-    /// Twenty-eighth review U6: a detached carry-out that panics after its job is gone (aborted
-    /// by the job system) is still logged through `tracing`.
-    #[tokio::test]
-    async fn a_detached_carry_outs_panic_is_logged_after_its_job_is_gone() {
+    /// What the next carry-out begun in this task does instead of carrying out
+    /// ([`carry_out_detached`]): waits for `go`, then panics or fails.
+    #[derive(Clone)]
+    pub(super) struct Probe {
+        go: Arc<tokio::sync::Notify>,
+        panics: bool,
+    }
+
+    impl Probe {
+        pub(super) async fn ended(self) -> Result<Ended> {
+            self.go.notified().await;
+            if self.panics {
+                panic!("a probe panic");
+            }
+            Err(Error::internal("a probe failure"))
+        }
+    }
+
+    tokio::task_local! {
+        pub(super) static DETACHED_PROBE: Probe;
+    }
+
+    /// Keeps the messages of the error events it sees.
+    struct Errors(Arc<std::sync::Mutex<Vec<String>>>);
+
+    struct Message(String);
+
+    impl tracing::field::Visit for Message {
+        fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+            if field.name() == "message" {
+                self.0 = format!("{value:?}");
+            }
+        }
+    }
+
+    impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Errors {
+        fn on_event(
+            &self,
+            event: &tracing::Event<'_>,
+            _: tracing_subscriber::layer::Context<'_, S>,
+        ) {
+            if *event.metadata().level() == tracing::Level::ERROR {
+                let mut message = Message(String::new());
+                event.record(&mut message);
+                self.0.lock().expect("not poisoned").push(message.0);
+            }
+        }
+    }
+
+    /// Run the scheduled job's carry-out ([`carry_out_detached`], the function the job's
+    /// handler calls) with a probe that panics (`panics`) or fails once released, abort the
+    /// job as the job system does, release the probe, and return the error events logged
+    /// within a few seconds.
+    async fn logged_after_the_job_is_gone(panics: bool) -> Vec<String> {
         use tracing_subscriber::layer::SubscriberExt;
-
-        /// Keeps the messages of the error events it sees.
-        struct Errors(Arc<std::sync::Mutex<Vec<String>>>);
-
-        struct Message(String);
-
-        impl tracing::field::Visit for Message {
-            fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-                if field.name() == "message" {
-                    self.0 = format!("{value:?}");
-                }
-            }
-        }
-
-        impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Errors {
-            fn on_event(
-                &self,
-                event: &tracing::Event<'_>,
-                _: tracing_subscriber::layer::Context<'_, S>,
-            ) {
-                if *event.metadata().level() == tracing::Level::ERROR {
-                    let mut message = Message(String::new());
-                    event.record(&mut message);
-                    self.0.lock().expect("not poisoned").push(message.0);
-                }
-            }
-        }
-
         let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
         let _subscriber = tracing::subscriber::set_default(
             tracing_subscriber::registry().with(Errors(Arc::clone(&seen))),
         );
-        let started = Arc::new(tokio::sync::Notify::new());
-        let go = Arc::clone(&started);
-        let job = tokio::spawn(detached::<()>(async move {
-            go.notify_one();
-            tokio::time::sleep(Duration::from_millis(100)).await;
-            panic!("a probe panic")
-        }));
-        started.notified().await;
+        let go = Arc::new(tokio::sync::Notify::new());
+        let probe = Probe {
+            go: Arc::clone(&go),
+            panics,
+        };
+        let job = tokio::spawn(DETACHED_PROBE.scope(
+            probe,
+            carry_out_detached(crate::context::WeakContext::gone(), || false),
+        ));
+        tokio::task::yield_now().await;
         job.abort();
         assert!(job.await.is_err_and(|error| error.is_cancelled()));
-        let logged = tokio::time::timeout(Duration::from_secs(5), async {
-            loop {
-                if seen
-                    .lock()
-                    .expect("not poisoned")
-                    .iter()
-                    .any(|message| message.contains("panicked"))
-                {
-                    return;
-                }
-                tokio::time::sleep(Duration::from_millis(20)).await;
+        go.notify_one();
+        for _ in 0..100 {
+            if !seen.lock().expect("not poisoned").is_empty() {
+                break;
             }
-        })
-        .await;
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        // Long enough for a second message, were one logged twice.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        seen.lock().expect("not poisoned").clone()
+    }
+
+    /// Twenty-eighth review U6, twenty-ninth review V9: the scheduled job's carry-out
+    /// ([`carry_out_detached`] itself, not only the helper it uses) runs under the watcher: a
+    /// panic after its job was aborted is logged, once. Spawned without the watcher, the panic
+    /// reaches no log.
+    #[tokio::test]
+    async fn a_detached_carry_outs_panic_is_logged_after_its_job_is_gone() {
+        let logged = logged_after_the_job_is_gone(true).await;
+        assert_eq!(
+            logged.iter().filter(|m| m.contains("panicked")).count(),
+            1,
+            "U6/V9: the panic of a carry-out whose job was aborted is logged once: {logged:?}"
+        );
+        assert_eq!(logged.len(), 1, "{logged:?}");
+    }
+
+    /// Twenty-ninth review V9: an error a carry-out ends with after its job was aborted is
+    /// logged too: nobody else is left to see it.
+    #[tokio::test]
+    async fn a_detached_carry_outs_error_is_logged_after_its_job_is_gone() {
+        let logged = logged_after_the_job_is_gone(false).await;
         assert!(
-            logged.is_ok(),
-            "U6: the panic of a carry-out whose job was aborted reached no log"
+            logged
+                .iter()
+                .any(|m| m.contains("failed after its job was gone")),
+            "V9: the error of a carry-out whose job was aborted reached no log: {logged:?}"
         );
     }
 

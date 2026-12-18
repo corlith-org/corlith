@@ -565,7 +565,13 @@ REST layer for the UI.
   old tag rows). The database tier checks this on every read (tag versions before the floor, so a concurrent prune cannot hide a version); the chain backend's memory
   tier checks against versions it syncs at most every `sync_interval`, which bounds
   staleness: an invalidation committed at `T` is never served by any instance at or after
-  `T + sync_interval` (tested with two instances sharing one database).
+  `T + sync_interval` (tested with two instances sharing one database). The chain backend
+  stamps what it computes with the sequence its view was synced at, not the database's
+  sequence now (syncing first when one of its own invalidations is ahead of that view): a value
+  computed within the window from a stale memory read — a page rendered from settings another
+  instance changed a moment ago — is then invalid once the window has passed, on every instance
+  and in the database tier, instead of standing until the next change (twenty-ninth review,
+  found by the harness at the default interval).
 - **Backends.** Memory (LRU bounded by entries and bytes, globally and per bin), database
   (all four databases; `prune` for a scheduled job), chain (memory in front of the
   database), null. Time is injectable (`Clock`).
@@ -625,18 +631,37 @@ REST layer for the UI.
     a response nobody gave a policy gets `no-store` (dynamic JSON, redirects, form answers),
     and one that carries `Set-Cookie` with a policy that is neither `private` nor `no-store`
     becomes `no-store`, so no shared cache keeps a session cookie (seventh review X9).
-    Pages keep their `private` policies and static assets their long one.
+    Pages keep their `private` policies and static assets their long one. The public documents
+    the same for every visitor — `robots.txt`, the sitemaps, listing feeds — are `public,
+    max-age=N` with N `cache.page_http_max_age_secs`, and at 0 (the default) `no-cache` with an
+    `ETag` (a `304` when unchanged), so no shared cache keeps an unpublished item's title or
+    address after the server stopped showing it (`PageCache::public_document`, twenty-ninth
+    review V7).
   - *Operations.* `DatabaseBackend::prune` is the `kernel.cache_prune` schedule; failed
     invalidations are retried by a loop of each process (the pending set is process-local)
     and reported by `/healthz` (`cache: N pending invalidation(s)`); `corlith cache clear`
     and the admin's "Clear caches" action call `Cache::invalidate_all` and are audited.
-  - *The harness.* `crates/corlith-admin/tests/cache_surfaces.rs` lists every cached surface
-    (each cache call, by file and key as written, and each bin) with its inputs; for each
-    input it changes the input through the normal write path on a second instance sharing
-    the database and requires the first to stop serving what it served (pages must first be
-    served from the page cache). A tripwire scans the source of every crate and fails when a
-    cache call or bin is added, moved or removed without the table following. The inputs it
-    does not exercise are listed in ROADMAP "Open items".
+  - *The harness.* `crates/corlith-admin/tests/cache_surfaces.rs` (its table in
+    `cache_surfaces/table.rs`) lists every cached surface — each cache call by file and key as
+    written, and each kind of cached page (`pages::CachedPage`, matched exhaustively, in the
+    site language and in French) — with its inputs. For each input it reads the surface on the
+    first of two instances sharing one database until a read is served from the surface's own
+    cache entry with nothing computed (`corlith_cache::observe`, a test-only feature), changes
+    the input through the normal write path on the second, and requires what the input's
+    expectation says: for a change that hides something, the protected text is absent and the
+    status is the access rule's; for a change of a value, the new value is shown and the old one
+    is not; for an unrelated change, the surface is still served from the cache. Every surface
+    runs at `cache.sync_interval_ms = 0` and at the production default (1 s), where the
+    expectation must hold once the interval has passed after the change, a read made within it
+    included. A tripwire scans the running source of every crate (whole files, less inline test
+    module bodies and declared test module files), counts every cache call — computing calls and
+    plain reads — per file and key and every bin made, and fails when one is added, moved or
+    removed without the tables following. Process-local caches outside `corlith-cache`: the
+    plugin decision cache (tested in the plugin and kernel crates), compiled themes and tokens
+    (the theme surfaces' inputs), rendered text's memory (the rendered text surface, served from
+    it), the interface package catalogues and the per-request principal; the theme's logo is
+    now cached through `corlith-cache`. What the harness does not exercise is in ROADMAP "Open
+    items".
 
 ## Files and media (`corlith-media`)
 
@@ -1226,10 +1251,21 @@ SQLite or several instances against one server behave the same.
   records and menu translations (link paths and titles) those or `menus.administer`; the
   placements and their translations (path conditions, pieces shown to some roles only)
   `paths.administer` or `placements.administer`; file records (a private file's name, owner and
-  hash) `media.administer`; plugin settings `plugin.administer`. A configuration translation is
-  recorded under the action whose readers are those of its original's own records
-  (`actions::translation_update`). A stored record whose action the table does not know (a
-  name since retired) is shown only to holders of `paths.administer`. To other `audit.view`
+  hash) `media.administer`; plugin settings, and the plugin records carrying free text or the
+  plugin manager's messages (a key's revocation reason, a recovery's reason, a refusal, a
+  probation's detail), `plugin.administer`; token records (a token's name is free text)
+  `api.tokens.administer` (twenty-ninth review V1). Stage moves and schedules stay open to every
+  auditor, recorded without the stages and without the time (an item's stage and its embargo
+  are shown only to whoever may view it unpublished, in its own history and schedules); and a
+  failed operation's record names the error's kind, never its text (V1). A configuration
+  translation is recorded under the action whose readers are those of its original's own
+  records (`actions::translation_update`, from the table `actions::DOCUMENTS` of every kind of
+  document by prefix; a document it does not classify is recorded under
+  `config.translation.unclassified`, read as an unknown action's records: V2). Records of
+  `config.translation.update` written before the twenty-eighth review's U1 (menus' and the
+  placements' translations among them) are decided by their stored target as well, in rows,
+  search and count (`actions::readers_of`: V3). A stored record whose action the table does not
+  know (a name since retired) is shown only to holders of `paths.administer`. To other `audit.view`
   holders such records are listed marked `redacted`, with their target and summary hidden, and
   the search never matches their target (`governance::audit_log_for`, which decides it for every
   record and column; twenty-fifth review R8, twenty-sixth review S1, twenty-seventh review T1, T7). The audit page is the only door that shows records to a

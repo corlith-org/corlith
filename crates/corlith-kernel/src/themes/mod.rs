@@ -137,10 +137,6 @@ fn may_run(
     *last = Some(now);
     true
 }
-/// Logos kept in memory, and for how long (a logo changes only with the settings, which give
-/// another file; a file deleted meanwhile is shown as missing for at most this long).
-const MAX_LOGOS: usize = 8;
-const LOGO_TTL: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// The `theme.site` document.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -297,8 +293,6 @@ struct Inner {
     /// One compile at a time: concurrent first requests wait for it and then find it compiled
     /// (thirteenth review D15).
     compiling: tokio::sync::Mutex<()>,
-    /// Logos as pages show them, by file id, with when they were looked up.
-    logos: Mutex<Vec<(uuid::Uuid, Value, std::time::Instant)>>,
 }
 
 impl std::fmt::Debug for ThemeService {
@@ -324,7 +318,6 @@ impl ThemeService {
                 token_misses: Mutex::new(None),
                 tokens_known: Mutex::new(None),
                 compiling: tokio::sync::Mutex::new(()),
-                logos: Mutex::new(Vec::new()),
             }),
         }
     }
@@ -587,11 +580,13 @@ impl ThemeService {
         lock(&self.inner.compiled).clear();
         lock(&self.inner.tokens).clear();
         lock(&self.inner.failures).clear();
-        lock(&self.inner.logos).clear();
     }
 
     /// The logo of `settings` as pages show it — a public raster image of the media library,
-    /// else nothing —, looked up at most once a minute per file.
+    /// else nothing —, cached in the kernel's bin with the authority tag: every write of a file
+    /// (an upload, a deletion) passes the authority gate, which invalidates that tag in its
+    /// transaction, so no instance shows a deleted file's address (twenty-ninth review V5; it
+    /// was a lookup of this process's own, kept a minute whatever happened elsewhere).
     async fn logo(&self, media: &crate::media::MediaService, settings: &ThemeSettings) -> Value {
         let Some(id) = settings
             .logo
@@ -600,31 +595,39 @@ impl ThemeService {
         else {
             return Value::Null;
         };
-        let now = std::time::Instant::now();
-        if let Some((_, value, _)) = lock(&self.inner.logos)
-            .iter()
-            .find(|(known, _, at)| *known == id && now.duration_since(*at) < LOGO_TTL)
-        {
-            return value.clone();
-        }
-        let value = match media.files().get(id).await {
-            Ok(file)
-                if file.visibility == corlith_media::Visibility::Public
-                    && corlith_media::RasterFormat::from_mime(&file.mime).is_some() =>
-            {
-                json!({
-                    "url": format!("{}/{}", crate::media::FILES_PATH, file.id),
-                    "width": file.width,
-                    "height": file.height,
-                })
+        let look_up = || async {
+            match media.files().get(id).await {
+                Ok(file)
+                    if file.visibility == corlith_media::Visibility::Public
+                        && corlith_media::RasterFormat::from_mime(&file.mime).is_some() =>
+                {
+                    Ok(json!({
+                        "url": format!("{}/{}", crate::media::FILES_PATH, file.id),
+                        "width": file.width,
+                        "height": file.height,
+                    }))
+                }
+                Ok(_) | Err(Error::NotFound(_)) => Ok(Value::Null),
+                Err(error) => Err(error),
             }
-            _ => Value::Null,
         };
-        let mut logos = lock(&self.inner.logos);
-        logos.retain(|(known, _, at)| *known != id && now.duration_since(*at) < LOGO_TTL);
-        logos.insert(0, (id, value.clone(), now));
-        logos.truncate(MAX_LOGOS);
-        value
+        let cached = self
+            .inner
+            .bin
+            .get_or_compute_json(&format!("logo:{id}"), || async {
+                Ok(Computed::value(
+                    look_up().await?,
+                    vec![crate::pages::authority_tag()?],
+                ))
+            })
+            .await;
+        match cached {
+            Ok(value) => value.unwrap_or(Value::Null),
+            Err(error) => {
+                tracing::warn!(%error, "the theme's logo could not be read; none is shown");
+                Value::Null
+            }
+        }
     }
 }
 

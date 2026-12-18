@@ -42,6 +42,7 @@ tracing.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+corlith-cache = { workspace = true, features = ["observe"] }
 corlith-auth = { workspace = true, features = ["testing"] }
 corlith-kernel = { workspace = true, features = ["testing"] }
 corlith-http = { workspace = true, features = ["testing"] }

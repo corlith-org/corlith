@@ -395,26 +395,35 @@ fn entry(row: AuditRow) -> AuditEntry {
 /// Read the audit log (see [`AuditQuery`]) whole, as stored: the operator's view (command line,
 /// tests). Every door that shows records to a person reads them with [`audit_log_for`].
 pub async fn audit_log(ctx: &AppContext, query: &AuditQuery) -> Result<AuditPage> {
-    read_log(ctx, query, &Searched::All).await
+    read_log(ctx, query, &Searched::all()).await
 }
 
 /// Read the audit log (see [`AuditQuery`]) as `reader` may see it — decided here, once, for
 /// every record and every column, by the record's action as classified in [`actions`]
-/// (twenty-sixth review S1, twenty-seventh review T1). A record the reader may not read is
-/// listed with who, when, where from and what action, marked `redacted`, its target empty and
-/// its summary `null`; and the search never matches such a record's target, so neither the
-/// records found nor their count nor the paging tell whether a hidden address was there. A
-/// record of an action the table does not know is hidden from every reader without
-/// [`actions::UNCLASSIFIED_READERS`].
+/// (twenty-sixth review S1, twenty-seventh review T1), and for the records of
+/// [`actions::CONFIG_TRANSLATION_UPDATE`] by their target as well ([`actions::readers_of`],
+/// twenty-ninth review V3). A record the reader may not read is listed with who, when, where
+/// from and what action, marked `redacted`, its target empty and its summary `null`; and the
+/// search never matches such a record's target, so neither the records found nor their count
+/// nor the paging tell whether a hidden address was there. A record of an action the table does
+/// not know is hidden from every reader without [`actions::UNCLASSIFIED_READERS`].
 pub async fn audit_log_for(
     ctx: &AppContext,
     reader: &corlith_auth::Principal,
     query: &AuditQuery,
 ) -> Result<AuditPage> {
-    let searched = Searched::by(reader);
+    let searched = if query
+        .search
+        .as_deref()
+        .is_some_and(|s| !s.trim().is_empty())
+    {
+        Searched::by(&ctx.db, reader).await?
+    } else {
+        Searched::all()
+    };
     let mut page = read_log(ctx, query, &searched).await?;
     for entry in &mut page.entries {
-        if !actions::readers_of(&entry.action).admit(reader) {
+        if !actions::readers_of(&entry.action, &entry.target).admit(reader) {
             entry.target = String::new();
             entry.summary = Value::Null;
             entry.redacted = true;
@@ -424,7 +433,14 @@ pub async fn audit_log_for(
 }
 
 /// Whose targets the search may look into.
-enum Searched {
+struct Searched {
+    actions: SearchedActions,
+    /// Targets of [`actions::CONFIG_TRANSLATION_UPDATE`] records the reader may not read.
+    hidden_translations: Vec<String>,
+}
+
+/// The actions whose records' targets the search may look into.
+enum SearchedActions {
     /// Every record's.
     All,
     /// Every record's except those of these actions.
@@ -434,17 +450,68 @@ enum Searched {
 }
 
 impl Searched {
-    fn by(reader: &corlith_auth::Principal) -> Self {
+    fn all() -> Self {
+        Self {
+            actions: SearchedActions::All,
+            hidden_translations: Vec::new(),
+        }
+    }
+
+    async fn by(db: &Db, reader: &corlith_auth::Principal) -> Result<Self> {
         let (readable, hidden): (Vec<&AuditAction>, Vec<&AuditAction>) = actions::ALL
             .iter()
             .partition(|action| action.readers.admit(reader));
         let names = |list: Vec<&AuditAction>| list.into_iter().map(AuditAction::name).collect();
-        if !Readers::Holders(actions::UNCLASSIFIED_READERS).admit(reader) {
-            Self::Only(names(readable))
+        let actions = if !Readers::Holders(actions::UNCLASSIFIED_READERS).admit(reader) {
+            SearchedActions::Only(names(readable))
         } else if hidden.is_empty() {
-            Self::All
+            SearchedActions::All
         } else {
-            Self::Except(names(hidden))
+            SearchedActions::Except(names(hidden))
+        };
+        // The translation records decided by their target: one row per overlay ever recorded.
+        let translation = actions::CONFIG_TRANSLATION_UPDATE.name();
+        let targets: Vec<(String,)> = db
+            .fetch_all(
+                &Query::select()
+                    .distinct()
+                    .column("target")
+                    .from(AUDIT_TABLE)
+                    .and_where(Expr::col("action").eq(translation))
+                    .to_owned(),
+            )
+            .await?;
+        let hidden_translations = targets
+            .into_iter()
+            .map(|(target,)| target)
+            .filter(|target| !actions::readers_of(translation, target).admit(reader))
+            .collect();
+        Ok(Self {
+            actions,
+            hidden_translations,
+        })
+    }
+
+    /// The condition under which a record's target may be searched.
+    fn condition(&self) -> Option<Expr> {
+        let actions = match &self.actions {
+            SearchedActions::All => None,
+            SearchedActions::Except(hidden) => {
+                Some(Expr::col("action").is_not_in(hidden.iter().copied()))
+            }
+            SearchedActions::Only(readable) => {
+                Some(Expr::col("action").is_in(readable.iter().copied()))
+            }
+        };
+        let translations = (!self.hidden_translations.is_empty()).then(|| {
+            Expr::col("action")
+                .eq(actions::CONFIG_TRANSLATION_UPDATE.name())
+                .and(Expr::col("target").is_in(self.hidden_translations.iter().cloned()))
+                .not()
+        });
+        match (actions, translations) {
+            (Some(actions), Some(translations)) => Some(actions.and(translations)),
+            (one, other) => one.or(other),
         }
     }
 }
@@ -469,14 +536,8 @@ async fn read_log(ctx: &AppContext, query: &AuditQuery, searched: &Searched) -> 
         .filter(|s| !s.is_empty())
     {
         let mut target = sql_contains(db, "target", search)?;
-        match searched {
-            Searched::All => {}
-            Searched::Except(hidden) => {
-                target = target.and(Expr::col("action").is_not_in(hidden.iter().copied()));
-            }
-            Searched::Only(readable) => {
-                target = target.and(Expr::col("action").is_in(readable.iter().copied()));
-            }
+        if let Some(admitted) = searched.condition() {
+            target = target.and(admitted);
         }
         conditions.push(sql_contains(db, "actor_name", search)?.or(target));
     }

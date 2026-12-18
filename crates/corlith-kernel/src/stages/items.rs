@@ -729,18 +729,9 @@ impl EntityAccess {
             }
         };
         let saved = with_ticket(Some(id), to, crate::text::as_author(principal, write)).await?;
-        if let Some(mv) = mv {
-            self.record_move(
-                principal,
-                &saved,
-                set,
-                from,
-                mv,
-                to,
-                Version::Latest,
-                request,
-            )
-            .await;
+        if mv.is_some() {
+            self.record_move(principal, &saved, set, Version::Latest, request)
+                .await;
         }
         Ok(saved)
     }
@@ -806,18 +797,9 @@ impl EntityAccess {
             crate::text::as_author(principal, entities.create(new, meta)),
         )
         .await?;
-        if let Some(mv) = mv {
-            self.record_move(
-                principal,
-                &created,
-                set,
-                start,
-                mv,
-                to,
-                Version::Latest,
-                request,
-            )
-            .await;
+        if mv.is_some() {
+            self.record_move(principal, &created, set, Version::Latest, request)
+                .await;
         }
         Ok(created)
     }
@@ -893,41 +875,28 @@ impl EntityAccess {
                     ),
                 )
                 .await?;
-                self.record_move(
-                    principal,
-                    &saved,
-                    &set,
-                    from,
-                    mv,
-                    to,
-                    Version::Live,
-                    Some(request),
-                )
-                .await;
+                self.record_move(principal, &saved, &set, Version::Live, Some(request))
+                    .await;
                 Ok(saved)
             }
         }
     }
 
     /// Audit a move (after its write: a failure to record is logged, the move stands, as the
-    /// history in the revisions records it anyway).
-    #[allow(clippy::too_many_arguments)]
+    /// history in the revisions records it anyway). The record names the item, its stage set and
+    /// the revision, never the move or the stages: an item's stage is shown only to whoever may
+    /// view it unpublished (see the module documentation), in its history, while the record is
+    /// read by every holder of `audit.view` (twenty-ninth review V1).
     async fn record_move(
         &self,
         principal: &Principal,
         saved: &Entity,
         set: &StageSet,
-        from: &Stage,
-        mv: &StageMove,
-        to: &Stage,
         version: Version,
         request: Option<&MoveRequest>,
     ) {
         let summary = json!({
             "set": set.name,
-            "move": mv.name,
-            "from": from.name,
-            "to": to.name,
             "version": version,
             "revision": saved.revision_id,
             "noted": request.is_some_and(|request| !request.note.trim().is_empty()),

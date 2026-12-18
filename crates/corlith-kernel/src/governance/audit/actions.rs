@@ -24,12 +24,15 @@
 
 use super::{AuditAction, Readers};
 use crate::governance::PLUGIN_ADMINISTER;
+use crate::governance::api_tokens::API_TOKENS_ADMINISTER;
 use crate::media::MEDIA_ADMINISTER;
 use crate::paths::{MENUS_ADMINISTER, PATHS_ADMINISTER, REDIRECTS_ADMINISTER};
 use crate::themes::placements::PLACEMENTS_ADMINISTER;
 
 /// Who may read a record of an action that is not in [`ALL`].
 pub const UNCLASSIFIED_READERS: &[&str] = &[PATHS_ADMINISTER];
+/// [`UNCLASSIFIED_READERS`] as readers.
+const UNCLASSIFIED: Readers = Readers::Holders(UNCLASSIFIED_READERS);
 
 /// Who may read address and redirect records.
 const PATH_READERS: Readers = Readers::Holders(&[PATHS_ADMINISTER, REDIRECTS_ADMINISTER]);
@@ -43,8 +46,15 @@ const PLACEMENT_READERS: Readers = Readers::Holders(&[PATHS_ADMINISTER, PLACEMEN
 /// log, to its owner and to whoever administers files; the log cannot tell the owner apart,
 /// so it shows them to the latter.
 const FILE_READERS: Readers = Readers::Holders(&[MEDIA_ADMINISTER]);
-/// Who may read plugin settings records: the values are whatever a plugin is configured with.
-const PLUGIN_SETTINGS_READERS: Readers = Readers::Holders(&[PLUGIN_ADMINISTER]);
+/// Who may read token records: a token's name is free text its creator chose, listed outside
+/// the log to its owner and to whoever administers tokens; the log cannot tell the owner apart,
+/// so it shows them to the latter (twenty-ninth review V1).
+const TOKEN_READERS: Readers = Readers::Holders(&[API_TOKENS_ADMINISTER]);
+/// Who may read plugin settings records (the values are whatever a plugin is configured with)
+/// and the records that carry free text or the plugin manager's messages (a key's revocation
+/// reason, a recovery's reason, a refusal's or a probation's text), which the plugin pages show
+/// their administrators (twenty-ninth review V1).
+const PLUGIN_READERS: Readers = Readers::Holders(&[PLUGIN_ADMINISTER]);
 
 macro_rules! audit_actions {
     ($($(#[$doc:meta])* $constant:ident = $name:literal, $readers:expr;)*) => {
@@ -85,8 +95,8 @@ audit_actions! {
     TWO_STEP_RECOVERY_CODE_USED = "user.two_step.recovery_code_used", Auditors;
     TWO_STEP_ENROLMENT_CODE = "user.two_step.enrolment_code", Auditors;
     TWO_STEP_FAILED = "user.two_step.failed", Auditors;
-    API_TOKEN_CREATE = "api.token.create", Auditors;
-    API_TOKEN_REVOKE = "api.token.revoke", Auditors;
+    API_TOKEN_CREATE = "api.token.create", TOKEN_READERS;
+    API_TOKEN_REVOKE = "api.token.revoke", TOKEN_READERS;
     // Roles and grants.
     ROLE_CREATE = "role.create", Auditors;
     ROLE_UPDATE = "role.update", Auditors;
@@ -136,18 +146,18 @@ audit_actions! {
     // Plugins.
     PLUGIN_INSTALL = "plugin.install", Auditors;
     PLUGIN_STAGE = "plugin.stage", Auditors;
-    PLUGIN_INSTALL_REFUSED = "plugin.install_refused", Auditors;
+    PLUGIN_INSTALL_REFUSED = "plugin.install_refused", PLUGIN_READERS;
     PLUGIN_ENABLE = "plugin.enable", Auditors;
     PLUGIN_APPROVE = "plugin.approve", Auditors;
     PLUGIN_REJECT = "plugin.reject", Auditors;
     PLUGIN_DISABLE = "plugin.disable", Auditors;
     PLUGIN_UNINSTALL = "plugin.uninstall", Auditors;
-    PLUGIN_RECOVER = "plugin.recover", Auditors;
+    PLUGIN_RECOVER = "plugin.recover", PLUGIN_READERS;
     PLUGIN_ACTIVATE = "plugin.activate", Auditors;
     PLUGIN_ROLLBACK = "plugin.rollback", Auditors;
-    PLUGIN_SETTINGS = "plugin.settings", PLUGIN_SETTINGS_READERS;
-    PLUGIN_KEY_REVOKED = "plugin.key_revoked", Auditors;
-    PLUGIN_PROBATION_FAILED = "plugin.probation_failed", Auditors;
+    PLUGIN_SETTINGS = "plugin.settings", PLUGIN_READERS;
+    PLUGIN_KEY_REVOKED = "plugin.key_revoked", PLUGIN_READERS;
+    PLUGIN_PROBATION_FAILED = "plugin.probation_failed", PLUGIN_READERS;
     PLUGIN_PROMOTE_SOAKED = "plugin.promote_soaked", Auditors;
     PLUGIN_UNAUTHENTICATED_LEDGER = "plugin.ledger_unauthenticated", Auditors;
     PLUGIN_ADOPT_LEDGER_KEY = "plugin.ledger_key.adopt", Auditors;
@@ -179,29 +189,99 @@ audit_actions! {
     MENU_INSTALL = "menu.install", MENU_READERS;
     /// A translation of a menu: its label and its links' titles.
     MENU_TRANSLATION_UPDATE = "menu.translation.update", MENU_READERS;
+    /// A translation of a configuration document [`DOCUMENTS`] does not classify, or whose
+    /// original's readers no other translation action has: read as an unknown action's records
+    /// (twenty-ninth review V2: the dispatch fails closed).
+    CONFIG_TRANSLATION_UNCLASSIFIED = "config.translation.unclassified", UNCLASSIFIED;
+}
+
+/// Every kind of configuration document, by the prefix its names start with (as its schema
+/// declares it), with the readers of its own records — those its translation is read by: the
+/// overlay carries the original's texts. The longest prefix that matches decides.
+/// `every_translatable_document_kind_is_read_by_its_originals_readers`
+/// (`kernel/tests/audit_translations.rs`) fails for a registered schema that is not here.
+pub const DOCUMENTS: &[(&str, Readers)] = &[
+    // The site's name is shown on every page; its changes are not recorded.
+    (crate::context::SITE_CONFIG, Auditors),
+    ("editorial.", EDITORIAL_SETTINGS_UPDATE.readers),
+    ("language.", LANGUAGE_SETTINGS_UPDATE.readers),
+    (corlith_listing::DOCUMENT_PREFIX, LISTING_UPDATE.readers),
+    (crate::stages::DOCUMENT_PREFIX, STAGE_SET_UPDATE.readers),
+    ("search.settings", SEARCH_SETTINGS_UPDATE.readers),
+    ("card.settings", CARD_SETTINGS_UPDATE.readers),
+    (
+        corlith_theme::placements::PLACEMENTS_DOCUMENT,
+        THEME_PLACEMENTS_UPDATE.readers,
+    ),
+    (
+        crate::themes::DOCUMENT_PREFIX,
+        THEME_SETTINGS_UPDATE.readers,
+    ),
+    ("interface.", INTERFACE_OVERRIDES_UPDATE.readers),
+    ("paths.", PATTERN_UPDATE.readers),
+    (corlith_paths::menu::MENU_PREFIX, MENU_UPDATE.readers),
+    (crate::text::FORMAT_PREFIX, TEXT_FORMAT_UPDATE.readers),
+    ("subtype.", SUBTYPE_UPDATE.readers),
+    (
+        corlith_display::document::PRESENTATION_PREFIX,
+        PRESENTATION_UPDATE.readers,
+    ),
+    (
+        corlith_display::document::ENTRY_FORM_PREFIX,
+        ENTRY_FORM_UPDATE.readers,
+    ),
+];
+
+/// The actions a translation is recorded under, one per set of readers.
+const TRANSLATIONS: [AuditAction; 3] = [
+    CONFIG_TRANSLATION_UPDATE,
+    MENU_TRANSLATION_UPDATE,
+    PLACEMENTS_TRANSLATION_UPDATE,
+];
+
+/// The readers of the records of configuration document `name`, if [`DOCUMENTS`] classifies it.
+pub fn document_readers(name: &str) -> Option<Readers> {
+    DOCUMENTS
+        .iter()
+        .filter(|(prefix, _)| name.starts_with(prefix))
+        .max_by_key(|(prefix, _)| prefix.len())
+        .map(|(_, readers)| *readers)
 }
 
 /// The action that records a change of the translation of configuration document `original`:
 /// the one whose readers are those of the original's own records, since the overlay carries
-/// the original's texts and their translations (twenty-eighth review U1).
+/// the original's texts and their translations (twenty-eighth review U1). A document
+/// [`DOCUMENTS`] does not classify, or whose readers no translation action has, is recorded
+/// under [`CONFIG_TRANSLATION_UNCLASSIFIED`] (twenty-ninth review V2): never the open action by
+/// default.
 pub fn translation_update(original: &str) -> AuditAction {
-    if original.starts_with(corlith_paths::menu::MENU_PREFIX) {
-        MENU_TRANSLATION_UPDATE
-    } else if original == corlith_theme::placements::PLACEMENTS_DOCUMENT {
-        PLACEMENTS_TRANSLATION_UPDATE
-    } else {
-        CONFIG_TRANSLATION_UPDATE
-    }
+    document_readers(original)
+        .and_then(|readers| {
+            TRANSLATIONS
+                .into_iter()
+                .find(|action| action.readers == readers)
+        })
+        .unwrap_or(CONFIG_TRANSLATION_UNCLASSIFIED)
 }
 
-/// Who may read the records of the action named `name` (stored), failing closed for a name
-/// not in [`ALL`].
-pub fn readers_of(name: &str) -> Readers {
+/// Who may read the records of the action named `name` (stored) with target `target`, failing
+/// closed for a name not in [`ALL`].
+///
+/// Records of [`CONFIG_TRANSLATION_UPDATE`] are decided by their target too (twenty-ninth review
+/// V3): before the twenty-eighth review's U1, the translations of menus and of the placements
+/// were recorded under it as well, and the stored action of a record is never rewritten (the
+/// chain hashes it). The target names the overlay, hence the original, which decides as for a
+/// record written today ([`translation_update`]); a target that names no overlay fails closed.
+pub fn readers_of(name: &str, target: &str) -> Readers {
+    if name == CONFIG_TRANSLATION_UPDATE.name {
+        return corlith_entity::config_translation::overlay_target(target)
+            .map_or(UNCLASSIFIED, |(_, original)| {
+                translation_update(original).readers
+            });
+    }
     ALL.iter()
         .find(|action| action.name == name)
-        .map_or(Readers::Holders(UNCLASSIFIED_READERS), |action| {
-            action.readers
-        })
+        .map_or(UNCLASSIFIED, |action| action.readers)
 }
 
 #[cfg(test)]
@@ -226,16 +306,20 @@ mod tests {
         ("user.password_reset", "only that the password changed"),
         ("user.verification_link", "the pending account's status"),
         ("user.reset_link", "the account's status"),
-        ("user.self_service_summary", "counts and account ids"),
+        (
+            "user.self_service_summary",
+            "counts, the window's start and account ids",
+        ),
         ("user.sign_up", "the pending account's status"),
         ("user.sign_ups_pruned", "a count"),
         (
             "user.resend_verification",
-            "whether it was sent or throttled",
+            "whether it was sent or throttled, and for how long; a failure's kind, never its text",
         ),
         (
             "user.card",
-            "the card's field keys and revision, never their values",
+            "the card's field keys, ids, revision, language and state, never their values; a \
+             failure's kind, never its text (twenty-ninth review V1)",
         ),
         ("user.two_step.begin", "whether a method was replaced"),
         ("user.two_step.enrol", "whether a method was replaced"),
@@ -249,11 +333,6 @@ mod tests {
         ),
         ("user.two_step.enrolment_code", "where the code came from"),
         ("user.two_step.failed", "a count of failures"),
-        (
-            "api.token.create",
-            "the token's prefix, owner, name, scopes and expiry",
-        ),
-        ("api.token.revoke", "the token's prefix, owner and name"),
         ("role.create", "a role's name and label"),
         ("role.update", "a role, before and after"),
         ("role.delete", "a role and its grants"),
@@ -272,7 +351,8 @@ mod tests {
         ),
         (
             "config.translation.update",
-            "overlays of documents whose own records every auditor reads (translation_update)",
+            "overlays of documents whose own records every auditor reads (translation_update); \
+             older records of other overlays are decided by their target (readers_of)",
         ),
         (
             "interface.overrides.update",
@@ -280,7 +360,7 @@ mod tests {
         ),
         (
             "language.settings.update",
-            "the site's languages and their URL prefixes",
+            "the site's languages, their prefixes, host names, states, resolution and fallbacks",
         ),
         (
             "card.settings.update",
@@ -324,41 +404,59 @@ mod tests {
         ),
         ("display.presentation.reset", "the same"),
         ("display.entry_form.reset", "the same"),
-        ("stage_set.update", "stage and move names and labels"),
+        (
+            "stage_set.update",
+            "a stage set's definition: names, labels, subtypes and flags",
+        ),
         ("stage_set.delete", "the same"),
         (
             "content.stage.move",
-            "an item's id and its stages, never its title or the note",
+            "an item's id, its stage set and revision; never the move, its stages, title or \
+             note, which only whoever may view the item unpublished sees (twenty-ninth review V1)",
         ),
-        ("content.schedule.set", "an item's id, the action and when"),
-        ("content.schedule.cancel", "the same"),
-        ("content.schedule.run", "the same, and the outcome"),
-        ("content.schedule.skip", "the same, and why"),
+        (
+            "content.schedule.set",
+            "an item's id, publish or unpublish, and the revision; never when (twenty-ninth \
+             review V1)",
+        ),
+        ("content.schedule.cancel", "the same, or why and how many"),
+        (
+            "content.schedule.run",
+            "the same and the schedule's id and state, with one of the module's fixed outcome \
+             texts, never an error's text",
+        ),
+        ("content.schedule.skip", "the same"),
         ("plugin.install", "a plugin's id, version and signer"),
         ("plugin.stage", "the same"),
-        ("plugin.install_refused", "a plugin's id, version and why"),
-        ("plugin.enable", "a plugin's grants"),
-        ("plugin.approve", "a plugin's grants"),
+        (
+            "plugin.enable",
+            "a plugin's grants, consent digest and the hooks it may no longer use",
+        ),
+        ("plugin.approve", "the same, and the version"),
         ("plugin.reject", "a plugin's candidate version"),
-        ("plugin.disable", "a plugin's id"),
+        ("plugin.disable", "a plugin's id, version and consent"),
         ("plugin.uninstall", "a plugin's id and what was removed"),
-        ("plugin.recover", "a plugin's recovery record"),
         ("plugin.activate", "a plugin's version and grants"),
         ("plugin.rollback", "the same"),
-        ("plugin.key_revoked", "a signing key's fingerprint"),
-        ("plugin.probation_failed", "a plugin's faults"),
         ("plugin.promote_soaked", "a plugin's version and grants"),
         ("plugin.ledger_unauthenticated", "a site setting"),
         ("plugin.ledger_key.adopt", "the ledger's head"),
-        ("job.retry", "a job's type and queue, never its payload"),
+        (
+            "job.retry",
+            "a job's type, queue and state, never its payload; a failure's kind",
+        ),
         ("job.cancel", "the same"),
         ("job.purge", "which jobs, and how many"),
-        ("cache.clear", "nothing"),
-        ("mail.suppress", "an email address (owner decision)"),
-        ("mail.unsuppress", "an email address (owner decision)"),
+        ("cache.clear", "its scope, and a failure's kind"),
+        (
+            "mail.suppress",
+            "an email address (owner decision); a failure's kind",
+        ),
+        ("mail.unsuppress", "the same"),
         (
             "mail.test",
-            "an email address (owner decision) and the transport",
+            "an email address (owner decision), the transport and a failure's kind, never the \
+             transport's error text (twenty-ninth review V1)",
         ),
     ];
 
@@ -387,7 +485,14 @@ mod tests {
                 "{} is not an action name",
                 action.name
             );
-            assert_eq!(readers_of(action.name), action.readers, "{}", action.name);
+            if *action != CONFIG_TRANSLATION_UPDATE {
+                assert_eq!(
+                    readers_of(action.name, ""),
+                    action.readers,
+                    "{}",
+                    action.name
+                );
+            }
             match action.readers {
                 Readers::Auditors => assert!(
                     reviewed.contains(action.name),
@@ -408,11 +513,11 @@ mod tests {
             assert!(names.contains(name), "{name} is reviewed but not an action");
         }
         assert_eq!(
-            readers_of("paths.alias.renamed_since"),
+            readers_of("paths.alias.renamed_since", "/a"),
             Readers::Holders(UNCLASSIFIED_READERS),
             "an unknown action fails closed"
         );
-        assert_eq!(readers_of(""), Readers::Holders(UNCLASSIFIED_READERS));
+        assert_eq!(readers_of("", ""), Readers::Holders(UNCLASSIFIED_READERS));
     }
 
     /// Twenty-eighth review U1: a translation is recorded under an action whose readers are
@@ -434,8 +539,73 @@ mod tests {
             STAGE_SET_UPDATE.readers()
         );
         assert_eq!(
-            translation_update("site").readers(),
-            CONFIG_TRANSLATION_UPDATE.readers()
+            translation_update(crate::context::SITE_CONFIG),
+            CONFIG_TRANSLATION_UPDATE
         );
+    }
+
+    /// Twenty-ninth review V2: a document the table does not classify is recorded under the
+    /// readers of an unknown action's records, never under the action every auditor reads; and
+    /// so is one whose readers no translation action has.
+    #[test]
+    fn a_translation_of_an_unclassified_document_fails_closed() {
+        for original in ["plugin_widget.settings", "site", "", "secrets.vault"] {
+            assert_eq!(
+                translation_update(original),
+                CONFIG_TRANSLATION_UNCLASSIFIED,
+                "{original}"
+            );
+        }
+        assert_eq!(
+            CONFIG_TRANSLATION_UNCLASSIFIED.readers(),
+            Readers::Holders(UNCLASSIFIED_READERS)
+        );
+        // Addresses' readers have no translation action of their own.
+        assert_eq!(
+            translation_update("paths.settings"),
+            CONFIG_TRANSLATION_UNCLASSIFIED
+        );
+        // The longest prefix decides: the placements are not a theme's settings.
+        assert_eq!(
+            translation_update("theme.settings.harbour"),
+            CONFIG_TRANSLATION_UPDATE
+        );
+        assert_eq!(
+            translation_update(corlith_theme::placements::PLACEMENTS_DOCUMENT),
+            PLACEMENTS_TRANSLATION_UPDATE
+        );
+    }
+
+    /// Twenty-ninth review V3: a record of `config.translation.update` written before the
+    /// twenty-eighth review's U1 — a menu's or the placements' overlay — is read by the readers
+    /// of its original, decided by its stored target; one of a document every auditor reads
+    /// stays open; a target that names no overlay fails closed.
+    #[test]
+    fn older_translation_records_are_read_by_their_originals_readers() {
+        let name = CONFIG_TRANSLATION_UPDATE.name;
+        assert_eq!(
+            readers_of(name, "config_translation.fr.menu.main"),
+            MENU_UPDATE.readers()
+        );
+        assert_eq!(
+            readers_of(name, "config_translation.pt_br.theme.placements"),
+            THEME_PLACEMENTS_UPDATE.readers()
+        );
+        assert_eq!(
+            readers_of(name, "config_translation.fr.listing.news"),
+            Readers::Auditors
+        );
+        assert_eq!(
+            readers_of(name, "config_translation.fr.system.site"),
+            Readers::Auditors
+        );
+        for target in [
+            "",
+            "menu.main",
+            "config_translation.fr",
+            "config_translation..x",
+        ] {
+            assert_eq!(readers_of(name, target), UNCLASSIFIED, "{target}");
+        }
     }
 }

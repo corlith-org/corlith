@@ -535,14 +535,27 @@ async fn moves_need_their_permission_their_stage_and_their_note(db: Db) {
         Some("published")
     );
     assert_eq!(last.author_id, Some(site.publisher.id));
+    // Audited: the item, its stage set, the revision and that a note was given — never the
+    // move or the stages, which the history above shows only to whoever may view the item
+    // unpublished, while every holder of `audit.view` reads the record (twenty-ninth review V1).
     let audit = audit_log(ctx, &AuditQuery::default()).await.expect("audit");
+    let record = audit
+        .entries
+        .iter()
+        .find(|record| {
+            record.action == stages::ITEM_MOVE.name()
+                && record.target == live.id.hyphenated().to_string()
+                && record.summary["revision"] == json!(retired.revision_id)
+        })
+        .expect("the move is audited");
+    assert_eq!(record.summary["noted"], json!(true));
+    for hidden in ["move", "from", "to"] {
+        assert!(record.summary.get(hidden).is_none(), "{}", record.summary);
+    }
     assert!(
-        audit
-            .entries
-            .iter()
-            .any(|record| record.action == stages::ITEM_MOVE.name()
-                && record.summary["move"] == json!("retire")),
-        "the move is audited"
+        !record.summary.to_string().contains("retire"),
+        "the move's name or its stage is in the record: {}",
+        record.summary
     );
 }
 

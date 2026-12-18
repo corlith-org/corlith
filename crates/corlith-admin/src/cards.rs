@@ -642,7 +642,7 @@ pub async fn page(
 ) -> Result<Response, HttpError> {
     let id = parse_id(&id)?;
     let request = PageRequest {
-        name: "site.card",
+        page: corlith_kernel::pages::CachedPage::Card,
         path: cards::page_path(id),
         query: String::new(),
     };

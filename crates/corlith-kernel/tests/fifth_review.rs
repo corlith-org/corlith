@@ -491,7 +491,7 @@ async fn v7_a_subtype_scoped_read_hook_on_any_type_bypasses_the_page_cache(db: D
 
 fn page(query: &str) -> PageRequest {
     PageRequest {
-        name: "site.home",
+        page: corlith_kernel::pages::CachedPage::Home,
         path: "/".to_owned(),
         query: query.to_owned(),
     }

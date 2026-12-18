@@ -46,6 +46,8 @@ pub mod invalidation;
 mod memory;
 mod metadata;
 mod null;
+#[cfg(any(test, feature = "observe"))]
+pub mod observe;
 mod schema;
 mod settings;
 mod tag;

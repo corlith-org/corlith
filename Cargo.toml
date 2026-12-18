@@ -73,8 +73,8 @@ tower = { version = "0.5", features = ["util"] }
 tower-http = { version = "0.7", features = ["fs", "trace", "limit", "set-header", "request-id"] }
 tower-sessions = "0.15"
 tower-sessions-sqlx-store = { version = "0.16", features = ["postgres"] }
-wasmtime = { version = "51", default-features = false }
-wasmtime-wasi = { version = "51", default-features = false }
+wasmtime = { version = "51.0.2", default-features = false }
+wasmtime-wasi = { version = "51.0.2", default-features = false }
 async-trait = "0.1"
 chrono = { version = "0.4", features = ["serde"] }
 figment = { version = "0.10", features = ["toml", "env"] }

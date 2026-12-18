@@ -11,8 +11,8 @@
 use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::HeaderValue;
-use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE, VARY};
-use axum::response::{IntoResponse, Response};
+use axum::http::header::VARY;
+use axum::response::Response;
 use corlith_core::{Error, Identifier, msg};
 use corlith_entity::FieldKind;
 use corlith_http::session::Session;
@@ -472,7 +472,7 @@ async fn render(
         }
     }
     let request = PageRequest {
-        name: "site.listing",
+        page: corlith_kernel::pages::CachedPage::Listing,
         path: here.clone(),
         query: input.canonical(&prepared.listing),
     };
@@ -588,6 +588,7 @@ pub async fn feed(
     State(ctx): State<AppContext>,
     Path(name): Path<String>,
     via: Via,
+    request: axum::http::HeaderMap,
 ) -> Result<Response, HttpError> {
     let listing = with_page(&ctx, &name).await?;
     if via.0.is_none() {
@@ -600,15 +601,14 @@ pub async fn feed(
     let Some((kind, document)) = listings::feed(&ctx, listing.name.as_str()).await? else {
         return Err(not_found());
     };
-    let mut response = document.into_response();
-    let headers = response.headers_mut();
-    headers.insert(CONTENT_TYPE, HeaderValue::from_static(kind));
-    // What anonymous visitors may view, the same for everyone in a language.
-    headers.insert(
-        CACHE_CONTROL,
-        HeaderValue::from_static("public, max-age=300"),
-    );
-    headers.insert(VARY, HeaderValue::from_static("accept-language"));
+    // What anonymous visitors may view, the same for everyone in a language, under the pages'
+    // HTTP policy (twenty-ninth review V7).
+    let mut response = ctx
+        .pages
+        .public_document(&request, kind, document.into_bytes());
+    response
+        .headers_mut()
+        .insert(VARY, HeaderValue::from_static("accept-language"));
     Ok(response)
 }
 

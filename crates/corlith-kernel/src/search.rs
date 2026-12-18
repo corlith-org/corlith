@@ -734,9 +734,35 @@ async fn index_row(ctx: &AppContext, settings: &SearchSettings, row: &Entity) ->
     }
 }
 
+/// The tag of everything cached from the index (the search pages): the index's own job
+/// changes the index after the write that queued it, so what was cached in between — a search
+/// page rendered before the item was indexed again — is invalidated once the index changed
+/// (twenty-ninth review V6, found by the cache harness: a page cached before the job ran kept
+/// its old results until the next unrelated change).
+pub const INDEX_TAG: &str = "search:index";
+
 /// The job: index row `id` as stored now (an original with its translations), again while it
-/// changes meanwhile (at most [`MAX_REINDEX`] times); forget it when it is gone.
+/// changes meanwhile (at most [`MAX_REINDEX`] times); forget it when it is gone. What was cached
+/// from the index is invalidated after ([`INDEX_TAG`]).
 pub async fn index_item(ctx: &AppContext, id: Uuid) -> Result<()> {
+    let indexed = index_item_now(ctx, id).await;
+    index_changed(ctx).await;
+    indexed
+}
+
+/// Invalidate what was cached from the index ([`INDEX_TAG`]); a failure stays pending (reads
+/// miss until it lands).
+async fn index_changed(ctx: &AppContext) {
+    let invalidated = match Tag::new(INDEX_TAG) {
+        Ok(tag) => ctx.cache.invalidate_tags(&[tag]).await,
+        Err(error) => Err(error),
+    };
+    if let Err(error) = invalidated {
+        tracing::warn!(%error, "could not invalidate what was cached from the search index");
+    }
+}
+
+async fn index_item_now(ctx: &AppContext, id: Uuid) -> Result<()> {
     let settings = settings(ctx).await?;
     for _ in 0..MAX_REINDEX {
         let row = match ctx.entities.get_raw(id).await {
@@ -892,6 +918,7 @@ pub async fn rebuild(ctx: &AppContext, context: Option<&JobContext>) -> Result<u
         Ok::<_, Error>((total, done))
     }
     .await;
+    index_changed(ctx).await;
     match outcome {
         Ok((total, done)) => {
             set_progress(ctx, &progress("done", total.max(done), done, None)).await;
@@ -1317,6 +1344,7 @@ pub fn tags(hits: &[Hit]) -> Result<Vec<Tag>> {
     let mut tags = vec![
         Tag::config(SETTINGS_DOCUMENT)?,
         crate::pages::authority_tag()?,
+        Tag::new(INDEX_TAG)?,
     ];
     for entity_type in SEARCHED_TYPES {
         tags.push(Tag::entity_list(&Identifier::new(entity_type)?));

@@ -737,3 +737,68 @@ async fn invalidate_all_drops_everything_everywhere(db: Db) {
     assert!(bin_a.get("c").await.expect("get").is_some());
     assert!(bin_b.get("c").await.expect("get").is_some());
 }
+
+/// Twenty-ninth review, found by the cache harness at the default sync interval: a value
+/// computed on one instance *within* the window — from another value its memory tier still
+/// serves after another instance invalidated it (which the bound allows) — must not outlive the
+/// window. Stamped with the database's sequence at the time, it was valid for good: a page
+/// rendered from the stale site settings, card settings or menu kept showing them (a field
+/// made private, bylines turned off) on every instance until the next change. Stamped with the
+/// sequence the memory tier's view was synced at, it is invalid once that view has moved past
+/// the invalidation.
+#[corlith_db::test]
+async fn a_value_computed_from_a_stale_memory_read_does_not_outlive_the_window(db: Db) {
+    migrated(&db).await;
+    let clock = ManualClock::fixed();
+    let interval = Duration::from_secs(5);
+    let a = Cache::new(Arc::new(chain(&db, &clock, interval)), clock.clone());
+    let b = Cache::new(Arc::new(chain(&db, &clock, interval)), clock.clone());
+    let (inner_a, outer_a) = (a.bin(name("kernel")), a.bin(name("pages")));
+    let settings = tag("config:card.settings");
+    // What the database holds.
+    let stored = std::sync::Mutex::new("public");
+    let read_inner = || async {
+        inner_a
+            .get_or_compute_json("settings", || async {
+                let now = (*stored.lock().expect("not poisoned")).to_owned();
+                Ok(Computed::value(now, vec![settings.clone()]))
+            })
+            .await
+            .expect("inner")
+    };
+    assert_eq!(read_inner().await.as_deref(), Some("public"));
+    // B changes the settings at T.
+    clock.advance(Duration::from_secs(1));
+    *stored.lock().expect("not poisoned") = "private";
+    b.invalidate_tags(std::slice::from_ref(&settings))
+        .await
+        .expect("invalidate");
+    // Within the window A still serves the old settings from memory (the documented bound),
+    // and a page rendered now is built from them…
+    clock.advance(Duration::from_secs(1));
+    let stale = read_inner().await;
+    assert_eq!(stale.as_deref(), Some("public"));
+    let page = || async {
+        outer_a
+            .get_or_compute_json("page", || async {
+                let inner = read_inner().await.unwrap_or_default();
+                Ok(Computed::value(
+                    format!("page showing {inner}"),
+                    vec![settings.clone()],
+                ))
+            })
+            .await
+            .expect("outer")
+    };
+    assert_eq!(page().await.as_deref(), Some("page showing public"));
+    // …but once the window has passed, neither the settings nor the page built from them is
+    // served, on A or through the database tier on B.
+    clock.advance(interval);
+    let outer_b = b.bin(name("pages"));
+    assert_eq!(
+        outer_b.get_json::<String>("page").await.expect("get"),
+        None,
+        "the stale page is served through the database tier"
+    );
+    assert_eq!(page().await.as_deref(), Some("page showing private"));
+}
