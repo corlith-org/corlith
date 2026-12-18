@@ -33,6 +33,7 @@
 //!   each failed try and by `corlith db check-paths` (twenty-fifth review R3).
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use corlith_core::Identifier;
@@ -166,31 +167,107 @@ pub(crate) async fn record_evicted(tx: &mut Tx, summary: Value) -> Result<()> {
 }
 
 /// How long each wait of a carry-out may last — for the gate held by another instance, for
-/// SQLite's write lock, for the job queue's producer row or any other lock — before the
-/// carry-out gives up, reports what is stuck and leaves the rest to the next try (twenty-fifth
-/// review R5). The waits are bounded on the database server, and a give-up is an ordinary
-/// error after an explicit rollback: the work is never cancelled half way (twenty-sixth review
-/// S2).
+/// the job queue's producer row or any other lock — before the carry-out gives up, reports what
+/// is stuck and leaves the rest to the next try (twenty-fifth review R5). The lock waits are
+/// bounded on the database server, and a give-up is an ordinary error after an explicit
+/// rollback (twenty-sixth review S2). On SQLite one try for the write lock waits up to
+/// [`corlith_db::SQLITE_BUSY_TIMEOUT`] whatever the bound. Taking a connection from the pool is
+/// bounded by the pool's own acquire timeout, not by this.
 pub(crate) const CARRY_OUT_LIMIT: Duration = Duration::from_secs(30);
 
-/// [`carry_out_within`] with [`CARRY_OUT_LIMIT`]: what the start, the runner and the scheduled
-/// job do.
+/// [`carry_out_within`] with [`CARRY_OUT_LIMIT`]: what the start does.
 pub(crate) async fn carry_out(ctx: &AppContext) -> Result<()> {
     carry_out_within(ctx, CARRY_OUT_LIMIT).await
 }
 
-/// Carry out every follow-up waiting, each wait bounded by `limit` (each kind even if the other
-/// fails; the first failure is returned, and what failed waits for the next try — nothing done
-/// is lost: each batch commits or rolls back whole; what has waited longer than
-/// [`STUCK_AFTER`] is then reported).
+/// Carry out every follow-up waiting, each wait bounded by `limit` ([`carry_out_while`], to the
+/// end).
 pub(crate) async fn carry_out_within(ctx: &AppContext, limit: Duration) -> Result<()> {
-    let follows = carry_out_follows(ctx, limit).await;
-    let evictions = carry_out_evictions(ctx, limit).await;
-    let outcome = follows.and(evictions);
-    if outcome.is_err() {
-        report_stuck(ctx.paths.store().db()).await;
+    carry_out_while(limit, || Some(ctx.clone())).await
+}
+
+/// The kinds of follow-up, in the order they are carried out.
+#[derive(Debug, Clone, Copy)]
+enum Kind {
+    Follow,
+    Evict,
+}
+
+/// Carry out the follow-ups waiting, batch by batch, each wait bounded by `limit`: each kind
+/// even if the other fails (the first failure is returned, and what failed waits for the next
+/// try — nothing done is lost: each batch commits or rolls back whole; what has waited longer
+/// than [`STUCK_AFTER`] is then reported). `hold` gives the application before each batch and
+/// is let go after it; when it gives none — the application is gone, the job was told to
+/// stop — the carry-out stops there, between two batches, never inside one (twenty-seventh
+/// review T3, T5). What it leaves waits for the next try.
+pub(crate) async fn carry_out_while(
+    limit: Duration,
+    hold: impl Fn() -> Option<AppContext>,
+) -> Result<()> {
+    let mut outcome = Ok(());
+    let mut store = None;
+    'kinds: for kind in [Kind::Follow, Kind::Evict] {
+        loop {
+            let Some(ctx) = hold() else {
+                break 'kinds;
+            };
+            store.get_or_insert_with(|| ctx.paths.store().db().clone());
+            let step = match kind {
+                Kind::Follow => follow_step(&ctx, limit).await,
+                Kind::Evict => evict_step(&ctx, limit).await,
+            };
+            drop(ctx);
+            match step {
+                Ok(true) => {}
+                Ok(false) => break,
+                Err(error) => {
+                    outcome = outcome.and(Err(error));
+                    break;
+                }
+            }
+        }
+    }
+    if let (Err(_), Some(store)) = (&outcome, &store) {
+        report_stuck(store).await;
     }
     outcome
+}
+
+/// Sets its flag when dropped: how a carry-out running in a task of its own learns that the
+/// job that started it was stopped.
+struct StopOnDrop(Arc<AtomicBool>);
+
+impl Drop for StopOnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Release);
+    }
+}
+
+/// The scheduled job's carry-out ([`CarryOutFollowUps`]). The job system stops a handler by
+/// aborting it — when it is cancelled, loses its lease, runs past its time or the worker stops
+/// — and an abort inside a transaction would leave a statement on the server and the
+/// transaction to be rolled back whenever the connection is next used (twenty-seventh review
+/// T3). So the carry-out runs in a task of its own that no abort reaches, holding the
+/// application only for each batch: once the job is stopped (`stopped`, or this future
+/// dropped) or the application is gone, it finishes the batch under way and stops before the
+/// next.
+pub(crate) async fn carry_out_detached(
+    weak: crate::context::WeakContext,
+    stopped: impl Fn() -> bool + Send + Sync + 'static,
+) -> Result<()> {
+    let flag = Arc::new(AtomicBool::new(false));
+    let _stop = StopOnDrop(Arc::clone(&flag));
+    tokio::spawn(async move {
+        carry_out_while(CARRY_OUT_LIMIT, || {
+            if flag.load(Ordering::Acquire) || stopped() {
+                return None;
+            }
+            weak.upgrade()
+        })
+        .await
+    })
+    .await
+    .map_err(|error| Error::internal(format!("the carry-out stopped: {error}")))?
 }
 
 /// Up to [`BATCH`] waiting follow-ups of `kind` (id, summary, when recorded), oldest first.
@@ -309,37 +386,34 @@ pub(crate) fn remove(ids: Vec<Uuid>) -> corlith_db::sea_query::DeleteStatement {
         .to_owned()
 }
 
-/// `follow`: the term sets naming their parents queued, and the records removed, in one
-/// transaction (two instances doing it at once queue one job per set: the jobs' unique keys),
-/// its lock waits bounded by `limit` and rolled back explicitly on every failure.
-async fn carry_out_follows(ctx: &AppContext, limit: Duration) -> Result<()> {
+/// One batch of `follow`: the term sets naming their parents queued, and the records removed,
+/// in one transaction (two instances doing it at once queue one job per set: the jobs' unique
+/// keys), its lock waits bounded by `limit` and rolled back explicitly on every failure;
+/// whether more may wait.
+async fn follow_step(ctx: &AppContext, limit: Duration) -> Result<bool> {
     let db = ctx.paths.store().db();
-    loop {
-        if waiting(db, FOLLOW).await?.is_empty() {
-            return Ok(());
+    if waiting(db, FOLLOW).await?.is_empty() {
+        return Ok(false);
+    }
+    // Read before the transaction (no read through the pool while it is held).
+    let sets = super::generated::sets_naming_parents(ctx).await?;
+    let mut tx = db.begin_write().await?;
+    match follow_batch(ctx, &sets, &mut tx, limit).await {
+        Ok(None) => {
+            tx.rollback().await?;
+            Ok(false)
         }
-        // Read before the transaction (no read through the pool while it is held).
-        let sets = super::generated::sets_naming_parents(ctx).await?;
-        let mut tx = db.begin_write().await?;
-        match follow_batch(ctx, &sets, &mut tx, limit).await {
-            Ok(None) => {
-                tx.rollback().await?;
-                return Ok(());
+        Ok(Some(full)) => {
+            tx.commit().await?;
+            ctx.jobs.jobs().wake();
+            Ok(full)
+        }
+        Err(error) => {
+            // Released now, not when the connection is next used (SQLite has one writer).
+            if let Err(rollback) = tx.rollback().await {
+                tracing::warn!(%rollback, %error, "rolling back a carry-out failed");
             }
-            Ok(Some(full)) => {
-                tx.commit().await?;
-                ctx.jobs.jobs().wake();
-                if !full {
-                    return Ok(());
-                }
-            }
-            Err(error) => {
-                // Released now, not when the connection is next used (SQLite has one writer).
-                if let Err(rollback) = tx.rollback().await {
-                    tracing::warn!(%rollback, %error, "rolling back a carry-out failed");
-                }
-                return Err(error);
-            }
+            Err(error)
         }
     }
 }
@@ -393,27 +467,27 @@ fn eviction_actor(summary: &Value) -> Actor {
         })
 }
 
-/// `evict`: the audit records written, and the follow-ups removed, under the gate held for
-/// records only, taken within `limit` (its waits bounded by it, and rolled back explicitly on
-/// every failure). Each record names who caused it and carries `at`, when the addresses were
-/// pushed out: the time of the event. Its place in the chain (`seq`) is when it was carried
-/// out, so a later write that took a freed path can precede it there.
-async fn carry_out_evictions(ctx: &AppContext, limit: Duration) -> Result<()> {
-    loop {
-        // Nothing waiting: the gate is not taken at all.
-        if waiting(ctx.paths.store().db(), EVICT).await?.is_empty() {
-            return Ok(());
+/// One batch of `evict`: the audit records written, and the follow-ups removed, under the gate
+/// held for records only, taken within `limit` (its waits bounded by it, and rolled back
+/// explicitly on every failure); whether more may wait. Each record names who caused it and
+/// carries `at`, when the addresses were pushed out: the time of the event, by the database's
+/// clock. The record's own `at` is when it was written, by this instance's clock, as for every
+/// audit record; its place in the chain (`seq`) is when it was carried out, so a later write
+/// that took a freed path can precede it there.
+async fn evict_step(ctx: &AppContext, limit: Duration) -> Result<bool> {
+    // Nothing waiting: the gate is not taken at all.
+    if waiting(ctx.paths.store().db(), EVICT).await?.is_empty() {
+        return Ok(false);
+    }
+    #[cfg(test)]
+    tests::between_read_and_gate().await;
+    let lock = ctx.governance.lock_for_records_within(limit).await?;
+    match eviction_batch(&lock).await {
+        Ok(full) => {
+            lock.release().await?;
+            Ok(full)
         }
-        let lock = ctx.governance.lock_for_records_within(limit).await?;
-        match eviction_batch(&lock).await {
-            Ok(full) => {
-                lock.release().await?;
-                if !full {
-                    return Ok(());
-                }
-            }
-            Err(error) => return Err(lock.abandon(error).await),
-        }
+        Err(error) => Err(lock.abandon(error).await),
     }
 }
 
@@ -462,10 +536,11 @@ const RUNNER_CHECK: Duration = Duration::from_secs(1);
 /// that recorded it has committed) and carries out what is waiting, trying again a few times
 /// after a failure (a busy database). A wake stored before it started is kept, not dropped: it
 /// may be for a follow-up recorded after the start's carry-out read the table (twenty-fifth
-/// review R2), and a spurious one costs a read. It holds the application only while it carries
-/// out — never while it waits or pauses — and ends once the application is gone: within
-/// [`RUNNER_CHECK`] when idle, and otherwise when the try under way ends (each of its waits
-/// bounded by [`CARRY_OUT_LIMIT`]), without trying again (twenty-sixth review S5).
+/// review R2), and a spurious one costs a read. It holds the application only for one batch at
+/// a time — never while it waits for a wake, for the gate or between tries — and ends once the
+/// application is gone (twenty-sixth review S5, twenty-seventh review T5): within
+/// [`RUNNER_CHECK`] while it waits for a wake or for the gate, and otherwise after the batch
+/// under way (each of its lock waits bounded by [`CARRY_OUT_LIMIT`]).
 pub(crate) async fn start(ctx: &AppContext, wake: &Wake) -> tokio::task::JoinHandle<()> {
     spawn_runner(ctx, wake, CARRY_OUT_LIMIT)
 }
@@ -489,16 +564,13 @@ fn spawn_runner(ctx: &AppContext, wake: &Wake, limit: Duration) -> tokio::task::
             }
             let mut pause = RUNNER_PAUSE;
             for attempt in 1..=RUNNER_ATTEMPTS {
-                let Some(governance) = weak.upgrade().map(|ctx| ctx.governance.clone()) else {
+                if !gate_idle(&weak).await {
                     return;
-                };
-                governance.idle().await;
-                drop(governance);
-                let Some(ctx) = weak.upgrade() else {
+                }
+                let outcome = carry_out_while(limit, || weak.upgrade()).await;
+                if weak.upgrade().is_none() {
                     return;
-                };
-                let outcome = carry_out_within(&ctx, limit).await;
-                drop(ctx);
+                }
                 match outcome {
                     Ok(()) => break,
                     Err(error) if attempt == RUNNER_ATTEMPTS => {
@@ -512,6 +584,25 @@ fn spawn_runner(ctx: &AppContext, wake: &Wake, limit: Duration) -> tokio::task::
             }
         }
     })
+}
+
+/// Wait until no change of this process holds the gate; `false` once the application is gone,
+/// which is looked at every [`RUNNER_CHECK`]: a change may itself wait, without bound, for
+/// another instance's gate (twenty-seventh review T5). Holds the gate's handle (not the
+/// application) while it waits.
+async fn gate_idle(weak: &crate::context::WeakContext) -> bool {
+    loop {
+        let Some(governance) = weak.upgrade().map(|ctx| ctx.governance.clone()) else {
+            return false;
+        };
+        let idle = tokio::time::timeout(RUNNER_CHECK, governance.idle())
+            .await
+            .is_ok();
+        drop(governance);
+        if idle {
+            return true;
+        }
+    }
 }
 
 /// The scheduled job carrying out the follow-ups waiting (every [`PERIOD`]): what this
@@ -530,6 +621,21 @@ impl Job for CarryOutFollowUps {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    tokio::task_local! {
+        /// A barrier the carry-outs of one test meet at, between reading what waits and taking
+        /// the gate ([`between_read_and_gate`]).
+        static MEET: Arc<tokio::sync::Barrier>;
+    }
+
+    /// Where an eviction carry-out has read what waits, outside the gate, and is about to take
+    /// it: carry-outs run inside [`MEET`] wait there for one another, so each has read the same
+    /// rows before either takes the gate. Nothing outside such a test waits.
+    pub(super) async fn between_read_and_gate() {
+        if let Ok(barrier) = MEET.try_with(Arc::clone) {
+            barrier.wait().await;
+        }
+    }
 
     /// Twenty-fifth review R2: a follow-up recorded after the start's own carry-out read the
     /// table, and before this process's runner waits, wakes the runner when it starts; it is
@@ -596,7 +702,7 @@ mod tests {
         crate::governance::audit_log(
             ctx,
             &crate::governance::AuditQuery {
-                action: Some(super::super::ALIAS_EVICT.to_owned()),
+                action: Some(super::super::ALIAS_EVICT.name().to_owned()),
                 limit: 500,
                 ..Default::default()
             },
@@ -733,17 +839,21 @@ mod tests {
     }
 
     /// Two instances of the application on one database (each with its own gate mutex, so
-    /// they meet only at the gate's row lock, or SQLite's write lock, in the database).
+    /// they meet only at the gate's row lock, or SQLite's write lock, in the database), with no
+    /// runner of their own: what the tests store and carry out is theirs alone.
     async fn two_instances(db: Db) -> (crate::App, crate::App) {
-        let one = crate::AppBuilder::testing(db.clone())
-            .build()
-            .await
-            .expect("builds");
-        let two = crate::AppBuilder::testing(db)
-            .build()
-            .await
-            .expect("builds");
+        let one = alone(db.clone()).await;
+        let two = alone(db).await;
         (one, two)
+    }
+
+    /// An application without its runner of follow-ups.
+    async fn alone(db: Db) -> crate::App {
+        crate::AppBuilder::testing(db)
+            .without_follow_up_runner()
+            .build()
+            .await
+            .expect("builds")
     }
 
     /// Statements of this database waiting for a lock another transaction holds, as the server
@@ -781,14 +891,21 @@ mod tests {
 
     /// Missing test 4 of the twenty-fifth review (twenty-sixth review: the test that ran in one
     /// process was serialised by the process's own mutex): two instances carrying out the same
-    /// rows at once audit each eviction once — the second reads them again under the gate.
+    /// rows at once audit each eviction once — the second reads them again under the gate. Both
+    /// have read the rows outside the gate before either takes it (a barrier between the two:
+    /// twenty-seventh review, tests), so a carry-out that trusted its outside read would audit
+    /// them twice, every run.
     #[corlith_db::test]
     async fn two_instances_carrying_out_at_once_audit_each_eviction_once(db: Db) {
         let (one, two) = two_instances(db).await;
         for index in 0..3 {
             evicted(one.context(), &format!("/twice-{index}"), None).await;
         }
-        let (first, second) = tokio::join!(carry_out(one.context()), carry_out(two.context()));
+        let (first, second) = MEET
+            .scope(Arc::new(tokio::sync::Barrier::new(2)), async {
+                tokio::join!(carry_out(one.context()), carry_out(two.context()))
+            })
+            .await;
         first.expect("carried out");
         second.expect("carried out");
         for index in 0..3 {
@@ -856,31 +973,266 @@ mod tests {
         assert!(waiting(&store, EVICT).await.expect("read").is_empty());
     }
 
-    /// Twenty-sixth review S5: the runner ends soon after its application is gone — at once when
-    /// idle, and after the try under way when the gate is held elsewhere.
+    /// Twenty-sixth review S5, twenty-seventh review T5: the runner ends soon after its
+    /// application is gone — when idle, and when parked waiting for this process's gate behind a
+    /// change that itself waits, without bound, for another instance's gate. Before T5 the
+    /// parked runner stayed until that change ended (here: never, while the other instance holds
+    /// its gate).
     #[corlith_db::test]
     async fn the_runner_ends_soon_after_its_application_is_gone(db: Db) {
         let (one, two) = two_instances(db).await;
         let idle = spawn_runner(one.context(), &Wake::default(), CARRY_OUT_LIMIT);
         let wake = Wake::default();
-        let busy = spawn_runner(one.context(), &wake, Duration::from_millis(300));
-        evicted(one.context(), "/while-held", None).await;
+        let parked = spawn_runner(one.context(), &wake, CARRY_OUT_LIMIT);
         let gate = two.context().governance.lock().await.expect("the gate");
+        // A change of the first instance, waiting for the second's gate: it holds the first's
+        // own gate mutex meanwhile (and the gate's handle, not the application).
+        let governance = one.context().governance.clone();
+        let waiting_change = tokio::spawn(async move {
+            governance
+                .lock()
+                .await
+                .expect("the gate")
+                .release()
+                .await
+                .expect("released");
+        });
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(
+            !waiting_change.is_finished(),
+            "the change waits for the gate"
+        );
         wake.wake();
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
         drop(one);
         let ended = tokio::time::timeout(
-            // A second for the idle check, SQLite's busy timeout for the try under way, and a
-            // margin; a fixed bound, not one that grows with the check's period.
-            Duration::from_secs(1) + corlith_db::SQLITE_BUSY_TIMEOUT + Duration::from_secs(5),
+            // A second for each check, and a margin; a fixed bound, not one that grows with
+            // the check's period.
+            Duration::from_secs(1) + Duration::from_secs(4),
             async {
                 idle.await.expect("the idle runner");
-                busy.await.expect("the busy runner");
+                parked.await.expect("the parked runner");
             },
         )
         .await;
-        assert!(ended.is_ok(), "S5: a runner outlived its application");
+        assert!(ended.is_ok(), "S5/T5: a runner outlived its application");
         gate.release().await.expect("released");
+        waiting_change
+            .await
+            .expect("the change ends once the gate is free");
+    }
+
+    /// Store `count` evictions directly.
+    async fn evicted_many(ctx: &AppContext, count: u64) {
+        let mut tx = ctx
+            .paths
+            .store()
+            .db()
+            .begin_write()
+            .await
+            .expect("transaction");
+        for index in 0..count {
+            record_evicted(
+                &mut tx,
+                json!({
+                    "entity_type": "content", "id": Uuid::now_v7().to_string(), "language": "",
+                    "path": "/kept", "evicted": [format!("/many-{index}")],
+                }),
+            )
+            .await
+            .expect("recorded");
+        }
+        tx.commit().await.expect("committed");
+    }
+
+    /// How many `paths.alias.evict` records there are.
+    async fn eviction_count(ctx: &AppContext) -> usize {
+        crate::governance::audit_log(
+            ctx,
+            &crate::governance::AuditQuery {
+                action: Some(super::super::ALIAS_EVICT.name().to_owned()),
+                limit: 500,
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("audit")
+        .entries
+        .len()
+    }
+
+    /// Twenty-seventh review T5: a carry-out whose application goes (`hold` gives none) stops
+    /// between two batches — the batch under way is carried out whole, the next is not begun,
+    /// and what is left waits.
+    #[corlith_db::test]
+    async fn a_carry_out_stops_between_batches_once_let_go(db: Db) {
+        let app = alone(db).await;
+        let ctx = app.context();
+        carry_out(ctx).await.expect("carried out");
+        let before = eviction_count(ctx).await;
+        evicted_many(ctx, BATCH + 5).await;
+        let held = std::sync::atomic::AtomicUsize::new(0);
+        carry_out_while(CARRY_OUT_LIMIT, || {
+            // Given for the first batch of each kind (nothing waits to follow), then let go.
+            (held.fetch_add(1, Ordering::SeqCst) < 2).then(|| ctx.clone())
+        })
+        .await
+        .expect("carried out");
+        let store = ctx.paths.store().db().clone();
+        assert_eq!(
+            eviction_count(ctx).await - before,
+            usize::try_from(BATCH).expect("small"),
+            "T5: a carry-out let go did not stop between batches"
+        );
+        assert_eq!(waiting(&store, EVICT).await.expect("read").len(), 5);
+        carry_out(ctx).await.expect("the rest");
+        assert!(waiting(&store, EVICT).await.expect("read").is_empty());
+    }
+
+    /// Twenty-seventh review T3: the scheduled job's carry-out, stopped by the job system while
+    /// it waits inside a batch (here for the gate another instance holds), is not cut short
+    /// there: the batch under way is carried out whole once the gate is free, and then it
+    /// stops — nothing of the batch is lost, nothing more is begun. Before T3 the abort dropped
+    /// the batch half way (no record written; on MySQL/MariaDB the session's lock wait left
+    /// bounded on a pooled connection).
+    #[corlith_db::test]
+    async fn a_stopped_job_finishes_the_batch_under_way_and_begins_no_other(db: Db) {
+        let (one, two) = two_instances(db.clone()).await;
+        let ctx = one.context();
+        carry_out(ctx).await.expect("carried out");
+        let before = eviction_count(ctx).await;
+        evicted_many(ctx, BATCH + 5).await;
+        let gate = two.context().governance.lock().await.expect("the gate");
+        let job = tokio::spawn(carry_out_detached(ctx.downgrade(), || false));
+        // Time for the carry-out to read what waits and reach the gate inside its first batch
+        // (were it not there yet, it would begin no batch and the test would fail, not pass).
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert!(!job.is_finished(), "the carry-out waits for the gate");
+        // The job system's abort.
+        job.abort();
+        assert!(job.await.is_err_and(|error| error.is_cancelled()));
+        gate.release().await.expect("released");
+        let store = ctx.paths.store().db().clone();
+        let carried = tokio::time::timeout(Duration::from_secs(20), async {
+            while waiting(&store, EVICT).await.expect("read").len() > 5 {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await;
+        assert!(
+            carried.is_ok(),
+            "T3: the batch under way was dropped with the job"
+        );
+        // Long enough for a carry-out that did not stop to begin the next batch.
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert_eq!(
+            eviction_count(ctx).await - before,
+            usize::try_from(BATCH).expect("small")
+        );
+        assert_eq!(
+            waiting(&store, EVICT).await.expect("read").len(),
+            5,
+            "T3: a stopped job began another batch"
+        );
+    }
+
+    /// Record something under `lock`, so its change hooks run.
+    async fn probe_record(lock: &crate::governance::GovernanceLock) {
+        lock.record(
+            &Actor::system(),
+            crate::governance::actions::SITE_KEY_RESET,
+            Target::config("probe"),
+            json!({}),
+        )
+        .await
+        .expect("recorded");
+    }
+
+    /// Twenty-seventh review T2: a change hook that waits for a row lock another connection
+    /// holds fails the change within the hooks' bound — on the database server, so no statement
+    /// is left waiting and the rollback is not held behind it — and the gate is free at once.
+    /// Before T2 a timer cancelled the hook mid-statement after ten seconds, and the rollback
+    /// that followed waited for the cancelled statement: for as long as the other connection
+    /// held its lock. SQLite has one writer: the gate already holds it, so no hook waits there.
+    #[corlith_db::test]
+    async fn a_change_hook_held_back_by_a_lock_fails_the_change_and_leaves_nothing(db: Db) {
+        let app = alone(db.clone()).await;
+        let ctx = app.context();
+        // A row of its own, which nothing else in the application reads or writes.
+        corlith_db::testing::execute_raw(
+            &db,
+            "CREATE TABLE t2_probe (id INTEGER PRIMARY KEY, v INTEGER NOT NULL)",
+        )
+        .await
+        .expect("created");
+        corlith_db::testing::execute_raw(&db, "INSERT INTO t2_probe (id, v) VALUES (1, 0)")
+            .await
+            .expect("inserted");
+        let touch = Query::update()
+            .table("t2_probe")
+            .value("v", 1)
+            .and_where(Expr::col("id").eq(1))
+            .to_owned();
+        let armed = Arc::new(AtomicBool::new(false));
+        let hook_armed = Arc::clone(&armed);
+        let hook_touch = touch.clone();
+        // Only for this test's own change (by its action), never for another change of the
+        // application's.
+        ctx.governance
+            .on_change(Arc::new(move |db: Db, actions: Vec<String>| {
+                let armed = hook_armed.load(Ordering::SeqCst)
+                    && actions
+                        .iter()
+                        .any(|action| action == crate::governance::actions::SITE_KEY_RESET.name());
+                let touch = hook_touch.clone();
+                Box::pin(async move {
+                    if armed {
+                        db.execute(&touch).await?;
+                    }
+                    Ok(())
+                })
+            }));
+        if db.dialect() == Dialect::Sqlite {
+            armed.store(true, Ordering::SeqCst);
+            let lock = ctx.governance.lock().await.expect("the gate");
+            probe_record(&lock).await;
+            lock.release()
+                .await
+                .expect("a hook on SQLite waits for nothing");
+            return;
+        }
+        let mut holder = db.begin().await.expect("transaction");
+        holder.execute(&touch).await.expect("row locked");
+        armed.store(true, Ordering::SeqCst);
+        let started = std::time::Instant::now();
+        let lock = ctx.governance.lock().await.expect("the gate");
+        probe_record(&lock).await;
+        let released =
+            tokio::time::timeout(crate::governance::CHANGE_HOOK_LIMIT * 2, lock.release()).await;
+        let elapsed = started.elapsed();
+        armed.store(false, Ordering::SeqCst);
+        let waiters = lock_waiters(&db).await;
+        holder.rollback().await.expect("released");
+        let Ok(released) = released else {
+            panic!("T2: the change waited behind its hook past the hooks' bound");
+        };
+        assert!(released.is_err(), "T2: the change committed past its hook");
+        assert!(
+            elapsed < crate::governance::CHANGE_HOOK_LIMIT + Duration::from_secs(5),
+            "T2: {elapsed:?}"
+        );
+        assert_eq!(
+            waiters, 0,
+            "T2: the hook's statement still waits on the server"
+        );
+        // The gate is free, and the next change through it is not bounded.
+        let next = tokio::time::timeout(Duration::from_secs(5), async {
+            let lock = ctx.governance.lock().await.expect("the gate");
+            probe_record(&lock).await;
+            lock.release().await.expect("released");
+        })
+        .await;
+        assert!(next.is_ok(), "T2: the gate stayed held");
     }
 
     /// Twenty-fifth review R3: a follow-up waiting longer than [`STUCK_AFTER`] is listed; a

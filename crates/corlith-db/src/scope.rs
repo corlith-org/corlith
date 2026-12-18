@@ -103,6 +103,26 @@ impl Scope {
         }
     }
 
+    /// Bound, on the database server, each later lock wait of this transaction's statements by
+    /// `limit`, or (`None`) set it back to the server's default — as [`Tx::bound_lock_waits`]
+    /// does, on the transaction itself, never inside a savepoint (whose rollback could undo
+    /// it): refused while a savepoint is open.
+    pub async fn bound_lock_waits(&self, limit: Option<std::time::Duration>) -> Result<()> {
+        let mut guard = self.shared.enter().await?;
+        if !guard.state.live.is_empty() {
+            return Err(Error::internal(
+                "lock waits are bounded on the transaction itself, not inside a savepoint",
+            ));
+        }
+        guard
+            .state
+            .tx
+            .as_mut()
+            .ok_or_else(|| Error::storage(ENDED))?
+            .bound(limit)
+            .await
+    }
+
     /// A handle whose statements run in this transaction.
     pub fn db(&self) -> Db {
         self.db.clone()

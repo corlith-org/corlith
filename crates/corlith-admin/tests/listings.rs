@@ -925,7 +925,7 @@ async fn defining_listings_needs_the_restricted_permission(db: Db) {
     let audit = corlith_kernel::governance::audit_log(
         ctx,
         &corlith_kernel::governance::AuditQuery {
-            action: Some(listings::LISTING_UPDATE.to_owned()),
+            action: Some(listings::LISTING_UPDATE.name().to_owned()),
             limit: 10,
             ..corlith_kernel::governance::AuditQuery::default()
         },

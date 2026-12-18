@@ -1217,7 +1217,7 @@ async fn attack_a_new_alias_never_takes_another_items_redirect(db: Db) {
     let audit = corlith_kernel::governance::audit_log(
         ctx,
         &corlith_kernel::governance::AuditQuery {
-            action: Some(paths::ALIAS_UPDATE.to_owned()),
+            action: Some(paths::ALIAS_UPDATE.name().to_owned()),
             limit: 10,
             ..Default::default()
         },
@@ -1892,7 +1892,7 @@ async fn attack_an_ancestors_editor_erases_no_history(db: Db) {
     let audit = corlith_kernel::governance::audit_log(
         ctx,
         &corlith_kernel::governance::AuditQuery {
-            action: Some(paths::ALIAS_FOLLOW.to_owned()),
+            action: Some(paths::ALIAS_FOLLOW.name().to_owned()),
             limit: 100,
             ..Default::default()
         },
@@ -2500,18 +2500,12 @@ async fn audit_pages(client: &mut TestClient, query: &str) -> (Vec<Value>, u64) 
     }
 }
 
-/// Attack (twenty-sixth review S1): a reader of the audit log who administers neither addresses
-/// nor redirects (nor menus) learns no address from it — not a manual redirect's source, not an
-/// address the redirect cap pushed out, not a menu link's path — by any column, and cannot find
-/// a record by searching for one (no answer through the count or the paging either).
-#[corlith_db::test]
-async fn attack_an_auditor_finds_no_address_by_any_column_or_search(db: Db) {
-    let app = site(db).await;
-    let ctx = app.context();
+/// Record a manual redirect from an embargoed item's old address, an address the redirect cap
+/// pushes out of an item's history and a menu link to a path: one record of each family that
+/// carries addresses.
+async fn address_records(ctx: &AppContext) {
     topics(ctx).await;
     pattern(ctx, "content", "article", "{title}", "").await;
-    role(ctx, "auditor", &["admin.access", "audit.view"]).await;
-    user(ctx, "auditor", &["auditor"]).await;
     // A manual redirect from an embargoed item's old address.
     paths::save_redirect(
         ctx,
@@ -2554,6 +2548,19 @@ async fn attack_an_auditor_finds_no_address_by_any_column_or_search(db: Db) {
     )
     .await
     .expect("menu");
+}
+
+/// Attack (twenty-sixth review S1): a reader of the audit log who administers neither addresses
+/// nor redirects (nor menus) learns no address from it — not a manual redirect's source, not an
+/// address the redirect cap pushed out, not a menu link's path — by any column, and cannot find
+/// a record by searching for one (no answer through the count or the paging either).
+#[corlith_db::test]
+async fn attack_an_auditor_finds_no_address_by_any_column_or_search(db: Db) {
+    let app = site(db).await;
+    let ctx = app.context();
+    role(ctx, "auditor", &["admin.access", "audit.view"]).await;
+    user(ctx, "auditor", &["auditor"]).await;
+    address_records(ctx).await;
     let secrets = [
         "/acquisition-of-falcon-corp",
         "/falcon-merger-0",
@@ -2588,7 +2595,8 @@ async fn attack_an_auditor_finds_no_address_by_any_column_or_search(db: Db) {
         assert!(!listed.is_empty(), "the {family} records are still listed");
         for entry in listed {
             assert_eq!(entry["target"], json!(""), "S1: {entry}");
-            assert_eq!(entry["summary"], json!({ "redacted": true }), "S1: {entry}");
+            assert_eq!(entry["summary"], Value::Null, "S1: {entry}");
+            assert_eq!(entry["redacted"], json!(true), "T7: {entry}");
         }
     }
     for secret in secrets
@@ -2616,6 +2624,146 @@ async fn attack_an_auditor_finds_no_address_by_any_column_or_search(db: Db) {
                 assert_eq!(
                     total, 0,
                     "S1: a search for {secret} counted {family} records"
+                );
+            }
+        }
+    }
+}
+
+/// Write an audit record under `action`, an action no release classifies (as one written under a
+/// name since retired would be), straight into the table.
+async fn unclassified_record(db: &Db, action: &str, target: &str) {
+    use corlith_db::sea_query::Query;
+    db.execute(
+        &Query::insert()
+            .into_table(corlith_kernel::governance::AUDIT_TABLE)
+            .columns([
+                "id",
+                "at",
+                "source",
+                "actor_kind",
+                "actor_name",
+                "action",
+                "target_kind",
+                "target",
+                "summary",
+            ])
+            .values([
+                Uuid::now_v7().into(),
+                corlith_db::Timestamp::now().into(),
+                "system".into(),
+                "system".into(),
+                "system".into(),
+                action.into(),
+                "alias".into(),
+                target.into(),
+                json!({ "path": target }).into(),
+            ])
+            .expect("values")
+            .to_owned(),
+    )
+    .await
+    .expect("written");
+}
+
+/// Attack (twenty-seventh review T1 and its missing tests 1 and 2): what each reader of the
+/// audit log reads of each family that carries addresses, and of a record whose action no
+/// release classifies — for `audit.view` alone, with `paths.administer`, with
+/// `redirects.administer` and with `menus.administer`. A reader reads a record's target and
+/// summary, and finds it by searching for its target, exactly when the record's action admits
+/// the reader; otherwise the record is listed, marked redacted, with neither. An unclassified
+/// action is hidden from everyone but those who administer addresses: the rule fails closed.
+#[corlith_db::test]
+async fn attack_each_reader_reads_exactly_the_address_records_it_administers(db: Db) {
+    let app = site(db.clone()).await;
+    let ctx = app.context();
+    let readers: [(&str, &[&str]); 4] = [
+        ("auditor", &[]),
+        ("path_auditor", &["paths.administer"]),
+        ("redirect_auditor", &["redirects.administer"]),
+        ("menu_auditor", &["menus.administer"]),
+    ];
+    for (name, extra) in readers {
+        let mut permissions = vec!["admin.access", "audit.view"];
+        permissions.extend_from_slice(extra);
+        role(ctx, name, &permissions).await;
+        user(ctx, name, &[name]).await;
+    }
+    address_records(ctx).await;
+    unclassified_record(&db, "alias.legacy_move", "/legacy-falcon-path").await;
+    // Each family, a secret only its records carry (in their target, which the search looks
+    // into, or only in their summary, which it does not), and who reads it.
+    let families: [(&str, &str, bool, &[&str]); 4] = [
+        (
+            "redirect.",
+            "/acquisition-of-falcon-corp",
+            true,
+            &["path_auditor", "redirect_auditor"],
+        ),
+        (
+            "paths.",
+            "/falcon-merger-0",
+            false,
+            &["path_auditor", "redirect_auditor"],
+        ),
+        (
+            "menu.",
+            "/falcon-menu-link",
+            false,
+            &["path_auditor", "redirect_auditor", "menu_auditor"],
+        ),
+        ("alias.", "/legacy-falcon-path", true, &["path_auditor"]),
+    ];
+    for (reader, _) in readers {
+        let mut client = login(&app, reader).await;
+        let (everything, total) = audit_pages(&mut client, "action=").await;
+        assert_eq!(everything.len() as u64, total, "{reader}");
+        for (family, secret, in_target, admitted) in families {
+            let admitted = admitted.contains(&reader);
+            let records: Vec<&Value> = everything
+                .iter()
+                .filter(|entry| {
+                    entry["action"]
+                        .as_str()
+                        .is_some_and(|action| action.starts_with(family))
+                })
+                .collect();
+            assert!(!records.is_empty(), "{reader}: {family} records are listed");
+            for entry in &records {
+                assert_eq!(
+                    entry["redacted"],
+                    json!(!admitted),
+                    "T1: {reader} and {family}: {entry}"
+                );
+                if !admitted {
+                    assert_eq!(entry["target"], json!(""), "T1: {reader}: {entry}");
+                    assert_eq!(entry["summary"], Value::Null, "T1: {reader}: {entry}");
+                }
+            }
+            let shown = serde_json::to_string(&records).expect("json");
+            assert_eq!(
+                shown.contains(secret),
+                admitted,
+                "T1: {reader} reading {secret} of {family} records"
+            );
+            let (found, _) = audit_pages(&mut client, &format!("q={secret}")).await;
+            let found_family = found.iter().any(|entry| {
+                entry["action"]
+                    .as_str()
+                    .is_some_and(|action| action.starts_with(family))
+            });
+            assert_eq!(
+                found_family,
+                admitted && in_target,
+                "T1: {reader} searching for {secret} found {family} records: {found:?}"
+            );
+            // `alias.` is no family the page filters by.
+            if !admitted && family != "alias." {
+                let (_, total) =
+                    audit_pages(&mut client, &format!("action={family}&q={secret}")).await;
+                assert_eq!(
+                    total, 0,
+                    "T1: {reader} counted {family} records searching for {secret}"
                 );
             }
         }

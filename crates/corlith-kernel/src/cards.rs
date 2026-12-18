@@ -114,9 +114,10 @@ pub const CARDS_PUBLISH_OWN: &str = "cards.publish_own";
 /// See the people list and accounts (declared by the admin module).
 pub const USER_VIEW: &str = "user.view";
 /// The audit action of a settings change.
-pub const SETTINGS_UPDATE: &str = "card.settings.update";
+pub const SETTINGS_UPDATE: crate::governance::AuditAction =
+    crate::governance::actions::CARD_SETTINGS_UPDATE;
 /// The audit action of a change to someone else's card.
-pub const CARD_CHANGE: &str = "user.card";
+pub const CARD_CHANGE: crate::governance::AuditAction = crate::governance::actions::USER_CARD;
 /// Where card pages are.
 pub const PAGE_PREFIX: &str = "/cards";
 /// The table linking accounts to their cards.

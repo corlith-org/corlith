@@ -70,10 +70,14 @@ pub const PRESENT_EVENT: &str = "present";
 /// Entity event: the components of an entry form about to be offered (alter, tighten only).
 pub const PREPARE_FORM_EVENT: &str = "prepare_form";
 /// Audit actions.
-pub const PRESENTATION_UPDATE: &str = "display.presentation.update";
-pub const ENTRY_FORM_UPDATE: &str = "display.entry_form.update";
-pub const PRESENTATION_RESET: &str = "display.presentation.reset";
-pub const ENTRY_FORM_RESET: &str = "display.entry_form.reset";
+pub const PRESENTATION_UPDATE: crate::governance::AuditAction =
+    crate::governance::actions::PRESENTATION_UPDATE;
+pub const ENTRY_FORM_UPDATE: crate::governance::AuditAction =
+    crate::governance::actions::ENTRY_FORM_UPDATE;
+pub const PRESENTATION_RESET: crate::governance::AuditAction =
+    crate::governance::actions::PRESENTATION_RESET;
+pub const ENTRY_FORM_RESET: crate::governance::AuditAction =
+    crate::governance::actions::ENTRY_FORM_RESET;
 /// Most referenced items whose titles one render tree resolves (beyond: not shown).
 pub const MAX_REFERENCES: usize = 100;
 /// Most presentations and entry forms per subtype.
@@ -1111,7 +1115,7 @@ async fn write(
     actor: &Actor,
     name: String,
     value: Option<Value>,
-    action: &str,
+    action: crate::governance::AuditAction,
 ) -> Result<()> {
     let lock = ctx.governance.lock().await?;
     lock.require(actor, STRUCTURE_ADMINISTER).await?;

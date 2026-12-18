@@ -895,7 +895,7 @@ async fn overlays_are_saved_through_the_gate_and_audited(db: Db) {
     let records = audit_log(
         ctx,
         &AuditQuery {
-            action: Some(TRANSLATION_UPDATE.to_owned()),
+            action: Some(TRANSLATION_UPDATE.name().to_owned()),
             limit: 50,
             ..AuditQuery::default()
         },

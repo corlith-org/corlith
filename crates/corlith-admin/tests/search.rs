@@ -748,7 +748,7 @@ async fn choosing_what_is_searched_needs_the_restricted_permission(db: Db) {
         let records = corlith_kernel::governance::audit_log(
             ctx,
             &AuditQuery {
-                action: Some(action.to_owned()),
+                action: Some(action.name().to_owned()),
                 source: None,
                 search: None,
                 limit: 10,

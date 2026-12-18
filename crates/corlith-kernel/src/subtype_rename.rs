@@ -127,7 +127,7 @@ async fn rename_locked(
     drop(subtypes);
     lock.record(
         actor,
-        "subtype.rename",
+        crate::governance::actions::SUBTYPE_RENAME,
         crate::governance::Target::subtype(entity_type.as_str(), name.as_str()),
         serde_json::json!({ "to": renamed.name, "warnings": warnings, "documents": documents }),
     )

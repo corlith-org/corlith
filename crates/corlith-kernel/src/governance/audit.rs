@@ -31,8 +31,61 @@ use uuid::Uuid;
 use super::{Actor, ActorKind, GovernanceLock, Source, Target, truncate};
 use crate::context::AppContext;
 
+pub mod actions;
+
 /// The audit log table (kernel schema).
 pub const AUDIT_TABLE: &str = "authority_audit";
+
+/// An audit action: its name, stored with each record, and who may read its records' targets
+/// and summaries. Only the table in [`actions`] makes one, so nothing is recorded under an
+/// action that is not classified there (twenty-seventh review T1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AuditAction {
+    name: &'static str,
+    readers: Readers,
+}
+
+impl AuditAction {
+    /// The name stored with each record (`user.update`).
+    pub const fn name(&self) -> &'static str {
+        self.name
+    }
+
+    /// Who may read its records' targets and summaries.
+    pub const fn readers(&self) -> Readers {
+        self.readers
+    }
+}
+
+impl std::fmt::Display for AuditAction {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.name)
+    }
+}
+
+/// Who may read the target and summary of an audit action's records (see [`actions`]). Every
+/// reader of the log holds `audit.view`; who, when, where from and which action are shown to
+/// all of them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Readers {
+    /// Every holder of `audit.view`.
+    Auditors,
+    /// Holders of `audit.view` who also hold one of these permissions: the records may carry
+    /// addresses some visitors are kept from.
+    Addresses(&'static [&'static str]),
+}
+
+impl Readers {
+    /// Whether `principal` may read the records' targets and summaries.
+    fn admit(self, principal: &corlith_auth::Principal) -> bool {
+        match self {
+            Self::Auditors => true,
+            Self::Addresses(permissions) => permissions
+                .iter()
+                .any(|permission| principal.can(permission)),
+        }
+    }
+}
 
 /// The `prev_hash` of the first record of the chain.
 pub const GENESIS: &str = "0000000000000000000000000000000000000000000000000000000000000000";
@@ -52,6 +105,10 @@ pub struct AuditEntry {
     pub target_kind: String,
     pub target: String,
     pub summary: Value,
+    /// The target and summary are hidden from this reader ([`audit_log_for`]): `target` is
+    /// empty and `summary` is `null` because of who reads, not because of what was recorded
+    /// (twenty-seventh review T7).
+    pub redacted: bool,
     /// The client address of a request-path change, when known.
     pub ip: Option<String>,
     /// A digest of the session of a request-path change (never the session id).
@@ -179,10 +236,11 @@ impl GovernanceLock {
     pub(crate) async fn record(
         &self,
         actor: &Actor,
-        action: &str,
+        action: AuditAction,
         target: Target,
         summary: Value,
     ) -> Result<()> {
+        let action = action.name();
         let (actor_id, actor_name) = match &actor.kind {
             ActorKind::User(id) => (
                 Some(id.to_string()),
@@ -327,80 +385,71 @@ fn entry(row: AuditRow) -> AuditEntry {
         target_kind,
         target,
         summary: summary.0,
+        redacted: false,
         ip,
         session,
     }
 }
 
-/// The action families whose records may name addresses — a manual redirect's source in its
-/// target, evicted, pruned and changed paths in summaries, menu links' paths — some of them
-/// hidden from visitors (an embargoed item's old address), each with the permissions whose
-/// holders already read those addresses in their own pages (twenty-fifth review R8,
-/// twenty-sixth review S1).
-const ADDRESS_FAMILIES: [(&str, &[&str]); 3] = [
-    (
-        "paths.",
-        &[
-            crate::paths::PATHS_ADMINISTER,
-            crate::paths::REDIRECTS_ADMINISTER,
-        ],
-    ),
-    (
-        "redirect.",
-        &[
-            crate::paths::PATHS_ADMINISTER,
-            crate::paths::REDIRECTS_ADMINISTER,
-        ],
-    ),
-    (
-        "menu.",
-        &[
-            crate::paths::PATHS_ADMINISTER,
-            crate::paths::REDIRECTS_ADMINISTER,
-            crate::paths::MENUS_ADMINISTER,
-        ],
-    ),
-];
-
-/// The action families of [`ADDRESS_FAMILIES`] that `principal` may not read.
-fn hidden_families(principal: &corlith_auth::Principal) -> Vec<&'static str> {
-    ADDRESS_FAMILIES
-        .iter()
-        .filter(|(_, readers)| !readers.iter().any(|permission| principal.can(permission)))
-        .map(|(family, _)| *family)
-        .collect()
-}
-
 /// Read the audit log (see [`AuditQuery`]) whole, as stored: the operator's view (command line,
 /// tests). Every door that shows records to a person reads them with [`audit_log_for`].
 pub async fn audit_log(ctx: &AppContext, query: &AuditQuery) -> Result<AuditPage> {
-    read_log(ctx, query, &[]).await
+    read_log(ctx, query, &Searched::All).await
 }
 
 /// Read the audit log (see [`AuditQuery`]) as `reader` may see it — decided here, once, for
-/// every record and every column (twenty-sixth review S1). A record of an action family whose
-/// addresses the reader may not read ([`ADDRESS_FAMILIES`]) is listed with who, when, where
-/// from and what action, but with its target and summary hidden; and the search never matches
-/// such a record's target, so neither the records found nor their count nor the paging tell
-/// whether a hidden address was there.
+/// every record and every column, by the record's action as classified in [`actions`]
+/// (twenty-sixth review S1, twenty-seventh review T1). A record the reader may not read is
+/// listed with who, when, where from and what action, marked `redacted`, its target empty and
+/// its summary `null`; and the search never matches such a record's target, so neither the
+/// records found nor their count nor the paging tell whether a hidden address was there. A
+/// record of an action the table does not know is hidden from every reader without
+/// [`actions::UNCLASSIFIED_READERS`].
 pub async fn audit_log_for(
     ctx: &AppContext,
     reader: &corlith_auth::Principal,
     query: &AuditQuery,
 ) -> Result<AuditPage> {
-    let hidden = hidden_families(reader);
-    let mut page = read_log(ctx, query, &hidden).await?;
+    let searched = Searched::by(reader);
+    let mut page = read_log(ctx, query, &searched).await?;
     for entry in &mut page.entries {
-        if hidden.iter().any(|family| entry.action.starts_with(family)) {
+        if !actions::readers_of(&entry.action).admit(reader) {
             entry.target = String::new();
-            entry.summary = json!({ "redacted": true });
+            entry.summary = Value::Null;
+            entry.redacted = true;
         }
     }
     Ok(page)
 }
 
-/// Read the log; the search does not look into the target of `hidden` families' records.
-async fn read_log(ctx: &AppContext, query: &AuditQuery, hidden: &[&str]) -> Result<AuditPage> {
+/// Whose targets the search may look into.
+enum Searched {
+    /// Every record's.
+    All,
+    /// Every record's except those of these actions.
+    Except(Vec<&'static str>),
+    /// Only those of these actions (the reader may not read unknown actions' records).
+    Only(Vec<&'static str>),
+}
+
+impl Searched {
+    fn by(reader: &corlith_auth::Principal) -> Self {
+        let (readable, hidden): (Vec<&AuditAction>, Vec<&AuditAction>) = actions::ALL
+            .iter()
+            .partition(|action| action.readers.admit(reader));
+        let names = |list: Vec<&AuditAction>| list.into_iter().map(AuditAction::name).collect();
+        if !Readers::Addresses(actions::UNCLASSIFIED_READERS).admit(reader) {
+            Self::Only(names(readable))
+        } else if hidden.is_empty() {
+            Self::All
+        } else {
+            Self::Except(names(hidden))
+        }
+    }
+}
+
+/// Read the log; the search looks into the targets that `searched` admits only.
+async fn read_log(ctx: &AppContext, query: &AuditQuery, searched: &Searched) -> Result<AuditPage> {
     let db = &ctx.db;
     let mut conditions = Vec::new();
     if let Some(action) = query.action.as_deref().filter(|a| !a.is_empty()) {
@@ -419,8 +468,14 @@ async fn read_log(ctx: &AppContext, query: &AuditQuery, hidden: &[&str]) -> Resu
         .filter(|s| !s.is_empty())
     {
         let mut target = sql_contains(db, "target", search)?;
-        for family in hidden {
-            target = target.and(sql_starts_with(db, "action", family)?.not());
+        match searched {
+            Searched::All => {}
+            Searched::Except(hidden) => {
+                target = target.and(Expr::col("action").is_not_in(hidden.iter().copied()));
+            }
+            Searched::Only(readable) => {
+                target = target.and(Expr::col("action").is_in(readable.iter().copied()));
+            }
         }
         conditions.push(sql_contains(db, "actor_name", search)?.or(target));
     }

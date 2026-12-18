@@ -48,8 +48,10 @@ pub const API_TOKENS_OWN: &str = "api.tokens.own";
 /// Who may see and revoke every account's tokens (restricted).
 pub const API_TOKENS_ADMINISTER: &str = "api.tokens.administer";
 /// Audit actions.
-pub const TOKEN_CREATE: &str = "api.token.create";
-pub const TOKEN_REVOKE: &str = "api.token.revoke";
+pub const TOKEN_CREATE: crate::governance::AuditAction =
+    crate::governance::actions::API_TOKEN_CREATE;
+pub const TOKEN_REVOKE: crate::governance::AuditAction =
+    crate::governance::actions::API_TOKEN_REVOKE;
 
 /// Why a token is not made for another account.
 pub const OTHERS_ONLY_BY_ADMINS: &str =

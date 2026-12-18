@@ -252,7 +252,7 @@ async fn attack_a_leaked_password_cannot_enrol_after_the_role_is_marked(db: Db) 
         "{mails:?}"
     );
     assert_eq!(
-        audited(ctx, governance::two_step::ENROLMENT_CODE)
+        audited(ctx, governance::two_step::ENROLMENT_CODE.name())
             .await
             .len(),
         2
@@ -435,7 +435,7 @@ async fn wrong_second_steps_are_audited_told_and_capped(db: Db) {
         json!(corlith_auth::TWO_STEP_INVALID_CODE)
     );
     assert_eq!(
-        audited(ctx, governance::two_step::FAILED).await,
+        audited(ctx, governance::two_step::FAILED.name()).await,
         [json!({ "failures_today": 3 })],
         "F8: a wrong second step is not audited"
     );

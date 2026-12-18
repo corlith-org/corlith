@@ -1004,7 +1004,8 @@ async fn c6_a_publish_schedule_publishes_only_what_its_scheduler_decided(db: Db)
         audit
             .entries
             .iter()
-            .any(|entry| entry.action == schedule::SCHEDULE_CANCEL && entry.actor_id == admin_id),
+            .any(|entry| entry.action == schedule::SCHEDULE_CANCEL.name()
+                && entry.actor_id == admin_id),
         "the cancellation is audited as the account that unpublished"
     );
     make_due(ctx).await;

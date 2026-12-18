@@ -116,8 +116,8 @@ mod step_up_coverage;
 pub mod two_step;
 
 pub use audit::{
-    AUDIT_TABLE, AuditEntry, AuditPage, AuditQuery, ChainReport, audit_log, audit_log_for,
-    verify_audit_chain,
+    AUDIT_TABLE, AuditAction, AuditEntry, AuditPage, AuditQuery, ChainReport, Readers, actions,
+    audit_log, audit_log_for, verify_audit_chain,
 };
 pub use plugins::{
     Maintenance, PublisherKey, REVOKE_KEY_ADMIN_ONLY, maintain, publisher_keys, recover_version,
@@ -429,16 +429,17 @@ pub const MAIL_ADMINISTER: &str = "mail.administer";
 /// The permission that administers accounts (declared by `corlith-auth`).
 pub const USER_ADMINISTER: &str = "user.administer";
 /// Audit actions of mail administration (family `mail.`) and of a resent sign-up link.
-pub const MAIL_SUPPRESS: &str = "mail.suppress";
-pub const MAIL_UNSUPPRESS: &str = "mail.unsuppress";
-pub const MAIL_TEST: &str = "mail.test";
-pub const USER_RESEND_VERIFICATION: &str = "user.resend_verification";
+pub const MAIL_SUPPRESS: crate::governance::AuditAction = actions::MAIL_SUPPRESS;
+pub const MAIL_UNSUPPRESS: crate::governance::AuditAction = actions::MAIL_UNSUPPRESS;
+pub const MAIL_TEST: crate::governance::AuditAction = actions::MAIL_TEST;
+pub const USER_RESEND_VERIFICATION: crate::governance::AuditAction =
+    actions::USER_RESEND_VERIFICATION;
 
 /// Audit actions of the operations pages (the families of the audit page's filter).
-pub const JOB_RETRY: &str = "job.retry";
-pub const JOB_CANCEL: &str = "job.cancel";
-pub const JOB_PURGE: &str = "job.purge";
-pub const CACHE_CLEAR: &str = "cache.clear";
+pub const JOB_RETRY: crate::governance::AuditAction = actions::JOB_RETRY;
+pub const JOB_CANCEL: crate::governance::AuditAction = actions::JOB_CANCEL;
+pub const JOB_PURGE: crate::governance::AuditAction = actions::JOB_PURGE;
+pub const CACHE_CLEAR: crate::governance::AuditAction = actions::CACHE_CLEAR;
 
 /// Store the (validated) site settings under the gate's lock: the write moves the decision
 /// epoch and the cache entries built from the document are invalidated in the same
@@ -530,7 +531,7 @@ impl SiteKeyName {
 }
 
 /// Audit action of [`reset_site_key`].
-pub const SITE_KEY_RESET: &str = "site.key_reset";
+pub const SITE_KEY_RESET: crate::governance::AuditAction = actions::SITE_KEY_RESET;
 
 /// Replace site key `which` with a new random one, as the operator (the command line), and
 /// remove what the old key protected (it can no longer be read): every authenticator for the
@@ -616,7 +617,7 @@ async fn prepare_password(
 pub async fn run_job_action<T, F, Fut>(
     ctx: &AppContext,
     actor: &Actor,
-    action: &str,
+    action: AuditAction,
     target: &str,
     intent: Value,
     operation: F,
@@ -643,7 +644,7 @@ where
 pub async fn run_cache_action<T, F, Fut>(
     ctx: &AppContext,
     actor: &Actor,
-    action: &str,
+    action: AuditAction,
     target: &str,
     intent: Value,
     operation: F,
@@ -671,7 +672,7 @@ where
 pub async fn run_mail_action<T, F, Fut>(
     ctx: &AppContext,
     actor: &Actor,
-    action: &str,
+    action: AuditAction,
     target: &str,
     intent: Value,
     operation: F,
@@ -699,7 +700,7 @@ where
 pub async fn run_user_action<T, F, Fut>(
     ctx: &AppContext,
     actor: &Actor,
-    action: &str,
+    action: AuditAction,
     user: &User,
     intent: Value,
     operation: F,
@@ -735,7 +736,7 @@ where
 pub async fn run_account_action<T, F, Fut>(
     ctx: &AppContext,
     actor: &Actor,
-    action: &str,
+    action: AuditAction,
     account: Uuid,
     intent: Value,
     operation: F,
@@ -803,7 +804,7 @@ pub async fn run_media_action<T, F, Fut>(
     ctx: &AppContext,
     actor: &Actor,
     permission: &str,
-    action: &str,
+    action: AuditAction,
     target: &str,
     intent: Value,
     operation: F,
@@ -831,7 +832,7 @@ async fn run_action<T, F, Fut>(
     ctx: &AppContext,
     actor: &Actor,
     permission: &str,
-    action: &str,
+    action: AuditAction,
     target: Target,
     intent: Value,
     operation: F,
@@ -1370,11 +1371,14 @@ pub type Committed = Arc<dyn Fn() + Send + Sync>;
 /// kind of change is recorded with it — nothing is lost to a crash or a failure after the
 /// commit (twenty-third review P6). Registered by the kernel only ([`Governance::on_change`]
 /// is not public: no module or plugin adds one), before the gate is first used. It runs while
-/// the gate is held, so it must only write through the handle it is given; it is bounded by
-/// [`CHANGE_HOOK_LIMIT`], and failing or running out of time fails the change — which may be a
-/// revocation, so a callback only *records* what is to follow, with writes that cannot wait on
-/// or be refused by anything else (no quota, no shared row, no unique key: twenty-fourth review
-/// Q1); the work itself is carried out after the commit (the paths module's follow-ups).
+/// the gate is held, so it must only write through the handle it is given. Each of its lock
+/// waits is bounded by [`CHANGE_HOOK_LIMIT`] on the database server — a wait past it fails the
+/// statement with an ordinary error, the change is rolled back and nothing is left running
+/// (twenty-seventh review T2) — and failing fails the change, which may be a revocation; so a
+/// callback only *records* what is to follow, with writes that cannot wait on or be refused by
+/// anything else (no quota, no shared row, no unique key: twenty-fourth review Q1); the work
+/// itself is carried out after the commit (the paths module's follow-ups). Nothing bounds a
+/// statement that is slow without waiting for a lock: a callback is a few plain inserts.
 pub type Changed = Arc<
     dyn Fn(
             Db,
@@ -1384,7 +1388,7 @@ pub type Changed = Arc<
         + Sync,
 >;
 
-/// How long the [`Changed`] callbacks of one change may take together.
+/// How long each lock wait of the [`Changed`] callbacks may last, on the database server.
 pub const CHANGE_HOOK_LIMIT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// A [`Changed`] callback, shown in debug output by its presence only.
@@ -1413,6 +1417,8 @@ pub struct GovernanceLock {
     /// The audit actions recorded under this lock, for [`Changed`] callbacks.
     pub(crate) actions: std::sync::Mutex<Vec<String>>,
     cache: Option<corlith_cache::Cache>,
+    /// The bound on the transaction's lock waits it was taken with ([`Governance::lock_within`]).
+    limit: Option<Duration>,
     _local: tokio::sync::OwnedMutexGuard<()>,
 }
 
@@ -1446,6 +1452,7 @@ impl GovernanceLock {
             changed,
             actions,
             cache,
+            limit,
             _local,
             ..
         } = self;
@@ -1453,21 +1460,20 @@ impl GovernanceLock {
         let actions = actions
             .into_inner()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        // Everything before the commit, rolled back explicitly when it fails or runs out of
-        // time (twenty-sixth review S2): never left to whenever the connection is next used.
+        // Everything before the commit, rolled back explicitly when it fails (twenty-sixth
+        // review S2): never left to whenever the connection is next used. Nothing here is
+        // cancelled by a timer: a statement cancelled while it waits would keep waiting on the
+        // server, and the rollback after it with it (twenty-seventh review T2).
         let prepared = Box::pin(async {
-            if !actions.is_empty() {
-                let follow = async {
-                    for ChangeHook(hook) in &changed {
-                        hook(scope.db(), actions.clone()).await?;
-                    }
-                    Ok::<_, Error>(())
-                };
-                tokio::time::timeout(CHANGE_HOOK_LIMIT, follow)
-                    .await
-                    .map_err(|_| {
-                        Error::internal("what follows an authority change took too long")
-                    })??;
+            if !actions.is_empty() && !changed.is_empty() {
+                // The callbacks' lock waits bounded on the server, then the transaction's own
+                // bound (none, or the one it was taken with) restored for what follows.
+                let bound = limit.map_or(CHANGE_HOOK_LIMIT, |own| own.min(CHANGE_HOOK_LIMIT));
+                scope.bound_lock_waits(Some(bound)).await?;
+                for ChangeHook(hook) in &changed {
+                    hook(scope.db(), actions.clone()).await?;
+                }
+                scope.bound_lock_waits(limit).await?;
             }
             if !authority {
                 return Ok(());
@@ -1558,7 +1564,7 @@ impl GovernanceLock {
             if !moved.is_empty() {
                 self.record(
                     actor,
-                    "role.grants.move",
+                    actions::ROLE_GRANTS_MOVE,
                     Target::role(role),
                     json!({ "moved": moved, "reason": reason }),
                 )
@@ -1586,7 +1592,7 @@ impl GovernanceLock {
             if !revoked.is_empty() {
                 self.record(
                     actor,
-                    "role.grants.retire",
+                    actions::ROLE_GRANTS_RETIRE,
                     Target::role(role),
                     json!({ "revoked": revoked, "reason": reason }),
                 )
@@ -1627,7 +1633,7 @@ impl RecordLock {
     pub(crate) async fn record(
         &self,
         actor: &Actor,
-        action: &str,
+        action: AuditAction,
         target: Target,
         summary: Value,
     ) -> Result<()> {
@@ -1788,6 +1794,7 @@ impl Governance {
                 .clone(),
             actions: std::sync::Mutex::default(),
             cache: self.cache.get().cloned(),
+            limit,
             _local: local,
         })
     }
@@ -2288,7 +2295,7 @@ pub async fn create_user(ctx: &AppContext, actor: &Actor, change: UserChange) ->
         .await?;
     g.record(
         actor,
-        "user.create",
+        actions::USER_CREATE,
         Target::user(&user),
         json!({ "after": account_summary(&user, &change.roles) }),
     )
@@ -2421,7 +2428,7 @@ pub async fn update_user(
     }
     g.record(
         actor,
-        "user.update",
+        actions::USER_UPDATE,
         Target::user(&user),
         json!({
             "before": account_summary(&target, &current_roles),
@@ -2481,7 +2488,7 @@ pub async fn set_user_status(
         .await?;
     g.record(
         actor,
-        "user.status",
+        actions::USER_STATUS,
         Target::user(&user),
         json!({ "before": target.status, "after": user.status }),
     )
@@ -2533,7 +2540,7 @@ pub async fn set_password(ctx: &AppContext, actor: &Actor, id: Uuid, password: &
     }
     g.record(
         actor,
-        "user.password",
+        actions::USER_PASSWORD,
         Target::user(&target),
         json!({ "password_changed": true }),
     )
@@ -2570,7 +2577,7 @@ pub async fn delete_user(ctx: &AppContext, actor: &Actor, id: Uuid) -> Result<Us
     let card = crate::cards::unlink(&g.db(), target.id).await?;
     g.record(
         actor,
-        "user.delete",
+        actions::USER_DELETE,
         Target::user(&target),
         json!({ "before": account_summary(&target, &roles) }),
     )
@@ -2690,7 +2697,7 @@ async fn apply_grants(
             .await?;
         g.record(
             actor,
-            "role.grants",
+            actions::ROLE_GRANTS,
             Target::role(&role),
             json!({
                 "granted": wanted.difference(&current).collect::<Vec<_>>(),
@@ -2806,7 +2813,7 @@ pub(crate) async fn revoke_forbidden_locked(
         if !from_role.is_empty() {
             g.record(
                 actor,
-                "role.grants.forbidden",
+                actions::ROLE_GRANTS_FORBIDDEN,
                 Target::role(role),
                 json!({ "revoked": from_role }),
             )
@@ -2828,7 +2835,7 @@ async fn create_role_locked(g: &GovernanceLock, actor: &Actor, new: NewRole) -> 
     let role = g.roles.create(&g.witness(), new).await?;
     g.record(
         actor,
-        "role.create",
+        actions::ROLE_CREATE,
         Target::role(&role.name),
         json!({ "after": role }),
     )
@@ -2939,7 +2946,7 @@ pub async fn update_role_with(
     let updated = g.roles.update(&g.witness(), name, update).await?;
     g.record(
         actor,
-        "role.update",
+        actions::ROLE_UPDATE,
         Target::role(name),
         json!({ "before": role, "after": updated }),
     )
@@ -3006,7 +3013,7 @@ pub async fn delete_role(
     g.roles.delete(&g.witness(), name).await?;
     g.record(
         actor,
-        "role.delete",
+        actions::ROLE_DELETE,
         Target::role(name),
         json!({ "before": role, "grants": grants }),
     )
@@ -3076,12 +3083,12 @@ async fn record_request(
 ) -> Result<()> {
     use corlith_auth::{RequestEffect, TokenPurpose};
     let (user_id, action) = match effect {
-        RequestEffect::SignedUp { user_id } => (user_id, "user.sign_up"),
+        RequestEffect::SignedUp { user_id } => (user_id, actions::USER_SIGN_UP),
         RequestEffect::LinkIssued {
             user_id,
             purpose: TokenPurpose::VerifyEmail,
-        } => (user_id, "user.verification_link"),
-        RequestEffect::LinkIssued { user_id, .. } => (user_id, "user.reset_link"),
+        } => (user_id, actions::USER_VERIFICATION_LINK),
+        RequestEffect::LinkIssued { user_id, .. } => (user_id, actions::USER_RESET_LINK),
         _ => return Ok(()),
     };
     let hour = chrono::Utc::now().timestamp().div_euclid(3600);
@@ -3090,7 +3097,7 @@ async fn record_request(
         .self_service
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .count(action, user.id, user.is_active(), hour);
+        .count(action.name(), user.id, user.is_active(), hour);
     if let Some(earlier) = earlier {
         record_uncounted(lock, earlier).await?;
     }
@@ -3138,7 +3145,7 @@ async fn record_uncounted(
         .unwrap_or_default();
     lock.record(
         &Actor::system(),
-        "user.self_service_summary",
+        actions::USER_SELF_SERVICE_SUMMARY,
         Target::config("accounts"),
         json!({
             "since": since,
@@ -3159,7 +3166,7 @@ async fn record_pruned(lock: &GovernanceLock, pruned: u64) -> Result<()> {
     }
     lock.record(
         &Actor::system(),
-        "user.sign_ups_pruned",
+        actions::USER_SIGN_UPS_PRUNED,
         Target::config("accounts"),
         json!({ "deleted": pruned }),
     )
@@ -3192,7 +3199,7 @@ pub async fn verify_email(
         .await?;
     lock.record(
         &actor,
-        "user.verify_email",
+        actions::USER_VERIFY_EMAIL,
         Target::user(&user),
         json!({ "status": user.status }),
     )
@@ -3218,7 +3225,7 @@ pub async fn reset_password(
         .await?;
     lock.record(
         &actor,
-        "user.password_reset",
+        actions::USER_PASSWORD_RESET,
         Target::user(&user),
         json!({ "password_changed": true }),
     )
@@ -3398,7 +3405,7 @@ pub async fn import_config(
     if !summary.is_empty() {
         lock.record(
             actor,
-            "config.import",
+            actions::CONFIG_IMPORT,
             Target::config("configuration"),
             json!({
                 "created": summary.created,

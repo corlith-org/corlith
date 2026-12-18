@@ -78,10 +78,14 @@ use corlith_db::Db;
 use corlith_entity::{Entity, EntityHook, EntityService};
 
 /// Audit actions.
-pub const SCHEDULE_SET: &str = "content.schedule.set";
-pub const SCHEDULE_CANCEL: &str = "content.schedule.cancel";
-pub const SCHEDULE_RUN: &str = "content.schedule.run";
-pub const SCHEDULE_SKIP: &str = "content.schedule.skip";
+pub const SCHEDULE_SET: crate::governance::AuditAction =
+    crate::governance::actions::CONTENT_SCHEDULE_SET;
+pub const SCHEDULE_CANCEL: crate::governance::AuditAction =
+    crate::governance::actions::CONTENT_SCHEDULE_CANCEL;
+pub const SCHEDULE_RUN: crate::governance::AuditAction =
+    crate::governance::actions::CONTENT_SCHEDULE_RUN;
+pub const SCHEDULE_SKIP: crate::governance::AuditAction =
+    crate::governance::actions::CONTENT_SCHEDULE_SKIP;
 
 /// How long a claimed schedule is held before another run may take it over (a crash).
 pub const CLAIM_SECS: i64 = 300;
@@ -202,7 +206,7 @@ fn from_row(row: Row) -> Option<Scheduled> {
 async fn record(
     ctx: &AppContext,
     actor: &Actor,
-    action: &str,
+    action: crate::governance::AuditAction,
     item: Uuid,
     summary: serde_json::Value,
 ) -> Result<()> {
@@ -212,7 +216,7 @@ async fn record(
 async fn record_with(
     governance: &Governance,
     actor: &Actor,
-    action: &str,
+    action: crate::governance::AuditAction,
     item: Uuid,
     summary: serde_json::Value,
 ) -> Result<()> {

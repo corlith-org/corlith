@@ -40,7 +40,8 @@ use crate::governance::{Actor, Target as AuditTarget};
 /// confirmations is part of what keeps people safe).
 pub const INTERFACE_OVERRIDE: &str = "interface.override";
 /// The audit action of a change of overrides.
-pub const OVERRIDES_UPDATE: &str = "interface.overrides.update";
+pub const OVERRIDES_UPDATE: crate::governance::AuditAction =
+    crate::governance::actions::INTERFACE_OVERRIDES_UPDATE;
 /// The configuration documents of overrides: `interface.overrides.<language key>`.
 pub const OVERRIDES_PREFIX: &str = "interface.overrides.";
 /// Where the browser's catalogues are served.

@@ -416,7 +416,7 @@ async fn attack_a_recovery_code_works_once(db: Db) {
     let flash = flash_after(&mut client, &done).await;
     assert!(flash.iter().any(|m| m.contains("9 left")), "{flash:?}");
     assert_eq!(
-        audited(ctx, governance::two_step::RECOVERY_CODE_USED).await,
+        audited(ctx, governance::two_step::RECOVERY_CODE_USED.name()).await,
         [json!({ "left": 9 })]
     );
 
@@ -976,7 +976,7 @@ async fn role_requirements_follow_the_role_rules(db: Db) {
         .clone();
     assert_eq!(editor["two_step_required"], json!(true));
     assert_eq!(
-        audited(ctx, governance::two_step::ROLE_REQUIREMENT)
+        audited(ctx, governance::two_step::ROLE_REQUIREMENT.name())
             .await
             .len(),
         1
@@ -1123,7 +1123,7 @@ async fn resets_need_the_restricted_permission_the_takeover_rule_and_the_passwor
     let records = audit_log(
         ctx,
         &AuditQuery {
-            action: Some(governance::two_step::RESET.to_owned()),
+            action: Some(governance::two_step::RESET.name().to_owned()),
             limit: 5,
             ..AuditQuery::default()
         },

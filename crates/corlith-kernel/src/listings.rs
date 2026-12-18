@@ -69,8 +69,10 @@ pub const LISTINGS_MODULE: &str = "listings";
 /// Define, change and delete listings (restricted).
 pub const LISTINGS_ADMINISTER: &str = "listings.administer";
 /// Audit actions.
-pub const LISTING_UPDATE: &str = "listing.update";
-pub const LISTING_DELETE: &str = "listing.delete";
+pub const LISTING_UPDATE: crate::governance::AuditAction =
+    crate::governance::actions::LISTING_UPDATE;
+pub const LISTING_DELETE: crate::governance::AuditAction =
+    crate::governance::actions::LISTING_DELETE;
 /// The entity types listings may cover: those whose items have public pages.
 pub const LISTED_TYPES: [&str; 2] = [crate::CONTENT, crate::terms::TERM];
 /// Most database rows one request checks one by one while access hooks decide

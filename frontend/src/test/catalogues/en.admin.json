@@ -280,6 +280,8 @@
       },
       ","
     ],
+    "admin-audit-hidden": "Hidden",
+    "admin-audit-hidden-detail": "Hidden from you: it may name addresses you do not administer.",
     "admin-audit-intact": "The audit log is intact",
     "admin-audit-made-from": "Made from",
     "admin-audit-no-match": "No recorded change matches these filters.",

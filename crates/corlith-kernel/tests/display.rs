@@ -693,7 +693,7 @@ async fn display_changes_go_through_the_gate_and_are_audited(db: Db) {
         let page = audit_log(
             ctx,
             &AuditQuery {
-                action: Some(action.to_owned()),
+                action: Some(action.name().to_owned()),
                 limit: 10,
                 ..AuditQuery::default()
             },

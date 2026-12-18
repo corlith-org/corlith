@@ -90,7 +90,7 @@ async fn the_operator_resets_a_locked_out_accounts_second_step(db: Db) {
     let records = audit_log(
         ctx,
         &AuditQuery {
-            action: Some(governance::two_step::RESET.to_owned()),
+            action: Some(governance::two_step::RESET.name().to_owned()),
             limit: 5,
             ..AuditQuery::default()
         },

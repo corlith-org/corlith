@@ -540,7 +540,7 @@ async fn moves_need_their_permission_their_stage_and_their_note(db: Db) {
         audit
             .entries
             .iter()
-            .any(|record| record.action == stages::ITEM_MOVE
+            .any(|record| record.action == stages::ITEM_MOVE.name()
                 && record.summary["move"] == json!("retire")),
         "the move is audited"
     );

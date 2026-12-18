@@ -16,6 +16,7 @@ const entry: AuditEntry = {
   target_kind: "user",
   target: "bob (u2)",
   summary: { before: { email: "bob@example.com" }, after: { email: "robert@example.com" } },
+  redacted: false,
   seq: 7,
   ip: "203.0.113.9",
   session: "0123456789abcdef",
@@ -60,6 +61,24 @@ describe("Admin/Audit/Index", () => {
     await userEvent.click(screen.getByText("Show"));
     expect(screen.getByText(/robert@example\.com/)).toBeInTheDocument();
     expect(screen.queryByRole("link", { name: "Reset" })).not.toBeInTheDocument();
+  });
+
+  it("marks a record hidden from the reader, unlike one recorded without a target", () => {
+    const hidden: AuditEntry = {
+      ...entry,
+      id: "a2",
+      action: "redirect.create",
+      target_kind: "redirect",
+      target: "",
+      summary: null,
+      redacted: true,
+    };
+    const untargeted: AuditEntry = { ...entry, id: "a3", action: "config.import", target: "", redacted: false };
+    renderPage(AuditIndex, props({ entries: { items: [hidden, untargeted], total: 2, limit: 50, offset: 0 } }));
+    expect(screen.getByText("Hidden")).toBeInTheDocument();
+    expect(screen.getByText("Hidden from you: it may name addresses you do not administer.")).toBeInTheDocument();
+    // The record recorded without a target still offers its details; the hidden one does not.
+    expect(screen.getAllByText("Show")).toHaveLength(1);
   });
 
   it("filters by change, source and text, and resets", async () => {

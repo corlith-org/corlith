@@ -978,8 +978,10 @@ export interface AuditEntry {
   action: string;
   target_kind: string;
   target: string;
-  /** Before/after summary of the change. */
+  /** Before/after summary of the change (`null` when `redacted`). */
   summary: unknown;
+  /** The target and summary are hidden from this reader (they may name addresses it may not read). */
+  redacted: boolean;
   /** Position in the hash chain (`null`: written before the chain existed). */
   seq: number | null;
   /** Client address of a request-path change, when known. */

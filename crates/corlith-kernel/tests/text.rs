@@ -224,7 +224,7 @@ async fn built_in_formats_are_installed_with_their_permissions_and_grants(db: Db
     let installed = audit_log(
         ctx,
         &AuditQuery {
-            action: Some(text::FORMAT_INSTALL.to_owned()),
+            action: Some(text::FORMAT_INSTALL.name().to_owned()),
             limit: 10,
             ..AuditQuery::default()
         },
@@ -786,7 +786,7 @@ async fn format_changes_go_through_the_gate_and_widening_needs_full_authority(db
     let entries = audit_log(
         ctx,
         &AuditQuery {
-            action: Some(FORMAT_UPDATE.to_owned()),
+            action: Some(FORMAT_UPDATE.name().to_owned()),
             limit: 10,
             ..AuditQuery::default()
         },

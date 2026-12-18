@@ -930,21 +930,31 @@ impl EntityAccess {
     /// authority gate (`actor` needs `structure.administer` or full authority), audited as
     /// `subtype.create` in the subtype's own transaction.
     pub async fn create_subtype(&self, actor: &Actor, subtype: Subtype) -> Result<Subtype> {
-        self.change_subtype(actor, "subtype.create", subtype, None)
-            .await
+        self.change_subtype(
+            actor,
+            crate::governance::actions::SUBTYPE_CREATE,
+            subtype,
+            None,
+        )
+        .await
     }
 
     /// Replace a subtype's label, description and fields (permission titles follow the
     /// label), as [`create_subtype`](Self::create_subtype): `subtype.update`.
     pub async fn update_subtype(&self, actor: &Actor, subtype: Subtype) -> Result<Subtype> {
-        self.change_subtype(actor, "subtype.update", subtype, Some(()))
-            .await
+        self.change_subtype(
+            actor,
+            crate::governance::actions::SUBTYPE_UPDATE,
+            subtype,
+            Some(()),
+        )
+        .await
     }
 
     async fn change_subtype(
         &self,
         actor: &Actor,
-        action: &str,
+        action: crate::governance::AuditAction,
         subtype: Subtype,
         update: Option<()>,
     ) -> Result<Subtype> {
@@ -1086,7 +1096,7 @@ impl EntityAccess {
             .await?;
             Box::pin(lock.record(
                 actor,
-                "subtype.delete",
+                crate::governance::actions::SUBTYPE_DELETE,
                 AuditTarget::subtype(entity_type.as_str(), name.as_str()),
                 json!({ "before": before, "warnings": warnings }),
             ))

@@ -46,7 +46,7 @@ async fn finish(
     mut tx: corlith_db::Tx,
     tags: &[&str],
     actor: &Actor,
-    action: &str,
+    action: crate::governance::AuditAction,
     target: Target,
     summary: Value,
 ) -> Result<()> {
@@ -313,7 +313,7 @@ async fn write_documents(
     actor: &Actor,
     permission: &str,
     documents: Vec<(String, Option<Value>)>,
-    action: &str,
+    action: crate::governance::AuditAction,
     target: Target,
     summary: Value,
 ) -> Result<()> {

@@ -37,7 +37,8 @@ pub const PERMISSION_START: &str = "language.";
 /// …and ends with this.
 pub const PERMISSION_END: &str = ".translate_configuration";
 /// The audit action of a change of an overlay.
-pub const TRANSLATION_UPDATE: &str = "config.translation.update";
+pub const TRANSLATION_UPDATE: crate::governance::AuditAction =
+    crate::governance::actions::CONFIG_TRANSLATION_UPDATE;
 
 /// Who may translate configuration into `code`: `language.<key>.translate_configuration`.
 pub fn permission(code: &str) -> String {

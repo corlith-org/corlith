@@ -49,7 +49,8 @@ pub const LANGUAGES_ADMINISTER: &str = "languages.administer";
 /// Who may choose the admin's language for their own account (granted to `authenticated`).
 pub const LANGUAGES_CHOOSE: &str = "languages.choose";
 /// The audit action of a change of the languages.
-pub const SETTINGS_UPDATE: &str = "language.settings.update";
+pub const SETTINGS_UPDATE: crate::governance::AuditAction =
+    crate::governance::actions::LANGUAGE_SETTINGS_UPDATE;
 /// The first segment of the per-language translate permissions (`language.<key>.translate`).
 pub const PERMISSION_PREFIX: &str = "language";
 /// The provider of the per-language translate permissions (re-declared from the settings).

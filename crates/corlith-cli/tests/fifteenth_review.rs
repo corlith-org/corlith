@@ -74,7 +74,10 @@ async fn the_operator_issues_an_enrolment_code_and_replaces_an_unreadable_key(db
         .unwrap_or_else(|| panic!("no code in {out}"));
     assert!(out.contains("Enrolment code of alice"), "{out}");
     assert_eq!(code.len(), 19);
-    assert_eq!(audited(ctx, governance::two_step::ENROLMENT_CODE).await, 1);
+    assert_eq!(
+        audited(ctx, governance::two_step::ENROLMENT_CODE.name()).await,
+        1
+    );
     let (result, _) = exec(&env, &["user", "two-step-enrolment-code", "nobody"]).await;
     assert!(matches!(result, Err(Error::NotFound(_))));
 
@@ -98,5 +101,5 @@ async fn the_operator_issues_an_enrolment_code_and_replaces_an_unreadable_key(db
     governance::two_step::two_step_key(ctx)
         .await
         .expect("readable again");
-    assert_eq!(audited(ctx, governance::SITE_KEY_RESET).await, 1);
+    assert_eq!(audited(ctx, governance::SITE_KEY_RESET.name()).await, 1);
 }

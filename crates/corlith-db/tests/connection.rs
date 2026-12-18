@@ -397,3 +397,107 @@ async fn t11_sqlite_files_are_owner_only() {
     assert_eq!(mode & 0o077, 0, "narrowed on open");
     db.close().await;
 }
+
+/// The lock-wait bound of the connection's session as the server reports it (`None` on SQLite,
+/// which has none).
+async fn lock_wait_setting(db: &Db) -> Option<String> {
+    let sql = match db.dialect() {
+        Dialect::Postgres => "current_setting('lock_timeout')",
+        Dialect::MySql => "CAST(@@SESSION.innodb_lock_wait_timeout AS CHAR)",
+        Dialect::Sqlite => return None,
+    };
+    let (value,): (String,) = db
+        .fetch_one(
+            &Query::select()
+                .expr(
+                    corlith_db::frag(
+                        db.dialect(),
+                        sql,
+                        std::iter::empty::<corlith_db::sea_query::Value>(),
+                    )
+                    .expect("sql"),
+                )
+                .to_owned(),
+        )
+        .await
+        .expect("read");
+    Some(value)
+}
+
+/// [`lock_wait_setting`] inside `tx`.
+async fn lock_wait_in(tx: &mut corlith_db::Tx) -> String {
+    let sql = match tx.dialect() {
+        Dialect::Postgres => "current_setting('lock_timeout')",
+        _ => "CAST(@@SESSION.innodb_lock_wait_timeout AS CHAR)",
+    };
+    let (value,): (String,) = tx
+        .fetch_one(
+            &Query::select()
+                .expr(
+                    corlith_db::frag(
+                        tx.dialect(),
+                        sql,
+                        std::iter::empty::<corlith_db::sea_query::Value>(),
+                    )
+                    .expect("sql"),
+                )
+                .to_owned(),
+        )
+        .await
+        .expect("read");
+    value
+}
+
+/// Twenty-seventh review, S2 containment and T3: a transaction's bound on its lock waits does
+/// not outlive it on the pooled connection — whether it commits, rolls back or is dropped half
+/// way (a cancelled task) — on PostgreSQL (`SET LOCAL`) and MySQL/MariaDB (the session's value,
+/// set back as the pool hands the connection out). The pool holds one connection, so each next
+/// use is the same connection. A scope bounded the way the gate is (`Scope::begin_within`)
+/// leaves nothing either.
+#[tokio::test]
+async fn a_bound_on_lock_waits_ends_with_its_transaction() {
+    let url = corlith_db::testing::test_database_url().expect("a test database URL");
+    if url.starts_with("sqlite") {
+        return; // No lock-wait setting: a writer waits up to the busy timeout.
+    }
+    let db = Db::connect(&DatabaseSettings {
+        url,
+        max_connections: 1,
+        ..DatabaseSettings::default()
+    })
+    .await
+    .expect("connects");
+    let default = lock_wait_setting(&db).await.expect("a setting");
+    let bound = Duration::from_millis(3000);
+    for ending in ["commit", "rollback", "drop"] {
+        let mut tx = db.begin().await.expect("transaction");
+        tx.bound_lock_waits(bound).await.expect("bounded");
+        assert_ne!(lock_wait_in(&mut tx).await, default, "{ending}: bounded");
+        match ending {
+            "commit" => tx.commit().await.expect("committed"),
+            "rollback" => tx.rollback().await.expect("rolled back"),
+            _ => drop(tx),
+        }
+        assert_eq!(
+            lock_wait_setting(&db).await.expect("a setting"),
+            default,
+            "the bound outlived a transaction ended by {ending}"
+        );
+    }
+    for commit in [true, false] {
+        let scope = corlith_db::Scope::begin_within(&db, Some(bound))
+            .await
+            .expect("scope");
+        if commit {
+            scope.commit().await.expect("committed");
+        } else {
+            drop(scope);
+        }
+        assert_eq!(
+            lock_wait_setting(&db).await.expect("a setting"),
+            default,
+            "the bound outlived a scope (committed: {commit})"
+        );
+    }
+    db.close().await;
+}

@@ -70,7 +70,7 @@ async fn search_status_and_rebuild_run_from_the_command_line(db: Db) {
     let audited = corlith_kernel::governance::audit_log(
         ctx,
         &AuditQuery {
-            action: Some(corlith_kernel::search::REBUILD.to_owned()),
+            action: Some(corlith_kernel::search::REBUILD.name().to_owned()),
             source: None,
             search: None,
             limit: 5,

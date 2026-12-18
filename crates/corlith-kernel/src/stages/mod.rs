@@ -53,9 +53,10 @@ pub const MOVE_PROVIDER: &str = "stage_moves";
 /// The entity type stage sets cover.
 pub const STAGED_TYPE: &str = crate::CONTENT;
 /// Audit actions.
-pub const SET_UPDATE: &str = "stage_set.update";
-pub const SET_DELETE: &str = "stage_set.delete";
-pub const ITEM_MOVE: &str = "content.stage.move";
+pub const SET_UPDATE: crate::governance::AuditAction = crate::governance::actions::STAGE_SET_UPDATE;
+pub const SET_DELETE: crate::governance::AuditAction = crate::governance::actions::STAGE_SET_DELETE;
+pub const ITEM_MOVE: crate::governance::AuditAction =
+    crate::governance::actions::CONTENT_STAGE_MOVE;
 
 /// Bounds of a stage set.
 pub const MAX_SETS: usize = 50;

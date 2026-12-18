@@ -71,8 +71,9 @@ pub const SEARCH_MODULE: &str = "search";
 /// Choose what is searched (restricted).
 pub const SEARCH_ADMINISTER: &str = "search.administer";
 /// Audit actions.
-pub const SETTINGS_UPDATE: &str = "search.settings.update";
-pub const REBUILD: &str = "search.rebuild";
+pub const SETTINGS_UPDATE: crate::governance::AuditAction =
+    crate::governance::actions::SEARCH_SETTINGS_UPDATE;
+pub const REBUILD: crate::governance::AuditAction = crate::governance::actions::SEARCH_REBUILD;
 /// Most rows one search examines, every searched type together (newest changes first): each
 /// is one view decision, which may run access hooks (sixteenth review G7).
 pub const MAX_SCANNED: usize = 300;
@@ -791,7 +792,7 @@ async fn queue_rebuild(ctx: &AppContext) -> Result<()> {
         .clone();
     ctx.jobs
         .jobs()
-        .enqueue(NewJob::new(&producer, &Rebuild::default())?.unique_key(REBUILD))
+        .enqueue(NewJob::new(&producer, &Rebuild::default())?.unique_key(REBUILD.name()))
         .await?;
     set_progress(
         ctx,

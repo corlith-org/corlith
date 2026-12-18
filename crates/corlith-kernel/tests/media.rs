@@ -1005,7 +1005,7 @@ async fn files_in_use_are_kept_and_every_change_is_audited(db: Db) {
         .expect("audit")
         .entries
     };
-    let uploads = records(UPLOAD_ACTION).await;
+    let uploads = records(UPLOAD_ACTION.name()).await;
     let phases: Vec<&str> = uploads
         .iter()
         .filter_map(|entry| entry.summary["phase"].as_str())
@@ -1020,7 +1020,7 @@ async fn files_in_use_are_kept_and_every_change_is_audited(db: Db) {
             .any(|entry| entry.summary["file"] == json!(cover.id)
                 && entry.summary["sha256"] == json!(cover.sha256))
     );
-    let deletes = records(DELETE_ACTION).await;
+    let deletes = records(DELETE_ACTION.name()).await;
     assert!(
         deletes
             .iter()

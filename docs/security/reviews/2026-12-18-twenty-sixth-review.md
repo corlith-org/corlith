@@ -188,3 +188,11 @@ Written by the fix pass, not by the reviewer: **written, awaiting independent ve
 | Tests | Rewritten | `two_carry_outs_at_once_audit_each_eviction_once` → `two_instances_carrying_out_at_once_audit_each_eviction_once` (two applications, three rows). Mutation: the rows read before the gate is taken instead of under it → fails on all four backends. The R5 test → the S2 test above. The R8 test → extended with the target (S1). | |
 
 **Runs.** `cargo fmt --all --check` and `cargo clippy --workspace --all-targets --all-features -- -D warnings` clean; the tests of db, paths, http, entity, jobs, plugin, kernel, admin, api and cli, one full run per backend after the last change: PostgreSQL, MySQL, MariaDB and SQLite each 1,927 passed, 0 failed, 4 ignored. Not run: Playwright, fuzz targets, workflows, the other crates' tests (not touched).
+
+**Corrections from the twenty-seventh review** (added by its fix pass; the rows above are left as written):
+
+- **S1** held only for the three families it named, by a deny-list of action prefixes decided at read time: a record under any other action was shown whole (twenty-seventh review T1). Its test covered an `audit.view`-only reader and no partial reader.
+- **S2** "the gate's commit … rolls back explicitly when they fail or run out of time": the change hooks were still cancelled by a timer mid-statement, and the rollback then waited for the cancelled statement (T2). "The scheduled job now carries out under the same bound": true, but the job system could still abort it inside a transaction, and a MySQL/MariaDB transaction dropped that way left the session's bound on a pooled connection (T3). Its test did not show that the bound stays inside its transaction.
+- **S5** "ends within a second when idle": not while the runner waited for this process's gate, which a change waiting for another instance's gate could hold without bound, and a try under way had no overall bound (T5). The busy half of its test would also have passed before the fix.
+- **Tests row**: the two-instance test had no barrier, so whether the "read before the gate" mutation failed it depended on scheduling.
+

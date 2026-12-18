@@ -600,7 +600,7 @@ async fn deleting_a_language_with_content_is_refused(db: Db) {
     let records = audit_log(
         ctx,
         &AuditQuery {
-            action: Some(language::SETTINGS_UPDATE.to_owned()),
+            action: Some(language::SETTINGS_UPDATE.name().to_owned()),
             limit: 50,
             ..AuditQuery::default()
         },

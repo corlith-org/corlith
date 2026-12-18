@@ -65,8 +65,9 @@ pub const PREVIEW_KEY: &str = "theme_preview";
 /// Where the token stylesheets are served.
 pub const TOKENS_MOUNT: &str = "/theme-tokens/";
 /// Audit actions.
-pub const ACTIVATE: &str = "theme.activate";
-pub const SETTINGS_UPDATE: &str = "theme.settings.update";
+pub const ACTIVATE: crate::governance::AuditAction = crate::governance::actions::THEME_ACTIVATE;
+pub const SETTINGS_UPDATE: crate::governance::AuditAction =
+    crate::governance::actions::THEME_SETTINGS_UPDATE;
 /// The zones of the built-in look (no theme, or one that cannot be used).
 pub const BUILT_IN_ZONES: [Zone; 3] = [Zone::Header, Zone::Navigation, Zone::Footer];
 /// Compiled themes kept in memory (the site's, previews).

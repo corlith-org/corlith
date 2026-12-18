@@ -44,7 +44,8 @@ use crate::terms::TERM;
 /// Place pieces into zones.
 pub const PLACEMENTS_ADMINISTER: &str = "placements.administer";
 /// Audit action.
-pub const PLACEMENTS_UPDATE: &str = "theme.placements.update";
+pub const PLACEMENTS_UPDATE: crate::governance::AuditAction =
+    crate::governance::actions::THEME_PLACEMENTS_UPDATE;
 /// The entity type of custom content pieces.
 pub const BLOCK: &str = "block";
 /// How long anonymous visitors' resolved pieces are kept (an entry of an older change counter

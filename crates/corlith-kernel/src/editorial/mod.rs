@@ -55,7 +55,8 @@ pub const PUBLISHING_ADMINISTER: &str = "publishing.administer";
 /// The publishing settings document.
 pub const SETTINGS_DOCUMENT: &str = "editorial.settings";
 /// Audit action of a settings change.
-pub const SETTINGS_UPDATE: &str = "editorial.settings.update";
+pub const SETTINGS_UPDATE: crate::governance::AuditAction =
+    crate::governance::actions::EDITORIAL_SETTINGS_UPDATE;
 
 /// Working copies one account keeps at most (the least recently saved goes first).
 pub const MAX_PER_ACCOUNT: i64 = 25;

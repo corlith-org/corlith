@@ -237,6 +237,9 @@ pub struct AppBuilder {
     plugin_clock: Option<Arc<dyn corlith_plugin::Clock>>,
     plugin_host: Option<HostWrapper>,
     jobs_workers: bool,
+    /// Start this process's runner of address and gate follow-ups (tests of the runner and of
+    /// carry-outs turn it off, so it cannot take their rows: [`Self::without_follow_up_runner`]).
+    follow_up_runner: bool,
     worker_adjust: Option<WorkerAdjust>,
     mail_transport: Option<Arc<dyn corlith_mail::Transport>>,
 }
@@ -280,6 +283,7 @@ impl AppBuilder {
             plugin_clock: None,
             plugin_host: None,
             jobs_workers: true,
+            follow_up_runner: true,
             worker_adjust: None,
             mail_transport: None,
         }
@@ -306,6 +310,14 @@ impl AppBuilder {
         builder.jobs_workers = false;
         builder.settings.cache.sync_interval_ms = 0;
         builder
+    }
+
+    /// No runner of address and gate follow-ups: what is recorded waits until a test carries
+    /// it out itself.
+    #[cfg(test)]
+    pub(crate) fn without_follow_up_runner(mut self) -> Self {
+        self.follow_up_runner = false;
+        self
     }
 
     pub fn module(mut self, module: impl Module) -> Self {
@@ -1224,7 +1236,7 @@ impl AppBuilder {
         // What follows the changes recorded before this point (while the application was built,
         // the revocations just above, by this process before it stopped, or by other instances)
         // is carried out now, then the runner takes over (twenty-fourth review Q1).
-        crate::paths::start_follow_ups(&ctx).await;
+        crate::paths::start_follow_ups(&ctx, self.follow_up_runner).await;
 
         // What installing the modules invalidated (subtype events run their invalidation on a
         // task of their own) lands before the first request, not in the middle of it.

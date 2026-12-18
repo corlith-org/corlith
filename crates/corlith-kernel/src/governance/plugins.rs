@@ -52,6 +52,7 @@ use corlith_plugin::{
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 
+use super::actions;
 use super::{
     Actor, Authority, GovernanceLock, PLUGIN_ADMINISTER, Plan, Target, authority, named_reason,
     no_authority, said,
@@ -401,7 +402,7 @@ pub async fn install(ctx: &AppContext, actor: &Actor, package: &[u8]) -> Result<
             Err(refusal) => {
                 lock.record(
                     actor,
-                    "plugin.install_refused",
+                    actions::PLUGIN_INSTALL_REFUSED,
                     Target::plugin(refusal.id.as_str()),
                     json!({
                         "version": refusal.version.to_string(),
@@ -415,9 +416,9 @@ pub async fn install(ctx: &AppContext, actor: &Actor, package: &[u8]) -> Result<
         lock.record(
             actor,
             if installed.staged {
-                "plugin.stage"
+                actions::PLUGIN_STAGE
             } else {
-                "plugin.install"
+                actions::PLUGIN_INSTALL
             },
             Target::plugin(installed.id.as_str()),
             json!({
@@ -490,7 +491,7 @@ pub async fn enable(
             .await?;
         lock.record(
             actor,
-            "plugin.enable",
+            actions::PLUGIN_ENABLE,
             Target::plugin(id.as_str()),
             json!({
                 "granted": recorded,
@@ -542,7 +543,7 @@ pub async fn approve(
             .await?;
         lock.record(
             actor,
-            "plugin.approve",
+            actions::PLUGIN_APPROVE,
             Target::plugin(id.as_str()),
             json!({
                 "version": version.to_string(),
@@ -579,7 +580,7 @@ pub async fn reject(ctx: &AppContext, actor: &Actor, id: &Identifier) -> Result<
             .await?;
         lock.record(
             actor,
-            "plugin.reject",
+            actions::PLUGIN_REJECT,
             Target::plugin(id.as_str()),
             json!({ "candidate": candidate }),
         )
@@ -675,7 +676,7 @@ pub async fn disable(
             .await?;
         lock.record(
             actor,
-            "plugin.disable",
+            actions::PLUGIN_DISABLE,
             Target::plugin(id.as_str()),
             json!({ "confirmed": confirmation }),
         )
@@ -754,7 +755,7 @@ pub async fn uninstall(
         .await?;
         lock.record(
             actor,
-            "plugin.uninstall",
+            actions::PLUGIN_UNINSTALL,
             Target::plugin(id.as_str()),
             json!({
                 "confirmed": confirmation,
@@ -807,7 +808,7 @@ pub async fn recover_version(
             .await?;
         lock.record(
             actor,
-            "plugin.recover",
+            actions::PLUGIN_RECOVER,
             Target::plugin(id.as_str()),
             serde_json::to_value(&record).map_err(Error::internal)?,
         )
@@ -881,7 +882,7 @@ pub async fn activate(
             .await?;
         lock.record(
             actor,
-            "plugin.activate",
+            actions::PLUGIN_ACTIVATE,
             Target::plugin(id.as_str()),
             switched(&plugin),
         )
@@ -912,7 +913,7 @@ pub async fn rollback(ctx: &AppContext, actor: &Actor, id: &Identifier) -> Resul
             .await?;
         lock.record(
             actor,
-            "plugin.rollback",
+            actions::PLUGIN_ROLLBACK,
             Target::plugin(id.as_str()),
             switched(&plugin),
         )
@@ -1017,7 +1018,7 @@ pub async fn save_settings(
     drop(config);
     lock.record(
         actor,
-        "plugin.settings",
+        actions::PLUGIN_SETTINGS,
         Target::plugin(id.as_str()),
         json!({ "set": set, "cleared": cleared }),
     )
@@ -1130,7 +1131,7 @@ pub async fn revoke_publisher_key(
             .await?;
         lock.record(
             actor,
-            "plugin.key_revoked",
+            actions::PLUGIN_KEY_REVOKED,
             Target::key(key_fingerprint(&key)),
             json!({
                 "key": key,
@@ -1186,7 +1187,7 @@ pub(crate) async fn restore_revocations(ctx: &AppContext) -> Result<Vec<String>>
             );
             lock.record(
                 &actor,
-                "plugin.key_revoked",
+                actions::PLUGIN_KEY_REVOKED,
                 Target::key(key_fingerprint(key)),
                 json!({
                     "key": key,
@@ -1268,7 +1269,7 @@ pub async fn maintain(ctx: &AppContext, now: Option<u64>) -> Result<Maintenance>
         for event in &events {
             lock.record(
                 &actor,
-                "plugin.probation_failed",
+                actions::PLUGIN_PROBATION_FAILED,
                 Target::plugin(event.id.as_str()),
                 serde_json::to_value(event).map_err(Error::internal)?,
             )
@@ -1303,7 +1304,7 @@ pub async fn maintain(ctx: &AppContext, now: Option<u64>) -> Result<Maintenance>
         for event in &late {
             lock.record(
                 &actor,
-                "plugin.probation_failed",
+                actions::PLUGIN_PROBATION_FAILED,
                 Target::plugin(event.id.as_str()),
                 serde_json::to_value(event).map_err(Error::internal)?,
             )
@@ -1315,7 +1316,7 @@ pub async fn maintain(ctx: &AppContext, now: Option<u64>) -> Result<Maintenance>
         for plugin in promoted {
             lock.record(
                 &actor,
-                "plugin.promote_soaked",
+                actions::PLUGIN_PROMOTE_SOAKED,
                 Target::plugin(plugin.id.as_str()),
                 json!({
                     "version": plugin.version.to_string(),
@@ -1463,7 +1464,7 @@ pub(crate) async fn check_ledger_key_at_startup(
     let lock = governance.lock().await?;
     lock.record(
         &Actor::system(),
-        "plugin.ledger_unauthenticated",
+        actions::PLUGIN_UNAUTHENTICATED_LEDGER,
         Target::config("plugin publisher ledger"),
         json!({ "setting": "plugins.allow_unauthenticated_ledger" }),
     )
@@ -1520,7 +1521,7 @@ pub(crate) async fn adopt_ledger_key_at_startup(
         Ok(adoption) => {
             lock.record(
                 &Actor::system(),
-                "plugin.ledger_key.adopt",
+                actions::PLUGIN_ADOPT_LEDGER_KEY,
                 Target::config("plugin publisher ledger"),
                 json!({
                     "entries_vouched": adoption.vouched.entries,
@@ -1598,7 +1599,7 @@ pub async fn adopt_ledger(
         let held = ctx.plugins.reopen_in_gate(lock.db()).await?;
         lock.record(
             actor,
-            "plugin.ledger_key.adopt",
+            actions::PLUGIN_ADOPT_LEDGER_KEY,
             Target::config("plugin publisher ledger"),
             json!({
                 "entries_vouched": adoption.vouched.entries,

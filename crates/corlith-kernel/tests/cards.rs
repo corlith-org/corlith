@@ -851,7 +851,7 @@ async fn someone_elses_card_changes_under_the_takeover_rule_and_the_step_up(db: 
     let audit = governance::audit_log(
         ctx,
         &AuditQuery {
-            action: Some(cards::CARD_CHANGE.to_owned()),
+            action: Some(cards::CARD_CHANGE.name().to_owned()),
             limit: 10,
             ..AuditQuery::default()
         },

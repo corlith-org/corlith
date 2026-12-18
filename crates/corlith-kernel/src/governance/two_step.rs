@@ -58,16 +58,20 @@ use super::{
 use crate::context::AppContext;
 
 /// Audit actions.
-pub const BEGIN: &str = "user.two_step.begin";
-pub const ENROL: &str = "user.two_step.enrol";
-pub const CANCEL: &str = "user.two_step.cancel";
-pub const RECOVERY_CODES: &str = "user.two_step.recovery_codes";
-pub const REMOVE: &str = "user.two_step.remove";
-pub const RESET: &str = "user.two_step.reset";
-pub const RECOVERY_CODE_USED: &str = "user.two_step.recovery_code_used";
-pub const ENROLMENT_CODE: &str = "user.two_step.enrolment_code";
-pub const FAILED: &str = "user.two_step.failed";
-pub const ROLE_REQUIREMENT: &str = "role.two_step";
+pub const BEGIN: crate::governance::AuditAction = crate::governance::actions::TWO_STEP_BEGIN;
+pub const ENROL: crate::governance::AuditAction = crate::governance::actions::TWO_STEP_ENROL;
+pub const CANCEL: crate::governance::AuditAction = crate::governance::actions::TWO_STEP_CANCEL;
+pub const RECOVERY_CODES: crate::governance::AuditAction =
+    crate::governance::actions::TWO_STEP_RECOVERY_CODES;
+pub const REMOVE: crate::governance::AuditAction = crate::governance::actions::TWO_STEP_REMOVE;
+pub const RESET: crate::governance::AuditAction = crate::governance::actions::TWO_STEP_RESET;
+pub const RECOVERY_CODE_USED: crate::governance::AuditAction =
+    crate::governance::actions::TWO_STEP_RECOVERY_CODE_USED;
+pub const ENROLMENT_CODE: crate::governance::AuditAction =
+    crate::governance::actions::TWO_STEP_ENROLMENT_CODE;
+pub const FAILED: crate::governance::AuditAction = crate::governance::actions::TWO_STEP_FAILED;
+pub const ROLE_REQUIREMENT: crate::governance::AuditAction =
+    crate::governance::actions::ROLE_TWO_STEP;
 
 /// Why a change of someone else's authenticator is refused.
 pub const ONLY_YOUR_OWN: &str = "Only the account itself changes its own two-step sign-in.";
@@ -702,9 +706,9 @@ mod tests {
             ENROLMENT_CODE,
             FAILED,
         ] {
-            assert!(action.starts_with("user.two_step."), "{action}");
+            assert!(action.name().starts_with("user.two_step."), "{action}");
         }
-        assert!(ROLE_REQUIREMENT.starts_with("role."));
+        assert!(ROLE_REQUIREMENT.name().starts_with("role."));
         let _ = Authority::Full;
         const { assert!(NOTIFY_AFTER_FAILURES < MAX_AUTHENTICATOR_FAILURES_PER_DAY) };
     }

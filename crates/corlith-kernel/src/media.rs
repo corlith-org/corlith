@@ -80,8 +80,8 @@ pub const FILES_PATH: &str = "/files";
 /// Where derivatives are served: `/files/renditions/<rendition>/<id>?<signature>`.
 pub const RENDITIONS_PATH: &str = "/files/renditions";
 /// Audit actions (family `media.`).
-pub const UPLOAD_ACTION: &str = "media.upload";
-pub const DELETE_ACTION: &str = "media.delete";
+pub const UPLOAD_ACTION: crate::governance::AuditAction = crate::governance::actions::MEDIA_UPLOAD;
+pub const DELETE_ACTION: crate::governance::AuditAction = crate::governance::actions::MEDIA_DELETE;
 /// Room for the multipart framing and form fields around an upload's bytes.
 pub const UPLOAD_OVERHEAD: usize = 16 * 1024;
 /// How long a private file's derivative URL put into a page stays valid.

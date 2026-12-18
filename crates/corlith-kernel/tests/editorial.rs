@@ -682,8 +682,14 @@ async fn a_schedule_runs_once_as_its_account_with_the_normal_hooks(db: Db) {
         .iter()
         .map(|entry| entry.action.as_str())
         .collect();
-    assert!(actions.contains(&schedule::SCHEDULE_SET), "{actions:?}");
-    assert!(actions.contains(&schedule::SCHEDULE_RUN), "{actions:?}");
+    assert!(
+        actions.contains(&schedule::SCHEDULE_SET.name()),
+        "{actions:?}"
+    );
+    assert!(
+        actions.contains(&schedule::SCHEDULE_RUN.name()),
+        "{actions:?}"
+    );
 }
 
 #[corlith_db::test]
@@ -772,7 +778,7 @@ async fn a_schedule_whose_account_lost_its_rights_does_nothing(db: Db) {
     assert_eq!(
         page.entries
             .iter()
-            .filter(|entry| entry.action == schedule::SCHEDULE_SKIP)
+            .filter(|entry| entry.action == schedule::SCHEDULE_SKIP.name())
             .count(),
         2
     );
@@ -944,6 +950,6 @@ async fn the_site_time_zone_is_configuration_changed_through_the_gate(db: Db) {
     assert!(
         page.entries
             .iter()
-            .any(|entry| entry.action == editorial::SETTINGS_UPDATE)
+            .any(|entry| entry.action == editorial::SETTINGS_UPDATE.name())
     );
 }

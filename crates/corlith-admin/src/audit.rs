@@ -2,8 +2,10 @@
 //! grants, configuration imports, plugin trust and consent, content structure), newest first,
 //! with the result of verifying its hash chain (`chain`), filtered by action family, source and a
 //! search in the actor's name or the target. Gated by the restricted `audit.view`; what of each
-//! record the reader may see is decided by the kernel (`governance::audit_log_for`): the targets
-//! and summaries of address, redirect and menu records only for those who administer them. This
+//! record the reader may see is decided by the kernel (`governance::audit_log_for`), by each
+//! action's readers in `governance::actions`: the targets and summaries of address, redirect and
+//! menu records only for those who administer them, a record of an unknown action only for those
+//! who administer addresses, and a hidden one marked `redacted`. This
 //! page is the only door that shows audit records to a person; the command line verifies the
 //! chain only (`corlith audit verify`), and no export or web API serves the records.
 

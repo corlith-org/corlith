@@ -127,16 +127,23 @@ export default function AuditIndex({ entries, filters, actions, sources, chain }
             ),
           },
           { key: "action", header: t("admin-audit-change"), render: (row) => <code>{row.action}</code> },
-          { key: "target", header: t("admin-audit-of"), render: (row) => row.target },
+          {
+            key: "target",
+            header: t("admin-audit-of"),
+            render: (row) => (row.redacted ? <Badge tone="neutral">{t("admin-audit-hidden")}</Badge> : row.target),
+          },
           {
             key: "summary",
             header: t("admin-events-details"),
-            render: (row) => (
-              <details>
-                <summary>{t("common-show")}</summary>
-                <pre className="audit__summary">{JSON.stringify(row.summary, null, 2)}</pre>
-              </details>
-            ),
+            render: (row) =>
+              row.redacted ? (
+                t("admin-audit-hidden-detail")
+              ) : (
+                <details>
+                  <summary>{t("common-show")}</summary>
+                  <pre className="audit__summary">{JSON.stringify(row.summary, null, 2)}</pre>
+                </details>
+              ),
           },
         ]}
       />

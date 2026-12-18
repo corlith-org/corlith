@@ -212,6 +212,8 @@ admin-audit-who = Qui
 admin-audit-from = Depuis
 admin-audit-session = session
 admin-audit-of = De
+admin-audit-hidden = Masqué
+admin-audit-hidden-detail = Masqué pour vous : il peut nommer des adresses que vous n’administrez pas.
 
 ## Langues.
 admin-languages-title = Langues

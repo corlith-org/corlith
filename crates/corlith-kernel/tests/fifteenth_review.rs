@@ -143,7 +143,7 @@ async fn f6_the_operator_replaces_an_unreadable_key_explicitly(db: Db) {
     let audit = audit_log(
         ctx,
         &AuditQuery {
-            action: Some(governance::SITE_KEY_RESET.to_owned()),
+            action: Some(governance::SITE_KEY_RESET.name().to_owned()),
             limit: 5,
             ..AuditQuery::default()
         },

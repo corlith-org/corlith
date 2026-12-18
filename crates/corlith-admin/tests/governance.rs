@@ -584,7 +584,7 @@ async fn attack_an_auditor_without_path_rights_reads_no_listed_paths(db: Db) {
     .await;
     assert_eq!(
         prune_summary(&listed),
-        json!({ "redacted": true }),
+        Value::Null,
         "R8: an auditor without path rights read the paths a prune freed"
     );
     assert_eq!(

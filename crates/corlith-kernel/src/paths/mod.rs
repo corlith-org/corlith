@@ -88,10 +88,13 @@ pub(crate) use generated::{follow_unknown_sources, register_hooks, token_values}
 /// the start's carry-out lasts at most [`follow_ups::CARRY_OUT_LIMIT`] (the gate or the job
 /// queue held by another instance); a failure is logged as an error and left to the runner's
 /// retries.
-pub(crate) async fn start_follow_ups(ctx: &AppContext) {
+pub(crate) async fn start_follow_ups(ctx: &AppContext, runner: bool) {
     let failed = follow_ups::carry_out(ctx).await;
     if let Err(error) = &failed {
         tracing::error!(%error, "could not carry out the address follow-ups waiting at startup; tried again shortly");
+    }
+    if !runner {
+        return;
     }
     // The runner ends by itself once the application is gone.
     drop(follow_ups::start(ctx, ctx.paths.follow_ups()).await);
@@ -179,27 +182,34 @@ pub(crate) fn hook_classes(
 }
 
 /// Audit actions.
-pub const ALIAS_UPDATE: &str = "paths.alias.update";
-pub const ALIAS_DELETE: &str = "paths.alias.delete";
-pub const ALIAS_REGENERATE: &str = "paths.alias.regenerate";
+pub const ALIAS_UPDATE: crate::governance::AuditAction = crate::governance::actions::ALIAS_UPDATE;
+pub const ALIAS_DELETE: crate::governance::AuditAction = crate::governance::actions::ALIAS_DELETE;
+pub const ALIAS_REGENERATE: crate::governance::AuditAction =
+    crate::governance::actions::ALIAS_REGENERATE;
 /// A term's descendants' (or a term set's) aliases brought in line after a save, when an
 /// address changed (twentieth review L4).
-pub const ALIAS_FOLLOW: &str = "paths.alias.follow";
+pub const ALIAS_FOLLOW: crate::governance::AuditAction = crate::governance::actions::ALIAS_FOLLOW;
 /// Old addresses of an item that the redirect cap pushed out of its history, whoever's write
 /// did it (twenty-third review P3; the alias editor's and deletion's own records list them).
 /// Recorded with the write and audited after its commit ([`follow_ups`]: twenty-fourth review
 /// Q2), with when it happened (`at`).
-pub const ALIAS_EVICT: &str = "paths.alias.evict";
-pub const PATTERN_UPDATE: &str = "paths.pattern.update";
-pub const SETTINGS_UPDATE: &str = "paths.settings.update";
-pub const REDIRECT_CREATE: &str = "redirect.create";
-pub const REDIRECT_UPDATE: &str = "redirect.update";
-pub const REDIRECT_DELETE: &str = "redirect.delete";
-pub const REDIRECT_PRUNE: &str = "redirect.prune";
-pub const MENU_CREATE: &str = "menu.create";
-pub const MENU_UPDATE: &str = "menu.update";
-pub const MENU_DELETE: &str = "menu.delete";
-pub const MENU_INSTALL: &str = "menu.install";
+pub const ALIAS_EVICT: crate::governance::AuditAction = crate::governance::actions::ALIAS_EVICT;
+pub const PATTERN_UPDATE: crate::governance::AuditAction =
+    crate::governance::actions::PATTERN_UPDATE;
+pub const SETTINGS_UPDATE: crate::governance::AuditAction =
+    crate::governance::actions::PATHS_SETTINGS_UPDATE;
+pub const REDIRECT_CREATE: crate::governance::AuditAction =
+    crate::governance::actions::REDIRECT_CREATE;
+pub const REDIRECT_UPDATE: crate::governance::AuditAction =
+    crate::governance::actions::REDIRECT_UPDATE;
+pub const REDIRECT_DELETE: crate::governance::AuditAction =
+    crate::governance::actions::REDIRECT_DELETE;
+pub const REDIRECT_PRUNE: crate::governance::AuditAction =
+    crate::governance::actions::REDIRECT_PRUNE;
+pub const MENU_CREATE: crate::governance::AuditAction = crate::governance::actions::MENU_CREATE;
+pub const MENU_UPDATE: crate::governance::AuditAction = crate::governance::actions::MENU_UPDATE;
+pub const MENU_DELETE: crate::governance::AuditAction = crate::governance::actions::MENU_DELETE;
+pub const MENU_INSTALL: crate::governance::AuditAction = crate::governance::actions::MENU_INSTALL;
 
 /// Tags of what is read from the paths tables.
 pub const ALIASES_TAG: &str = "paths:aliases";
@@ -300,8 +310,13 @@ impl Module for PathsModule {
                 .map(drop)
                 .map_err(JobError::retry)
         });
-        registrar.job::<CarryOutFollowUps, _, _>(|_, _, app| async move {
-            follow_ups::carry_out(&app).await.map_err(JobError::from)
+        registrar.job::<CarryOutFollowUps, _, _>(|_, context, app| async move {
+            // Held by the carry-out one batch at a time, not by this handler throughout.
+            let weak = app.downgrade();
+            drop(app);
+            follow_ups::carry_out_detached(weak, move || context.is_cancelled())
+                .await
+                .map_err(JobError::from)
         });
         if let Ok(every) = crate::jobs::Every::interval(follow_ups::PERIOD) {
             registrar.schedule(CarryOutFollowUps::TYPE, every, CarryOutFollowUps::default());

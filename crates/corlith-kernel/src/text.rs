@@ -71,8 +71,10 @@ pub const TEXT_ADMINISTER: &str = "text.administer";
 /// Prefix of the format documents: `text.format.<name>`.
 pub const FORMAT_PREFIX: &str = "text.format.";
 /// Audit actions.
-pub const FORMAT_UPDATE: &str = "text.format.update";
-pub const FORMAT_INSTALL: &str = "text.format.install";
+pub const FORMAT_UPDATE: crate::governance::AuditAction =
+    crate::governance::actions::TEXT_FORMAT_UPDATE;
+pub const FORMAT_INSTALL: crate::governance::AuditAction =
+    crate::governance::actions::TEXT_FORMAT_INSTALL;
 /// Why a limited actor may not make a format more permissive, in the request's language.
 pub fn loosen_by_admins() -> String {
     Text::from(msg!("kernel-text-loosen-by-admins")).current()
