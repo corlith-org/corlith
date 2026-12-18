@@ -314,9 +314,15 @@ impl Module for PathsModule {
             // Held by the carry-out one batch at a time, not by this handler throughout.
             let weak = app.downgrade();
             drop(app);
-            follow_ups::carry_out_detached(weak, move || context.is_cancelled())
-                .await
-                .map_err(JobError::from)
+            match follow_ups::carry_out_detached(weak, move || context.is_cancelled()).await {
+                Ok(follow_ups::Ended::Done) => Ok(()),
+                // Stopped (cancelled, its lease lost, the application gone): not done, so not
+                // reported as done (twenty-eighth review U6). What is left waits.
+                Ok(follow_ups::Ended::Stopped) => Err(JobError::retry(
+                    "stopped before every follow-up was carried out; the rest waits for the next run",
+                )),
+                Err(error) => Err(JobError::from(error)),
+            }
         });
         if let Ok(every) = crate::jobs::Every::interval(follow_ups::PERIOD) {
             registrar.schedule(CarryOutFollowUps::TYPE, every, CarryOutFollowUps::default());

@@ -630,6 +630,13 @@ REST layer for the UI.
     invalidations are retried by a loop of each process (the pending set is process-local)
     and reported by `/healthz` (`cache: N pending invalidation(s)`); `corlith cache clear`
     and the admin's "Clear caches" action call `Cache::invalidate_all` and are audited.
+  - *The harness.* `crates/corlith-admin/tests/cache_surfaces.rs` lists every cached surface
+    (each cache call, by file and key as written, and each bin) with its inputs; for each
+    input it changes the input through the normal write path on a second instance sharing
+    the database and requires the first to stop serving what it served (pages must first be
+    served from the page cache). A tripwire scans the source of every crate and fails when a
+    cache call or bin is added, moved or removed without the table following. The inputs it
+    does not exercise are listed in ROADMAP "Open items".
 
 ## Files and media (`corlith-media`)
 
@@ -1193,26 +1200,39 @@ SQLite or several instances against one server behave the same.
   — when its application is gone (the runner) or its job is stopped (the scheduled job's
   carry-out runs in a task of its own that the job system's abort — cancellation, a lost
   lease, a timeout, the worker stopping — does not reach; it finishes the batch under way and
-  begins no other; twenty-seventh review T3, T5). The runner never holds the application while
-  it waits — for a wake, or for this process's gate, which a change of its own may hold while
-  that change waits without bound for another instance's gate — and looks every second whether
-  the application is gone. What follows a gate change (its change hooks, run in the change's
-  transaction) is bounded the same way, on the server, by `CHANGE_HOOK_LIMIT` for each lock
-  wait; no timer cancels a hook's statement, so a rollback never waits behind one
-  (twenty-seventh review T2). Who may read an audit record's target and summary is decided
-  where its action is defined: every action is one constant of the table
-  `governance::actions`, each with its readers, and `GovernanceLock::record` takes only those
-  constants, so no action can be recorded unclassified. Most are readable by every `audit.view`
-  holder; `listing.*` among them (its summary is the listing's definition, and the paths in it
-  are routes the listing answers for every visitor once saved, not the address of an item that
-  may be hidden). The records that may list addresses — evicted, pruned and changed paths, a
-  manual redirect's source (its target), menu links' paths — are shown on the audit page only
-  to holders of `paths.administer` or `redirects.administer` (and of `menus.administer` for
-  `menu.*` records), and a stored record whose action the table does not know (a name since
-  retired) only to holders of `paths.administer`: to other `audit.view` holders such records
-  are listed marked `redacted`, with their target and summary hidden, and the search never
-  matches their target (`governance::audit_log_for`, which decides it for every record and
-  column; twenty-fifth review R8, twenty-sixth review S1, twenty-seventh review T1, T7). The audit page is the only door that shows records to a
+  begins no other, and the job is recorded as not done — cancelled, or failed to be retried —
+  never as succeeded; a panic of that task is logged by a watcher that outlives the job;
+  twenty-seventh review T3, T5, twenty-eighth review U6). The runner never holds the
+  application while it waits — for a wake, or for this process's gate, which a change of its
+  own may hold while that change waits without bound for another instance's gate — and looks
+  every second whether the application is gone, keeping its one place in the gate's queue
+  across those looks (twenty-eighth review U4). What follows a gate change (its change hooks,
+  run in the change's transaction) is bounded the same way, on the server, by
+  `CHANGE_HOOK_LIMIT` for each lock wait, and the hooks together by `CHANGE_HOOKS_DEADLINE`,
+  looked at between two hooks; no timer cancels a hook's statement, so a rollback never waits
+  behind one, and one hook statement that is slow without waiting for a lock is not bounded
+  (twenty-seventh review T2, twenty-eighth review U5). Who may read an audit record's target
+  and summary is decided where its action is defined: every action is one constant of the
+  table `governance::actions`, each with its readers, and `GovernanceLock::record` takes only
+  those constants, so no action can be recorded unclassified. Readers follow the data
+  recorded, not the verb (twenty-eighth review U1–U3): an action is readable by every
+  `audit.view` holder only if it is on the reviewed list in the table's test, each with why its
+  target and summary carry nothing a visitor or another account is kept from elsewhere (a new
+  action fails that test until it is put on the list or names its readers). `listing.*` and
+  the accounts' and mail records (which carry email addresses) are on that list pending the
+  owner's decision (ROADMAP "Owner decisions"). Every other action names the permissions whose
+  holders read it: address, redirect and pruning records (evicted, pruned and changed paths, a
+  manual redirect's source in its target) `paths.administer` or `redirects.administer`; menu
+  records and menu translations (link paths and titles) those or `menus.administer`; the
+  placements and their translations (path conditions, pieces shown to some roles only)
+  `paths.administer` or `placements.administer`; file records (a private file's name, owner and
+  hash) `media.administer`; plugin settings `plugin.administer`. A configuration translation is
+  recorded under the action whose readers are those of its original's own records
+  (`actions::translation_update`). A stored record whose action the table does not know (a
+  name since retired) is shown only to holders of `paths.administer`. To other `audit.view`
+  holders such records are listed marked `redacted`, with their target and summary hidden, and
+  the search never matches their target (`governance::audit_log_for`, which decides it for every
+  record and column; twenty-fifth review R8, twenty-sixth review S1, twenty-seventh review T1, T7). The audit page is the only door that shows records to a
   person: the command line verifies the chain only, and no export or web API serves them. **Only published
   versions claim addresses** (fifteenth review F20, twentieth review L2): an unpublished item or
   translation — or a translation of an unpublished item (N3) — gets no generated alias, and one
@@ -1728,7 +1748,8 @@ translated per language without copying the configuration.
   only — never an address, a permission, a field type, a criterion or a URL.
 - **Who.** Per language, the restricted `language.<key>.translate_configuration`, declared and
   retired with the per-language translate permissions. Saving goes through the authority gate
-  (audited `config.translation.update`); formatted members need the format's use permission. In
+  (audited `config.translation.update`, or `menu.translation.update` /
+  `theme.placements.translation.update` for a menu or the placements); formatted members need the format's use permission. In
   export and import each language's overlays belong to holders of that language's permission.
 - **Caches** that hold configuration text are keyed by language (pieces, menus, listing pages and
   feeds, page cache) and invalidated by the overlay's tag.

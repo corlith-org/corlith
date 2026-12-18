@@ -1377,8 +1377,10 @@ pub type Committed = Arc<dyn Fn() + Send + Sync>;
 /// (twenty-seventh review T2) — and failing fails the change, which may be a revocation; so a
 /// callback only *records* what is to follow, with writes that cannot wait on or be refused by
 /// anything else (no quota, no shared row, no unique key: twenty-fourth review Q1); the work
-/// itself is carried out after the commit (the paths module's follow-ups). Nothing bounds a
-/// statement that is slow without waiting for a lock: a callback is a few plain inserts.
+/// itself is carried out after the commit (the paths module's follow-ups). The callbacks
+/// together are bounded by [`CHANGE_HOOKS_DEADLINE`], looked at between two of them (none is
+/// cancelled mid-statement); nothing bounds one statement that is slow without waiting for a
+/// lock: a callback is a few plain inserts (twenty-eighth review U5).
 pub type Changed = Arc<
     dyn Fn(
             Db,
@@ -1390,6 +1392,32 @@ pub type Changed = Arc<
 
 /// How long each lock wait of the [`Changed`] callbacks may last, on the database server.
 pub const CHANGE_HOOK_LIMIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// How long the [`Changed`] callbacks of one change may take together before the change fails:
+/// looked at between two callbacks, never by cancelling one mid-statement (twenty-eighth review
+/// U5). A single slow statement is bounded only in its lock waits ([`CHANGE_HOOK_LIMIT`]).
+pub const CHANGE_HOOKS_DEADLINE: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Run `hooks` in order on `db` (the change's transaction) with the change's `actions`. Once
+/// they have taken `deadline` together, the next is not begun and the change fails (it is
+/// rolled back by the caller): the gate is not held by an ever longer list of callbacks.
+async fn run_change_hooks(
+    hooks: &[ChangeHook],
+    db: &Db,
+    actions: &[String],
+    deadline: std::time::Duration,
+) -> Result<()> {
+    let started = std::time::Instant::now();
+    for ChangeHook(hook) in hooks {
+        if started.elapsed() >= deadline {
+            return Err(Error::internal(
+                "what follows this change took too long to record; the change was not made",
+            ));
+        }
+        hook(db.clone(), actions.to_vec()).await?;
+    }
+    Ok(())
+}
 
 /// A [`Changed`] callback, shown in debug output by its presence only.
 #[derive(Clone)]
@@ -1470,10 +1498,10 @@ impl GovernanceLock {
                 // bound (none, or the one it was taken with) restored for what follows.
                 let bound = limit.map_or(CHANGE_HOOK_LIMIT, |own| own.min(CHANGE_HOOK_LIMIT));
                 scope.bound_lock_waits(Some(bound)).await?;
-                for ChangeHook(hook) in &changed {
-                    hook(scope.db(), actions.clone()).await?;
-                }
+                run_change_hooks(&changed, &scope.db(), &actions, CHANGE_HOOKS_DEADLINE).await?;
                 scope.bound_lock_waits(limit).await?;
+                #[cfg(test)]
+                tests::after_change_hooks(&scope.db()).await;
             }
             if !authority {
                 return Ok(());
@@ -1712,6 +1740,13 @@ impl Governance {
     /// was called has committed or rolled back). Takes nothing in the database.
     pub(crate) async fn idle(&self) {
         drop(self.local.lock().await);
+    }
+
+    /// Hold this process's gate mutex — what a change of this process holds while it is made —
+    /// without taking anything in the database (tests of what waits for the gate).
+    #[cfg(test)]
+    pub(crate) async fn hold_local(&self) -> tokio::sync::OwnedMutexGuard<()> {
+        Arc::clone(&self.local).lock_owned().await
     }
 
     /// The gate for writing audit records of what is no authority change (twenty-fourth review
@@ -3435,6 +3470,134 @@ pub async fn import_config(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    tokio::task_local! {
+        /// Where a change made inside it reports its transaction's bound on lock waits as it
+        /// stands once its change hooks ran ([`after_change_hooks`]).
+        static LOCK_WAIT_AFTER_HOOKS: Arc<std::sync::Mutex<Option<String>>>;
+    }
+
+    /// The bound on lock waits of the connection `db` runs on, as the server reports it (`None`
+    /// on SQLite, which has none).
+    async fn lock_wait_setting(db: &Db) -> Option<String> {
+        let sql = match db.dialect() {
+            corlith_db::Dialect::Postgres => "current_setting('lock_timeout')",
+            corlith_db::Dialect::MySql => "CAST(@@SESSION.innodb_lock_wait_timeout AS CHAR)",
+            corlith_db::Dialect::Sqlite => return None,
+        };
+        let (value,): (String,) = db
+            .fetch_one(
+                &Query::select()
+                    .expr(
+                        corlith_db::frag(
+                            db.dialect(),
+                            sql,
+                            std::iter::empty::<corlith_db::sea_query::Value>(),
+                        )
+                        .expect("sql"),
+                    )
+                    .to_owned(),
+            )
+            .await
+            .expect("read");
+        Some(value)
+    }
+
+    /// Called by every change once its change hooks ran and its own bound was restored: inside
+    /// [`LOCK_WAIT_AFTER_HOOKS`], it reads the transaction's bound there. Nothing outside such a
+    /// test reads anything.
+    pub(super) async fn after_change_hooks(db: &Db) {
+        if let Ok(seen) = LOCK_WAIT_AFTER_HOOKS.try_with(Arc::clone) {
+            let setting = lock_wait_setting(db).await;
+            *seen.lock().expect("not poisoned") = setting;
+        }
+    }
+
+    /// Twenty-eighth review, missing test 3: once a change's hooks ran (each lock wait bounded
+    /// by [`CHANGE_HOOK_LIMIT`]), the change's own bound — none, for a change taken with
+    /// [`Governance::lock`] — is restored before what follows in its transaction (the cache's
+    /// sequence row, the decision epoch): a revocation's last writes wait as they did before
+    /// the hooks were bounded. Read inside the transaction, before the commit.
+    #[corlith_db::test]
+    async fn the_bound_on_lock_waits_is_restored_after_the_change_hooks(db: Db) {
+        let app = crate::AppBuilder::testing(db.clone())
+            .build()
+            .await
+            .expect("builds");
+        let ctx = app.context();
+        let Some(default) = lock_wait_setting(&db).await else {
+            return; // SQLite: a writer waits for the one write lock, whatever the bound.
+        };
+        let ran = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let hook_ran = Arc::clone(&ran);
+        ctx.governance
+            .on_change(Arc::new(move |_: Db, _: Vec<String>| {
+                hook_ran.store(true, std::sync::atomic::Ordering::SeqCst);
+                Box::pin(async { Ok(()) })
+            }));
+        let seen = Arc::new(std::sync::Mutex::new(None));
+        LOCK_WAIT_AFTER_HOOKS
+            .scope(Arc::clone(&seen), async {
+                let lock = ctx.governance.lock().await.expect("the gate");
+                lock.record(
+                    &Actor::system(),
+                    actions::SITE_KEY_RESET,
+                    Target::config("probe"),
+                    serde_json::json!({}),
+                )
+                .await
+                .expect("recorded");
+                lock.release().await.expect("released");
+            })
+            .await;
+        assert!(
+            ran.load(std::sync::atomic::Ordering::SeqCst),
+            "the hooks ran"
+        );
+        let seen = seen.lock().expect("not poisoned").clone();
+        assert_eq!(
+            seen.as_deref(),
+            Some(default.as_str()),
+            "the hooks' bound on lock waits outlived them in the change's transaction"
+        );
+    }
+
+    /// Twenty-eighth review U5: the change hooks together are bounded between two of them —
+    /// once they have taken the deadline the next is not begun and the change fails — and none
+    /// is cut short.
+    #[corlith_db::test]
+    async fn change_hooks_past_their_deadline_fail_the_change_between_two_hooks(db: Db) {
+        let ran = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let hook = |name: &'static str, pause: std::time::Duration| {
+            let ran = Arc::clone(&ran);
+            ChangeHook(Arc::new(move |_: Db, _: Vec<String>| {
+                let ran = Arc::clone(&ran);
+                Box::pin(async move {
+                    tokio::time::sleep(pause).await;
+                    ran.lock().expect("not poisoned").push(name);
+                    Ok(())
+                })
+            }))
+        };
+        let hooks = [
+            hook("slow", std::time::Duration::from_millis(200)),
+            hook("next", std::time::Duration::ZERO),
+        ];
+        let actions = ["probe".to_owned()];
+        let outcome =
+            run_change_hooks(&hooks, &db, &actions, std::time::Duration::from_millis(50)).await;
+        assert!(outcome.is_err(), "U5: hooks past their deadline passed");
+        assert_eq!(
+            *ran.lock().expect("not poisoned"),
+            ["slow"],
+            "U5: the slow hook was cut short, or the next was begun past the deadline"
+        );
+        ran.lock().expect("not poisoned").clear();
+        run_change_hooks(&hooks, &db, &actions, CHANGE_HOOKS_DEADLINE)
+            .await
+            .expect("within the deadline");
+        assert_eq!(*ran.lock().expect("not poisoned"), ["slow", "next"]);
+    }
 
     #[test]
     fn restricted_permissions_and_the_implicit_roles() {

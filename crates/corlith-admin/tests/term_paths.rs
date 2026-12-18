@@ -2770,6 +2770,130 @@ async fn attack_each_reader_reads_exactly_the_address_records_it_administers(db:
     }
 }
 
+/// Attack (twenty-eighth review U1, U2): a menu link's translated title, and a private file's
+/// name, reach only the readers who read them elsewhere — the menu's readers (those who
+/// administer addresses, redirects or menus), and those who administer files — never every
+/// holder of `audit.view`, whether through the record of the menu's translation, the records
+/// of the file's upload and deletion, or a search.
+#[corlith_db::test]
+async fn attack_an_auditor_reads_no_translated_menu_title_and_no_private_file_name(db: Db) {
+    let app = site(db).await;
+    let ctx = app.context();
+    admin(ctx).await;
+    french(ctx).await;
+    let readers: [(&str, &[&str]); 4] = [
+        ("auditor", &[]),
+        ("path_auditor", &["paths.administer"]),
+        ("menu_auditor", &["menus.administer"]),
+        ("file_auditor", &["media.administer"]),
+    ];
+    for (name, extra) in readers {
+        let mut permissions = vec!["admin.access", "audit.view"];
+        permissions.extend_from_slice(extra);
+        role(ctx, name, &permissions).await;
+        user(ctx, name, &[name]).await;
+    }
+    paths::save_menu(
+        ctx,
+        &Actor::operator(),
+        "main",
+        "Main",
+        vec![link(
+            "a",
+            "Acquisition of Falcon Corp",
+            LinkTarget::Path {
+                path: "/news".into(),
+            },
+        )],
+    )
+    .await
+    .expect("menu");
+    let mut texts = std::collections::BTreeMap::new();
+    texts.insert(
+        "links.a.title".to_owned(),
+        "Rachat de Falcon Corp".to_owned(),
+    );
+    corlith_kernel::language::configuration::save(
+        ctx,
+        &Actor::operator(),
+        "fr",
+        "menu.main",
+        texts,
+    )
+    .await
+    .expect("translated");
+    let root = root_principal(ctx).await;
+    let file = ctx
+        .media
+        .upload(
+            ctx,
+            &root,
+            &Actor::principal(&root),
+            None,
+            corlith_kernel::media::NewUpload {
+                filename: "falcon-corp-term-sheet.txt".to_owned(),
+                declared_type: None,
+                visibility: corlith_media::Visibility::Private,
+            },
+            b"term sheet".as_slice(),
+        )
+        .await
+        .expect("uploaded");
+    ctx.media
+        .delete(ctx, &root, &Actor::principal(&root), file.id)
+        .await
+        .expect("deleted");
+    // Each secret, the records that carry it, and who reads it.
+    let secrets: [(&str, &str, &[&str]); 3] = [
+        (
+            "Rachat de Falcon Corp",
+            "menu.translation.update",
+            &["path_auditor", "menu_auditor"],
+        ),
+        (
+            "Acquisition of Falcon Corp",
+            "menu.",
+            &["path_auditor", "menu_auditor"],
+        ),
+        ("falcon-corp-term-sheet", "media.", &["file_auditor"]),
+    ];
+    for (reader, _) in readers {
+        let mut client = login(&app, reader).await;
+        let (everything, total) = audit_pages(&mut client, "action=").await;
+        assert_eq!(everything.len() as u64, total, "{reader}");
+        let shown = serde_json::to_string(&everything).expect("json");
+        for (secret, family, admitted) in secrets {
+            let admitted = admitted.contains(&reader);
+            assert_eq!(
+                shown.contains(secret),
+                admitted,
+                "U1/U2: {reader} reading {secret}"
+            );
+            let records: Vec<&Value> = everything
+                .iter()
+                .filter(|entry| {
+                    entry["action"]
+                        .as_str()
+                        .is_some_and(|action| action.starts_with(family))
+                })
+                .collect();
+            assert!(!records.is_empty(), "{reader}: {family} records are listed");
+            for entry in records {
+                assert_eq!(entry["redacted"], json!(!admitted), "{reader}: {entry}");
+            }
+            // The translation's target names the menu's document: found only by its readers.
+            let (found, _) = audit_pages(&mut client, "q=config_translation.fr.menu").await;
+            assert_eq!(
+                found
+                    .iter()
+                    .any(|entry| entry["action"] == json!("menu.translation.update")),
+                ["path_auditor", "menu_auditor"].contains(&reader),
+                "U1: {reader} found the menu's translation by its target"
+            );
+        }
+    }
+}
+
 /// Attack (twenty-sixth review S3): a plugin's save made inside an account's save — its handler
 /// of the account's item saves another item through the plugin host — pushes addresses out of
 /// that other item's history. The audit record names the plugin, never the account (whose

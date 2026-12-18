@@ -71,8 +71,9 @@ pub enum Readers {
     /// Every holder of `audit.view`.
     Auditors,
     /// Holders of `audit.view` who also hold one of these permissions: the records may carry
-    /// addresses some visitors are kept from.
-    Addresses(&'static [&'static str]),
+    /// what some visitors or accounts are kept from (addresses, menu link titles, private
+    /// files' names), which these permissions already show their holders elsewhere.
+    Holders(&'static [&'static str]),
 }
 
 impl Readers {
@@ -80,7 +81,7 @@ impl Readers {
     fn admit(self, principal: &corlith_auth::Principal) -> bool {
         match self {
             Self::Auditors => true,
-            Self::Addresses(permissions) => permissions
+            Self::Holders(permissions) => permissions
                 .iter()
                 .any(|permission| principal.can(permission)),
         }
@@ -438,7 +439,7 @@ impl Searched {
             .iter()
             .partition(|action| action.readers.admit(reader));
         let names = |list: Vec<&AuditAction>| list.into_iter().map(AuditAction::name).collect();
-        if !Readers::Addresses(actions::UNCLASSIFIED_READERS).admit(reader) {
+        if !Readers::Holders(actions::UNCLASSIFIED_READERS).admit(reader) {
             Self::Only(names(readable))
         } else if hidden.is_empty() {
             Self::All

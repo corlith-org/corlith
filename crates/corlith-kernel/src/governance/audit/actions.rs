@@ -6,31 +6,45 @@
 //! readers who hold [`UNCLASSIFIED_READERS`] only (twenty-seventh review T1): visibility fails
 //! closed.
 //!
-//! The classes:
+//! **Readers follow the data recorded, not the verb** (twenty-eighth review U1–U3):
 //!
-//! * [`Readers::Auditors`]: every holder of `audit.view`. Accounts, roles and permissions,
-//!   plugins, jobs, the cache, mail suppressions, files, configuration documents, items by
-//!   their key and stage — nothing that names an address a visitor could be kept from.
-//!   Listings (`listing.*`) are here: their summary is the listing's definition, and the paths
-//!   in it are the routes the listing answers for every visitor once saved (claimed against
-//!   every alias and redirect), not the address of an item that may be hidden.
-//! * [`Readers::Addresses`]: the record may carry addresses — a manual redirect's source in its
-//!   target, evicted, pruned and changed paths in summaries, menu links' paths — some of them
-//!   hidden from visitors (an embargoed item's old address). Readable by the holders of the
-//!   permissions listed, who already read those addresses in their own pages (twenty-fifth
-//!   review R8, twenty-sixth review S1).
+//! * [`Readers::Auditors`]: every holder of `audit.view`. Only actions whose target and summary
+//!   carry nothing a visitor or another account is kept from elsewhere — each one is listed,
+//!   with the reason, in this module's test, and a new one fails that test until it is added
+//!   there deliberately.
+//! * [`Readers::Holders`]: the holders of the permissions listed, who already read the same data
+//!   in their own pages: addresses and redirects (some of them hidden from visitors: twenty-fifth
+//!   review R8, twenty-sixth review S1), menus and their translated link titles, the placements
+//!   (path conditions, pieces shown to some roles only) and their translations, files (a private
+//!   file's name, owner and hash) and plugin settings.
+//!
+//! A change of a configuration document's translation is recorded under the action whose
+//! readers are those of the document's own records ([`translation_update`]): the overlay
+//! carries the original's texts.
 
 use super::{AuditAction, Readers};
+use crate::governance::PLUGIN_ADMINISTER;
+use crate::media::MEDIA_ADMINISTER;
 use crate::paths::{MENUS_ADMINISTER, PATHS_ADMINISTER, REDIRECTS_ADMINISTER};
+use crate::themes::placements::PLACEMENTS_ADMINISTER;
 
 /// Who may read a record of an action that is not in [`ALL`].
 pub const UNCLASSIFIED_READERS: &[&str] = &[PATHS_ADMINISTER];
 
 /// Who may read address and redirect records.
-const PATH_READERS: Readers = Readers::Addresses(&[PATHS_ADMINISTER, REDIRECTS_ADMINISTER]);
-/// Who may read menu records.
+const PATH_READERS: Readers = Readers::Holders(&[PATHS_ADMINISTER, REDIRECTS_ADMINISTER]);
+/// Who may read menu records (their links' paths and titles).
 const MENU_READERS: Readers =
-    Readers::Addresses(&[PATHS_ADMINISTER, REDIRECTS_ADMINISTER, MENUS_ADMINISTER]);
+    Readers::Holders(&[PATHS_ADMINISTER, REDIRECTS_ADMINISTER, MENUS_ADMINISTER]);
+/// Who may read placement records: path conditions, and the titles and texts of pieces shown
+/// to some roles only.
+const PLACEMENT_READERS: Readers = Readers::Holders(&[PATHS_ADMINISTER, PLACEMENTS_ADMINISTER]);
+/// Who may read file records: a private file's name, owner and hash are shown, outside the
+/// log, to its owner and to whoever administers files; the log cannot tell the owner apart,
+/// so it shows them to the latter.
+const FILE_READERS: Readers = Readers::Holders(&[MEDIA_ADMINISTER]);
+/// Who may read plugin settings records: the values are whatever a plugin is configured with.
+const PLUGIN_SETTINGS_READERS: Readers = Readers::Holders(&[PLUGIN_ADMINISTER]);
 
 macro_rules! audit_actions {
     ($($(#[$doc:meta])* $constant:ident = $name:literal, $readers:expr;)*) => {
@@ -85,6 +99,8 @@ audit_actions! {
     // The site and its configuration.
     SITE_KEY_RESET = "site.key_reset", Auditors;
     CONFIG_IMPORT = "config.import", Auditors;
+    /// A translation of a configuration document whose records every auditor reads
+    /// ([`translation_update`]).
     CONFIG_TRANSLATION_UPDATE = "config.translation.update", Auditors;
     INTERFACE_OVERRIDES_UPDATE = "interface.overrides.update", Auditors;
     LANGUAGE_SETTINGS_UPDATE = "language.settings.update", Auditors;
@@ -96,7 +112,9 @@ audit_actions! {
     TEXT_FORMAT_INSTALL = "text.format.install", Auditors;
     THEME_ACTIVATE = "theme.activate", Auditors;
     THEME_SETTINGS_UPDATE = "theme.settings.update", Auditors;
-    THEME_PLACEMENTS_UPDATE = "theme.placements.update", Auditors;
+    THEME_PLACEMENTS_UPDATE = "theme.placements.update", PLACEMENT_READERS;
+    /// A translation of the placements: their titles and text pieces.
+    PLACEMENTS_TRANSLATION_UPDATE = "theme.placements.translation.update", PLACEMENT_READERS;
     LISTING_UPDATE = "listing.update", Auditors;
     LISTING_DELETE = "listing.delete", Auditors;
     // Content structure and editorial work.
@@ -127,7 +145,7 @@ audit_actions! {
     PLUGIN_RECOVER = "plugin.recover", Auditors;
     PLUGIN_ACTIVATE = "plugin.activate", Auditors;
     PLUGIN_ROLLBACK = "plugin.rollback", Auditors;
-    PLUGIN_SETTINGS = "plugin.settings", Auditors;
+    PLUGIN_SETTINGS = "plugin.settings", PLUGIN_SETTINGS_READERS;
     PLUGIN_KEY_REVOKED = "plugin.key_revoked", Auditors;
     PLUGIN_PROBATION_FAILED = "plugin.probation_failed", Auditors;
     PLUGIN_PROMOTE_SOAKED = "plugin.promote_soaked", Auditors;
@@ -141,8 +159,8 @@ audit_actions! {
     MAIL_SUPPRESS = "mail.suppress", Auditors;
     MAIL_UNSUPPRESS = "mail.unsuppress", Auditors;
     MAIL_TEST = "mail.test", Auditors;
-    MEDIA_UPLOAD = "media.upload", Auditors;
-    MEDIA_DELETE = "media.delete", Auditors;
+    MEDIA_UPLOAD = "media.upload", FILE_READERS;
+    MEDIA_DELETE = "media.delete", FILE_READERS;
     // Addresses, redirects and menus.
     ALIAS_UPDATE = "paths.alias.update", PATH_READERS;
     ALIAS_DELETE = "paths.alias.delete", PATH_READERS;
@@ -159,6 +177,21 @@ audit_actions! {
     MENU_UPDATE = "menu.update", MENU_READERS;
     MENU_DELETE = "menu.delete", MENU_READERS;
     MENU_INSTALL = "menu.install", MENU_READERS;
+    /// A translation of a menu: its label and its links' titles.
+    MENU_TRANSLATION_UPDATE = "menu.translation.update", MENU_READERS;
+}
+
+/// The action that records a change of the translation of configuration document `original`:
+/// the one whose readers are those of the original's own records, since the overlay carries
+/// the original's texts and their translations (twenty-eighth review U1).
+pub fn translation_update(original: &str) -> AuditAction {
+    if original.starts_with(corlith_paths::menu::MENU_PREFIX) {
+        MENU_TRANSLATION_UPDATE
+    } else if original == corlith_theme::placements::PLACEMENTS_DOCUMENT {
+        PLACEMENTS_TRANSLATION_UPDATE
+    } else {
+        CONFIG_TRANSLATION_UPDATE
+    }
 }
 
 /// Who may read the records of the action named `name` (stored), failing closed for a name
@@ -166,7 +199,7 @@ audit_actions! {
 pub fn readers_of(name: &str) -> Readers {
     ALL.iter()
         .find(|action| action.name == name)
-        .map_or(Readers::Addresses(UNCLASSIFIED_READERS), |action| {
+        .map_or(Readers::Holders(UNCLASSIFIED_READERS), |action| {
             action.readers
         })
 }
@@ -175,14 +208,174 @@ pub fn readers_of(name: &str) -> Readers {
 mod tests {
     use super::*;
 
-    /// Twenty-seventh review T1: every action is in the table once, and every action of a
-    /// family that carries addresses is classified as carrying them — a new `paths.`,
-    /// `redirect.` or `menu.` action marked readable by every auditor fails here. An action
-    /// outside the table cannot be recorded at all (`record` takes an [`AuditAction`], which
-    /// only this table makes), and a stored name outside it reads as [`UNCLASSIFIED_READERS`].
+    /// The actions every holder of `audit.view` reads, each with why its target and summary
+    /// carry nothing a visitor or another account is kept from elsewhere. Reviewed one by one
+    /// (twenty-eighth review U3): an action is added here deliberately, never by default.
+    /// Accounts' email addresses and listings' definitions are here by the owner's decision
+    /// still to be taken (docs/ROADMAP.md, "Owner decisions").
+    const READ_BY_EVERY_AUDITOR: &[(&str, &str)] = &[
+        (
+            "user.create",
+            "the account's name, email address (owner decision), status and roles",
+        ),
+        ("user.update", "the same, before and after"),
+        ("user.status", "the account's status"),
+        ("user.password", "only that the password changed"),
+        ("user.delete", "the deleted account, as user.create"),
+        ("user.verify_email", "the account's status"),
+        ("user.password_reset", "only that the password changed"),
+        ("user.verification_link", "the pending account's status"),
+        ("user.reset_link", "the account's status"),
+        ("user.self_service_summary", "counts and account ids"),
+        ("user.sign_up", "the pending account's status"),
+        ("user.sign_ups_pruned", "a count"),
+        (
+            "user.resend_verification",
+            "whether it was sent or throttled",
+        ),
+        (
+            "user.card",
+            "the card's field keys and revision, never their values",
+        ),
+        ("user.two_step.begin", "whether a method was replaced"),
+        ("user.two_step.enrol", "whether a method was replaced"),
+        ("user.two_step.cancel", "nothing"),
+        ("user.two_step.recovery_codes", "nothing"),
+        ("user.two_step.remove", "whether a method was held"),
+        ("user.two_step.reset", "whether a method was held"),
+        (
+            "user.two_step.recovery_code_used",
+            "how many codes are left",
+        ),
+        ("user.two_step.enrolment_code", "where the code came from"),
+        ("user.two_step.failed", "a count of failures"),
+        (
+            "api.token.create",
+            "the token's prefix, owner, name, scopes and expiry",
+        ),
+        ("api.token.revoke", "the token's prefix, owner and name"),
+        ("role.create", "a role's name and label"),
+        ("role.update", "a role, before and after"),
+        ("role.delete", "a role and its grants"),
+        ("role.grants", "permission names granted and revoked"),
+        ("role.grants.forbidden", "permission names revoked"),
+        (
+            "role.grants.move",
+            "permission names and a subtype's rename",
+        ),
+        ("role.grants.retire", "permission names and why"),
+        ("role.two_step", "whether the role requires two steps"),
+        ("site.key_reset", "which key and how many sessions"),
+        (
+            "config.import",
+            "configuration document names, never their content",
+        ),
+        (
+            "config.translation.update",
+            "overlays of documents whose own records every auditor reads (translation_update)",
+        ),
+        (
+            "interface.overrides.update",
+            "interface messages, the same for every visitor",
+        ),
+        (
+            "language.settings.update",
+            "the site's languages and their URL prefixes",
+        ),
+        (
+            "card.settings.update",
+            "which card fields are shown and to whom",
+        ),
+        ("editorial.settings.update", "the site's time zone"),
+        (
+            "search.settings.update",
+            "which fields are searched, and the page size",
+        ),
+        ("search.rebuild", "nothing"),
+        ("text.format.update", "a text format's rules"),
+        ("text.format.install", "a text format's rules"),
+        ("theme.activate", "which theme, and its version"),
+        (
+            "theme.settings.update",
+            "the theme's tokens, options and public logo",
+        ),
+        (
+            "listing.update",
+            "the listing's definition; its page path answers for every visitor (owner decision on its filter values)",
+        ),
+        ("listing.delete", "the same"),
+        (
+            "subtype.create",
+            "a subtype's labels and fields: structure, not content",
+        ),
+        ("subtype.update", "the same, before and after"),
+        ("subtype.delete", "the same"),
+        (
+            "subtype.rename",
+            "a subtype's old and new names and the documents renamed",
+        ),
+        (
+            "display.presentation.update",
+            "how a subtype is presented: structure, not content",
+        ),
+        (
+            "display.entry_form.update",
+            "how a subtype is edited: structure, not content",
+        ),
+        ("display.presentation.reset", "the same"),
+        ("display.entry_form.reset", "the same"),
+        ("stage_set.update", "stage and move names and labels"),
+        ("stage_set.delete", "the same"),
+        (
+            "content.stage.move",
+            "an item's id and its stages, never its title or the note",
+        ),
+        ("content.schedule.set", "an item's id, the action and when"),
+        ("content.schedule.cancel", "the same"),
+        ("content.schedule.run", "the same, and the outcome"),
+        ("content.schedule.skip", "the same, and why"),
+        ("plugin.install", "a plugin's id, version and signer"),
+        ("plugin.stage", "the same"),
+        ("plugin.install_refused", "a plugin's id, version and why"),
+        ("plugin.enable", "a plugin's grants"),
+        ("plugin.approve", "a plugin's grants"),
+        ("plugin.reject", "a plugin's candidate version"),
+        ("plugin.disable", "a plugin's id"),
+        ("plugin.uninstall", "a plugin's id and what was removed"),
+        ("plugin.recover", "a plugin's recovery record"),
+        ("plugin.activate", "a plugin's version and grants"),
+        ("plugin.rollback", "the same"),
+        ("plugin.key_revoked", "a signing key's fingerprint"),
+        ("plugin.probation_failed", "a plugin's faults"),
+        ("plugin.promote_soaked", "a plugin's version and grants"),
+        ("plugin.ledger_unauthenticated", "a site setting"),
+        ("plugin.ledger_key.adopt", "the ledger's head"),
+        ("job.retry", "a job's type and queue, never its payload"),
+        ("job.cancel", "the same"),
+        ("job.purge", "which jobs, and how many"),
+        ("cache.clear", "nothing"),
+        ("mail.suppress", "an email address (owner decision)"),
+        ("mail.unsuppress", "an email address (owner decision)"),
+        (
+            "mail.test",
+            "an email address (owner decision) and the transport",
+        ),
+    ];
+
+    /// Twenty-seventh review T1, twenty-eighth review U3: every action is in the table once,
+    /// and the actions every auditor reads are exactly the reviewed list above — a new action,
+    /// or one moved to every auditor, fails here until it is added to the list deliberately.
+    /// Every other action names its readers. An action outside the table cannot be recorded at
+    /// all (`record` takes an [`AuditAction`], which only this table makes), and a stored name
+    /// outside it reads as [`UNCLASSIFIED_READERS`].
     #[test]
     fn every_audit_action_is_classified_once() {
         let mut names = std::collections::BTreeSet::new();
+        let reviewed: std::collections::BTreeSet<&str> = READ_BY_EVERY_AUDITOR
+            .iter()
+            .map(|(name, _)| *name)
+            .collect();
+        assert_eq!(reviewed.len(), READ_BY_EVERY_AUDITOR.len(), "listed twice");
         for action in ALL {
             assert!(names.insert(action.name), "{} is listed twice", action.name);
             assert!(
@@ -195,30 +388,54 @@ mod tests {
                 action.name
             );
             assert_eq!(readers_of(action.name), action.readers, "{}", action.name);
-            let carries_addresses = ["paths.", "redirect.", "menu."]
-                .iter()
-                .any(|family| action.name.starts_with(family));
             match action.readers {
                 Readers::Auditors => assert!(
-                    !carries_addresses,
-                    "{} carries addresses but every auditor reads it",
+                    reviewed.contains(action.name),
+                    "U3: {} is read by every auditor but is not in the reviewed list",
                     action.name
                 ),
-                Readers::Addresses(readers) => {
-                    assert!(carries_addresses, "{} is hidden for no reason", action.name);
+                Readers::Holders(readers) => {
                     assert!(
-                        readers.contains(&PATHS_ADMINISTER),
-                        "{}: whoever administers addresses reads every address record",
+                        !reviewed.contains(action.name),
+                        "{} is in the reviewed list but names its readers",
                         action.name
                     );
+                    assert!(!readers.is_empty(), "{} has no reader", action.name);
                 }
             }
         }
+        for name in &reviewed {
+            assert!(names.contains(name), "{name} is reviewed but not an action");
+        }
         assert_eq!(
             readers_of("paths.alias.renamed_since"),
-            Readers::Addresses(UNCLASSIFIED_READERS),
+            Readers::Holders(UNCLASSIFIED_READERS),
             "an unknown action fails closed"
         );
-        assert_eq!(readers_of(""), Readers::Addresses(UNCLASSIFIED_READERS));
+        assert_eq!(readers_of(""), Readers::Holders(UNCLASSIFIED_READERS));
+    }
+
+    /// Twenty-eighth review U1: a translation is recorded under an action whose readers are
+    /// those of its original's own records.
+    #[test]
+    fn a_translation_is_read_by_the_readers_of_its_original() {
+        let menu = corlith_paths::menu::document("main");
+        assert_eq!(translation_update(&menu).readers(), MENU_UPDATE.readers());
+        assert_eq!(
+            translation_update(corlith_theme::placements::PLACEMENTS_DOCUMENT).readers(),
+            THEME_PLACEMENTS_UPDATE.readers()
+        );
+        assert_eq!(
+            translation_update("listing.news").readers(),
+            LISTING_UPDATE.readers()
+        );
+        assert_eq!(
+            translation_update("stage_set.editorial").readers(),
+            STAGE_SET_UPDATE.readers()
+        );
+        assert_eq!(
+            translation_update("site").readers(),
+            CONFIG_TRANSLATION_UPDATE.readers()
+        );
     }
 }

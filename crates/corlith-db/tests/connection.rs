@@ -501,3 +501,124 @@ async fn a_bound_on_lock_waits_ends_with_its_transaction() {
     }
     db.close().await;
 }
+
+/// Twenty-eighth review, missing test 6: a bounded transaction whose task is aborted while its
+/// statement waits for a row lock another connection holds (cancelled mid-statement) leaves no
+/// bound on the pooled connection: the next use of the pool's one connection, once the lock is
+/// let go, reads the server's default (MySQL/MariaDB: the pool's reset as it hands the
+/// connection out; PostgreSQL: `SET LOCAL` ends with the transaction).
+#[tokio::test]
+async fn a_bounded_transaction_cancelled_mid_statement_leaves_no_bound() {
+    let url = corlith_db::testing::test_database_url().expect("a test database URL");
+    if url.starts_with("sqlite") {
+        return; // No lock-wait setting, and no row lock to wait for.
+    }
+    let db = Db::connect(&DatabaseSettings {
+        url: url.clone(),
+        max_connections: 1,
+        ..DatabaseSettings::default()
+    })
+    .await
+    .expect("connects");
+    let other = Db::connect(&DatabaseSettings {
+        url,
+        ..DatabaseSettings::default()
+    })
+    .await
+    .expect("connects");
+    let table = format!("cancel_probe_{}", uuid::Uuid::now_v7().simple());
+    corlith_db::testing::execute_raw(
+        &other,
+        &format!("CREATE TABLE {table} (id INTEGER PRIMARY KEY, v INTEGER NOT NULL)"),
+    )
+    .await
+    .expect("created");
+    corlith_db::testing::execute_raw(
+        &other,
+        &format!("INSERT INTO {table} (id, v) VALUES (1, 0)"),
+    )
+    .await
+    .expect("inserted");
+    let default = lock_wait_setting(&db).await.expect("a setting");
+    let touch = Query::update()
+        .table(&*Box::leak(table.clone().into_boxed_str()))
+        .value("v", 1)
+        .and_where(Expr::col("id").eq(1))
+        .to_owned();
+    let mut holder = other.begin().await.expect("transaction");
+    holder.execute(&touch).await.expect("row locked");
+    let waiting = {
+        let db = db.clone();
+        let touch = touch.clone();
+        tokio::spawn(async move {
+            let mut tx = db.begin().await.expect("transaction");
+            tx.bound_lock_waits(Duration::from_secs(3))
+                .await
+                .expect("bounded");
+            tx.execute(&touch).await
+        })
+    };
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(
+        !waiting.is_finished(),
+        "the statement waits for the row lock"
+    );
+    waiting.abort();
+    assert!(waiting.await.is_err_and(|error| error.is_cancelled()));
+    holder.rollback().await.expect("let go");
+    let next = tokio::time::timeout(Duration::from_secs(20), lock_wait_setting(&db))
+        .await
+        .expect("the pool's connection came back");
+    assert_eq!(
+        next.expect("a setting"),
+        default,
+        "the bound outlived a transaction cancelled mid-statement"
+    );
+    corlith_db::testing::execute_raw(&other, &format!("DROP TABLE {table}"))
+        .await
+        .expect("dropped");
+    db.close().await;
+    other.close().await;
+}
+
+/// Twenty-eighth review, missing test 4: a scope's bound on lock waits is set on the transaction
+/// itself — refused while a savepoint is open (whose rollback could undo it), and taken again
+/// once it is closed — and `None` sets it back to the server's default inside the transaction.
+#[tokio::test]
+async fn a_scopes_bound_on_lock_waits_is_set_on_the_transaction_and_set_back() {
+    let url = corlith_db::testing::test_database_url().expect("a test database URL");
+    let sqlite = url.starts_with("sqlite");
+    let db = Db::connect(&DatabaseSettings {
+        url,
+        max_connections: 1,
+        ..DatabaseSettings::default()
+    })
+    .await
+    .expect("connects");
+    let default = lock_wait_setting(&db).await;
+    let bound = Duration::from_millis(3000);
+    let scope = corlith_db::Scope::begin(&db).await.expect("scope");
+    let handle = scope.db();
+    let savepoint = handle.begin().await.expect("a savepoint");
+    assert!(
+        scope.bound_lock_waits(Some(bound)).await.is_err(),
+        "bounded inside a savepoint"
+    );
+    assert!(
+        scope.bound_lock_waits(None).await.is_err(),
+        "set back inside a savepoint"
+    );
+    savepoint.commit().await.expect("released");
+    scope.bound_lock_waits(Some(bound)).await.expect("bounded");
+    if !sqlite {
+        assert_ne!(lock_wait_setting(&handle).await, default, "bounded");
+    }
+    scope.bound_lock_waits(None).await.expect("set back");
+    assert_eq!(
+        lock_wait_setting(&handle).await,
+        default,
+        "None did not set the bound back to the default"
+    );
+    scope.commit().await.expect("committed");
+    db.close().await;
+}

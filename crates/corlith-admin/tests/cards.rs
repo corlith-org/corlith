@@ -389,54 +389,6 @@ async fn an_account_edits_its_own_card_without_the_admin_area(db: corlith_db::Db
     );
 }
 
-/// Several instances on one database: a card page and a byline cached by one instance are
-/// never served after another instance blocks the account, turns the card off or stops
-/// bylines (each moves the shared change counter in every cached page's key, and the card
-/// settings' cached form carries the authority tag the gate invalidates in its transaction).
-#[corlith_db::test]
-async fn card_pages_and_bylines_follow_changes_made_on_another_instance(db: corlith_db::Db) {
-    let dir = tempfile::tempdir().expect("dir");
-    let build = |db: corlith_db::Db| {
-        let dir = dir.path().to_owned();
-        async move { app_with(db, move |builder| builder.plugins_dir(dir)).await }
-    };
-    let one = build(db.clone()).await;
-    let two = build(db).await;
-    publishing(one.context()).await;
-    let ada = user(one.context(), LOGIN, &[]).await;
-    let item = article(one.context(), "Notes", true, Some(&ada)).await;
-    settings(one.context(), Pages::Chosen, true, &["biography"]).await;
-    let id = card(one.context(), &ada, true).await;
-    let card_path = cards::page_path(id);
-    let item_path = format!("/content/{}", item.id);
-    let mut on_one = visitor(&one).await;
-    for _ in 0..2 {
-        page(&mut on_one, &card_path, "Site/Card").await;
-        let item = page(&mut on_one, &item_path, "Site/Entity").await;
-        assert_eq!(item.props["entity"]["owner"], "Ada Lovelace");
-    }
-    // Bylines stopped on instance two.
-    settings(two.context(), Pages::Chosen, false, &["biography"]).await;
-    let item = page(&mut on_one, &item_path, "Site/Entity").await;
-    assert_eq!(item.props["entity"]["owner"], Value::Null);
-    // The card turned off on instance two.
-    card(two.context(), &ada, false).await;
-    assert_eq!(get(&mut on_one, &card_path).await.0, StatusCode::NOT_FOUND);
-    // On again, cached again, then the account blocked on instance two.
-    card(two.context(), &ada, true).await;
-    page(&mut on_one, &card_path, "Site/Card").await;
-    page(&mut on_one, &card_path, "Site/Card").await;
-    governance::set_user_status(
-        two.context(),
-        &Actor::operator(),
-        ada.id,
-        UserStatus::Blocked,
-    )
-    .await
-    .expect("blocked");
-    assert_eq!(get(&mut on_one, &card_path).await.0, StatusCode::NOT_FOUND);
-}
-
 /// An account translates its own card from its form: the language switcher, a translation's
 /// form offering its per-language fields only (a shared field sent anyway is refused and
 /// nothing of it is stored), the save, and the removal; a language the site does not have is

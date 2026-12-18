@@ -36,7 +36,9 @@ pub const PERMISSION_SUFFIX: &str = "translate_configuration";
 pub const PERMISSION_START: &str = "language.";
 /// …and ends with this.
 pub const PERMISSION_END: &str = ".translate_configuration";
-/// The audit action of a change of an overlay.
+/// The audit action of a change of an overlay of a document whose records every auditor reads;
+/// the overlay of a menu or of the placements is recorded under the action of their readers
+/// ([`crate::governance::actions::translation_update`]).
 pub const TRANSLATION_UPDATE: crate::governance::AuditAction =
     crate::governance::actions::CONFIG_TRANSLATION_UPDATE;
 
@@ -292,7 +294,7 @@ pub async fn save(
     drop(config);
     lock.record(
         actor,
-        TRANSLATION_UPDATE,
+        crate::governance::actions::translation_update(original),
         AuditTarget::config(&document),
         json!({ "before": before, "after": after }),
     )
