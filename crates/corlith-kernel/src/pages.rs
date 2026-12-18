@@ -69,6 +69,20 @@ pub fn authority_tag() -> Result<Tag> {
     Tag::new(AUTHORITY_TAG)
 }
 
+/// After a committed change of something entries tagged [`AUTHORITY_TAG`] are made of: this
+/// process's memory tier forgets them at once, the other instances' within
+/// `cache.sync_interval_ms`. A failure stays pending in `cache`, is retried, and until it
+/// lands reads miss; it is logged, never returned (the change stands).
+pub(crate) async fn authority_changed(cache: &corlith_cache::Cache) {
+    let invalidated = match authority_tag() {
+        Ok(tag) => cache.invalidate_tags(&[tag]).await,
+        Err(error) => Err(error),
+    };
+    if let Err(error) = invalidated {
+        tracing::warn!(%error, "the cache invalidation after an authority change failed; it stays pending");
+    }
+}
+
 /// The cache tables, applied like any module's schema.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct CacheModule;
@@ -122,9 +136,9 @@ pub(crate) fn build(
     settings: &CacheSettings,
     db: &Db,
     hooks: &HookBus,
+    clock: &Arc<dyn corlith_cache::Clock>,
 ) -> Result<(Cache, Settling)> {
-    let cache =
-        cache_settings_from(settings).build(Some(db), Arc::new(corlith_cache::SystemClock))?;
+    let cache = cache_settings_from(settings).build(Some(db), Arc::clone(clock))?;
     let settling = Settling::default();
     // The crate's own handlers, one per hook it listens to (`invalidation::register`).
     for (hook, handler) in corlith_cache::invalidation::hook_handlers(&cache) {

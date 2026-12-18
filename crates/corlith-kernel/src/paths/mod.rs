@@ -311,6 +311,8 @@ impl Module for PathsModule {
                 .map_err(JobError::retry)
         });
         registrar.job::<CarryOutFollowUps, _, _>(|_, context, app| async move {
+            #[cfg(test)]
+            follow_ups::tests::watch_stop(&context);
             // Held by the carry-out one batch at a time, not by this handler throughout.
             let weak = app.downgrade();
             drop(app);

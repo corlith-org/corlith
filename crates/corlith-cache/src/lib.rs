@@ -18,6 +18,8 @@
 //! * [`CacheMetadata`] bubbles tags, [`Context`]s and max-age up through rendered
 //!   fragments and derives cache keys and HTTP headers from them.
 //! * [`invalidation`] maps entity and subtype hooks to tag invalidations.
+//! * [`valid_until`] bounds a value by an input that changes with time alone (see
+//!   [`lifetime`]): it, and everything computed from it, is stored no longer.
 //!
 //! # Invalidation across instances
 //!
@@ -34,7 +36,8 @@
 //! The database tier checks validity on every read. The memory tier of the
 //! [`ChainBackend`] validates against tag versions it syncs from the database at most
 //! every `sync_interval`, which is the staleness bound: an invalidation committed at time
-//! `T` is not served by any instance at or after `T + sync_interval` (see [`chain`]).
+//! `T` is not served by any instance once `sync_interval` has passed after `T` on its
+//! monotonic clock (see [`chain`] for why each sync is complete and what the bound rests on).
 //! Time is injectable ([`Clock`]).
 
 mod backend;
@@ -43,6 +46,7 @@ pub mod chain;
 pub mod clock;
 mod database;
 pub mod invalidation;
+pub mod lifetime;
 mod memory;
 mod metadata;
 mod null;
@@ -62,6 +66,7 @@ pub use crate::cache::{
 pub use crate::chain::ChainBackend;
 pub use crate::clock::{Clock, ManualClock, SystemClock};
 pub use crate::database::{DatabaseBackend, PruneReport};
+pub use crate::lifetime::valid_until;
 pub use crate::memory::{MemoryBackend, MemoryLimits};
 pub use crate::metadata::{CacheMetadata, Context, ContextValues, HttpCachePolicy, MaxAge, Source};
 pub use crate::null::NullBackend;

@@ -75,6 +75,19 @@ pub struct RequestLanguage {
 }
 
 impl RequestLanguage {
+    /// Mark `response` as varying by `Accept-Language` when the header decided its language —
+    /// or would have, had it named one (`resolution.accept_language` on and no prefix or host
+    /// chose): a shared cache keeps one answer per language, never serving one language's
+    /// sitemap or feed for another (thirtieth review W5).
+    pub fn vary(&self, response: &mut Response) {
+        if self.source == LanguageSource::Header {
+            response.headers_mut().append(
+                axum::http::header::VARY,
+                axum::http::HeaderValue::from_static("accept-language"),
+            );
+        }
+    }
+
     pub(crate) fn of(
         settings: &LanguageSettings,
         language: &Language,

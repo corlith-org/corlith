@@ -6,10 +6,19 @@
 //!   every kind of cached page ([`CachedPage`], matched exhaustively by [`page_surface`] and
 //!   [`french_page_surface`]: a new kind does not build until it has surfaces).
 //!   [`every_cache_call_and_bin_is_a_surface_of_the_harness`] scans the source of every crate
-//!   (each file whole, less its inline test modules and the files of declared test modules),
-//!   counts every cache call — the computing ones and the plain reads — per file and key, and
-//!   every bin made, and fails when one is added, moved or removed without the tables
-//!   following (twenty-ninth review V5).
+//!   (each file whole, less its inline test modules and the files of declared test modules)
+//!   and counts, per file and key as written, the **textual call sites** of the cache: the
+//!   computing calls and the plain reads (method calls on a bin, and fully qualified
+//!   `CacheBin::…(&bin, key, …)` calls), every bin made, and — one level out (thirtieth review
+//!   W3) — every call of a function whose cache key is made from one of its parameters
+//!   (directly or through a local bound from one: `PathService::found`, `cached_sitemap`,
+//!   `PageCache::render`, …) with the arguments the key is made from, and every invocation of a
+//!   macro holding a cache call. It fails when one is added, moved or removed without the
+//!   tables following. What it does not see: a call through a function pointer, a trait
+//!   object or a closure handed elsewhere; a caller of a caller (a wrapper of a wrapper is
+//!   seen only where it calls the inner one); a method called through a name its type is not
+//!   held under in the source (a type alias, a binding without a written type); and a cache
+//!   kept outside `corlith-cache` (listed in ARCHITECTURE "Caching", each with its test).
 //! * **The inputs** ([`Input`]): for each surface, each thing its value is made of, changed
 //!   through the normal write path on the *second* instance. The surface is first read on the
 //!   first instance twice; the second read must be served from the cache — a hit of the
@@ -27,11 +36,19 @@
 //!   (twenty-ninth review V5).
 //! * One test per surface and interval ([`surfaces!`]); a surface without one fails
 //!   [`every_surface_has_its_test`].
+//! * **Inputs with tests of their own:** listing criteria relative to now (`within_days`), on
+//!   the kernel's clock ([`a_listing_relative_to_now_drops_an_item_as_it_ages`]); pages of
+//!   signed-in visitors, of every kind (never cached:
+//!   [`a_signed_in_visitors_page_is_never_served_from_the_cache`]).
 //! * **Not here**, each with its reason: a file a page shows made private (no write path makes
 //!   a file private) or deleted (a file in use cannot be deleted; the theme's logo, which is
-//!   not counted as a use, is here); listing criteria relative to the time (`within_days`: the
-//!   listing reads the database's clock, which no test can move); pages of signed-in visitors
-//!   (never cached: [`a_signed_in_visitors_page_is_never_served_from_the_cache`]).
+//!   not counted as a use, is here); the anonymous view revoked on a card page (a card's
+//!   visibility is the site's card mode, the account's consent and status, never the anonymous
+//!   role's permissions: ARCHITECTURE "Account cards"); pages decided by an installed plugin
+//!   (rendered without the cache, `PageCache::bypass_reason`). The anonymous view revoked is an
+//!   input of the home, item, listing, term and search pages, feeds and the sitemap; the
+//!   anonymous menus and pieces rest on the same mechanism (the change counter in their keys and
+//!   the authority tag) without an input of their own.
 
 mod common;
 #[path = "cache_surfaces/table.rs"]
@@ -137,6 +154,13 @@ pub(crate) enum Expect {
     Changed {
         new: fn(usize) -> String,
         old: fn(usize) -> String,
+    },
+    /// Something is hidden and what stands in its place is shown — the rule's own condition,
+    /// stronger than the absence of one text (thirtieth review W4(d)): each of `gone`, shown
+    /// before, is absent after; each of `now`, not shown before, is shown after.
+    Replaced {
+        gone: fn(usize) -> Vec<String>,
+        now: fn(usize) -> Vec<String>,
     },
     /// A value appeared where there was none: shown after, not before.
     Added { new: fn(usize) -> String },
@@ -270,6 +294,18 @@ surfaces! {
     a_card_page_follows_its_inputs, a_card_page_follows_its_inputs_at_the_default_interval => "card page",
     a_deleted_accounts_card_page_follows, a_deleted_accounts_card_page_follows_at_the_default_interval => "card page of a deleted account",
     a_french_card_page_follows_its_inputs, a_french_card_page_follows_its_inputs_at_the_default_interval => "card page in French",
+    an_item_page_follows_its_presentation, an_item_page_follows_its_presentation_at_the_default_interval => "item page through its presentation",
+    home_page_summaries_follow_their_presentation, home_page_summaries_follow_their_presentation_at_the_default_interval => "summaries on the home page",
+    listing_page_summaries_follow_their_presentation, listing_page_summaries_follow_their_presentation_at_the_default_interval => "summaries on a listing page",
+    term_page_summaries_follow_their_presentation, term_page_summaries_follow_their_presentation_at_the_default_interval => "summaries on a term page",
+    an_item_page_follows_its_schedules, an_item_page_follows_its_schedules_at_the_default_interval => "item page on its schedules",
+    a_listing_page_follows_its_access, a_listing_page_follows_its_access_at_the_default_interval => "listing page access",
+    a_term_page_follows_its_access, a_term_page_follows_its_access_at_the_default_interval => "term page access",
+    the_search_page_follows_its_access, the_search_page_follows_its_access_at_the_default_interval => "search page access",
+    the_sitemap_follows_its_access, the_sitemap_follows_its_access_at_the_default_interval => "sitemap access",
+    the_sitemap_follows_addresses_and_indexing, the_sitemap_follows_addresses_and_indexing_at_the_default_interval => "sitemap of an item's address and indexing",
+    the_french_sitemap_follows_its_inputs, the_french_sitemap_follows_its_inputs_at_the_default_interval => "sitemap in French",
+    french_listing_feeds_follow_their_inputs, french_listing_feeds_follow_their_inputs_at_the_default_interval => "listing feeds in French",
 }
 
 /// Read `surface` on the first instance until a second read is served from its cache, change
@@ -336,6 +372,28 @@ async fn check(db: Db, surface: &str, sync: Sync) {
                     !after.contains(&old),
                     "{what}: {old} is still shown on the other instance: {after}"
                 );
+            }
+            Expect::Replaced { gone, now } => {
+                for text in gone(round) {
+                    assert!(
+                        before.contains(&text),
+                        "{what}: {text} was not shown before: {before}"
+                    );
+                    assert!(
+                        !after.contains(&text),
+                        "{what}: {text} is still shown on the other instance: {after}"
+                    );
+                }
+                for text in now(round) {
+                    assert!(
+                        !before.contains(&text),
+                        "{what}: {text} was shown before: {before}"
+                    );
+                    assert!(
+                        after.contains(&text),
+                        "{what}: {text} is not shown on the other instance: {after}"
+                    );
+                }
             }
             Expect::Added { new } => {
                 let new = new(round);
@@ -417,13 +475,28 @@ pub(crate) struct Env {
 
 impl Env {
     async fn new(db: Db, sync: Sync) -> Self {
+        Self::with_clock(db, sync, None).await
+    }
+
+    /// [`new`](Self::new), both instances on `clock` (the kernel's clock: the cache's, files'
+    /// and listings').
+    async fn with_clock(
+        db: Db,
+        sync: Sync,
+        clock: Option<std::sync::Arc<corlith_cache::ManualClock>>,
+    ) -> Self {
         let plugins = tempfile::tempdir().expect("dir");
         let (key, public) = generate_keypair();
         let build = |db: Db| {
             let dir = plugins.path().to_owned();
             let public = public.clone();
+            let clock = clock.clone();
             async move {
                 app_with(db, move |builder| {
+                    let builder = match clock {
+                        Some(clock) => builder.clock(clock),
+                        None => builder,
+                    };
                     builder
                         .plugins_dir(dir)
                         .jobs_workers(true)
@@ -584,6 +657,14 @@ impl Env {
             page.component,
             props.pointer(pointer).cloned().unwrap_or(Value::Null)
         )
+    }
+
+    /// The status and body of the public document at `path` (a sitemap, a feed) for the first
+    /// instance's visitor.
+    async fn document(&self, path: &str) -> String {
+        let mut visitor = self.visitor.lock().await;
+        let response = visitor.get(path).await;
+        format!("{} {}", response.status, response.text())
     }
 
     /// The item's page (under `prefix`, a language's): the item, and its page metadata.
@@ -1317,6 +1398,134 @@ fn revoke_anonymous_views(env: &Env, _: usize) -> Fut<'_, ()> {
     })
 }
 
+/// `field` hidden in presentation `presentation` of the content type `subtype`, on the second
+/// instance: a page through that presentation sends nothing of the field (thirtieth review
+/// W4(a)).
+async fn hidden_in_presentation(ctx: &AppContext, subtype: &str, presentation: &str, field: &str) {
+    let subtype = ctx
+        .subtypes
+        .get(&name("content"), &name(subtype))
+        .await
+        .expect("subtype");
+    let mut shown = ctx
+        .display
+        .presentation(&subtype, presentation)
+        .await
+        .expect("presentation");
+    shown
+        .components
+        .retain(|component| component.field.as_str() != field);
+    shown.hidden.push(name(field));
+    corlith_kernel::display::save_presentation(ctx, &Actor::operator(), shown)
+        .await
+        .expect("saved");
+}
+
+fn body_hidden_in_full(env: &Env, _: usize) -> Fut<'_, ()> {
+    Box::pin(hidden_in_presentation(env.two(), "article", "full", "body"))
+}
+
+fn body_hidden_in_summary(env: &Env, _: usize) -> Fut<'_, ()> {
+    Box::pin(hidden_in_presentation(
+        env.two(),
+        "article",
+        "summary",
+        "body",
+    ))
+}
+
+/// A content type `tagged` — a long text `body` and a reference to terms `topics` — and the
+/// item "Tagged", about "Languages", saying "Tagged body": what the term page lists.
+async fn with_tagged(env: &Env) {
+    let ctx = env.one();
+    ctx.entity_access
+        .create_subtype(
+            &Actor::operator(),
+            corlith_entity::Subtype::new(name("content"), name("tagged"), "Tagged")
+                .with_field(corlith_entity::FieldDefinition::new(
+                    name("body"),
+                    "Body",
+                    name("long_text"),
+                ))
+                .with_field(
+                    corlith_entity::FieldDefinition::new(
+                        name("topics"),
+                        "Topics",
+                        name("entity_reference"),
+                    )
+                    .settings(json!({ "target_type": "term" })),
+                ),
+        )
+        .await
+        .expect("subtype");
+    ctx.entities
+        .create(
+            corlith_entity::NewEntity::new(
+                name("content"),
+                name("tagged"),
+                corlith_entity::EntityData::new("Tagged")
+                    .published(true)
+                    .field("body", json!("Tagged body"))
+                    .field("topics", json!(env.parent.to_string())),
+            ),
+            RevisionMeta::default(),
+        )
+        .await
+        .expect("tagged");
+}
+
+/// The item's `action` scheduled on the second instance, its time made to have passed (the
+/// schedules follow the database's clock, which no test moves: the row is moved instead), and
+/// the due schedules run there, as the job does.
+async fn schedule_reached(env: &Env, action: corlith_kernel::editorial::schedule::Action) {
+    use corlith_db::sea_query::{Expr, ExprTrait, Query};
+    use corlith_kernel::editorial::schedule;
+    let ctx = env.two();
+    let root = root_principal(ctx).await;
+    let stored = ctx.entities.get_raw(env.item).await.expect("stored");
+    schedule::set(
+        ctx,
+        &root,
+        &Actor::principal(&root),
+        &name("content"),
+        env.item,
+        action,
+        Some(chrono::Utc::now() + chrono::TimeDelta::days(1)),
+        Some(stored.revision_id),
+    )
+    .await
+    .expect("scheduled")
+    .expect("a schedule");
+    ctx.db
+        .execute(
+            &Query::update()
+                .table(corlith_kernel::editorial::SCHEDULES)
+                .value(
+                    "run_at",
+                    corlith_db::Timestamp::saturating(
+                        chrono::Utc::now() - chrono::TimeDelta::minutes(1),
+                    ),
+                )
+                .and_where(Expr::col("entity_id").eq(env.item))
+                .to_owned(),
+        )
+        .await
+        .expect("due");
+    assert_eq!(schedule::run_due(ctx).await.expect("ran"), 1);
+}
+
+/// The path of a page of `kind` showing the shared fixtures.
+fn page_path(env: &Env, kind: CachedPage) -> String {
+    match kind {
+        CachedPage::Home => "/".to_owned(),
+        CachedPage::Entity => "/notes".to_owned(),
+        CachedPage::Term => "/topics/languages".to_owned(),
+        CachedPage::Listing => "/news".to_owned(),
+        CachedPage::Search => "/search?q=notes".to_owned(),
+        CachedPage::Card => cards::page_path(env.card),
+    }
+}
+
 /// A 2 × 2 grey PNG.
 fn png() -> Vec<u8> {
     use std::io::Write;
@@ -1353,24 +1562,32 @@ fn png() -> Vec<u8> {
 }
 
 /// A signed-in visitor's pages are rendered for them every time, never from the page cache
-/// (the open item's "signed-in renders"): a change made on the other instance is shown at
-/// once, and the cache's counters show no page served or stored for them.
+/// (the open item's "signed-in renders"), whatever the kind of page (thirtieth review W4(e):
+/// every [`CachedPage`]): the cache's counters show no page served or stored for them, and a
+/// change made on the other instance is shown at once.
 #[corlith_db::test]
 async fn a_signed_in_visitors_page_is_never_served_from_the_cache(db: Db) {
     let env = Env::new(db, Sync::Default).await;
     let mut root = login(&env.one, "root").await;
-    let path = "/notes";
     let before = env.one().pages.stats();
-    for _ in 0..2 {
-        let (shown, observed) = corlith_cache::observe::observe(root.inertia_get(path)).await;
-        assert_eq!(shown.status, StatusCode::OK);
-        assert!(
-            !observed.hit("pages", "") && !observed.computed.iter().any(|(bin, _)| bin == "pages"),
-            "a signed-in page touched the page cache: {observed:?}"
-        );
+    let mut kinds = 0;
+    for kind in CachedPage::ALL {
+        let path = page_path(&env, *kind);
+        for _ in 0..2 {
+            let (shown, observed) = corlith_cache::observe::observe(root.inertia_get(&path)).await;
+            assert_eq!(shown.status, StatusCode::OK, "{kind:?} at {path}");
+            assert!(
+                !observed.hit("pages", "")
+                    && !observed.computed.iter().any(|(bin, _)| bin == "pages"),
+                "a signed-in {kind:?} page touched the page cache: {observed:?}"
+            );
+        }
+        kinds += 1;
     }
+    assert_eq!(kinds, 6, "every kind of cached page");
     retitle(&env, 1).await;
     // The retitled item's address follows its title (once its alias is made again).
+    let path = "/notes";
     let mut shown = root.inertia_get(path).await;
     if shown.status.is_redirection() {
         let location = shown.location().unwrap_or_default().to_owned();
@@ -1383,7 +1600,84 @@ async fn a_signed_in_visitors_page_is_never_served_from_the_cache(db: Db) {
     );
     let after = env.one().pages.stats();
     assert_eq!((after.hits, after.misses), (before.hits, before.misses));
-    assert!(after.bypassed > before.bypassed);
+    assert!(after.bypassed >= before.bypassed + 2 * kinds);
+}
+
+/// Listing criteria relative to now (`within_days`) count from the kernel's clock: an item ages
+/// out of a cached listing page, its feed and its piece once its time has passed, though nothing
+/// was written — the page, feed and piece are kept no longer than the minute the listing's
+/// results hold for (the twenty-ninth review's `within_days` rest).
+#[corlith_db::test]
+async fn a_listing_relative_to_now_drops_an_item_as_it_ages(db: Db) {
+    let clock = corlith_cache::ManualClock::new(chrono::Utc::now());
+    let env = Env::with_clock(db, Sync::Default, Some(clock.clone())).await;
+    let ctx = env.one();
+    let listing = serde_json::from_value(json!({
+        "name": "recent", "label": "Recent", "entity_type": "content", "subtypes": ["article"],
+        "criteria": { "match": "all", "items": [
+            { "kind": "condition", "on": "created", "op": "within_days", "value": 1 },
+        ]},
+        "page": { "path": "/recent", "title": "Recent", "feed": "atom" },
+    }))
+    .expect("a listing");
+    listings::save(ctx, &Actor::operator(), listing, true)
+        .await
+        .expect("listing");
+    let placements = serde_json::from_value(json!({ "placements": [
+        { "id": "recent", "zone": "after_content", "title": "Recent",
+          "piece": { "kind": "listing", "listing": "recent", "limit": 5 } },
+    ]}))
+    .expect("placements");
+    corlith_kernel::themes::placements::save(ctx, &Actor::operator(), placements)
+        .await
+        .expect("placements");
+    let created = ctx
+        .entities
+        .get_raw(env.item)
+        .await
+        .expect("stored")
+        .created_at;
+    // Just after the start of a minute that ends at least a minute before the item is a day
+    // old: listed, and the listing's results hold for the rest of that minute.
+    let minute = {
+        use chrono::DurationRound;
+        (created + chrono::TimeDelta::days(1) - chrono::TimeDelta::minutes(1))
+            .duration_trunc(chrono::TimeDelta::minutes(1))
+            .expect("rounds")
+    };
+    clock.set(minute + chrono::TimeDelta::seconds(1));
+    let read = || async {
+        let page = env.shown("/recent", "/results").await;
+        let piece = env.shown("/", "/layout/zones").await;
+        let mut visitor = env.visitor.lock().await;
+        let feed = visitor.get("/recent/feed").await.text();
+        (page, feed, piece)
+    };
+    let (page, feed, piece) = read().await;
+    assert!(page.contains(&q("Notes")), "{page}");
+    assert!(feed.contains(">Notes<"), "{feed}");
+    assert!(piece.contains(&q("Notes")), "{piece}");
+    // Read again: each is served from its cache entry.
+    let (again, observed) = corlith_cache::observe::observe(read()).await;
+    assert_eq!(again, (page, feed, piece));
+    let page = format!("{}:", CachedPage::Listing.name());
+    for (bin, prefix) in [
+        ("pages", page.as_str()),
+        ("kernel", "feed:e"),
+        ("paths", "pieces:"),
+    ] {
+        assert!(observed.hit(bin, prefix), "{bin} {prefix}: {observed:?}");
+    }
+    // Two minutes on — well within the page's, the feed's and the piece's own lifetimes (five
+    // minutes and an hour) — the item is more than a day old.
+    clock.advance(std::time::Duration::from_secs(120));
+    let (page, feed, piece) = read().await;
+    assert!(
+        !page.contains(&q("Notes")),
+        "an item older than the listing's days is still listed: {page}"
+    );
+    assert!(!feed.contains(">Notes<"), "still in the feed: {feed}");
+    assert!(!piece.contains(&q("Notes")), "still in the piece: {piece}");
 }
 
 // ---------------------------------------------------------------------------------------
@@ -1528,6 +1822,7 @@ fn without_tests(source: &str) -> (String, Vec<String>) {
         let item = source.len() - rest.len();
         let module = rest
             .strip_prefix("pub(crate) mod ")
+            .or_else(|| rest.strip_prefix("pub(super) mod "))
             .or_else(|| rest.strip_prefix("pub mod "))
             .or_else(|| rest.strip_prefix("mod "));
         let Some(module) = module else {
@@ -1556,66 +1851,520 @@ fn without_tests(source: &str) -> (String, Vec<String>) {
     (kept, declared)
 }
 
-/// The first argument of the call whose `(` ends at `open`, as written (whitespace collapsed).
-fn first_argument(source: &str, open: usize) -> String {
+/// Just past the bracket closing the one at `open` (any of `()`, `[]`, `{}`).
+fn group_end(source: &[u8], open: usize) -> usize {
     let mut depth = 0_usize;
-    let mut end = source.len();
-    for (index, c) in source[open..].char_indices() {
-        match c {
-            '(' | '[' | '{' => depth += 1,
-            ')' | ']' | '}' if depth == 0 => {
-                end = open + index;
-                break;
-            }
-            ')' | ']' | '}' => depth -= 1,
-            ',' if depth == 0 => {
-                end = open + index;
-                break;
+    let mut index = open;
+    while index < source.len() {
+        if let Some(end) = skip_literal(source, index) {
+            index = end;
+            continue;
+        }
+        match source[index] {
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return index + 1;
+                }
             }
             _ => {}
         }
+        index += 1;
     }
-    source[open..end]
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
+    source.len()
+}
+
+/// The first argument of the call whose `(` ends at `open`, as written (whitespace collapsed).
+fn first_argument(source: &str, open: usize) -> String {
+    arguments(source, open)
+        .into_iter()
+        .next()
+        .unwrap_or_default()
 }
 
 /// The names a `CacheBin` is held under in `source`: fields, parameters and bindings typed
 /// `CacheBin`, and methods returning one.
 fn bin_names(source: &str) -> BTreeSet<String> {
+    holder_names(source, "CacheBin")
+}
+
+/// `rest` past a turbofish (`::<T>`) it starts with, if any.
+fn turbofish(rest: &str) -> &str {
+    rest.strip_prefix("::<").map_or(rest, |turbo| {
+        let mut depth = 1_i32;
+        turbo
+            .char_indices()
+            .find(|(_, c)| {
+                match c {
+                    '<' => depth += 1,
+                    '>' => depth -= 1,
+                    _ => {}
+                }
+                depth == 0
+            })
+            .map_or(turbo, |(index, _)| &turbo[index + 1..])
+    })
+}
+
+/// The cache call named `call`, as a static name.
+fn cache_call(call: &str) -> &'static str {
+    match call {
+        "get_or_compute_json" => "get_or_compute_json",
+        "get_or_compute" => "get_or_compute",
+        "get_or_render" => "get_or_render",
+        "get_json" => "get_json",
+        "get_rendered" => "get_rendered",
+        _ => "get",
+    }
+}
+
+/// The arguments of the call whose `(` ends at `open`, each as written (whitespace collapsed;
+/// commas inside literals and nested brackets do not separate).
+fn arguments(source: &str, open: usize) -> Vec<String> {
+    let bytes = source.as_bytes();
+    let mut out = Vec::new();
+    let mut depth = 0_usize;
+    let mut start = open;
+    let mut index = open;
+    let collapse = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+    while index < bytes.len() {
+        if let Some(end) = skip_literal(bytes, index) {
+            index = end;
+            continue;
+        }
+        match bytes[index] {
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' if depth == 0 => {
+                let last = collapse(&source[start..index]);
+                if !last.is_empty() {
+                    out.push(last);
+                }
+                return out;
+            }
+            b')' | b']' | b'}' => depth -= 1,
+            b',' if depth == 0 => {
+                out.push(collapse(&source[start..index]));
+                start = index + 1;
+            }
+            _ => {}
+        }
+        index += 1;
+    }
+    out
+}
+
+/// Each place `needle` occurs in `source` outside literals and comments.
+fn code_positions(source: &str, needle: &str) -> Vec<usize> {
+    let bytes = source.as_bytes();
+    let mut out = Vec::new();
+    let mut index = 0;
+    while index < bytes.len() {
+        if let Some(end) = skip_literal(bytes, index) {
+            index = end;
+            continue;
+        }
+        if bytes[index..].starts_with(needle.as_bytes()) {
+            out.push(index);
+        }
+        index += 1;
+    }
+    out
+}
+
+/// The identifier ending at `end` in `source`.
+fn ident_before(source: &str, end: usize) -> &str {
+    let start = source[..end]
+        .char_indices()
+        .rev()
+        .take_while(|(_, c)| c.is_alphanumeric() || *c == '_')
+        .last()
+        .map_or(end, |(index, _)| index);
+    &source[start..end]
+}
+
+/// The identifier starting at `start` in `source`.
+fn ident_after(source: &str, start: usize) -> &str {
+    let end = source[start..]
+        .char_indices()
+        .find(|(_, c)| !(c.is_alphanumeric() || *c == '_'))
+        .map_or(source.len(), |(index, _)| start + index);
+    &source[start..end]
+}
+
+/// The identifiers of `text`.
+fn idents(text: &str) -> BTreeSet<&str> {
+    text.split(|c: char| !(c.is_alphanumeric() || c == '_'))
+        .filter(|word| !word.is_empty())
+        .collect()
+}
+
+/// The names a value of type `ty` is held under in `source`: fields, parameters and bindings
+/// typed `ty` (or a path ending in it, behind `&`, `&mut` or `Arc<…>`), and methods returning
+/// one.
+fn holder_names(source: &str, ty: &str) -> BTreeSet<String> {
     let mut names = BTreeSet::new();
-    let mut at = 0;
-    while let Some(found) = source[at..].find("CacheBin") {
-        let index = at + found;
-        at = index + "CacheBin".len();
-        let before = source[..index].trim_end_matches(['&', ' ']);
-        let ident = |text: &str| -> String {
-            text.chars()
-                .rev()
-                .take_while(|c| c.is_alphanumeric() || *c == '_')
-                .collect::<Vec<_>>()
-                .into_iter()
-                .rev()
-                .collect()
-        };
+    for index in code_positions(source, ty) {
+        let end = index + ty.len();
+        if !ident_before(source, index).is_empty()
+            || source[end..]
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_alphanumeric() || c == '_')
+        {
+            continue;
+        }
+        // Back over the type's path and wrappers: `&mut crate::pages::`, `Arc<`.
+        let mut before = &source[..index];
+        loop {
+            let trimmed = before.trim_end();
+            if let Some(rest) = trimmed.strip_suffix("::") {
+                before = &rest[..rest.len() - ident_before(rest, rest.len()).len()];
+            } else if let Some(rest) = trimmed.strip_suffix('&') {
+                before = rest;
+            } else if let Some(rest) = trimmed.strip_suffix("mut") {
+                before = rest;
+            } else if let Some(rest) = trimmed.strip_suffix("Arc<") {
+                before = rest;
+            } else {
+                before = trimmed;
+                break;
+            }
+        }
         if let Some(typed) = before.strip_suffix(':') {
-            let name = ident(typed.trim_end());
+            let name = ident_before(typed.trim_end(), typed.trim_end().len());
             if !name.is_empty() {
-                names.insert(name);
+                names.insert(name.to_owned());
             }
         } else if let Some(returned) = before.strip_suffix("->") {
-            // `fn name(&self) -> &CacheBin`.
+            // `fn name(&self) -> &Type`.
             let signature = returned.trim_end().trim_end_matches(')');
             if let Some(open) = signature.rfind('(') {
-                let name = ident(signature[..open].trim_end());
+                let name = ident_before(signature, signature[..open].trim_end().len());
                 if !name.is_empty() {
-                    names.insert(name);
+                    names.insert(name.to_owned());
                 }
             }
         }
     }
     names
+}
+
+/// One function of the running source: where it is, its name, its parameters (after `self`),
+/// whether it takes `self`, the type of the `impl` around it, and its body.
+#[derive(Debug, Clone)]
+struct Function {
+    name: String,
+    params: Vec<String>,
+    receiver: bool,
+    owner: Option<String>,
+    body: std::ops::Range<usize>,
+}
+
+/// The `impl` blocks of `source`: each one's span and the type it is for.
+fn impl_blocks(source: &str) -> Vec<(std::ops::Range<usize>, String)> {
+    let bytes = source.as_bytes();
+    let mut out = Vec::new();
+    for at in code_positions(source, "impl") {
+        // An item: nothing before it on its line (not `-> impl Trait`, `x: impl Trait`).
+        let line = source[..at].rsplit('\n').next().unwrap_or("");
+        let next = bytes.get(at + 4).copied();
+        if !line.trim().is_empty() || !matches!(next, Some(b' ' | b'<')) {
+            continue;
+        }
+        let Some(open) = source[at..].find('{').map(|open| at + open) else {
+            continue;
+        };
+        let header = source[at + 4..open].split(" where ").next().unwrap_or("");
+        let header = header.rsplit(" for ").next().unwrap_or(header).trim();
+        // Past the `impl`'s own generics, the type's last path segment.
+        let header = if header.starts_with('<') {
+            let mut depth = 0_i32;
+            let close = header
+                .char_indices()
+                .find(|(_, c)| {
+                    match c {
+                        '<' => depth += 1,
+                        '>' => depth -= 1,
+                        _ => {}
+                    }
+                    depth == 0
+                })
+                .map_or(header.len(), |(index, _)| index + 1);
+            header[close..].trim()
+        } else {
+            header
+        };
+        let path = header.split(['<', ' ']).next().unwrap_or("");
+        let ty = path.rsplit("::").next().unwrap_or(path);
+        if !ty.is_empty() {
+            out.push((open..block_end(bytes, open), ty.to_owned()));
+        }
+    }
+    out
+}
+
+/// Every function with a body in `source`.
+fn functions(source: &str) -> Vec<Function> {
+    let bytes = source.as_bytes();
+    let impls = impl_blocks(source);
+    let mut out = Vec::new();
+    for at in code_positions(source, "fn ") {
+        if at > 0 && !ident_before(source, at).is_empty() {
+            continue;
+        }
+        let name = ident_after(source, at + 3).to_owned();
+        if name.is_empty() {
+            continue;
+        }
+        // Past the generics, to the parameters.
+        let mut index = at + 3 + name.len();
+        let mut depth = 0_i32;
+        while index < bytes.len() {
+            match bytes[index] {
+                b'<' => depth += 1,
+                b'>' => depth -= 1,
+                b'(' if depth == 0 => break,
+                _ => {}
+            }
+            index += 1;
+        }
+        let params = arguments(source, index + 1);
+        let receiver = params
+            .first()
+            .is_some_and(|first| first.ends_with("self") && !first.contains(':'));
+        let params: Vec<String> = params
+            .iter()
+            .skip(usize::from(receiver))
+            .map(|param| {
+                let name = param.split(':').next().unwrap_or("").trim();
+                name.trim_start_matches('&')
+                    .trim_start_matches("mut ")
+                    .trim()
+                    .to_owned()
+            })
+            .collect();
+        // The body: the first `{` before any `;` after the parameters.
+        let close = group_end(bytes, index);
+        let rest = &source[close..];
+        let (Some(open), semi) = (rest.find('{'), rest.find(';')) else {
+            continue;
+        };
+        if semi.is_some_and(|semi| semi < open) {
+            continue;
+        }
+        let open = close + open;
+        let owner = impls
+            .iter()
+            .filter(|(span, _)| span.contains(&at))
+            .min_by_key(|(span, _)| span.len())
+            .map(|(_, ty)| ty.clone());
+        out.push(Function {
+            name,
+            params,
+            receiver,
+            owner,
+            body: open..block_end(bytes, open),
+        });
+    }
+    out
+}
+
+/// A function of the running source that reaches the cache with a key its caller chooses (a
+/// cache call's key is made from one of its parameters, directly or through a local bound from
+/// one), or a macro holding a cache call: every call of it is a cache call (thirtieth review
+/// W3). `keys`: the parameters the key is made from, by position (after `self`); a macro's is
+/// its first argument.
+#[derive(Debug, Clone)]
+struct Wrapper {
+    file: String,
+    name: String,
+    receiver: bool,
+    owner: Option<String>,
+    keys: Vec<usize>,
+    is_macro: bool,
+}
+
+/// Whether a `use` declaration of `source` names `name`.
+fn imports(source: &str, name: &str) -> bool {
+    code_positions(source, "use ").into_iter().any(|at| {
+        (at == 0 || ident_before(source, at).is_empty())
+            && source[at..]
+                .find(';')
+                .is_some_and(|end| idents(&source[at..at + end]).contains(name))
+    })
+}
+
+/// The wrappers of `source` (in `file`), `fields` the bin names of every file.
+fn wrappers(file: &str, source: &str, fields: &BTreeSet<String>) -> Vec<Wrapper> {
+    let locals = bin_names(source);
+    let mut out = Vec::new();
+    for function in functions(source) {
+        let body = &source[function.body.clone()];
+        // Each binding, with the parameters it is made from.
+        let mut made: BTreeMap<String, BTreeSet<usize>> = function
+            .params
+            .iter()
+            .enumerate()
+            .map(|(index, name)| (name.clone(), BTreeSet::from([index])))
+            .collect();
+        let lets = code_positions(body, "let ");
+        for _ in 0..3 {
+            for &at in &lets {
+                let Some(equals) = body[at..].find('=').map(|equals| at + equals) else {
+                    continue;
+                };
+                let Some(end) = body[equals..].find(';').map(|end| equals + end) else {
+                    continue;
+                };
+                let from: BTreeSet<usize> = idents(&body[equals + 1..end])
+                    .into_iter()
+                    .filter_map(|word| made.get(word))
+                    .flatten()
+                    .copied()
+                    .collect();
+                if from.is_empty() {
+                    continue;
+                }
+                for bound in idents(&body[at + 4..equals]) {
+                    if bound != "mut" {
+                        made.entry(bound.to_owned()).or_default().extend(&from);
+                    }
+                }
+            }
+        }
+        let keys: BTreeSet<usize> = cache_uses(body, fields, &locals)
+            .into_iter()
+            .filter(|(call, _)| *call != "bin" && *call != "confined_bin")
+            .flat_map(|(_, key)| {
+                idents(&key)
+                    .into_iter()
+                    .filter_map(|word| made.get(word).cloned())
+                    .flatten()
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        if !keys.is_empty() {
+            out.push(Wrapper {
+                file: file.to_owned(),
+                name: function.name.clone(),
+                receiver: function.receiver,
+                owner: function.owner.clone(),
+                keys: keys.into_iter().collect(),
+                is_macro: false,
+            });
+        }
+    }
+    for at in code_positions(source, "macro_rules!") {
+        let name_start = at + "macro_rules!".len();
+        let name_start =
+            name_start + (source[name_start..].len() - source[name_start..].trim_start().len());
+        let name = ident_after(source, name_start).to_owned();
+        let Some(open) = source[name_start..].find('{').map(|open| name_start + open) else {
+            continue;
+        };
+        let body = &source[open..block_end(source.as_bytes(), open)];
+        if cache_uses(body, fields, &locals)
+            .iter()
+            .any(|(call, _)| *call != "bin" && *call != "confined_bin")
+        {
+            out.push(Wrapper {
+                file: file.to_owned(),
+                name,
+                receiver: false,
+                owner: None,
+                keys: vec![0],
+                is_macro: true,
+            });
+        }
+    }
+    out
+}
+
+/// Every call of `wrapper` in `source`: the arguments its key is made from, as written. A
+/// method's calls are those through `self` inside an `impl` of its type, through a name its
+/// type is held under (`holders`), or fully qualified (`Type::name(&value, …)`); a free
+/// function's, its bare or path calls; a macro's, its invocations.
+fn wrapper_calls(
+    file: &str,
+    source: &str,
+    wrapper: &Wrapper,
+    holders: &BTreeSet<String>,
+) -> Vec<String> {
+    let impls = impl_blocks(source);
+    let owner_at = |at: usize| {
+        impls
+            .iter()
+            .filter(|(span, _)| span.contains(&at))
+            .min_by_key(|(span, _)| span.len())
+            .map(|(_, ty)| ty.as_str())
+    };
+    let needle = if wrapper.is_macro {
+        format!("{}!", wrapper.name)
+    } else {
+        wrapper.name.clone()
+    };
+    let mut out = Vec::new();
+    for at in code_positions(source, &needle) {
+        let end = at + needle.len();
+        if !ident_before(source, at).is_empty()
+            || !wrapper.is_macro
+                && source[end..]
+                    .chars()
+                    .next()
+                    .is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '!')
+            || source[..at].trim_end().ends_with("fn")
+            || source[..at].trim_end().ends_with("macro_rules!")
+        {
+            continue;
+        }
+        let rest = turbofish(&source[end..]);
+        let opened = if wrapper.is_macro {
+            rest.trim_start().strip_prefix(['(', '[', '{'])
+        } else {
+            rest.strip_prefix('(')
+        };
+        let Some(stripped) = opened else {
+            continue;
+        };
+        let args = arguments(source, source.len() - stripped.len());
+        let before = source[..at].trim_end();
+        let shift = if wrapper.is_macro {
+            Some(0)
+        } else if let Some(receiver) = before.strip_suffix('.') {
+            let receiver = receiver.trim_end();
+            let receiver = receiver.strip_suffix("()").unwrap_or(receiver);
+            let name = ident_before(receiver, receiver.len());
+            let through_self = name == "self" && owner_at(at) == wrapper.owner.as_deref();
+            (wrapper.receiver && (through_self || holders.contains(name))).then_some(0)
+        } else if let Some(path) = before.strip_suffix("::") {
+            let segment = ident_before(path, path.len());
+            if wrapper.receiver {
+                let own = Some(segment) == wrapper.owner.as_deref()
+                    || segment == "Self" && owner_at(at) == wrapper.owner.as_deref();
+                own.then_some(1)
+            } else {
+                // Through a module (`listings::feed(…)`, `crate::paths::resolved_menus(…)`
+                // re-exported): a lower-case segment, never a type's.
+                segment
+                    .starts_with(|c: char| c.is_ascii_lowercase())
+                    .then_some(0)
+            }
+        } else {
+            // A bare call: in its own file, or where it is imported.
+            (!wrapper.receiver && (file == wrapper.file || imports(source, &wrapper.name)))
+                .then_some(0)
+        };
+        if let Some(shift) = shift {
+            let keys: Vec<&str> = wrapper
+                .keys
+                .iter()
+                .filter_map(|key| args.get(key + shift).map(String::as_str))
+                .collect();
+            out.push(format!("{needle}({})", keys.join(", ")));
+        }
+    }
+    out
 }
 
 /// Every cache use in `source`: `(call, argument)` for the computing calls
@@ -1643,11 +2392,8 @@ fn cache_uses(
             let start = at + index;
             let after = start + needle.len();
             at = after;
-            let rest = &source[after..];
             // Not a longer name (`get_or_compute` inside `get_or_compute_json`).
-            let rest = rest.strip_prefix("::").map_or(rest, |turbo| {
-                turbo.find('(').map_or(turbo, |open| &turbo[open..])
-            });
+            let rest = turbofish(&source[after..]);
             let Some(stripped) = rest.strip_prefix('(') else {
                 continue;
             };
@@ -1669,15 +2415,21 @@ fn cache_uses(
                 }
             }
             let open = source.len() - stripped.len();
-            let call = match call {
-                "get_or_compute_json" => "get_or_compute_json",
-                "get_or_compute" => "get_or_compute",
-                "get_or_render" => "get_or_render",
-                "get_json" => "get_json",
-                "get_rendered" => "get_rendered",
-                _ => "get",
-            };
-            found.push((call, first_argument(source, open)));
+            found.push((cache_call(call), first_argument(source, open)));
+        }
+        // Fully qualified (thirtieth review W3): `CacheBin::get_or_compute_json(&bin, key, f)`,
+        // the key second.
+        let qualified = format!("CacheBin::{call}");
+        let mut at = 0;
+        while let Some(index) = source[at..].find(&qualified) {
+            let after = at + index + qualified.len();
+            at = after;
+            let rest = turbofish(&source[after..]);
+            if let Some(stripped) = rest.strip_prefix('(')
+                && let Some(key) = arguments(source, source.len() - stripped.len()).get(1)
+            {
+                found.push((cache_call(call), key.clone()));
+            }
         }
     }
     for (call, needle) in [("confined_bin", "confined_bin("), ("bin", "bin(")] {
@@ -1751,6 +2503,33 @@ fn running_sources() -> Vec<(String, String)> {
         .collect()
 }
 
+/// Every call of every wrapper ([`wrappers`]) in `sources`, by file: `name(keys)`.
+fn wrapper_uses(sources: &[(String, String)], fields: &BTreeSet<String>) -> Vec<(String, String)> {
+    let found: Vec<Wrapper> = sources
+        .iter()
+        .flat_map(|(file, source)| wrappers(file, source, fields))
+        .collect();
+    let mut out = Vec::new();
+    for wrapper in &found {
+        let holders: BTreeSet<String> = wrapper
+            .owner
+            .iter()
+            .flat_map(|owner| {
+                sources
+                    .iter()
+                    .flat_map(|(_, source)| holder_names(source, owner))
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        for (file, source) in sources {
+            for call in wrapper_calls(file, source, wrapper, &holders) {
+                out.push((file.clone(), call));
+            }
+        }
+    }
+    out
+}
+
 /// Every cache call and bin of the workspace's running code is covered by a surface of the
 /// harness — each call counted, per file and key — and every surface names calls that exist; a
 /// cache added, moved or removed fails here until the tables follow.
@@ -1773,6 +2552,11 @@ fn every_cache_call_and_bin_is_a_surface_of_the_harness() {
             *entry.or_default() += 1;
         }
     }
+    // Each call of a function or macro that reaches the cache with a key its caller chooses
+    // is a cache call too (thirtieth review W3).
+    for (file, call) in wrapper_uses(&sources, &fields) {
+        *calls.entry((file, call)).or_default() += 1;
+    }
     let mut covered: BTreeMap<(String, String), usize> = BTreeMap::new();
     for (file, key) in SURFACES
         .iter()
@@ -1783,10 +2567,21 @@ fn every_cache_call_and_bin_is_a_surface_of_the_harness() {
             .entry(((*file).to_owned(), (*key).to_owned()))
             .or_default() += 1;
     }
-    assert_eq!(
-        calls, covered,
-        "the cache calls of the source (left) and those the surfaces cover (right) differ: add \
-         each new call, with its inputs, to SURFACES"
+    let differing = |from: &BTreeMap<(String, String), usize>,
+                     to: &BTreeMap<(String, String), usize>| {
+        from.iter()
+            .filter(|(call, count)| to.get(*call) != Some(*count))
+            .map(|((file, call), count)| format!("  ({file:?}, {call:?}) × {count}"))
+            .collect::<Vec<_>>()
+    };
+    let (uncovered, gone) = (differing(&calls, &covered), differing(&covered, &calls));
+    assert!(
+        uncovered.is_empty() && gone.is_empty(),
+        "the cache calls of the source and those the surfaces cover differ: add each new call, \
+         with its inputs, to SURFACES\nin the source, not covered:\n{}\ncovered, not in the \
+         source:\n{}",
+        uncovered.join("\n"),
+        gone.join("\n")
     );
     let named: BTreeMap<(String, String), usize> = BINS
         .iter()
@@ -1817,9 +2612,17 @@ fn every_surface_has_its_test() {
             "{}: {bin} is no bin",
             surface.name
         );
+        // A surface naming no call reads a page, reads the cache call another surface names
+        // (the same bin and key) through other inputs, or is the evicted addresses' (read
+        // through the path lookups' call, keyed apart).
+        let shared = SURFACES.iter().any(|other| {
+            !other.calls.is_empty()
+                && other.cached.bin_and_prefix() == surface.cached.bin_and_prefix()
+        });
         assert!(
             !surface.calls.is_empty()
                 || surface.cached.page().is_some()
+                || shared
                 || surface.name == "evicted addresses",
             "{} covers no cache call",
             surface.name
@@ -1865,6 +2668,8 @@ fn the_cache_scanner_sees_every_call_shape() {
         }
         #[cfg(test)]
         mod tests { fn b() { let s = "}"; let c = '}'; bin.get_or_compute_json(PROBE, || f); } }
+        #[cfg(test)]
+        pub(super) mod probes { fn p() { bin.get_or_compute_json(PROBE, || f); } }
         fn after_the_tests(kernel: &CacheBin) {
             kernel.get_json::<Value>("k");
             kernel.get(&key);
@@ -1909,6 +2714,72 @@ fn the_cache_scanner_sees_every_call_shape() {
     assert!(
         !found.iter().any(|(_, a)| a == "1" || a == "PROBE"),
         "{found:?}"
+    );
+}
+
+/// Thirtieth review W3: the scanner sees each shape of a cache call made through something
+/// else — a caller of a method or free function whose cache key its caller chooses (through
+/// `self`, through a field of its type, fully qualified, through a module path, bare), a
+/// macro's invocation, and a fully qualified cache call — and not a method of the same name on
+/// another type, nor a wrapper whose key is fixed.
+#[test]
+fn the_scanner_sees_wrapper_callers_qualified_calls_and_macros() {
+    let source = r#"
+        impl Lookups {
+            async fn found(&self, key: &str, read: F) -> Result<T> {
+                let full = format!("s1:{key}");
+                self.bin.get_or_compute_json(&full, || read()).await
+            }
+            async fn fixed(&self) -> Result<T> {
+                self.bin.get_or_compute_json("fixed", f).await
+            }
+            async fn alias(&self, path: &str) {
+                self.found(&format!("alias:{path}"), r).await
+            }
+        }
+        async fn cached_sitemap(ctx: &AppContext, name: &str) -> Result<T> {
+            ctx.bin.get_or_compute_json(&format!("sitemap:{name}"), f).await
+        }
+        macro_rules! cached {
+            ($key:expr) => { kernel.get_or_compute_json($key, f) };
+        }
+        struct Holder { lookups: crate::paths::Lookups }
+        fn callers(holder: &Holder, other: &Other) {
+            holder.lookups.found("by-field", r);
+            Lookups::found(&holder.lookups, "qualified", r);
+            other.found("not-a-lookup", r);
+            crate::paths::cached_sitemap(ctx, "via-module");
+            cached_sitemap(ctx, "bare");
+            cached!("by-macro");
+            CacheBin::get_or_compute_json(&kernel, "fully-qualified", f);
+            holder.lookups.fixed();
+        }
+    "#;
+    let fields = bin_names(source);
+    let found = wrappers("paths.rs", source, &fields);
+    let names: Vec<&str> = found.iter().map(|wrapper| wrapper.name.as_str()).collect();
+    assert_eq!(names, ["found", "cached_sitemap", "cached"], "{found:?}");
+    let sources = vec![("paths.rs".to_owned(), source.to_owned())];
+    let mut calls: Vec<String> = wrapper_uses(&sources, &fields)
+        .into_iter()
+        .map(|(_, call)| call)
+        .collect();
+    calls.sort();
+    assert_eq!(
+        calls,
+        [
+            "cached!(\"by-macro\")",
+            "cached_sitemap(\"bare\")",
+            "cached_sitemap(\"via-module\")",
+            "found(\"by-field\")",
+            "found(\"qualified\")",
+            "found(&format!(\"alias:{path}\"))",
+        ]
+    );
+    let direct = cache_uses(source, &fields, &fields);
+    assert!(
+        direct.contains(&("get_or_compute_json", "\"fully-qualified\"".to_owned())),
+        "{direct:?}"
     );
 }
 

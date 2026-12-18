@@ -345,3 +345,138 @@ async fn overrides_change_the_wording_of_one_language(db: Db) {
             .is_empty()
     );
 }
+
+/// The example plugin `hello` at `version`, with an English catalogue saying `greeting`.
+fn plugin_with_catalogue(version: &str, greeting: &str) -> Vec<u8> {
+    let manifest =
+        std::fs::read_to_string(corlith_plugin::testing::examples_dir().join("hello/plugin.toml"))
+            .expect("manifest")
+            .replace("version = \"0.1.0\"", &format!("version = \"{version}\""))
+            + "\n[catalogues]\nen = \"locales/en.ftl\"\n";
+    let component =
+        corlith_plugin::testing::example_guest("hello").unwrap_or_else(|error| panic!("{error}"));
+    let mut package =
+        corlith_plugin::Package::new(manifest.into_bytes(), component).expect("package");
+    package
+        .insert_asset(
+            "locales/en.ftl",
+            format!("pkg-hello-greeting = {greeting}\n").into_bytes(),
+        )
+        .expect("catalogue");
+    package.to_archive().expect("archive")
+}
+
+/// What the example plugin needs granted to start.
+fn granted() -> std::collections::BTreeSet<corlith_plugin::Capability> {
+    ["log", "kv"]
+        .iter()
+        .map(|capability| capability.parse().expect("capability"))
+        .collect()
+}
+
+/// Thirtieth review, the interface package catalogues (kept by each process outside
+/// `corlith-cache`): a package's catalogue installed, upgraded and removed on one instance, and
+/// a site override of its wording, reach the other instance's catalogue once its plugin state is
+/// refreshed (as its refresh loop does) — removing the last package included.
+#[corlith_db::test]
+async fn package_catalogues_follow_installs_upgrades_removals_and_overrides(db: Db) {
+    let plugins = tempfile::tempdir().expect("dir");
+    let build = |db: Db| {
+        let dir = plugins.path().to_owned();
+        app_with(db, move |builder| {
+            builder
+                .plugins_dir(dir)
+                .settings(|settings| settings.plugins.allow_unsigned = true)
+        })
+    };
+    let one = build(db.clone()).await;
+    let two = build(db).await;
+    admin(one.context()).await;
+    let mut root = login(&one, "root").await;
+    async fn read(one: &App, root: &mut TestClient) -> String {
+        one.context().plugins.refresh().await.expect("refreshed");
+        let (href, _) = catalogue_href(root, "/admin").await;
+        catalogue(root, &href).await.0.to_string()
+    }
+    let ctx = two.context();
+    let hello = corlith_core::Identifier::new("hello").expect("id");
+    let operator = Actor::operator();
+    assert!(!read(&one, &mut root).await.contains("pkg-hello-greeting"));
+    // Installed and enabled.
+    corlith_kernel::governance::plugins::install(
+        ctx,
+        &operator,
+        &plugin_with_catalogue("0.1.0", "Hello one"),
+    )
+    .await
+    .expect("installed");
+    let review = ctx.plugins.manager().review(&hello).await.expect("review");
+    corlith_kernel::governance::plugins::enable(
+        ctx,
+        &operator,
+        None,
+        &hello,
+        granted(),
+        &review.consent_sha256,
+        &review.removed_restrictions,
+    )
+    .await
+    .expect("enabled");
+    assert!(
+        read(&one, &mut root).await.contains("Hello one"),
+        "installed"
+    );
+    // A site override of its wording, then none.
+    let mut overridden = Overrides::default();
+    overridden
+        .messages
+        .insert("pkg-hello-greeting".to_owned(), "Overridden".to_owned());
+    interface::save_overrides(ctx, &operator, "en", overridden)
+        .await
+        .expect("overridden");
+    let after = read(&one, &mut root).await;
+    assert!(
+        after.contains("Overridden") && !after.contains("Hello one"),
+        "{after}"
+    );
+    interface::save_overrides(ctx, &operator, "en", Overrides::default())
+        .await
+        .expect("cleared");
+    assert!(read(&one, &mut root).await.contains("Hello one"));
+    // Upgraded.
+    corlith_kernel::governance::plugins::install(
+        ctx,
+        &operator,
+        &plugin_with_catalogue("0.1.1", "Hello two"),
+    )
+    .await
+    .expect("upgrade installed");
+    if let Ok(candidate) = ctx.plugins.manager().review_candidate(&hello).await {
+        corlith_kernel::governance::plugins::approve(
+            ctx,
+            &operator,
+            None,
+            &hello,
+            &candidate.version,
+            granted(),
+            &candidate.consent_sha256,
+            &candidate.removed_restrictions,
+        )
+        .await
+        .expect("approved");
+    }
+    let after = read(&one, &mut root).await;
+    assert!(
+        after.contains("Hello two") && !after.contains("Hello one"),
+        "upgraded: {after}"
+    );
+    // Removed: the last package.
+    corlith_kernel::governance::plugins::uninstall(ctx, &operator, None, &hello, None)
+        .await
+        .expect("uninstalled");
+    let after = read(&one, &mut root).await;
+    assert!(
+        !after.contains("pkg-hello-greeting"),
+        "the removed package's wording is still served: {after}"
+    );
+}

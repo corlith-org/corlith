@@ -170,6 +170,10 @@ audit_actions! {
     MAIL_UNSUPPRESS = "mail.unsuppress", Auditors;
     MAIL_TEST = "mail.test", Auditors;
     MEDIA_UPLOAD = "media.upload", FILE_READERS;
+    /// What a failed operation's error said (truncated), beside the operation's own record,
+    /// which names the error's kind only: for an investigation with full authority
+    /// (thirtieth review W6).
+    FAILURE_DETAIL = "audit.failure_detail", Readers::Administrators;
     MEDIA_DELETE = "media.delete", FILE_READERS;
     // Addresses, redirects and menus.
     ALIAS_UPDATE = "paths.alias.update", PATH_READERS;
@@ -507,6 +511,11 @@ mod tests {
                     );
                     assert!(!readers.is_empty(), "{} has no reader", action.name);
                 }
+                Readers::Administrators => assert!(
+                    !reviewed.contains(action.name),
+                    "{} is in the reviewed list but is read by administrators only",
+                    action.name
+                ),
             }
         }
         for name in &reviewed {

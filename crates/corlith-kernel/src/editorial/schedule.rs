@@ -539,7 +539,9 @@ pub async fn pending_list(
 enum Outcome {
     Done(String),
     Skipped(String),
-    Failed(String),
+    /// What is recorded (a fixed text), and what the error said, for the administrators'
+    /// `audit.failure_detail` record (thirtieth review W6).
+    Failed(String, Option<serde_json::Value>),
 }
 
 /// Run the due schedules (the `editorial.publish_due` job): claim, perform, finish, at most
@@ -742,7 +744,10 @@ async fn perform(ctx: &AppContext, schedule: &Scheduled) -> Outcome {
             Err(error) => return refused(error),
         }
     }
-    Outcome::Failed("the item kept changing while it was being saved".to_owned())
+    Outcome::Failed(
+        "the item kept changing while it was being saved".to_owned(),
+        None,
+    )
 }
 
 /// The outcome of a scheduled save or move refused with `error`.
@@ -758,20 +763,27 @@ fn refused(error: Error) -> Outcome {
                 "the schedule's move cannot be made from the stage the item is in now".to_owned(),
             )
         }
-        Error::Validation(errors) => Outcome::Failed(format!(
-            "the item does not pass validation ({} problem(s))",
-            errors.iter().count()
-        )),
+        Error::Validation(errors) => Outcome::Failed(
+            format!(
+                "the item does not pass validation ({} problem(s))",
+                errors.iter().count()
+            ),
+            None,
+        ),
         error => failed("the save failed", &error),
     }
 }
 
-/// A failure, recorded (in the schedule and its audit record) as `what` only: the error is
-/// logged, never recorded, as its text may carry a value of the item — an address, a field's
-/// text (twenty-ninth review V1).
+/// A failure, recorded (in the schedule and its audit record) as `what` only: the error's text
+/// may carry a value of the item — an address, a field's text (twenty-ninth review V1). It is
+/// logged, and kept for administrators in an `audit.failure_detail` record (thirtieth review
+/// W6).
 fn failed(what: &str, error: &Error) -> Outcome {
     tracing::warn!(%error, "a scheduled change failed: {what}");
-    Outcome::Failed(what.to_owned())
+    Outcome::Failed(
+        what.to_owned(),
+        Some(crate::governance::failure_detail(SCHEDULE_SKIP, error)),
+    )
 }
 
 tokio::task_local! {
@@ -949,7 +961,7 @@ async fn finish(
     let (state, message, action) = match &outcome {
         Outcome::Done(message) => ("done", message, SCHEDULE_RUN),
         Outcome::Skipped(message) => ("skipped", message, SCHEDULE_SKIP),
-        Outcome::Failed(message) => ("failed", message, SCHEDULE_SKIP),
+        Outcome::Failed(message, _) => ("failed", message, SCHEDULE_SKIP),
     };
     let message: String = message.chars().take(500).collect();
     let now = Timestamp::saturating(db_now(&ctx.db).await?);
@@ -994,6 +1006,16 @@ async fn finish(
         }),
     )
     .await?;
+    if let Outcome::Failed(_, Some(detail)) = outcome {
+        record(
+            ctx,
+            &Actor::unattended(schedule.scheduled_by).via(Source::System),
+            crate::governance::audit::actions::FAILURE_DETAIL,
+            schedule.entity_id,
+            detail,
+        )
+        .await?;
+    }
     Ok(true)
 }
 
@@ -1005,18 +1027,18 @@ mod tests {
     /// record, which every holder of `audit.view` reads) is one of this module's fixed texts,
     /// never the error's own, which may carry an address or a field's text.
     #[test]
-    fn a_failed_run_records_a_fixed_text_only() {
+    fn each_failure_is_said_in_a_fixed_text() {
         for error in [
             Error::conflict("duplicate key value (path)=(/embargoed-merger)"),
             Error::internal("storage: /embargoed-merger"),
             Error::config("/embargoed-merger"),
         ] {
-            let Outcome::Failed(text) = refused(error) else {
+            let Outcome::Failed(text, _) = refused(error) else {
                 panic!("a failure");
             };
             assert_eq!(text, "the save failed");
         }
-        let Outcome::Failed(text) = failed(
+        let Outcome::Failed(text, _) = failed(
             "could not read the item",
             &Error::internal("the title is Embargoed merger"),
         ) else {

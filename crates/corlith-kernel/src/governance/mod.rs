@@ -779,12 +779,14 @@ where
             }
             (Err(refused), phased("completed", &intent, Some(outcome)))
         }
-        (done, _) => {
-            let summary = match &done {
-                Ok(value) => phased("completed", &intent, Some(outcome(value))),
-                Err(error) => phased("failed", &intent, Some(failure(error))),
-            };
-            (done, summary)
+        (Err(error), _) => {
+            record_failure(&lock, actor, action, Target::user(&target), &intent, &error).await?;
+            lock.release().await?;
+            return Err(error);
+        }
+        (Ok(value), Ok(())) => {
+            let summary = phased("completed", &intent, Some(outcome(&value)));
+            (Ok(value), summary)
         }
     };
     lock.record(actor, action, Target::user(&target), summary)
@@ -852,7 +854,7 @@ where
     // The operation has happened (or failed): its result is recorded without asking for the
     // permission again, which would leave the record out for an actor who lost it meanwhile.
     let lock = ctx.governance.lock().await?;
-    let recorded = match &done {
+    match &done {
         Ok(value) => {
             lock.record(
                 actor,
@@ -860,19 +862,10 @@ where
                 target,
                 phased("completed", &intent, Some(outcome(value))),
             )
-            .await
+            .await?;
         }
-        Err(error) => {
-            lock.record(
-                actor,
-                action,
-                target,
-                phased("failed", &intent, Some(failure(error))),
-            )
-            .await
-        }
-    };
-    recorded?;
+        Err(error) => record_failure(&lock, actor, action, target, &intent, error).await?,
+    }
     lock.release().await?;
     done
 }
@@ -880,10 +873,58 @@ where
 /// What a failed operation's record says of `error`: its kind (`not_found`, `validation`, …),
 /// never its text, which may carry a value — an address, a field's text, a server's reply —
 /// that the action's readers are not shown elsewhere (twenty-ninth review V1). The text is
-/// logged.
+/// logged (an ordinary refusal at `debug`, anything else at `warn`).
 fn failure(error: &Error) -> Value {
-    tracing::warn!(%error, "an audited operation failed");
+    if matches!(error, Error::Validation(_) | Error::NotFound(_)) {
+        tracing::debug!(%error, "an audited operation was refused");
+    } else {
+        tracing::warn!(%error, "an audited operation failed");
+    }
     json!({ "error": error.code() })
+}
+
+/// Longest error text a [`FAILURE_DETAIL`](audit::actions::FAILURE_DETAIL) record keeps, in
+/// characters.
+const FAILURE_DETAIL_CHARS: usize = 1000;
+
+/// Record that `action` on `target` failed with `error`: its record names the error's kind
+/// ([`failure`]); what the error said goes to a second record on the same target,
+/// `audit.failure_detail`, which only administrators read (thirtieth review W6) — inside the
+/// hash chain, for an investigation that cannot rely on process logs, and hidden from the
+/// action's own readers, who see that it exists, never its target or text.
+async fn record_failure(
+    lock: &GovernanceLock,
+    actor: &Actor,
+    action: AuditAction,
+    target: Target,
+    intent: &Value,
+    error: &Error,
+) -> Result<()> {
+    lock.record(
+        actor,
+        action,
+        target.clone(),
+        phased("failed", intent, Some(failure(error))),
+    )
+    .await?;
+    lock.record(
+        actor,
+        audit::actions::FAILURE_DETAIL,
+        target,
+        failure_detail(action, error),
+    )
+    .await
+}
+
+/// The summary of an `audit.failure_detail` record of `action` failing with `error`: the
+/// action, the error's kind and its text, at most [`FAILURE_DETAIL_CHARS`] characters.
+pub(crate) fn failure_detail(action: AuditAction, error: &Error) -> Value {
+    let text: String = error
+        .to_string()
+        .chars()
+        .take(FAILURE_DETAIL_CHARS)
+        .collect();
+    json!({ "action": action.name(), "error": error.code(), "text": text })
 }
 
 /// An audit summary: `intent` (and `result`, when there is one) as one object with `phase`.
@@ -1551,14 +1592,8 @@ impl GovernanceLock {
         }
         if let Some(cache) = &cache {
             // After the commit: this process's memory tier forgets at once (the recorded
-            // invalidation reaches the other instances' within `cache.sync_interval_ms`). A
-            // failure stays pending, is retried, and until it lands reads miss.
-            if let Err(error) = cache
-                .invalidate_tags(&[crate::pages::authority_tag()?])
-                .await
-            {
-                tracing::warn!(%error, "the cache invalidation after an authority change failed; it stays pending");
-            }
+            // invalidation reaches the other instances' within `cache.sync_interval_ms`).
+            crate::pages::authority_changed(cache).await;
         }
         if let Some(CommitHook(committed)) = committed {
             committed();
@@ -3696,11 +3731,40 @@ mod tests {
         assert_eq!(recorded("timely-probe").await, 1);
     }
 
-    /// Twenty-ninth review V1: a failed operation's record names the error's kind, never its
-    /// text, which may carry a value its readers are not shown elsewhere.
-    #[test]
-    fn a_failed_operations_record_names_the_errors_kind_only() {
-        for (error, kind) in [
+    /// Twenty-ninth review V1, through the record site (thirtieth review): a failed operation's
+    /// record — written by `run_action`, read by its readers (here a holder of
+    /// `media.administer`) — names the error's kind, never its text, which may carry a value they
+    /// are not shown elsewhere. Thirtieth review W6: the text is kept in a second record on the
+    /// same target, which an administrator reads and the action's readers see only as redacted.
+    #[corlith_db::test]
+    async fn a_failed_operations_record_names_the_errors_kind_only(db: Db) {
+        let app = crate::AppBuilder::testing(db.clone())
+            .build()
+            .await
+            .expect("builds");
+        let ctx = app.context();
+        let file_reader = corlith_auth::Principal::anonymous([crate::media::MEDIA_ADMINISTER]);
+        let administrator = corlith_auth::Principal {
+            is_admin: true,
+            ..corlith_auth::Principal::anonymous(Vec::<String>::new())
+        };
+        let newest = |reader: &corlith_auth::Principal| {
+            let reader = reader.clone();
+            async move {
+                audit::audit_log_for(
+                    ctx,
+                    &reader,
+                    &AuditQuery {
+                        limit: 2,
+                        ..AuditQuery::default()
+                    },
+                )
+                .await
+                .expect("read")
+                .entries
+            }
+        };
+        for (index, (error, kind)) in [
             (
                 Error::invalid("path", "/embargoed-merger is taken"),
                 "validation",
@@ -3714,15 +3778,50 @@ mod tests {
                 "internal",
             ),
             (Error::not_found("/embargoed-merger"), "not_found"),
-        ] {
-            let summary = failure(&error);
-            assert_eq!(summary, serde_json::json!({ "error": kind }));
-            let text = summary.to_string();
-            assert!(
-                !text.contains("embargoed") && !text.contains("smtp"),
-                "{text}"
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let text = error.to_string();
+            let failed: Result<()> = run_media_action(
+                ctx,
+                &Actor::operator(),
+                crate::media::MEDIA_ADMINISTER,
+                audit::actions::MEDIA_DELETE,
+                &format!("file-{index}"),
+                json!({ "file": index }),
+                || async { Err(error) },
+                |_| json!({}),
+            )
+            .await;
+            assert_eq!(failed.expect_err("failed").code(), kind);
+            // The action's reader: the failure's kind, and a detail record they cannot read.
+            let read = newest(&file_reader).await;
+            let [detail, record] = read.as_slice() else {
+                panic!("two records: {read:?}");
+            };
+            assert_eq!(record.action, "media.delete");
+            assert_eq!(
+                record.summary,
+                json!({ "phase": "failed", "file": index, "error": kind })
             );
+            assert_eq!(detail.action, "audit.failure_detail");
+            assert!(detail.redacted && detail.summary == Value::Null && detail.target.is_empty());
+            let shown = serde_json::to_string(&read).expect("json");
+            assert!(
+                !shown.contains("embargoed") && !shown.contains("smtp"),
+                "V1: an error's text reached the action's readers: {shown}"
+            );
+            // An administrator: the text, in the hash chain.
+            let read = newest(&administrator).await;
+            assert_eq!(
+                read[0].summary,
+                json!({ "action": "media.delete", "error": kind, "text": text }),
+                "W6"
+            );
+            assert_eq!(read[0].target, read[1].target);
         }
+        assert!(crate::governance::verify_audit_chain(ctx).await.is_ok());
     }
 
     #[test]

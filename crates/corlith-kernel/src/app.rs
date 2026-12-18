@@ -235,6 +235,7 @@ pub struct AppBuilder {
     plugin_kv_limits: corlith_entity::KvLimits,
     plugin_limits: Option<corlith_plugin::Limits>,
     plugin_clock: Option<Arc<dyn corlith_plugin::Clock>>,
+    clock: Option<Arc<dyn corlith_cache::Clock>>,
     plugin_host: Option<HostWrapper>,
     jobs_workers: bool,
     /// Start this process's runner of address and gate follow-ups (tests of the runner and of
@@ -281,6 +282,7 @@ impl AppBuilder {
             plugin_kv_limits: crate::host::PLUGIN_KV_LIMITS,
             plugin_limits: None,
             plugin_clock: None,
+            clock: None,
             plugin_host: None,
             jobs_workers: true,
             follow_up_runner: true,
@@ -399,6 +401,15 @@ impl AppBuilder {
     ) -> Self {
         self.plugin_limits = Some(limits);
         self.plugin_clock = Some(clock);
+        self
+    }
+
+    /// The kernel's clock ([`AppContext::clock`]) under test control, for example a
+    /// [`corlith_cache::ManualClock`]: the cache's expiry and sync timing, files' times and
+    /// listings' times relative to now follow it instead of the system clock.
+    #[cfg(feature = "testing")]
+    pub fn clock(mut self, clock: Arc<dyn corlith_cache::Clock>) -> Self {
+        self.clock = Some(clock);
         self
     }
 
@@ -860,7 +871,11 @@ impl AppBuilder {
         // The cache, invalidated by entity and subtype changes (hooks, after commit) and by
         // every authority change (inside its transaction).
         let guarded = db.guarded(governance::AUTHORITY_TABLES);
-        let (cache, settling) = pages::build(&settings.cache, &guarded, &hooks)?;
+        let clock: Arc<dyn corlith_cache::Clock> = self
+            .clock
+            .clone()
+            .unwrap_or_else(|| Arc::new(corlith_cache::SystemClock));
+        let (cache, settling) = pages::build(&settings.cache, &guarded, &hooks, &clock)?;
         governance.attach_cache(cache.clone());
 
         let host: Arc<dyn corlith_plugin::Host> = KernelHost::with_access(
@@ -990,6 +1005,8 @@ impl AppBuilder {
             producer: Arc::clone(&media_producer),
             hooks: Arc::clone(&hooks),
             field_types: Arc::clone(&field_types),
+            cache: cache.clone(),
+            clock: Arc::clone(&clock),
         })
         .await?;
         media.register_hooks(&hooks, &subtypes);
@@ -1174,6 +1191,7 @@ impl AppBuilder {
                 jobs: job_system,
                 mail,
                 cache,
+                clock,
                 pages,
             },
             hook_owner,

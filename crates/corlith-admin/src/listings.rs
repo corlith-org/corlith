@@ -10,8 +10,6 @@
 
 use axum::Json;
 use axum::extract::{Path, Query, State};
-use axum::http::HeaderValue;
-use axum::http::header::VARY;
 use axum::response::Response;
 use corlith_core::{Error, Identifier, msg};
 use corlith_entity::FieldKind;
@@ -588,6 +586,7 @@ pub async fn feed(
     State(ctx): State<AppContext>,
     Path(name): Path<String>,
     via: Via,
+    language: corlith_kernel::language::RequestLanguage,
     request: axum::http::HeaderMap,
 ) -> Result<Response, HttpError> {
     let listing = with_page(&ctx, &name).await?;
@@ -602,13 +601,11 @@ pub async fn feed(
         return Err(not_found());
     };
     // What anonymous visitors may view, the same for everyone in a language, under the pages'
-    // HTTP policy (twenty-ninth review V7).
+    // HTTP policy (twenty-ninth review V7), varying by the header when it chose the language.
     let mut response = ctx
         .pages
         .public_document(&request, kind, document.into_bytes());
-    response
-        .headers_mut()
-        .insert(VARY, HeaderValue::from_static("accept-language"));
+    language.vary(&mut response);
     Ok(response)
 }
 

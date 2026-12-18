@@ -584,12 +584,9 @@ pub(crate) async fn sitemap_page(
         })
         .await?;
     let document = document.ok_or_else(|| Error::not_found("page"))?;
-    Ok(text_response(
-        &ctx,
-        &headers,
-        "application/xml; charset=utf-8",
-        document,
-    ))
+    let mut response = text_response(&ctx, &headers, "application/xml; charset=utf-8", document);
+    language.vary(&mut response);
+    Ok(response)
 }
 
 /// Sitemap page `number` (from 1) of language `code` as `principal` may see it; `None` past

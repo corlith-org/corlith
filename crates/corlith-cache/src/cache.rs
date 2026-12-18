@@ -74,7 +74,8 @@ use serde::de::DeserializeOwned;
 
 use crate::backend::{BinLimits, BinSpec, CacheBackend, Entry, Stamp};
 use crate::clock::{Clock, after};
-use crate::metadata::{CacheMetadata, ContextValues, variation_key};
+use crate::lifetime;
+use crate::metadata::{CacheMetadata, ContextValues, MaxAge, variation_key};
 use crate::tag::Tag;
 
 /// Longest key in bytes. Keys are hashed for storage, so any content is allowed.
@@ -517,15 +518,24 @@ impl CacheBin {
         if !self.cache.retry_pending().await {
             return Ok(None);
         }
-        Ok(self
-            .cache
-            .backend
-            .get(&self.spec, key)
-            .await?
-            .map(|entry| match entry.value {
+        Ok(self.cache.backend.get(&self.spec, key).await?.map(|entry| {
+            // What is computed from this value expires no later than it.
+            if let Some(at) = entry.expires_at {
+                lifetime::valid_until(at);
+            }
+            match entry.value {
                 Some(bytes) => Cached::Value(bytes),
                 None => Cached::Absent,
-            }))
+            }
+        }))
+    }
+
+    /// Declare to whatever is being computed around this call that the value just computed
+    /// expires after `ttl` (see [`lifetime`]).
+    fn pass_on(&self, ttl: Option<Duration>) {
+        if let Some(at) = ttl.and_then(|ttl| after(self.cache.clock.now(), ttl)) {
+            lifetime::valid_until(at);
+        }
     }
 
     /// Store `value`, computed after `snapshot` was taken; `false` when the backend
@@ -704,11 +714,14 @@ impl CacheBin {
             }
             let snapshot = self.take_snapshot().await?;
             self.note_computed(key);
-            let computed = compute().await?;
+            // Stored no longer than anything it was made of holds (see `lifetime`).
+            let (computed, until) = lifetime::bounded(compute()).await;
+            let computed = computed?;
             let options = SetOptions {
-                ttl: computed.ttl,
+                ttl: lifetime::shorter(computed.ttl, until, self.cache.clock.now()),
                 tags: computed.tags,
             };
+            self.pass_on(options.ttl);
             self.store(&plain_key(key), computed.value.clone(), &options, &snapshot)
                 .await?;
             Ok(computed.value)
@@ -801,7 +814,14 @@ impl CacheBin {
         }
         let snapshot = self.take_snapshot().await?;
         self.note_computed(base);
-        let (output, metadata) = render().await?;
+        let (rendered, until) = lifetime::bounded(render()).await;
+        let (output, mut metadata) = rendered?;
+        // Kept (and reused by HTTP caches) no longer than anything it was made of holds.
+        if let Some(left) = lifetime::shorter(None, until, self.cache.clock.now()) {
+            let seconds = u32::try_from(left.as_secs()).unwrap_or(u32::MAX);
+            metadata = metadata.with_max_age(MaxAge::Seconds(seconds));
+        }
+        self.pass_on(metadata.max_age.ttl());
         self.put_rendered(base, output.clone(), &metadata, values, &snapshot)
             .await?;
         Ok(RenderedPage {
@@ -930,6 +950,80 @@ mod tests {
 
     fn tag(value: &str) -> Tag {
         Tag::new(value).expect("valid")
+    }
+
+    /// A value declared valid until a time (an input that changes with time alone) is stored no
+    /// longer, and neither is anything computed from it — whether the inner value was computed
+    /// in the same task or read from the cache — nor a rendered page made of it, whose max-age
+    /// says so too.
+    #[tokio::test]
+    async fn a_declared_lifetime_bounds_the_value_and_everything_made_of_it() {
+        let (cache, clock) = cache();
+        let bin = cache.bin(name("kernel"));
+        let pages = cache.bin(name("pages"));
+        let until = clock.now() + chrono::TimeDelta::seconds(40);
+        let inner = || async {
+            bin.get_or_compute_json("recent", || async {
+                crate::lifetime::valid_until(until);
+                Ok(Computed::value("recent items".to_owned(), vec![]))
+            })
+            .await
+            .expect("inner")
+        };
+        let outer = |key: &'static str| {
+            let bin = &bin;
+            async move {
+                bin.get_or_compute_json(key, || async {
+                    let inner = inner().await.unwrap_or_default();
+                    Ok(Computed {
+                        value: Some(format!("page of {inner}")),
+                        ttl: Some(Duration::from_secs(300)),
+                        tags: vec![],
+                    })
+                })
+                .await
+                .expect("outer")
+            }
+        };
+        // The inner value computed inside the outer computation, then read from the cache
+        // inside another one: both outer values are bounded by it.
+        assert!(outer("computed").await.is_some());
+        assert!(outer("read").await.is_some());
+        let values = ();
+        let page = pages
+            .get_or_render("page", &values, || async {
+                let inner = inner().await.unwrap_or_default();
+                Ok((
+                    inner.into_bytes(),
+                    CacheMetadata::new().with_max_age(MaxAge::Seconds(300)),
+                ))
+            })
+            .await
+            .expect("rendered");
+        assert_eq!(page.metadata.max_age, MaxAge::Seconds(40));
+        clock.advance(Duration::from_secs(39));
+        for key in ["recent", "computed", "read"] {
+            assert!(bin.get(key).await.expect("get").is_some(), "{key}");
+        }
+        assert!(
+            pages
+                .get_rendered("page", &values)
+                .await
+                .expect("get")
+                .is_some()
+        );
+        clock.advance(Duration::from_secs(1));
+        for key in ["recent", "computed", "read"] {
+            assert_eq!(
+                bin.get(key).await.expect("get"),
+                None,
+                "{key} outlived its input"
+            );
+        }
+        assert_eq!(
+            pages.get_rendered("page", &values).await.expect("get"),
+            None
+        );
     }
 
     #[tokio::test]

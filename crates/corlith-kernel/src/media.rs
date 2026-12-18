@@ -46,7 +46,7 @@ use axum::body::Body;
 use axum::extract::{Path as UrlPath, RawQuery, State};
 use axum::http::{HeaderMap, Method, Response};
 use corlith_auth::Principal;
-use corlith_cache::{CacheMetadata, Clock, SystemClock};
+use corlith_cache::{CacheMetadata, Clock};
 use corlith_core::{Error, HookBus, Identifier, Permission, Result, Settings, msg};
 use corlith_db::Db;
 use corlith_entity::{Entity, KvStore, Subtype, SubtypeStore};
@@ -299,6 +299,10 @@ pub(crate) struct MediaWiring {
     pub hooks: Arc<HookBus>,
     /// The field types, for files held inside structured values (compositions).
     pub field_types: Arc<corlith_entity::FieldTypeRegistry>,
+    /// The application's cache: files collected as garbage invalidate what names them.
+    pub cache: corlith_cache::Cache,
+    /// The kernel's clock ([`AppContext::clock`]).
+    pub clock: Arc<dyn Clock>,
 }
 
 /// Files and media of one application (cheap to clone).
@@ -314,6 +318,7 @@ struct Inner {
     producer: Arc<OnceLock<Producer>>,
     clock: Arc<dyn Clock>,
     field_types: Arc<corlith_entity::FieldTypeRegistry>,
+    cache: corlith_cache::Cache,
 }
 
 impl std::fmt::Debug for MediaService {
@@ -409,7 +414,7 @@ pub struct NewUpload {
 impl MediaService {
     pub(crate) async fn build(wiring: MediaWiring) -> Result<Self> {
         let key = signing_key(&wiring.governance, &wiring.kv).await?;
-        let clock: Arc<dyn Clock> = Arc::new(SystemClock);
+        let clock = wiring.clock;
         let mut media = wiring
             .settings
             .build(wiring.db, Arc::clone(&clock), key.as_bytes())?;
@@ -426,6 +431,7 @@ impl MediaService {
                 producer: wiring.producer,
                 clock,
                 field_types: wiring.field_types,
+                cache: wiring.cache,
             }),
         })
     }
@@ -616,6 +622,9 @@ impl MediaService {
         }
         if removed > 0 {
             tracing::info!(removed, "collected unreferenced files");
+            // As after a deletion through the gate: what names a file (the theme's logo, which
+            // is no use of it) is computed again (thirtieth review W8).
+            crate::pages::authority_changed(&self.inner.cache).await;
         }
         Ok(removed)
     }

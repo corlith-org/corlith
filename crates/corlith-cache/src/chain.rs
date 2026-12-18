@@ -8,11 +8,21 @@
 //! version moved since its cursor (O(changed tags), never O(entries)). Invalidations made
 //! through this instance are applied locally at once.
 //!
-//! **Staleness bound.** An invalidation committed at time `T` is never served from another
-//! instance's memory tier at or after `T + sync_interval` on that instance's clock:
-//! a read at that time either starts a sync (which begins after `T` and so sees the
-//! commit) or follows a sync that began after `T`. The database tier is strict, so a
-//! memory miss never returns invalidated data. `sync_interval = 0` syncs on every read.
+//! **Staleness bound (a security property: what a change hides is hidden on every instance
+//! within it).** An entry whose tag was invalidated by a commit at `T` is never served from any
+//! instance's memory tier once `sync_interval` (1 s by default) has passed after `T` on that
+//! instance's monotonic clock: a read then either starts a sync or follows one that began after
+//! `T`, and such a sync sees the invalidation, because
+//!
+//! * a sync is complete up to the sequence it applies — it reads every tag row with a version
+//!   above its cursor, with no upper bound, so a tag invalidated again between its sequence
+//!   read and its tag read is not lost (thirtieth review W1);
+//! * the interval is measured on [`Clock::monotonic`], so a wall clock stepped back does not
+//!   postpone the next sync (thirtieth review W2);
+//! * a sync that fails fails the read: nothing is served from memory until one succeeds.
+//!
+//! The database tier is strict, so a memory miss never returns invalidated data.
+//! `sync_interval = 0` syncs on every read.
 //!
 //! **Stamps come from this instance's view** (twenty-ninth review): the sequence its tag
 //! versions were last synced at, never a later one. A value computed within the window may be
@@ -28,11 +38,10 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
 use corlith_core::Result;
 
 use crate::backend::{BinSpec, CacheBackend, Entry, Stamp, TagVersions};
-use crate::clock::{Clock, after};
+use crate::clock::Clock;
 use crate::database::DatabaseBackend;
 use crate::memory::{MemoryLimits, MemoryStore};
 use crate::tag::Tag;
@@ -43,8 +52,10 @@ pub struct ChainBackend {
     front: MemoryStore,
     back: DatabaseBackend,
     versions: Mutex<TagVersions>,
-    /// When the last sync began; held across the sync so concurrent readers wait for it.
-    synced: tokio::sync::Mutex<Option<DateTime<Utc>>>,
+    /// When the last sync began, on the clock's monotonic reading (never the wall time, which
+    /// can step back: thirtieth review W2); held across the sync so concurrent readers wait for
+    /// it.
+    synced: tokio::sync::Mutex<Option<Duration>>,
     /// The highest sequence of an invalidation made through this instance: while it is ahead
     /// of the synced view, a snapshot syncs first, so what this instance computes after its
     /// own invalidation is not stamped below it.
@@ -97,11 +108,13 @@ impl ChainBackend {
     /// [`sync`](Self::sync), or now whatever the interval when `forced`.
     async fn sync_if(&self, forced: bool) -> Result<()> {
         let mut synced = self.synced.lock().await;
-        let started = self.clock.now();
+        let started = self.clock.monotonic();
         let due = forced
             || match *synced {
                 None => true,
-                Some(last) => after(last, self.interval).is_none_or(|next| next <= started),
+                Some(last) => last
+                    .checked_add(self.interval)
+                    .is_none_or(|next| next <= started),
             };
         if !due {
             return Ok(());

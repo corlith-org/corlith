@@ -74,6 +74,10 @@ pub enum Readers {
     /// what some visitors or accounts are kept from (addresses, menu link titles, private
     /// files' names), which these permissions already show their holders elsewhere.
     Holders(&'static [&'static str]),
+    /// Holders of `audit.view` with full authority (an administrator role) only: the records
+    /// carry what an operation's error said, which may be anything the operation touched
+    /// (thirtieth review W6).
+    Administrators,
 }
 
 impl Readers {
@@ -84,6 +88,7 @@ impl Readers {
             Self::Holders(permissions) => permissions
                 .iter()
                 .any(|permission| principal.can(permission)),
+            Self::Administrators => principal.is_admin,
         }
     }
 }

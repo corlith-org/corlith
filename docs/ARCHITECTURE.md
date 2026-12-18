@@ -550,6 +550,11 @@ REST layer for the UI.
   evicts other bins' entries (the memory tier makes room only from its own), may
   invalidate only its own `bin:~<name>:…` tags and only so many per minute (so it cannot
   overflow the tag tracker, which would invalidate every bin).
+- **Lifetimes from inputs.** An input that changes with time alone (a listing's "within the
+  last N days") is declared with `corlith_cache::valid_until(at)` while a value is computed: the
+  cache stores that value no longer, and the bound travels outwards — a value computed from
+  another, whether that one was computed in the same task or read from the cache (its expiry),
+  expires no later than it, and a rendered page's max-age says so too (`lifetime`, task-local).
 - **Failed invalidations.** A failed invalidation stays pending in its `Cache`, is
   retried before every read (and by `Cache::retry_pending`), and until it lands every
   read misses; too many pending tags collapse into `invalidate_all`. For durability across
@@ -564,8 +569,16 @@ REST layer for the UI.
   tag has a newer version (and it is above the floor that pruning raises when it compacts
   old tag rows). The database tier checks this on every read (tag versions before the floor, so a concurrent prune cannot hide a version); the chain backend's memory
   tier checks against versions it syncs at most every `sync_interval`, which bounds
-  staleness: an invalidation committed at `T` is never served by any instance at or after
-  `T + sync_interval` (tested with two instances sharing one database). The chain backend
+  staleness. **Security property:** an entry whose tag was invalidated by a commit at `T` is
+  never served by any instance once `sync_interval` (1 s by default) has passed after `T` on
+  that instance's monotonic clock — so what a change hides is hidden everywhere within 1 s. It
+  rests on three things, each tested: a sync is complete up to the sequence it applies (it reads
+  every tag row above its cursor with no upper bound, so a tag invalidated again between its two
+  reads is not lost: thirtieth review W1, `a_sync_between_two_invalidations_of_a_tag_sees_them`);
+  the interval is measured on the clock's monotonic reading, so a wall clock stepped back does
+  not postpone syncing (W2, `a_wall_clock_stepped_back_does_not_suspend_syncing`); and a sync
+  that fails fails the read. Before the W1 fix an instance could keep serving such an entry from
+  memory for one more interval per missed sync. The chain backend
   stamps what it computes with the sequence its view was synced at, not the database's
   sequence now (syncing first when one of its own invalidations is ahead of that view): a value
   computed within the window from a stale memory read — a page rendered from settings another
@@ -574,7 +587,10 @@ REST layer for the UI.
   found by the harness at the default interval).
 - **Backends.** Memory (LRU bounded by entries and bytes, globally and per bin), database
   (all four databases; `prune` for a scheduled job), chain (memory in front of the
-  database), null. Time is injectable (`Clock`).
+  database), null. Time is injectable (`Clock`: a wall reading for expiry and retention, a
+  monotonic one for intervals). The kernel has one clock, this one (`AppContext::clock`, the
+  system clock unless a test sets it with `AppBuilder::clock`): the cache, files' times and
+  listings' "within the last N days" follow it.
 - **Rendered output.** `CacheMetadata { tags, contexts, max_age }` merges as fragments
   compose (union, shortest max-age; max-age 0 poisons the page). Keys include the value of
   every context (a context without a value means "do not cache"), so output that varies by
@@ -642,26 +658,38 @@ REST layer for the UI.
     and reported by `/healthz` (`cache: N pending invalidation(s)`); `corlith cache clear`
     and the admin's "Clear caches" action call `Cache::invalidate_all` and are audited.
   - *The harness.* `crates/corlith-admin/tests/cache_surfaces.rs` (its table in
-    `cache_surfaces/table.rs`) lists every cached surface — each cache call by file and key as
-    written, and each kind of cached page (`pages::CachedPage`, matched exhaustively, in the
-    site language and in French) — with its inputs. For each input it reads the surface on the
-    first of two instances sharing one database until a read is served from the surface's own
-    cache entry with nothing computed (`corlith_cache::observe`, a test-only feature), changes
-    the input through the normal write path on the second, and requires what the input's
-    expectation says: for a change that hides something, the protected text is absent and the
-    status is the access rule's; for a change of a value, the new value is shown and the old one
-    is not; for an unrelated change, the surface is still served from the cache. Every surface
-    runs at `cache.sync_interval_ms = 0` and at the production default (1 s), where the
-    expectation must hold once the interval has passed after the change, a read made within it
-    included. A tripwire scans the running source of every crate (whole files, less inline test
-    module bodies and declared test module files), counts every cache call — computing calls and
-    plain reads — per file and key and every bin made, and fails when one is added, moved or
-    removed without the tables following. Process-local caches outside `corlith-cache`: the
+    `cache_surfaces/table.rs`) lists every cached surface — the cache calls each covers by file
+    and key as written, and each kind of cached page (`pages::CachedPage`, matched exhaustively,
+    in the site language and in French) — with its inputs. For each input it reads the surface on
+    the first of two instances sharing one database until a read is served from the surface's own
+    cache entry with nothing computed (`corlith_cache::observe`, a test-only feature), changes the
+    input through the normal write path on the second, and requires what the input's expectation
+    says: for a change that hides something, the protected text is absent and the status is the
+    access rule's (for bylines turned off, the rule's own condition too: no owner at all); for a
+    change of a value, the new value is shown and the old one is not; for an unrelated change,
+    the surface is still served from the cache. Every surface runs at `cache.sync_interval_ms =
+    0` and at the production default (1 s), where the expectation must hold once the interval has
+    passed after the change, a read made within it included. Listing criteria relative to now
+    run on a manual kernel clock, and signed-in pages of every kind are shown never to touch the
+    page cache, in tests of their own. **What the tripwire guarantees** (thirtieth review W3): it
+    scans the running source of every crate (whole files, less inline test module bodies and
+    declared test module files) and counts, per file and key as written, the textual call sites
+    of the cache — computing calls and plain reads, method calls on a bin and fully qualified
+    `CacheBin::…(&bin, key, …)` calls — every bin made, and, one level out, every call of a
+    function whose cache key is made from one of its parameters (directly or through a local
+    bound from one: `PathService::found`, `cached_sitemap`, `PageCache::render`, …) and every
+    invocation of a macro holding a cache call; it fails when one is added, moved or removed
+    without the tables following. It does not see a call through a function pointer, trait
+    object or closure handed elsewhere, a caller of a caller, or a method called through a name
+    its type is not held under in the source. Process-local caches outside `corlith-cache`: the
     plugin decision cache (tested in the plugin and kernel crates), compiled themes and tokens
     (the theme surfaces' inputs), rendered text's memory (the rendered text surface, served from
-    it), the interface package catalogues and the per-request principal; the theme's logo is
-    now cached through `corlith-cache`. What the harness does not exercise is in ROADMAP "Open
-    items".
+    it), the interface package catalogues (compared with the running package versions on every
+    request; installed, overridden, upgraded and removed on another instance in
+    `admin/tests/interface.rs`) and the per-request principal; the theme's logo is cached through
+    `corlith-cache`, and files collected as garbage invalidate the authority tag as a deletion
+    through the gate does (thirtieth review W8). What the harness does not exercise is in its
+    module documentation.
 
 ## Files and media (`corlith-media`)
 
@@ -1257,7 +1285,11 @@ SQLite or several instances against one server behave the same.
   `api.tokens.administer` (twenty-ninth review V1). Stage moves and schedules stay open to every
   auditor, recorded without the stages and without the time (an item's stage and its embargo
   are shown only to whoever may view it unpublished, in its own history and schedules); and a
-  failed operation's record names the error's kind, never its text (V1). A configuration
+  failed operation's record names the error's kind, never its text (V1); what the error said is
+  kept, truncated, in a second record on the same target, `audit.failure_detail`, read by
+  administrators only (`Readers::Administrators`; every other reader sees it redacted), so an
+  investigation does not rest on process logs (thirtieth review W6; a failed scheduled change the
+  same). A configuration
   translation is recorded under the action whose readers are those of its original's own
   records (`actions::translation_update`, from the table `actions::DOCUMENTS` of every kind of
   document by prefix; a document it does not classify is recorded under
@@ -2196,8 +2228,12 @@ web API's `/api/v1/listings/{name}/items` are their outputs. Guide: [guide/site-
   (`listings::feed`) is built for the anonymous principal whatever the requester, carries titles,
   addresses and times only, and is cached for anonymous visitors keyed by the epoch and language.
   The web API read (`ListListingItems`) is the page's run for the token's or session's principal.
-- **Time-relative criteria** (`within_days`) are evaluated when the page is built: a cached page or
-  piece shows them as of then, for at most the page cache's lifetime (pieces: an hour).
+- **Time-relative criteria** (`within_days`) count from the kernel's clock (`AppContext::clock`,
+  which tests set), rounded down to the minute, so a listing's results change with time alone only
+  on a minute's boundary; the listing declares them valid until the next one
+  (`corlith_cache::valid_until`), and the cache keeps the page, piece or feed showing them — and
+  whatever is built from those — no longer (thirtieth review; tested by the cache harness's
+  `a_listing_relative_to_now_drops_an_item_as_it_ages` on a manual clock).
 - **Not done** (open items): aggregation (counts, sums, grouping), relationships (conditions,
   sorts or shown fields of the items a reference names, across entity types: a condition compares
   a reference's ids only), map and calendar outputs, "available in

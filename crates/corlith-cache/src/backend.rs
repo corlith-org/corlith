@@ -218,8 +218,8 @@ impl TagVersions {
             })
     }
 
-    /// Record tag versions (each at most `seq`), then the sequence and floor they were read
-    /// at.
+    /// Record tag versions (some may be above `seq`: committed after it was read, they only
+    /// make the view stricter), then the sequence and floor they were read at.
     pub fn apply(
         &mut self,
         seq: Stamp,

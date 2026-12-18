@@ -379,6 +379,22 @@ impl Listing {
         out
     }
 
+    /// Whether what the listing shows can change with time alone: a criterion, or a filter a
+    /// visitor may set, counts from now (`within_days`).
+    pub fn relative_to_now(&self) -> bool {
+        fn walk(items: &[Criterion]) -> bool {
+            items.iter().any(|item| match item {
+                Criterion::Condition { op, .. } => *op == Op::WithinDays,
+                Criterion::Group { items, .. } => walk(items),
+            })
+        }
+        walk(&self.criteria.items)
+            || self
+                .visitor_filters
+                .iter()
+                .any(|filter| filter.op == Op::WithinDays)
+    }
+
     /// Problems of the definition on its own (errors keyed by path within it).
     pub fn problems(&self) -> ValidationErrors {
         let mut errors = ValidationErrors::new();

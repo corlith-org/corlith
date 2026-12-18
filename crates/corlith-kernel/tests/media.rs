@@ -1107,6 +1107,61 @@ async fn image_renditions_are_generated_by_jobs(db: Db) {
     assert_eq!(ctx.media.collect_garbage().await.expect("collected"), 0);
 }
 
+/// Thirtieth review W8: what names a file without using it (the theme's logo, cached with the
+/// authority tag) is computed again once the file is collected as garbage, as after a deletion
+/// through the gate — not left pointing at a file that is gone.
+#[corlith_db::test]
+async fn collected_files_invalidate_what_names_them(db: Db) {
+    let app = AppBuilder::testing(db)
+        .settings(|settings| {
+            settings.media = serde_json::from_value(json!({
+                "upload": { "max_bytes": 64 * 1024, "allowed_types": ["image/png"] },
+                "gc_grace_secs": 0,
+            }))
+            .expect("media settings");
+        })
+        .build()
+        .await
+        .expect("builds");
+    let ctx = app.context();
+    role(ctx, "editor", &[MEDIA_UPLOAD]).await;
+    let editor = user(ctx, "editor", &["editor"]).await;
+    let editor = principal(ctx, Some(&editor)).await;
+    let file = upload_as(
+        ctx,
+        &editor,
+        "logo.png",
+        None,
+        Visibility::Public,
+        &png(4, 4),
+    )
+    .await
+    .expect("uploaded");
+    let bin = ctx.cache.bin(Identifier::new("kernel").expect("valid"));
+    let computed = std::sync::atomic::AtomicUsize::new(0);
+    let read = || async {
+        bin.get_or_compute_json("w8-logo", || async {
+            computed.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let exists = !ctx.media.files().find(&[file.id]).await?.is_empty();
+            Ok(corlith_cache::Computed::value(
+                exists,
+                vec![corlith_kernel::pages::authority_tag()?],
+            ))
+        })
+        .await
+        .expect("read")
+    };
+    assert_eq!(read().await, Some(true));
+    assert_eq!(read().await, Some(true));
+    assert_eq!(ctx.media.collect_garbage().await.expect("collected"), 1);
+    assert_eq!(
+        read().await,
+        Some(false),
+        "a collected file is still named by what was cached before"
+    );
+    assert_eq!(computed.load(std::sync::atomic::Ordering::SeqCst), 2);
+}
+
 // -- settings ----------------------------------------------------------------------------------
 
 #[test]

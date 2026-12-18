@@ -9,6 +9,9 @@ The [self-hosting guide](self-hosting.md) is the complete reference for settings
 
 ## Getting started
 
+You need Rust 1.97 or later (the workspace's `rust-version`, set by its dependencies: wasmtime
+51 needs 1.97); CI and the container image build with a stable release at least that new.
+
 All developer tasks go through one entry point; run `cargo xtask --help` for the list.
 `cargo xtask ci` runs CI's main job (formatting, lints, every test suite, the frontend build
 and the browser tests); CI also runs `cargo xtask coverage`, `cargo xtask test-db <backend>`

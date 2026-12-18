@@ -741,9 +741,9 @@ async fn invalidate_all_drops_everything_everywhere(db: Db) {
 /// Twenty-ninth review, found by the cache harness at the default sync interval: a value
 /// computed on one instance *within* the window — from another value its memory tier still
 /// serves after another instance invalidated it (which the bound allows) — must not outlive the
-/// window. Stamped with the database's sequence at the time, it was valid for good: a page
-/// rendered from the stale site settings, card settings or menu kept showing them (a field
-/// made private, bylines turned off) on every instance until the next change. Stamped with the
+/// window. Stamped with the database's sequence at the time, it stayed valid: a page rendered
+/// from the stale site settings, card settings or menu kept showing them (a field made private,
+/// bylines turned off) on every instance until its lifetime ended or the next change. Stamped with the
 /// sequence the memory tier's view was synced at, it is invalid once that view has moved past
 /// the invalidation.
 #[corlith_db::test]
@@ -801,4 +801,145 @@ async fn a_value_computed_from_a_stale_memory_read_does_not_outlive_the_window(d
         "the stale page is served through the database tier"
     );
     assert_eq!(page().await.as_deref(), Some("page showing private"));
+}
+
+/// Thirtieth review W1: a sync reads the sequence, then the tags whose version moved since its
+/// cursor. A tag has one row holding its newest version, so a tag invalidated at `S` and again
+/// (at `S + 1`) between the two reads was read as "newer than `S`" and left out when the tag
+/// read stopped at `S`: the instance took `S` as its view without the invalidation at `S` and
+/// kept serving the tag's entries from memory for another interval — for as long as each sync
+/// fell between two invalidations of a hot tag. Driven here exactly: the second invalidation
+/// runs between the sync's two reads.
+#[corlith_db::test]
+async fn a_sync_between_two_invalidations_of_a_tag_sees_them(db: Db) {
+    migrated(&db).await;
+    let clock = ManualClock::fixed();
+    let interval = Duration::from_secs(5);
+    let back = database(&db, &clock);
+    let pause = back.clone();
+    let a = Cache::new(
+        Arc::new(ChainBackend::new(
+            MemoryLimits::default(),
+            back,
+            interval,
+            clock.clone(),
+        )),
+        clock.clone(),
+    );
+    let b = Cache::new(Arc::new(database(&db, &clock)), clock.clone());
+    let c = Cache::new(Arc::new(database(&db, &clock)), clock.clone());
+    let menu = tag("config:menu.main");
+    let bin = a.bin(name("kernel"));
+    let value = std::sync::Mutex::new("old link");
+    let read = || async {
+        bin.get_or_compute_json("menus", || async {
+            let now = (*value.lock().expect("not poisoned")).to_owned();
+            Ok(Computed::value(now, vec![menu.clone()]))
+        })
+        .await
+        .expect("read")
+    };
+    assert_eq!(read().await.as_deref(), Some("old link"));
+    // B invalidates the menu; C invalidates it again while A's next sync is between its reads.
+    *value.lock().expect("not poisoned") = "new link";
+    b.invalidate_tags(std::slice::from_ref(&menu))
+        .await
+        .expect("invalidate");
+    let again = menu.clone();
+    pause.between_sync_reads(Box::new(move || {
+        Box::pin(async move {
+            c.invalidate_tags(&[again]).await.expect("invalidate again");
+        })
+    }));
+    clock.advance(interval);
+    assert_eq!(
+        read().await.as_deref(),
+        Some("new link"),
+        "the sync that began after both invalidations still serves the old menu from memory"
+    );
+}
+
+/// Thirtieth review W2: when the last sync is measured on the wall clock, a system clock stepped
+/// back (an NTP correction, a restored virtual machine) suspends syncing until the clock catches
+/// up, and the memory tier serves invalidated entries for as long. Measured on the monotonic
+/// reading, a sync is due once the interval has passed, whatever the wall clock did.
+#[corlith_db::test]
+async fn a_wall_clock_stepped_back_does_not_suspend_syncing(db: Db) {
+    migrated(&db).await;
+    let clock = ManualClock::fixed();
+    let interval = Duration::from_secs(5);
+    let a = Cache::new(Arc::new(chain(&db, &clock, interval)), clock.clone());
+    let b = Cache::new(Arc::new(database(&db, &clock)), clock.clone());
+    let settings = tag("config:site");
+    let bin = a.bin(name("kernel"));
+    let value = std::sync::Mutex::new("old name");
+    let read = || async {
+        bin.get_or_compute_json("site", || async {
+            let now = (*value.lock().expect("not poisoned")).to_owned();
+            Ok(Computed::value(now, vec![settings.clone()]))
+        })
+        .await
+        .expect("read")
+    };
+    assert_eq!(read().await.as_deref(), Some("old name"));
+    // The system clock is corrected an hour back; then the settings change elsewhere.
+    clock.set(clock.now() - chrono::TimeDelta::hours(1));
+    *value.lock().expect("not poisoned") = "new name";
+    b.invalidate_tags(std::slice::from_ref(&settings))
+        .await
+        .expect("invalidate");
+    clock.advance(interval);
+    assert_eq!(
+        read().await.as_deref(),
+        Some("new name"),
+        "the memory tier stopped syncing when the wall clock stepped back"
+    );
+}
+
+/// Thirtieth review W4(f): after an invalidation of its own, an instance syncs before its next
+/// snapshot (its view is behind its own invalidation), so what it computes next is stamped at or
+/// above that invalidation and is served from the cache — not stamped below it, invalid at once,
+/// and computed again on every read until the next scheduled sync.
+#[corlith_db::test]
+async fn a_value_computed_after_an_own_invalidation_is_kept(db: Db) {
+    migrated(&db).await;
+    let clock = ManualClock::fixed();
+    let a = Cache::new(
+        Arc::new(chain(&db, &clock, Duration::from_secs(5))),
+        clock.clone(),
+    );
+    let site = tag("config:site");
+    let bin = a.bin(name("kernel"));
+    let computed = std::sync::atomic::AtomicUsize::new(0);
+    let read = || async {
+        bin.get_or_compute_json("site", || async {
+            computed.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(Computed::value("name".to_owned(), vec![site.clone()]))
+        })
+        .await
+        .expect("read")
+    };
+    read().await;
+    a.invalidate_tags(std::slice::from_ref(&site))
+        .await
+        .expect("invalidate");
+    // Within the interval: computed once after the invalidation, then served.
+    for _ in 0..3 {
+        read().await;
+    }
+    assert_eq!(
+        computed.load(std::sync::atomic::Ordering::SeqCst),
+        2,
+        "a value computed after the instance's own invalidation was stamped below it"
+    );
+    // The database tier holds it as valid too.
+    let b = Cache::new(Arc::new(database(&db, &clock)), clock.clone());
+    assert_eq!(
+        b.bin(name("kernel"))
+            .get_json::<String>("site")
+            .await
+            .expect("get")
+            .as_deref(),
+        Some("name")
+    );
 }

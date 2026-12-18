@@ -270,6 +270,7 @@ pub async fn within<F: std::future::Future>(
     language: super::RequestLanguage,
     work: F,
 ) -> F::Output {
+    ctx.interface.sync_packages(&ctx.plugins).await;
     let messages = ctx
         .interface
         .messages(&language.code, language.direction == super::Direction::Rtl)
@@ -295,9 +296,10 @@ pub async fn enter(
     next: axum::middleware::Next,
 ) -> Response {
     let rtl = language.direction == super::Direction::Rtl;
-    if ctx.plugins.any_package_installed() {
-        ctx.interface.sync_packages(&ctx.plugins).await;
-    }
+    // Whether or not a package is installed now: after the last one is removed, its
+    // catalogues must go too (thirtieth review; the running versions are compared first, so
+    // this reads nothing while they are unchanged).
+    ctx.interface.sync_packages(&ctx.plugins).await;
     let messages = match ctx.interface.built(&language.code, rtl).await {
         Ok(built) => {
             let scope = if admin { Scope::Admin } else { Scope::Public };
@@ -470,6 +472,9 @@ async fn update_overrides(
         None => Overrides::default(),
     };
     change(&mut overrides);
+    // Checked against the packages running now (this process may not have read them since
+    // another instance changed them).
+    ctx.interface.sync_packages(&ctx.plugins).await;
     problems(&ctx.interface.packages(), &overrides).into_result()?;
     let after = if overrides.messages.is_empty() {
         config.delete(&document).await?;

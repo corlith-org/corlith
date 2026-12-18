@@ -141,6 +141,8 @@ const ENTRY_POINTS: &[(&str, &str, Rule)] = &[
         "run_action",
         Exempt("the shared runner of job, cache, mail, user and media actions, each listed"),
     ),
+    // Records a failure under a lock its caller took after its own checks.
+    ("kernel/governance/mod.rs", "record_failure", Exempt(AUDIT)),
     ("kernel/governance/mod.rs", "reset_site_key", Held),
     (
         "kernel/governance/mod.rs",

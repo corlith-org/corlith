@@ -544,6 +544,70 @@ async fn public_documents_follow_the_pages_http_policy(db: Db) {
     }
 }
 
+/// Thirtieth review W5: a sitemap page and a listing's feed whose language the `Accept-Language`
+/// header chose (or would have chosen, had it named one) vary by that header, so a shared cache
+/// keeps one per language; one whose language the address chose does not need to.
+#[corlith_db::test]
+async fn public_documents_vary_by_the_language_header_when_it_chooses(db: Db) {
+    let app = app_with(db, |builder| {
+        builder.settings(|settings| settings.cache.page_http_max_age_secs = 60)
+    })
+    .await;
+    let ctx = app.context();
+    let mut settings = ctx.languages.settings().await.expect("languages");
+    settings.languages.push(corlith_kernel::language::Language {
+        code: "fr".into(),
+        name: "Français".into(),
+        direction: corlith_kernel::language::Direction::Ltr,
+        enabled: true,
+        prefix: None,
+        domain: None,
+    });
+    let listing: corlith_listing::Listing = serde_json::from_value(json!({
+        "name": "news", "label": "News", "entity_type": "content", "subtypes": ["article"],
+        "page": { "path": "/news", "title": "News", "feed": "atom" },
+    }))
+    .expect("a listing");
+    corlith_kernel::listings::save(ctx, &Actor::operator(), listing, true)
+        .await
+        .expect("listing");
+    article(ctx, "Mapped", true, None).await;
+    let mut anonymous = visitor(&app).await;
+    let vary = |response: &corlith_http::testing::TestResponse| {
+        response.header_all("vary").join(", ").to_ascii_lowercase()
+    };
+    for accept_language in [false, true] {
+        settings.resolution.accept_language = accept_language;
+        corlith_kernel::language::save_settings(ctx, &Actor::operator(), settings.clone())
+            .await
+            .expect("languages");
+        for path in ["/sitemap/1.xml", "/news/feed"] {
+            for header in [None, Some("fr")] {
+                let mut request = axum::http::Request::get(path);
+                if let Some(header) = header {
+                    request = request.header("accept-language", header);
+                }
+                let response = anonymous
+                    .send(request.body(axum::body::Body::empty()).expect("request"))
+                    .await;
+                assert_eq!(response.status, StatusCode::OK, "{path}");
+                assert_eq!(
+                    vary(&response).contains("accept-language"),
+                    accept_language,
+                    "W5: {path} with {header:?} (the header may choose: {accept_language}): {}",
+                    vary(&response)
+                );
+            }
+        }
+        // The address chose: the header cannot change the answer.
+        for path in ["/fr/sitemap/1.xml", "/fr/news/feed"] {
+            let response = anonymous.get(path).await;
+            assert_eq!(response.status, StatusCode::OK, "{path}");
+            assert!(!vary(&response).contains("accept-language"), "{path}");
+        }
+    }
+}
+
 /// Twenty-ninth review V6, found by the cache harness: the search index's own job changes what
 /// a search page shows after the write that queued it, and moves no change counter; a search
 /// page cached in between — the item saved, not indexed yet — must not be served once the job

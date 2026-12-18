@@ -953,3 +953,95 @@ async fn the_site_time_zone_is_configuration_changed_through_the_gate(db: Db) {
             .any(|entry| entry.action == editorial::SETTINGS_UPDATE.name())
     );
 }
+
+/// Twenty-ninth review V1, through the run (thirtieth review): a scheduled change whose save
+/// fails is recorded — in the schedule and in its audit record, which every holder of
+/// `audit.view` reads — with one of the run's fixed texts, never the error's own, which may
+/// carry a value of the item. Thirtieth review W6: what the error said is kept in an
+/// `audit.failure_detail` record on the item, which only administrators read.
+#[corlith_db::test]
+async fn a_failed_run_records_a_fixed_text_only(db: Db) {
+    let app = app(db).await;
+    let ctx = app.context();
+    stories(ctx).await;
+    let alice_user = writer(ctx, "alice").await;
+    let alice = principal(ctx, Some(&alice_user)).await;
+    let item = story(ctx, &alice, "Story", false).await;
+    let scheduled = schedule::set(
+        ctx,
+        &alice,
+        &Actor::principal(&alice),
+        &name("content"),
+        item.id,
+        Action::Publish,
+        Some(soon()),
+        seen(ctx, item.id).await,
+    )
+    .await
+    .expect("set")
+    .expect("a schedule");
+    // The save the run makes fails, with an error naming what the item holds.
+    ctx.hooks.register(
+        "entity.content.story.before_save",
+        "failing",
+        0,
+        handler_fn(|_payload: Value| async move {
+            Err::<Value, _>(Error::internal("storage: /embargoed-merger"))
+        }),
+    );
+    make_due(ctx).await;
+    assert_eq!(schedule::run_due(ctx).await.expect("ran"), 1);
+    assert_eq!(
+        state_of(ctx, scheduled.id).await,
+        ("failed".to_owned(), Some("the save failed".to_owned()))
+    );
+    let records = audit_log(
+        ctx,
+        &AuditQuery {
+            limit: 2,
+            ..AuditQuery::default()
+        },
+    )
+    .await
+    .expect("read")
+    .entries;
+    let [detail, record] = records.as_slice() else {
+        panic!("two records: {records:?}");
+    };
+    assert_eq!(record.action, "content.schedule.skip");
+    assert_eq!(record.summary["outcome"], json!("the save failed"));
+    assert!(
+        !record.summary.to_string().contains("embargoed"),
+        "V1: {}",
+        record.summary
+    );
+    // Only administrators read the detail.
+    assert_eq!(detail.action, "audit.failure_detail");
+    assert!(
+        detail.summary["text"]
+            .as_str()
+            .is_some_and(|text| text.contains("/embargoed-merger"))
+    );
+    let auditor = Principal::anonymous(["audit.view"]);
+    let read = governance::audit_log_for(
+        ctx,
+        &auditor,
+        &AuditQuery {
+            limit: 2,
+            ..AuditQuery::default()
+        },
+    )
+    .await
+    .expect("read")
+    .entries;
+    assert!(
+        read[0].redacted && read[0].summary == Value::Null,
+        "{:?}",
+        read[0]
+    );
+    assert!(
+        !serde_json::to_string(&read)
+            .expect("json")
+            .contains("embargoed")
+    );
+}

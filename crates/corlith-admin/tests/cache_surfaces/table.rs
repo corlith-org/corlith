@@ -21,7 +21,11 @@ pub(crate) const SURFACES: &[Surface] = &[
     },
     Surface {
         name: "display documents",
-        calls: &[("display.rs", "&format!(\"display:{name}\")")],
+        calls: &[
+            ("display.rs", "&format!(\"display:{name}\")"),
+            ("display.rs", "stored(&document)"),
+            ("display.rs", "stored(&document)"),
+        ],
         read: |env| {
             Box::pin(async move {
                 let subtype = env
@@ -68,10 +72,22 @@ pub(crate) const SURFACES: &[Surface] = &[
     },
     Surface {
         name: "configuration translations",
-        calls: &[(
-            "language/configuration.rs",
-            "&format!(\"config_translation:{document}\")",
-        )],
+        calls: &[
+            (
+                "language/configuration.rs",
+                "&format!(\"config_translation:{document}\")",
+            ),
+            ("language/configuration.rs", "overlay(code, name)"),
+            ("language/configuration.rs", "overlay(code, name)"),
+            (
+                "crates/corlith-admin/src/config_translation.rs",
+                "overlay(&language.code, &document)",
+            ),
+            (
+                "crates/corlith-admin/src/config_translation.rs",
+                "overlay(&language.code, &name)",
+            ),
+        ],
         read: |env| {
             Box::pin(async move {
                 debug(
@@ -156,7 +172,15 @@ pub(crate) const SURFACES: &[Surface] = &[
     },
     Surface {
         name: "interface overrides",
-        calls: &[("language/interface.rs", "&document")],
+        calls: &[
+            ("language/interface.rs", "&document"),
+            ("language/interface.rs", "overrides(code)"),
+            ("language/interface.rs", "overrides(corlith_i18n::ENGLISH)"),
+            (
+                "crates/corlith-admin/src/interface.rs",
+                "overrides(&language.code)",
+            ),
+        ],
         read: |env| Box::pin(async move { debug(env.one().interface.overrides("fr").await) }),
         inputs: &[
             Input {
@@ -260,7 +284,13 @@ pub(crate) const SURFACES: &[Surface] = &[
     },
     Surface {
         name: "listing feeds",
-        calls: &[("listings.rs", "&format!(\"feed:e{epoch}:{name}:{code}\")")],
+        calls: &[
+            ("listings.rs", "&format!(\"feed:e{epoch}:{name}:{code}\")"),
+            (
+                "crates/corlith-admin/src/listings.rs",
+                "feed(&ctx, listing.name.as_str())",
+            ),
+        ],
         read: |env| Box::pin(async move { debug(listings::feed(env.one(), "news").await) }),
         inputs: &[
             Input {
@@ -407,7 +437,7 @@ pub(crate) const SURFACES: &[Surface] = &[
     },
     Surface {
         name: "rendered text",
-        calls: &[("text.rs", "&key")],
+        calls: &[("text.rs", "&key"), ("text.rs", "try_render(text)")],
         read: |env| {
             Box::pin(async move {
                 let text = corlith_entity::FormattedText {
@@ -440,7 +470,11 @@ pub(crate) const SURFACES: &[Surface] = &[
     },
     Surface {
         name: "theme documents",
-        calls: &[("themes/mod.rs", "&format!(\"doc:{name}\")")],
+        calls: &[
+            ("themes/mod.rs", "&format!(\"doc:{name}\")"),
+            ("themes/mod.rs", "document(&settings_document(id))"),
+            ("themes/mod.rs", "document(SITE_DOCUMENT)"),
+        ],
         read: |env| {
             Box::pin(async move {
                 let ctx = env.one();
@@ -481,7 +515,10 @@ pub(crate) const SURFACES: &[Surface] = &[
     },
     Surface {
         name: "the theme pages show",
-        calls: &[("themes/mod.rs", "&format!(\"logo:{id}\")")],
+        calls: &[
+            ("themes/mod.rs", "&format!(\"logo:{id}\")"),
+            ("themes/mod.rs", "logo(&applied.settings)"),
+        ],
         read: |env| Box::pin(env.shown("/", "/theme")),
         inputs: &[
             Input {
@@ -518,7 +555,14 @@ pub(crate) const SURFACES: &[Surface] = &[
     },
     Surface {
         name: "paths documents",
-        calls: &[("paths/mod.rs", "&format!(\"doc:{name}\")")],
+        calls: &[
+            ("paths/mod.rs", "&format!(\"doc:{name}\")"),
+            (
+                "paths/mod.rs",
+                "document(&pattern_document(entity_type, subtype))",
+            ),
+            ("paths/mod.rs", "document(SETTINGS_DOCUMENT)"),
+        ],
         read: |env| {
             Box::pin(async move {
                 let ctx = env.one();
@@ -614,7 +658,23 @@ pub(crate) const SURFACES: &[Surface] = &[
     Surface {
         name: "path lookups",
         // Read first, then computed (`PathService::found`).
-        calls: &[("paths/mod.rs", "key"), ("paths/mod.rs", "key")],
+        calls: &[
+            ("paths/mod.rs", "key"),
+            ("paths/mod.rs", "key"),
+            (
+                "paths/mod.rs",
+                "found(&format!(\"{LOOKUP}:alias:{code}:{path}\"))",
+            ),
+            ("paths/mod.rs", "found(&format!(\"{LOOKUP}:alias:{path}\"))"),
+            (
+                "paths/mod.rs",
+                "found(&format!(\"{LOOKUP}:redirect:{code}:{source}\"))",
+            ),
+            (
+                "paths/mod.rs",
+                "found(&format!(\"{LOOKUP}:redirect:{source}\"))",
+            ),
+        ],
         read: |env| {
             Box::pin(async move {
                 let ctx = env.one();
@@ -724,10 +784,22 @@ pub(crate) const SURFACES: &[Surface] = &[
     },
     Surface {
         name: "alias records",
-        calls: &[(
-            "paths/mod.rs",
-            "&format!(\"{LOOKUP}:record:{entity_type}:{id}:{code}\")",
-        )],
+        calls: &[
+            (
+                "paths/mod.rs",
+                "&format!(\"{LOOKUP}:record:{entity_type}:{id}:{code}\")",
+            ),
+            ("paths/mod.rs", "alias_record(entity_type, id, NO_LANGUAGE)"),
+            ("paths/mod.rs", "alias_record(entity_type, id, code)"),
+            (
+                "language/translation.rs",
+                "alias_record(entity_type, id, code)",
+            ),
+            (
+                "language/translation.rs",
+                "alias_record(entity_type, id, none)",
+            ),
+        ],
         read: |env| {
             Box::pin(async move { debug(env.one().paths.alias_of("content", env.item).await) })
         },
@@ -771,7 +843,13 @@ pub(crate) const SURFACES: &[Surface] = &[
     },
     Surface {
         name: "item metadata",
-        calls: &[("paths/mod.rs", "&format!(\"meta:{id}\")")],
+        calls: &[
+            ("paths/mod.rs", "&format!(\"meta:{id}\")"),
+            ("paths/changes.rs", "item_meta(entity.id)"),
+            ("paths/changes.rs", "item_meta(stored.id)"),
+            ("paths/layout.rs", "item_meta(id)"),
+            ("crates/corlith-admin/src/content_paths.rs", "item_meta(id)"),
+        ],
         read: |env| Box::pin(async move { debug(env.one().paths.item_meta(env.item).await) }),
         inputs: &[Input {
             name: "the item's metadata saved",
@@ -789,10 +867,15 @@ pub(crate) const SURFACES: &[Surface] = &[
     },
     Surface {
         name: "anonymous menus",
-        calls: &[(
-            "paths/layout.rs",
-            "&format!(\"menus:anonymous:e{epoch}:{}\", language_now(ctx).await?.0)",
-        )],
+        calls: &[
+            (
+                "paths/layout.rs",
+                "&format!(\"menus:anonymous:e{epoch}:{}\", language_now(ctx).await?.0)",
+            ),
+            ("paths/layout.rs", "resolved_menus(ctx)"),
+            ("themes/placements.rs", "resolved_menus(ctx)"),
+            ("api/handlers.rs", "resolved_menus(call.ctx())"),
+        ],
         read: |env| Box::pin(env.shown("/", "/layout/menus")),
         inputs: &[
             Input {
@@ -846,10 +929,16 @@ pub(crate) const SURFACES: &[Surface] = &[
     },
     Surface {
         name: "anonymous layouts",
-        calls: &[(
-            "paths/layout.rs",
-            "&format!(\"layout:anonymous:e{epoch}:{code}:{name}\")",
-        )],
+        calls: &[
+            (
+                "paths/layout.rs",
+                "&format!(\"layout:anonymous:e{epoch}:{code}:{name}\")",
+            ),
+            (
+                "paths/layout.rs",
+                "layout_without_zones(ctx, principal, page)",
+            ),
+        ],
         read: |env| Box::pin(env.shown("/", "/layout/meta")),
         inputs: &[Input {
             name: "the site's name saved",
@@ -864,7 +953,17 @@ pub(crate) const SURFACES: &[Surface] = &[
     },
     Surface {
         name: "sitemap",
-        calls: &[("paths/resolve.rs", "&format!(\"sitemap:e{epoch}:{name}\")")],
+        calls: &[
+            ("paths/resolve.rs", "&format!(\"sitemap:e{epoch}:{name}\")"),
+            (
+                "paths/resolve.rs",
+                "cached_sitemap(&ctx, &format!(\"{code}:{number}\"))",
+            ),
+            (
+                "paths/resolve.rs",
+                "cached_sitemap(ctx, &format!(\"total:{entity_type}:{code}\"))",
+            ),
+        ],
         read: |env| {
             Box::pin(async move {
                 let mut visitor = env.visitor.lock().await;
@@ -894,7 +993,13 @@ pub(crate) const SURFACES: &[Surface] = &[
     },
     Surface {
         name: "address sources",
-        calls: &[("paths/sources.rs", "&key")],
+        calls: &[
+            ("paths/sources.rs", "&key"),
+            (
+                "paths/sources.rs",
+                "sources_public(ctx, entity_type, item, language, sources)",
+            ),
+        ],
         read: |env| {
             Box::pin(async move {
                 let mut visitor = env.visitor.lock().await;
@@ -927,7 +1032,31 @@ pub(crate) const SURFACES: &[Surface] = &[
     },
     Surface {
         name: "pieces",
-        calls: &[("themes/placements.rs", "&key")],
+        calls: &[
+            ("themes/placements.rs", "&key"),
+            ("themes/placements.rs", "document(PLACEMENTS_DOCUMENT)"),
+            ("shared.rs", "pieces(&self.ctx, &page)"),
+            (
+                "themes/placements.rs",
+                "pieces(ctx, &page_context(\"/\", PageKind::Home, None, code))",
+            ),
+            (
+                "themes/placements.rs",
+                "pieces(ctx, &page_context(&path, PageKind::Listing, None, code))",
+            ),
+            (
+                "themes/placements.rs",
+                "pieces(ctx, &page_context(&path, PageKind::Search, None, code))",
+            ),
+            (
+                "themes/placements.rs",
+                "pieces(ctx, &page_context(&path, kind, None, code))",
+            ),
+            (
+                "themes/placements.rs",
+                "pieces(ctx, &page_context(&path, kind, subtype, code))",
+            ),
+        ],
         read: |env| Box::pin(env.shown("/", "/layout/zones")),
         inputs: &[
             Input {
@@ -966,7 +1095,7 @@ pub(crate) const SURFACES: &[Surface] = &[
     },
     Surface {
         name: "home page",
-        calls: &[],
+        calls: &[("crates/corlith-admin/src/site.rs", "render(&request)")],
         read: |env| Box::pin(env.shown("/", "/items")),
         inputs: &[
             Input {
@@ -1041,7 +1170,7 @@ pub(crate) const SURFACES: &[Surface] = &[
     },
     Surface {
         name: "item page",
-        calls: &[],
+        calls: &[("crates/corlith-admin/src/site.rs", "render(&request)")],
         read: |env| Box::pin(env.shown_item("")),
         inputs: &[
             Input {
@@ -1060,9 +1189,11 @@ pub(crate) const SURFACES: &[Surface] = &[
             Input {
                 name: "the bylines turned off",
                 change: |env, _| Box::pin(card_settings(env.two(), false, Audience::Public)),
-                expect: Expect::Hidden {
+                // The rule itself — no owner at all — not only the name's absence: a fallback
+                // to the account's username would pass the latter (thirtieth review W4(d)).
+                expect: Expect::Replaced {
                     gone: |_| vec![q("Ada Lovelace")],
-                    status: None,
+                    now: |_| vec!["\"owner\":null".to_owned()],
                 },
             },
             Input {
@@ -1164,7 +1295,7 @@ pub(crate) const SURFACES: &[Surface] = &[
     },
     Surface {
         name: "term page",
-        calls: &[],
+        calls: &[("crates/corlith-admin/src/terms.rs", "render(&request)")],
         read: |env| Box::pin(env.shown("/topics/languages", "/term")),
         inputs: &[
             Input {
@@ -1245,7 +1376,7 @@ pub(crate) const SURFACES: &[Surface] = &[
     },
     Surface {
         name: "listing page",
-        calls: &[],
+        calls: &[("crates/corlith-admin/src/listings.rs", "render(&request)")],
         read: |env| {
             Box::pin(async move {
                 format!(
@@ -1328,7 +1459,7 @@ pub(crate) const SURFACES: &[Surface] = &[
     },
     Surface {
         name: "search page",
-        calls: &[],
+        calls: &[("crates/corlith-admin/src/search.rs", "render(&request)")],
         read: |env| Box::pin(env.shown("/search?q=notes", "/found")),
         inputs: &[
             Input {
@@ -1385,7 +1516,7 @@ pub(crate) const SURFACES: &[Surface] = &[
     },
     Surface {
         name: "card page",
-        calls: &[],
+        calls: &[("crates/corlith-admin/src/cards.rs", "render(&request)")],
         read: |env| Box::pin(async move { env.shown(&cards::page_path(env.card), "").await }),
         inputs: &[
             Input {
@@ -1531,5 +1662,270 @@ pub(crate) const SURFACES: &[Surface] = &[
                 "Ada en français".to_owned(),
             ))
         }),
+    },
+    Surface {
+        name: "item page through its presentation",
+        calls: &[],
+        // What the page sends of the item: its values, its tree and its rendered text (the
+        // zones' pieces show other items, through their own presentations).
+        read: |env| {
+            Box::pin(async move {
+                let path = format!("/content/{}", env.item);
+                format!(
+                    "{} {} {}",
+                    env.shown(&path, "/entity").await,
+                    env.shown(&path, "/display").await,
+                    env.shown(&path, "/markup").await
+                )
+            })
+        },
+        inputs: &[Input {
+            name: "a field hidden in the full presentation",
+            change: body_hidden_in_full,
+            expect: Expect::Hidden {
+                gone: |_| vec!["Body text".to_owned()],
+                status: None,
+            },
+        }],
+        cached: Cached::Page(CachedPage::Entity),
+        setup: None,
+    },
+    Surface {
+        name: "summaries on the home page",
+        calls: &[],
+        read: |env| Box::pin(env.shown("/", "")),
+        inputs: &[Input {
+            name: "a field hidden in the summary",
+            change: body_hidden_in_summary,
+            expect: Expect::Hidden {
+                gone: |_| vec!["Body text".to_owned()],
+                status: None,
+            },
+        }],
+        cached: Cached::Page(CachedPage::Home),
+        setup: None,
+    },
+    Surface {
+        name: "summaries on a listing page",
+        calls: &[],
+        read: |env| Box::pin(env.shown("/news", "")),
+        inputs: &[Input {
+            name: "a field hidden in the summary",
+            change: body_hidden_in_summary,
+            expect: Expect::Hidden {
+                gone: |_| vec!["Body text".to_owned()],
+                status: None,
+            },
+        }],
+        cached: Cached::Page(CachedPage::Listing),
+        setup: None,
+    },
+    Surface {
+        name: "summaries on a term page",
+        calls: &[],
+        read: |env| Box::pin(env.shown("/topics/languages", "")),
+        inputs: &[Input {
+            name: "a field hidden in the summary",
+            change: |env, _| {
+                Box::pin(hidden_in_presentation(
+                    env.two(),
+                    "tagged",
+                    "summary",
+                    "body",
+                ))
+            },
+            expect: Expect::Hidden {
+                gone: |_| vec!["Tagged body".to_owned()],
+                status: None,
+            },
+        }],
+        cached: Cached::Page(CachedPage::Term),
+        setup: Some(|env, _| Box::pin(with_tagged(env))),
+    },
+    Surface {
+        name: "item page on its schedules",
+        calls: &[],
+        read: |env| Box::pin(env.shown_item("")),
+        inputs: &[
+            Input {
+                name: "a scheduled unpublish reached its time",
+                change: |env, _| {
+                    Box::pin(schedule_reached(
+                        env,
+                        corlith_kernel::editorial::schedule::Action::Unpublish,
+                    ))
+                },
+                expect: Expect::Hidden {
+                    gone: |_| vec![q("Notes")],
+                    status: Some("404"),
+                },
+            },
+            Input {
+                name: "a scheduled publish reached its time (an embargo ended)",
+                change: |env, _| {
+                    Box::pin(schedule_reached(
+                        env,
+                        corlith_kernel::editorial::schedule::Action::Publish,
+                    ))
+                },
+                expect: Expect::Added {
+                    new: |_| q("Notes"),
+                },
+            },
+        ],
+        cached: Cached::Page(CachedPage::Entity),
+        setup: None,
+    },
+    Surface {
+        name: "listing page access",
+        calls: &[],
+        read: |env| Box::pin(env.shown("/news", "/results")),
+        inputs: &[Input {
+            name: "the anonymous view revoked",
+            change: revoke_anonymous_views,
+            expect: Expect::Hidden {
+                gone: |_| vec![q("Notes")],
+                status: None,
+            },
+        }],
+        cached: Cached::Page(CachedPage::Listing),
+        setup: None,
+    },
+    Surface {
+        name: "term page access",
+        calls: &[],
+        read: |env| Box::pin(env.shown("/topics/languages", "/term")),
+        inputs: &[Input {
+            name: "the anonymous view revoked",
+            change: revoke_anonymous_views,
+            expect: Expect::Hidden {
+                gone: |_| vec![q("Languages")],
+                status: Some("404"),
+            },
+        }],
+        cached: Cached::Page(CachedPage::Term),
+        setup: None,
+    },
+    Surface {
+        name: "search page access",
+        calls: &[],
+        read: |env| Box::pin(env.shown("/search?q=notes", "/found")),
+        inputs: &[Input {
+            name: "the anonymous view revoked",
+            change: revoke_anonymous_views,
+            expect: Expect::Hidden {
+                gone: |_| vec![q("Notes")],
+                status: None,
+            },
+        }],
+        cached: Cached::Page(CachedPage::Search),
+        setup: Some(|env, _| Box::pin(env.searchable("/search?q=notes", "Notes"))),
+    },
+    Surface {
+        name: "sitemap access",
+        calls: &[],
+        read: |env| Box::pin(env.document("/sitemap/1.xml")),
+        inputs: &[Input {
+            name: "the anonymous view revoked",
+            change: revoke_anonymous_views,
+            expect: Expect::Hidden {
+                gone: |_| vec!["/notes<".to_owned()],
+                status: None,
+            },
+        }],
+        cached: Cached::In("paths", "sitemap:e"),
+        setup: None,
+    },
+    Surface {
+        name: "sitemap of an item's address and indexing",
+        calls: &[],
+        read: |env| Box::pin(env.document("/sitemap/1.xml")),
+        inputs: &[
+            Input {
+                name: "the item's alias changed",
+                change: |env, round| {
+                    Box::pin(async move {
+                        paths::set_alias(
+                            env.two(),
+                            &Actor::operator(),
+                            env.alias().await,
+                            &format!("/notes-moved-{round}"),
+                        )
+                        .await
+                        .expect("alias");
+                    })
+                },
+                expect: Expect::Changed {
+                    new: |round| format!("/notes-moved-{round}<"),
+                    old: |_| "/notes<".to_owned(),
+                },
+            },
+            Input {
+                name: "the item marked not to be indexed",
+                change: |env, _| {
+                    Box::pin(env.edit_on_two(json!({
+                        "meta": { "title": "", "description": "", "noindex": true }
+                    })))
+                },
+                expect: Expect::Hidden {
+                    gone: |_| vec!["/notes-moved-1<".to_owned()],
+                    status: None,
+                },
+            },
+        ],
+        cached: Cached::In("paths", "sitemap:e"),
+        setup: None,
+    },
+    Surface {
+        name: "sitemap in French",
+        calls: &[],
+        read: |env| Box::pin(env.document("/fr/sitemap/1.xml")),
+        inputs: &[
+            Input {
+                name: "an unrelated change (an unpublished card saved)",
+                change: |env, _| Box::pin(env.unrelated_change()),
+                expect: Expect::Kept,
+            },
+            Input {
+                name: "the French translation unpublished",
+                change: |env, _| Box::pin(env.french_unpublished()),
+                expect: Expect::Hidden {
+                    gone: |_| vec!["/fr/notes-en-francais<".to_owned()],
+                    status: None,
+                },
+            },
+        ],
+        cached: Cached::In("paths", "sitemap:e"),
+        setup: None,
+    },
+    Surface {
+        name: "listing feeds in French",
+        calls: &[],
+        read: |env| Box::pin(env.document("/fr/news/feed")),
+        inputs: &[
+            Input {
+                name: "an unrelated change (an unpublished card saved)",
+                change: |env, _| Box::pin(env.unrelated_change()),
+                expect: Expect::Kept,
+            },
+            Input {
+                name: "the French translation retitled",
+                change: |env, round| Box::pin(env.french_retitled(round)),
+                expect: Expect::Changed {
+                    new: |round| format!(">Notes FR {round}<"),
+                    old: |_| ">Notes en français<".to_owned(),
+                },
+            },
+            Input {
+                name: "the French translation unpublished",
+                change: |env, _| Box::pin(env.french_unpublished()),
+                expect: Expect::Hidden {
+                    gone: |round| vec![format!(">Notes FR {}<", round - 1)],
+                    status: None,
+                },
+            },
+        ],
+        cached: Cached::In("kernel", "feed:e"),
+        setup: None,
     },
 ];

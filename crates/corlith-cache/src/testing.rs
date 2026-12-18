@@ -15,6 +15,7 @@ use serde::Serialize;
 use crate::backend::CacheBackend;
 pub use crate::cache::Snapshot;
 use crate::cache::{Cache, CacheBin, SetOptions};
+pub use crate::database::BetweenReads;
 use crate::metadata::{CacheMetadata, ContextValues};
 
 /// The raw snapshot and writes of a [`CacheBin`]. Bring it into scope to call them.

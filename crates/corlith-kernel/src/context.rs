@@ -70,6 +70,10 @@ pub struct Services {
     pub mail: crate::mail::MailService,
     /// Tag-invalidated cache of the application ([`crate::pages`]).
     pub cache: corlith_cache::Cache,
+    /// The kernel's one clock: the cache's expiry and sync timing, files' times and what
+    /// listings count "within the last N days" from. The system clock, or a test's
+    /// ([`crate::AppBuilder::clock`]).
+    pub clock: Arc<dyn corlith_cache::Clock>,
     /// Cache of the public site's rendered pages.
     pub pages: crate::pages::PageCache,
     /// Largest accepted request body, in bytes.

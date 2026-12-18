@@ -55,11 +55,40 @@ pub struct PruneReport {
     pub floor: Stamp,
 }
 
+/// Work a test runs between a sync's sequence read and its tag read (feature `testing`).
+#[cfg(feature = "testing")]
+pub type BetweenReads =
+    Box<dyn FnOnce() -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> + Send>;
+
+/// Where [`BetweenReads`] waits for the next sync (feature `testing`).
+#[cfg(feature = "testing")]
+#[derive(Clone, Default)]
+struct Pause(Arc<std::sync::Mutex<Option<BetweenReads>>>);
+
+#[cfg(feature = "testing")]
+impl std::fmt::Debug for Pause {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Pause")
+    }
+}
+
+#[cfg(feature = "testing")]
+impl Pause {
+    fn take(&self) -> Option<BetweenReads> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+    }
+}
+
 /// The cache tables in the application database. See the [module docs](self).
 #[derive(Debug, Clone)]
 pub struct DatabaseBackend {
     db: Db,
     clock: Arc<dyn Clock>,
+    #[cfg(feature = "testing")]
+    pause: Pause,
 }
 
 type EntryRow = (Option<String>, Json<Vec<String>>, i64, Option<Timestamp>);
@@ -67,7 +96,24 @@ type EntryRow = (Option<String>, Json<Vec<String>>, i64, Option<Timestamp>);
 impl DatabaseBackend {
     /// A backend on `db`, whose schema ([`SCHEMA`](crate::SCHEMA)) must be applied.
     pub fn new(db: Db, clock: Arc<dyn Clock>) -> Self {
-        Self { db, clock }
+        Self {
+            db,
+            clock,
+            #[cfg(feature = "testing")]
+            pause: Pause::default(),
+        }
+    }
+
+    /// Run `work` once, inside the next sync, between its sequence read and its tag read
+    /// (feature `testing`: an exact interleaving of a sync with other instances'
+    /// invalidations). Shared by every clone of this backend.
+    #[cfg(feature = "testing")]
+    pub fn between_sync_reads(&self, work: BetweenReads) {
+        *self
+            .pause
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(work);
     }
 
     pub fn db(&self) -> &Db {
@@ -160,14 +206,26 @@ impl DatabaseBackend {
         Ok(seq)
     }
 
-    /// The sequence, at most `limit` tags with a version above `since` (and at most the
-    /// sequence), then the floor.
+    /// The sequence, then at most `limit` tags with a version above `since` — whatever their
+    /// version, above the sequence too — then the floor.
+    ///
+    /// The view this returns is complete up to `seq`: every invalidation with a version at or
+    /// below `seq` committed before the sequence was read (invalidations take the
+    /// `cache_state` row lock in turn, so versions follow commit order), and its tag's row then
+    /// holds that version or a newer one, which the tag read returns because it has no upper
+    /// bound. Bounding it by `seq` lost a tag invalidated at or below `seq` and again between
+    /// the two reads: its one row already held the newer version (thirtieth review W1). A row
+    /// above `seq` only makes the view stricter.
     ///
     /// The floor is read *last*: pruning raises the floor and deletes the tag rows it
     /// compacted in one transaction, so a tag row missing from the tag read always comes
     /// with a floor visible to the later read.
     pub(crate) async fn changes(&self, since: Stamp, limit: usize) -> Result<Changes> {
         let (seq, _) = self.state().await?;
+        #[cfg(feature = "testing")]
+        if let Some(work) = self.pause.take() {
+            work().await;
+        }
         let rows: Vec<(String, i64)> = self
             .db
             .fetch_all(
@@ -175,7 +233,6 @@ impl DatabaseBackend {
                     .columns(["tag", "version"])
                     .from("cache_tags")
                     .and_where(Expr::col("version").gt(since))
-                    .and_where(Expr::col("version").lte(seq))
                     .limit(u64::try_from(limit).unwrap_or(u64::MAX).saturating_add(1))
                     .to_owned(),
             )

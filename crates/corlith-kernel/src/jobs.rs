@@ -607,11 +607,10 @@ pub(crate) fn kernel_declarations(wiring: KernelJobWiring) -> Result<JobDeclarat
 
     if let Some(db) = wiring.cache_database {
         let retention = Duration::from_secs(wiring.settings.cache.tag_retention_secs);
-        declarations.job::<CachePrune, _, _>(move |_, _, _| {
+        declarations.job::<CachePrune, _, _>(move |_, _, ctx: AppContext| {
             let db = db.clone();
             async move {
-                let backend =
-                    corlith_cache::DatabaseBackend::new(db, Arc::new(corlith_cache::SystemClock));
+                let backend = corlith_cache::DatabaseBackend::new(db, Arc::clone(&ctx.clock));
                 let report = backend.prune(retention).await?;
                 tracing::debug!(?report, "pruned the cache");
                 Ok(())

@@ -44,7 +44,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use chrono::Utc;
+use chrono::{DateTime, DurationRound, TimeDelta, Utc};
 use corlith_auth::Principal;
 use corlith_cache::{Computed, Tag};
 use corlith_core::{Error, Identifier, Permission, Result, Text, ValidationErrors, msg};
@@ -1019,9 +1019,25 @@ pub fn last_page(total: u64, size: u32) -> u64 {
     (total.saturating_sub(1) / u64::from(size.max(1))).min(MAX_PAGES - 1)
 }
 
+/// What "within the last N days" counts from: the kernel's clock ([`AppContext::clock`]),
+/// rounded down to the minute for a listing relative to now, so its results change with time
+/// alone only on a minute's boundary; whatever is cached from them is declared valid until the
+/// next one ([`corlith_cache::valid_until`]: the page, piece or feed showing them is not kept
+/// past it).
+fn counted_from(ctx: &AppContext, listing: &Listing) -> DateTime<Utc> {
+    let now = ctx.clock.now();
+    if !listing.relative_to_now() {
+        return now;
+    }
+    let minute = now.duration_trunc(TimeDelta::minutes(1)).unwrap_or(now);
+    corlith_cache::valid_until(minute + TimeDelta::minutes(1));
+    minute
+}
+
 /// The query of `prepared` for `principal` (before access restrictions, which
 /// `EntityAccess::query` adds), unpaged.
 fn query(
+    ctx: &AppContext,
     prepared: &Prepared,
     principal: &Principal,
     request: &Request<'_>,
@@ -1030,7 +1046,7 @@ fn query(
 ) -> Result<EntityQuery> {
     let listing = &prepared.listing;
     let cx = Context {
-        now: Utc::now(),
+        now: counted_from(ctx, listing),
         viewer: principal.user_id(),
         language: code,
         site_language,
@@ -1091,7 +1107,7 @@ pub async fn count(
         input: &input,
         ..*request
     };
-    let query = query(prepared, principal, &request, &code, &settings.default)?.limit(1);
+    let query = query(ctx, prepared, principal, &request, &code, &settings.default)?.limit(1);
     Ok(Some(ctx.entity_access.query(principal, query).await?.total))
 }
 
@@ -1142,6 +1158,7 @@ pub async fn run(
     let (code, settings) = language(ctx, request.language).await?;
     let input = visible_references(ctx, principal, prepared, request.input).await?;
     let query = query(
+        ctx,
         prepared,
         principal,
         &Request {

@@ -108,7 +108,7 @@ cargo xtask test-db   # the database tests on Postgres, MySQL, MariaDB and SQLit
 cargo xtask --help    # everything else
 ```
 
-You need Rust (stable) with the `wasm32-wasip2` target, Node.js 24 or later, and Docker with
+You need Rust 1.97 or later (stable) with the `wasm32-wasip2` target, Node.js 24 or later, and Docker with
 Compose. [Running from source](docs/guide/from-source.md) has the details.
 
 | Path | Contents |

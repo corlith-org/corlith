@@ -690,7 +690,7 @@ impl Job for CarryOutFollowUps {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
     tokio::task_local! {
@@ -1309,7 +1309,10 @@ mod tests {
     /// be renewed in time (the job system's expiry path, `stop_within`: here the renewal waits
     /// for a lock on the job's row past the lease) while its carry-out waits inside a batch
     /// finishes that batch, begins no other, and is recorded as failed and to be tried again —
-    /// not as succeeded, not as cancelled, not dead after one attempt.
+    /// not as succeeded, not as cancelled, not dead after one attempt. The batch is let go when
+    /// the handler is told to stop, observed rather than slept for (thirtieth review): what is
+    /// left of timing is the job system's own — the batch finishes within the stop's grace, a
+    /// tenth of the lease (one second here), as it must in production.
     #[corlith_db::test]
     async fn a_carry_out_job_whose_lease_runs_out_is_tried_again(db: Db) {
         let app = crate::AppBuilder::testing(db)
@@ -1343,6 +1346,7 @@ mod tests {
             .await
             .expect("queued")
             .id;
+        let stopped = stop_of(job);
         let info = |ctx: AppContext| async move {
             ctx.jobs
                 .jobs()
@@ -1369,9 +1373,12 @@ mod tests {
         )
         .await
         .expect("locked");
-        // Past the point where the handler is told to stop (eight seconds after the claim),
-        // within its grace: the batch under way is let finish.
-        tokio::time::sleep(Duration::from_millis(8300)).await;
+        // Once the handler is told to stop (the renewal hung until eight seconds after the
+        // claim) — waited for, not timed — and within its grace: the batch under way is let
+        // finish.
+        tokio::time::timeout(Duration::from_secs(30), stopped.notified())
+            .await
+            .expect("the handler was told to stop");
         row.rollback().await.expect("let go");
         drop(gate);
         let finished = tokio::time::timeout(Duration::from_secs(20), async {
@@ -1482,6 +1489,33 @@ mod tests {
 
     tokio::task_local! {
         pub(super) static DETACHED_PROBE: Probe;
+    }
+
+    /// Who waits to learn that a carry-out job was told to stop, by job id.
+    static STOPS: std::sync::LazyLock<
+        std::sync::Mutex<std::collections::HashMap<Uuid, Arc<tokio::sync::Notify>>>,
+    > = std::sync::LazyLock::new(Default::default);
+
+    /// Called by the carry-out job's handler: once the job system tells the job to stop, whoever
+    /// waits for it ([`stop_of`]) is told.
+    pub(in crate::paths) fn watch_stop(context: &corlith_jobs::JobContext) {
+        let mut context = context.clone();
+        tokio::spawn(async move {
+            context.cancelled().await;
+            let waiting = STOPS
+                .lock()
+                .expect("not poisoned")
+                .get(&context.id())
+                .cloned();
+            if let Some(waiting) = waiting {
+                waiting.notify_one();
+            }
+        });
+    }
+
+    /// What tells of job `id` being told to stop.
+    fn stop_of(id: Uuid) -> Arc<tokio::sync::Notify> {
+        Arc::clone(STOPS.lock().expect("not poisoned").entry(id).or_default())
     }
 
     /// Keeps the messages of the error events it sees.

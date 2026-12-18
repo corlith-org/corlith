@@ -7,7 +7,9 @@ exclude = ["examples", "plugins"]
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.90"
+# The highest `rust-version` among the resolved dependencies (wasmtime 51: 1.97); check with
+# `cargo metadata` when updating them.
+rust-version = "1.97"
 license = "Apache-2.0"
 repository = "https://corlith.org"
 publish = false
