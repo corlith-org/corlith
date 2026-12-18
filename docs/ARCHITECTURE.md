@@ -1158,15 +1158,29 @@ SQLite or several instances against one server behave the same.
   the gate held for records only (`RecordLock`: it can read, remove follow-ups and write audit
   records, nothing else — no cache flushed, no decision epoch moved: no authority change,
   twenty-fourth review Q2, twenty-fifth review R4) — the write itself never takes the gate. The
-  record's actor is the account whose write pushed the addresses out (the system for a job or
-  the start), and its summary's `at` is when that happened: the event's time. Its place in the
+  record's actor is who caused the write that pushed the addresses out: the plugin whose host
+  call saved or deleted (any save beneath it included; `by_plugin`, with `within` the account
+  whose operation the plugin's handler ran in), else the request's account or the author of the
+  entity operation at that very depth (`by`; not of an operation further out whose hook handler
+  made the save), else the system (a job, the start, a hook handler's own save; twenty-sixth
+  review S3). Its summary's `at` is when that happened: the event's time. Its place in the
   chain (`seq`) is when it was carried out, so a later write that took a freed path may precede
   it there; read by `at`. Until carried out the row waits in `path_follow_ups`, which is not
-  append-only for the hardened runtime role; one waiting longer than ten minutes is logged as
-  an error after each failed try and listed by `corlith db check-paths` (twenty-fifth review
-  R3). Evicted and pruned paths in these records (and in `redirect.prune`) are readable by every
-  holder of `audit.view`; they may name hidden titles (stale redirects), so grant `audit.view`
-  only to those who may also administer paths (R8). **Only published
+  append-only for the hardened runtime role (which can therefore also choose a pending record's
+  actor, `at` and paths); one waiting longer than ten minutes by the database's clock is logged
+  as an error after each failed try and listed by `corlith db check-paths` ("at least 200" when
+  more wait; twenty-fifth review R3, twenty-sixth review S6). Every wait of a carry-out — the
+  gate held by another instance, SQLite's write lock, any row lock — is bounded on the database
+  server (`Tx::bound_lock_waits`: PostgreSQL `lock_timeout`, MySQL/MariaDB
+  `innodb_lock_wait_timeout`, SQLite's busy timeout) and a give-up is rolled back explicitly,
+  never cancelled half way (twenty-sixth review S2). The paths these records list — evicted,
+  pruned and changed paths, a manual redirect's source (its target), menu links' paths — are
+  shown on the audit page only to holders of `paths.administer` or `redirects.administer` (and
+  of `menus.administer` for `menu.*` records): to other `audit.view` holders such records are
+  listed with their target and summary hidden, and the search never matches their target
+  (`governance::audit_log_for`, which decides it for every record and column; twenty-fifth
+  review R8, twenty-sixth review S1). The audit page is the only door that shows records to a
+  person: the command line verifies the chain only, and no export or web API serves them. **Only published
   versions claim addresses** (fifteenth review F20, twentieth review L2): an unpublished item or
   translation — or a translation of an unpublished item (N3) — gets no generated alias, and one
   hidden again keeps the alias it had whatever its title becomes, so no `-2` suffix reveals

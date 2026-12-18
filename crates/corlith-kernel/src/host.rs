@@ -340,59 +340,69 @@ impl Host for KernelHost {
         entity_type: &Identifier,
         entity: Value,
     ) -> Result<Value> {
-        open_type(entity_type)?;
-        let Value::Object(mut input) = entity else {
-            return Err(Error::invalid("entity", "must be a JSON object"));
-        };
-        let saved = match input.remove("id") {
-            Some(id) => {
-                let id = id.as_str().unwrap_or_default();
-                let current = self
-                    .find(entity_type, id, false)
-                    .await?
-                    .ok_or_else(|| Error::not_found(format!("{entity_type} entity {id}")))?;
-                let expected = match input.remove("revision_id") {
-                    Some(revision) => serde_json::from_value(revision)
-                        .map_err(|error| malformed("revision_id", error))?,
-                    None => current.revision_id,
-                };
-                let mut data = match to_json(current.data())? {
-                    Value::Object(map) => map,
-                    _ => Map::new(),
-                };
-                for key in ["title", "status", "owner_id", "language", "fields"] {
-                    if let Some(value) = input.remove(key) {
-                        data.insert(key.to_owned(), value);
+        // What the save pushes out of an item's history is audited as the plugin's
+        // (twenty-sixth review S3).
+        crate::paths::as_plugin(plugin, async {
+            open_type(entity_type)?;
+            let Value::Object(mut input) = entity else {
+                return Err(Error::invalid("entity", "must be a JSON object"));
+            };
+            let saved = match input.remove("id") {
+                Some(id) => {
+                    let id = id.as_str().unwrap_or_default();
+                    let current = self
+                        .find(entity_type, id, false)
+                        .await?
+                        .ok_or_else(|| Error::not_found(format!("{entity_type} entity {id}")))?;
+                    let expected = match input.remove("revision_id") {
+                        Some(revision) => serde_json::from_value(revision)
+                            .map_err(|error| malformed("revision_id", error))?,
+                        None => current.revision_id,
+                    };
+                    let mut data = match to_json(current.data())? {
+                        Value::Object(map) => map,
+                        _ => Map::new(),
+                    };
+                    for key in ["title", "status", "owner_id", "language", "fields"] {
+                        if let Some(value) = input.remove(key) {
+                            data.insert(key.to_owned(), value);
+                        }
+                    }
+                    let data: EntityData = serde_json::from_value(Value::Object(data))
+                        .map_err(|error| malformed("entity", error))?;
+                    // A live item of a staged content type: the change waits for review.
+                    let held = match &self.access {
+                        Some(access) => {
+                            access
+                                .save_unattended(
+                                    &current,
+                                    expected,
+                                    data.clone(),
+                                    Self::meta(plugin),
+                                )
+                                .await?
+                        }
+                        None => None,
+                    };
+                    match held {
+                        Some(pending) => pending,
+                        None => {
+                            self.entities
+                                .update(current.id, expected, data, Self::meta(plugin))
+                                .await?
+                        }
                     }
                 }
-                let data: EntityData = serde_json::from_value(Value::Object(data))
-                    .map_err(|error| malformed("entity", error))?;
-                // A live item of a staged content type: the change waits for review.
-                let held = match &self.access {
-                    Some(access) => {
-                        access
-                            .save_unattended(&current, expected, data.clone(), Self::meta(plugin))
-                            .await?
-                    }
-                    None => None,
-                };
-                match held {
-                    Some(pending) => pending,
-                    None => {
-                        self.entities
-                            .update(current.id, expected, data, Self::meta(plugin))
-                            .await?
-                    }
+                None => {
+                    input.insert("entity_type".to_owned(), to_json(entity_type)?);
+                    let new: NewEntity = serde_json::from_value(Value::Object(input))
+                        .map_err(|error| malformed("entity", error))?;
+                    self.entities.create(new, Self::meta(plugin)).await?
                 }
-            }
-            None => {
-                input.insert("entity_type".to_owned(), to_json(entity_type)?);
-                let new: NewEntity = serde_json::from_value(Value::Object(input))
-                    .map_err(|error| malformed("entity", error))?;
-                self.entities.create(new, Self::meta(plugin)).await?
-            }
-        };
-        to_json(saved)
+            };
+            to_json(saved)
+        })
+        .await
     }
 
     /// On the plugin's behalf: the kernel's `before_delete` handler authorizes every entity the
@@ -408,9 +418,12 @@ impl Host for KernelHost {
             .find(entity_type, id, false)
             .await?
             .ok_or_else(|| Error::not_found(format!("{entity_type} entity {id}")))?;
-        self.entities
-            .delete_with_context(entity.id, crate::access::plugin_context(plugin))
-            .await
+        crate::paths::as_plugin(
+            plugin,
+            self.entities
+                .delete_with_context(entity.id, crate::access::plugin_context(plugin)),
+        )
+        .await
     }
 
     async fn config_get(&self, plugin: &Identifier, key: &str) -> Result<Option<Value>> {

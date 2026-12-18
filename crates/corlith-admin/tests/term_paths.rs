@@ -2474,6 +2474,264 @@ async fn attack_every_address_the_cap_pushes_out_is_audited(db: Db) {
     .await;
 }
 
+/// Every audit record `client` is shown on the audit page with `query` (every page of it), and
+/// the total the page reports.
+async fn audit_pages(client: &mut TestClient, query: &str) -> (Vec<Value>, u64) {
+    let mut entries = Vec::new();
+    let mut offset = 0;
+    loop {
+        let listed = page(
+            client,
+            &format!("/admin/audit?{query}&offset={offset}"),
+            "Admin/Audit/Index",
+        )
+        .await;
+        let items = listed.props["entries"]["items"]
+            .as_array()
+            .expect("entries")
+            .clone();
+        let total = listed.props["entries"]["total"].as_u64().expect("total");
+        offset += items.len();
+        let done = items.is_empty() || offset as u64 >= total;
+        entries.extend(items);
+        if done {
+            return (entries, total);
+        }
+    }
+}
+
+/// Attack (twenty-sixth review S1): a reader of the audit log who administers neither addresses
+/// nor redirects (nor menus) learns no address from it — not a manual redirect's source, not an
+/// address the redirect cap pushed out, not a menu link's path — by any column, and cannot find
+/// a record by searching for one (no answer through the count or the paging either).
+#[corlith_db::test]
+async fn attack_an_auditor_finds_no_address_by_any_column_or_search(db: Db) {
+    let app = site(db).await;
+    let ctx = app.context();
+    topics(ctx).await;
+    pattern(ctx, "content", "article", "{title}", "").await;
+    role(ctx, "auditor", &["admin.access", "audit.view"]).await;
+    user(ctx, "auditor", &["auditor"]).await;
+    // A manual redirect from an embargoed item's old address.
+    paths::save_redirect(
+        ctx,
+        &Actor::operator(),
+        None,
+        "/acquisition-of-falcon-corp",
+        "/",
+        301,
+    )
+    .await
+    .expect("redirect");
+    // An address the redirect cap pushes out of an item's history.
+    let kept = ctx
+        .paths
+        .settings()
+        .await
+        .expect("settings")
+        .redirects_per_item;
+    let item = article(ctx, "Falcon merger 0", true, None).await;
+    for index in 1..=kept + 1 {
+        rename_article(ctx, item.id, &format!("Falcon merger {index}")).await;
+    }
+    until("the eviction was audited", || async {
+        eviction_audited(ctx, "/falcon-merger-0").await
+    })
+    .await;
+    // A menu link to a path.
+    paths::save_menu(
+        ctx,
+        &Actor::operator(),
+        "main",
+        "Main",
+        vec![link(
+            "a",
+            "Merger",
+            LinkTarget::Path {
+                path: "/falcon-menu-link".into(),
+            },
+        )],
+    )
+    .await
+    .expect("menu");
+    let secrets = [
+        "/acquisition-of-falcon-corp",
+        "/falcon-merger-0",
+        "/falcon-menu-link",
+    ];
+
+    // Control: an administrator reads and finds them.
+    let mut root = setup_root(&app).await;
+    let (listed, _) = audit_pages(&mut root, "action=").await;
+    let shown = serde_json::to_string(&listed).expect("json");
+    for secret in secrets {
+        assert!(shown.contains(secret), "the administrator reads {secret}");
+    }
+    let (found, total) = audit_pages(&mut root, "q=acquisition-of-falcon").await;
+    assert!(
+        total >= 1 && !found.is_empty(),
+        "the administrator finds it"
+    );
+
+    let mut auditor = login(&app, "auditor").await;
+    let (listed, total) = audit_pages(&mut auditor, "action=").await;
+    assert_eq!(listed.len() as u64, total);
+    let shown = serde_json::to_string(&listed).expect("json");
+    for secret in secrets {
+        assert!(
+            !shown.contains(secret),
+            "S1: an auditor without address rights read {secret}"
+        );
+    }
+    for family in ["paths.", "redirect.", "menu."] {
+        let (listed, _) = audit_pages(&mut auditor, &format!("action={family}")).await;
+        assert!(!listed.is_empty(), "the {family} records are still listed");
+        for entry in listed {
+            assert_eq!(entry["target"], json!(""), "S1: {entry}");
+            assert_eq!(entry["summary"], json!({ "redacted": true }), "S1: {entry}");
+        }
+    }
+    for secret in secrets
+        .into_iter()
+        .chain(["acquisition-of-falcon", "falcon", "/", "main"])
+    {
+        for family in ["", "redirect.", "paths.", "menu."] {
+            let (found, total) =
+                audit_pages(&mut auditor, &format!("action={family}&q={secret}")).await;
+            let found: Vec<&Value> = found
+                .iter()
+                .filter(|entry| {
+                    ["paths.", "redirect.", "menu."].iter().any(|hidden| {
+                        entry["action"]
+                            .as_str()
+                            .is_some_and(|action| action.starts_with(hidden))
+                    })
+                })
+                .collect();
+            assert!(
+                found.is_empty(),
+                "S1: a search for {secret} found an address record: {found:?}"
+            );
+            if !family.is_empty() {
+                assert_eq!(
+                    total, 0,
+                    "S1: a search for {secret} counted {family} records"
+                );
+            }
+        }
+    }
+}
+
+/// Attack (twenty-sixth review S3): a plugin's save made inside an account's save — its handler
+/// of the account's item saves another item through the plugin host — pushes addresses out of
+/// that other item's history. The audit record names the plugin, never the account (whose
+/// operation it ran within is noted as such); the account's own save is still the account's.
+#[corlith_db::test]
+async fn attack_a_plugins_save_inside_an_accounts_save_is_not_audited_as_the_account(db: Db) {
+    let app = site(db).await;
+    let ctx = app.context();
+    admin(ctx).await;
+    pattern(ctx, "content", "article", "{title}", "").await;
+    let kept = ctx
+        .paths
+        .settings()
+        .await
+        .expect("settings")
+        .redirects_per_item;
+    let pushed = article(ctx, "Pushed 0", true, None).await;
+    let trigger = article(ctx, "Trigger 0", true, None).await;
+    let host = corlith_kernel::KernelHost::with_access(
+        ctx.entities.clone(),
+        ctx.config.clone(),
+        ctx.kv.clone(),
+        Some(ctx.entity_access.clone()),
+    );
+    let pushed_id = pushed.id;
+    ctx.hooks.register(
+        "entity.content.article.saved",
+        "probe",
+        0,
+        handler_fn(move |payload: Value| {
+            let host = std::sync::Arc::clone(&host);
+            async move {
+                use corlith_plugin::host::Host as _;
+                if let Some(index) = payload["title"]
+                    .as_str()
+                    .and_then(|title| title.strip_prefix("Trigger "))
+                    .filter(|index| *index != "0")
+                {
+                    host.entity_save(
+                        &name("probe"),
+                        &name("content"),
+                        json!({ "id": pushed_id.to_string(), "title": format!("Pushed {index}") }),
+                    )
+                    .await?;
+                }
+                Ok(json!({}))
+            }
+        }),
+    );
+    let root = root_principal(ctx).await;
+    for index in 1..=kept + 1 {
+        let stored = ctx.entities.get_raw(trigger.id).await.expect("stored");
+        ctx.entity_access
+            .update(
+                &root,
+                trigger.id,
+                stored.revision_id,
+                corlith_kernel::EntityEdit {
+                    title: format!("Trigger {index}"),
+                    published: true,
+                    fields: stored.fields.clone(),
+                },
+            )
+            .await
+            .expect("saved");
+    }
+    assert_eq!(
+        alias(ctx, "content", pushed_id).await.as_deref(),
+        Some(format!("/pushed-{}", kept + 1).as_str()),
+        "the plugin's saves renamed the other item"
+    );
+    until("the plugin's eviction was audited", || async {
+        eviction_audited(ctx, "/pushed-0").await
+    })
+    .await;
+    until("the account's eviction was audited", || async {
+        eviction_audited(ctx, "/trigger-0").await
+    })
+    .await;
+    let root_id = root.user_id().expect("an account").to_string();
+    let (kind, _) = eviction_actor(ctx, "/pushed-0").await.expect("audited");
+    assert_eq!(
+        kind, "plugin",
+        "S3: a plugin's save inside an account's save was audited as {kind}"
+    );
+    let audit = corlith_kernel::governance::audit_log(
+        ctx,
+        &corlith_kernel::governance::AuditQuery {
+            action: Some("paths.alias.evict".to_owned()),
+            limit: 500,
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("audit");
+    let record = audit
+        .entries
+        .iter()
+        .find(|entry| entry.summary["evicted"].to_string().contains("/pushed-0"))
+        .expect("the record");
+    assert_eq!(record.summary["by_plugin"], json!("probe"));
+    assert_eq!(record.summary["by"], Value::Null);
+    assert_eq!(record.summary["within"], json!(root_id));
+    assert_eq!(
+        eviction_actor(ctx, "/trigger-0").await,
+        Some(("user".to_owned(), Some(root_id))),
+        "the account's own save is the account's"
+    );
+}
+
 /// Attack (P4a): the "already in line" decision made outside the path write lock. A writer
 /// that computed `/beta` holds the lock while the term is saved back to "Alpha"; the save's own
 /// handler, which reads `/alpha` as current, must wait for that writer and bring the alias back

@@ -95,9 +95,15 @@ pub(crate) enum BaseTx {
     MySql {
         tx: Transaction<'static, MySql>,
         flavor: MySqlFlavor,
+        /// The session's lock wait was bounded ([`Tx::bound_lock_waits`]): set back to the
+        /// server's default before the transaction ends.
+        bounded: bool,
     },
     Sqlite(Transaction<'static, Sqlite>),
 }
+
+/// Sets a MySQL/MariaDB session's lock wait back to the server's default.
+const MYSQL_LOCK_WAIT_DEFAULT: &str = "SET SESSION innodb_lock_wait_timeout = DEFAULT";
 
 /// Run once on every new MySQL/MariaDB connection. sqlx's own connect-time `SET` already
 /// covers `NAMES utf8mb4 COLLATE utf8mb4_bin` and `time_zone='+00:00'` (set explicitly in
@@ -288,6 +294,7 @@ impl Db {
             Kind::MySql { pool, flavor } => TxInner::Base(BaseTx::MySql {
                 tx: pool.begin().await.storage()?,
                 flavor: *flavor,
+                bounded: false,
             }),
             Kind::Sqlite(pool) => TxInner::Base(BaseTx::Sqlite(pool.begin().await.storage()?)),
             Kind::Scoped(shared) => TxInner::Nested(Nested::begin(shared).await?),
@@ -317,10 +324,16 @@ impl Db {
     /// SQLite, `BEGIN IMMEDIATE` is retried while another writer holds the lock, up to
     /// [`SQLITE_LOCK_WAIT`]; elsewhere it is [`Db::begin`].
     pub async fn begin_locked(&self) -> Result<Tx> {
+        self.begin_locked_within(SQLITE_LOCK_WAIT).await
+    }
+
+    /// [`Db::begin_locked`], retrying SQLite's write lock for `limit` only (one try at least,
+    /// which itself waits up to [`SQLITE_BUSY_TIMEOUT`]); elsewhere it is [`Db::begin`].
+    pub async fn begin_locked_within(&self, limit: Duration) -> Result<Tx> {
         let Kind::Sqlite(pool) = &self.kind else {
             return self.begin().await;
         };
-        let deadline = Instant::now() + SQLITE_LOCK_WAIT;
+        let deadline = Instant::now() + limit;
         loop {
             match pool.begin_with("BEGIN IMMEDIATE").await {
                 Ok(tx) => {
@@ -381,7 +394,8 @@ impl BaseTx {
         }
     }
 
-    pub(crate) async fn commit(self) -> Result<()> {
+    pub(crate) async fn commit(mut self) -> Result<()> {
+        self.unbound().await?;
         match self {
             Self::Postgres(tx) => tx.commit().await,
             Self::MySql { tx, .. } => tx.commit().await,
@@ -390,13 +404,49 @@ impl BaseTx {
         .storage()
     }
 
-    pub(crate) async fn rollback(self) -> Result<()> {
+    pub(crate) async fn rollback(mut self) -> Result<()> {
+        // Rolled back even when the session cannot be set back (the connection is broken).
+        let unbound = self.unbound().await;
         match self {
             Self::Postgres(tx) => tx.rollback().await,
             Self::MySql { tx, .. } => tx.rollback().await,
             Self::Sqlite(tx) => tx.rollback().await,
         }
         .storage()
+        .and(unbound)
+    }
+
+    /// Bound every later lock wait of this transaction by `limit` (see [`Tx::bound_lock_waits`]).
+    async fn bound(&mut self, limit: Duration) -> Result<()> {
+        let sql = match self {
+            // Transaction-local: it ends with the transaction.
+            Self::Postgres(_) => {
+                format!("SET LOCAL lock_timeout = '{}ms'", limit.as_millis().max(1))
+            }
+            Self::MySql { bounded, .. } => {
+                *bounded = true;
+                format!(
+                    "SET SESSION innodb_lock_wait_timeout = {}",
+                    limit.as_millis().div_ceil(1000).max(1)
+                )
+            }
+            // A writer waits for SQLite's one write lock up to the busy timeout.
+            Self::Sqlite(_) => return Ok(()),
+        };
+        self.conn().run_rendered(sql).await
+    }
+
+    /// Set a bounded MySQL/MariaDB session's lock wait back to the server's default.
+    async fn unbound(&mut self) -> Result<()> {
+        match self {
+            Self::MySql { bounded, .. } if *bounded => {
+                *bounded = false;
+                self.conn()
+                    .run_rendered(MYSQL_LOCK_WAIT_DEFAULT.to_owned())
+                    .await
+            }
+            _ => Ok(()),
+        }
     }
 
     pub(crate) fn conn(&mut self) -> Conn<'_> {
@@ -431,6 +481,29 @@ impl Tx {
         match self.inner {
             TxInner::Base(base) => base.rollback().await,
             TxInner::Nested(nested) => nested.rollback().await,
+        }
+    }
+
+    /// Bound, on the database server, how long each later statement of this transaction waits
+    /// for a lock another transaction holds: past `limit` the statement fails with an ordinary
+    /// error, and the caller rolls back — rather than cancelling the work mid-statement, which
+    /// would leave the statement queued on the server and the transaction open until the
+    /// connection is next used (twenty-sixth review S2).
+    ///
+    /// * PostgreSQL: `lock_timeout`, for this transaction only.
+    /// * MySQL/MariaDB: the session's `innodb_lock_wait_timeout` (whole seconds, one at least),
+    ///   set back to the server's default when the transaction commits or rolls back. Dropped
+    ///   without either, the connection keeps the shorter bound: a later wait fails sooner.
+    /// * SQLite: nothing to do — a writer waits for the one write lock up to
+    ///   [`SQLITE_BUSY_TIMEOUT`] (and [`Db::begin_locked_within`] bounds taking it).
+    ///
+    /// Only on a transaction of its own, not on a savepoint of a [`crate::Scope`].
+    pub async fn bound_lock_waits(&mut self, limit: Duration) -> Result<()> {
+        match &mut self.inner {
+            TxInner::Base(base) => base.bound(limit).await,
+            TxInner::Nested(_) => Err(Error::internal(
+                "lock waits are bounded on a transaction of its own, not on a savepoint",
+            )),
         }
     }
 

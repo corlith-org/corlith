@@ -260,8 +260,8 @@ pub(crate) fn current_author() -> Option<AuthorKind> {
         .flatten()
 }
 
-/// The account of the entity operation running in this task, at any depth (what its hooks
-/// write is caused by it); `None` for the site and outside any operation.
+/// The account of the entity operation running in this task, at any depth: the operation
+/// that what runs here was caused within; `None` for the site and outside any operation.
 pub(crate) fn acting_account() -> Option<uuid::Uuid> {
     AUTHOR
         .try_with(|author| match &author.kind {
@@ -270,6 +270,16 @@ pub(crate) fn acting_account() -> Option<uuid::Uuid> {
         })
         .ok()
         .flatten()
+}
+
+/// The account that authored the entity operation running at this very depth (as
+/// [`current_author`]: not an operation further out whose hook handler made this one); `None`
+/// for the site, a hook handler's own save and outside any operation (twenty-sixth review S3).
+pub(crate) fn author_account() -> Option<uuid::Uuid> {
+    match current_author() {
+        Some(AuthorKind::Principal(principal)) => principal.user_id(),
+        _ => None,
+    }
 }
 
 pub(crate) fn may_use(author: &AuthorKind, format: &TextFormat) -> bool {

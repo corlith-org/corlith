@@ -66,7 +66,24 @@ impl Scope {
     /// Begin a write transaction on `db` ([`Db::begin_locked`]: on SQLite it holds the
     /// database write lock) and share it.
     pub async fn begin(db: &Db) -> Result<Self> {
-        db.begin_locked().await?.into_scope(db)
+        Self::begin_within(db, None).await
+    }
+
+    /// [`Scope::begin`], with every wait bounded by `limit` when given: taking SQLite's write
+    /// lock ([`Db::begin_locked_within`]) and every lock wait of the transaction's statements
+    /// ([`Tx::bound_lock_waits`]; a failure to bound them rolls back explicitly).
+    pub async fn begin_within(db: &Db, limit: Option<std::time::Duration>) -> Result<Self> {
+        let Some(limit) = limit else {
+            return db.begin_locked().await?.into_scope(db);
+        };
+        let mut tx = db.begin_locked_within(limit).await?;
+        if let Err(error) = tx.bound_lock_waits(limit).await {
+            if let Err(rollback) = tx.rollback().await {
+                tracing::warn!(%rollback, %error, "rolling back after a failure failed");
+            }
+            return Err(error);
+        }
+        tx.into_scope(db)
     }
 
     pub(crate) fn new(db: &Db, tx: BaseTx) -> Self {

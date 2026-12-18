@@ -1,5 +1,6 @@
 //! Tripwire (sixth review, answer (a)): `Scope::begin` has exactly one caller, the authority
-//! gate.
+//! gate. `Scope::begin_within` (the same, its waits bounded: twenty-sixth review S2) counts as
+//! `Scope::begin`, so the gate opens its scope in one place, either way.
 //!
 //! The rule "a nested entity transaction leaves the commit marker (the cache epoch bump) to
 //! the gate" holds because the only shared-transaction scope that exists is the gate's own
@@ -71,7 +72,7 @@ impl Calls {
                 TokenTree::Ident(ident) if ident == "into_scope" => {
                     self.0.push((ident.span().start().line, "into_scope"));
                 }
-                TokenTree::Ident(ident) if ident == "begin" => {
+                TokenTree::Ident(ident) if ident == "begin" || ident == "begin_within" => {
                     let after_scope = index >= 3
                         && matches!(&tokens[index - 1], TokenTree::Punct(p) if p.as_char() == ':')
                         && matches!(&tokens[index - 2], TokenTree::Punct(p) if p.as_char() == ':')
@@ -112,7 +113,9 @@ impl<'ast> Visit<'ast> for Calls {
                 .iter()
                 .map(|segment| segment.ident.to_string())
                 .collect();
-            if segments.ends_with(&["Scope".to_owned(), "begin".to_owned()]) {
+            if segments.ends_with(&["Scope".to_owned(), "begin".to_owned()])
+                || segments.ends_with(&["Scope".to_owned(), "begin_within".to_owned()])
+            {
                 self.0.push((call.span().start().line, "Scope::begin"));
             }
         }
@@ -197,6 +200,11 @@ fn the_scope_scanner_sees_every_call_shape() {
             1,
         ),
         ("fn a(db: &Db) { run!(Scope::begin(db)); }", 1),
+        (
+            "fn a(db: &Db) { let s = Scope::begin_within(db, None); }",
+            1,
+        ),
+        ("fn a(db: &Db) { run!(Scope::begin_within(db, None)); }", 1),
         ("// Scope::begin(db)\nfn a() {}", 0),
         (
             "#[cfg(test)]\nmod tests { fn a(db: &Db) { Scope::begin(db); } }",

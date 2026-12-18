@@ -73,8 +73,8 @@ pub use changes::{
     save_redirect, save_settings, set_alias,
 };
 pub use follow_ups::{
-    CarryOutFollowUps, STUCK_AFTER as FOLLOW_UPS_STUCK_AFTER, StuckFollowUp,
-    stuck as stuck_follow_ups,
+    CarryOutFollowUps, STUCK_AFTER as FOLLOW_UPS_STUCK_AFTER, Stuck as StuckFollowUps,
+    StuckFollowUp, stuck as stuck_follow_ups,
 };
 pub(crate) use follow_ups::{
     Wake as FollowUpWake, follow_gate_changes, remove as remove_follow_ups,
@@ -84,17 +84,20 @@ pub(crate) use generated::{follow_unknown_sources, register_hooks, token_values}
 
 /// At the end of the start: carry out the follow-ups of address writes and gate changes waiting
 /// (recorded while the application was built, before this process stopped, or by other
-/// instances), then start this process's runner for those recorded from now on. The start
-/// waits at most [`follow_ups::CARRY_OUT_LIMIT`] (the gate or the job queue held by another
-/// instance); a failure is logged as an error and left to the runner's retries.
+/// instances), then start this process's runner for those recorded from now on. Each wait of
+/// the start's carry-out lasts at most [`follow_ups::CARRY_OUT_LIMIT`] (the gate or the job
+/// queue held by another instance); a failure is logged as an error and left to the runner's
+/// retries.
 pub(crate) async fn start_follow_ups(ctx: &AppContext) {
-    if let Err(error) = follow_ups::carry_out_within(ctx, follow_ups::CARRY_OUT_LIMIT).await {
+    let failed = follow_ups::carry_out(ctx).await;
+    if let Err(error) = &failed {
         tracing::error!(%error, "could not carry out the address follow-ups waiting at startup; tried again shortly");
-        follow_ups::start(ctx, ctx.paths.follow_ups()).await;
-        ctx.paths.follow_ups().wake();
-        return;
     }
-    follow_ups::start(ctx, ctx.paths.follow_ups()).await;
+    // The runner ends by itself once the application is gone.
+    drop(follow_ups::start(ctx, ctx.paths.follow_ups()).await);
+    if failed.is_err() {
+        ctx.paths.follow_ups().wake();
+    }
 }
 pub use layout::{LayoutPage, home_urls, layout, resolved_menus};
 pub(crate) use resolve::fallback;
@@ -374,24 +377,59 @@ fn saved_by_form() -> bool {
 }
 
 tokio::task_local! {
-    /// The account whose request writes addresses in this task ([`acting_for`]).
-    static ACTING: Option<Uuid>;
+    /// The account whose request writes addresses in this task, and the entity nesting depth it
+    /// was set at ([`acting_for`]).
+    static ACTING: (Option<Uuid>, u32);
+    /// The plugin whose host call saves or deletes in this task, and the depth it was set at
+    /// ([`as_plugin`]).
+    static PLUGIN: (Identifier, u32);
 }
 
 /// Run `work` (address writes of a request) as `account`'s: what they push out is audited as
-/// that account's (twenty-fifth review R3).
+/// that account's (twenty-fifth review R3) — what they write themselves and the entity
+/// operations they start, not the saves those operations' hook handlers make.
 pub(crate) async fn acting_for<F: Future>(account: Option<Uuid>, work: F) -> F::Output {
-    ACTING.scope(account, work).await
+    ACTING.scope((account, hook_depth()), work).await
 }
 
-/// The account whose write this is: the request's ([`acting_for`]), else the author of the
-/// entity operation it follows (an item's own save), else none (a job, the start, the site).
-fn acting_account() -> Option<Uuid> {
-    ACTING
-        .try_with(|account| *account)
+/// Run `work` (a plugin's host call that saves or deletes) as plugin `plugin`'s: what its
+/// operations — and the saves their hook handlers make — push out is audited as the plugin's,
+/// never as the account whose operation the plugin's handler ran within (twenty-sixth review
+/// S3).
+pub(crate) async fn as_plugin<F: Future>(plugin: &Identifier, work: F) -> F::Output {
+    PLUGIN.scope((plugin.clone(), hook_depth()), work).await
+}
+
+/// Who an address write in this task is by, for the audit record of what it pushes out:
+/// the summary fields `by` (an account) or `by_plugin` (a plugin), and `within` (the account
+/// whose operation it ran inside, when that is not who it is by). Decided at the current entity
+/// nesting depth:
+///
+/// * under a plugin's host call ([`as_plugin`]), at any depth below it: the plugin;
+/// * else the request's account ([`acting_for`]), for its own writes and the operations it
+///   started;
+/// * else the author of the entity operation running at this very depth ([`crate::text::as_author`]),
+///   not of an operation further out whose hook handler made this save;
+/// * else nobody (a job, the start, the site, a hook handler's own save): the system.
+pub(crate) fn cause() -> Value {
+    let depth = hook_depth();
+    let plugin = PLUGIN
+        .try_with(|(plugin, at)| (depth > *at).then(|| plugin.clone()))
         .ok()
-        .flatten()
+        .flatten();
+    let request = ACTING.try_with(|(account, at)| (*account, *at)).ok();
+    let account = match &plugin {
+        Some(_) => None,
+        None => request
+            .filter(|(_, at)| depth <= at + 1)
+            .and_then(|(account, _)| account)
+            .or_else(crate::text::author_account),
+    };
+    let within = request
+        .and_then(|(account, _)| account)
         .or_else(crate::text::acting_account)
+        .filter(|outer| Some(*outer) != account);
+    json!({ "by": account, "by_plugin": plugin, "within": within })
 }
 
 // ---------------------------------------------------------------------------------------
@@ -1051,14 +1089,14 @@ impl PathsService {
             };
             if !evicted.is_empty() {
                 let (entity_type, id, language, path) = write.subject(&wrote);
-                follow_ups::record_evicted(
-                    &mut tx,
-                    json!({
-                        "entity_type": entity_type, "id": id, "language": language,
-                        "path": path, "evicted": evicted, "by": acting_account(),
-                    }),
-                )
-                .await?;
+                let mut summary = json!({
+                    "entity_type": entity_type, "id": id, "language": language,
+                    "path": path, "evicted": evicted,
+                });
+                if let (Some(fields), Value::Object(by)) = (summary.as_object_mut(), cause()) {
+                    fields.extend(by);
+                }
+                follow_ups::record_evicted(&mut tx, summary).await?;
             }
             if unchanged {
                 tx.rollback().await?;

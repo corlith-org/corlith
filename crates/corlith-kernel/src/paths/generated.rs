@@ -736,19 +736,23 @@ pub(crate) async fn follow_term(
     if changed > 0 || evicted_count > 0 {
         // No authority change: the gate is held for the record only (twenty-fourth review Q2).
         let lock = ctx.governance.lock_for_records().await?;
-        lock.record(
-            &Actor::system(),
-            super::ALIAS_FOLLOW,
-            AuditTarget::of("alias", follow_key(job)),
-            json!({
-                "root": job.root, "set": set, "with_root": job.with_root,
-                "refreshed": refreshed, "changed": changed, "failed": failed,
-                // Old addresses of the descendants the redirect cap pushed out: their paths
-                // are free again (twenty-second review N4).
-                "evicted": evicted, "evicted_count": evicted_count,
-            }),
-        )
-        .await?;
+        let recorded = lock
+            .record(
+                &Actor::system(),
+                super::ALIAS_FOLLOW,
+                AuditTarget::of("alias", follow_key(job)),
+                json!({
+                    "root": job.root, "set": set, "with_root": job.with_root,
+                    "refreshed": refreshed, "changed": changed, "failed": failed,
+                    // Old addresses of the descendants the redirect cap pushed out: their paths
+                    // are free again (twenty-second review N4).
+                    "evicted": evicted, "evicted_count": evicted_count,
+                }),
+            )
+            .await;
+        if let Err(error) = recorded {
+            return Err(lock.abandon(error).await);
+        }
         lock.release().await?;
     }
     Ok(refreshed)

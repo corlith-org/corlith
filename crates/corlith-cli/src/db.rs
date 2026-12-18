@@ -144,7 +144,7 @@ async fn check_paths(env: &Environment, io: &mut Io<'_>) -> Result<()> {
             hidden.path, hidden.language
         ))?;
     }
-    for waiting in &stuck {
+    for waiting in &stuck.listed {
         io.line(format!(
             "a follow-up ({}) recorded at {} is still waiting",
             waiting.kind,
@@ -178,7 +178,7 @@ async fn check_paths(env: &Environment, io: &mut Io<'_>) -> Result<()> {
             "{} follow-up(s) of address writes or authority changes have waited more than {} \
              minutes (an eviction's audit record reaches the audit log only once carried out): \
              see the log for why carrying them out fails",
-            stuck.len(),
+            stuck.count(),
             corlith_kernel::paths::FOLLOW_UPS_STUCK_AFTER.as_secs() / 60
         ));
     }

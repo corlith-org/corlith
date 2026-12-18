@@ -520,9 +520,10 @@ async fn the_audit_log_lists_authority_changes(db: Db) {
     assert_eq!(response.status, StatusCode::FORBIDDEN);
 }
 
-/// Twenty-fifth review R8: the paths an address or redirect record lists (evicted, pruned,
-/// changed) may name hidden titles; a reader of the audit log who administers neither
-/// addresses nor redirects sees those records without their summary.
+/// Twenty-fifth review R8, twenty-sixth review S1: the paths an address or redirect record lists
+/// (evicted, pruned, changed; a manual redirect's source in its target) may name hidden titles;
+/// a reader of the audit log who administers neither addresses nor redirects sees those records
+/// without their summary or target (`term_paths.rs` covers the search and menu records too).
 #[corlith_db::test]
 async fn attack_an_auditor_without_path_rights_reads_no_listed_paths(db: Db) {
     let app = app(db).await;
@@ -533,6 +534,26 @@ async fn attack_an_auditor_without_path_rights_reads_no_listed_paths(db: Db) {
     corlith_kernel::paths::prune_redirects(ctx, &corlith_kernel::governance::Actor::operator(), 30)
         .await
         .expect("pruned");
+    // Twenty-sixth review S1: a manual redirect's record names its source in the target.
+    corlith_kernel::paths::save_redirect(
+        ctx,
+        &corlith_kernel::governance::Actor::operator(),
+        None,
+        "/embargoed-source",
+        "/",
+        301,
+    )
+    .await
+    .expect("redirect");
+    let create_target = |listed: &corlith_http::inertia::Page| {
+        listed.props["entries"]["items"]
+            .as_array()
+            .expect("entries")
+            .iter()
+            .find(|entry| entry["action"] == json!("redirect.create"))
+            .expect("the redirect is listed")["target"]
+            .clone()
+    };
     let prune_summary = |listed: &corlith_http::inertia::Page| {
         listed.props["entries"]["items"]
             .as_array()
@@ -553,6 +574,7 @@ async fn attack_an_auditor_without_path_rights_reads_no_listed_paths(db: Db) {
         prune_summary(&listed)["pruned"].is_array(),
         "an administrator reads it"
     );
+    assert_eq!(create_target(&listed), json!("/embargoed-source"));
     let mut auditor = login(&app, "auditor").await;
     let listed = page(
         &mut auditor,
@@ -564,5 +586,10 @@ async fn attack_an_auditor_without_path_rights_reads_no_listed_paths(db: Db) {
         prune_summary(&listed),
         json!({ "redacted": true }),
         "R8: an auditor without path rights read the paths a prune freed"
+    );
+    assert_eq!(
+        create_target(&listed),
+        json!(""),
+        "S1: an auditor without path rights read a redirect's source in its target"
     );
 }

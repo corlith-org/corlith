@@ -91,6 +91,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::Arc;
+use std::time::Duration;
 
 use corlith_auth::{
     ANONYMOUS_ROLE, AUTHENTICATED_ROLE, AccessService, Authorized, GateMint, NewRole, NewUser,
@@ -115,7 +116,8 @@ mod step_up_coverage;
 pub mod two_step;
 
 pub use audit::{
-    AUDIT_TABLE, AuditEntry, AuditPage, AuditQuery, ChainReport, audit_log, verify_audit_chain,
+    AUDIT_TABLE, AuditEntry, AuditPage, AuditQuery, ChainReport, audit_log, audit_log_for,
+    verify_audit_chain,
 };
 pub use plugins::{
     Maintenance, PublisherKey, REVOKE_KEY_ADMIN_ONLY, maintain, publisher_keys, recover_version,
@@ -1451,41 +1453,54 @@ impl GovernanceLock {
         let actions = actions
             .into_inner()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if !actions.is_empty() {
-            let follow = async {
-                for ChangeHook(hook) in &changed {
-                    hook(scope.db(), actions.clone()).await?;
-                }
-                Ok::<_, Error>(())
-            };
-            tokio::time::timeout(CHANGE_HOOK_LIMIT, follow)
-                .await
-                .map_err(|_| Error::internal("what follows an authority change took too long"))??;
+        // Everything before the commit, rolled back explicitly when it fails or runs out of
+        // time (twenty-sixth review S2): never left to whenever the connection is next used.
+        let prepared = Box::pin(async {
+            if !actions.is_empty() {
+                let follow = async {
+                    for ChangeHook(hook) in &changed {
+                        hook(scope.db(), actions.clone()).await?;
+                    }
+                    Ok::<_, Error>(())
+                };
+                tokio::time::timeout(CHANGE_HOOK_LIMIT, follow)
+                    .await
+                    .map_err(|_| {
+                        Error::internal("what follows an authority change took too long")
+                    })??;
+            }
+            if !authority {
+                return Ok(());
+            }
+            if let Some(cache) = &cache {
+                // Last in the transaction (it holds the cache's sequence lock until the end):
+                // every cached entry that depends on authority is invalid from the instant this
+                // change is visible, on every instance, even if this process dies right after
+                // the commit.
+                let mut tx = scope.db().begin_write().await?;
+                cache
+                    .invalidate_in(&mut tx, &[crate::pages::authority_tag()?])
+                    .await?;
+                tx.commit().await?;
+            }
+            // The decision epoch moves as the very last write: its row is held only until the
+            // commit that follows, and entity transactions (which move it the same way, last)
+            // can never be waiting for something this transaction holds (fifth review V5).
+            scope
+                .db()
+                .execute(&crate::plugins::decision_epoch_bump())
+                .await?;
+            Ok::<_, Error>(())
+        })
+        .await;
+        if let Err(error) = prepared {
+            return Err(rolled_back(scope.rollback().await, error));
         }
+        scope.commit().await?;
         if !authority {
-            scope.commit().await?;
             drop(_local);
             return Ok(());
         }
-        if let Some(cache) = &cache {
-            // Last in the transaction (it holds the cache's sequence lock until the end):
-            // every cached entry that depends on authority is invalid from the instant this
-            // change is visible, on every instance, even if this process dies right after
-            // the commit.
-            let mut tx = scope.db().begin_write().await?;
-            cache
-                .invalidate_in(&mut tx, &[crate::pages::authority_tag()?])
-                .await?;
-            tx.commit().await?;
-        }
-        // The decision epoch moves as the very last write: its row is held only until the
-        // commit that follows, and entity transactions (which move it the same way, last)
-        // can never be waiting for something this transaction holds (fifth review V5).
-        scope
-            .db()
-            .execute(&crate::plugins::decision_epoch_bump())
-            .await?;
-        scope.commit().await?;
         if let Some(cache) = &cache {
             // After the commit: this process's memory tier forgets at once (the recorded
             // invalidation reaches the other instances' within `cache.sync_interval_ms`). A
@@ -1623,6 +1638,15 @@ impl RecordLock {
     pub(crate) async fn release(self) -> Result<()> {
         self.0.commit(false).await
     }
+
+    /// `error`, after rolling everything back and releasing the lock now (not when the
+    /// connection is next used).
+    pub(crate) async fn abandon(self, error: Error) -> Error {
+        let GovernanceLock { scope, _local, .. } = self.0;
+        let rollback = scope.rollback().await;
+        drop(_local);
+        rolled_back(rollback, error)
+    }
 }
 
 impl Governance {
@@ -1691,25 +1715,63 @@ impl Governance {
         Ok(RecordLock(self.lock().await?))
     }
 
+    /// [`Self::lock_for_records`], giving up when the gate is not free within about `limit`
+    /// ([`Self::lock_within`]).
+    pub(crate) async fn lock_for_records_within(&self, limit: Duration) -> Result<RecordLock> {
+        Ok(RecordLock(self.lock_within(limit).await?))
+    }
+
     /// Wait for the lock; the services are rebound to its transaction.
     pub async fn lock(&self) -> Result<GovernanceLock> {
-        let local = Arc::clone(&self.local).lock_owned().await;
-        let scope = Scope::begin(&self.db).await?;
+        // Boxed: callers' futures stay shallow (the type checker's depth limit).
+        Box::pin(self.take(None)).await
+    }
+
+    /// [`Self::lock`] for work that may be put off (what follows address writes and authority
+    /// changes): every wait — for this process's own changes, for SQLite's write lock, for the
+    /// gate's row held by another instance and for any other lock while the gate is held — is
+    /// bounded by `limit` on the database server ([`corlith_db::Tx::bound_lock_waits`]), and a
+    /// wait past it is an ordinary error after an explicit rollback. Nothing is cancelled half
+    /// way: no statement stays queued for a row lock and no transaction stays open on a
+    /// connection nobody uses, holding back the changes after it — a revocation among them
+    /// (twenty-sixth review S2).
+    pub(crate) async fn lock_within(&self, limit: Duration) -> Result<GovernanceLock> {
+        Box::pin(self.take(Some(limit))).await
+    }
+
+    async fn take(&self, limit: Option<Duration>) -> Result<GovernanceLock> {
+        let local = match limit {
+            // Waiting for this process's own mutex holds nothing: giving up on it is safe.
+            Some(limit) => tokio::time::timeout(limit, Arc::clone(&self.local).lock_owned())
+                .await
+                .map_err(|_| {
+                    Error::internal("the authority gate stayed held by this process's changes")
+                })?,
+            None => Arc::clone(&self.local).lock_owned().await,
+        };
+        let scope = Scope::begin_within(&self.db, limit).await?;
         let db = scope.db();
-        let locked = db
-            .execute(
-                &Query::update()
-                    .table("governance_lock")
-                    .value("changes", Expr::col("changes").add(1))
-                    .and_where(Expr::col("id").eq(1))
-                    .to_owned(),
-            )
-            .await?;
-        if locked != 1 {
-            return Err(Error::internal("the governance lock row is missing"));
+        let taken = async {
+            let locked = db
+                .execute(
+                    &Query::update()
+                        .table("governance_lock")
+                        .value("changes", Expr::col("changes").add(1))
+                        .and_where(Expr::col("id").eq(1))
+                        .to_owned(),
+                )
+                .await?;
+            if locked != 1 {
+                return Err(Error::internal("the governance lock row is missing"));
+            }
+            if let Some(DeclareHook(declare)) = self.declarations.get() {
+                declare(db.clone()).await?;
+            }
+            Ok(())
         }
-        if let Some(DeclareHook(declare)) = self.declarations.get() {
-            declare(db.clone()).await?;
+        .await;
+        if let Err(error) = taken {
+            return Err(rolled_back(scope.rollback().await, error));
         }
         Ok(GovernanceLock {
             users: self.users.on(db.clone()),
@@ -1729,6 +1791,15 @@ impl Governance {
             _local: local,
         })
     }
+}
+
+/// `error`, after an explicit rollback (`rollback`'s outcome: a failure to roll back is logged,
+/// `error` is what is returned).
+fn rolled_back(rollback: Result<()>, error: Error) -> Error {
+    if let Err(rollback) = rollback {
+        tracing::warn!(%rollback, %error, "rolling back after a failure failed");
+    }
+    error
 }
 
 fn truncate(text: &str, max: usize) -> String {
