@@ -41,8 +41,9 @@
 //!   signed-in visitors, of every kind (never cached:
 //!   [`a_signed_in_visitors_page_is_never_served_from_the_cache`]).
 //! * **Not here**, each with its reason: a file a page shows made private (no write path makes
-//!   a file private) or deleted (a file in use cannot be deleted; the theme's logo, which is
-//!   not counted as a use, is here); the anonymous view revoked on a card page (a card's
+//!   a file private) or deleted (a file in use cannot be deleted — the theme's logo included,
+//!   a use of its file since the thirty-first review, X3: deleting it is refused, in
+//!   `themes.rs` `a_themes_logo_is_kept_by_garbage_collection`); the anonymous view revoked on a card page (a card's
 //!   visibility is the site's card mode, the account's consent and status, never the anonymous
 //!   role's permissions: ARCHITECTURE "Account cards"); pages decided by an installed plugin
 //!   (rendered without the cache, `PageCache::bypass_reason`). The anonymous view revoked is an
@@ -155,12 +156,13 @@ pub(crate) enum Expect {
         new: fn(usize) -> String,
         old: fn(usize) -> String,
     },
-    /// Something is hidden and what stands in its place is shown — the rule's own condition,
-    /// stronger than the absence of one text (thirtieth review W4(d)): each of `gone`, shown
-    /// before, is absent after; each of `now`, not shown before, is shown after.
-    Replaced {
+    /// Something is hidden and the item's own object says so (thirty-first review): each of
+    /// `gone`, shown before, is absent after; on the item page the value at `pointer` of its
+    /// props (`/entity/owner`: the main item's own object, not any object of the page) was not
+    /// `null` before and is `null` after.
+    Cleared {
         gone: fn(usize) -> Vec<String>,
-        now: fn(usize) -> Vec<String>,
+        pointer: &'static str,
     },
     /// A value appeared where there was none: shown after, not before.
     Added { new: fn(usize) -> String },
@@ -323,7 +325,14 @@ async fn check(db: Db, surface: &str, sync: Sync) {
     for (round, input) in surface.inputs.iter().enumerate() {
         let round = round + 1;
         let what = format!("{} ({sync:?}): \"{}\"", surface.name, input.name);
-        let before = cached_read(&env, surface, &what).await;
+        let before = cached_read(&env, surface, sync, &what).await;
+        if let Expect::Cleared { pointer, .. } = input.expect {
+            let props = env.item_props().await;
+            assert!(
+                props.pointer(pointer).is_some_and(|value| !value.is_null()),
+                "{what}: {pointer} was not set before: {props}"
+            );
+        }
         (input.change)(&env, round).await;
         if sync.millis() > 0 {
             // Within the interval the first instance may serve what it held — and a visitor
@@ -373,7 +382,7 @@ async fn check(db: Db, surface: &str, sync: Sync) {
                     "{what}: {old} is still shown on the other instance: {after}"
                 );
             }
-            Expect::Replaced { gone, now } => {
+            Expect::Cleared { gone, pointer } => {
                 for text in gone(round) {
                     assert!(
                         before.contains(&text),
@@ -384,16 +393,12 @@ async fn check(db: Db, surface: &str, sync: Sync) {
                         "{what}: {text} is still shown on the other instance: {after}"
                     );
                 }
-                for text in now(round) {
-                    assert!(
-                        !before.contains(&text),
-                        "{what}: {text} was shown before: {before}"
-                    );
-                    assert!(
-                        after.contains(&text),
-                        "{what}: {text} is not shown on the other instance: {after}"
-                    );
-                }
+                let props = env.item_props().await;
+                assert_eq!(
+                    props.pointer(pointer),
+                    Some(&Value::Null),
+                    "{what}: {pointer} is not null on the other instance: {props}"
+                );
             }
             Expect::Added { new } => {
                 let new = new(round);
@@ -421,13 +426,56 @@ async fn check(db: Db, surface: &str, sync: Sync) {
     }
 }
 
+/// Wait until what the setup and the earlier rounds started has landed where the first instance
+/// sees it: both instances' invalidations running on tasks of their own, every job due (the
+/// follow-ups of a write: search indexing, aliases), and at a sync interval above 0 one interval
+/// more, after which the first instance's next read syncs past every invalidation committed so
+/// far (the cache's documented bound). Otherwise such an invalidation lands after the read that
+/// found the surface cached and before the round's last read, which then computes anew for a
+/// reason that is not the round's change.
+async fn settled(env: &Env, sync: Sync, what: &str) {
+    use corlith_jobs::{JobFilter, JobState};
+    for _ in 0..200 {
+        env.one().pages.settle().await;
+        env.two().pages.settle().await;
+        let mut busy = Vec::new();
+        for state in [JobState::Running, JobState::Pending] {
+            let jobs = env
+                .one()
+                .jobs
+                .jobs()
+                .list(&JobFilter {
+                    state: Some(state),
+                    limit: JobFilter::MAX_LIMIT,
+                    ..JobFilter::default()
+                })
+                .await
+                .expect("jobs");
+            let now = chrono::Utc::now();
+            busy.extend(
+                jobs.into_iter()
+                    .filter(|job| job.state == JobState::Running || job.run_at <= now)
+                    .map(|job| job.job_type),
+            );
+        }
+        if busy.is_empty() {
+            if sync.millis() > 0 {
+                tokio::time::sleep(std::time::Duration::from_millis(sync.millis())).await;
+            }
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    panic!("{what}: the jobs the setup and earlier rounds queued never finished");
+}
+
 /// The surface as the first instance serves it, read until a read is served from the
 /// surface's own cache entry with nothing computed (twenty-ninth review V5: a surface that does
 /// not go through its cache fails here). A read that renders nothing cacheable (a page not
-/// shown) is served as it is.
-async fn cached_read(env: &Env, surface: &Surface, what: &str) -> String {
+/// shown) is served as it is. Read once what came before has [`settled`].
+async fn cached_read(env: &Env, surface: &Surface, sync: Sync, what: &str) -> String {
     let (bin, prefix) = surface.cached.bin_and_prefix();
-    env.one().pages.settle().await;
+    settled(env, sync, what).await;
     let before = (surface.read)(env).await;
     let mut last = None;
     // Read again until the cache answers (a job of the setup that commits between two reads
@@ -487,6 +535,7 @@ impl Env {
     ) -> Self {
         let plugins = tempfile::tempdir().expect("dir");
         let (key, public) = generate_keypair();
+        let manual = clock.is_some();
         let build = |db: Db| {
             let dir = plugins.path().to_owned();
             let public = public.clone();
@@ -506,6 +555,11 @@ impl Env {
                         .settings(move |settings| {
                             settings.plugins.trusted_keys = vec![public];
                             settings.cache.sync_interval_ms = sync.millis();
+                            // On a manual clock (time-relative inputs), HTTP reuse is allowed
+                            // too, so what it says can be checked against the bound.
+                            if manual {
+                                settings.cache.page_http_max_age_secs = 300;
+                            }
                         })
                 })
                 .await
@@ -665,6 +719,20 @@ impl Env {
         let mut visitor = self.visitor.lock().await;
         let response = visitor.get(path).await;
         format!("{} {}", response.status, response.text())
+    }
+
+    /// The props of the item's page as the first instance's visitor is served them.
+    async fn item_props(&self) -> Value {
+        let mut visitor = self.visitor.lock().await;
+        let mut response = visitor
+            .inertia_get(&format!("/content/{}", self.item))
+            .await;
+        if response.status.is_redirection() {
+            let location = response.location().unwrap_or_default().to_owned();
+            response = visitor.inertia_get(&location).await;
+        }
+        assert_eq!(response.status, StatusCode::OK, "{}", response.text());
+        Value::Object(response.page().props.clone())
     }
 
     /// The item's page (under `prefix`, a language's): the item, and its page metadata.
@@ -834,28 +902,6 @@ impl Env {
         corlith_kernel::themes::changes::save_settings(ctx, &Actor::operator(), &harbour, settings)
             .await
             .expect("saved");
-    }
-
-    /// Delete the theme's logo's file on the second instance.
-    async fn delete_logo(&self) {
-        let ctx = self.two();
-        let root = root_principal(ctx).await;
-        let logo = ctx
-            .themes
-            .settings(&name("harbour"))
-            .await
-            .expect("settings")
-            .logo
-            .expect("a logo");
-        ctx.media
-            .delete(
-                ctx,
-                &root,
-                &Actor::principal(&root),
-                Uuid::parse_str(&logo).expect("an id"),
-            )
-            .await
-            .expect("deleted");
     }
 
     /// A subtype `brief` with a reference to another item, and the brief "Brief" referring to
@@ -1637,11 +1683,12 @@ async fn a_listing_relative_to_now_drops_an_item_as_it_ages(db: Db) {
         .await
         .expect("stored")
         .created_at;
-    // Just after the start of a minute that ends at least a minute before the item is a day
-    // old: listed, and the listing's results hold for the rest of that minute.
+    // Just after the start of the minute in which the item turns a day old: still listed (the
+    // listing counts from the start of the minute), and the listing's results hold for the rest
+    // of that minute. At the next minute's start the item is out.
     let minute = {
         use chrono::DurationRound;
-        (created + chrono::TimeDelta::days(1) - chrono::TimeDelta::minutes(1))
+        (created + chrono::TimeDelta::days(1))
             .duration_trunc(chrono::TimeDelta::minutes(1))
             .expect("rounds")
     };
@@ -1653,10 +1700,44 @@ async fn a_listing_relative_to_now_drops_an_item_as_it_ages(db: Db) {
         let feed = visitor.get("/recent/feed").await.text();
         (page, feed, piece)
     };
+    // What a response lets a browser or shared cache reuse it for, in seconds.
+    let max_age = |response: &corlith_http::testing::TestResponse| -> Option<u64> {
+        let control = response
+            .headers
+            .get(axum::http::header::CACHE_CONTROL)?
+            .to_str()
+            .ok()?
+            .to_owned();
+        control
+            .split(',')
+            .find_map(|part| part.trim().strip_prefix("max-age="))
+            .and_then(|seconds| seconds.parse().ok())
+    };
+    let headers = || async {
+        let mut visitor = env.visitor.lock().await;
+        let page = visitor.inertia_get("/recent").await;
+        let feed = visitor.get("/recent/feed").await;
+        (max_age(&page), max_age(&feed))
+    };
     let (page, feed, piece) = read().await;
     assert!(page.contains(&q("Notes")), "{page}");
     assert!(feed.contains(">Notes<"), "{feed}");
     assert!(piece.contains(&q("Notes")), "{piece}");
+    // The page and feed say how long they hold: the rest of the minute (59 s), never the
+    // HTTP cap (thirty-first review X1).
+    let (page_age, feed_age) = headers().await;
+    for (what, age) in [("page", page_age), ("feed", feed_age)] {
+        assert!(age.is_some_and(|age| age <= 59), "{what}: max-age {age:?}");
+    }
+    // Rendered without the cache (a signed-in visitor), bounded the same way.
+    let mut root = login(&env.one, "root").await;
+    let signed_in = root.inertia_get("/recent").await;
+    assert_eq!(signed_in.status, StatusCode::OK);
+    assert!(
+        max_age(&signed_in).is_some_and(|age| age <= 59),
+        "a page rendered without the cache: {:?}",
+        signed_in.headers.get(axum::http::header::CACHE_CONTROL)
+    );
     // Read again: each is served from its cache entry.
     let (again, observed) = corlith_cache::observe::observe(read()).await;
     assert_eq!(again, (page, feed, piece));
@@ -1668,9 +1749,23 @@ async fn a_listing_relative_to_now_drops_an_item_as_it_ages(db: Db) {
     ] {
         assert!(observed.hit(bin, prefix), "{bin} {prefix}: {observed:?}");
     }
-    // Two minutes on — well within the page's, the feed's and the piece's own lifetimes (five
-    // minutes and an hour) — the item is more than a day old.
-    clock.advance(std::time::Duration::from_secs(120));
+    // Just under the bound (58 s into the minute, two seconds left): still listed, from the
+    // cache, and a hit offers only what is left.
+    clock.advance(std::time::Duration::from_secs(57));
+    let (page, feed, piece) = read().await;
+    assert!(page.contains(&q("Notes")), "{page}");
+    assert!(feed.contains(">Notes<"), "{feed}");
+    assert!(piece.contains(&q("Notes")), "{piece}");
+    let (page_age, feed_age) = headers().await;
+    for (what, age) in [("page", page_age), ("feed", feed_age)] {
+        assert!(
+            age.is_none_or(|age| age <= 2),
+            "{what}: a hit offers more than is left: max-age {age:?}"
+        );
+    }
+    // Just over the bound — the minute is over, one second on, well within the page's, the
+    // feed's and the piece's own lifetimes (five minutes and an hour) — the item is out.
+    clock.advance(std::time::Duration::from_secs(3));
     let (page, feed, piece) = read().await;
     assert!(
         !page.contains(&q("Notes")),
@@ -2779,6 +2874,89 @@ fn the_scanner_sees_wrapper_callers_qualified_calls_and_macros() {
     let direct = cache_uses(source, &fields, &fields);
     assert!(
         direct.contains(&("get_or_compute_json", "\"fully-qualified\"".to_owned())),
+        "{direct:?}"
+    );
+}
+
+/// Thirty-first review X7: the tripwire's blind spots, each a known miss. Every shape here makes
+/// a cache use the scan does not count; if the scan learns one, this test fails, and the
+/// shape moves to the test above (and out of the records' list of what is not seen).
+#[test]
+fn the_scanners_known_blind_spots_are_misses() {
+    let source = r#"
+        impl Lookups {
+            async fn found(&self, key: &str, read: F) -> Result<T> {
+                self.bin.get_or_compute_json(&format!("s1:{key}"), || read()).await
+            }
+            // 1. A caller of a caller: `alias` is a wrapper, `outer` calls it.
+            async fn alias(&self, path: &str) {
+                self.found(&format!("alias:{path}"), r).await
+            }
+            async fn outer(&self, path: &str) {
+                self.alias(path).await
+            }
+        }
+        // 2. A key bound outside `let`: a loop variable. `many` is not a wrapper.
+        async fn many(ids: &[Uuid]) {
+            for id in ids {
+                kernel.get_or_compute_json(&format!("many:{id}"), f).await;
+            }
+        }
+        struct Holder { lookups: crate::paths::Lookups }
+        fn callers(holder: &Holder, items: &[Lookups]) {
+            holder.lookups.outer("caller-of-caller");
+            many(&ids_of_callers);
+            // 3. A method through an inferred binding, an angle-bracketed path, a closure.
+            let inferred = &holder.lookups;
+            inferred.found("inferred", r);
+            <Lookups>::found(&holder.lookups, "angle", r);
+            items.iter().map(|each| each.found("closure", r));
+            // 4. A plain read on an inferred local bin.
+            let local = cache.bin(name);
+            local.get("local-get");
+            // 5. Generated code.
+            include!("generated.rs");
+        }
+    "#;
+    let fields = bin_names(source);
+    let sources = vec![("paths.rs".to_owned(), source.to_owned())];
+    let calls: Vec<String> = wrapper_uses(&sources, &fields)
+        .into_iter()
+        .map(|(_, call)| call)
+        .collect();
+    for missed in [
+        "caller-of-caller",
+        "ids_of_callers",
+        "inferred",
+        "angle",
+        "closure",
+    ] {
+        assert!(
+            !calls.iter().any(|call| call.contains(missed)),
+            "the scan now sees `{missed}`: move it to the shapes it sees, and out of the \
+             records' list of blind spots ({calls:?})"
+        );
+    }
+    let names: Vec<String> = wrappers("paths.rs", source, &fields)
+        .into_iter()
+        .map(|wrapper| wrapper.name)
+        .collect();
+    assert!(!names.contains(&"outer".to_owned()), "{names:?}");
+    assert!(!names.contains(&"many".to_owned()), "{names:?}");
+    let direct = cache_uses(source, &fields, &fields);
+    assert!(
+        !direct.iter().any(|(_, key)| key.contains("local-get")),
+        "the scan now sees a read on an inferred local bin: {direct:?}"
+    );
+    assert!(
+        !direct.iter().any(|(_, key)| key.contains("generated")),
+        "{direct:?}"
+    );
+    // The inner calls themselves are counted (what is missed is who calls them).
+    assert!(
+        direct
+            .iter()
+            .any(|(_, key)| key == "&format!(\"many:{id}\")"),
         "{direct:?}"
     );
 }

@@ -511,9 +511,19 @@ impl PageCache {
             language: language.clone(),
         };
         let request = &keyed;
+        // Rendered without the cache, a page is bounded as a cached one is: its max-age is no
+        // longer than what it was made of holds (thirty-first review X1).
+        let uncached = || async {
+            let (rendered, bound) = corlith_cache::lifetime::bounded(render()).await;
+            let (props, metadata) = rendered?;
+            Ok::<_, Error>((
+                props,
+                corlith_cache::lifetime::capped(metadata, &bound, self.pages.now()),
+            ))
+        };
         if self.bypass_reason(principal).is_some() {
             self.counters.bypassed.fetch_add(1, Ordering::Relaxed);
-            let (props, metadata) = render().await?;
+            let (props, metadata) = uncached().await?;
             // Rendered for this visitor: it varies by who they are.
             let metadata = metadata
                 .with_context(Context::user())
@@ -528,7 +538,7 @@ impl PageCache {
         if !self.admit_variant(epoch, request.request) {
             // Too many variants of this page this epoch: rendered for this visitor, not stored.
             self.counters.bypassed.fetch_add(1, Ordering::Relaxed);
-            let (props, metadata) = render().await?;
+            let (props, metadata) = uncached().await?;
             let metadata = metadata.with_context(Context::user());
             return Ok(self.rendered(props, &metadata, false));
         }
@@ -565,7 +575,7 @@ impl PageCache {
                 // The cache failed before anything ran: serve the page without it.
                 tracing::warn!(%error, "the page cache failed; rendering without it");
                 self.counters.bypassed.fetch_add(1, Ordering::Relaxed);
-                let (props, metadata) = render().await?;
+                let (props, metadata) = uncached().await?;
                 let metadata = metadata.with_context(Context::user());
                 Ok(self.rendered(props, &metadata, false))
             }
@@ -652,12 +662,15 @@ impl PageCache {
     /// max-age=N` with N `cache.page_http_max_age_secs`, and at 0 (the default) `no-cache`, so no
     /// shared cache or browser serves it again without asking the server, which an unpublished
     /// item's title or address must not outlive. An `ETag` (a digest of the body) lets asking
-    /// cost a `304 Not Modified` when nothing changed.
+    /// cost a `304 Not Modified` when nothing changed. `bound` is what computing the body
+    /// declared ([`corlith_cache::lifetime::bounded`]): N is no more than what it leaves
+    /// (thirty-first review X1), and a body with under a second left is `no-cache`.
     pub fn public_document(
         &self,
         request: &axum::http::HeaderMap,
         content_type: &'static str,
         body: Vec<u8>,
+        bound: &corlith_cache::lifetime::Bounded,
     ) -> Response {
         use axum::http::header::{CONTENT_TYPE, ETAG, IF_NONE_MATCH};
         use sha2::Digest;
@@ -684,10 +697,14 @@ impl PageCache {
             response
         };
         let headers = response.headers_mut();
-        let policy = if self.http_max_age == 0 {
+        let left = bound
+            .left(self.pages.now())
+            .map_or(u64::MAX, |left| left.as_secs());
+        let max_age = u64::from(self.http_max_age).min(left);
+        let policy = if max_age == 0 {
             "no-cache".to_owned()
         } else {
-            format!("public, max-age={}", self.http_max_age)
+            format!("public, max-age={max_age}")
         };
         if let Ok(value) = HeaderValue::from_str(&policy) {
             headers.insert(CACHE_CONTROL, value);
@@ -698,6 +715,10 @@ impl PageCache {
         response
     }
 }
+
+/// Run work whose answer is not cached but must be reused no longer than its inputs hold (a
+/// feed): see [`PageCache::public_document`].
+pub use corlith_cache::lifetime::{Bounded, bounded};
 
 /// Set `Cache-Control` and `Vary` of `response` from `policy`. (The Inertia layer adds
 /// `Vary: X-Inertia` itself.)

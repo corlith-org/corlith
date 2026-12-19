@@ -553,8 +553,26 @@ REST layer for the UI.
 - **Lifetimes from inputs.** An input that changes with time alone (a listing's "within the
   last N days") is declared with `corlith_cache::valid_until(at)` while a value is computed: the
   cache stores that value no longer, and the bound travels outwards — a value computed from
-  another, whether that one was computed in the same task or read from the cache (its expiry),
-  expires no later than it, and a rendered page's max-age says so too (`lifetime`, task-local).
+  another, whether that one was computed in the same task, read from the cache (its expiry) or
+  received as a single-flight follower, expires no later than it (`lifetime`, task-local). What
+  leaves the server says so too (thirty-first review X1): a rendered page's max-age at render,
+  and on a page-cache hit the time the entry has **left** (never the lifetime it had when it was
+  stored); a page rendered without the cache (signed-in, past the variant cap, after a cache
+  failure) runs in `lifetime::bounded` and is capped the same way (`lifetime::capped`); feeds and
+  sitemaps (`PageCache::public_document`) send no more than what computing them declared.
+  Limits: bounds are wall-clock times (stored with the entry and compared by every instance), so
+  a system clock stepped back by Δ lengthens every bound by Δ and instances with skewed clocks
+  apply a bound that far apart; within one process the memory tiers (memory and chain backends)
+  measure what an entry has left on the clock's monotonic reading (`memory::deadline`), so a wall
+  clock stepped back does not lengthen what a process serves from memory (only the database tier,
+  compared across instances, follows the wall clock). Every value bounded by one listing expires on the same
+  minute boundary: a listing piece in a site-wide zone caps every page at under 60 s and makes
+  the page cache recompute together each minute (single flight per key bounds the work), and a
+  render that finishes in a minute's last second is not stored. No floor or jitter is added: a
+  floor of F seconds would serve an aged-out item for up to F seconds more, and jitter could only
+  shorten bounds. The scope is task-local: work moved to another task (`tokio::spawn`,
+  `spawn_blocking`) declares nothing to it, so listing work never leaves its task — the kernel's
+  `listing_work_never_leaves_its_task` fails if listing code spawns.
 - **Failed invalidations.** A failed invalidation stays pending in its `Cache`, is
   retried before every read (and by `Cache::retry_pending`), and until it lands every
   read misses; too many pending tags collapse into `invalidate_all`. For durability across
@@ -588,9 +606,11 @@ REST layer for the UI.
 - **Backends.** Memory (LRU bounded by entries and bytes, globally and per bin), database
   (all four databases; `prune` for a scheduled job), chain (memory in front of the
   database), null. Time is injectable (`Clock`: a wall reading for expiry and retention, a
-  monotonic one for intervals). The kernel has one clock, this one (`AppContext::clock`, the
-  system clock unless a test sets it with `AppBuilder::clock`): the cache, files' times and
-  listings' "within the last N days" follow it.
+  monotonic one for intervals). The kernel's clock (`AppContext::clock`, the system clock unless
+  a test sets it with `AppBuilder::clock`) is the clock of the cache, of files' times (signed-URL
+  expiry, the grace period of garbage collection), of listings' "within the last N days" and of
+  the cache prune. Security time checks — sessions, API tokens, two-step codes, step-up and rate
+  limits — read the system or database clock directly, as do schedules (thirty-first review).
 - **Rendered output.** `CacheMetadata { tags, contexts, max_age }` merges as fragments
   compose (union, shortest max-age; max-age 0 poisons the page). Keys include the value of
   every context (a context without a value means "do not cache"), so output that varies by
@@ -681,13 +701,19 @@ REST layer for the UI.
     invocation of a macro holding a cache call; it fails when one is added, moved or removed
     without the tables following. It does not see a call through a function pointer, trait
     object or closure handed elsewhere, a caller of a caller, or a method called through a name
-    its type is not held under in the source. Process-local caches outside `corlith-cache`: the
+    its type is not held under in the source; each of these is a known miss in the scanner's own
+    self-test (`the_scanners_known_blind_spots_are_misses`: a caller of a caller, a key bound by
+    a loop or closure, an inferred binding, an angle-bracketed path, a plain read on an inferred
+    local bin, generated code), which fails if the scanner starts to see one. Process-local caches outside `corlith-cache`: the
     plugin decision cache (tested in the plugin and kernel crates), compiled themes and tokens
     (the theme surfaces' inputs), rendered text's memory (the rendered text surface, served from
     it), the interface package catalogues (compared with the running package versions on every
-    request; installed, overridden, upgraded and removed on another instance in
-    `admin/tests/interface.rs`) and the per-request principal; the theme's logo is cached through
-    `corlith-cache`, and files collected as garbage invalidate the authority tag as a deletion
+    request, the catalogue route included, and compared, loaded and stored as one step under one
+    lock with the versions they were read from, so two syncs racing a change cannot keep a removed
+    package's wording: thirty-first review X2; installed, overridden, upgraded and removed on
+    another instance in `admin/tests/interface.rs`) and the per-request principal; the theme's logo is cached through
+    `corlith-cache`, and files collected as garbage invalidate the authority tag as a deletion (the logo itself is a use of
+    its file, never collected: thirty-first review X3)
     through the gate does (thirtieth review W8). What the harness does not exercise is in its
     module documentation.
 
@@ -740,10 +766,27 @@ REST layer for the UI.
   signed (rendition, rendering digest and file id; private files' URLs expire), generated
   within the limits above, single flight, stored and recorded with the file.
 - **Records.** `files` (backend, key, size, SHA-256, sniffed type, owner, visibility,
-  temporary/permanent), `file_references` (entity field → file), `file_derivatives`,
+  temporary/permanent), `file_references` (what names a file → the file), `file_derivatives`,
   `file_quota`. Entity hooks validate references (existence, ownership of newly attached
-  files, field type/size/dimension settings) and keep usage; unreferenced temporary files
-  are collected after a grace period by `FileStore::collect_garbage`. Validation first
+  files, field type/size/dimension settings) and keep usage; temporary files nothing names
+  are collected after a grace period by `FileStore::collect_garbage`.
+- **What is in use** (thirty-first review X3). One rule: a file is in use while a row of
+  `file_references` names it (`files.rs` `unused`, applied by collection's selection, its
+  deleting statement and deletion through the library). Rows are of three kinds: an entity field
+  showing the file (the only kind through which a viewer of the item may be served a private
+  file: `FileReference::shows`); a value naming it (`~named`: formatted text — read through the
+  text pipeline, as its format renders it and as written — links, URLs and ids anywhere in an
+  item's values) or a revision naming it (`~revision`: a file a save stops naming stays in use
+  while the item exists, so a revision can be restored); and a holder that is not an entity (`~kept`: configuration documents,
+  key/value entries, working copies, redirects, each recorded with its write, in its
+  transaction). What a value names is read by one function (`corlith_media::named_files`: a
+  string that is a file's id, a URL addressing one, markup that loads or links to one). The
+  kernel's `file_uses` module lists every place and classifies every stored text and JSON column
+  (`PLACES`); its tripwire test fails when a column is added without saying whether it can name a
+  file. Sites stored before this record their uses once (`file_uses::record_existing`, by the
+  collection job or `corlith db record-file-uses`), and collection refuses to run until they have.
+  Before each collection, configuration is read and recorded again, and the working copies and
+  redirects that are gone are forgotten by a statement that checks they are gone. Validation first
   claims the referenced temporary files (`FileStore::claim_for_save` restarts their grace
   period) and collection re-checks status, references and the grace cutoff in its
   deleting statement, so a file a save validated survives until the save records it.
@@ -1285,11 +1328,19 @@ SQLite or several instances against one server behave the same.
   `api.tokens.administer` (twenty-ninth review V1). Stage moves and schedules stay open to every
   auditor, recorded without the stages and without the time (an item's stage and its embargo
   are shown only to whoever may view it unpublished, in its own history and schedules); and a
-  failed operation's record names the error's kind, never its text (V1); what the error said is
-  kept, truncated, in a second record on the same target, `audit.failure_detail`, read by
-  administrators only (`Readers::Administrators`; every other reader sees it redacted), so an
+  failed operation's record names the error's kind, never its text (V1); what an error that is
+  not a refusal said is kept in a second record on the same target, `audit.failure_detail`, read
+  by administrators only (`Readers::Administrators`; every other reader sees it redacted), so an
   investigation does not rest on process logs (thirtieth review W6; a failed scheduled change the
-  same). A configuration
+  same). Because the table is append-only (thirty-first review X4): a refusal — validation, not
+  found, access denied, unauthenticated, conflict — writes no detail (its text is the asker's
+  input, and the failed record classifies it); the text goes through one function
+  (`governance::detail_text`: the operational events' redaction of credentials in URLs and
+  connection strings, named secrets, bearer credentials and long opaque values such as
+  signatures and key material, then 1 000 characters at most); a package's own words are marked
+  `"origin": "plugin"`; and one actor writes at most `FAILURE_DETAILS_PER_MINUTE` details a
+  minute per process (the web API's token buckets), past which the failure is still recorded and
+  its text only logged. A configuration
   translation is recorded under the action whose readers are those of its original's own
   records (`actions::translation_update`, from the table `actions::DOCUMENTS` of every kind of
   document by prefix; a document it does not classify is recorded under

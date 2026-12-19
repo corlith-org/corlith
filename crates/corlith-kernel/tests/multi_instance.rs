@@ -198,3 +198,28 @@ async fn t17_requests_never_wait_for_a_lifecycle_operation(db: Db) {
     .expect("answered while the lifecycle lock is held");
     assert!(answered.is_err(), "no such plugin");
 }
+
+/// Instances sharing a plugin directory still keep their uploaded files in a temporary
+/// directory of their own, never in the working directory (`storage/files`, the default),
+/// unless the test chose one.
+#[corlith_db::test]
+async fn a_shared_plugin_directory_keeps_uploaded_files_out_of_the_working_directory(db: Db) {
+    let dir = tempfile::tempdir().expect("dir");
+    let default = corlith_core::settings::StorageSettings::default().files_dir;
+    let shared = instance(db.clone(), dir.path(), None).await;
+    let files = &shared.context().settings.storage.files_dir;
+    assert_ne!(files, &default);
+    assert!(files.is_absolute(), "{}", files.display());
+    assert!(!files.starts_with(dir.path()), "{}", files.display());
+    let chosen = dir.path().join("chosen");
+    let app = AppBuilder::testing(db)
+        .plugins_dir(dir.path())
+        .settings({
+            let chosen = chosen.clone();
+            move |settings| settings.storage.files_dir = chosen
+        })
+        .build()
+        .await
+        .expect("builds");
+    assert_eq!(app.context().settings.storage.files_dir, chosen);
+}

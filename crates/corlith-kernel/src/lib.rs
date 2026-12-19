@@ -69,6 +69,7 @@ pub mod docs;
 pub mod editorial;
 pub mod events;
 pub mod extract;
+pub mod file_uses;
 pub mod governance;
 pub mod harden;
 pub mod host;

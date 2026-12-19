@@ -373,15 +373,17 @@ pub async fn internal_redirect(
 }
 
 /// A public document the same for every visitor, under the pages' HTTP policy
-/// ([`crate::pages::PageCache::public_document`]; twenty-ninth review V7).
+/// ([`crate::pages::PageCache::public_document`]; twenty-ninth review V7), reused no longer
+/// than what it was computed from declared (`bound`; thirty-first review X1).
 fn text_response(
     ctx: &AppContext,
     headers: &HeaderMap,
     content_type: &'static str,
     body: String,
+    bound: &corlith_cache::lifetime::Bounded,
 ) -> Response {
     ctx.pages
-        .public_document(headers, content_type, body.into_bytes())
+        .public_document(headers, content_type, body.into_bytes(), bound)
 }
 
 /// `GET /robots.txt`.
@@ -396,6 +398,7 @@ pub(crate) async fn robots(
         &headers,
         "text/plain; charset=utf-8",
         robots::render(&settings.robots, sitemap.as_deref()),
+        &corlith_cache::lifetime::Bounded::none(),
     ))
 }
 
@@ -475,25 +478,30 @@ pub(crate) async fn sitemap_index(
     }
     let principal = anonymous(&ctx).await?;
     let languages = ctx.languages.settings().await?;
-    let mut pages = Vec::new();
-    for language in languages.enabled() {
-        let total: u64 = listed(&ctx, &principal, &language.code)
-            .await?
-            .iter()
-            .map(|(_, count)| count)
-            .sum();
-        // The front page is one more URL, on the first page.
-        for page in 1..=sitemap::pages_for(total + 1) {
-            pages.push(ctx.paths.absolute(
-                &languages.localized_path(&language.code, &format!("/sitemap/{page}.xml")),
-            ));
+    let (pages, bound) = corlith_cache::lifetime::bounded(async {
+        let mut pages = Vec::new();
+        for language in languages.enabled() {
+            let total: u64 = listed(&ctx, &principal, &language.code)
+                .await?
+                .iter()
+                .map(|(_, count)| count)
+                .sum();
+            // The front page is one more URL, on the first page.
+            for page in 1..=sitemap::pages_for(total + 1) {
+                pages.push(ctx.paths.absolute(
+                    &languages.localized_path(&language.code, &format!("/sitemap/{page}.xml")),
+                ));
+            }
         }
-    }
+        Ok::<_, Error>(pages)
+    })
+    .await;
     Ok(text_response(
         &ctx,
         &headers,
         "application/xml; charset=utf-8",
-        sitemap::index(&pages),
+        sitemap::index(&pages?),
+        &bound,
     ))
 }
 
@@ -572,19 +580,28 @@ pub(crate) async fn sitemap_page(
     }
     let principal = anonymous(&ctx).await?;
     let code = language.code.clone();
-    let counts = listed(&ctx, &principal, &code).await?;
-    let total: u64 = counts.iter().map(|(_, count)| count).sum();
-    // A page past the last is refused before anything is built or cached for it.
-    if number > sitemap::pages_for(total + 1) {
-        return Err(Error::not_found("page").into());
-    }
-    let document: Option<String> =
+    let (document, bound) = corlith_cache::lifetime::bounded(async {
+        let counts = listed(&ctx, &principal, &code).await?;
+        let total: u64 = counts.iter().map(|(_, count)| count).sum();
+        // A page past the last is refused before anything is built or cached for it.
+        if number > sitemap::pages_for(total + 1) {
+            return Ok(None);
+        }
         cached_sitemap(&ctx, &principal, &format!("{code}:{number}"), || {
             sitemap_document(&ctx, &principal, &code, number, &counts)
         })
-        .await?;
+        .await
+    })
+    .await;
+    let document: Option<String> = document?;
     let document = document.ok_or_else(|| Error::not_found("page"))?;
-    let mut response = text_response(&ctx, &headers, "application/xml; charset=utf-8", document);
+    let mut response = text_response(
+        &ctx,
+        &headers,
+        "application/xml; charset=utf-8",
+        document,
+        &bound,
+    );
     language.vary(&mut response);
     Ok(response)
 }

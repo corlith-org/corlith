@@ -52,6 +52,8 @@ impl Default for KvLimits {
 pub struct KvStore {
     db: Db,
     limits: KvLimits,
+    /// What each written value names, recorded with the write ([`KvStore::watch`]).
+    watch: crate::watch::Watch,
 }
 
 impl KvStore {
@@ -65,13 +67,21 @@ impl KvStore {
         Self {
             db,
             limits: self.limits,
+            watch: self.watch.clone(),
         }
+    }
+
+    /// Record what every value names with each write of it from now on, for every clone of
+    /// this store ([`crate::watch`]). The first attachment wins.
+    pub fn watch(&self, reader: std::sync::Arc<dyn crate::watch::NamedValues>) {
+        self.watch.attach(reader);
     }
 
     pub fn with_limits(db: impl Into<Db>, limits: KvLimits) -> Self {
         Self {
             db: db.into(),
             limits,
+            watch: crate::watch::Watch::default(),
         }
     }
 
@@ -91,6 +101,26 @@ impl KvStore {
     /// quota. Returns the number of keys removed.
     pub async fn delete_namespace(&self, namespace: &Identifier) -> Result<u64> {
         let mut tx = self.db.begin_write().await?;
+        if self.watch.get().is_some() {
+            let keys: Vec<(String,)> = tx
+                .fetch_all(
+                    &Query::select()
+                        .column("key")
+                        .from("kv")
+                        .and_where(Expr::col("namespace").eq(namespace.as_str()))
+                        .to_owned(),
+                )
+                .await?;
+            for (key,) in keys {
+                self.watch
+                    .record(
+                        &mut tx,
+                        &crate::watch::kv_holder(namespace.as_str(), &key),
+                        &[],
+                    )
+                    .await?;
+            }
+        }
         let removed = tx
             .execute(
                 &Query::delete()
@@ -164,6 +194,7 @@ impl KvNamespace {
             ));
         }
         let entry = bytes(key.len() + size);
+        let named = self.store.watch.named(Some(value));
         let mut tx = self.store.db.begin_write().await?;
         let usage = self.lock_usage(&mut tx).await?;
         let previous = self.stored_size(&mut tx, key).await?;
@@ -209,7 +240,16 @@ impl KvNamespace {
             .to_owned();
         tx.execute(&insert).await?;
         self.save_usage(&mut tx, next).await?;
+        self.store
+            .watch
+            .record(&mut tx, &self.holder(key), &named)
+            .await?;
         tx.commit().await
+    }
+
+    /// The holder name of `key` ([`crate::watch::kv_holder`]).
+    fn holder(&self, key: &str) -> String {
+        crate::watch::kv_holder(self.namespace.as_str(), key)
     }
 
     /// Remove `key`, freeing its quota; `false` if it did not exist.
@@ -232,6 +272,10 @@ impl KvNamespace {
             bytes: usage.bytes.saturating_sub(size),
         };
         self.save_usage(&mut tx, next).await?;
+        self.store
+            .watch
+            .record(&mut tx, &self.holder(key), &[])
+            .await?;
         tx.commit().await?;
         Ok(true)
     }

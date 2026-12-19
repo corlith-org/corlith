@@ -108,6 +108,9 @@ async fn site(db: Db) -> (App, Principal, Entity, Entity) {
     )
     .await
     .expect("translated");
+    // The subtype's invalidation runs on a task of its own; it lands before the first read, not
+    // in the middle of it (where it discards what that read stores).
+    ctx.pages.settle().await;
     (app, root, original, french)
 }
 

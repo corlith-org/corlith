@@ -24,6 +24,7 @@ mod schema;
 mod service;
 mod storage;
 mod subtype;
+pub mod watch;
 
 pub use crate::config::{
     ConfigSchema, ConfigStore, ImportEvents, ImportSummary, REDACTED, SubtypeRename,
@@ -59,6 +60,7 @@ pub use crate::storage::{
     BeforeCommit, DbEntityStorage, EntityStorage, EntityTransaction, Written,
 };
 pub use crate::subtype::{Cardinality, FieldDefinition, Subtype, SubtypeStore};
+pub use crate::watch::{NamedValues, config_holder, kv_holder};
 
 /// Provider name for this module's migrations and built-in registrations.
 pub const PROVIDER: &str = "entity";

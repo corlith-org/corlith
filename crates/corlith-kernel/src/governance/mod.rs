@@ -886,12 +886,22 @@ fn failure(error: &Error) -> Value {
 /// Longest error text a [`FAILURE_DETAIL`](audit::actions::FAILURE_DETAIL) record keeps, in
 /// characters.
 const FAILURE_DETAIL_CHARS: usize = 1000;
+/// `audit.failure_detail` records one actor may write per minute in one process (a token
+/// bucket: this many at once, refilled over a minute).
+pub const FAILURE_DETAILS_PER_MINUTE: u32 = 10;
+
+fn admit_detail(details: &corlith_api::limits::Buckets<String>, actor: &Actor) -> bool {
+    let key = format!("{:?}", actor.kind);
+    details.admit(&key, std::time::Instant::now()).is_ok()
+}
 
 /// Record that `action` on `target` failed with `error`: its record names the error's kind
-/// ([`failure`]); what the error said goes to a second record on the same target,
-/// `audit.failure_detail`, which only administrators read (thirtieth review W6) — inside the
-/// hash chain, for an investigation that cannot rely on process logs, and hidden from the
-/// action's own readers, who see that it exists, never its target or text.
+/// ([`failure`]); what an error that is not a refusal said goes to a second record on the same
+/// target, `audit.failure_detail`, which only administrators read (thirtieth review W6) — inside
+/// the hash chain, for an investigation that cannot rely on process logs, and hidden from the
+/// action's own readers, who see that it exists, never its target or text. A refusal writes no
+/// detail, the text is redacted, and an actor writes at most [`FAILURE_DETAILS_PER_MINUTE`]
+/// (thirty-first review X4; [`failure_detail`]).
 async fn record_failure(
     lock: &GovernanceLock,
     actor: &Actor,
@@ -907,24 +917,61 @@ async fn record_failure(
         phased("failed", intent, Some(failure(error))),
     )
     .await?;
-    lock.record(
-        actor,
-        audit::actions::FAILURE_DETAIL,
-        target,
-        failure_detail(action, error),
-    )
-    .await
+    let Some(detail) = failure_detail(action, error) else {
+        return Ok(());
+    };
+    if !admit_detail(&lock.details, actor) {
+        tracing::warn!(%error, action = action.name(), "too many failure details from one actor; this one is logged only");
+        return Ok(());
+    }
+    lock.record(actor, audit::actions::FAILURE_DETAIL, target, detail)
+        .await
 }
 
-/// The summary of an `audit.failure_detail` record of `action` failing with `error`: the
-/// action, the error's kind and its text, at most [`FAILURE_DETAIL_CHARS`] characters.
-pub(crate) fn failure_detail(action: AuditAction, error: &Error) -> Value {
-    let text: String = error
-        .to_string()
+/// Whether `error` is a refusal — the operation was asked for what it does not allow, or for
+/// what does not exist: its text is the asker's own input or a fixed reason, and the failed
+/// record already classifies it, so it gets no `audit.failure_detail` (thirty-first review X4).
+pub(crate) fn is_refusal(error: &Error) -> bool {
+    matches!(
+        error,
+        Error::Validation(_)
+            | Error::NotFound(_)
+            | Error::AccessDenied(_)
+            | Error::Unauthenticated
+            | Error::Conflict(_)
+    )
+}
+
+/// The summary of an `audit.failure_detail` record of `action` failing with `error`, or `None`
+/// for a refusal ([`is_refusal`]): the action, the error's kind, where its text comes from
+/// (`origin`: `plugin` for a package's own words, which are hostile until shown otherwise, and
+/// `server` otherwise) and the text itself, passed through [`detail_text`].
+pub(crate) fn failure_detail(action: AuditAction, error: &Error) -> Option<Value> {
+    if is_refusal(error) {
+        return None;
+    }
+    let origin = match error {
+        Error::Plugin(_) => "plugin",
+        _ => "server",
+    };
+    Some(json!({
+        "action": action.name(),
+        "error": error.code(),
+        "origin": origin,
+        "text": detail_text(&error.to_string()),
+    }))
+}
+
+/// Error text made fit for the append-only audit log (thirty-first review X4): the operational
+/// events' redaction ([`crate::events::redact`]: control and invisible characters, credentials
+/// in URLs and connection strings, named secrets, bearer and basic credentials, long opaque
+/// values such as signatures, tokens and key material), then cut to
+/// [`FAILURE_DETAIL_CHARS`] characters. The one function every detail goes through.
+pub fn detail_text(text: &str) -> String {
+    crate::events::redact(text)
         .chars()
         .take(FAILURE_DETAIL_CHARS)
-        .collect();
-    json!({ "action": action.name(), "error": error.code(), "text": text })
+        .collect()
 }
 
 /// An audit summary: `intent` (and `result`, when there is one) as one object with `phase`.
@@ -1295,6 +1342,9 @@ pub struct Governance {
     /// Re-declares the permissions that stored configuration defines, in the lock's
     /// transaction, every time the lock is taken (ninth review Z6).
     declarations: Arc<std::sync::OnceLock<DeclareHook>>,
+    /// How many `audit.failure_detail` records each actor may still write
+    /// ([`FAILURE_DETAILS_PER_MINUTE`]; thirty-first review X4).
+    details: Arc<corlith_api::limits::Buckets<String>>,
 }
 
 /// What [`Governance::on_lock_declare`] runs: re-declare permissions from the configuration
@@ -1502,6 +1552,8 @@ pub struct GovernanceLock {
     cache: Option<corlith_cache::Cache>,
     /// The bound on the transaction's lock waits it was taken with ([`Governance::lock_within`]).
     limit: Option<Duration>,
+    /// The gate's [`Governance::admit_failure_detail`] budget.
+    details: Arc<corlith_api::limits::Buckets<String>>,
     _local: tokio::sync::OwnedMutexGuard<()>,
 }
 
@@ -1756,7 +1808,18 @@ impl Governance {
             cache: Arc::new(std::sync::OnceLock::new()),
             self_service: Arc::default(),
             declarations: Arc::new(std::sync::OnceLock::new()),
+            details: Arc::new(corlith_api::limits::Buckets::per_minute(
+                FAILURE_DETAILS_PER_MINUTE,
+            )),
         }
+    }
+
+    /// Whether `actor` may write one more `audit.failure_detail` record now (per process;
+    /// thirty-first review X4): the table cannot be pruned, so no one grows it at will by
+    /// repeating a failing operation. Past the limit the failure is still recorded (its kind),
+    /// and its text is logged only.
+    pub(crate) fn admit_failure_detail(&self, actor: &Actor) -> bool {
+        admit_detail(&self.details, actor)
     }
 
     /// Run `declare` in every lock's transaction, before anything is checked (set once): the
@@ -1879,6 +1942,7 @@ impl Governance {
             actions: std::sync::Mutex::default(),
             cache: self.cache.get().cloned(),
             limit,
+            details: Arc::clone(&self.details),
             _local: local,
         })
     }
@@ -3795,6 +3859,16 @@ mod tests {
             )
             .await;
             assert_eq!(failed.expect_err("failed").code(), kind);
+            let read = newest(&administrator).await;
+            if kind != "internal" {
+                // Thirty-first review X4: a refusal writes what it wrote before the thirtieth
+                // review — the attempt and the failure, no detail.
+                assert_eq!(read[0].action, "media.delete", "{read:?}");
+                assert_eq!(read[0].summary["phase"], json!("failed"));
+                assert_eq!(read[1].action, "media.delete", "{read:?}");
+                assert_eq!(read[1].summary["phase"], json!("attempted"));
+                continue;
+            }
             // The action's reader: the failure's kind, and a detail record they cannot read.
             let read = newest(&file_reader).await;
             let [detail, record] = read.as_slice() else {
@@ -3816,7 +3890,7 @@ mod tests {
             let read = newest(&administrator).await;
             assert_eq!(
                 read[0].summary,
-                json!({ "action": "media.delete", "error": kind, "text": text }),
+                json!({ "action": "media.delete", "error": kind, "origin": "server", "text": text }),
                 "W6"
             );
             assert_eq!(read[0].target, read[1].target);

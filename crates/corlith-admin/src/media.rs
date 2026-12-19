@@ -154,6 +154,17 @@ pub async fn show(
             {
                 None
             }
+            // A file only an earlier revision names is that revision's content: named, like a
+            // pending version's, only to those who may see more than the published item.
+            Ok(entity)
+                if reference.field_name == corlith_media::REVISION
+                    && !ctx
+                        .entity_access
+                        .may_view_unpublished(&principal, &entity)
+                        .await? =>
+            {
+                None
+            }
             Ok(entity) => Some(json!({
                 "id": entity.id,
                 "title": entity.title,

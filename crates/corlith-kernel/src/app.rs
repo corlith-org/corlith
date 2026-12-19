@@ -226,6 +226,9 @@ pub struct AppBuilder {
     memory_sessions: bool,
     cheap_hashing: bool,
     temporary_plugin_dir: bool,
+    /// Keep uploaded files in a temporary directory unless one is chosen (`storage.files_dir`);
+    /// [`plugins_dir`](Self::plugins_dir) leaves it on.
+    temporary_files_dir: bool,
     throttle: ThrottleConfig,
     provider: Option<Arc<dyn ModelProvider>>,
     assistant_config: Option<AssistantConfig>,
@@ -273,6 +276,7 @@ impl AppBuilder {
             memory_sessions: false,
             cheap_hashing: false,
             temporary_plugin_dir: false,
+            temporary_files_dir: false,
             throttle: ThrottleConfig::default(),
             provider: None,
             assistant_config: None,
@@ -304,6 +308,7 @@ impl AppBuilder {
         let mut builder = Self::new(settings).db(db).memory_sessions();
         builder.cheap_hashing = true;
         builder.temporary_plugin_dir = true;
+        builder.temporary_files_dir = true;
         builder.vite = Some(Vite::dev("http://localhost:5173"));
         // Tests call `Plugins::refresh` (or set an interval) themselves.
         builder.plugin_watch = None;
@@ -654,12 +659,16 @@ impl AppBuilder {
         #[cfg_attr(not(feature = "testing"), allow(unused_mut))]
         let mut settings = self.settings;
         #[cfg(feature = "testing")]
-        let plugin_dir = if self.temporary_plugin_dir {
+        let plugin_dir = if self.temporary_plugin_dir || self.temporary_files_dir {
             let dir = tempfile::tempdir().map_err(Error::storage)?;
-            settings.plugins.dir = dir.path().join("plugins");
-            // Uploaded files too, unless the test chose a directory.
-            if settings.storage.files_dir
-                == corlith_core::settings::StorageSettings::default().files_dir
+            if self.temporary_plugin_dir {
+                settings.plugins.dir = dir.path().join("plugins");
+            }
+            // Uploaded files too, unless the test chose a directory: a test that keeps its
+            // plugins elsewhere still never writes into the working directory.
+            if self.temporary_files_dir
+                && settings.storage.files_dir
+                    == corlith_core::settings::StorageSettings::default().files_dir
             {
                 settings.storage.files_dir = dir.path().join("files");
             }
@@ -668,7 +677,7 @@ impl AppBuilder {
             None
         };
         #[cfg(not(feature = "testing"))]
-        let _ = self.temporary_plugin_dir;
+        let _ = (self.temporary_plugin_dir, self.temporary_files_dir);
         settings.validate()?;
         // A bad `[mail]` (plaintext SMTP in production, no host) or sign-up without a way to
         // mail the links stops the start here, before the database is touched.
@@ -878,10 +887,11 @@ impl AppBuilder {
         let (cache, settling) = pages::build(&settings.cache, &guarded, &hooks, &clock)?;
         governance.attach_cache(cache.clone());
 
+        let plugin_kv = KvStore::with_limits(db.clone(), self.plugin_kv_limits);
         let host: Arc<dyn corlith_plugin::Host> = KernelHost::with_access(
             entities.clone(),
             config.clone(),
-            KvStore::with_limits(db.clone(), self.plugin_kv_limits),
+            plugin_kv.clone(),
             Some(entity_access.clone()),
         );
         let host = match self.plugin_host {
@@ -1007,9 +1017,19 @@ impl AppBuilder {
             field_types: Arc::clone(&field_types),
             cache: cache.clone(),
             clock: Arc::clone(&clock),
+            text: text.clone(),
         })
         .await?;
         media.register_hooks(&hooks, &subtypes);
+        // Whatever configuration and key/value entries name is recorded with each write, so
+        // no file they name is collected (thirty-first review X3).
+        let recorder: Arc<dyn corlith_entity::NamedValues> = Arc::new(crate::file_uses::Recorder {
+            namer: media.namer().clone(),
+            files: media.files().clone(),
+        });
+        config.watch(Arc::clone(&recorder));
+        kv.watch(Arc::clone(&recorder));
+        plugin_kv.watch(recorder);
         // Compositions: their presenter and input, and the save-time checks of their text
         // format and embedded items.
         crate::composition::register_display(display.registry())?;

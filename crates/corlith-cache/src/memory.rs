@@ -46,6 +46,24 @@ struct Slot {
     entry: Entry,
     size: u64,
     tick: u64,
+    /// When the entry expires on the clock's monotonic reading ([`deadline`]): within this
+    /// process its lifetime is measured on it, so a wall clock stepped back does not lengthen it
+    /// (thirty-first review X5).
+    deadline: Option<std::time::Duration>,
+}
+
+/// When `entry` expires on `clock`'s monotonic reading: its wall-clock lifetime left now, from
+/// the monotonic reading now.
+pub(crate) fn deadline(
+    clock: &dyn crate::clock::Clock,
+    entry: &Entry,
+) -> Option<std::time::Duration> {
+    entry.expires_at().map(|at| {
+        clock.monotonic()
+            + (at - clock.now())
+                .to_std()
+                .unwrap_or(std::time::Duration::ZERO)
+    })
 }
 
 #[derive(Debug, Default)]
@@ -120,7 +138,14 @@ impl Lru {
         }
     }
 
-    fn insert(&mut self, global: &MemoryLimits, bin: &BinSpec, key: &str, entry: Entry) -> bool {
+    fn insert(
+        &mut self,
+        global: &MemoryLimits,
+        bin: &BinSpec,
+        key: &str,
+        entry: Entry,
+        deadline: Option<std::time::Duration>,
+    ) -> bool {
         let id = (bin.storage_name(), key.to_owned());
         self.remove(&id);
         let size = entry.size(key);
@@ -164,7 +189,15 @@ impl Lru {
         state.bytes += size;
         state.order.insert(tick, key.to_owned());
         self.order.insert(tick, id.clone());
-        self.slots.insert(id, Slot { entry, size, tick });
+        self.slots.insert(
+            id,
+            Slot {
+                entry,
+                size,
+                tick,
+                deadline,
+            },
+        );
         self.entries += 1;
         self.bytes += size;
         true
@@ -197,10 +230,27 @@ impl MemoryStore {
     }
 
     /// The entry if `keep` accepts it; an entry `keep` rejects is removed.
+    #[cfg(test)]
     pub fn get(&self, bin: &BinSpec, key: &str, keep: impl Fn(&Entry) -> bool) -> Option<Entry> {
+        self.get_at(bin, key, keep, None)
+    }
+
+    /// [`get`](Self::get), an entry past its monotonic deadline at `monotonic` rejected too.
+    pub fn get_at(
+        &self,
+        bin: &BinSpec,
+        key: &str,
+        keep: impl Fn(&Entry) -> bool,
+        monotonic: Option<std::time::Duration>,
+    ) -> Option<Entry> {
         let id = (bin.storage_name(), key.to_owned());
         let mut lru = self.lru();
-        let found = lru.slots.get(&id).map(|slot| keep(&slot.entry))?;
+        let found = lru.slots.get(&id).map(|slot| {
+            let past = monotonic
+                .zip(slot.deadline)
+                .is_some_and(|(now, deadline)| deadline <= now);
+            !past && keep(&slot.entry)
+        })?;
         if found {
             lru.touch(&id);
             lru.slots.get(&id).map(|slot| slot.entry.clone())
@@ -210,8 +260,20 @@ impl MemoryStore {
         }
     }
 
+    #[cfg(test)]
     pub fn insert(&self, bin: &BinSpec, key: &str, entry: Entry) -> bool {
-        self.lru().insert(&self.limits, bin, key, entry)
+        self.insert_until(bin, key, entry, None)
+    }
+
+    /// [`insert`](Self::insert), the entry expiring at `deadline` on the monotonic clock too.
+    pub fn insert_until(
+        &self,
+        bin: &BinSpec,
+        key: &str,
+        entry: Entry,
+        deadline: Option<std::time::Duration>,
+    ) -> bool {
+        self.lru().insert(&self.limits, bin, key, entry, deadline)
     }
 
     pub fn remove(&self, bin: &BinSpec, key: &str) {
@@ -287,13 +349,17 @@ impl CacheBackend for MemoryBackend {
     async fn get(&self, bin: &BinSpec, key: &str) -> Result<Option<Entry>> {
         let now = self.clock.now();
         let versions = self.versions();
-        Ok(self.store.get(bin, key, |entry| {
-            !entry.expired(now) && versions.is_valid(entry)
-        }))
+        Ok(self.store.get_at(
+            bin,
+            key,
+            |entry| !entry.expired(now) && versions.is_valid(entry),
+            Some(self.clock.monotonic()),
+        ))
     }
 
     async fn set(&self, bin: &BinSpec, key: &str, entry: Entry) -> Result<bool> {
-        Ok(self.store.insert(bin, key, entry))
+        let until = deadline(self.clock.as_ref(), &entry);
+        Ok(self.store.insert_until(bin, key, entry, until))
     }
 
     async fn delete(&self, bin: &BinSpec, key: &str) -> Result<()> {
@@ -463,6 +529,20 @@ mod tests {
         clock.advance(std::time::Duration::from_secs(10));
         assert!(backend.get(&b, "k").await.expect("get").is_none());
         assert_eq!(backend.usage().0, 0, "an expired entry is dropped on read");
+
+        // Thirty-first review X5: within the process the lifetime is measured on the monotonic
+        // clock — a wall clock stepped back does not lengthen it.
+        let short = Entry {
+            expires_at: Some(clock.now() + chrono::TimeDelta::seconds(10)),
+            ..entry.clone()
+        };
+        assert!(backend.set(&b, "k", short).await.expect("set"));
+        clock.set(clock.now() - chrono::TimeDelta::hours(1));
+        clock.advance(std::time::Duration::from_secs(10));
+        assert!(
+            backend.get(&b, "k").await.expect("get").is_none(),
+            "a wall clock stepped back kept an entry past its lifetime"
+        );
 
         let permanent = Entry {
             expires_at: None,

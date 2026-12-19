@@ -152,16 +152,20 @@ impl CacheBackend for ChainBackend {
         let now = self.clock.now();
         let hit = {
             let versions = self.versions();
-            self.front.get(bin, key, |entry| {
-                !entry.expired(now) && versions.is_valid(entry)
-            })
+            self.front.get_at(
+                bin,
+                key,
+                |entry| !entry.expired(now) && versions.is_valid(entry),
+                Some(self.clock.monotonic()),
+            )
         };
         if hit.is_some() {
             return Ok(hit);
         }
         let found = self.back.get(bin, key).await?;
         if let Some(entry) = &found {
-            self.front.insert(bin, key, entry.clone());
+            let until = crate::memory::deadline(self.clock.as_ref(), entry);
+            self.front.insert_until(bin, key, entry.clone(), until);
         }
         Ok(found)
     }
@@ -170,7 +174,8 @@ impl CacheBackend for ChainBackend {
         self.front.remove(bin, key);
         let stored = self.back.set(bin, key, entry.clone()).await?;
         if stored {
-            self.front.insert(bin, key, entry);
+            let until = crate::memory::deadline(self.clock.as_ref(), &entry);
+            self.front.insert_until(bin, key, entry, until);
         }
         Ok(stored)
     }

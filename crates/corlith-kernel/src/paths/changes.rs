@@ -216,6 +216,11 @@ pub async fn save_redirect(
         ),
         None => None,
     };
+    // What the target names (a file's address) is recorded with it (thirty-first review X3).
+    let named = ctx
+        .media
+        .namer()
+        .named(&serde_json::to_value(&target).map_err(Error::internal)?);
     let mut tx = lock.db().begin_write().await?;
     let saved = store::save_redirect(
         &mut tx,
@@ -228,6 +233,14 @@ pub async fn save_redirect(
         },
     )
     .await?;
+    ctx.media
+        .files()
+        .record_held_in(
+            &mut tx,
+            &crate::file_uses::redirect_holder(saved.id),
+            &named,
+        )
+        .await?;
     finish(
         ctx,
         lock,
@@ -254,6 +267,10 @@ pub async fn delete_redirect(ctx: &AppContext, actor: &Actor, id: Uuid) -> Resul
     let deleted = store::delete_redirect(&mut tx, id)
         .await?
         .ok_or_else(|| Error::not_found("redirect"))?;
+    ctx.media
+        .files()
+        .record_held_in(&mut tx, &crate::file_uses::redirect_holder(id), &[])
+        .await?;
     finish(
         ctx,
         lock,

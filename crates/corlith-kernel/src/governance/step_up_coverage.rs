@@ -128,6 +128,12 @@ const ENTRY_POINTS: &[(&str, &str, Rule)] = &[
         "GovernanceLock::require",
         Exempt(CHECK),
     ),
+    ("kernel/governance/mod.rs", "admit_detail", Exempt(AUDIT)),
+    (
+        "kernel/governance/mod.rs",
+        "Governance::admit_failure_detail",
+        Exempt(AUDIT),
+    ),
     ("kernel/governance/mod.rs", "authority", Exempt(CHECK)),
     ("kernel/governance/mod.rs", "authority_now", Exempt(READ)),
     ("kernel/governance/mod.rs", "guard_account", Exempt(CHECK)),

@@ -566,7 +566,9 @@ async fn files_in_parts_follow_the_writer_rule_and_are_tracked(db: Db) {
             .await
             .is_err()
     );
-    // Her own: saved, and the file becomes permanent; removing it from the page releases it.
+    // Her own: saved, and the file becomes permanent; removed from the page, it is no longer
+    // shown through it, and is kept for the revision that still names it (thirty-first review
+    // X3: a revision can be restored); deleting the page releases it.
     let page = create(ctx, &alice, "P", true, image(alices.id))
         .await
         .expect("saved");
@@ -597,6 +599,19 @@ async fn files_in_parts_follow_the_writer_rule_and_are_tracked(db: Db) {
         )
         .await
         .expect("updated");
+    let references = ctx
+        .media
+        .files()
+        .references(alices.id)
+        .await
+        .expect("references");
+    assert!(
+        !references.is_empty() && references.iter().all(|reference| !reference.shows()),
+        "{references:?}"
+    );
+    let stored = ctx.media.files().get(alices.id).await.expect("file");
+    assert_eq!(stored.status, FileStatus::Permanent);
+    ctx.entities.delete(page.id).await.expect("deleted");
     let stored = ctx.media.files().get(alices.id).await.expect("file");
     assert_eq!(stored.status, FileStatus::Temporary);
 }

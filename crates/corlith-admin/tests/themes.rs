@@ -853,6 +853,62 @@ async fn settings_are_typed_contrast_checked_and_audited(db: Db) {
     );
 }
 
+/// Thirty-first review X3, the recorded case: the theme's logo, chosen through the settings
+/// route, is a use of its file. Past the grace period a collection (as the hourly job runs it)
+/// keeps it, and the site still shows and serves it.
+#[corlith_db::test]
+async fn a_themes_logo_is_kept_by_garbage_collection(db: Db) {
+    let clock = corlith_cache::ManualClock::fixed();
+    let (key, public_key) = generate_keypair();
+    let app = app_with(db, {
+        let clock = clock.clone();
+        move |builder| {
+            builder
+                .clock(clock)
+                .settings(|s| s.plugins.trusted_keys = vec![public_key])
+        }
+    })
+    .await;
+    let ctx = app.context();
+    admin(ctx).await;
+    let mut root = login(&app, "root").await;
+    install_enabled(&mut root, &harbour(&key, |m| m, &[]), "harbour", true).await;
+    let url = "/admin/themes/harbour/settings";
+    let logo = upload_image(&mut root, "public").await;
+    let response = send(&mut root, Method::PUT, url, json!({ "logo": logo }), url).await;
+    assert_redirect(&response, 303, url);
+    clock.advance(std::time::Duration::from_secs(7 * 3600));
+    corlith_kernel::file_uses::collect(ctx)
+        .await
+        .expect("collected");
+    let mut visitor = visitor(&app).await;
+    let theme = theme_prop(&mut visitor, "/", "Site/Home").await;
+    assert_eq!(
+        theme["logo"]["url"],
+        json!(format!("/files/{logo}")),
+        "{theme}"
+    );
+    let served = visitor.get(&format!("/files/{logo}")).await;
+    assert_eq!(
+        served.status,
+        StatusCode::OK,
+        "the logo's file was collected"
+    );
+    assert!(
+        served.body.starts_with(b"\x89PNG"),
+        "the logo's bytes are gone"
+    );
+    // Nor can it be deleted through the library while it is the logo.
+    let media = format!("/admin/media/{logo}");
+    let response = send(&mut root, Method::DELETE, &media, json!({}), &media).await;
+    assert_redirect(&response, 303, &media);
+    assert_eq!(
+        visitor.get(&format!("/files/{logo}")).await.status,
+        StatusCode::OK,
+        "the logo's file was deleted through the library"
+    );
+}
+
 #[corlith_db::test]
 async fn only_theme_administrators_choose_the_theme(db: Db) {
     let (app, key) = trusted_app(db).await;

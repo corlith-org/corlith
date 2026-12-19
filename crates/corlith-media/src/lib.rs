@@ -12,7 +12,8 @@
 //!   ([`Derivatives`]) through named [`ImageRendition`]s behind signed URLs, with a concurrency
 //!   limit and single flight.
 //! * **Records** ([`FileStore`]): the `files` table on every database, usage tracking from
-//!   entity hooks ([`hooks`]) and garbage collection of unreferenced temporary files.
+//!   entity hooks ([`hooks`]) and every other holder ([`named`]: what a value names), and
+//!   garbage collection of temporary files nothing names.
 //! * **Fields** ([`FileField`]): the `file` and `image` field types.
 //! * **Serving** ([`FileServer`]): stored type only, `nosniff`, sandboxing CSP,
 //!   attachment unless inline-safe, ranges, ETags, cache headers; private files only via
@@ -30,6 +31,7 @@ pub mod files;
 pub mod hooks;
 pub mod image;
 pub mod key;
+pub mod named;
 pub mod rendition;
 pub mod scan;
 mod schema;
@@ -46,11 +48,12 @@ pub use crate::admission::{UploadSlot, UploadSlotLimits, UploadSlots};
 pub use crate::derivatives::Derivatives;
 pub use crate::field::{FileField, FileFieldSettings};
 pub use crate::files::{
-    DerivativeRecord, FilePage, FileRecord, FileReference, FileStatus, FileStore, GcReport, Quotas,
-    Usage, Visibility,
+    DerivativeRecord, EntityFiles, FilePage, FileRecord, FileReference, FileStatus, FileStore,
+    GcReport, KEPT, NAMED, Quotas, REVISION, Usage, Visibility, holder_id, holder_type,
 };
 pub use crate::image::{Animation, ImageInfo, ImageLimits, RasterFormat};
 pub use crate::key::StorageKey;
+pub use crate::named::{Markup, MarkupUrls, file_in_url, named_files};
 pub use crate::rendition::{Anchor, ImageRendition, Operation};
 pub use crate::scan::{HOOK_SCAN, ScanSubject, ScanVerdict, Scanner};
 pub use crate::schema::SCHEMA;

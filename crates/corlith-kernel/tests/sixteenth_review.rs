@@ -528,7 +528,9 @@ async fn g3_a_reviewer_promotes_a_pending_version_with_the_authors_upload(db: Db
         .await
         .expect("pending");
     // Collection (grace 0) leaves the file the pending version names.
-    ctx.media.collect_garbage().await.expect("collected");
+    corlith_kernel::file_uses::collect(ctx)
+        .await
+        .expect("collected");
     assert!(
         !ctx.media
             .files()

@@ -436,7 +436,8 @@ struct Inner {
     documents: CacheBin,
     /// Rendered output.
     rendered: CacheBin,
-    table: RwLock<Arc<Table>>,
+    /// The compiled formats (shared with [`FormatsNow`] handles).
+    table: Arc<RwLock<Arc<Table>>>,
     previews: PreviewLimiter,
     /// Digest of the documents the format permissions were last declared from.
     declared: Mutex<String>,
@@ -467,7 +468,7 @@ impl TextService {
                 permissions: wiring.permissions,
                 documents: wiring.documents,
                 rendered: wiring.cache.bin(Identifier::new(RENDER_BIN)?),
-                table: RwLock::new(Arc::default()),
+                table: Arc::default(),
                 previews: PreviewLimiter::default(),
                 declared: Mutex::new(String::new()),
                 memory: Mutex::new(Memory::default()),
@@ -591,6 +592,12 @@ impl TextService {
             .write()
             .unwrap_or_else(PoisonError::into_inner) = Arc::clone(&table);
         Ok(table)
+    }
+
+    /// The formats as this process last compiled them, as a handle that reads nothing and holds
+    /// nothing else of the service ([`FormatsNow`]).
+    pub(crate) fn formats_now(&self) -> FormatsNow {
+        FormatsNow(Arc::clone(&self.inner.table))
     }
 
     /// Every stored format, compiled, by name.
@@ -1014,6 +1021,26 @@ impl TextService {
                 Some(msg!("kernel-text-render-failed").into())
             }
         }
+    }
+}
+
+/// The formats as this process last compiled them, without reading anything: for reading what
+/// stored text names inside a writing transaction ([`crate::file_uses`]), where loading the
+/// formats could wait on that transaction. It holds the compiled table only — not the service,
+/// whose configuration store holds what records the names (a cycle would keep a dropped
+/// application alive).
+#[derive(Debug, Clone)]
+pub(crate) struct FormatsNow(Arc<RwLock<Arc<Table>>>);
+
+impl FormatsNow {
+    /// Format `name`, compiled, if this process knows it.
+    pub(crate) fn get(&self, name: &str) -> Option<Arc<CompiledFormat>> {
+        self.0
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .formats
+            .get(name)
+            .cloned()
     }
 }
 

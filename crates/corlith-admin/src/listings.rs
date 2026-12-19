@@ -597,14 +597,18 @@ pub async fn feed(
         let path = format!("{}/{}", spec.path, listings::FEED_SEGMENT);
         return Ok(paths::moved_to(&localized(&ctx, &path).await?));
     }
-    let Some((kind, document)) = listings::feed(&ctx, listing.name.as_str()).await? else {
+    // Bounded by what the listing declares (a "within the last N days" criterion; thirty-first
+    // review X1): the feed's max-age is no longer than its items hold.
+    let (feed, bound) =
+        corlith_kernel::pages::bounded(listings::feed(&ctx, listing.name.as_str())).await;
+    let Some((kind, document)) = feed? else {
         return Err(not_found());
     };
     // What anonymous visitors may view, the same for everyone in a language, under the pages'
     // HTTP policy (twenty-ninth review V7), varying by the header when it chose the language.
     let mut response = ctx
         .pages
-        .public_document(&request, kind, document.into_bytes());
+        .public_document(&request, kind, document.into_bytes(), &bound);
     language.vary(&mut response);
     Ok(response)
 }

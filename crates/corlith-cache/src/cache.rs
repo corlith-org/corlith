@@ -75,7 +75,7 @@ use serde::de::DeserializeOwned;
 use crate::backend::{BinLimits, BinSpec, CacheBackend, Entry, Stamp};
 use crate::clock::{Clock, after};
 use crate::lifetime;
-use crate::metadata::{CacheMetadata, ContextValues, MaxAge, variation_key};
+use crate::metadata::{CacheMetadata, ContextValues, variation_key};
 use crate::tag::Tag;
 
 /// Longest key in bytes. Keys are hashed for storage, so any content is allowed.
@@ -452,6 +452,11 @@ fn variant_key(key: &str) -> String {
 }
 
 impl CacheBin {
+    /// The time now on the cache's clock (what lifetimes are compared with).
+    pub fn now(&self) -> chrono::DateTime<chrono::Utc> {
+        self.cache.clock.now()
+    }
+
     pub fn name(&self) -> &Identifier {
         &self.spec.name
     }
@@ -515,6 +520,14 @@ impl CacheBin {
 
     /// A read under an internal key. Misses while a failed invalidation is pending.
     async fn read(&self, key: &str) -> Result<Option<Cached>> {
+        Ok(self.read_expiring(key).await?.map(|(cached, _)| cached))
+    }
+
+    /// [`read`](Self::read), with when the entry expires.
+    async fn read_expiring(
+        &self,
+        key: &str,
+    ) -> Result<Option<(Cached, Option<chrono::DateTime<chrono::Utc>>)>> {
         if !self.cache.retry_pending().await {
             return Ok(None);
         }
@@ -523,10 +536,11 @@ impl CacheBin {
             if let Some(at) = entry.expires_at {
                 lifetime::valid_until(at);
             }
-            match entry.value {
+            let cached = match entry.value {
                 Some(bytes) => Cached::Value(bytes),
                 None => Cached::Absent,
-            }
+            };
+            (cached, entry.expires_at)
         }))
     }
 
@@ -715,10 +729,10 @@ impl CacheBin {
             let snapshot = self.take_snapshot().await?;
             self.note_computed(key);
             // Stored no longer than anything it was made of holds (see `lifetime`).
-            let (computed, until) = lifetime::bounded(compute()).await;
+            let (computed, bound) = lifetime::bounded(compute()).await;
             let computed = computed?;
             let options = SetOptions {
-                ttl: lifetime::shorter(computed.ttl, until, self.cache.clock.now()),
+                ttl: lifetime::shorter(computed.ttl, bound.until(), self.cache.clock.now()),
                 tags: computed.tags,
             };
             self.pass_on(options.ttl);
@@ -814,13 +828,10 @@ impl CacheBin {
         }
         let snapshot = self.take_snapshot().await?;
         self.note_computed(base);
-        let (rendered, until) = lifetime::bounded(render()).await;
-        let (output, mut metadata) = rendered?;
+        let (rendered, bound) = lifetime::bounded(render()).await;
+        let (output, metadata) = rendered?;
         // Kept (and reused by HTTP caches) no longer than anything it was made of holds.
-        if let Some(left) = lifetime::shorter(None, until, self.cache.clock.now()) {
-            let seconds = u32::try_from(left.as_secs()).unwrap_or(u32::MAX);
-            metadata = metadata.with_max_age(MaxAge::Seconds(seconds));
-        }
+        let metadata = lifetime::capped(metadata, &bound, self.cache.clock.now());
         self.pass_on(metadata.max_age.ttl());
         self.put_rendered(base, output.clone(), &metadata, values, &snapshot)
             .await?;
@@ -872,11 +883,13 @@ impl CacheBin {
             return Ok(None);
         };
         let variant = variant_key(&key);
-        match self.read(&variant).await? {
-            Some(Cached::Value(bytes)) => match unframe(&bytes) {
+        match self.read_expiring(&variant).await? {
+            Some((Cached::Value(bytes), expires_at)) => match unframe(&bytes) {
+                // Reused no longer than the entry has left now, not what it had when it was
+                // stored (thirty-first review X1).
                 Some((metadata, output)) => Ok(Some(RenderedPage {
                     output,
-                    metadata,
+                    metadata: lifetime::left_of(metadata, expires_at, self.cache.clock.now()),
                     hit: true,
                 })),
                 None => {
@@ -1001,7 +1014,23 @@ mod tests {
             .await
             .expect("rendered");
         assert_eq!(page.metadata.max_age, MaxAge::Seconds(40));
-        clock.advance(Duration::from_secs(39));
+        // A hit 30 s later offers HTTP caches what is left, never more (thirty-first review X1).
+        clock.advance(Duration::from_secs(30));
+        let hit = pages
+            .get_or_render("page", &values, || async {
+                Err::<(Vec<u8>, CacheMetadata), _>(Error::internal("not rendered again"))
+            })
+            .await
+            .expect("hit");
+        assert!(hit.hit);
+        assert_eq!(hit.metadata.max_age, MaxAge::Seconds(10));
+        let policy = hit.metadata.http_policy(3600);
+        assert!(
+            policy.cache_control.contains("max-age=10"),
+            "{}",
+            policy.cache_control
+        );
+        clock.advance(Duration::from_secs(9));
         for key in ["recent", "computed", "read"] {
             assert!(bin.get(key).await.expect("get").is_some(), "{key}");
         }
@@ -1023,6 +1052,58 @@ mod tests {
         assert_eq!(
             pages.get_rendered("page", &values).await.expect("get"),
             None
+        );
+    }
+
+    /// A single-flight follower that receives the leader's bounded value is bounded by it:
+    /// the page it renders says so in its max-age, and its own computation never runs.
+    #[tokio::test]
+    async fn a_single_flight_follower_inherits_the_leaders_lifetime() {
+        let (cache, clock) = cache();
+        let bin = cache.bin(name("kernel"));
+        let pages = cache.bin(name("pages"));
+        let until = clock.now() + chrono::TimeDelta::seconds(40);
+        let started = tokio::sync::Notify::new();
+        let release = tokio::sync::Notify::new();
+        let followed = AtomicUsize::new(0);
+        let leader = async {
+            bin.get_or_compute_json("slow", || async {
+                crate::lifetime::valid_until(until);
+                started.notify_one();
+                release.notified().await;
+                Ok(Computed::value("slow".to_owned(), vec![]))
+            })
+            .await
+            .expect("leader")
+        };
+        let follower = async {
+            started.notified().await;
+            let page = pages
+                .get_or_render("page", &(), || async {
+                    // Waits for the leader's flight, then reads what it stored.
+                    let value = bin
+                        .get_or_compute_json("slow", || async {
+                            followed.fetch_add(1, Ordering::SeqCst);
+                            Ok(Computed::value("own".to_owned(), vec![]))
+                        })
+                        .await?
+                        .unwrap_or_default();
+                    Ok((value.into_bytes(), CacheMetadata::new()))
+                })
+                .await
+                .expect("rendered");
+            page.metadata.max_age
+        };
+        let releaser = async {
+            tokio::task::yield_now().await;
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            release.notify_one();
+        };
+        let (_, max_age, ()) = tokio::join!(leader, follower, releaser);
+        assert_eq!(followed.load(Ordering::SeqCst), 0, "the follower computed");
+        assert!(
+            matches!(max_age, MaxAge::Seconds(s) if s <= 40),
+            "the follower's page is not bounded: {max_age:?}"
         );
     }
 

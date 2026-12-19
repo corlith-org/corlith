@@ -2,7 +2,8 @@
 //! check-paths`: paths that name two items (`corlith_paths::store::PathStore::collisions`), and
 //! follow-ups of address writes stuck waiting (`corlith_kernel::paths::stuck_follow_ups`);
 //! `db site-key-reset`: replace a site key that cannot be read
-//! (`corlith_kernel::governance::reset_site_key`).
+//! (`corlith_kernel::governance::reset_site_key`); `db record-file-uses`: record which stored
+//! files are named (`corlith_kernel::file_uses::record_existing`).
 
 use corlith_core::{Error, Result};
 use corlith_db::Db;
@@ -15,6 +16,21 @@ use crate::{DbCommand, Environment, Io, SiteKeyArg};
 pub async fn run(command: DbCommand, env: &Environment, io: &mut Io<'_>) -> Result<()> {
     match command {
         DbCommand::CheckPaths => check_paths(env, io).await,
+        DbCommand::RecordFileUses => {
+            let setup = env.setup().await?;
+            let recorded = corlith_kernel::file_uses::record_existing(setup.context()).await?;
+            io.line(format!(
+                "Recorded the files named by {} items ({} revisions), {} configuration \
+                 documents, {} key/value entries, {} working copies and {} redirects. Garbage \
+                 collection may run.",
+                recorded.entities,
+                recorded.revisions,
+                recorded.documents,
+                recorded.entries,
+                recorded.working_copies,
+                recorded.redirects
+            ))
+        }
         DbCommand::SiteKeyReset { key, yes } => site_key_reset(env, key, yes, io).await,
         DbCommand::Harden { role, password } => {
             // The schema first, as its owner (the role is granted what exists).

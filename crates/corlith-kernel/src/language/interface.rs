@@ -89,9 +89,77 @@ pub struct InterfaceService {
     config: ConfigStore,
     bin: CacheBin,
     built: Arc<Mutex<BuiltByLanguage>>,
-    packages: Arc<Mutex<Vec<(String, Checked)>>>,
-    /// The running package versions [`packages`](Self::packages) were read from.
-    package_identities: Arc<Mutex<Option<String>>>,
+    /// The packages' catalogues and the running versions they were read from: one value,
+    /// replaced whole (thirty-first review X2).
+    packages: Arc<Mutex<PackageState>>,
+    /// Held across a whole sync — compare, load, store — so two syncs never interleave.
+    syncing: Arc<tokio::sync::Mutex<()>>,
+    #[cfg(any(test, feature = "testing"))]
+    pause: Pause,
+}
+
+/// The packages' checked catalogues, `(language, catalogue)`, and the running package
+/// versions they were read from (`None`: set directly, compared with nothing).
+#[derive(Debug, Default)]
+struct PackageState {
+    identities: Option<String>,
+    catalogues: Vec<(String, Checked)>,
+}
+
+/// Where the packages' catalogues come from: the plugin manager, or a test's own.
+#[async_trait::async_trait]
+pub trait PackageSource: Send + Sync {
+    /// The running package versions, as one string that changes whenever they do.
+    fn running_identities(&self) -> String;
+    /// The running packages' catalogues, `(package, language, source)`.
+    async fn catalogues(&self) -> Vec<(String, String, String)>;
+}
+
+#[async_trait::async_trait]
+impl PackageSource for crate::plugins::Plugins {
+    fn running_identities(&self) -> String {
+        crate::plugins::Plugins::running_identities(self)
+    }
+
+    async fn catalogues(&self) -> Vec<(String, String, String)> {
+        crate::plugins::Plugins::catalogues(self).await
+    }
+}
+
+/// The points of a catalogue sync a test may hold it at.
+#[cfg(any(test, feature = "testing"))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SyncPoint {
+    /// The catalogues were read, nothing is stored yet.
+    Loaded,
+    /// The catalogues were stored.
+    Stored,
+}
+
+/// A test's hold on catalogue syncs: called at each [`SyncPoint`].
+#[cfg(any(test, feature = "testing"))]
+pub type PauseAt = Arc<
+    dyn Fn(SyncPoint) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>
+        + Send
+        + Sync,
+>;
+
+#[cfg(any(test, feature = "testing"))]
+#[derive(Clone, Default)]
+struct Pause(Arc<std::sync::OnceLock<PauseAt>>);
+
+#[cfg(any(test, feature = "testing"))]
+impl std::fmt::Debug for Pause {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Pause")
+    }
+}
+
+#[cfg(any(test, feature = "testing"))]
+async fn pause(at: &Pause, point: SyncPoint) {
+    if let Some(hold) = at.0.get() {
+        hold(point).await;
+    }
 }
 
 impl InterfaceService {
@@ -101,13 +169,26 @@ impl InterfaceService {
             bin,
             built: Arc::default(),
             packages: Arc::default(),
-            package_identities: Arc::default(),
+            syncing: Arc::default(),
+            #[cfg(any(test, feature = "testing"))]
+            pause: Pause::default(),
         }
     }
 
+    /// Hold every later catalogue sync at its [`SyncPoint`]s with `at` (tests only).
+    #[cfg(any(test, feature = "testing"))]
+    pub fn pause_syncs_at(&self, at: PauseAt) {
+        let _ = self.pause.0.set(at);
+    }
+
     /// Replace the packages' catalogues (checked when the packages were installed, and again
-    /// here: `(language, source)` per package id).
+    /// here: `(language, source)` per package id). The next sync reads them again.
     pub fn set_packages(&self, catalogues: &[(String, String, String)]) {
+        self.store(None, catalogues);
+    }
+
+    /// Store `catalogues`, read when the running versions were `identities`, as one value.
+    fn store(&self, identities: Option<String>, catalogues: &[(String, String, String)]) {
         let mut checked = Vec::new();
         for (package, language, source) in catalogues {
             match corlith_i18n::check_package(package, source) {
@@ -122,29 +203,47 @@ impl InterfaceService {
                 }
             }
         }
-        *self.packages.lock().unwrap_or_else(PoisonError::into_inner) = checked;
+        *self.packages.lock().unwrap_or_else(PoisonError::into_inner) = PackageState {
+            identities,
+            catalogues: checked,
+        };
         self.built
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clear();
     }
 
-    /// Read the running packages' catalogues again when the running versions changed.
-    pub async fn sync_packages(&self, plugins: &crate::plugins::Plugins) {
-        let identities = plugins.running_identities();
-        let known = self
-            .package_identities
+    /// The running versions the stored catalogues were read from.
+    fn known(&self) -> Option<String> {
+        self.packages
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .clone();
-        if known.as_deref() != Some(identities.as_str()) {
-            let catalogues = plugins.catalogues().await;
-            self.set_packages(&catalogues);
-            *self
-                .package_identities
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner) = Some(identities);
+            .identities
+            .clone()
+    }
+
+    /// Read the running packages' catalogues again when the running versions changed.
+    ///
+    /// Compare, load and store are one step (thirty-first review X2): a sync holds
+    /// [`syncing`](Self::syncing) throughout, compares again under it, and stores the
+    /// catalogues together with the versions read before loading them. A sync that waited
+    /// finds the state another left and loads only if it is still not current; catalogues
+    /// newer than their recorded versions are only read once more.
+    pub async fn sync_packages(&self, plugins: &dyn PackageSource) {
+        if self.known().as_deref() == Some(plugins.running_identities().as_str()) {
+            return;
         }
+        let _one = self.syncing.lock().await;
+        let identities = plugins.running_identities();
+        if self.known().as_deref() == Some(identities.as_str()) {
+            return;
+        }
+        let catalogues = plugins.catalogues().await;
+        #[cfg(any(test, feature = "testing"))]
+        pause(&self.pause, SyncPoint::Loaded).await;
+        self.store(Some(identities), &catalogues);
+        #[cfg(any(test, feature = "testing"))]
+        pause(&self.pause, SyncPoint::Stored).await;
     }
 
     /// The packages' checked catalogues, `(language, catalogue)`.
@@ -152,6 +251,7 @@ impl InterfaceService {
         self.packages
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
+            .catalogues
             .clone()
     }
 
@@ -270,7 +370,7 @@ pub async fn within<F: std::future::Future>(
     language: super::RequestLanguage,
     work: F,
 ) -> F::Output {
-    ctx.interface.sync_packages(&ctx.plugins).await;
+    ctx.interface.sync_packages(ctx.plugins.as_ref()).await;
     let messages = ctx
         .interface
         .messages(&language.code, language.direction == super::Direction::Rtl)
@@ -299,7 +399,7 @@ pub async fn enter(
     // Whether or not a package is installed now: after the last one is removed, its
     // catalogues must go too (thirtieth review; the running versions are compared first, so
     // this reads nothing while they are unchanged).
-    ctx.interface.sync_packages(&ctx.plugins).await;
+    ctx.interface.sync_packages(ctx.plugins.as_ref()).await;
     let messages = match ctx.interface.built(&language.code, rtl).await {
         Ok(built) => {
             let scope = if admin { Scope::Admin } else { Scope::Public };
@@ -347,6 +447,9 @@ async fn catalogue(
     let Some(language) = settings.enabled().find(|language| language.code == code) else {
         return StatusCode::NOT_FOUND.into_response();
     };
+    // As every page does: never an old package's wording at its old address, `immutable`
+    // (thirty-first review X2).
+    ctx.interface.sync_packages(ctx.plugins.as_ref()).await;
     let built = match ctx
         .interface
         .built(&language.code, language.direction == super::Direction::Rtl)
@@ -474,7 +577,7 @@ async fn update_overrides(
     change(&mut overrides);
     // Checked against the packages running now (this process may not have read them since
     // another instance changed them).
-    ctx.interface.sync_packages(&ctx.plugins).await;
+    ctx.interface.sync_packages(ctx.plugins.as_ref()).await;
     problems(&ctx.interface.packages(), &overrides).into_result()?;
     let after = if overrides.messages.is_empty() {
         config.delete(&document).await?;
@@ -510,7 +613,7 @@ async fn update_overrides(
 /// schemas, and a schema holding the store back would keep both alive after the application.
 #[derive(Debug, Clone, Default)]
 pub struct OverridesSchema {
-    packages: Arc<Mutex<Vec<(String, Checked)>>>,
+    packages: Arc<Mutex<PackageState>>,
 }
 
 impl OverridesSchema {
@@ -554,6 +657,7 @@ impl ConfigSchema for OverridesSchema {
                     .packages
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
+                    .catalogues
                     .clone();
                 problems(&packages, &overrides)
             }

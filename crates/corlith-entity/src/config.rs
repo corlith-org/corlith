@@ -95,13 +95,18 @@ pub(crate) async fn remove_moved(tx: &mut Tx, name: &str) -> Result<bool> {
 /// Remove one document and, in the same transaction, its configuration-translation overlays in
 /// every language: an overlay never outlives its original to attach to a successor of the same
 /// name (seventeenth review H7).
-pub(crate) async fn remove(tx: &mut Tx, name: &str) -> Result<bool> {
-    let removed = tx.execute(&delete_statement(name)).await? > 0;
+/// Returns the documents removed (`name`, if it existed, and its overlays).
+pub(crate) async fn remove(tx: &mut Tx, name: &str) -> Result<Vec<String>> {
+    let mut removed = Vec::new();
+    if tx.execute(&delete_statement(name)).await? > 0 {
+        removed.push(name.to_owned());
+    }
     let overlays: Vec<(String,)> = tx
         .fetch_all(&overlay_names_statement(tx.backend())?)
         .await?;
     for overlay in overlays_of(name, overlays) {
         tx.execute(&delete_statement(&overlay)).await?;
+        removed.push(overlay);
     }
     Ok(removed)
 }
@@ -296,6 +301,8 @@ struct Shared {
     hooks: OnceLock<Arc<HookBus>>,
     /// Name prefixes of documents holding secrets (see [`ConfigStore::mark_secret`]).
     secrets: RwLock<Vec<String>>,
+    /// What each written document names, recorded with the write ([`ConfigStore::watch`]).
+    watch: crate::watch::Watch,
 }
 
 /// Configuration documents keyed by dotted names (see [`validate_config_name`]).
@@ -340,6 +347,13 @@ impl ConfigStore {
             .unwrap_or_else(PoisonError::into_inner);
         schemas.retain(|existing| existing.prefix() != schema.prefix());
         schemas.push(schema);
+    }
+
+    /// Record what every document names with each write of it from now on, for every clone of
+    /// this store ([`crate::watch`]): set, import, rename and removal alike, in the writing
+    /// transaction. The first attachment wins.
+    pub fn watch(&self, reader: Arc<dyn crate::watch::NamedValues>) {
+        self.shared.watch.attach(reader);
     }
 
     /// Mark every document whose name starts with `prefix` as a secret (for every clone of
@@ -440,10 +454,22 @@ impl ConfigStore {
 
     pub async fn set(&self, name: &str, data: &Value) -> Result<()> {
         validate_config_name(name)?;
-        self.db
-            .execute(&upsert_statement(name, data)?)
+        let named = self.shared.watch.named(Some(data));
+        let mut tx = self.db.begin_write().await?;
+        tx.execute(&upsert_statement(name, data)?).await?;
+        self.shared
+            .watch
+            .record(&mut tx, &crate::watch::config_holder(name), &named)
+            .await?;
+        tx.commit().await
+    }
+
+    /// Record in `tx` that `name` (removed, or moved away) names nothing now.
+    async fn unrecord(&self, tx: &mut Tx, name: &str) -> Result<()> {
+        self.shared
+            .watch
+            .record(tx, &crate::watch::config_holder(name), &[])
             .await
-            .map(drop)
     }
 
     /// Remove a document; `false` if it did not exist. Its configuration-translation overlays
@@ -456,14 +482,17 @@ impl ConfigStore {
                     .current(),
             ));
         }
-        let removed = self.db.execute(&delete_statement(name)).await? > 0;
-        let overlays: Vec<(String,)> = self
-            .db
+        let mut tx = self.db.begin_write().await?;
+        let removed = tx.execute(&delete_statement(name)).await? > 0;
+        self.unrecord(&mut tx, name).await?;
+        let overlays: Vec<(String,)> = tx
             .fetch_all(&overlay_names_statement(self.db.backend())?)
             .await?;
         for overlay in overlays_of(name, overlays) {
-            self.db.execute(&delete_statement(&overlay)).await?;
+            tx.execute(&delete_statement(&overlay)).await?;
+            self.unrecord(&mut tx, &overlay).await?;
         }
+        tx.commit().await?;
         Ok(removed)
     }
 
@@ -488,7 +517,10 @@ impl ConfigStore {
                 self.set(&renamed, &new_data).await?;
                 if renamed != name {
                     // Moved, not deleted: its overlays are carried below.
-                    self.db.execute(&delete_statement(&name)).await?;
+                    let mut tx = self.db.begin_write().await?;
+                    tx.execute(&delete_statement(&name)).await?;
+                    self.unrecord(&mut tx, &name).await?;
+                    tx.commit().await?;
                 }
                 written.push(renamed.clone());
                 rewritten.insert(
@@ -584,15 +616,27 @@ impl ConfigStore {
         dir: &Path,
     ) -> Result<(ImportSummary, ImportEvents)> {
         let plan = self.plan(dir).await?;
+        let named: BTreeMap<&String, Vec<uuid::Uuid>> = plan
+            .incoming
+            .iter()
+            .map(|(name, data)| (name, self.shared.watch.named(Some(data))))
+            .collect();
         let mut tx = self.db.begin_write().await?;
         crate::subtype::apply_import(&mut tx, &plan).await?;
         for name in plan.summary.created.iter().chain(&plan.summary.updated) {
             if let Some(data) = plan.incoming.get(name) {
                 write(&mut tx, name, data).await?;
+                let named = named.get(name).map_or(&[][..], Vec::as_slice);
+                self.shared
+                    .watch
+                    .record(&mut tx, &crate::watch::config_holder(name), named)
+                    .await?;
             }
         }
         for name in &plan.summary.deleted {
-            remove(&mut tx, name).await?;
+            for removed in remove(&mut tx, name).await? {
+                self.unrecord(&mut tx, &removed).await?;
+            }
         }
         tx.commit().await?;
         let summary = plan.summary.clone();

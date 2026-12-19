@@ -782,7 +782,7 @@ fn failed(what: &str, error: &Error) -> Outcome {
     tracing::warn!(%error, "a scheduled change failed: {what}");
     Outcome::Failed(
         what.to_owned(),
-        Some(crate::governance::failure_detail(SCHEDULE_SKIP, error)),
+        crate::governance::failure_detail(SCHEDULE_SKIP, error),
     )
 }
 
@@ -1006,7 +1006,11 @@ async fn finish(
         }),
     )
     .await?;
-    if let Outcome::Failed(_, Some(detail)) = outcome {
+    if let Outcome::Failed(_, Some(detail)) = outcome
+        && ctx
+            .governance
+            .admit_failure_detail(&Actor::unattended(schedule.scheduled_by))
+    {
         record(
             ctx,
             &Actor::unattended(schedule.scheduled_by).via(Source::System),

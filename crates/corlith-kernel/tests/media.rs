@@ -1104,7 +1104,12 @@ async fn image_renditions_are_generated_by_jobs(db: Db) {
             .is_err()
     );
     // Unreferenced files wait out their grace period before collection.
-    assert_eq!(ctx.media.collect_garbage().await.expect("collected"), 0);
+    assert_eq!(
+        corlith_kernel::file_uses::collect(ctx)
+            .await
+            .expect("collected"),
+        0
+    );
 }
 
 /// Thirtieth review W8: what names a file without using it (the theme's logo, cached with the
@@ -1153,7 +1158,12 @@ async fn collected_files_invalidate_what_names_them(db: Db) {
     };
     assert_eq!(read().await, Some(true));
     assert_eq!(read().await, Some(true));
-    assert_eq!(ctx.media.collect_garbage().await.expect("collected"), 1);
+    assert_eq!(
+        corlith_kernel::file_uses::collect(ctx)
+            .await
+            .expect("collected"),
+        1
+    );
     assert_eq!(
         read().await,
         Some(false),

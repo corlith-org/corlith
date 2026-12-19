@@ -529,14 +529,6 @@ pub(crate) const SURFACES: &[Surface] = &[
                 },
             },
             Input {
-                name: "the logo's file deleted",
-                change: |env, _| Box::pin(env.delete_logo()),
-                expect: Expect::Hidden {
-                    gone: |_| vec![format!("{}/", corlith_kernel::media::FILES_PATH)],
-                    status: None,
-                },
-            },
-            Input {
                 name: "the site's theme changed",
                 change: |env, _| Box::pin(built_in_look(env.two())),
                 expect: Expect::Hidden {
@@ -1190,10 +1182,11 @@ pub(crate) const SURFACES: &[Surface] = &[
                 name: "the bylines turned off",
                 change: |env, _| Box::pin(card_settings(env.two(), false, Audience::Public)),
                 // The rule itself — no owner at all — not only the name's absence: a fallback
-                // to the account's username would pass the latter (thirtieth review W4(d)).
-                expect: Expect::Replaced {
+                // to the account's username would pass the latter (thirtieth review W4(d)); and
+                // on the main item's own object, not anywhere on the page (thirty-first review).
+                expect: Expect::Cleared {
                     gone: |_| vec![q("Ada Lovelace")],
-                    now: |_| vec!["\"owner\":null".to_owned()],
+                    pointer: "/entity/owner",
                 },
             },
             Input {

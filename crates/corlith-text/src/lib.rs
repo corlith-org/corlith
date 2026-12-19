@@ -115,7 +115,7 @@ pub mod sanitise;
 mod url;
 
 pub use error::TextError;
-pub use extract::TocEntry;
+pub use extract::{TocEntry, urls_in};
 pub use filters::{Filter, FilterConfig, FilterContext, FilterRegistry, RawHtml};
 pub use format::{CompiledFormat, RENDERER_REVISION, TextFormat};
 pub use limits::Limits;

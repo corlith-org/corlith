@@ -131,6 +131,12 @@ impl SafeHtml {
         Ok(out.trim().to_owned())
     }
 
+    /// Every URL the markup loads or links to, in document order: `href`, `src`, `poster`,
+    /// `cite` and each `srcset` candidate's URL, as written (see [`urls_in`]).
+    pub fn urls(&self) -> Result<Vec<String>, TextError> {
+        Ok(urls_of(&parse(self)?))
+    }
+
     /// The headings, in document order.
     pub fn toc(&self) -> Result<Vec<TocEntry>, TextError> {
         let tree = parse(self)?;
@@ -156,6 +162,44 @@ impl SafeHtml {
         }
         Ok(entries)
     }
+}
+
+/// The attributes whose value is one URL.
+const URL_ATTRIBUTES: &[&str] = &["href", "src", "poster", "cite", "action", "data"];
+
+fn urls_of(tree: &Tree) -> Vec<String> {
+    let mut urls = Vec::new();
+    for id in tree.descendants() {
+        if !matches!(tree.node(id).kind, NodeKind::Element { .. }) {
+            continue;
+        }
+        for attribute in tree.attrs(id) {
+            let name = &*attribute.name.local;
+            if URL_ATTRIBUTES.contains(&name) {
+                urls.push(attribute.value.trim().to_owned());
+            } else if name == "srcset" {
+                // `url [descriptor], url [descriptor], …`: the URL is each candidate's first
+                // word.
+                urls.extend(
+                    attribute
+                        .value
+                        .split(',')
+                        .filter_map(|candidate| candidate.split_whitespace().next())
+                        .map(str::to_owned),
+                );
+            }
+        }
+    }
+    urls.retain(|url| !url.is_empty());
+    urls
+}
+
+/// Every URL markup that was **not** sanitised loads or links to (see [`SafeHtml::urls`]),
+/// parsed with the same WHATWG parser and limits as rendering: for reading what stored text
+/// names (a file it shows, a page it links to), never for showing it. Markup that does not
+/// parse within the limits names nothing that could be shown either, and is an error.
+pub fn urls_in(markup: &str) -> Result<Vec<String>, TextError> {
+    Ok(urls_of(&dom::parse(markup, &Limits::CEILING)?))
 }
 
 /// `html` cut after `max_chars` characters of text (see `CompiledFormat::summary`), or
@@ -245,6 +289,23 @@ mod tests {
             "Title\nOne two three\nfour\na\nb\nx\n  y\ntail & end"
         );
         assert_eq!(SafeHtml::default().plain_text().expect("ok"), "");
+    }
+
+    #[test]
+    fn urls_are_read_from_every_loading_or_linking_attribute() {
+        let html = rich(
+            "<p><a href=\"/files/a\">a</a><img src=\"/files/b\" srcset=\"/files/c 2x, /files/d 300w\" alt=\"\"></p>",
+        );
+        assert_eq!(
+            html.urls().expect("ok"),
+            ["/files/a", "/files/b", "/files/c", "/files/d"]
+        );
+        assert_eq!(
+            urls_in("<video poster=' /files/e '></video><blockquote cite=/q>x</blockquote>")
+                .expect("ok"),
+            ["/files/e", "/q"]
+        );
+        assert!(urls_in("plain words, no markup").expect("ok").is_empty());
     }
 
     #[test]

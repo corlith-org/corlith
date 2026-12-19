@@ -4,9 +4,13 @@
 //! | Hook | What it does |
 //! |---|---|
 //! | `entity.validate` | claims the referenced temporary files (those of `file`/`image` fields and those held inside structured values, such as a composition's image and file parts) for the save (not for a draft, `"draft": true`, which saves nothing; their garbage-collection grace period restarts, so collection cannot delete them before `entity.saved` records the references); every referenced file exists; a file not already referenced by this entity must be one the *writer* may use ([`Writer`]), so nobody can attach — and so publish — someone else's upload; type, size and dimensions are within the field's settings |
-//! | `entity.saved` | records which fields reference which files ([`FileStore::sync_references`]): referenced files become permanent, files that lost their last reference temporary |
+//! | `entity.saved` | records every file the entity names ([`FileStore::sync_entity`]): the fields showing one, the files its values name by id or address ([`NamedBy`]: formatted text, links), and what the saved revision names (kept while the entity exists, so it can be restored); named files become permanent, files that lost their last reference temporary |
 //! | `entity.pending_saved` | the same, for an entity with a pending version: the files of its row and of its pending version (`entity.saved` leaves such an entity to it) |
-//! | `entity.deleted` | removes the entity's references the same way |
+//! | `entity.deleted` | removes the entity's references, its revisions' included ([`FileStore::forget_entity`]) |
+//!
+//! Files a value names by id or address are claimed with the save (so collection cannot
+//! delete them before they are recorded) but not checked: naming a file shows nothing that
+//! the file's own address does not, and grants no access to it.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -19,7 +23,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::field::{FileField, FileFieldSettings};
-use crate::files::{FileRecord, FileStatus, FileStore};
+use crate::files::{EntityFiles, FileRecord, FileStatus, FileStore};
 
 /// The provider name the handlers register under.
 pub const PROVIDER: &str = crate::PROVIDER;
@@ -51,6 +55,20 @@ pub enum Writer {
 
 /// Who writes the entity being validated, asked by the `entity.validate` handler.
 pub type WriterOf = Arc<dyn Fn() -> Writer + Send + Sync>;
+
+/// The files an entity's values (its `fields` object) name by id or address
+/// ([`crate::named`]), asked by the `entity.validate` and `entity.saved` handlers.
+pub type NamedBy = Arc<dyn Fn(&Value) -> Vec<Uuid> + Send + Sync>;
+
+/// [`NamedBy`] without a reader of markup: ids and addresses under `/files` only (an
+/// embedding without text formats).
+pub fn named_without_markup() -> NamedBy {
+    Arc::new(|fields: &Value| {
+        crate::named::named_files(fields, "/files", &|_| Vec::new())
+            .into_iter()
+            .collect()
+    })
+}
 
 /// The items of a field value (one value or a list).
 fn items(value: &Value) -> Vec<&Value> {
@@ -185,6 +203,7 @@ async fn validate(
     files: &FileStore,
     subtypes: &SubtypeStore,
     writer: Writer,
+    named: &NamedBy,
     payload: &Value,
 ) -> Result<Value> {
     let Some(subtype) = subtype_of(subtypes, payload).await? else {
@@ -192,6 +211,12 @@ async fn validate(
     };
     let types = subtypes.field_types();
     let wanted = references(&subtype, types, payload);
+    let draft = payload["draft"] == Value::Bool(true);
+    if !draft {
+        // Files named by id or address are claimed too: collection cannot delete one before
+        // the save records it. They are not checked (see the module documentation).
+        files.claim_for_save(&named(&payload["fields"])).await?;
+    }
     if wanted.is_empty() {
         return Ok(json!({}));
     }
@@ -207,7 +232,7 @@ async fn validate(
     // Claim first, then look: garbage collection cannot delete a claimed file before the
     // save records its reference, and a file it deleted just before is reported missing. A
     // draft (an unsaved edit, checked like a save) records nothing, so it claims nothing.
-    if payload["draft"] != Value::Bool(true) {
+    if !draft {
         files.claim_for_save(&ids).await?;
     }
     let found: BTreeMap<Uuid, FileRecord> = files
@@ -248,7 +273,12 @@ async fn validate(
 /// review names is in use from that save until the version is promoted, replaced or gone
 /// (sixteenth review G3). A row save of an entity with a pending version is followed by that
 /// notification, which records both, so `entity.saved` leaves it alone.
-async fn saved(files: &FileStore, subtypes: &SubtypeStore, payload: &Value) -> Result<()> {
+async fn saved(
+    files: &FileStore,
+    subtypes: &SubtypeStore,
+    named: &NamedBy,
+    payload: &Value,
+) -> Result<()> {
     let (Some(entity_type), Some(id)) = (machine(&payload["entity_type"]), uuid(&payload["id"]))
     else {
         return Ok(());
@@ -265,14 +295,28 @@ async fn saved(files: &FileStore, subtypes: &SubtypeStore, payload: &Value) -> R
         .into_iter()
         .map(|reference| (reference.field, reference.id))
         .collect();
+    let mut by_value = named(&payload["fields"]);
     if let Some(pending) = pending {
         uses.extend(
             references(&subtype, types, pending)
                 .into_iter()
                 .map(|reference| (reference.field, reference.id)),
         );
+        by_value.extend(named(&pending["fields"]));
     }
-    files.sync_references(&entity_type, id, &uses).await
+    // What an earlier save named and this one does not stays named by that save's revision,
+    // while the entity exists: restoring the revision must find its files (thirty-first review
+    // X3; `FileStore::sync_entity`).
+    files
+        .sync_entity(
+            &entity_type,
+            id,
+            &EntityFiles {
+                fields: uses,
+                named: by_value,
+            },
+        )
+        .await
 }
 
 async fn deleted(files: &FileStore, payload: &Value) -> Result<()> {
@@ -280,7 +324,7 @@ async fn deleted(files: &FileStore, payload: &Value) -> Result<()> {
     else {
         return Ok(());
     };
-    files.sync_references(&entity_type, id, &[]).await
+    files.forget_entity(&entity_type, id).await
 }
 
 /// The handlers, by hook name. Register each under [`PROVIDER`] with the default priority.
@@ -288,19 +332,20 @@ pub fn hook_handlers(
     files: &FileStore,
     subtypes: &SubtypeStore,
     writer: WriterOf,
+    named: NamedBy,
 ) -> Vec<(&'static str, Arc<dyn HookHandler>)> {
-    let (f1, b1) = (files.clone(), subtypes.clone());
+    let (f1, b1, n1) = (files.clone(), subtypes.clone(), Arc::clone(&named));
     let validate = handler_fn(move |payload: Value| {
-        let (files, subtypes) = (f1.clone(), b1.clone());
+        let (files, subtypes, named) = (f1.clone(), b1.clone(), Arc::clone(&n1));
         // Asked in the saving task, where the writer is known.
         let writer = writer();
-        async move { validate(&files, &subtypes, writer, &payload).await }
+        async move { validate(&files, &subtypes, writer, &named, &payload).await }
     });
     let (f2, b2) = (files.clone(), subtypes.clone());
     let saved = handler_fn(move |payload: Value| {
-        let (files, subtypes) = (f2.clone(), b2.clone());
+        let (files, subtypes, named) = (f2.clone(), b2.clone(), Arc::clone(&named));
         async move {
-            saved(&files, &subtypes, &payload).await?;
+            saved(&files, &subtypes, &named, &payload).await?;
             Ok(Value::Null)
         }
     });
@@ -321,14 +366,28 @@ pub fn hook_handlers(
 }
 
 /// Register [`hook_handlers`] on `bus` for an embedding without principals
-/// ([`Writer::EntityOwner`]). An application with accounts uses [`register_with`].
+/// ([`Writer::EntityOwner`]) or text formats ([`named_without_markup`]). An application
+/// with accounts uses [`register_with`].
 pub fn register(bus: &HookBus, files: &FileStore, subtypes: &SubtypeStore) {
-    register_with(bus, files, subtypes, Arc::new(|| Writer::EntityOwner));
+    register_with(
+        bus,
+        files,
+        subtypes,
+        Arc::new(|| Writer::EntityOwner),
+        named_without_markup(),
+    );
 }
 
-/// Register [`hook_handlers`] on `bus`, asking `writer` who writes each validated save.
-pub fn register_with(bus: &HookBus, files: &FileStore, subtypes: &SubtypeStore, writer: WriterOf) {
-    for (hook, handler) in hook_handlers(files, subtypes, writer) {
+/// Register [`hook_handlers`] on `bus`, asking `writer` who writes each validated save and
+/// `named` what its values name.
+pub fn register_with(
+    bus: &HookBus,
+    files: &FileStore,
+    subtypes: &SubtypeStore,
+    writer: WriterOf,
+    named: NamedBy,
+) {
+    for (hook, handler) in hook_handlers(files, subtypes, writer, named) {
         bus.register(hook, PROVIDER, HookBus::DEFAULT_PRIORITY, handler);
     }
 }

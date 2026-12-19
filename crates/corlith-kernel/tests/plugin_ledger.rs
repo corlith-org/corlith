@@ -300,6 +300,9 @@ fn only_inserts_reach_the_ledger() {
             || code == "Step::CreateTable(PLUGIN_LEDGER),"
             // Named, never written: the guarded handle's and the runtime role's lists.
             || code == "crate::plugins::LEDGER_TABLE,"
+            // Named, never written: the classification of every stored column by whether it
+            // can name a file (`file_uses::PLACES`).
+            || code.starts_with("(\"plugin_ledger\", \"entry\", Place::NotAUse(")
             || code.starts_with("pub const APPEND_ONLY: &[&str] =")
             // The schema's own guards: the triggers that refuse updates and deletes.
             || (code.contains("plugin_ledger")

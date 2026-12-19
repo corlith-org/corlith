@@ -244,6 +244,9 @@ pub async fn save(
         .unwrap_or(i64::MAX);
     let key = subject.key();
     let now = Timestamp::now();
+    // What the copy names (a file uploaded for it) is recorded with it: no file it names is
+    // collected while it is kept (thirty-first review X3).
+    let named = ctx.media.namer().named(&data);
     let mut tx = ctx.db.begin_write().await?;
     let existing: Option<(Uuid,)> = tx
         .fetch_optional(
@@ -334,6 +337,10 @@ pub async fn save(
             id
         }
     };
+    ctx.media
+        .files()
+        .record_held_in(&mut tx, &crate::file_uses::working_copy_holder(id), &named)
+        .await?;
     tx.commit().await?;
     Ok(Saved {
         id,

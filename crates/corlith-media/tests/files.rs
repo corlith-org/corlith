@@ -149,7 +149,8 @@ async fn references_make_files_permanent_and_garbage_is_collected(db: Db) {
     assert_eq!(refs[0].field_name, "photos");
     assert_eq!(refs[0].entity_type, "media");
 
-    // Dropping a photo releases it (temporary again); the others stay permanent.
+    // Dropping a photo: no field shows it any more, and it is kept for the revision that still
+    // names it (it can be restored: thirty-first review X3); the others stay as they were.
     let updated = site
         .entities
         .update(
@@ -168,8 +169,12 @@ async fn references_make_files_permanent_and_garbage_is_collected(db: Db) {
         .expect("saved");
     assert_eq!(
         env.files.get(photo_b.id).await.expect("exists").status,
-        FileStatus::Temporary
+        FileStatus::Permanent
     );
+    let kept = env.files.references(photo_b.id).await.expect("references");
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept[0].field_name, corlith_media::REVISION);
+    assert!(!kept[0].shows());
     assert_eq!(
         env.files.get(photo_a.id).await.expect("exists").status,
         FileStatus::Permanent
@@ -190,10 +195,14 @@ async fn references_make_files_permanent_and_garbage_is_collected(db: Db) {
         .collect_garbage(&env.storages, grace, 100)
         .await
         .expect("collected");
-    assert_eq!(report.files, 2, "photo b and the orphan");
+    assert_eq!(
+        report.files, 1,
+        "the orphan; photo b is kept for its revision"
+    );
     assert_eq!(report.failed_objects, 0);
-    assert_eq!(report.bytes, photo_b.size + orphan.size);
-    for gone in [&photo_b, &orphan] {
+    assert_eq!(report.bytes, orphan.size);
+    assert!(env.files.get(photo_b.id).await.is_ok());
+    for gone in [&orphan] {
         assert!(matches!(
             env.files.get(gone.id).await,
             Err(Error::NotFound(_))
@@ -227,7 +236,7 @@ async fn references_make_files_permanent_and_garbage_is_collected(db: Db) {
         .collect_garbage(&env.storages, grace, 100)
         .await
         .expect("collected");
-    assert_eq!(report.files, 1);
+    assert_eq!(report.files, 2, "the cover, photo a and photo b in all");
     assert_eq!(env.files.usage(owner).await.expect("usage").files, 0);
 }
 
