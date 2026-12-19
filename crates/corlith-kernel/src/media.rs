@@ -1360,11 +1360,19 @@ impl MediaService {
                 "owner": file.owner_id,
                 "named_by": uses_summary(&references),
             }),
-            || async { self.files().delete_unreferenced(file.id, storages).await },
-            |deleted| json!({ "deleted": deleted }),
+            || async { self.files().delete_unused(file.id, storages).await },
+            // What named it as it was deleted, read in the deleting transaction (thirty-fourth
+            // review AA9); the `attempted` record keeps what named it when it was asked for.
+            |deleted| match deleted {
+                Some(deleted) => json!({
+                    "deleted": true,
+                    "named_by": uses_summary(&deleted.named_by),
+                }),
+                None => json!({ "deleted": false }),
+            },
         )
         .await?;
-        if deleted {
+        if deleted.is_some() {
             Ok(file)
         } else {
             Err(Error::not_found("file"))
@@ -1414,6 +1422,7 @@ impl MediaService {
                     "erasure": "requested",
                     "objects": deleted.objects,
                     "objects_pending": deleted.pending,
+                    "named_by": uses_summary(&deleted.named_by),
                 }),
                 None => json!({ "erasure": "not_found" }),
             },
@@ -1467,6 +1476,14 @@ impl MediaService {
             if report.removed + report.failed < GC_BATCH {
                 break;
             }
+        }
+        // What writes that stopped half way left behind (thirty-fourth review AA4).
+        let swept = storages.sweep_abandoned(corlith_media::HOLD_LEASE).await?;
+        if swept > 0 {
+            tracing::info!(
+                swept,
+                "removed temporary files of writes that did not complete"
+            );
         }
         let (_, stuck) = self.files().stuck_removals(REMOVAL_STUCK_AFTER, 0).await?;
         if stuck == 0 {
@@ -1555,7 +1572,7 @@ fn uses_summary(references: &[corlith_media::FileReference]) -> Value {
     for reference in references {
         let kind = match reference.field_name.as_str() {
             corlith_media::NAMED => "named",
-            corlith_media::CITED => "cited",
+            corlith_media::CITED | corlith_media::UNDECIDED => "cited",
             corlith_media::REVISION => "revisions",
             corlith_media::DRAFT => "working_copies",
             corlith_media::KEPT => "holders",

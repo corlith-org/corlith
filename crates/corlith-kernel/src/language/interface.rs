@@ -287,19 +287,44 @@ impl InterfaceService {
 
     /// [`sync_packages`](Self::sync_packages) for a request (thirty-third review Z13): the
     /// sync runs in a task of its own, and the request waits for it at most [`REQUEST_WAIT`],
-    /// then goes on with the catalogues already stored while the load finishes (within
-    /// [`LOAD_TIMEOUT`]). One slow load no longer holds the request that started it.
-    pub async fn sync_packages_for_request(&self, plugins: Arc<dyn PackageSource>) {
-        if self.known().as_deref() == Some(plugins.running_identities().as_str()) {
-            return;
+    /// then goes on while the load finishes (within [`LOAD_TIMEOUT`]). One slow load no longer
+    /// holds the request that started it. Whether the stored catalogues are then the running
+    /// packages' (`false`: the request uses the core wording only, never a removed package's,
+    /// and checks nothing against them: thirty-fourth review AA11; see
+    /// [`packages_for_request`](Self::packages_for_request)).
+    pub async fn sync_packages_for_request(&self, plugins: Arc<dyn PackageSource>) -> bool {
+        let running = plugins.running_identities();
+        if self.known().as_deref() == Some(running.as_str()) {
+            return true;
         }
         let this = self.clone();
         let sync = tokio::spawn(async move { this.sync_packages(plugins.as_ref()).await });
         if tokio::time::timeout(REQUEST_WAIT, sync).await.is_err() {
             tracing::debug!(
-                "the packages' catalogues are still loading; this request uses the stored ones"
+                "the packages' catalogues are still loading; this request uses the core wording"
             );
         }
+        self.current(&running)
+    }
+
+    /// Whether the stored catalogues were read from `running`, or were never read from any
+    /// running packages (none yet, or set directly): either way they hold no removed package's
+    /// wording.
+    fn current(&self, running: &str) -> bool {
+        self.known().is_none_or(|known| known == running)
+    }
+
+    /// The packages' catalogues a request may use: the stored ones when they are the running
+    /// packages' (`current`, from [`sync_packages_for_request`](Self::sync_packages_for_request)),
+    /// none otherwise (thirty-fourth review AA11).
+    pub fn packages_for_request(&self, current: bool) -> Vec<(String, Checked)> {
+        if current { self.packages() } else { Vec::new() }
+    }
+
+    /// The stored catalogues if they are those of the packages `plugins` runs now, none
+    /// otherwise (for a page listing the packages' wording after the request's sync).
+    pub fn packages_running(&self, plugins: &dyn PackageSource) -> Vec<(String, Checked)> {
+        self.packages_for_request(self.current(&plugins.running_identities()))
     }
 
     /// The packages' checked catalogues, `(language, catalogue)`.
@@ -346,13 +371,34 @@ impl InterfaceService {
 
     /// `code`'s interface (written right to left when `rtl`).
     pub async fn built(&self, code: &str, rtl: bool) -> Result<Arc<Built>> {
+        self.build(code, rtl, self.packages()).await
+    }
+
+    /// `code`'s interface for a request: with the packages' wording only when the stored
+    /// catalogues are the running packages' (`current`), the core wording otherwise
+    /// (thirty-fourth review AA11).
+    pub async fn built_for_request(
+        &self,
+        code: &str,
+        rtl: bool,
+        current: bool,
+    ) -> Result<Arc<Built>> {
+        self.build(code, rtl, self.packages_for_request(current))
+            .await
+    }
+
+    async fn build(
+        &self,
+        code: &str,
+        rtl: bool,
+        packages: Vec<(String, Checked)>,
+    ) -> Result<Arc<Built>> {
         let own = self.overrides(code).await?;
         let english = if code == corlith_i18n::ENGLISH {
             Overrides::default()
         } else {
             self.overrides(corlith_i18n::ENGLISH).await?
         };
-        let packages = self.packages();
         let fingerprint = {
             let mut digest = Sha256::new();
             digest.update(serde_json::to_vec(&(&own, &english, rtl)).unwrap_or_default());
@@ -426,13 +472,22 @@ pub async fn within<F: std::future::Future>(
     language: super::RequestLanguage,
     work: F,
 ) -> F::Output {
-    ctx.interface
+    let current = ctx
+        .interface
         .sync_packages_for_request(Arc::clone(&ctx.plugins) as Arc<dyn PackageSource>)
         .await;
-    let messages = ctx
+    let rtl = language.direction == super::Direction::Rtl;
+    let messages = match ctx
         .interface
-        .messages(&language.code, language.direction == super::Direction::Rtl)
-        .await;
+        .built_for_request(&language.code, rtl, current)
+        .await
+    {
+        Ok(built) => built.messages.clone(),
+        Err(error) => {
+            tracing::warn!(%error, "could not build the interface's messages; using English");
+            corlith_i18n::english().clone()
+        }
+    };
     corlith_i18n::within(messages, super::translation::within(language, work)).await
 }
 
@@ -457,10 +512,15 @@ pub async fn enter(
     // Whether or not a package is installed now: after the last one is removed, its
     // catalogues must go too (thirtieth review; the running versions are compared first, so
     // this reads nothing while they are unchanged).
-    ctx.interface
+    let current = ctx
+        .interface
         .sync_packages_for_request(Arc::clone(&ctx.plugins) as Arc<dyn PackageSource>)
         .await;
-    let messages = match ctx.interface.built(&language.code, rtl).await {
+    let messages = match ctx
+        .interface
+        .built_for_request(&language.code, rtl, current)
+        .await
+    {
         Ok(built) => {
             let scope = if admin { Scope::Admin } else { Scope::Public };
             let (catalogue, json) = built.catalogue(scope);
@@ -509,12 +569,17 @@ async fn catalogue(
     };
     // As every page does: never an old package's wording at its old address, `immutable`
     // (thirty-first review X2).
-    ctx.interface
+    let current = ctx
+        .interface
         .sync_packages_for_request(Arc::clone(&ctx.plugins) as Arc<dyn PackageSource>)
         .await;
     let built = match ctx
         .interface
-        .built(&language.code, language.direction == super::Direction::Rtl)
+        .built_for_request(
+            &language.code,
+            language.direction == super::Direction::Rtl,
+            current,
+        )
         .await
     {
         Ok(built) => built,
@@ -638,11 +703,13 @@ async fn update_overrides(
     };
     change(&mut overrides);
     // Checked against the packages running now (this process may not have read them since
-    // another instance changed them).
-    ctx.interface
+    // another instance changed them); while their catalogues are still loading, against the
+    // core wording only — never a removed package's (thirty-fourth review AA11).
+    let current = ctx
+        .interface
         .sync_packages_for_request(Arc::clone(&ctx.plugins) as Arc<dyn PackageSource>)
         .await;
-    problems(&ctx.interface.packages(), &overrides).into_result()?;
+    problems(&ctx.interface.packages_for_request(current), &overrides).into_result()?;
     let after = if overrides.messages.is_empty() {
         config.delete(&document).await?;
         Value::Null

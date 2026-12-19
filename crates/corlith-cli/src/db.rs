@@ -231,7 +231,8 @@ async fn record_file_uses(
         )));
     }
     if as_this_version {
-        let lowered = corlith_kernel::file_uses::mark_recorded_for_this_code(ctx).await?;
+        let lowered =
+            corlith_kernel::file_uses::mark_recorded_for_this_code(ctx, &Actor::operator()).await?;
         if let Some(previous) = lowered {
             io.line(format!(
                 "The record was marked by newer code (version {previous}); it is now marked for \

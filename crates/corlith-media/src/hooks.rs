@@ -32,8 +32,10 @@ pub const PROVIDER: &str = crate::PROVIDER;
 
 /// The most candidate file ids one save's values may name for what they newly name to count as
 /// in use (thirty-third review Z4). A save naming more is never refused for it: every
-/// candidate is still recorded (a slice at a time), but what it newly names is kept only
-/// (`~cited`), so such a value can neither fail its save nor pin files by volume.
+/// candidate is still recorded (a slice at a time), but what it newly names is kept only and
+/// left undecided (`~undecided`, decided by the next save that can be read in full: thirty-fourth
+/// review AA8), so such a value can neither fail its save nor pin files by volume, nor fix a
+/// name as kept only for good.
 pub const MAX_PINNING_CANDIDATES: usize = 10_000;
 
 /// Who writes the entity being validated, as far as files are concerned (tenth review A2).
@@ -358,13 +360,14 @@ impl Recorder {
             );
         }
         let may_attach =
-            move |file_owner: Option<Uuid>| pins && may_newly_reference(writer, file_owner, owner);
+            move |file_owner: Option<Uuid>| may_newly_reference(writer, file_owner, owner);
         self.files
             .record_entity_in(
                 tx,
                 entity.entity_type.as_str(),
                 entity.id,
                 &EntityFiles { fields, named },
+                pins,
                 &may_attach,
                 Some((written.revision_id, &in_revision)),
             )

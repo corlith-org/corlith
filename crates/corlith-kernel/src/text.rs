@@ -1033,6 +1033,16 @@ impl TextService {
 pub(crate) struct FormatsNow(Arc<RwLock<Arc<Table>>>);
 
 impl FormatsNow {
+    /// The version of the formats as compiled now (the digest of their documents): it changes
+    /// whenever a format does.
+    pub(crate) fn version(&self) -> String {
+        self.0
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .digest
+            .clone()
+    }
+
     /// Format `name`, compiled, if this process knows it.
     pub(crate) fn get(&self, name: &str) -> Option<Arc<CompiledFormat>> {
         self.0

@@ -160,4 +160,33 @@ impl Storage for LocalStorage {
             Err(error) => Err(io(error)),
         }
     }
+
+    /// The temporary files of writes that stopped before their rename (a crash, a killed
+    /// process): `<root>/.tmp/*.part` not written to for `older_than`. A write still running
+    /// keeps writing to its file, and one stalled for longer than that has lost its hold anyway.
+    async fn sweep_abandoned(&self, older_than: std::time::Duration) -> Result<u64> {
+        let Some(before) = std::time::SystemTime::now().checked_sub(older_than) else {
+            return Ok(0);
+        };
+        let mut entries = fs::read_dir(self.root.join(TEMP_DIR)).await.map_err(io)?;
+        let mut swept = 0;
+        while let Some(entry) = entries.next_entry().await.map_err(io)? {
+            let path = entry.path();
+            if path.extension().is_none_or(|extension| extension != "part") {
+                continue;
+            }
+            let Ok(meta) = entry.metadata().await else {
+                continue;
+            };
+            if !meta.is_file() || meta.modified().map_or(true, |at| at >= before) {
+                continue;
+            }
+            match fs::remove_file(&path).await {
+                Ok(()) => swept += 1,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(io(error)),
+            }
+        }
+        Ok(swept)
+    }
 }

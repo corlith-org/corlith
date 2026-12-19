@@ -67,6 +67,14 @@ pub trait Storage: Send + Sync + Debug {
     async fn exists(&self, key: &StorageKey) -> Result<bool> {
         Ok(self.metadata(key).await?.is_some())
     }
+
+    /// Remove what writes that stopped half way left behind and nothing names (thirty-fourth
+    /// review AA4) — temporary files untouched for `older_than` — and say how many. Nothing by
+    /// default: an S3 multipart upload a crash left incomplete is aborted by the bucket's
+    /// lifecycle rule (see the self-hosting guide), as the object store client cannot list them.
+    async fn sweep_abandoned(&self, _older_than: std::time::Duration) -> Result<u64> {
+        Ok(0)
+    }
 }
 
 /// Named storage backends (`local`, `s3`, …); a file record names the backend holding it.
@@ -89,6 +97,15 @@ impl StorageRegistry {
             )));
         }
         Ok(self)
+    }
+
+    /// [`Storage::sweep_abandoned`] on every backend: how many were removed in all.
+    pub async fn sweep_abandoned(&self, older_than: std::time::Duration) -> Result<u64> {
+        let mut swept = 0;
+        for storage in self.backends.values() {
+            swept += storage.sweep_abandoned(older_than).await?;
+        }
+        Ok(swept)
     }
 
     pub fn get(&self, name: &str) -> Result<&Arc<dyn Storage>> {

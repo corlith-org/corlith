@@ -91,7 +91,8 @@ const QUOTA: Table = Table::new("file_quota")
 
 /// Stored objects to remove (thirty-third review Z2): written in the transaction that deletes
 /// a file's row — one per object, its original and every rendition, on whichever backend holds
-/// it — and by a rendition about to be written (`render`, held back until `next_attempt_at`).
+/// it — and before any object is written (a hold: `holder` and `held_until`, from `0003_holds`;
+/// earlier versions wrote a rendition's as `render`, held back until `next_attempt_at`).
 /// A removal job deletes each object and marks it `removed_at` only once the store confirms it
 /// is gone; a file's records go once every one of them is marked (after an erasure's
 /// completion is audited). No foreign key: the file's row is gone first.
@@ -154,6 +155,23 @@ pub const SCHEMA: &[Migration] = &[
             )),
         ],
     ),
+    // Thirty-fourth review AA1, AA2, AA7: the one hold on a stored object being written or
+    // removed — the holder's token and the end of its lease. A deletion's record never
+    // replaces them; a removal waits for them.
+    Migration::new(
+        PROVIDER,
+        "0003_holds",
+        &[
+            Step::AddColumn {
+                table: "file_removals",
+                column: Column::new("holder", Type::Uuid).nullable(),
+            },
+            Step::AddColumn {
+                table: "file_removals",
+                column: Column::new("held_until", Type::Timestamp).nullable(),
+            },
+        ],
+    ),
 ];
 
 #[cfg(test)]
@@ -167,7 +185,7 @@ mod tests {
     fn the_schema_is_valid_on_every_dialect() {
         for dialect in [Dialect::Postgres, Dialect::MySql, Dialect::Sqlite] {
             let statements = render(SCHEMA, dialect).expect("the schema is valid");
-            assert_eq!(statements.len(), 11, "{dialect:?}");
+            assert_eq!(statements.len(), 13, "{dialect:?}");
         }
     }
 }

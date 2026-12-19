@@ -150,3 +150,88 @@ async fn z13_a_request_waits_a_bounded_time_for_the_catalogue_load_it_started(db
     .await
     .expect("the load finished on its own");
 }
+
+/// Packages whose running versions change, and whose catalogues then load slowly.
+struct Changing {
+    identities: std::sync::Mutex<String>,
+    catalogues: Vec<(String, String, String)>,
+    release: Arc<Notify>,
+    slow: std::sync::atomic::AtomicBool,
+}
+
+#[async_trait::async_trait]
+impl PackageSource for Changing {
+    fn running_identities(&self) -> String {
+        self.identities.lock().expect("lock").clone()
+    }
+
+    async fn catalogues(&self) -> Vec<(String, String, String)> {
+        if self.slow.load(std::sync::atomic::Ordering::SeqCst) {
+            self.release.notified().await;
+            return Vec::new();
+        }
+        self.catalogues.clone()
+    }
+}
+
+/// Thirty-fourth review AA11 (exploit): a package is removed and the next load of the running
+/// packages' catalogues is slow. Before, after the one-second wait the request went on with the
+/// stored catalogues — the removed package's wording — and overrides were checked against
+/// them. Now the request uses the core wording only, and an override of the removed package's
+/// message is refused.
+#[corlith_db::test]
+async fn aa11_a_removed_packages_wording_is_never_used_while_the_load_runs(db: Db) {
+    let app = AppBuilder::testing(db).build().await.expect("builds");
+    let interface = app.context().interface.clone();
+    let source = Arc::new(Changing {
+        identities: std::sync::Mutex::new("acme@1".to_owned()),
+        catalogues: vec![(
+            "acme".to_owned(),
+            "en".to_owned(),
+            "pkg-acme-hello = Hello from Acme\n".to_owned(),
+        )],
+        release: Arc::new(Notify::new()),
+        slow: std::sync::atomic::AtomicBool::new(false),
+    });
+    let current = interface
+        .sync_packages_for_request(Arc::clone(&source) as Arc<dyn PackageSource>)
+        .await;
+    assert!(current, "the catalogues loaded");
+    let built = interface
+        .built_for_request("en", false, current)
+        .await
+        .expect("built");
+    assert!(
+        built.messages.has("pkg-acme-hello"),
+        "the package's wording is used"
+    );
+    // The package is removed; the next load hangs.
+    *source.identities.lock().expect("lock") = String::new();
+    source.slow.store(true, std::sync::atomic::Ordering::SeqCst);
+    let current = interface
+        .sync_packages_for_request(Arc::clone(&source) as Arc<dyn PackageSource>)
+        .await;
+    assert!(!current, "still loading");
+    let built = interface
+        .built_for_request("en", false, current)
+        .await
+        .expect("built");
+    assert!(
+        !built.messages.has("pkg-acme-hello"),
+        "a removed package's wording is not shown"
+    );
+    let overrides = corlith_kernel::language::interface::Overrides {
+        messages: [("pkg-acme-hello".to_owned(), "Hi".to_owned())]
+            .into_iter()
+            .collect(),
+    };
+    assert!(
+        !corlith_kernel::language::interface::problems(
+            &interface.packages_for_request(current),
+            &overrides
+        )
+        .is_empty(),
+        "an override of a removed package's message is not accepted"
+    );
+    source.release.notify_one();
+}

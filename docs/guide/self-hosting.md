@@ -395,6 +395,24 @@ can erase a file whatever names it. What happens, and what is outside Corlith's 
   and do not serve stale copies past it — `stale-while-revalidate` or `stale-if-error` settings
   of the CDN would); otherwise purge `/files/<id>` and `/files/renditions/*/<id>` there yourself
   after an erasure. Copies a visitor already downloaded are beyond any site's reach.
+- **What "erased" means.** The `erased` record and the "Erased …" message say that the store
+  answered each deletion with success (or that the copy was already missing), and that no
+  upload or rendition of the file was still being written: a copy being written when the
+  erasure was asked for is removed by its writer once it lands, and the erasure is reported
+  complete only after that. A writer paused for over an hour (a suspended machine) loses its
+  hold, and removes its late copy itself when it resumes — possibly after `erased` was
+  recorded. An erasure does **not** reach the copies listed below.
+- **Bucket versioning.** On an S3 bucket with versioning enabled, a deletion only adds a delete
+  marker: the earlier version keeps the bytes. For erasure to remove them, use an unversioned
+  bucket, or add a lifecycle rule that expires non-current versions (and delete markers) after
+  as short a time as an erasure may wait. A bucket with object lock keeps them regardless.
+- **Incomplete uploads.** A large file goes to the bucket as a multipart upload, published only
+  when it completes. Corlith aborts an upload that fails, but one interrupted by a crash leaves
+  its parts, which no key names and Corlith cannot list. Add a lifecycle rule that aborts
+  incomplete multipart uploads after a day (`AbortIncompleteMultipartUpload`; MinIO, Garage and
+  Ceph have equivalents). On the files directory, a write interrupted by a crash leaves a
+  temporary file in `<root>/.tmp`; the `media.remove_objects` job removes those untouched for
+  an hour.
 - **Backups** of the database, the files directory or the bucket still hold the file until they
   expire: keep backups for no longer than an erasure may wait, or remove the file from them.
 - **Identical copies.** An upload of the same bytes by another account is a separate file; the

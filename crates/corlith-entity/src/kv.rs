@@ -195,6 +195,22 @@ impl KvNamespace {
         }
         let entry = bytes(key.len() + size);
         let named = self.store.watch.named(Some(value));
+        // One transaction that only reads and writes the namespace's usage and the entry and
+        // records what it names: run again when it loses a lock conflict (thirty-fourth review
+        // AA5).
+        self.store
+            .db
+            .retry_transient(|| self.set_once(key, value, entry, &named))
+            .await
+    }
+
+    async fn set_once(
+        &self,
+        key: &str,
+        value: &Value,
+        entry: u64,
+        named: &[uuid::Uuid],
+    ) -> Result<()> {
         let mut tx = self.store.db.begin_write().await?;
         let usage = self.lock_usage(&mut tx).await?;
         let previous = self.stored_size(&mut tx, key).await?;
@@ -242,7 +258,7 @@ impl KvNamespace {
         self.save_usage(&mut tx, next).await?;
         self.store
             .watch
-            .record(&mut tx, &self.holder(key), &named)
+            .record(&mut tx, &self.holder(key), named)
             .await?;
         tx.commit().await
     }

@@ -43,8 +43,9 @@ function placeUse(use: MediaUsage, t: Translate): string {
  */
 export default function MediaShow({ file, owner, status, sha256, usage, usage_more, can_delete, can_purge, cache_minutes, same_content }: MediaShowProps) {
   const t = useT();
-  // Places the user may not see are left without the file too: said before deleting it.
-  const unseen = usage.filter((use) => use.kind === "hidden").length;
+  // Places the user may not see are left without the file too: said before deleting it. Those
+  // past the listed ones (`usage_more`) are not described, so they are counted among them.
+  const unseen = usage.filter((use) => use.kind === "hidden").length + usage_more;
   const deleteMessage = unseen === 0 ? t("admin-media-delete-message") : `${t("admin-media-delete-message")} ${t("admin-media-delete-unseen", { count: unseen })}`;
   const dimensions = file.width !== null && file.height !== null ? t("admin-media-dimensions-value", { width: file.width, height: file.height }) : null;
   return (

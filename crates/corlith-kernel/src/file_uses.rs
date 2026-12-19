@@ -68,17 +68,31 @@ const BATCH: u64 = 200;
 /// Reads what a stored value names ([`corlith_media::named_files`]), markup through the text
 /// pipeline.
 ///
-/// The last few readings are remembered for a short while (thirty-third review Z5): a save
+/// Recent readings are remembered for a short while ([`Memo`]; thirty-third review Z5): a save
 /// reads its values when it is validated, before its write transaction, and the recorder reads
-/// the same values again inside it — on SQLite while holding the database's only write lock —
-/// so the formatted text is rendered outside the lock, and only once.
+/// the same values again inside it — on SQLite while holding the database's only write lock.
+/// A reading is keyed by the value's content and the version of the text formats it was read
+/// with (thirty-fourth review AA6), so a format changed meanwhile is read anew. What it
+/// guarantees: the formatted text is rendered outside the lock unless more than
+/// [`RECENT_READINGS`] other values (or more than [`REMEMBERED_NAMES`] names) were read in
+/// between, or the stored value comes back from the database in another form (MySQL normalises
+/// JSON numbers); the recorder then renders it again inside the transaction — the same reading,
+/// only slower.
 #[derive(Debug, Clone)]
 pub struct Namer {
     formats: FormatsNow,
-    recent: Arc<std::sync::Mutex<std::collections::VecDeque<Reading>>>,
+    recent: Arc<std::sync::Mutex<Memo>>,
 }
 
-/// One remembered reading: the digest of the value, when, and what it names.
+/// The readings [`Namer`] remembers, by digest of (formats version, value), oldest first.
+#[derive(Debug, Default)]
+struct Memo {
+    readings: std::collections::VecDeque<Reading>,
+    /// The names all readings hold, to bound the memory they take.
+    names: usize,
+}
+
+/// One remembered reading: the digest of what was read, when, and what it names.
 #[derive(Debug)]
 struct Reading {
     digest: [u8; 32],
@@ -86,10 +100,74 @@ struct Reading {
     named: Vec<Uuid>,
 }
 
-/// How many readings [`Namer`] remembers.
-const RECENT_READINGS: usize = 32;
+/// How many readings [`Namer`] remembers: more than the saves a site validates and records at
+/// once.
+const RECENT_READINGS: usize = 256;
+/// How many names all remembered readings may hold in all (a reading over it is not kept).
+const REMEMBERED_NAMES: usize = 65_536;
 /// How long a reading is remembered.
 const READING_KEPT: std::time::Duration = std::time::Duration::from_secs(60);
+
+impl Memo {
+    /// The key of `value` read with formats `version`.
+    fn digest(version: &str, value: &Value) -> Option<[u8; 32]> {
+        use sha2::Digest as _;
+        let bytes = serde_json::to_vec(value).ok()?;
+        let mut hash = sha2::Sha256::new();
+        hash.update(
+            u64::try_from(version.len())
+                .unwrap_or(u64::MAX)
+                .to_be_bytes(),
+        );
+        hash.update(version.as_bytes());
+        hash.update(&bytes);
+        Some(hash.finalize().into())
+    }
+
+    /// The remembered reading of `digest` at `now`, forgetting the expired ones.
+    fn get(&mut self, digest: &[u8; 32], now: std::time::Instant) -> Option<Vec<Uuid>> {
+        while self
+            .readings
+            .front()
+            .is_some_and(|reading| now.duration_since(reading.at) >= READING_KEPT)
+        {
+            self.pop();
+        }
+        self.readings
+            .iter()
+            .find(|reading| &reading.digest == digest)
+            .map(|reading| reading.named.clone())
+    }
+
+    /// Remember `named` for `digest`, forgetting the oldest readings to make room.
+    fn put(&mut self, digest: [u8; 32], at: std::time::Instant, named: &[Uuid]) {
+        if named.len() > REMEMBERED_NAMES {
+            return;
+        }
+        while self.readings.len() >= RECENT_READINGS || self.names + named.len() > REMEMBERED_NAMES
+        {
+            if !self.pop() {
+                break;
+            }
+        }
+        self.names += named.len();
+        self.readings.push_back(Reading {
+            digest,
+            at,
+            named: named.to_vec(),
+        });
+    }
+
+    fn pop(&mut self) -> bool {
+        match self.readings.pop_front() {
+            Some(reading) => {
+                self.names = self.names.saturating_sub(reading.named.len());
+                true
+            }
+            None => false,
+        }
+    }
+}
 
 impl Namer {
     pub(crate) fn new(text: &TextService) -> Self {
@@ -119,35 +197,23 @@ impl Namer {
 
     /// Every file `value` may name (candidates: recording keeps those that exist).
     pub fn named(&self, value: &Value) -> Vec<Uuid> {
-        use sha2::Digest as _;
-        let digest: [u8; 32] = match serde_json::to_vec(value) {
-            Ok(bytes) => sha2::Sha256::digest(&bytes).into(),
-            Err(_) => return self.read(value),
+        let Some(digest) = Memo::digest(&self.formats.version(), value) else {
+            return self.read(value);
         };
         let now = std::time::Instant::now();
-        {
-            let mut recent = self
-                .recent
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            recent.retain(|reading| now.duration_since(reading.at) < READING_KEPT);
-            if let Some(reading) = recent.iter().find(|reading| reading.digest == digest) {
-                return reading.named.clone();
-            }
-        }
-        let named = self.read(value);
-        let mut recent = self
+        if let Some(named) = self
             .recent
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if recent.len() >= RECENT_READINGS {
-            recent.pop_front();
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&digest, now)
+        {
+            return named;
         }
-        recent.push_back(Reading {
-            digest,
-            at: now,
-            named: named.clone(),
-        });
+        let named = self.read(value);
+        self.recent
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .put(digest, now, &named);
         named
     }
 
@@ -393,7 +459,6 @@ enum Stored {
     Entity {
         id: Uuid,
         entity_type: String,
-        owner: Option<Uuid>,
         named: BTreeSet<Uuid>,
         revisions: BTreeMap<Uuid, BTreeSet<Uuid>>,
     },
@@ -424,19 +489,11 @@ impl Stored {
             Self::Entity {
                 id,
                 entity_type,
-                owner,
                 named,
                 revisions,
             } => {
                 files
-                    .keep_for_entity_in(
-                        tx,
-                        entity_type,
-                        *id,
-                        named,
-                        &owners_rule(*owner),
-                        revisions,
-                    )
+                    .keep_for_entity_in(tx, entity_type, *id, named, revisions)
                     .await
             }
             Self::Held {
@@ -499,12 +556,6 @@ pub async fn recorded_version(ctx: &AppContext) -> Result<i64> {
         .unwrap_or(0))
 }
 
-/// Whether the file a value names was attached by the item's owner (what the record before
-/// each save's writer was known can say): such a name is in use; any other is kept only.
-fn owners_rule(entity_owner: Option<Uuid>) -> impl Fn(Option<Uuid>) -> bool + Send + Sync {
-    move |file_owner| file_owner.is_none() || file_owner == entity_owner
-}
-
 /// Record every file named by what is stored now (see the module documentation), then mark
 /// the site recorded at [`USES_VERSION`] (unless newer code marked it higher). Adds references
 /// only (and moves the record of earlier versions to its current shape): safe to run at any
@@ -557,17 +608,37 @@ pub async fn record_existing(ctx: &AppContext) -> Result<Recorded> {
 
 /// Mark the site recorded for this code ([`USES_VERSION`]) when newer code marked it higher:
 /// the recovery after a rollback (`corlith db record-file-uses --as-this-version --yes`;
-/// thirty-third review Z13). Run [`record_existing`] first. The mark it replaced, if it did.
-pub async fn mark_recorded_for_this_code(ctx: &AppContext) -> Result<Option<i64>> {
+/// thirty-third review Z13), as `actor` — the operator — and audited
+/// ([`crate::governance::FILE_USES_MARK`], in the transaction that lowers the mark:
+/// thirty-fourth review AA10). Run [`record_existing`] first. The mark it replaced, if it did.
+pub async fn mark_recorded_for_this_code(
+    ctx: &AppContext,
+    actor: &crate::governance::Actor,
+) -> Result<Option<i64>> {
+    crate::governance::require_step_up(actor)?;
+    if !actor.is_operator() {
+        return Err(Error::access_denied(
+            "only the operator (the command line) marks the record of file uses",
+        ));
+    }
     let previous = recorded_version(ctx).await?;
     if previous <= USES_VERSION {
         return Ok(None);
     }
-    let namespace = Identifier::new(RECORDED_NAMESPACE)?;
+    let lock = ctx.governance.lock().await?;
     ctx.kv
-        .namespace(namespace)
+        .on(lock.db())
+        .namespace(Identifier::new(RECORDED_NAMESPACE)?)
         .set(RECORDED_KEY, &Value::from(USES_VERSION))
         .await?;
+    lock.record(
+        actor,
+        crate::governance::FILE_USES_MARK,
+        crate::governance::Target::of("file_uses", RECORDED_KEY),
+        serde_json::json!({ "previous": previous, "now": USES_VERSION }),
+    )
+    .await?;
+    lock.release().await?;
     tracing::warn!(
         previous,
         now = USES_VERSION,
@@ -584,10 +655,10 @@ async fn keep_entities(ctx: &AppContext, failed: &mut Unreadable) -> Result<(u64
     let mut after = Uuid::nil();
     loop {
         let mut tx = ctx.db.begin_write().await?;
-        let batch: Vec<(Uuid, String, Option<Uuid>, Json<Value>)> = tx
+        let batch: Vec<(Uuid, String, Json<Value>)> = tx
             .fetch_all(
                 &Query::select()
-                    .columns(["id", "entity_type", "owner_id", "fields"])
+                    .columns(["id", "entity_type", "fields"])
                     .from("entities")
                     .and_where(Expr::col("id").gt(after))
                     .order_by("id", Order::Asc)
@@ -613,10 +684,9 @@ async fn keep_entities(ctx: &AppContext, failed: &mut Unreadable) -> Result<(u64
         revisions += u64::try_from(stored.len()).unwrap_or(u64::MAX);
         let places: Vec<Stored> = batch
             .into_iter()
-            .map(|(id, entity_type, owner, fields)| Stored::Entity {
+            .map(|(id, entity_type, fields)| Stored::Entity {
                 id,
                 entity_type,
-                owner,
                 named: namer.named(&fields.0).into_iter().collect(),
                 revisions: stored
                     .iter()
@@ -1025,6 +1095,7 @@ pub const PLACES: &[(&str, &str, Place)] = &[
     ("file_removals", "backend", Place::NotAUse(FILE_RECORD)),
     ("file_removals", "cause", Place::NotAUse(FILE_RECORD)),
     ("file_removals", "file_id", Place::NotAUse(FILE_RECORD)),
+    ("file_removals", "holder", Place::NotAUse(FILE_RECORD)),
     ("file_removals", "storage_key", Place::NotAUse(FILE_RECORD)),
     ("files", "backend", Place::NotAUse(FILE_RECORD)),
     ("files", "filename", Place::NotAUse(FILE_RECORD)),
@@ -1265,4 +1336,57 @@ pub fn changes_columns(sql: &str) -> bool {
         }
         _ => false,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// AA6: a reading is remembered by content and formats version together, forgotten after
+    /// its time, and the memo stays within its bounds.
+    #[test]
+    fn the_memo_is_keyed_by_content_and_formats_version_and_bounded() {
+        let mut memo = Memo::default();
+        let now = std::time::Instant::now();
+        let value = serde_json::json!({ "body": { "value": "<p>x</p>", "format": "rich" } });
+        let file = Uuid::now_v7();
+        let before = Memo::digest("formats-1", &value).expect("digest");
+        memo.put(before, now, &[file]);
+        assert_eq!(memo.get(&before, now), Some(vec![file]));
+        let after = Memo::digest("formats-2", &value).expect("digest");
+        assert_ne!(before, after, "a format change is another key");
+        assert_eq!(
+            memo.get(&after, now),
+            None,
+            "read anew after a format change"
+        );
+        let other = Memo::digest("formats-1", &serde_json::json!({ "body": "y" })).expect("d");
+        assert_eq!(memo.get(&other, now), None, "another value is another key");
+        // Expired.
+        assert_eq!(memo.get(&before, now + READING_KEPT), None);
+        assert!(memo.readings.is_empty() && memo.names == 0);
+        // Bounded in readings…
+        for n in 0..(RECENT_READINGS + 10) {
+            let digest = Memo::digest(&n.to_string(), &value).expect("digest");
+            memo.put(digest, now, &[file]);
+        }
+        assert_eq!(memo.readings.len(), RECENT_READINGS);
+        assert_eq!(memo.names, RECENT_READINGS);
+        let first = Memo::digest("0", &value).expect("digest");
+        assert_eq!(memo.get(&first, now), None, "the oldest went first");
+        let last = Memo::digest(&(RECENT_READINGS + 9).to_string(), &value).expect("digest");
+        assert_eq!(memo.get(&last, now), Some(vec![file]));
+        // …and in names.
+        let many = vec![file; REMEMBERED_NAMES];
+        memo.put(first, now, &many);
+        assert_eq!(memo.readings.len(), 1, "room was made for it");
+        assert_eq!(memo.names, REMEMBERED_NAMES);
+        let too_many = vec![file; REMEMBERED_NAMES + 1];
+        memo.put(last, now, &too_many);
+        assert_eq!(
+            memo.get(&last, now),
+            None,
+            "a reading over the bound is not kept"
+        );
+    }
 }

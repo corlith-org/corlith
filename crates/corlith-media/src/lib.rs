@@ -49,9 +49,9 @@ pub use crate::derivatives::Derivatives;
 pub use crate::field::{FileField, FileFieldSettings};
 pub use crate::files::{
     CITED, DRAFT, Deleted, DerivativeRecord, EntityFiles, FilePage, FileRecord, FileReference,
-    FileStatus, FileStore, GcReport, KEEPS_ONLY, KEPT, NAMED, PendingRemoval, Quotas, RECENT_CLAIM,
-    REMOVAL_RETRY_FIRST, REMOVAL_RETRY_MOST, RENDER_LEASE, REVISION, REVISION_HOLDER, RemovalCause,
-    RemovalReport, Usage, Visibility, holder_id, holder_type,
+    FileStatus, FileStore, GcReport, HOLD_LEASE, KEEPS_ONLY, KEPT, NAMED, PendingRemoval, Quotas,
+    RECENT_CLAIM, REMOVAL_RETRY_FIRST, REMOVAL_RETRY_MOST, REVISION, REVISION_HOLDER, RemovalCause,
+    RemovalReport, UNDECIDED, Usage, Visibility, holder_id, holder_type,
 };
 pub use crate::image::{Animation, ImageInfo, ImageLimits, RasterFormat};
 pub use crate::key::StorageKey;

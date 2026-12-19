@@ -108,6 +108,9 @@ audit_actions! {
     ROLE_TWO_STEP = "role.two_step", Auditors;
     // The site and its configuration.
     SITE_KEY_RESET = "site.key_reset", Auditors;
+    /// The record of which stored files are named marked for this code after a rollback
+    /// (`corlith db record-file-uses --as-this-version --yes`; thirty-fourth review AA10).
+    FILE_USES_MARK = "site.file_uses.mark", Auditors;
     CONFIG_IMPORT = "config.import", Auditors;
     /// A translation of a configuration document whose records every auditor reads
     /// ([`translation_update`]).
@@ -351,6 +354,7 @@ mod tests {
         ("role.grants.retire", "permission names and why"),
         ("role.two_step", "whether the role requires two steps"),
         ("site.key_reset", "which key and how many sessions"),
+        ("site.file_uses.mark", "two version numbers"),
         (
             "config.import",
             "configuration document names, never their content",

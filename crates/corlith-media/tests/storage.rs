@@ -148,6 +148,48 @@ async fn local_storage_refuses_directories_linked_outside_the_root() {
     assert_eq!(std::fs::read_dir(outside.path()).expect("dir").count(), 0);
 }
 
+/// Thirty-fourth review AA4: a write that stopped before its rename (a crash) leaves its
+/// temporary file; the sweep removes the ones untouched for longer than asked, keeps a write
+/// still in progress, and leaves stored objects and other files alone.
+#[tokio::test]
+async fn local_storage_sweeps_the_temporary_files_of_writes_that_stopped() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let storage = LocalStorage::new(dir.path()).expect("root");
+    let key = StorageKey::original(Uuid::now_v7());
+    storage
+        .put(&key, Box::pin(&b"kept"[..]))
+        .await
+        .expect("stored");
+    let temp = storage.root().join(".tmp");
+    let stopped = temp.join("stopped.part");
+    let running = temp.join("running.part");
+    let other = temp.join("note.txt");
+    for path in [&stopped, &running, &other] {
+        std::fs::write(path, b"partial").expect("written");
+    }
+    let two_hours_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(7200);
+    for path in [&stopped, &other] {
+        std::fs::File::options()
+            .write(true)
+            .open(path)
+            .expect("opened")
+            .set_modified(two_hours_ago)
+            .expect("aged");
+    }
+    let registry = corlith_media::StorageRegistry::new()
+        .with("local", std::sync::Arc::new(storage.clone()))
+        .expect("registered");
+    let swept = registry
+        .sweep_abandoned(std::time::Duration::from_secs(3600))
+        .await
+        .expect("swept");
+    assert_eq!(swept, 1);
+    assert!(!stopped.exists(), "the stopped write's file is gone");
+    assert!(running.exists(), "a write in progress is kept");
+    assert!(other.exists(), "only temporary files of writes are swept");
+    assert!(storage.exists(&key).await.expect("checked"), "objects stay");
+}
+
 fn endpoint() -> String {
     std::env::var("TEST_S3_ENDPOINT").unwrap_or_else(|_| "http://127.0.0.1:39009".to_owned())
 }

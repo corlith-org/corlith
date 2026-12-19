@@ -878,13 +878,27 @@ REST layer for the UI.
     `media.remove_objects` (`FileStore::remove_pending`) retries what the store did not confirm
     — a missing object counts as gone — waiting 30 s after the first failure, doubling up to six
     hours; a record is cleared only once its object is confirmed gone, so a process that stops
-    between the commit and the removal leaves the record for the job. A rendition is recorded
-    (held back an hour, `RENDER_LEASE`) before its object is written and not written once its
-    file is gone; one that loses the race with the deletion becomes a removal due now, removed by
-    the renderer or the job (its own clean-up failures are logged and left to the job, never
-    dropped). Removals still not confirmed an hour after they were asked for are listed by
-    `corlith db check-file-uses` (which then fails) and stand as a warning on `/healthz` and the
-    dashboard. Copies outside the store — backups of the object store, caches — are not reached.
+    between the commit and the removal leaves the record for the job.
+  - *Holds* (thirty-fourth review AA1, AA2, AA7: `files::Hold`, one mechanism). No object is
+    written, and no recorded object removed, without first holding its `file_removals` record
+    under a fresh token (`holder`, `held_until`; `media` `0003_holds`). An upload's original is
+    held in the transaction that inserts its row, a rendition in one that locks its file's row
+    (and not at all once the file is gone). A deletion meanwhile changes the record's cause and
+    due time but never its hold, so the object is not removed — nor an erasure reported
+    complete — while the write runs. The writer renews its lease (`HOLD_LEASE`, an hour) every
+    quarter of it while it writes, then confirms the write in a transaction that locks the
+    file's row and the record — only while the file exists and the hold is still its own —
+    or gives the object up: its record (written if there is none) becomes a removal due now and
+    the object is removed at once (an upload that did not complete also loses its row, as a
+    deletion, never an erasure: AA3). The removal job takes a record (an expired lease
+    included) in a transaction that locks it, drops it instead when a file's row names the
+    object, and marks the object removed only while the record is still its own. Temporary
+    files of local writes that stopped half way are swept by the same job (AA4).
+  - Removals still not confirmed an hour after they were asked for (and not held by a running
+    write) are listed by `corlith db check-file-uses` (which then fails) and stand as a warning
+    on `/healthz` and the dashboard. Copies outside the store — backups of the object store,
+    older versions kept by a versioned bucket, caches — are not reached (the self-hosting guide
+    says what to configure).
   - *Public file caching* (thirty-third review Z3). Public files are `public, max-age=<n>,
     must-revalidate` with their `ETag` (`media.serve.public_max_age`, default 300 s): after a
     deletion or erasure, caches that obey `Cache-Control` stop serving the file within that time;

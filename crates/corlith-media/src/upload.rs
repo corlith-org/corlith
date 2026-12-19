@@ -27,7 +27,7 @@ use sha2::{Digest, Sha256};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use uuid::Uuid;
 
-use crate::files::{FileRecord, FileStatus, FileStore, Quotas, Visibility};
+use crate::files::{FileRecord, FileStatus, FileStore, Hold, Quotas, Visibility, Written};
 use crate::image::{Animation, ImageLimits, RasterFormat};
 use crate::key::StorageKey;
 use crate::scan::{self, ScanSubject, Scanner};
@@ -453,22 +453,38 @@ impl MediaService {
             created_at: now,
             updated_at: now,
         };
-        self.files.insert(&record, &self.quotas).await?;
+        // The original is held in the transaction that inserts its row, before its bytes are
+        // written (thirty-fourth review AA1): a deletion or erasure meanwhile waits for this
+        // write, and the bytes are removed here if the file is gone once they have landed.
+        let hold = Hold::new(id, &record.backend, &record.storage_key);
+        self.files.insert(&record, &hold, &self.quotas).await?;
         let storage = self.storage_of(&record)?;
-        let put = async {
-            let file = tokio::fs::File::open(&stored).await.map_err(io)?;
-            storage.put(&record.storage_key, Box::pin(file)).await
+        let put = self
+            .files
+            .held(&hold, async {
+                let file = tokio::fs::File::open(&stored).await.map_err(io)?;
+                storage.put(&record.storage_key, Box::pin(file)).await
+            })
+            .await;
+        let failed = match put {
+            Ok(_) => match self.files.confirm_write(&hold, None).await? {
+                Written::Confirmed => {
+                    return Ok(Upload {
+                        file: record,
+                        duplicate: false,
+                    });
+                }
+                Written::FileGone => Error::not_found("file"),
+                Written::HoldLost => Error::storage("the upload took too long to store; try again"),
+            },
+            Err(error) => error,
+        };
+        // Release the record and its quota and remove whatever was written, as a deletion
+        // (never an erasure: AA3); what the store does not confirm, the removal job retries.
+        if let Err(error) = self.files.give_up_write(&hold, true, &self.storages).await {
+            tracing::warn!(file = %id, %error, "an upload that did not complete was not cleaned up yet");
         }
-        .await;
-        if let Err(error) = put {
-            // Release the record and its quota; nothing half-stored stays behind.
-            let _ = self.files.delete(record.id, &self.storages).await;
-            return Err(error);
-        }
-        Ok(Upload {
-            file: record,
-            duplicate: false,
-        })
+        Err(failed)
     }
 }
 

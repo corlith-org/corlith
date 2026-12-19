@@ -257,6 +257,15 @@ describe("Admin/Media/Show", () => {
     expect(within(screen.getByRole("dialog", { hidden: true })).getByText(/2 places you may not see name this file; they will be left without it/)).toBeInTheDocument();
   });
 
+  it("counts the places past those listed among those the deleter may not see", async () => {
+    renderPage(
+      MediaShow,
+      showProps({ can_delete: true, usage: [{ kind: "hidden", live: false, field: null, name: null, entity: null }], usage_more: 150 }),
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Delete photo.png" }));
+    expect(within(screen.getByRole("dialog", { hidden: true })).getByText(/151 places you may not see name this file/)).toBeInTheDocument();
+  });
+
   it("tells the deleter of one place they may not see", async () => {
     renderPage(MediaShow, showProps({ can_delete: true, usage: [{ kind: "hidden", live: false, field: null, name: null, entity: null }] }));
     await userEvent.click(screen.getByRole("button", { name: "Delete photo.png" }));

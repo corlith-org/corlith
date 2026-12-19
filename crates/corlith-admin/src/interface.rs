@@ -38,7 +38,9 @@ struct Row {
 /// framework's catalogues and the packages'.
 fn messages(ctx: &AppContext, language: &str) -> BTreeMap<String, (Scope, String, Option<String>)> {
     let framework = corlith_i18n::framework();
-    let packages = ctx.interface.packages();
+    // Never a removed package's wording while the running ones' are still loading
+    // (thirty-fourth review AA11).
+    let packages = ctx.interface.packages_running(ctx.plugins.as_ref());
     let mut known = BTreeMap::new();
     let english = framework.catalogues(ENGLISH).iter().chain(
         packages

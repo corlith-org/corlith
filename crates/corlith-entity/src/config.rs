@@ -479,16 +479,21 @@ impl ConfigStore {
             .map(|(data,)| data.0))
     }
 
+    /// Store `data` as document `name`. A write that loses a lock conflict (a deadlock with
+    /// another write recording the same files) runs again: it is one transaction that only
+    /// writes the document and records what it names (thirty-fourth review AA5).
     pub async fn set(&self, name: &str, data: &Value) -> Result<()> {
         validate_config_name(name)?;
         let named = self.shared.watch.named(Some(data));
-        let mut tx = self.db.begin_write().await?;
-        tx.execute(&upsert_statement(name, data)?).await?;
-        self.shared
-            .watch
-            .record(&mut tx, &crate::watch::config_holder(name), &named)
-            .await?;
-        tx.commit().await
+        let holder = crate::watch::config_holder(name);
+        self.db
+            .retry_transient(|| async {
+                let mut tx = self.db.begin_write().await?;
+                tx.execute(&upsert_statement(name, data)?).await?;
+                self.shared.watch.record(&mut tx, &holder, &named).await?;
+                tx.commit().await
+            })
+            .await
     }
 
     /// Record in `tx` that `name` (removed, or moved away) names nothing now.

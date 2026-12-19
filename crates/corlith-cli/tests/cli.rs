@@ -3382,6 +3382,25 @@ async fn the_file_uses_record_is_checked_against_this_code(db: Db) {
             .expect("read"),
         corlith_kernel::file_uses::USES_VERSION
     );
+    // Thirty-fourth review AA10: audited, as the operator, like `db site-key-reset`.
+    let marks = corlith_kernel::governance::audit_log(
+        setup.context(),
+        &corlith_kernel::governance::AuditQuery {
+            action: Some(corlith_kernel::governance::FILE_USES_MARK.name().to_owned()),
+            limit: 10,
+            ..corlith_kernel::governance::AuditQuery::default()
+        },
+    )
+    .await
+    .expect("audit")
+    .entries;
+    assert_eq!(marks.len(), 1, "the recovery is audited");
+    assert_eq!(
+        marks[0].summary["previous"],
+        serde_json::Value::from(newer),
+        "{}",
+        marks[0].summary
+    );
     let (result, out) = exec(&env, &["db", "check-file-uses"], "").await;
     result.expect("checked");
     assert!(out.contains("garbage collection runs"), "{out}");

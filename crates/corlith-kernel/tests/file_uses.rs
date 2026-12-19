@@ -955,8 +955,109 @@ async fn z4_a_value_naming_more_ids_than_a_backend_binds_saves_and_keeps_its_fil
             .await
             .expect("read")
             .iter()
-            .any(|reference| reference.field_name == corlith_media::CITED),
-        "a value naming more than the cap pins nothing new"
+            .any(|reference| reference.field_name == corlith_media::UNDECIDED),
+        "a value naming more than the cap pins nothing new (kept only, not decided)"
+    );
+}
+
+/// The markers `file` is recorded under for `item` (not its revisions).
+async fn markers(site: &Site, file: &FileRecord, item: uuid::Uuid) -> Vec<String> {
+    site.ctx()
+        .media
+        .files()
+        .references(file.id)
+        .await
+        .expect("read")
+        .into_iter()
+        .filter(|reference| reference.entity_id == item)
+        .map(|reference| reference.field_name)
+        .collect()
+}
+
+/// Thirty-fourth review AA8 (exploit): a name introduced by a save whose values name more
+/// candidates than can count as in use was recorded `~cited` and kept that marker for good, so
+/// the file owner's own embed stayed deletable after the value shrank. The name is now left
+/// undecided and decided by the next save that can be read in full: the owner's own embed is in
+/// use then, and its deletion through the library is refused.
+#[corlith_db::test]
+async fn aa8_a_name_an_oversized_save_introduced_is_decided_once_the_value_fits(db: Db) {
+    let site = Site::new(db).await;
+    let ctx = site.ctx();
+    let file = site.upload().await;
+    let mut ids = many_ids(&file);
+    ids.drain(..ids.len() - 10_500);
+    let note = site
+        .note(json!({ "body": text("markdown", &ids.join(" ")) }))
+        .await;
+    assert_eq!(
+        markers(&site, &file, note.id).await,
+        vec![corlith_media::UNDECIDED]
+    );
+    ctx.entity_access
+        .update(
+            &site.writer,
+            note.id,
+            note.revision_id,
+            edit(json!({ "body": link_to(&file) })),
+        )
+        .await
+        .expect("the value shrinks");
+    assert!(
+        markers(&site, &file, note.id)
+            .await
+            .contains(&corlith_media::NAMED.to_owned()),
+        "decided for the writer, who may attach their own file"
+    );
+    site.clock.advance(PAST_CLAIM);
+    assert!(
+        site.delete(&site.writer, &file).await.is_err(),
+        "a file in use is not deleted through the library"
+    );
+}
+
+/// AA8: a name the pass that records what older versions stored first recorded is not decided
+/// for anyone (who introduced it is not known): it is kept only, and the next save that names
+/// it decides it for its writer.
+#[corlith_db::test]
+async fn aa8_a_name_the_pass_recorded_is_decided_by_the_next_save(db: Db) {
+    let site = Site::new(db).await;
+    let ctx = site.ctx();
+    let file = site.upload().await;
+    let note = site
+        .note(json!({ "body": text("rich", "<p>Text.</p>") }))
+        .await;
+    // Stored as an older version of the site would have: no record of what it names.
+    ctx.db
+        .execute(
+            &corlith_db::sea_query::Query::update()
+                .table("entities")
+                .value("fields", json!({ "body": link_to(&file) }))
+                .and_where(corlith_db::sea_query::Expr::col("id").eq(note.id))
+                .to_owned(),
+        )
+        .await
+        .expect("stored");
+    corlith_kernel::file_uses::record_existing(ctx)
+        .await
+        .expect("recorded");
+    assert_eq!(
+        markers(&site, &file, note.id).await,
+        vec![corlith_media::UNDECIDED]
+    );
+    ctx.entity_access
+        .update(
+            &site.writer,
+            note.id,
+            note.revision_id,
+            edit(json!({ "body": link_to(&file) })),
+        )
+        .await
+        .expect("saved again");
+    assert!(
+        markers(&site, &file, note.id)
+            .await
+            .contains(&corlith_media::NAMED.to_owned()),
+        "decided by the save that names it"
     );
 }
 

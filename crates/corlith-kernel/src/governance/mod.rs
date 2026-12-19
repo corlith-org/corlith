@@ -532,6 +532,8 @@ impl SiteKeyName {
 
 /// Audit action of [`reset_site_key`].
 pub const SITE_KEY_RESET: crate::governance::AuditAction = actions::SITE_KEY_RESET;
+/// [`crate::file_uses::mark_recorded_for_this_code`]: the recovery after a rollback.
+pub const FILE_USES_MARK: crate::governance::AuditAction = actions::FILE_USES_MARK;
 
 /// Replace site key `which` with a new random one, as the operator (the command line), and
 /// remove what the old key protected (it can no longer be read): every authenticator for the

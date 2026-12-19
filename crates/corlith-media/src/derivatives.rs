@@ -17,7 +17,7 @@ use chrono::{DateTime, Utc};
 use corlith_core::{Error, Identifier, Result};
 use uuid::Uuid;
 
-use crate::files::{DerivativeRecord, FileRecord, RenditionKey, Visibility};
+use crate::files::{DerivativeRecord, FileRecord, Hold, Visibility, Written};
 use crate::image::{self, ImageLimits, RasterFormat};
 use crate::key::StorageKey;
 use crate::rendition::ImageRendition;
@@ -242,51 +242,56 @@ impl Derivatives {
         let key =
             StorageKey::derivative(&rendition.name, digest, file.id, info.format.extension())?;
         let files = self.media.files();
-        // Recorded for removal before anything is written, and not written at all once the
-        // file is gone (thirty-third review Z2): a rendition racing its file's deletion leaves
-        // no bytes behind, even if this process stops half way.
-        files
-            .hold_rendition(
-                file.id,
-                &RenditionKey {
-                    backend: &file.backend,
-                    storage_key: key.as_str(),
-                },
-            )
-            .await?;
-        let reader = tokio::fs::File::open(&output)
-            .await
-            .map_err(|error| Error::storage(format!("derivative: {error}")))?;
-        let meta = storage.put(&key, Box::pin(reader)).await?;
-        let record = DerivativeRecord {
+        // Held before anything is written, and not written at all once the file is gone
+        // (thirty-third review Z2; thirty-fourth review AA2): a rendition racing its file's
+        // deletion leaves no bytes behind, even if this process stops half way.
+        let hold = Hold::new(file.id, &file.backend, &key);
+        files.hold_write(&hold).await?;
+        let written = files
+            .held(&hold, async {
+                let reader = tokio::fs::File::open(&output)
+                    .await
+                    .map_err(|error| Error::storage(format!("derivative: {error}")))?;
+                storage.put(&key, Box::pin(reader)).await
+            })
+            .await;
+        let record = written.map(|meta| DerivativeRecord {
             backend: file.backend.clone(),
-            storage_key: key,
+            storage_key: key.clone(),
             mime: info.format.mime().to_owned(),
             size: meta.size,
             created_at: self.media.files().now(),
-        };
-        match files
-            .record_derivative(file.id, &rendition.name, digest, &record)
-            .await
-        {
-            Ok(()) => Ok(record),
-            Err(Error::NotFound(what)) => {
-                // The file was deleted meanwhile: its rendition is recorded for removal (due
-                // now) and removed here; what the store does not confirm, the removal job
-                // retries.
-                let pending = files
-                    .remove_lost_rendition(file.id, self.media.storages())
-                    .await?;
-                if pending > 0 {
-                    tracing::warn!(
-                        file = %file.id,
-                        pending,
-                        "a rendition of a deleted file is not removed yet; the removal job retries it"
-                    );
-                }
-                Err(Error::NotFound(what))
+        });
+        let outcome = match &record {
+            Ok(record) => {
+                files
+                    .confirm_write(&hold, Some((&rendition.name, digest, record)))
+                    .await?
             }
-            Err(error) => Err(error),
+            Err(_) => Written::HoldLost,
+        };
+        if outcome == Written::Confirmed {
+            return record;
+        }
+        // The write failed, the file was deleted meanwhile, or the hold was taken: the object
+        // is given up and removed here; what the store does not confirm, the removal job
+        // retries.
+        let pending = files
+            .give_up_write(&hold, false, self.media.storages())
+            .await?;
+        if pending > 0 {
+            tracing::warn!(
+                file = %file.id,
+                pending,
+                "a rendition given up is not removed yet; the removal job retries it"
+            );
+        }
+        match (record, outcome) {
+            (Err(error), _) => Err(error),
+            (Ok(_), Written::FileGone) => Err(Error::not_found("file")),
+            (Ok(_), _) => Err(Error::storage(
+                "the image derivative took too long to store; try again",
+            )),
         }
     }
 }

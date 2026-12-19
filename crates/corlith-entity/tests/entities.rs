@@ -935,8 +935,36 @@ async fn work_before_the_commit_sees_pending_versions_and_deletes(db: Db) {
 /// Thirty-third review Z11: an entity storage that records nothing of what its entities name
 /// (`DbEntityStorage::new`, `EntityService::new`) exists only with the `testing` feature; no
 /// other crate's runtime code builds one — each storage is `DbEntityStorage::recorded`.
+/// Thirty-fourth review: read with white space removed, so that neither a call split over
+/// lines, a function path (`.map(DbEntityStorage::new)`), an import or re-export under another
+/// name (`DbEntityStorage as Plain`) nor a type alias (`type Plain = DbEntityStorage;`) passes;
+/// and both constructors are compiled only for tests in this crate, which re-exports neither
+/// type under another name.
 #[test]
 fn no_runtime_code_builds_a_storage_without_a_recorder() {
+    const TYPES: [&str; 2] = ["DbEntityStorage", "EntityService"];
+    /// What `text` (white space removed) does that could reach a constructor without a recorder.
+    fn reaches(text: &str) -> Vec<String> {
+        let compact: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+        let mut found = Vec::new();
+        for name in TYPES {
+            for needle in [format!("{name}::new"), format!("{name}as")] {
+                if compact.contains(&needle) {
+                    found.push(needle);
+                }
+            }
+            // `type Alias = path::to::Name;`: the path before `Name;` follows an `=`.
+            let terminal = format!("{name};");
+            for (at, _) in compact.match_indices(&terminal) {
+                let before = compact[..at]
+                    .trim_end_matches(|c: char| c.is_ascii_alphanumeric() || c == '_' || c == ':');
+                if before.ends_with('=') {
+                    found.push(format!("= {terminal}"));
+                }
+            }
+        }
+        found
+    }
     fn walk(dir: &std::path::Path, found: &mut Vec<String>) {
         for entry in std::fs::read_dir(dir).expect("readable") {
             let path = entry.expect("entry").path();
@@ -944,17 +972,32 @@ fn no_runtime_code_builds_a_storage_without_a_recorder() {
                 walk(&path, found);
             } else if path.extension().is_some_and(|ext| ext == "rs") {
                 let text = std::fs::read_to_string(&path).expect("source");
-                for needle in ["DbEntityStorage::new(", "EntityService::new("] {
-                    if text.contains(needle) {
-                        found.push(format!("{}: {needle}", path.display()));
-                    }
+                for needle in reaches(&text) {
+                    found.push(format!("{}: {needle}", path.display()));
                 }
             }
         }
     }
-    let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .expect("the crates directory");
+    // The checks catch what they say.
+    for sneaky in [
+        "let s = DbEntityStorage :: new (db);",
+        "storages.map(DbEntityStorage::new)",
+        "pub use corlith_entity::DbEntityStorage as Plain;",
+        "use corlith_entity::{EntityService as Service};",
+        "type Plain = corlith_entity::DbEntityStorage;",
+        "type Plain=DbEntityStorage;",
+    ] {
+        assert!(!reaches(sneaky).is_empty(), "missed: {sneaky}");
+    }
+    for fine in [
+        "use corlith_entity::DbEntityStorage;",
+        "let s = DbEntityStorage::recorded(db, recorder);",
+        "use corlith_entity::{DbEntityStorage, EntityService};",
+    ] {
+        assert!(reaches(fine).is_empty(), "flagged: {fine}");
+    }
+    let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let crates = manifest.parent().expect("the crates directory");
     let mut found = Vec::new();
     for entry in std::fs::read_dir(crates).expect("crates") {
         let dir = entry.expect("entry").path();
@@ -967,4 +1010,28 @@ fn no_runtime_code_builds_a_storage_without_a_recorder() {
         }
     }
     assert!(found.is_empty(), "{found:#?}");
+    // In this crate: each constructor is compiled only for tests, and neither type is
+    // re-exported under another name.
+    for (file, owner) in [
+        ("src/storage.rs", "impl DbEntityStorage {"),
+        ("src/service.rs", "impl EntityService {"),
+    ] {
+        let text = std::fs::read_to_string(manifest.join(file)).expect("source");
+        let body = &text[text.find(owner).expect("the impl")..];
+        let new = body.find("pub fn new(").expect("the constructor");
+        let attributes = body[..new].trim_end();
+        let attributes = &attributes[attributes.rfind('}').unwrap_or(0)..];
+        assert!(
+            attributes.contains("#[cfg(any(test, feature = \"testing\"))]"),
+            "{file}: the constructor without a recorder is not test-only"
+        );
+    }
+    let lib = std::fs::read_to_string(manifest.join("src/lib.rs")).expect("source");
+    let compact: String = lib.chars().filter(|c| !c.is_whitespace()).collect();
+    for name in TYPES {
+        assert!(
+            !compact.contains(&format!("{name}as")),
+            "lib.rs renames {name}"
+        );
+    }
 }

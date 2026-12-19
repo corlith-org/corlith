@@ -150,6 +150,8 @@ const ENTRY_POINTS: &[(&str, &str, Rule)] = &[
     // Records a failure under a lock its caller took after its own checks.
     ("kernel/governance/mod.rs", "record_failure", Exempt(AUDIT)),
     ("kernel/governance/mod.rs", "reset_site_key", Held),
+    // Thirty-fourth review AA10: the recovery after a rollback, as the operator.
+    ("kernel/file_uses.rs", "mark_recorded_for_this_code", Held),
     (
         "kernel/governance/mod.rs",
         "run_job_action",

@@ -72,6 +72,7 @@ corlith-mail = { workspace = true, features = ["auth", "testing"] }
 corlith-jobs = { workspace = true, features = ["testing"] }
 corlith-plugin = { workspace = true, features = ["testing"] }
 corlith-ai = { workspace = true, features = ["testing"] }
+corlith-media = { workspace = true, features = ["testing"] }
 ed25519-dalek.workspace = true
 html5ever.workspace = true
 markup5ever_rcdom.workspace = true
