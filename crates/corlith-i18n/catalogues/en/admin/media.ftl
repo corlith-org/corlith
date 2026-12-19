@@ -47,5 +47,25 @@ admin-media-permanent = Permanent
 admin-media-sha = SHA-256
 admin-media-usage = Where it is used
 admin-media-unused = Nothing uses this file.
-admin-media-hidden-use = An item you may not view ({ $type }, field { $field })
 admin-media-field-use = (field { $field })
+admin-media-text-use = (its text names the file)
+admin-media-cited-use = (its text names the file; written by someone who could not attach it, so it does not stop deleting it)
+admin-media-revision-use = (one of its revisions names the file; it does not stop deleting it)
+admin-media-working-copy-use = (an unsaved working copy names the file; it does not stop deleting it)
+admin-media-new-working-copy-use = Your unsaved working copy of a new item (it does not stop deleting the file)
+admin-media-configuration-use = The site's configuration
+admin-media-configuration-named-use = The site's configuration: { $name }
+admin-media-key-value-use = Data a module or plugin stored
+admin-media-redirect-use = A redirect
+admin-media-redirect-named-use = A redirect from { $name }
+admin-media-hidden-live-use = Something you may not see uses the file
+admin-media-hidden-kept-use = Something you may not see names the file (it does not stop deleting it)
+admin-media-purge = Erase
+admin-media-purge-aria = Erase { $name } whatever names it
+admin-media-purge-title = Erase “{ $name }” for good?
+admin-media-purge-message = The file and its renditions are erased for good, even while something names it. { $count ->
+    [0] Nothing names it now.
+    [one] The place listed below will show nothing in its place.
+   *[other] The { NUMBER($count, useGrouping: "false") } places listed below will show nothing in its place.
+ } You may be asked for your password first.
+admin-media-purged = Erased { $name }.

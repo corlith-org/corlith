@@ -54,10 +54,11 @@ pub use crate::references::{
 pub use crate::schema::{SCHEMA, TRANSLATION_SLOT};
 pub use crate::service::{
     EntityService, HOOK_BEFORE_SAVE, HOOK_DELETED, HOOK_PENDING_SAVED, HOOK_SAVED,
-    MAX_PENDING_WALK, MAX_TITLE_CHARS, pending_base_moved,
+    MAX_PENDING_WALK, MAX_TITLE_CHARS, pending_base_moved, restoring,
 };
 pub use crate::storage::{
-    BeforeCommit, DbEntityStorage, EntityStorage, EntityTransaction, Written,
+    BeforeCommit, DbEntityStorage, Deleting, EntityStorage, EntityTransaction, Written, entity_in,
+    revision_in, subtype_in,
 };
 pub use crate::subtype::{Cardinality, FieldDefinition, Subtype, SubtypeStore};
 pub use crate::watch::{NamedValues, config_holder, kv_holder};

@@ -2,15 +2,16 @@
 //! to entity values, revisions, configuration documents, key/value entries, working copies
 //! and redirects alike.
 //!
-//! A value names a file when, anywhere inside it:
-//!
-//! * a string **is** a file's id (a file field's value, a theme's logo, a plugin's setting);
-//! * a string **is** a URL addressing a file — `<files>/<id>` or
-//!   `<files>/renditions/<rendition>/<id>`, relative or absolute, with any query or fragment
-//!   (a link field, a redirect's target, a menu link);
-//! * markup inside it loads or links to such a URL: a string holding markup, or formatted
-//!   text (`{"value": …, "format": …}`) as its format renders it. Markup is read by the
-//!   caller's [`Markup`] reader — the text pipeline's parser, never string matching here.
+//! **The invariant** (thirty-second review Y5): for keeping a file, over-matching is safe and
+//! under-matching loses data. So a value names every file whose id appears **anywhere** in any
+//! string inside it, in any spelling a request can reach the file by: hyphenated or as 32 hex
+//! digits, in any case, inside braces or a `urn:uuid:`, after percent-decoding, and with tabs
+//! and line breaks removed (a browser drops them from a URL). That covers absolute and relative
+//! addresses, a site served under a base path, any host name, `srcset` candidates, CSS `url()`,
+//! Markdown reference links and anything else that carries the id — whatever the URL around it
+//! looks like. Markup is also read by the caller's [`Markup`] reader (the text pipeline's
+//! parser), so an address spelled with character references (`&#48;`) is found as the browser
+//! would decode it, in formatted text as its format renders it too.
 //!
 //! What is named is a candidate only: recording keeps only ids of files that exist.
 
@@ -33,7 +34,8 @@ pub type MarkupUrls<'a> = &'a dyn Fn(Markup<'_>) -> Vec<String>;
 
 /// The file `url` addresses under `files_path` (`/files`): `<files_path>/<id>` or
 /// `<files_path>/renditions/<rendition>/<id>`, relative or absolute (any scheme and host),
-/// with any query or fragment.
+/// with any query or fragment. For telling which file an address shows; what a value keeps is
+/// read more widely ([`named_files`]).
 pub fn file_in_url(url: &str, files_path: &str) -> Option<Uuid> {
     let url = url.trim();
     let path = match url.find("://") {
@@ -64,21 +66,90 @@ pub fn file_in_url(url: &str, files_path: &str) -> Option<Uuid> {
     Uuid::parse_str(id).ok()
 }
 
+/// Every UUID `text` holds in any spelling (see the module documentation), added to `found`.
+pub fn ids_in(text: &str, found: &mut BTreeSet<Uuid>) {
+    let decoded = percent_decoded(text);
+    for spelling in [text, decoded.as_str()] {
+        let cleaned: String = spelling
+            .chars()
+            .filter(|c| !matches!(c, '\t' | '\n' | '\r'))
+            .collect();
+        scan(cleaned.as_bytes(), found);
+    }
+}
+
+/// `text` with every `%XX` escape decoded (invalid UTF-8 replaced; a malformed escape kept).
+fn percent_decoded(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut at = 0;
+    while at < bytes.len() {
+        let escape = (bytes[at] == b'%')
+            .then(|| bytes.get(at + 1..at + 3))
+            .flatten()
+            .and_then(|hex| std::str::from_utf8(hex).ok())
+            .and_then(|hex| u8::from_str_radix(hex, 16).ok());
+        match escape {
+            Some(byte) => {
+                out.push(byte);
+                at += 3;
+            }
+            None => {
+                out.push(bytes[at]);
+                at += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// The UUIDs in `bytes`: every hyphenated one (`8-4-4-4-12` hex digits, anywhere), and every
+/// run of exactly 32 hex digits (a longer run is no id a request can reach).
+fn scan(bytes: &[u8], found: &mut BTreeSet<Uuid>) {
+    const GROUPS: [usize; 5] = [8, 4, 4, 4, 12];
+    for start in 0..bytes.len().saturating_sub(35) {
+        let window = &bytes[start..start + 36];
+        let mut at = 0;
+        let hyphenated = GROUPS.iter().enumerate().all(|(index, length)| {
+            let group = &window[at..at + length];
+            at += length;
+            let separated = index == GROUPS.len() - 1 || window[at] == b'-';
+            at += 1;
+            separated && group.iter().all(u8::is_ascii_hexdigit)
+        });
+        if hyphenated
+            && let Some(id) = std::str::from_utf8(window)
+                .ok()
+                .and_then(|text| Uuid::try_parse(text).ok())
+        {
+            found.insert(id);
+        }
+    }
+    for run in bytes.split(|byte| !byte.is_ascii_hexdigit()) {
+        if run.len() == 32
+            && let Some(id) = std::str::from_utf8(run)
+                .ok()
+                .and_then(|text| Uuid::try_parse(text).ok())
+        {
+            found.insert(id);
+        }
+    }
+}
+
 /// Every file `value` names (see the module documentation), as candidates.
-pub fn named_files(value: &Value, files_path: &str, markup: MarkupUrls<'_>) -> BTreeSet<Uuid> {
+pub fn named_files(value: &Value, markup: MarkupUrls<'_>) -> BTreeSet<Uuid> {
     let mut found = BTreeSet::new();
     let mut stack = vec![value];
     let note = |found: &mut BTreeSet<Uuid>, urls: Vec<String>| {
-        found.extend(urls.iter().filter_map(|url| file_in_url(url, files_path)));
+        for url in urls {
+            ids_in(&url, found);
+        }
     };
     while let Some(value) = stack.pop() {
         match value {
             Value::String(text) => {
-                if let Ok(id) = Uuid::parse_str(text.trim()) {
-                    found.insert(id);
-                } else if let Some(id) = file_in_url(text, files_path) {
-                    found.insert(id);
-                } else if text.contains('<') {
+                ids_in(text, &mut found);
+                if text.contains('<') {
                     note(&mut found, markup(Markup::Raw(text)));
                 }
             }
@@ -163,9 +234,86 @@ mod tests {
             }
         };
         assert_eq!(
-            named_files(&value, "/files", &reader),
+            named_files(&value, &reader),
             BTreeSet::from([id(), other, third])
         );
-        assert!(named_files(&json!("plain"), "/files", &|_| Vec::new()).is_empty());
+        assert!(named_files(&json!("plain"), &|_| Vec::new()).is_empty());
+    }
+
+    /// Thirty-second review Y5: every shape that reaches a file keeps it, read from the stored
+    /// string alone (no markup reader here), and nothing that is no id is read as one.
+    #[test]
+    fn a_file_is_named_in_any_shape_that_reaches_it() {
+        let simple = id().simple().to_string();
+        let upper = ID.to_uppercase();
+        let encoded = format!("%{:02X}{}", ID.as_bytes()[0], &ID[1..]);
+        let fully_encoded: String = ID.bytes().map(|byte| format!("%{byte:02x}")).collect();
+        let split = format!("{}\n{}\t{}", &ID[..9], &ID[9..20], &ID[20..]);
+        for (shape, text) in [
+            ("relative", format!("<a href=\"../files/{ID}\">x</a>")),
+            ("relative twice", format!("../../files/{ID}")),
+            ("percent-encoded", format!("/files/{encoded}")),
+            ("fully percent-encoded", format!("/files/{fully_encoded}")),
+            ("whitespace inside", format!("<img src=\"/files/{split}\">")),
+            (
+                "another host",
+                format!("https://cdn.example.net/files/{ID}"),
+            ),
+            (
+                "a base path",
+                format!("https://example.org/site/files/{ID}"),
+            ),
+            ("another path", format!("/media/{ID}/download")),
+            (
+                "srcset",
+                format!("<img srcset=\"a.png 1x, /files/{ID} 2x\">"),
+            ),
+            (
+                "CSS url()",
+                format!("<div style=\"background: url('/files/{ID}')\"></div>"),
+            ),
+            (
+                "Markdown reference",
+                format!("See [the leaflet][1].\n\n[1]: /files/{ID}"),
+            ),
+            ("32 hex digits", format!("/files/{simple}")),
+            ("upper case", format!("/files/{upper}")),
+            ("braced", format!("{{{ID}}}")),
+            ("urn", format!("urn:uuid:{ID}")),
+            ("a bare id", ID.to_owned()),
+        ] {
+            assert_eq!(
+                named_files(&json!({ "text": text }), &|_| Vec::new()),
+                BTreeSet::from([id()]),
+                "{shape}: {text}"
+            );
+        }
+        for (shape, text) in [
+            ("33 hex digits", format!("{simple}a")),
+            ("31 hex digits", simple[..31].to_owned()),
+            ("a broken group", ID.replacen('-', "", 1)),
+            ("a digest", "ab".repeat(32)),
+            ("plain words", "files and more files".to_owned()),
+            ("a malformed escape", "%zz%4".to_owned()),
+        ] {
+            assert!(
+                named_files(&json!(text), &|_| Vec::new()).is_empty(),
+                "{shape}: {text}"
+            );
+        }
+    }
+
+    /// What the markup reader finds (an address spelled with character references, which only
+    /// a parser decodes) is read the same way.
+    #[test]
+    fn urls_the_markup_reader_finds_are_read_in_any_spelling_too() {
+        let reader = |markup: Markup<'_>| match markup {
+            Markup::Raw(_) => vec![format!("/files/%{:02x}{}", ID.as_bytes()[0], &ID[1..])],
+            Markup::Formatted { .. } => Vec::new(),
+        };
+        assert_eq!(
+            named_files(&json!("<img src=\"/files/&#48;...\">"), &reader),
+            BTreeSet::from([id()])
+        );
     }
 }

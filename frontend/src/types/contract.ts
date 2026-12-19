@@ -1801,11 +1801,20 @@ export interface MediaIndexProps {
   all_files: boolean;
 }
 
+/**
+ * One place that names a file, as the user may see it: `hidden` is a place they may not see
+ * (only whether it keeps the file in use is told).
+ */
 export interface MediaUsage {
-  entity_type: string;
-  field: string;
+  kind: "field" | "text" | "revision" | "working_copy" | "configuration" | "key_value" | "redirect" | "hidden";
+  /** Whether it stops the file being deleted (it uses the file live). */
+  live: boolean;
   /** Present only when the user may view the item. */
   entity: { id: string; title: string; entity_type: string } | null;
+  /** The field's label (`field`). */
+  field: string | null;
+  /** A configuration document's name or a redirect's source (to administrators of files). */
+  name: string | null;
 }
 
 export interface MediaShowProps {
@@ -1814,7 +1823,10 @@ export interface MediaShowProps {
   status: "temporary" | "permanent";
   sha256: string;
   usage: MediaUsage[];
+  /** Nothing uses the file live: it may be deleted. */
   can_delete: boolean;
+  /** The user may erase the file whatever names it (`media.purge`, after a step-up). */
+  can_purge: boolean;
 }
 
 // ---------------------------------------------------------------------------------------

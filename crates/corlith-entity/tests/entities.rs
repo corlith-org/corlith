@@ -823,7 +823,111 @@ async fn work_before_the_commit_commits_with_the_write_or_not_at_all(db: Db) {
         [Written {
             entity_id: created.id,
             revision_id: created.revision_id,
+            pending: false,
         }]
     );
     assert_eq!(probes().await, 1);
+}
+
+/// Thirty-second review Y3: the work run in a write's transaction is told about every write a
+/// module records beside an entity — a pending version (marked pending; the row is unchanged)
+/// and a delete, before it happens, with the revisions that go with it — so what is recorded
+/// beside entities commits with each of them.
+#[corlith_db::test]
+async fn work_before_the_commit_sees_pending_versions_and_deletes(db: Db) {
+    use corlith_entity::{BeforeCommit, DbEntityStorage, Deleting, EntityService, Written};
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Debug, Default)]
+    struct Seen {
+        written: Mutex<Vec<Written>>,
+        deleting: Mutex<Vec<Deleting>>,
+    }
+
+    #[async_trait::async_trait]
+    impl BeforeCommit for Seen {
+        async fn run(
+            &self,
+            _: &mut corlith_db::Tx,
+            written: &[Written],
+        ) -> corlith_core::Result<()> {
+            self.written
+                .lock()
+                .expect("lock")
+                .extend_from_slice(written);
+            Ok(())
+        }
+
+        async fn deleting(
+            &self,
+            tx: &mut corlith_db::Tx,
+            deleting: &[Deleting],
+        ) -> corlith_core::Result<()> {
+            // Before the delete: the entity is still there in the transaction.
+            for one in deleting {
+                assert!(
+                    corlith_entity::entity_in(tx, one.entity_id)
+                        .await?
+                        .is_some(),
+                    "told after the delete"
+                );
+            }
+            self.deleting
+                .lock()
+                .expect("lock")
+                .extend_from_slice(deleting);
+            Ok(())
+        }
+    }
+
+    let f = fixture(db.clone()).await;
+    let seen = Arc::new(Seen::default());
+    let service = EntityService::with_storage(
+        Arc::new(DbEntityStorage::new(db.clone()).with_before_commit(Arc::clone(&seen) as _)),
+        Arc::clone(&f.hooks),
+        f.subtypes.clone(),
+    );
+    let live = service
+        .create(
+            NewEntity::new(name("content"), name("page"), EntityData::new("Live"))
+                .in_stage(Some("published".into())),
+            RevisionMeta::default(),
+        )
+        .await
+        .expect("created");
+    let pending = service
+        .save_pending(
+            live.id,
+            live.revision_id,
+            EntityData::new("Draft"),
+            "draft".into(),
+            RevisionMeta::default(),
+        )
+        .await
+        .expect("pending");
+    assert_eq!(
+        *seen.written.lock().expect("lock"),
+        [
+            Written {
+                entity_id: live.id,
+                revision_id: live.revision_id,
+                pending: false,
+            },
+            Written {
+                entity_id: live.id,
+                revision_id: pending.revision_id,
+                pending: true,
+            },
+        ]
+    );
+    service.delete(live.id).await.expect("deleted");
+    let deleting = seen.deleting.lock().expect("lock").clone();
+    assert_eq!(deleting.len(), 1);
+    assert_eq!(deleting[0].entity_id, live.id);
+    assert_eq!(deleting[0].entity_type.as_str(), "content");
+    let mut revisions = deleting[0].revisions.clone();
+    revisions.sort();
+    let mut expected = vec![live.revision_id, pending.revision_id];
+    expected.sort();
+    assert_eq!(revisions, expected);
 }

@@ -41,7 +41,8 @@ pub struct MediaSettings {
     pub uploads: UploadSlotLimits,
     pub renditions: Vec<ImageRendition>,
     pub serve: ServeOptions,
-    /// How long an unreferenced temporary file is kept before garbage collection, seconds.
+    /// How long an unreferenced temporary file is kept before garbage collection, seconds (at
+    /// least [`MIN_GC_GRACE_SECS`]).
     pub gc_grace_secs: u64,
     /// Longest a signed URL (private file or derivative) may be valid, seconds.
     pub signed_url_max_secs: u64,
@@ -66,6 +67,11 @@ impl Default for MediaSettings {
         }
     }
 }
+
+/// The shortest grace period a site may configure (thirty-second review Y2): a file a save
+/// claimed, or a pass found named, is never collected before the save or the pass has recorded
+/// it, and a recording lost to a failure has the next hourly run to be made again.
+pub const MIN_GC_GRACE_SECS: u64 = 3600;
 
 /// Everything the kernel mounts and registers.
 #[derive(Debug, Clone)]

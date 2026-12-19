@@ -994,20 +994,25 @@ pub struct CardService {
     subtypes: corlith_entity::SubtypeStore,
     /// Own-card saves per account.
     saves: crate::text::PreviewLimiter,
+    /// What each card write names, recorded in its transaction.
+    uses: crate::file_uses::EntityUses,
 }
 
 impl CardService {
-    /// The service writing cards on `db`, with the entity `hooks` and `subtypes`.
-    pub fn new(
+    /// The service writing cards on `db`, with the entity `hooks` and `subtypes`, recording
+    /// what each card write names with `uses`.
+    pub(crate) fn new(
         db: corlith_db::Db,
         hooks: Arc<corlith_core::HookBus>,
         subtypes: corlith_entity::SubtypeStore,
+        uses: crate::file_uses::EntityUses,
     ) -> Self {
         Self {
             db,
             hooks,
             subtypes,
             saves: crate::text::PreviewLimiter::new(SAVE_BURST, SAVE_INTERVAL_MS),
+            uses,
         }
     }
 
@@ -1018,7 +1023,8 @@ impl CardService {
     /// beside the entity (its link, its consent, its trimmed revisions), in the same
     /// transaction, before the counter moves (nineteenth review K4, K5).
     fn entities(&self, public: bool, step: Option<Arc<SaveStep>>) -> corlith_entity::EntityService {
-        let mut storage = corlith_entity::DbEntityStorage::new(self.db.clone());
+        let mut storage = corlith_entity::DbEntityStorage::new(self.db.clone())
+            .with_before_commit(Arc::new(self.uses.clone()));
         if public {
             storage = storage.with_commit_marker(crate::plugins::decision_epoch_bump());
         }
@@ -1051,7 +1057,8 @@ impl corlith_entity::BeforeCommit for SaveStep {
         tx: &mut corlith_db::Tx,
         written: &[corlith_entity::Written],
     ) -> Result<()> {
-        let Some(card) = written.last() else {
+        // The row's own save (a card has no pending version).
+        let Some(card) = written.iter().rev().find(|written| !written.pending) else {
             return Ok(());
         };
         if self.link {

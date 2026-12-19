@@ -348,7 +348,7 @@ async fn garbage_collection_never_deletes_a_file_a_save_validated(db: Db) {
         Arc::new(EntityTypeRegistry::new()),
         Arc::new(field_types),
     );
-    corlith_media::hooks::register(&hooks, &env.files, &subtypes);
+    let recorder = corlith_media::hooks::register(&hooks, &env.files, &subtypes);
     let grace = Duration::from_secs(3600);
     // Collection runs right after validation passed, before the save commits.
     let (files, storages) = (env.files.clone(), env.storages.clone());
@@ -367,7 +367,12 @@ async fn garbage_collection_never_deletes_a_file_a_save_validated(db: Db) {
             }
         }),
     );
-    let entities = EntityService::new(db, Arc::clone(&hooks), subtypes.clone());
+    // What each write names is recorded in its own transaction.
+    let entities = EntityService::with_storage(
+        Arc::new(corlith_entity::DbEntityStorage::new(db).with_before_commit(recorder)),
+        Arc::clone(&hooks),
+        subtypes.clone(),
+    );
     subtypes
         .create(
             Subtype::new(name("media"), name("gallery"), "Gallery").with_field(

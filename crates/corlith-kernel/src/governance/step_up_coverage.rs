@@ -396,6 +396,8 @@ const ENTRY_POINTS: &[(&str, &str, Rule)] = &[
     ("kernel/listings.rs", "delete", Exempt(CONTENT)),
     ("kernel/media.rs", "MediaService::upload", Exempt(CONTENT)),
     ("kernel/media.rs", "MediaService::delete", Exempt(CONTENT)),
+    // Erasing a file whatever names it cannot be undone (thirty-second review Y1).
+    ("kernel/media.rs", "MediaService::purge", Held),
     ("kernel/paths/changes.rs", "finish", Exempt(CONTENT)),
     (
         "kernel/paths/changes.rs",

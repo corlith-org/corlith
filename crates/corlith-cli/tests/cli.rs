@@ -3317,3 +3317,43 @@ async fn x13_commands_while_the_adoption_waits_keep_it_possible(db: Db) {
             .contains_key(&revoked)
     );
 }
+
+/// Thirty-second review Y4: `db check-file-uses` says whether this code's collection runs and
+/// what an upgrade must do first; a site newer code recorded makes it fail, and this code's
+/// backfill never lowers that mark (its collection keeps refusing).
+#[corlith_db::test]
+async fn the_file_uses_record_is_checked_against_this_code(db: Db) {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let env = environment(&db, dir.path());
+    let (result, out) = exec(&env, &["db", "record-file-uses"], "").await;
+    result.expect("recorded");
+    assert!(out.contains("Garbage collection may run"), "{out}");
+    let (result, out) = exec(&env, &["db", "check-file-uses"], "").await;
+    result.expect("checked");
+    assert!(out.contains("garbage collection runs"), "{out}");
+    assert!(out.contains("stop every instance"), "{out}");
+    // As if a newer release had recorded the site.
+    let newer = corlith_kernel::file_uses::USES_VERSION + 1;
+    let setup = env.setup().await.expect("setup");
+    setup
+        .context()
+        .kv
+        .namespace(corlith_core::Identifier::new("media").expect("name"))
+        .set("file_uses_recorded", &serde_json::Value::from(newer))
+        .await
+        .expect("marked");
+    let (result, out) = exec(&env, &["db", "check-file-uses"], "").await;
+    assert!(result.is_err(), "an older binary is reported: {out}");
+    assert!(out.contains("This binary collects nothing"), "{out}");
+    exec(&env, &["db", "record-file-uses"], "")
+        .await
+        .0
+        .expect("recorded");
+    assert_eq!(
+        corlith_kernel::file_uses::recorded_version(setup.context())
+            .await
+            .expect("read"),
+        newer,
+        "the mark newer code set was lowered"
+    );
+}

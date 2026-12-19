@@ -175,6 +175,8 @@ audit_actions! {
     /// (thirtieth review W6).
     FAILURE_DETAIL = "audit.failure_detail", Readers::Administrators;
     MEDIA_DELETE = "media.delete", FILE_READERS;
+    /// An administrator's erasure of a file whatever names it (thirty-second review Y1).
+    MEDIA_PURGE = "media.purge", FILE_READERS;
     // Addresses, redirects and menus.
     ALIAS_UPDATE = "paths.alias.update", PATH_READERS;
     ALIAS_DELETE = "paths.alias.delete", PATH_READERS;

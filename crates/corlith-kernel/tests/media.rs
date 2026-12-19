@@ -948,14 +948,21 @@ async fn files_in_use_are_kept_and_every_change_is_audited(db: Db) {
         .create(&alice, name("content"), name("album"), album(&cover, true))
         .await
         .expect("saved");
-    assert_eq!(
-        ctx.media
-            .files()
-            .references(cover.id)
-            .await
-            .expect("usage")
-            .len(),
-        1
+    // The cover field, and the revision the save wrote (thirty-second review Y1).
+    let usage = ctx.media.files().references(cover.id).await.expect("usage");
+    assert_eq!(usage.len(), 2, "{usage:?}");
+    assert!(
+        usage
+            .iter()
+            .any(|row| row.shows() && row.entity_id == entity.id && row.field_name == "cover"),
+        "{usage:?}"
+    );
+    assert!(
+        usage
+            .iter()
+            .any(|row| row.entity_type == corlith_media::REVISION_HOLDER
+                && row.entity_id == entity.revision_id),
+        "{usage:?}"
     );
 
     // In use: not deleted. Someone else's file: not theirs to manage.
@@ -1117,11 +1124,12 @@ async fn image_renditions_are_generated_by_jobs(db: Db) {
 /// through the gate — not left pointing at a file that is gone.
 #[corlith_db::test]
 async fn collected_files_invalidate_what_names_them(db: Db) {
+    let clock = corlith_cache::ManualClock::fixed();
     let app = AppBuilder::testing(db)
+        .clock(clock.clone())
         .settings(|settings| {
             settings.media = serde_json::from_value(json!({
                 "upload": { "max_bytes": 64 * 1024, "allowed_types": ["image/png"] },
-                "gc_grace_secs": 0,
             }))
             .expect("media settings");
         })
@@ -1158,6 +1166,7 @@ async fn collected_files_invalidate_what_names_them(db: Db) {
     };
     assert_eq!(read().await, Some(true));
     assert_eq!(read().await, Some(true));
+    clock.advance(std::time::Duration::from_secs(7 * 3600));
     assert_eq!(
         corlith_kernel::file_uses::collect(ctx)
             .await
@@ -1202,6 +1211,12 @@ fn media_settings_are_checked_before_anything_starts() {
     let refused = with(json!({ "uplaod": {} })).expect_err("unknown key");
     assert!(refused.to_string().contains("media"), "{refused}");
     assert!(with(json!({ "renditions": [{ "name": "x", "operations": [] }] })).is_err());
+    // Thirty-second review Y2: the grace period has a lower bound.
+    for secs in [0, corlith_media::MIN_GC_GRACE_SECS - 1] {
+        let refused = with(json!({ "gc_grace_secs": secs })).expect_err("too short");
+        assert!(refused.to_string().contains("gc_grace_secs"), "{refused}");
+    }
+    assert!(with(json!({ "gc_grace_secs": corlith_media::MIN_GC_GRACE_SECS })).is_ok());
 }
 
 #[corlith_db::test]

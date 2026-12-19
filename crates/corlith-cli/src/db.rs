@@ -3,7 +3,9 @@
 //! follow-ups of address writes stuck waiting (`corlith_kernel::paths::stuck_follow_ups`);
 //! `db site-key-reset`: replace a site key that cannot be read
 //! (`corlith_kernel::governance::reset_site_key`); `db record-file-uses`: record which stored
-//! files are named (`corlith_kernel::file_uses::record_existing`).
+//! files are named (`corlith_kernel::file_uses::record_existing`); `db check-file-uses`: whether
+//! that record is this code's, so collection runs here, and the upgrade order it needs
+//! (thirty-second review Y4).
 
 use corlith_core::{Error, Result};
 use corlith_db::Db;
@@ -31,6 +33,7 @@ pub async fn run(command: DbCommand, env: &Environment, io: &mut Io<'_>) -> Resu
                 recorded.redirects
             ))
         }
+        DbCommand::CheckFileUses => check_file_uses(env, io).await,
         DbCommand::SiteKeyReset { key, yes } => site_key_reset(env, key, yes, io).await,
         DbCommand::Harden { role, password } => {
             // The schema first, as its owner (the role is granted what exists).
@@ -199,4 +202,41 @@ async fn check_paths(env: &Environment, io: &mut Io<'_>) -> Result<()> {
         ));
     }
     Err(Error::conflict(problems.join("; ")))
+}
+
+/// `db check-file-uses` (thirty-second review Y4): the version of the record of which stored
+/// files are named, against this code's; collection runs only where they are equal. Always
+/// prints the upgrade order: an instance on older code writes without recording what the
+/// newer code records, and a release from before uses were recorded collects without asking.
+async fn check_file_uses(env: &Environment, io: &mut Io<'_>) -> Result<()> {
+    let setup = env.setup().await?;
+    let recorded = corlith_kernel::file_uses::recorded_version(setup.context()).await?;
+    let known = corlith_kernel::file_uses::USES_VERSION;
+    io.line(match recorded.cmp(&known) {
+        std::cmp::Ordering::Less => format!(
+            "Which stored files are named is not recorded for this code (recorded: {recorded}, \
+             this code: {known}). Nothing is collected until `corlith db record-file-uses` or \
+             the next collection run records it."
+        ),
+        std::cmp::Ordering::Equal => format!(
+            "Which stored files are named is recorded for this code (version {known}): garbage \
+             collection runs."
+        ),
+        std::cmp::Ordering::Greater => format!(
+            "Newer code recorded which stored files are named (version {recorded}; this code: \
+             {known}). This binary collects nothing; run the newer one."
+        ),
+    })?;
+    io.line(
+        "Upgrading: stop every instance (and job worker) on older code before starting the new \
+         one. Older code saves without recording what the new code records, and a release from \
+         before file uses were recorded deletes files only content, configuration or other \
+         places name — nothing stored can stop an older binary that is already running.",
+    )?;
+    if recorded > known {
+        return Err(corlith_core::Error::conflict(
+            "this binary is older than the code that recorded the site's file uses",
+        ));
+    }
+    Ok(())
 }

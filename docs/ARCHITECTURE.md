@@ -770,26 +770,39 @@ REST layer for the UI.
   `file_quota`. Entity hooks validate references (existence, ownership of newly attached
   files, field type/size/dimension settings) and keep usage; temporary files nothing names
   are collected after a grace period by `FileStore::collect_garbage`.
-- **What is in use** (thirty-first review X3). One rule: a file is in use while a row of
-  `file_references` names it (`files.rs` `unused`, applied by collection's selection, its
-  deleting statement and deletion through the library). Rows are of three kinds: an entity field
-  showing the file (the only kind through which a viewer of the item may be served a private
-  file: `FileReference::shows`); a value naming it (`~named`: formatted text — read through the
-  text pipeline, as its format renders it and as written — links, URLs and ids anywhere in an
-  item's values) or a revision naming it (`~revision`: a file a save stops naming stays in use
-  while the item exists, so a revision can be restored); and a holder that is not an entity (`~kept`: configuration documents,
-  key/value entries, working copies, redirects, each recorded with its write, in its
-  transaction). What a value names is read by one function (`corlith_media::named_files`: a
-  string that is a file's id, a URL addressing one, markup that loads or links to one). The
-  kernel's `file_uses` module lists every place and classifies every stored text and JSON column
-  (`PLACES`); its tripwire test fails when a column is added without saying whether it can name a
-  file. Sites stored before this record their uses once (`file_uses::record_existing`, by the
-  collection job or `corlith db record-file-uses`), and collection refuses to run until they have.
-  Before each collection, configuration is read and recorded again, and the working copies and
-  redirects that are gone are forgotten by a statement that checks they are gone. Validation first
-  claims the referenced temporary files (`FileStore::claim_for_save` restarts their grace
-  period) and collection re-checks status, references and the grace cutoff in its
-  deleting statement, so a file a save validated survives until the save records it.
+- **What is in use** (thirty-first review X3; thirty-second review Y1–Y6). Collection keeps a file
+  while any row of `file_references` names it (`files.rs` `unused`, applied by collection's
+  selection and its deleting statement). Rows: an entity field showing the file (the only kind
+  through which a viewer of the item may be served a private file: `FileReference::shows`); a
+  value naming it (formatted text — read through the text pipeline, as its format renders it
+  and as written — links, URLs and ids anywhere in an item's values: `~named` when the writer
+  may attach the file or the item named it so already, `~cited` otherwise); a revision naming
+  it (`~revision`, held by the revision itself — `entity_type` `~revision`, `entity_id` the
+  revision's id — so a trimmed or deleted revision keeps nothing: released in the item's delete
+  transaction, or by a statement before the next collection that checks the revision is gone);
+  and a holder that is not an entity (`~kept`: configuration documents, key/value entries,
+  redirects; `~draft`: working copies). Every row is selected by holder kind and id together
+  (Y6). **Deletion through the library** is refused only by a live use — any row but
+  `KEEPS_ONLY` (`~revision`, `~cited`, `~draft`) — so history, an unsaved copy or someone else's
+  text never pins a file against its owner (Y1). What a value names is read by one function
+  (`corlith_media::named_files`): any string holding a file's id in any spelling once decoded
+  (hyphenated or 32 hex digits, braced, `urn:uuid:`, percent-encoded, tabs and line breaks
+  removed), so every address shape keeps its file (Y5), plus the URLs markup loads or links to.
+  Entity writes record what they name **in their own transaction** (the media recorder, a
+  `BeforeCommit` of every entity storage; a failure fails the save: Y3); configuration, key/value
+  entries, working copies and redirects record with their writes, in their transaction. The
+  kernel's `file_uses` module lists every place and classifies every stored text, JSON and UUID
+  column (`PLACES`; raw migration steps that create a table or change a column must be listed in
+  `RAW_STEPS`); its tripwire test fails otherwise. Sites stored before this record their uses
+  once (`file_uses::record_existing`, by the collection job or `corlith db record-file-uses`), and
+  collection runs only while the site's record is exactly this code's (`USES_VERSION`: refused
+  before, and on older code once newer code recorded it — Y4; `corlith db check-file-uses`).
+  Before each collection every place but entities is read again, **adding only**, from rows read
+  locked in the recording transaction (Y2), and the revisions, working copies and redirects that
+  are gone are forgotten by a statement that checks they are gone. Validation first claims the
+  referenced temporary files (`FileStore::claim_for_save` restarts their grace period, at least
+  `media.gc_grace_secs` ≥ one hour) and collection re-checks status, references and the grace
+  cutoff in its deleting statement, so a file a save validated survives until the save records it.
 - **Fields.** `file` and `image` (`FileField::all()`), with `allowed_types`, `max_size`,
   `max_width`/`max_height` and `alt_required`.
 - **Serving** (`FileServer`): the stored type only, `nosniff`, `default-src 'none';
@@ -815,8 +828,8 @@ REST layer for the UI.
     largest upload is bounded by the request body limit. The URL signing key is random, made
     once per site under the authority gate's lock and kept in the kernel's key/value store
     (namespace `media`; plugins' namespaces are `plugin_<id>`), never in configuration.
-  - *Who.* `media.upload` and `media.administer` are restricted and, beyond that, never
-    granted to `anonymous` or `authenticated` (`governance::grant_refusal` with
+  - *Who.* `media.upload`, `media.administer` and `media.purge` are restricted and, beyond
+    that, never granted to `anonymous` or `authenticated` (`governance::grant_refusal` with
     `media::TRUSTED_ROLES_ONLY`; startup revokes such grants), so no self-registered account
     can upload (eighth review go/no-go). `MediaService::upload` is the one upload path: the
     permission is checked before the body is read and again under the gate's lock, where the
@@ -826,8 +839,9 @@ REST layer for the UI.
     may use the reserved slots. Nothing else stores a file: the crate's pipeline (sniffing,
     type and extension agreement, SVG check, image limits and re-encoding, display-name
     sanitising, generated keys, the scanner and `file.scan`) decides.
-  - *Hooks.* The crate's `entity.validate`/`saved`/`deleted` handlers (provider `media`) check
-    `file`/`image` values and keep `file_references`; media subscribes to no entity read hook,
+  - *Hooks.* The crate's `entity.validate` handler (provider `media`) checks `file`/`image`
+    values, and its recorder, run in every entity write transaction of the kernel's storages
+    (`file_uses::EntityUses`), keeps `file_references`; media subscribes to no entity read hook,
     so it neither keeps pages out of the cache nor could leave one stale (a module that did
     would bypass the page cache: V7). `file.scan` is classified for plugins as a veto on open
     data (its payload carries the content's digest, type and size, never an account or a
@@ -844,9 +858,19 @@ REST layer for the UI.
     `CacheMetadata::uncacheable()` and is never stored or served to another visitor.
   - *Jobs.* `media.derive` (one per configured rendition after an image upload, within the image
     limits) and the hourly `media.collect_garbage` schedule.
-  - *Deletion* only while nothing references a file and no save claimed or released it in the
+  - *Deletion* only while nothing uses a file live and no save claimed or released it in the
     last two minutes, checked by the deleting statement (`FileStore::delete_unreferenced`),
     audited `media.delete`.
+  - *Erasure* (`MediaService::purge`, thirty-second review Y1): `media.purge` (restricted,
+    trusted roles only, not implied by `media.administer`) and a stepped-up session
+    (`governance::require_step_up`); deletes the file, its renditions and every row naming it
+    whatever names it, audited `media.purge` with what named it (by kind), after the library
+    page has listed each place as the purger may see it (`MediaService::usage`). Readers: the
+    file and its renditions answer "not found"; pages list only files that exist; a value still
+    naming the erased file is saved again as it is, and a revision naming it is restored without
+    it (the `validate` hook lets a missing file through where the item held it in that field or
+    while restoring: `corlith_entity::restoring`); every cached page is computed again
+    (`pages::authority_changed`).
 
 ## Background jobs (`corlith-jobs`)
 

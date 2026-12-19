@@ -41,9 +41,10 @@
 //!   signed-in visitors, of every kind (never cached:
 //!   [`a_signed_in_visitors_page_is_never_served_from_the_cache`]).
 //! * **Not here**, each with its reason: a file a page shows made private (no write path makes
-//!   a file private) or deleted (a file in use cannot be deleted — the theme's logo included,
-//!   a use of its file since the thirty-first review, X3: deleting it is refused, in
-//!   `themes.rs` `a_themes_logo_is_kept_by_garbage_collection`); the anonymous view revoked on a card page (a card's
+//!   a file private); a file in use deleted through the library (refused — the theme's logo
+//!   included, a use of its file since the thirty-first review, X3: in `themes.rs`
+//!   `a_themes_logo_is_kept_by_garbage_collection`); its erasure by an administrator is here
+//!   ("the logo's file erased", thirty-second review); the anonymous view revoked on a card page (a card's
 //!   visibility is the site's card mode, the account's consent and status, never the anonymous
 //!   role's permissions: ARCHITECTURE "Account cards"); pages decided by an installed plugin
 //!   (rendered without the cache, `PageCache::bypass_reason`). The anonymous view revoked is an
@@ -902,6 +903,34 @@ impl Env {
         corlith_kernel::themes::changes::save_settings(ctx, &Actor::operator(), &harbour, settings)
             .await
             .expect("saved");
+    }
+
+    /// Erase the theme's logo's file on the second instance, as an administrator who has just
+    /// confirmed who they are.
+    async fn purge_logo(&self) {
+        let ctx = self.two();
+        let root = root_principal(ctx).await;
+        let logo = ctx
+            .themes
+            .settings(&name("harbour"))
+            .await
+            .expect("settings")
+            .logo
+            .expect("a logo");
+        ctx.media
+            .purge(
+                ctx,
+                &root,
+                &Actor::principal(&root).from_origin(governance::Origin {
+                    ip: None,
+                    session: Some("0123456789abcdef".to_owned()),
+                    stepped_up: true,
+                    bearer: governance::Bearer::Session,
+                }),
+                Uuid::parse_str(&logo).expect("an id"),
+            )
+            .await
+            .expect("erased");
     }
 
     /// A subtype `brief` with a reference to another item, and the brief "Brief" referring to

@@ -48,5 +48,25 @@ admin-media-permanent = Permanent
 admin-media-sha = SHA-256
 admin-media-usage = Où il est utilisé
 admin-media-unused = Rien n'utilise ce fichier.
-admin-media-hidden-use = Un élément que vous ne pouvez pas voir ({ $type }, champ { $field })
 admin-media-field-use = (champ { $field })
+admin-media-text-use = (son texte nomme le fichier)
+admin-media-cited-use = (son texte nomme le fichier ; écrit par quelqu'un qui ne pouvait pas le joindre, il n'empêche pas de le supprimer)
+admin-media-revision-use = (une de ses révisions nomme le fichier ; elle n'empêche pas de le supprimer)
+admin-media-working-copy-use = (une copie de travail non enregistrée nomme le fichier ; elle n'empêche pas de le supprimer)
+admin-media-new-working-copy-use = Votre copie de travail non enregistrée d'un nouvel élément (elle n'empêche pas de supprimer le fichier)
+admin-media-configuration-use = La configuration du site
+admin-media-configuration-named-use = La configuration du site : { $name }
+admin-media-key-value-use = Des données enregistrées par un module ou une extension
+admin-media-redirect-use = Une redirection
+admin-media-redirect-named-use = Une redirection depuis { $name }
+admin-media-hidden-live-use = Quelque chose que vous ne pouvez pas voir utilise le fichier
+admin-media-hidden-kept-use = Quelque chose que vous ne pouvez pas voir nomme le fichier (cela n'empêche pas de le supprimer)
+admin-media-purge = Effacer
+admin-media-purge-aria = Effacer { $name } quoi qui le nomme
+admin-media-purge-title = Effacer « { $name } » définitivement ?
+admin-media-purge-message = Le fichier et ses déclinaisons sont effacés définitivement, même si quelque chose le nomme. { $count ->
+    [0] Rien ne le nomme actuellement.
+    [one] L'endroit listé ci-dessous n'affichera plus rien à sa place.
+   *[other] Les { NUMBER($count, useGrouping: "false") } endroits listés ci-dessous n'afficheront plus rien à sa place.
+ } Votre mot de passe peut vous être demandé d'abord.
+admin-media-purged = { $name } effacé.

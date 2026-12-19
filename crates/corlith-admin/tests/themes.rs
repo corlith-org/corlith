@@ -877,6 +877,18 @@ async fn a_themes_logo_is_kept_by_garbage_collection(db: Db) {
     let logo = upload_image(&mut root, "public").await;
     let response = send(&mut root, Method::PUT, url, json!({ "logo": logo }), url).await;
     assert_redirect(&response, 303, url);
+    // Thirty-second review (tests that do not prove their claim): the save itself records the
+    // use, right away — not the reading of configuration before a collection, which would keep
+    // the logo too and so could not tell.
+    let logo_id = uuid::Uuid::parse_str(&logo).expect("an id");
+    let references = ctx.media.files().references(logo_id).await.expect("read");
+    assert!(
+        references
+            .iter()
+            .any(|reference| reference.entity_type == "~config"
+                && reference.field_name == corlith_media::KEPT),
+        "the settings save recorded no use of the logo: {references:?}"
+    );
     clock.advance(std::time::Duration::from_secs(7 * 3600));
     corlith_kernel::file_uses::collect(ctx)
         .await

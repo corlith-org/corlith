@@ -43,8 +43,13 @@ async fn site(db: Db) -> Site {
         Arc::new(EntityTypeRegistry::new()),
         Arc::new(field_types),
     );
-    corlith_media::hooks::register(&hooks, &env.files, &subtypes);
-    let entities = EntityService::new(db, Arc::clone(&hooks), subtypes.clone());
+    let recorder = corlith_media::hooks::register(&hooks, &env.files, &subtypes);
+    // What each write names is recorded in its own transaction.
+    let entities = EntityService::with_storage(
+        Arc::new(corlith_entity::DbEntityStorage::new(db).with_before_commit(recorder)),
+        Arc::clone(&hooks),
+        subtypes.clone(),
+    );
     let gallery = Subtype::new(name("media"), name("gallery"), "Gallery")
         .with_field(
             FieldDefinition::new(name("cover"), "Cover", name("image")).settings(
@@ -144,10 +149,23 @@ async fn references_make_files_permanent_and_garbage_is_collected(db: Db) {
         );
     }
     let refs = env.files.references(photo_b.id).await.expect("references");
-    assert_eq!(refs.len(), 1);
-    assert_eq!(refs[0].entity_id, entity.id);
-    assert_eq!(refs[0].field_name, "photos");
-    assert_eq!(refs[0].entity_type, "media");
+    let shown: Vec<_> = refs.iter().filter(|r| r.shows()).collect();
+    assert_eq!(shown.len(), 1);
+    assert_eq!(shown[0].entity_id, entity.id);
+    assert_eq!(shown[0].field_name, "photos");
+    assert_eq!(shown[0].entity_type, "media");
+    // The revision the save wrote holds what it names (thirty-second review Y1).
+    assert_eq!(
+        refs.iter()
+            .filter(|r| !r.shows())
+            .map(|r| (r.entity_type.as_str(), r.entity_id, r.field_name.as_str()))
+            .collect::<Vec<_>>(),
+        [(
+            corlith_media::REVISION_HOLDER,
+            entity.revision_id,
+            corlith_media::REVISION
+        )]
+    );
 
     // Dropping a photo: no field shows it any more, and it is kept for the revision that still
     // names it (it can be restored: thirty-first review X3); the others stay as they were.
@@ -174,6 +192,10 @@ async fn references_make_files_permanent_and_garbage_is_collected(db: Db) {
     let kept = env.files.references(photo_b.id).await.expect("references");
     assert_eq!(kept.len(), 1);
     assert_eq!(kept[0].field_name, corlith_media::REVISION);
+    assert_eq!(
+        kept[0].entity_id, entity.revision_id,
+        "the earlier revision holds it"
+    );
     assert!(!kept[0].shows());
     assert_eq!(
         env.files.get(photo_a.id).await.expect("exists").status,

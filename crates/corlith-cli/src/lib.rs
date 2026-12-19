@@ -268,6 +268,10 @@ pub enum DbCommand {
     /// are collected as garbage only once this has run; the collection job runs it itself when
     /// it is needed. Adds records only: safe to run at any time.
     RecordFileUses,
+    /// Report whether the record of which stored files are named is this code's, so that
+    /// garbage collection runs here, and what an upgrade must do first: stop every instance on
+    /// older code before starting this one. Changes nothing.
+    CheckFileUses,
     /// Replace a site key that is stored but can no longer be read (a damaged restore or a
     /// manual change): the site refuses to replace it by itself, because what it protects
     /// stops working. `two-step` removes every authenticator, recovery code and enrolment
@@ -922,7 +926,7 @@ mod tests {
         let mut seen = 0;
         walk(&mut command, &mut Vec::new(), &mut seen);
         // corlith, serve, healthcheck, migrate, user(6), role(2), plugin(19, with `ledger-key` and its `generate`), config(2),
-        // ai(3: draft, qualify, build), audit(1: verify), db(4: harden, check-paths, record-file-uses, site-key-reset), jobs(5: work, list,
+        // ai(3: draft, qualify, build), audit(1: verify), db(5: harden, check-paths, record-file-uses, check-file-uses, site-key-reset), jobs(5: work, list,
         // retry, cancel, prune), cache(1: clear), mail(4: test, suppress, unsuppress, suppressions), api(token: create, list, revoke),
         // theme(4: check, list, use, settings), search(2: rebuild, status) and their groups.
         assert_eq!(
@@ -934,7 +938,7 @@ mod tests {
                 + (1 + 2)
                 + (1 + 3)
                 + (1 + 1)
-                + (1 + 4)
+                + (1 + 5)
                 + (1 + 5)
                 + (1 + 1)
                 + (1 + 4)

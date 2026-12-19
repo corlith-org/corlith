@@ -532,6 +532,7 @@ impl Module for AdminModule {
             )
             .get("/admin/media/{id}", media::show)
             .delete("/admin/media/{id}", media::delete)
+            .post("/admin/media/{id}/purge", media::purge)
             .get("/admin/assistant", assistant::index)
             .post("/admin/assistant", assistant::draft)
             .post("/admin/assistant/stream", assistant::stream)

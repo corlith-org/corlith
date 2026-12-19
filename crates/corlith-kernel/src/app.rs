@@ -828,19 +828,27 @@ impl AppBuilder {
             Arc::clone(&entity_types),
             Arc::clone(&field_types),
         );
+        // What every entity write names is recorded in its own transaction (thirty-second
+        // review Y3), by the media module's recorder, bound once media is built below.
+        let file_uses = crate::file_uses::EntityUses::default();
         // Every entity write moves the shared decision epoch in its own transaction, so no
         // instance serves a plugin decision made before it (fourth review F5).
         let entities = EntityService::with_storage(
             Arc::new(
                 DbEntityStorage::new(db.clone())
+                    .with_before_commit(Arc::new(file_uses.clone()))
                     .with_commit_marker(crate::plugins::decision_epoch_bump()),
             ),
             Arc::clone(&hooks),
             subtypes.clone(),
         );
         // Card writes no public page shows move no change counter (`crate::cards`).
-        let cards =
-            crate::cards::CardService::new(db.clone(), Arc::clone(&hooks), subtypes.clone());
+        let cards = crate::cards::CardService::new(
+            db.clone(),
+            Arc::clone(&hooks),
+            subtypes.clone(),
+            file_uses.clone(),
+        );
         // The witness mint of the raw authority layer: made here, bound into the user and
         // role services, and owned by the authority gate (no process-wide claim).
         let mint = GateMint::new();
@@ -1004,8 +1012,8 @@ impl AppBuilder {
                 .map(|rendition| rendition.name.to_string())
                 .collect(),
         });
-        // Files and media: file and image fields are checked and their usage kept on every
-        // entity save (`entity.validate`, `entity.saved`, `entity.deleted`).
+        // Files and media: file and image fields are checked on every entity save
+        // (`entity.validate`), and what each entity write names is recorded in its transaction.
         let media = crate::media::MediaService::build(crate::media::MediaWiring {
             settings: media_settings,
             db: guarded.clone(),
@@ -1018,9 +1026,10 @@ impl AppBuilder {
             cache: cache.clone(),
             clock: Arc::clone(&clock),
             text: text.clone(),
+            uses: file_uses.clone(),
         })
         .await?;
-        media.register_hooks(&hooks, &subtypes);
+        file_uses.bind(media.register_hooks(&hooks, &subtypes));
         // Whatever configuration and key/value entries name is recorded with each write, so
         // no file they name is collected (thirty-first review X3).
         let recorder: Arc<dyn corlith_entity::NamedValues> = Arc::new(crate::file_uses::Recorder {

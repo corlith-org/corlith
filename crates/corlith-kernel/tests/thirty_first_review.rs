@@ -124,30 +124,118 @@ async fn x2_syncs_racing_a_removal_never_keep_the_removed_wording(db: Db) {
 
 /// X5: a listing's "within the last N days" bound is a task-local (`corlith_cache::lifetime`),
 /// which a `tokio::spawn` or `spawn_blocking` does not carry: listing work that moved to
-/// another task would drop the bound silently. No listing code spawns (this fails if one
-/// does; move the work back, or return its bound and declare it on the caller's task).
+/// another task would drop the bound silently.
+///
+/// Thirty-second review Y7: no longer two files only. Every source file of the crates a page
+/// is computed with (the kernel, listings, entries and presentations, the cache, paths, themes,
+/// text, entities) is read, and each line that spawns must be one this table knows, with why it
+/// runs no listing work; a new one fails until it is classified here. Its limit, recorded: it
+/// reads the text of the sources — a spawn reached through a function another crate provides
+/// under another name is not seen.
 #[test]
 fn listing_work_never_leaves_its_task() {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-    let mut files = vec![root.join("src").join("listings.rs")];
-    let listing = root.join("..").join("corlith-listing").join("src");
-    for entry in std::fs::read_dir(&listing).expect("the listing crate") {
-        let path = entry.expect("entry").path();
-        if path.extension().is_some_and(|extension| extension == "rs") {
-            files.push(path);
+    const KNOWN: &[(&str, usize, &str)] = &[
+        (
+            "corlith-kernel/src/app.rs",
+            2,
+            "the plugin watch and the cache's retry, started with the application",
+        ),
+        (
+            "corlith-kernel/src/assistant.rs",
+            4,
+            "the assistant's compile checks and its container",
+        ),
+        (
+            "corlith-kernel/src/pages.rs",
+            3,
+            "a deferred cache invalidation and the retry loop; never a render",
+        ),
+        (
+            "corlith-kernel/src/plugins.rs",
+            3,
+            "compiling and checking packages",
+        ),
+        (
+            "corlith-kernel/src/ssr.rs",
+            1,
+            "a test's fake render service",
+        ),
+        (
+            "corlith-kernel/src/text.rs",
+            1,
+            "the sanitiser of one text, which reads no listing",
+        ),
+        (
+            "corlith-kernel/src/governance/plugins.rs",
+            2,
+            "the plugin watch",
+        ),
+        (
+            "corlith-kernel/src/paths/follow_ups.rs",
+            13,
+            "carrying out address follow-ups, and its tests",
+        ),
+        (
+            "corlith-kernel/src/paths/mod.rs",
+            1,
+            "flushing redirect use counts",
+        ),
+        (
+            "corlith-kernel/src/themes/mod.rs",
+            1,
+            "checking a theme package's files",
+        ),
+        ("corlith-cache/src/cache.rs", 2, "the cache's own tests"),
+        (
+            "corlith-cache/src/lifetime.rs",
+            2,
+            "the test that a spawned task does not carry the bound",
+        ),
+    ];
+    let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let mut found = std::collections::BTreeMap::new();
+    let mut stack: Vec<std::path::PathBuf> = [
+        "corlith-kernel",
+        "corlith-listing",
+        "corlith-display",
+        "corlith-cache",
+        "corlith-paths",
+        "corlith-theme",
+        "corlith-text",
+        "corlith-entity",
+    ]
+    .iter()
+    .map(|name| crates.join(name).join("src"))
+    .collect();
+    while let Some(path) = stack.pop() {
+        if path.is_dir() {
+            for entry in std::fs::read_dir(&path).expect("a directory") {
+                stack.push(entry.expect("entry").path());
+            }
+        } else if path.extension().is_some_and(|extension| extension == "rs") {
+            let source = std::fs::read_to_string(&path).expect("source");
+            let spawns = source
+                .lines()
+                .filter(|line| line.contains("spawn") && !line.trim_start().starts_with("//"))
+                .count();
+            if spawns > 0 {
+                let name = path
+                    .strip_prefix(&crates)
+                    .expect("under crates")
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                found.insert(name, spawns);
+            }
         }
     }
-    assert!(files.len() > 2, "{files:?}");
-    for file in files {
-        let source = std::fs::read_to_string(&file).expect("source");
-        for (number, line) in source.lines().enumerate() {
-            assert!(
-                !line.contains("spawn"),
-                "{}:{}: listing work on another task loses its lifetime bound: {line}",
-                file.display(),
-                number + 1
-            );
-        }
+    assert!(found.len() >= 2, "the sources were read: {found:?}");
+    for (file, spawns) in &found {
+        let known = KNOWN.iter().find(|(name, ..)| name == file);
+        assert!(
+            known.is_some_and(|(_, count, _)| spawns <= count),
+            "{file}: {spawns} line(s) that spawn, not classified here: listing work on another \
+             task loses its lifetime bound; if this is not listing work, add it with the reason"
+        );
     }
 }
 

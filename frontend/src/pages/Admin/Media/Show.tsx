@@ -2,13 +2,46 @@ import { Link, router } from "@inertiajs/react";
 import { Badge, Time } from "../../../components/display";
 import { ConfirmAction } from "../../../components/Dialog";
 import { PageHeader } from "../../../components/PageHeader";
-import { formatBytes, humanize } from "../../../lib/format";
-import { MEDIA_URL, contentUrl, mediaUrl } from "../../../lib/routes";
-import type { MediaShowProps } from "../../../types/contract";
-import { useT } from "../../../hooks/useMessages";
+import { formatBytes } from "../../../lib/format";
+import { MEDIA_URL, contentUrl, mediaPurgeUrl, mediaUrl } from "../../../lib/routes";
+import type { MediaShowProps, MediaUsage } from "../../../types/contract";
+import { type Translate, useT } from "../../../hooks/useMessages";
 
-/** One file of the library: what is known about it, where it is used, and deleting it. */
-export default function MediaShow({ file, owner, status, sha256, usage, can_delete }: MediaShowProps) {
+/** What an item's use of the file is, after the item's link. */
+function itemUse(use: MediaUsage, t: Translate): string {
+  switch (use.kind) {
+    case "field":
+      return t("admin-media-field-use", { field: use.field ?? "" });
+    case "revision":
+      return t("admin-media-revision-use");
+    case "working_copy":
+      return t("admin-media-working-copy-use");
+    default:
+      return use.live ? t("admin-media-text-use") : t("admin-media-cited-use");
+  }
+}
+
+/** A place that is no item the user may open. */
+function placeUse(use: MediaUsage, t: Translate): string {
+  switch (use.kind) {
+    case "working_copy":
+      return t("admin-media-new-working-copy-use");
+    case "configuration":
+      return use.name === null ? t("admin-media-configuration-use") : t("admin-media-configuration-named-use", { name: use.name });
+    case "key_value":
+      return t("admin-media-key-value-use");
+    case "redirect":
+      return use.name === null ? t("admin-media-redirect-use") : t("admin-media-redirect-named-use", { name: use.name });
+    default:
+      return use.live ? t("admin-media-hidden-live-use") : t("admin-media-hidden-kept-use");
+  }
+}
+
+/**
+ * One file of the library: what is known about it, where it is used, deleting it while nothing
+ * uses it, and erasing it whatever names it (for those who may, after confirming who they are).
+ */
+export default function MediaShow({ file, owner, status, sha256, usage, can_delete, can_purge }: MediaShowProps) {
   const t = useT();
   const dimensions = file.width !== null && file.height !== null ? t("admin-media-dimensions-value", { width: file.width, height: file.height }) : null;
   return (
@@ -17,16 +50,29 @@ export default function MediaShow({ file, owner, status, sha256, usage, can_dele
         title={file.filename}
         description={<Link href={MEDIA_URL}>{t("admin-media-back")}</Link>}
         actions={
-          <ConfirmAction
-            label={t("common-delete")}
-            ariaLabel={t("admin-media-delete-aria", { name: file.filename })}
-            title={t("admin-media-delete-title", { name: file.filename })}
-            message={t("admin-media-delete-message")}
-            disabled={!can_delete}
-            onConfirm={() => {
-              router.delete(mediaUrl(file.id));
-            }}
-          />
+          <>
+            <ConfirmAction
+              label={t("common-delete")}
+              ariaLabel={t("admin-media-delete-aria", { name: file.filename })}
+              title={t("admin-media-delete-title", { name: file.filename })}
+              message={t("admin-media-delete-message")}
+              disabled={!can_delete}
+              onConfirm={() => {
+                router.delete(mediaUrl(file.id));
+              }}
+            />
+            {can_purge && (
+              <ConfirmAction
+                label={t("admin-media-purge")}
+                ariaLabel={t("admin-media-purge-aria", { name: file.filename })}
+                title={t("admin-media-purge-title", { name: file.filename })}
+                message={t("admin-media-purge-message", { count: usage.length })}
+                onConfirm={() => {
+                  router.post(mediaPurgeUrl(file.id));
+                }}
+              />
+            )}
+          </>
         }
       />
       {!can_delete && (
@@ -93,10 +139,10 @@ export default function MediaShow({ file, owner, status, sha256, usage, can_dele
               // A reference has no identity of its own; the list is read-only, so position is it.
               <li key={index}>
                 {use.entity === null ? (
-                  <>{t("admin-media-hidden-use", { type: humanize(use.entity_type), field: use.field })}</>
+                  <>{placeUse(use, t)}</>
                 ) : (
                   <>
-                    <Link href={contentUrl(use.entity.entity_type, use.entity.id, "edit")}>{use.entity.title}</Link> {t("admin-media-field-use", { field: use.field })}
+                    <Link href={contentUrl(use.entity.entity_type, use.entity.id, "edit")}>{use.entity.title}</Link> {itemUse(use, t)}
                   </>
                 )}
               </li>

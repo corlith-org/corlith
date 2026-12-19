@@ -131,10 +131,11 @@ function showProps(overrides: Partial<MediaShowProps> = {}): MediaShowProps {
     status: "permanent",
     sha256: "ab".repeat(32),
     usage: [
-      { entity_type: "content", field: "hero", entity: { id: "0190a000-0000-7000-8000-0000000000aa", title: "Hello world", entity_type: "content" } },
-      { entity_type: "content", field: "gallery", entity: null },
+      { kind: "field", live: true, field: "Hero image", name: null, entity: { id: "0190a000-0000-7000-8000-0000000000aa", title: "Hello world", entity_type: "content" } },
+      { kind: "hidden", live: true, field: null, name: null, entity: null },
     ],
     can_delete: false,
+    can_purge: false,
     ...overrides,
   };
 }
@@ -148,7 +149,7 @@ describe("Admin/Media/Show", () => {
     expect(screen.getByText("Permanent")).toBeInTheDocument();
     expect(screen.getByText("ab".repeat(32))).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Hello world" })).toHaveAttribute("href", "/admin/content/content/0190a000-0000-7000-8000-0000000000aa/edit");
-    expect(screen.getByText(/An item you may not view/)).toBeInTheDocument();
+    expect(screen.getAllByRole("listitem").map((item) => item.textContent)).toEqual(["Hello world (field Hero image)", "Something you may not see uses the file"]);
     expect(screen.getByRole("link", { name: "Back to the media library" })).toHaveAttribute("href", "/admin/media");
   });
 
@@ -172,5 +173,65 @@ describe("Admin/Media/Show", () => {
     await userEvent.click(screen.getByRole("button", { name: "Delete a.pdf" }));
     await userEvent.click(within(screen.getByRole("dialog", { hidden: true })).getByRole("button", { name: "Delete", hidden: true }));
     expect(visit(visits)).toMatchObject({ url: `/admin/media/${FILE_ID}`, method: "delete" });
+    expect(screen.queryByRole("button", { name: /^Erase/ })).not.toBeInTheDocument();
+  });
+
+  it("names every kind of place as the user may see it, and says which keep the file only", () => {
+    const item = { id: "0190a000-0000-7000-8000-0000000000aa", title: "Hello world", entity_type: "content" };
+    renderPage(
+      MediaShow,
+      showProps({
+        usage: [
+          { kind: "text", live: true, field: null, name: null, entity: item },
+          { kind: "text", live: false, field: null, name: null, entity: item },
+          { kind: "revision", live: false, field: null, name: null, entity: item },
+          { kind: "working_copy", live: false, field: null, name: null, entity: item },
+          { kind: "working_copy", live: false, field: null, name: null, entity: null },
+          { kind: "configuration", live: true, field: null, name: "theme.settings.plain", entity: null },
+          { kind: "configuration", live: true, field: null, name: null, entity: null },
+          { kind: "key_value", live: true, field: null, name: null, entity: null },
+          { kind: "redirect", live: true, field: null, name: "/leaflet", entity: null },
+          { kind: "redirect", live: true, field: null, name: null, entity: null },
+          { kind: "hidden", live: false, field: null, name: null, entity: null },
+          { kind: "field", live: true, field: null, name: null, entity: item },
+        ],
+      }),
+    );
+    expect(screen.getAllByRole("listitem").map((item) => item.textContent)).toEqual([
+      "Hello world (its text names the file)",
+      "Hello world (its text names the file; written by someone who could not attach it, so it does not stop deleting it)",
+      "Hello world (one of its revisions names the file; it does not stop deleting it)",
+      "Hello world (an unsaved working copy names the file; it does not stop deleting it)",
+      "Your unsaved working copy of a new item (it does not stop deleting the file)",
+      "The site's configuration: theme.settings.plain",
+      "The site's configuration",
+      "Data a module or plugin stored",
+      "A redirect from /leaflet",
+      "A redirect",
+      "Something you may not see names the file (it does not stop deleting it)",
+      "Hello world (field )",
+    ]);
+  });
+
+  it("erases after confirmation, saying what will show nothing in its place", async () => {
+    const visits = spyVisits();
+    renderPage(MediaShow, showProps({ can_purge: true }));
+    await userEvent.click(screen.getByRole("button", { name: "Erase photo.png whatever names it" }));
+    const dialog = within(screen.getByRole("dialog", { hidden: true, name: "Erase “photo.png” for good?" }));
+    expect(dialog.getByText(/The 2 places listed below will show nothing in its place/)).toBeInTheDocument();
+    await userEvent.click(dialog.getByRole("button", { name: "Erase", hidden: true }));
+    expect(visit(visits)).toMatchObject({ url: `/admin/media/${FILE_ID}/purge`, method: "post" });
+  });
+
+  it("says when nothing names the file it erases", async () => {
+    renderPage(MediaShow, showProps({ can_purge: true, can_delete: true, usage: [] }));
+    await userEvent.click(screen.getByRole("button", { name: "Erase photo.png whatever names it" }));
+    expect(within(screen.getByRole("dialog", { hidden: true, name: "Erase “photo.png” for good?" })).getByText(/Nothing names it now/)).toBeInTheDocument();
+  });
+
+  it("says when one place names the file it erases", async () => {
+    renderPage(MediaShow, showProps({ can_purge: true, usage: [{ kind: "hidden", live: true, field: null, name: null, entity: null }] }));
+    await userEvent.click(screen.getByRole("button", { name: "Erase photo.png whatever names it" }));
+    expect(within(screen.getByRole("dialog", { hidden: true, name: "Erase “photo.png” for good?" })).getByText(/The place listed below will show nothing in its place/)).toBeInTheDocument();
   });
 });

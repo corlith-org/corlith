@@ -1,11 +1,15 @@
 //! File records, quotas, usage tracking and garbage collection.
 //!
 //! A file starts **temporary** (just uploaded). Whatever names it is recorded in
-//! `file_references` — entity saves ([`FileStore::sync_entity`]: the fields showing it, the
-//! values naming it, its revisions) and every other holder ([`FileStore::record_held_in`]) —
-//! which makes it **permanent**; when its last reference goes it becomes temporary again. [`FileStore::collect_garbage`] (for a
-//! scheduled job) deletes temporary, unreferenced files once they have not changed for a
-//! grace period, together with their derivatives and stored bytes.
+//! `file_references` — entity saves, in their own transaction
+//! ([`FileStore::record_entity_in`]: the fields showing it, the values naming it, each
+//! revision naming it) and every other holder ([`FileStore::record_held_in`]) — which makes it
+//! **permanent**; when its last reference goes it becomes temporary again.
+//! [`FileStore::collect_garbage`] (for a scheduled job) deletes temporary, unreferenced files
+//! once they have not changed for a grace period, together with their derivatives and stored
+//! bytes. Deletion through the library ([`FileStore::delete_unreferenced`]) is refused only
+//! while something uses the file live; an administrator's purge ([`FileStore::delete`])
+//! deletes it whatever names it.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -246,8 +250,8 @@ pub const IN_USE: &str = "is in use by content; remove it there first (or wait a
 enum Guard {
     /// Nothing: delete the file.
     None,
-    /// Only while nothing references it and no save claimed or released it since `before`
-    /// (a file never claimed since its upload is not waited for).
+    /// Only while nothing uses it live ([`not_in_live_use`]) and no save claimed or released
+    /// it since `before` (a file never claimed since its upload is not waited for).
     Unreferenced { before: Timestamp },
     /// Only while it is temporary, unreferenced and unchanged since `before`.
     Garbage { before: Timestamp },
@@ -256,7 +260,7 @@ enum Guard {
 /// **The one rule of what is in use:** a file is unused while no row of `file_references`
 /// names it — an entity field, a value naming it by id or address, a revision, or another
 /// holder (configuration, key/value entries, working copies, redirects). Collection selects
-/// and deletes, and deletion through the library deletes, only under this condition.
+/// and deletes only under this condition.
 fn unused() -> corlith_db::sea_query::SimpleExpr {
     Expr::col("id").not_in_subquery(
         Query::select()
@@ -266,16 +270,49 @@ fn unused() -> corlith_db::sea_query::SimpleExpr {
     )
 }
 
-/// The marker (`field_name`) of a file an entity names by its id or address in a value
-/// rather than in a file field (formatted text, a link): kept, never served through it.
-pub const NAMED: &str = "~named";
-/// The marker of a file a revision of the entity names: kept while the entity exists, so a
-/// revision can be restored.
-pub const REVISION: &str = "~revision";
-/// The marker of a file a holder other than an entity names ([`FileStore::record_held_in`]).
-pub const KEPT: &str = "~kept";
+/// **What refuses a deletion through the library** (thirty-second review Y1): a row that is
+/// not only keeping the file ([`KEEPS_ONLY`]: an earlier revision, a name written by someone
+/// who may not attach the file, an unsaved working copy). Those keep a file from collection;
+/// none of them pins it against its owner or an administrator.
+fn not_in_live_use() -> corlith_db::sea_query::SimpleExpr {
+    Expr::col("id").not_in_subquery(
+        Query::select()
+            .column("file_id")
+            .from("file_references")
+            .and_where(Expr::col("field_name").is_not_in(KEEPS_ONLY))
+            .to_owned(),
+    )
+}
 
-/// Every file one entity names now, for [`FileStore::sync_entity`].
+/// The marker (`field_name`) of a file an entity names by its id or address in a value
+/// rather than in a file field (formatted text, a link), written by someone who may attach
+/// the file (or held since such a write): kept, and in use (the library refuses to delete
+/// it); never served through it.
+pub const NAMED: &str = "~named";
+/// The marker of a file an entity's values name, written by someone who may not attach it
+/// (someone else's private file pasted into one's own text): kept from collection only — its
+/// owner may still delete it (thirty-second review Y1).
+pub const CITED: &str = "~cited";
+/// The marker of a file a revision names: the row's holder is the revision
+/// ([`REVISION_HOLDER`], the revision's id), so the file is kept while that revision exists —
+/// a trimmed or deleted revision keeps nothing (thirty-second review Y1).
+pub const REVISION: &str = "~revision";
+/// The `entity_type` of a revision's rows ([`REVISION`]).
+pub const REVISION_HOLDER: &str = "~revision";
+/// The marker of a file a holder other than an entity names ([`FileStore::record_held_in`]):
+/// configuration, key/value entries, redirects. In use.
+pub const KEPT: &str = "~kept";
+/// The marker of a file an unsaved working copy names ([`FileStore::record_draft_in`]): kept
+/// from collection only.
+pub const DRAFT: &str = "~draft";
+/// The markers that keep a file from collection and never refuse its deletion.
+pub const KEEPS_ONLY: [&str; 3] = [REVISION, CITED, DRAFT];
+/// The holder kinds whose name carries the holder's own row id (`<kind>:<id>`), which
+/// [`FileStore::forget_orphans`] compares with the rows that exist. Every other holder's id is
+/// derived from its whole name (thirty-second review Y6).
+const ROW_KINDS: [&str; 2] = ["working_copy", "redirect"];
+
+/// Every file one entity names now, for [`FileStore::record_entity_in`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct EntityFiles {
     /// File fields (and structured values) and the file each holds: what the entity shows.
@@ -294,14 +331,16 @@ pub fn holder_type(holder: &str) -> String {
 }
 
 /// The id recorded for a holder that is not an entity: a row's own id when the holder is
-/// `<kind>:<id>` (a working copy, a redirect: [`FileStore::forget_orphans`] compares it with
-/// the rows that exist), otherwise derived from its name, so the same holder always has the
-/// same id.
+/// `<kind>:<id>` of a kind that names rows ([`ROW_KINDS`]: a working copy, a redirect;
+/// [`FileStore::forget_orphans`] compares it with the rows that exist), otherwise derived from
+/// its name, so the same holder always has the same id. Rows are always selected by kind and
+/// id together.
 pub fn holder_id(holder: &str) -> Uuid {
     use sha2::Digest;
     if let Some(id) = holder
         .split_once(':')
-        .and_then(|(_, rest)| Uuid::parse_str(rest).ok())
+        .filter(|(kind, _)| ROW_KINDS.contains(kind))
+        .and_then(|(_, rest)| Uuid::try_parse(rest).ok())
     {
         return id;
     }
@@ -311,15 +350,21 @@ pub fn holder_id(holder: &str) -> Uuid {
     uuid::Builder::from_random_bytes(bytes).into_uuid()
 }
 
-/// Replace what `holder` was recorded to name (except rows marked `keep`) with `rows` (file,
-/// marker or field), in `tx`. Files of `rows` that exist become permanent; files that lost
-/// their last reference become temporary.
+/// The rows of holder `(holder_type, holder)`.
+fn of_holder(holder_type: &str, holder: Uuid) -> Cond {
+    Cond::all()
+        .add(Expr::col("entity_type").eq(holder_type))
+        .add(Expr::col("entity_id").eq(holder))
+}
+
+/// Replace what `(holder_type, holder)` was recorded to name with `rows` (file, marker or
+/// field), in `tx`. Files of `rows` that exist become permanent; files that lost their last
+/// reference become temporary.
 async fn record_in(
     tx: &mut Tx,
     holder_type: &str,
     holder: Uuid,
     rows: &BTreeSet<(Uuid, String)>,
-    keep: Option<&str>,
     now: Timestamp,
 ) -> Result<()> {
     let previous: Vec<(Uuid,)> = tx
@@ -327,18 +372,17 @@ async fn record_in(
             &Query::select()
                 .column("file_id")
                 .from("file_references")
-                .and_where(Expr::col("entity_id").eq(holder))
+                .cond_where(of_holder(holder_type, holder))
                 .to_owned(),
         )
         .await?;
-    let mut delete = Query::delete();
-    delete
-        .from_table("file_references")
-        .and_where(Expr::col("entity_id").eq(holder));
-    if let Some(keep) = keep {
-        delete.and_where(Expr::col("field_name").ne(keep));
-    }
-    tx.execute(&delete).await?;
+    tx.execute(
+        &Query::delete()
+            .from_table("file_references")
+            .cond_where(of_holder(holder_type, holder))
+            .to_owned(),
+    )
+    .await?;
     let existing = add_in(tx, holder_type, holder, rows, now).await?;
     release_in(
         tx,
@@ -673,8 +717,10 @@ impl FileStore {
         tx.commit().await
     }
 
-    /// Delete a file: its row (with references and derivative rows), its quota usage, and
-    /// then its stored bytes and derivatives. `false` if it did not exist.
+    /// Delete a file **whatever names it** (an administrator's purge; thirty-second review
+    /// Y1): its row (with every reference and derivative row), its quota usage, and then its
+    /// stored bytes and derivatives. What named it is left naming nothing. `false` if it did
+    /// not exist.
     pub async fn delete(&self, id: Uuid, storages: &StorageRegistry) -> Result<bool> {
         Ok(self
             .delete_where(id, Guard::None, storages)
@@ -682,10 +728,13 @@ impl FileStore {
             .is_some())
     }
 
-    /// Delete a file nothing references, checked by the deleting statement itself: `false`
-    /// if it does not exist, a conflict ([`IN_USE`]) while an entity references it or a save
-    /// claimed or released it within [`RECENT_CLAIM`] (its reference may be about to be
-    /// recorded). A file whose deletion races a save is never deleted under the save.
+    /// Delete a file nothing uses live, checked by the deleting statement itself: `false` if
+    /// it does not exist, a conflict ([`IN_USE`]) while a row other than [`KEEPS_ONLY`] names
+    /// it (a field, a name its writer could attach, configuration, a key/value entry, a
+    /// redirect) or a save claimed or released it within [`RECENT_CLAIM`] (its reference may be
+    /// about to be recorded). A file whose deletion races a save is never deleted under the
+    /// save. An earlier revision, an unsaved working copy or someone else's text naming it
+    /// never refuses it (thirty-second review Y1).
     pub async fn delete_unreferenced(&self, id: Uuid, storages: &StorageRegistry) -> Result<bool> {
         let before = Timestamp::saturating(
             self.clock.now()
@@ -728,7 +777,8 @@ impl FileStore {
         })
     }
 
-    /// How many references each of `ids` has (files without any are left out).
+    /// How many live uses each of `ids` has — rows other than [`KEEPS_ONLY`], the ones that
+    /// refuse a deletion through the library (files without any are left out).
     pub async fn reference_counts(&self, ids: &[Uuid]) -> Result<BTreeMap<Uuid, u64>> {
         if ids.is_empty() {
             return Ok(BTreeMap::new());
@@ -741,6 +791,7 @@ impl FileStore {
                     .expr(Func::count(Expr::col(Asterisk)))
                     .from("file_references")
                     .and_where(Expr::col("file_id").is_in(ids.iter().copied()))
+                    .and_where(Expr::col("field_name").is_not_in(KEEPS_ONLY))
                     .group_by_col("file_id")
                     .to_owned(),
             )
@@ -790,7 +841,7 @@ impl FileStore {
         match guard {
             Guard::None => {}
             Guard::Unreferenced { before } => {
-                delete.and_where(unused()).cond_where(
+                delete.and_where(not_in_live_use()).cond_where(
                     Cond::any()
                         .add(Expr::col("updated_at").lt(before))
                         .add(Expr::col("updated_at").equals("created_at")),
@@ -834,11 +885,10 @@ impl FileStore {
     }
 
     /// Record that `entity_id`'s fields reference exactly `references` (field, file) now,
-    /// replacing what its fields and values were recorded to reference before (what it names
-    /// through its revisions stays: [`REVISION`]; nothing is added to it — the entity hooks use
-    /// [`sync_entity`](Self::sync_entity)). Referenced files become permanent; files
-    /// that lost their last reference become temporary (and so collectable after the grace
-    /// period). Ids of files that do not exist are ignored.
+    /// replacing what it was recorded to name (its revisions are holders of their own).
+    /// Referenced files become permanent; files that lost their last reference become
+    /// temporary (and so collectable after the grace period). Ids of files that do not exist
+    /// are ignored.
     pub async fn sync_references(
         &self,
         entity_type: &Identifier,
@@ -850,161 +900,239 @@ impl FileStore {
             .map(|(field, file)| (*file, field.as_str().to_owned()))
             .collect();
         let mut tx = self.db.begin_write().await?;
-        record_in(
-            &mut tx,
-            entity_type.as_str(),
-            entity_id,
-            &rows,
-            Some(REVISION),
-            self.now(),
-        )
-        .await?;
+        record_in(&mut tx, entity_type.as_str(), entity_id, &rows, self.now()).await?;
         tx.commit().await
     }
 
-    /// Record every file `entity_id` names now ([`EntityFiles`]): its field references and
-    /// the files its values name replace those recorded before. A file it named before and no
-    /// longer does is still named by the revision that held it: it is kept for the entity's
-    /// revisions ([`REVISION`]), which only [`forget_entity`](Self::forget_entity) removes. A
-    /// file it names now needs no such row.
-    pub async fn sync_entity(
+    /// Record, in `tx` (the entity's own write transaction: thirty-second review Y3), every
+    /// file entity `entity_id` names now ([`EntityFiles`]), replacing what it was recorded to
+    /// name: its fields show their files; a file its values name is [`NAMED`] (in use) when
+    /// `may_attach` says the writer may attach it (given the file's owner) or the entity named
+    /// it so already, and [`CITED`] (kept only) otherwise. `revision`, when the write made one,
+    /// is recorded as a holder of everything that revision names ([`REVISION`]): a file the
+    /// entity stops naming stays kept while a revision that names it exists.
+    pub async fn record_entity_in(
         &self,
-        entity_type: &Identifier,
+        tx: &mut Tx,
+        entity_type: &str,
         entity_id: Uuid,
         files: &EntityFiles,
+        may_attach: &(dyn Fn(Option<Uuid>) -> bool + Send + Sync),
+        revision: Option<(Uuid, &BTreeSet<Uuid>)>,
     ) -> Result<()> {
+        let now = self.now();
+        if let Some((revision, named)) = revision {
+            let rows = named
+                .iter()
+                .map(|file| (*file, REVISION.to_owned()))
+                .collect();
+            add_in(tx, REVISION_HOLDER, revision, &rows, now).await?;
+        }
+        let in_fields: BTreeSet<Uuid> = files.fields.iter().map(|(_, file)| *file).collect();
+        let named: BTreeSet<Uuid> = files
+            .named
+            .iter()
+            .copied()
+            .filter(|file| !in_fields.contains(file))
+            .collect();
         let mut rows: BTreeSet<(Uuid, String)> = files
             .fields
             .iter()
             .map(|(field, file)| (*file, field.as_str().to_owned()))
             .collect();
-        let in_fields: BTreeSet<Uuid> = rows.iter().map(|(file, _)| *file).collect();
-        rows.extend(
-            files
-                .named
-                .iter()
-                .filter(|file| !in_fields.contains(file))
-                .map(|file| (*file, NAMED.to_owned())),
-        );
-        let current: BTreeSet<Uuid> = rows.iter().map(|(file, _)| *file).collect();
-        let mut tx = self.db.begin_write().await?;
-        let before: Vec<(Uuid,)> = tx
-            .fetch_all(
-                &Query::select()
-                    .column("file_id")
-                    .from("file_references")
-                    .and_where(Expr::col("entity_id").eq(entity_id))
-                    .and_where(Expr::col("field_name").ne(REVISION))
-                    .to_owned(),
-            )
-            .await?;
-        // What left the entity is kept for its revisions, first: releasing below never makes
-        // such a file temporary.
-        let left: BTreeSet<(Uuid, String)> = before
-            .into_iter()
-            .map(|(file,)| file)
-            .filter(|file| !current.contains(file))
-            .map(|file| (file, REVISION.to_owned()))
-            .collect();
-        add_in(&mut tx, entity_type.as_str(), entity_id, &left, self.now()).await?;
-        if !current.is_empty() {
-            tx.execute(
-                &Query::delete()
-                    .from_table("file_references")
-                    .and_where(Expr::col("entity_id").eq(entity_id))
-                    .and_where(Expr::col("field_name").eq(REVISION))
-                    .and_where(Expr::col("file_id").is_in(current.iter().copied()))
-                    .to_owned(),
-            )
-            .await?;
+        if !named.is_empty() {
+            let already: BTreeSet<Uuid> = tx
+                .fetch_all::<(Uuid,)>(
+                    &Query::select()
+                        .column("file_id")
+                        .from("file_references")
+                        .cond_where(of_holder(entity_type, entity_id))
+                        .and_where(Expr::col("field_name").eq(NAMED))
+                        .to_owned(),
+                )
+                .await?
+                .into_iter()
+                .map(|(file,)| file)
+                .collect();
+            let owners: BTreeMap<Uuid, Option<Uuid>> = tx
+                .fetch_all::<(Uuid, Option<Uuid>)>(
+                    &Query::select()
+                        .columns(["id", "owner_id"])
+                        .from("files")
+                        .and_where(Expr::col("id").is_in(named.iter().copied()))
+                        .to_owned(),
+                )
+                .await?
+                .into_iter()
+                .collect();
+            for (file, owner) in owners {
+                let marker = if already.contains(&file) || may_attach(owner) {
+                    NAMED
+                } else {
+                    CITED
+                };
+                rows.insert((file, marker.to_owned()));
+            }
         }
-        record_in(
-            &mut tx,
-            entity_type.as_str(),
-            entity_id,
-            &rows,
-            Some(REVISION),
-            self.now(),
-        )
-        .await?;
-        tx.commit().await
+        record_in(tx, entity_type, entity_id, &rows, now).await
     }
 
-    /// Add, removing nothing, that `entity_id` names `named` in its values and `revisions`
-    /// through its revisions, leaving out what it is already recorded to name: for recording
-    /// what was stored before these were recorded with each save.
-    pub async fn keep_for_entity(
+    /// Add, removing nothing, what `entity_id` names in its values (`named`, with each file's
+    /// owner decided by `may_attach` as in [`record_entity_in`](Self::record_entity_in)) and
+    /// what each of its revisions names (`revisions`), leaving out what is already recorded:
+    /// for recording what was stored before these were recorded with each save. Rows of the
+    /// earlier record of revisions (kept per entity, not per revision) are replaced by these.
+    pub async fn keep_for_entity_in(
         &self,
+        tx: &mut Tx,
         entity_type: &str,
         entity_id: Uuid,
         named: &BTreeSet<Uuid>,
-        revisions: &BTreeSet<Uuid>,
+        may_attach: &(dyn Fn(Option<Uuid>) -> bool + Send + Sync),
+        revisions: &BTreeMap<Uuid, BTreeSet<Uuid>>,
     ) -> Result<()> {
-        let mut tx = self.db.begin_write().await?;
+        let now = self.now();
+        for (revision, files) in revisions {
+            let rows = files
+                .iter()
+                .map(|file| (*file, REVISION.to_owned()))
+                .collect();
+            add_in(tx, REVISION_HOLDER, *revision, &rows, now).await?;
+        }
         let recorded: BTreeSet<Uuid> = tx
             .fetch_all::<(Uuid,)>(
                 &Query::select()
                     .column("file_id")
                     .from("file_references")
-                    .and_where(Expr::col("entity_id").eq(entity_id))
+                    .cond_where(of_holder(entity_type, entity_id))
+                    .and_where(Expr::col("field_name").ne(REVISION))
                     .to_owned(),
             )
             .await?
             .into_iter()
             .map(|(file,)| file)
             .collect();
-        let rows: BTreeSet<(Uuid, String)> = named
+        let wanted: Vec<Uuid> = named
             .iter()
+            .copied()
             .filter(|file| !recorded.contains(file))
-            .map(|file| (*file, NAMED.to_owned()))
-            .chain(
-                revisions
-                    .iter()
-                    .filter(|file| !recorded.contains(file) && !named.contains(file))
-                    .map(|file| (*file, REVISION.to_owned())),
-            )
             .collect();
-        add_in(&mut tx, entity_type, entity_id, &rows, self.now()).await?;
-        tx.commit().await
+        if !wanted.is_empty() {
+            let owners: Vec<(Uuid, Option<Uuid>)> = tx
+                .fetch_all(
+                    &Query::select()
+                        .columns(["id", "owner_id"])
+                        .from("files")
+                        .and_where(Expr::col("id").is_in(wanted))
+                        .to_owned(),
+                )
+                .await?;
+            let rows = owners
+                .into_iter()
+                .map(|(file, owner)| {
+                    let marker = if may_attach(owner) { NAMED } else { CITED };
+                    (file, marker.to_owned())
+                })
+                .collect();
+            add_in(tx, entity_type, entity_id, &rows, now).await?;
+        }
+        // The earlier record kept what left an entity for all its revisions at once; each
+        // revision holds its own files now (recorded above, in this transaction).
+        let legacy = Cond::all()
+            .add(of_holder(entity_type, entity_id))
+            .add(Expr::col("field_name").eq(REVISION));
+        let previous: Vec<(Uuid,)> = tx
+            .fetch_all(
+                &Query::select()
+                    .column("file_id")
+                    .from("file_references")
+                    .cond_where(legacy.clone())
+                    .to_owned(),
+            )
+            .await?;
+        if !previous.is_empty() {
+            tx.execute(
+                &Query::delete()
+                    .from_table("file_references")
+                    .cond_where(legacy)
+                    .to_owned(),
+            )
+            .await?;
+            release_in(tx, previous.into_iter().map(|(id,)| id).collect(), now).await?;
+        }
+        Ok(())
     }
 
-    /// Remove every reference of `entity_id` (it was deleted, with its revisions).
-    pub async fn forget_entity(&self, entity_type: &Identifier, entity_id: Uuid) -> Result<()> {
-        let mut tx = self.db.begin_write().await?;
-        record_in(
-            &mut tx,
-            entity_type.as_str(),
-            entity_id,
-            &BTreeSet::new(),
-            None,
-            self.now(),
-        )
-        .await?;
-        tx.commit().await
+    /// Remove, in `tx`, every reference of the entities `(entity_type, id)` and of their
+    /// `revisions` (they are being deleted). Files that lost their last reference become
+    /// temporary.
+    pub async fn forget_entities_in(
+        &self,
+        tx: &mut Tx,
+        entities: &[(&str, Uuid)],
+        revisions: &[Uuid],
+    ) -> Result<()> {
+        let now = self.now();
+        for (entity_type, id) in entities {
+            record_in(tx, entity_type, *id, &BTreeSet::new(), now).await?;
+        }
+        for revision in revisions {
+            record_in(tx, REVISION_HOLDER, *revision, &BTreeSet::new(), now).await?;
+        }
+        Ok(())
     }
 
-    /// Record, in `tx`, that `holder` (anything but an entity: a configuration document, a
-    /// key/value entry, a working copy, a redirect; see [`holder_type`]) names exactly
-    /// `files` now. A held file is kept, never shown or served through the holder.
+    /// Record, in `tx`, that `holder` (a configuration document, a key/value entry, a
+    /// redirect; see [`holder_type`]) names exactly `files` now ([`KEPT`]: in use). A held file
+    /// is kept, never shown or served through the holder.
     pub async fn record_held_in(&self, tx: &mut Tx, holder: &str, files: &[Uuid]) -> Result<()> {
-        let rows: BTreeSet<(Uuid, String)> =
-            files.iter().map(|file| (*file, KEPT.to_owned())).collect();
+        self.hold_in(tx, holder, files, KEPT).await
+    }
+
+    /// [`record_held_in`](Self::record_held_in) for an unsaved working copy: its files are
+    /// [`DRAFT`] (kept from collection only).
+    pub async fn record_draft_in(&self, tx: &mut Tx, holder: &str, files: &[Uuid]) -> Result<()> {
+        self.hold_in(tx, holder, files, DRAFT).await
+    }
+
+    async fn hold_in(&self, tx: &mut Tx, holder: &str, files: &[Uuid], marker: &str) -> Result<()> {
+        let rows: BTreeSet<(Uuid, String)> = files
+            .iter()
+            .map(|file| (*file, marker.to_owned()))
+            .collect();
         record_in(
             tx,
             &holder_type(holder),
             holder_id(holder),
             &rows,
-            None,
             self.now(),
         )
         .await
     }
 
-    /// [`record_held_in`](Self::record_held_in) in a transaction of its own.
-    pub async fn record_held(&self, holder: &str, files: &[Uuid]) -> Result<()> {
-        let mut tx = self.db.begin_write().await?;
-        self.record_held_in(&mut tx, holder, files).await?;
-        tx.commit().await
+    /// Add, in `tx`, removing nothing, that `holder` names `files` (`marker`: [`KEPT`] or
+    /// [`DRAFT`]): for a pass that reads stored values and is not their writer, which must
+    /// never take away what a writer recorded (thirty-second review Y2).
+    pub async fn keep_held_in(
+        &self,
+        tx: &mut Tx,
+        holder: &str,
+        files: &[Uuid],
+        marker: &str,
+    ) -> Result<()> {
+        let rows: BTreeSet<(Uuid, String)> = files
+            .iter()
+            .map(|file| (*file, marker.to_owned()))
+            .collect();
+        add_in(
+            tx,
+            &holder_type(holder),
+            holder_id(holder),
+            &rows,
+            self.now(),
+        )
+        .await
+        .map(drop)
     }
 
     /// Forget what holders of `kind` (the part of their name before `:`) that no longer exist
@@ -1045,22 +1173,6 @@ impl FileStore {
         .await?;
         tx.commit().await?;
         Ok(removed)
-    }
-
-    /// Whether anything names `id` ([`unused`] is the one rule collection and deletion
-    /// apply).
-    pub async fn in_use(&self, id: Uuid) -> Result<bool> {
-        let (count,): (i64,) = self
-            .db
-            .fetch_one(
-                &Query::select()
-                    .expr(Func::count(Expr::col(Asterisk)))
-                    .from("file_references")
-                    .and_where(Expr::col("file_id").eq(id))
-                    .to_owned(),
-            )
-            .await?;
-        Ok(count > 0)
     }
 
     /// Claim the temporary files among `ids` for a save that is about to reference them:

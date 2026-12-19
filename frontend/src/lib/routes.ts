@@ -112,6 +112,11 @@ export function mediaUrl(id: string): string {
   return `${MEDIA_URL}/${seg(id)}`;
 }
 
+/** Where a file is erased whatever names it. */
+export function mediaPurgeUrl(id: string): string {
+  return `${mediaUrl(id)}/purge`;
+}
+
 /** A content type's presentations and entry forms. */
 export function displayUrl(entityType: string, subtype: string): string {
   return structureUrl(entityType, subtype, "display");

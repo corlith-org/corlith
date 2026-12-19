@@ -2384,6 +2384,14 @@
     "admin-media-all": "Every uploaded file.",
     "admin-media-back": "Back to the media library",
     "admin-media-choose-file": "Choose a file to upload.",
+    "admin-media-cited-use": "(its text names the file; written by someone who could not attach it, so it does not stop deleting it)",
+    "admin-media-configuration-named-use": [
+      "The site's configuration: ",
+      {
+        "v": "name"
+      }
+    ],
+    "admin-media-configuration-use": "The site's configuration",
     "admin-media-delete-aria": [
       "Delete ",
       {
@@ -2438,18 +2446,10 @@
       ")"
     ],
     "admin-media-file": "File",
-    "admin-media-hidden-use": [
-      "An item you may not view (",
-      {
-        "v": "type"
-      },
-      ", field ",
-      {
-        "v": "field"
-      },
-      ")"
-    ],
+    "admin-media-hidden-kept-use": "Something you may not see names the file (it does not stop deleting it)",
+    "admin-media-hidden-live-use": "Something you may not see uses the file",
     "admin-media-in-use": "This file cannot be deleted while content uses it. Remove it from the items listed below first.",
+    "admin-media-key-value-use": "Data a module or plugin stored",
     "admin-media-kind-refused": [
       "Files of this kind are not accepted. Accepted: ",
       {
@@ -2459,6 +2459,7 @@
     ],
     "admin-media-library": "Media library",
     "admin-media-name": "Name",
+    "admin-media-new-working-copy-use": "Your unsaved working copy of a new item (it does not stop deleting the file)",
     "admin-media-no-upload": "You may not upload files; you can view the library.",
     "admin-media-own": "The files you uploaded.",
     "admin-media-permanent": "Permanent",
@@ -2471,9 +2472,80 @@
     "admin-media-private": "private",
     "admin-media-progress": "Upload progress",
     "admin-media-public": "public",
+    "admin-media-purge": "Erase",
+    "admin-media-purge-aria": [
+      "Erase ",
+      {
+        "v": "name"
+      },
+      " whatever names it"
+    ],
+    "admin-media-purge-message": [
+      "The file and its renditions are erased for good, even while something names it. ",
+      {
+        "d": 2,
+        "k": [
+          [
+            0.0,
+            "Nothing names it now."
+          ],
+          [
+            "one",
+            "The place listed below will show nothing in its place."
+          ],
+          [
+            "other",
+            [
+              "The ",
+              {
+                "f": "NUMBER",
+                "o": {
+                  "useGrouping": {
+                    "s": "false"
+                  }
+                },
+                "p": [
+                  {
+                    "v": "count"
+                  }
+                ]
+              },
+              " places listed below will show nothing in its place."
+            ]
+          ]
+        ],
+        "sel": {
+          "v": "count"
+        }
+      },
+      " You may be asked for your password first."
+    ],
+    "admin-media-purge-title": [
+      "Erase “",
+      {
+        "v": "name"
+      },
+      "” for good?"
+    ],
+    "admin-media-purged": [
+      "Erased ",
+      {
+        "v": "name"
+      },
+      "."
+    ],
+    "admin-media-redirect-named-use": [
+      "A redirect from ",
+      {
+        "v": "name"
+      }
+    ],
+    "admin-media-redirect-use": "A redirect",
+    "admin-media-revision-use": "(one of its revisions names the file; it does not stop deleting it)",
     "admin-media-sha": "SHA-256",
     "admin-media-size": "Size",
     "admin-media-temporary": "Temporary: not used by any content yet",
+    "admin-media-text-use": "(its text names the file)",
     "admin-media-title": "Media",
     "admin-media-unused": "Nothing uses this file.",
     "admin-media-up-to": [
@@ -2539,6 +2611,7 @@
     "admin-media-visibility": "Visibility",
     "admin-media-visibility-private": "Private: only people who may see the content that uses it",
     "admin-media-visibility-public": "Public: anyone with the link",
+    "admin-media-working-copy-use": "(an unsaved working copy names the file; it does not stop deleting it)",
     "admin-menus-add": "Add a menu",
     "admin-menus-add-button": "Add menu",
     "admin-menus-add-link": "Add a link",

@@ -398,11 +398,29 @@ async fn h9_a_file_only_a_pending_version_uses_is_not_named_to_those_who_may_not
     let path = format!("/admin/media/{file}");
     let mut reader = login(&app, "rita").await;
     let show = page(&mut reader, &path, "Admin/Media/Show").await;
-    assert_eq!(show.props["usage"][0]["field"], "cover", "{:?}", show.props);
-    assert_eq!(show.props["usage"][0]["entity"], Value::Null);
+    // Listed, as places they may not see (thirty-second review Y9: not even the field), one
+    // of them in use; the item is not named.
+    let usage = show.props["usage"].as_array().expect("usage");
+    assert!(!usage.is_empty(), "{:?}", show.props);
+    assert!(
+        usage
+            .iter()
+            .all(|place| place["kind"] == "hidden" && place["entity"] == Value::Null),
+        "{:?}",
+        show.props
+    );
+    assert!(usage.iter().any(|place| place["live"] == true));
     let text = serde_json::to_string(&show.props).expect("json");
     assert!(!text.contains(&report.id.to_string()));
     let mut auditor = login(&app, "audrey").await;
     let show = page(&mut auditor, &path, "Admin/Media/Show").await;
-    assert_eq!(show.props["usage"][0]["entity"]["id"], json!(report.id));
+    let field = show.props["usage"]
+        .as_array()
+        .expect("usage")
+        .iter()
+        .find(|place| place["kind"] == "field")
+        .cloned()
+        .unwrap_or_default();
+    assert_eq!(field["entity"]["id"], json!(report.id), "{:?}", show.props);
+    assert_eq!(field["field"], "Cover");
 }

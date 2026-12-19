@@ -1057,6 +1057,13 @@ mod tests {
 
     /// A single-flight follower that receives the leader's bounded value is bounded by it:
     /// the page it renders says so in its max-age, and its own computation never runs.
+    ///
+    /// **A regression guard, not an exploit test** (thirty-second review): the follower already
+    /// inherited the leader's expiry before the thirty-first review, so this passes on that code
+    /// too. The 50 ms wait only makes it likely that the follower is waiting on the leader's
+    /// flight when it is released; if it is not, it reads the stored entry instead, which must be
+    /// bounded just the same — the assertions hold on either path, so the timing decides which
+    /// path is covered, never the verdict.
     #[tokio::test]
     async fn a_single_flight_follower_inherits_the_leaders_lifetime() {
         let (cache, clock) = cache();

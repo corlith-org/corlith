@@ -2095,7 +2095,9 @@ impl EntityAccess {
             fields,
         };
         let expected = stored.latest_revision_id();
-        self.stage_save(
+        // A restore: a file the revision named that was purged since is restored naming
+        // nothing (thirty-second review Y1).
+        corlith_entity::restoring(self.stage_save(
             principal,
             stored,
             set,
@@ -2103,7 +2105,7 @@ impl EntityAccess {
             edit,
             None,
             &format!("Reverted to revision {revision}"),
-        )
+        ))
         .await
     }
 

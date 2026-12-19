@@ -9,7 +9,12 @@
 //!   with the client address resolved behind trusted proxies. It answers JSON
 //!   (`201 { "file": FileView }`, or the usual error body with errors keyed `file`), so a
 //!   page can show the progress of the request. CSRF applies as to every unsafe request.
-//! * Deleting goes through the kernel (audited, refused while anything references the file).
+//! * Deleting goes through the kernel (audited, refused while anything uses the file live: a
+//!   field, a name its writer could attach, the site's configuration; an earlier revision, an
+//!   unsaved working copy or someone else's text never refuse it).
+//! * Erasing (`POST /admin/media/<id>/purge`, `media.purge`, a stepped-up session) deletes the
+//!   file and its renditions whatever names it, after the page has listed what does
+//!   (thirty-second review Y1); the step-up dialog asks for the password when it is needed.
 
 use axum::Json;
 use axum::extract::{FromRequest, Multipart, Path, Query, Request, State};
@@ -19,9 +24,9 @@ use corlith_core::{Error, msg};
 use corlith_http::session::{Flash, Session};
 use corlith_http::{HttpError, Inertia, Props, session};
 use corlith_kernel::media::{
-    FileView, LIBRARY_PAGE_SIZE, MEDIA_ADMINISTER, MEDIA_UPLOAD, NewUpload,
+    FileView, LIBRARY_PAGE_SIZE, MEDIA_ADMINISTER, MEDIA_PURGE, MEDIA_UPLOAD, NewUpload,
 };
-use corlith_kernel::{AppContext, Operation, Principal};
+use corlith_kernel::{AppContext, Principal};
 use corlith_media::Visibility;
 use futures::TryStreamExt;
 use serde::Serialize;
@@ -107,25 +112,6 @@ pub async fn index(
         .await
 }
 
-/// Whether `value` holds the id `file` anywhere (a file or image field's value names it).
-fn mentions(value: &Value, file: uuid::Uuid) -> bool {
-    match value {
-        Value::String(text) => uuid::Uuid::parse_str(text).is_ok_and(|id| id == file),
-        Value::Array(items) => items.iter().any(|item| mentions(item, file)),
-        Value::Object(map) => map.values().any(|item| mentions(item, file)),
-        _ => false,
-    }
-}
-
-/// One place a file is used, as `Admin/Media/Show` lists it.
-#[derive(Debug, Serialize)]
-struct Usage {
-    entity_type: String,
-    field: String,
-    /// The item, when the principal may view it.
-    entity: Option<Value>,
-}
-
 pub async fn show(
     State(ctx): State<AppContext>,
     principal: Principal,
@@ -134,51 +120,9 @@ pub async fn show(
 ) -> Result<Response, HttpError> {
     gate(&principal)?;
     let file = ctx.media.manageable(&principal, parse_id(&id)?).await?;
-    let references = ctx.media.files().references(file.id).await?;
-    let mut usage = Vec::new();
-    for reference in &references {
-        let entity = match ctx
-            .entity_access
-            .load(&principal, reference.entity_id, Operation::View)
-            .await
-        {
-            // A file only the item's pending version uses is that version's content: named
-            // only to those who may see it (seventeenth review H9).
-            Ok(entity)
-                if entity.pending.is_some()
-                    && !mentions(&Value::Object(entity.fields.clone()), file.id)
-                    && !ctx
-                        .entity_access
-                        .may_view_unpublished(&principal, &entity)
-                        .await? =>
-            {
-                None
-            }
-            // A file only an earlier revision names is that revision's content: named, like a
-            // pending version's, only to those who may see more than the published item.
-            Ok(entity)
-                if reference.field_name == corlith_media::REVISION
-                    && !ctx
-                        .entity_access
-                        .may_view_unpublished(&principal, &entity)
-                        .await? =>
-            {
-                None
-            }
-            Ok(entity) => Some(json!({
-                "id": entity.id,
-                "title": entity.title,
-                "entity_type": entity.entity_type,
-            })),
-            Err(Error::NotFound(_) | Error::AccessDenied(_)) => None,
-            Err(error) => return Err(error.into()),
-        };
-        usage.push(Usage {
-            entity_type: reference.entity_type.clone(),
-            field: reference.field_name.clone(),
-            entity,
-        });
-    }
+    // Each place as this principal may see it (thirty-second review Y9).
+    let usage = ctx.media.usage(&ctx, &principal, file.id).await?;
+    let in_use = usage.iter().any(|place| place.live);
     let owner = usernames(&ctx, [file.owner_id]).await?;
     inertia
         .render(
@@ -192,7 +136,8 @@ pub async fn show(
                 .value("status", file.status)
                 .value("sha256", &file.sha256)
                 .value("usage", usage)
-                .value("can_delete", references.is_empty()),
+                .value("can_delete", !in_use)
+                .value("can_purge", principal.can(MEDIA_PURGE)),
         )
         .await
 }
@@ -292,4 +237,26 @@ pub async fn delete(
         }
         Err(error) => Err(error.into()),
     }
+}
+
+pub async fn purge(
+    State(ctx): State<AppContext>,
+    principal: Principal,
+    Path(id): Path<String>,
+    inertia: Inertia,
+    session: Session,
+) -> Result<Response, HttpError> {
+    gate(&principal)?;
+    let id = parse_id(&id)?;
+    let file = ctx
+        .media
+        .purge(&ctx, &principal, &principal.actor(), id)
+        .await?;
+    done(
+        &inertia,
+        &session,
+        msg!("admin-media-purged", name = file.filename),
+        INDEX,
+    )
+    .await
 }

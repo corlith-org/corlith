@@ -1,24 +1,26 @@
-//! Which stored files are in use (thirty-first review X3).
+//! Which stored files are in use (thirty-first review X3; thirty-second review Y1–Y3).
 //!
-//! **The rule.** A file is in use while a row of `file_references` names it; garbage
-//! collection and deletion through the library apply that one rule (`corlith_media`'s
-//! `unused`), and collection keeps any file it names, whatever its age. Every place that can
-//! name a file records what it names there, at write time, in the writing transaction where
-//! the place has one:
+//! **The rule.** A file is kept while a row of `file_references` names it; garbage collection
+//! applies that one rule (`corlith_media`'s `unused`), and keeps any file it names, whatever
+//! its age. Deletion through the library is refused only while a row uses the file *live*
+//! (`corlith_media::KEEPS_ONLY` lists the rows that only keep it: an earlier revision, a name
+//! its writer could not attach, an unsaved working copy). An administrator's purge
+//! ([`crate::media::MediaService::purge`]) deletes a file whatever names it. Every place that
+//! can name a file records what it names there, at write time, in the writing transaction:
 //!
 //! | Place | Recorded by |
 //! |---|---|
-//! | An entity's file and image fields, and files inside structured values | the media entity hooks (`entity.saved`): rows per field, which may show the file |
-//! | Anything else an entity's values name — formatted text, links, URLs, ids | the same hooks, through [`Namer`]: kept only |
-//! | Its revisions (and a pending version) | the same hooks, at each save: kept while the entity exists, so a revision can be restored |
-//! | Configuration documents (theme settings and their logo, site settings, placements and pieces, menus, listings, mail texts, overlays of configuration translation, imports) | [`ConfigStore::watch`](corlith_entity::ConfigStore::watch): every set, import, rename and removal, in its transaction |
+//! | An entity's file and image fields, and files inside structured values | the media recorder ([`EntityUses`], a `BeforeCommit` of every entity storage), in the entity write's own transaction: rows per field, which may show the file |
+//! | Anything else an entity's values name — formatted text, links, URLs, ids | the same recorder, through [`Namer`]: in use when the writer may attach the file, kept only otherwise |
+//! | Each revision (a pending version included) | the same recorder: the revision holds what it names; a trimmed or deleted revision holds nothing (its rows go with the entity's delete, or before the next collection) |
+//! | Configuration documents (theme settings and their logo, site settings, placements and pieces, menus, listings, mail texts, overlays of configuration translation, imports) | [`ConfigStore::watch`](corlith_entity::ConfigStore::watch): every set, import, rename and removal, in its transaction. Subtype documents are written past the store (open item (b)): read again before each collection |
 //! | Key/value entries (plugins' data and settings) | [`KvStore::watch`](corlith_entity::KvStore::watch): every set and removal, in its transaction |
-//! | Working copies | [`crate::editorial::working::save`], in its transaction; copies removed are forgotten before each collection |
+//! | Working copies | [`crate::editorial::working::save`], in its transaction (kept only); copies removed are forgotten before each collection |
 //! | Redirects | [`crate::paths::changes::save_redirect`] and `delete_redirect`, in their transaction; removed ones forgotten before each collection |
 //!
 //! What a value names is read by one function, [`Namer::named`] ([`corlith_media::named`]):
-//! a string that is a file's id, a URL addressing a file, and markup — read through the text
-//! pipeline (formatted text as its format renders it, and as written).
+//! any string holding a file's id in any spelling once decoded, and markup read through the
+//! text pipeline (formatted text as its format renders it, and as written).
 //!
 //! **Existing sites.** [`record_existing`] records what was stored before this rule existed
 //! (values of every entity and every revision, configuration, key/value entries, working
@@ -26,33 +28,37 @@
 //! to run until it has ([`crate::media::MediaService::collect_garbage`]). The collection job
 //! runs it first when it is needed, and `corlith db record-file-uses` runs it on demand.
 //!
-//! **Fail safe.** Before each collection, configuration is read again and recorded (a write
-//! that did not pass the store is recorded then); a holder whose row is gone is forgotten only
-//! by a statement that checks it is gone. A file that cannot be decided about is kept.
+//! **Passes that are not the writer only add** (thirty-second review Y2). The backfill and the
+//! reading again before each collection read each batch inside a write transaction with the
+//! rows locked (so they see what was last committed, never an earlier snapshot) and add what
+//! they find; they never remove or replace a row a writer recorded. Removal is the writers'
+//! (and the statements that forget a holder whose row is gone, which check it is gone).
 //!
-//! [`PLACES`] classifies every stored text and JSON column of every table; the tripwire test
-//! (`tests/file_uses.rs`) fails when a table or column is added without saying whether it
-//! can name a file and, if it can, how that is recorded.
+//! [`PLACES`] classifies every stored column that can hold text, JSON or an id of every table;
+//! the tripwire test (`tests/file_uses.rs`) fails when a table or column is added without
+//! saying whether it can name a file and, if it can, how that is recorded.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, OnceLock};
 
 use async_trait::async_trait;
-use corlith_core::{Identifier, Result};
+use corlith_core::{Error, Identifier, Result};
 use corlith_db::Tx;
-use corlith_db::sea_query::{Expr, ExprTrait, Order, Query};
+use corlith_db::sea_query::{Cond, Expr, ExprTrait, Order, Query};
 use corlith_db::sqlx::types::Json;
-use corlith_entity::NamedValues;
-use corlith_media::{FileStore, Markup};
+use corlith_entity::{BeforeCommit, Deleting, NamedValues, Written};
+use corlith_media::{DRAFT, FileStore, KEPT, Markup};
 use serde_json::Value;
 use uuid::Uuid;
 
 use crate::context::AppContext;
-use crate::media::FILES_PATH;
 use crate::text::{FormatsNow, TextService};
 
-/// The version of what [`record_existing`] records; raised whenever a new place is recorded,
-/// so existing sites record it once more before anything is collected.
-pub const USES_VERSION: i64 = 1;
+/// The version of what [`record_existing`] records; raised whenever a new place is recorded
+/// or the record changes shape, so existing sites record it once more before anything is
+/// collected. 2: each revision holds what it names (thirty-second review Y1), and a working
+/// copy's files are kept only.
+pub const USES_VERSION: i64 = 2;
 /// Where the recorded version is kept (the media module's key/value namespace).
 pub(crate) const RECORDED_NAMESPACE: &str = "media";
 pub(crate) const RECORDED_KEY: &str = "file_uses_recorded";
@@ -93,7 +99,7 @@ impl Namer {
 
     /// Every file `value` may name (candidates: recording keeps those that exist).
     pub fn named(&self, value: &Value) -> Vec<Uuid> {
-        corlith_media::named_files(value, FILES_PATH, &|markup| self.urls(markup))
+        corlith_media::named_files(value, &|markup| self.urls(markup))
             .into_iter()
             .collect()
     }
@@ -114,6 +120,107 @@ impl NamedValues for Recorder {
 
     async fn record(&self, tx: &mut Tx, holder: &str, named: &[Uuid]) -> Result<()> {
         self.files.record_held_in(tx, holder, named).await
+    }
+}
+
+/// Where a pass that reads stored values may be held by a test ([`EntityUses::pause_passes_at`]).
+#[cfg(any(test, feature = "testing"))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PassPoint {
+    /// Before a batch of configuration documents is read and recorded.
+    Configuration,
+}
+
+/// A test's hold on the passes: called at each [`PassPoint`].
+#[cfg(any(test, feature = "testing"))]
+pub type PassPause = Arc<
+    dyn Fn(PassPoint) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>
+        + Send
+        + Sync,
+>;
+
+#[derive(Default)]
+struct UsesState {
+    recorder: OnceLock<Arc<dyn BeforeCommit>>,
+    #[cfg(any(test, feature = "testing"))]
+    fail: std::sync::atomic::AtomicBool,
+    #[cfg(any(test, feature = "testing"))]
+    pause: OnceLock<PassPause>,
+}
+
+/// The work every entity write transaction runs to record what it names (thirty-second review
+/// Y3): the media module's recorder, bound once it is built ([`bind`](Self::bind)). A write
+/// before that fails — a save that cannot record what it names is not made. Cheap to clone.
+#[derive(Clone, Default)]
+pub struct EntityUses {
+    state: Arc<UsesState>,
+}
+
+impl std::fmt::Debug for EntityUses {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EntityUses")
+            .field("bound", &self.state.recorder.get().is_some())
+            .finish()
+    }
+}
+
+impl EntityUses {
+    /// Bind the recorder (once; a second binding is refused and logged).
+    pub(crate) fn bind(&self, recorder: Arc<dyn BeforeCommit>) {
+        if self.state.recorder.set(recorder).is_err() {
+            tracing::error!("the recorder of what entities name was bound twice");
+        }
+    }
+
+    fn recorder(&self) -> Result<&Arc<dyn BeforeCommit>> {
+        #[cfg(any(test, feature = "testing"))]
+        if self
+            .state
+            .fail
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
+            return Err(Error::internal(
+                "recording what an entity names failed (a test's failure)",
+            ));
+        }
+        self.state
+            .recorder
+            .get()
+            .ok_or_else(|| Error::internal("what entities name cannot be recorded yet"))
+    }
+
+    /// Make the next recording fail (tests only).
+    #[cfg(any(test, feature = "testing"))]
+    pub fn fail_next(&self) {
+        self.state
+            .fail
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Hold every later pass at its [`PassPoint`]s with `at` (tests only; once).
+    #[cfg(any(test, feature = "testing"))]
+    pub fn pause_passes_at(&self, at: PassPause) {
+        if self.state.pause.set(at).is_err() {
+            tracing::error!("passes were paused twice");
+        }
+    }
+
+    #[cfg(any(test, feature = "testing"))]
+    async fn pause(&self, point: PassPoint) {
+        if let Some(pause) = self.state.pause.get() {
+            pause(point).await;
+        }
+    }
+}
+
+#[async_trait]
+impl BeforeCommit for EntityUses {
+    async fn run(&self, tx: &mut Tx, written: &[Written]) -> Result<()> {
+        self.recorder()?.run(tx, written).await
+    }
+
+    async fn deleting(&self, tx: &mut Tx, deleting: &[Deleting]) -> Result<()> {
+        self.recorder()?.deleting(tx, deleting).await
     }
 }
 
@@ -143,7 +250,9 @@ pub async fn recorded(ctx: &AppContext) -> Result<bool> {
     Ok(recorded_version(ctx).await? >= USES_VERSION)
 }
 
-async fn recorded_version(ctx: &AppContext) -> Result<i64> {
+/// The version of the record of what is stored ([`USES_VERSION`] once [`record_existing`] ran
+/// on this code; 0 before any).
+pub async fn recorded_version(ctx: &AppContext) -> Result<i64> {
     let namespace = Identifier::new(RECORDED_NAMESPACE)?;
     Ok(ctx
         .kv
@@ -154,71 +263,170 @@ async fn recorded_version(ctx: &AppContext) -> Result<i64> {
         .unwrap_or(0))
 }
 
+/// Whether the file a value names was attached by the item's owner (what the record before
+/// each save's writer was known can say): such a name is in use; any other is kept only.
+fn owners_rule(entity_owner: Option<Uuid>) -> impl Fn(Option<Uuid>) -> bool + Send + Sync {
+    move |file_owner| file_owner.is_none() || file_owner == entity_owner
+}
+
 /// Record every file named by what is stored now (see the module documentation), then mark
-/// the site recorded at [`USES_VERSION`]. Adds references only: safe to run at any time and
-/// more than once.
+/// the site recorded at [`USES_VERSION`] (unless newer code marked it higher). Adds references only (and moves the record of
+/// earlier versions to its current shape): safe to run at any time and more than once. The
+/// mark is set last, so a pass that fails part way leaves it unset.
 pub async fn record_existing(ctx: &AppContext) -> Result<Recorded> {
+    let mut recorded = Recorded::default();
+    let (entities, revisions) = keep_entities(ctx).await?;
+    recorded.entities = entities;
+    recorded.revisions = revisions;
+    recorded.documents = keep_configuration(ctx).await?;
+    recorded.entries = keep_entries(ctx).await?;
+    recorded.working_copies = keep_working_copies(ctx).await?;
+    recorded.redirects = keep_redirects(ctx).await?;
+    // A working copy's files were in use under the first record; they are kept only now.
+    let mut tx = ctx.db.begin_write().await?;
+    tx.execute(
+        &Query::update()
+            .table("file_references")
+            .value("field_name", DRAFT)
+            .and_where(Expr::col("entity_type").eq(corlith_media::holder_type("working_copy:")))
+            .and_where(Expr::col("field_name").eq(KEPT))
+            .to_owned(),
+    )
+    .await?;
+    tx.commit().await?;
+    // Never lowered: a site newer code recorded stays marked as it did, so this code's
+    // collection keeps refusing (thirty-second review Y4).
+    if recorded_version(ctx).await? < USES_VERSION {
+        let namespace = Identifier::new(RECORDED_NAMESPACE)?;
+        ctx.kv
+            .namespace(namespace)
+            .set(RECORDED_KEY, &Value::from(USES_VERSION))
+            .await?;
+    }
+    tracing::info!(?recorded, "recorded the files stored content names");
+    Ok(recorded)
+}
+
+/// Entities and their revisions, batch by batch, each batch read locked in the transaction
+/// that records it. How many entities and revisions were read.
+async fn keep_entities(ctx: &AppContext) -> Result<(u64, u64)> {
     let namer = ctx.media.namer();
     let files = ctx.media.files();
-    let mut recorded = Recorded::default();
-    // Entities and their revisions, batch by batch.
+    let (mut entities, mut revisions) = (0_u64, 0_u64);
     let mut after = Uuid::nil();
     loop {
-        let batch: Vec<(Uuid, String, Json<Value>)> = ctx
-            .db
+        let mut tx = ctx.db.begin_write().await?;
+        let batch: Vec<(Uuid, String, Option<Uuid>, Json<Value>)> = tx
             .fetch_all(
                 &Query::select()
-                    .columns(["id", "entity_type", "fields"])
+                    .columns(["id", "entity_type", "owner_id", "fields"])
                     .from("entities")
                     .and_where(Expr::col("id").gt(after))
                     .order_by("id", Order::Asc)
                     .limit(BATCH)
+                    .lock_shared()
                     .to_owned(),
             )
             .await?;
-        let Some((last, _, _)) = batch.last() else {
+        let Some((last, ..)) = batch.last() else {
             break;
         };
         after = *last;
-        let ids: Vec<Uuid> = batch.iter().map(|(id, _, _)| *id).collect();
-        let revisions: Vec<(Uuid, Json<Value>)> = ctx
-            .db
+        let ids: Vec<Uuid> = batch.iter().map(|(id, ..)| *id).collect();
+        let stored: Vec<(Uuid, Uuid, Json<Value>)> = tx
             .fetch_all(
                 &Query::select()
-                    .columns(["entity_id", "fields"])
+                    .columns(["id", "entity_id", "fields"])
                     .from("entity_revisions")
                     .and_where(Expr::col("entity_id").is_in(ids))
                     .to_owned(),
             )
             .await?;
-        recorded.revisions += u64::try_from(revisions.len()).unwrap_or(u64::MAX);
-        for (id, entity_type, fields) in batch {
+        revisions += u64::try_from(stored.len()).unwrap_or(u64::MAX);
+        for (id, entity_type, owner, fields) in batch {
             let named: BTreeSet<Uuid> = namer.named(&fields.0).into_iter().collect();
-            let by_revisions: BTreeSet<Uuid> = revisions
+            let by_revision: BTreeMap<Uuid, BTreeSet<Uuid>> = stored
                 .iter()
-                .filter(|(entity, _)| *entity == id)
-                .flat_map(|(_, fields)| namer.named(&fields.0))
+                .filter(|(_, entity, _)| *entity == id)
+                .map(|(revision, _, fields)| {
+                    (*revision, namer.named(&fields.0).into_iter().collect())
+                })
                 .collect();
-            if !named.is_empty() || !by_revisions.is_empty() {
-                files
-                    .keep_for_entity(&entity_type, id, &named, &by_revisions)
-                    .await?;
-            }
-            recorded.entities += 1;
+            files
+                .keep_for_entity_in(
+                    &mut tx,
+                    &entity_type,
+                    id,
+                    &named,
+                    &owners_rule(owner),
+                    &by_revision,
+                )
+                .await?;
+            entities += 1;
         }
+        tx.commit().await?;
     }
-    recorded.documents = record_configuration(ctx).await?;
-    // Key/value entries.
+    Ok((entities, revisions))
+}
+
+/// Read again, and record adding only, what every configuration document names (each batch
+/// read locked in the transaction that records it). How many documents were read.
+async fn keep_configuration(ctx: &AppContext) -> Result<u64> {
+    let namer = ctx.media.namer();
+    let files = ctx.media.files();
+    let mut read = 0_u64;
+    let mut after = String::new();
+    loop {
+        #[cfg(any(test, feature = "testing"))]
+        ctx.media.uses().pause(PassPoint::Configuration).await;
+        let mut tx = ctx.db.begin_write().await?;
+        let batch: Vec<(String, Json<Value>)> = tx
+            .fetch_all(
+                &Query::select()
+                    .columns(["name", "data"])
+                    .from("config")
+                    .and_where(Expr::col("name").gt(after.as_str()))
+                    .order_by("name", Order::Asc)
+                    .limit(BATCH)
+                    .lock_shared()
+                    .to_owned(),
+            )
+            .await?;
+        let Some((last, _)) = batch.last() else {
+            break;
+        };
+        after.clone_from(last);
+        for (name, data) in batch {
+            files
+                .keep_held_in(
+                    &mut tx,
+                    &corlith_entity::config_holder(&name),
+                    &namer.named(&data.0),
+                    KEPT,
+                )
+                .await?;
+            read += 1;
+        }
+        tx.commit().await?;
+    }
+    Ok(read)
+}
+
+/// Key/value entries, as [`keep_configuration`] reads documents.
+async fn keep_entries(ctx: &AppContext) -> Result<u64> {
+    let namer = ctx.media.namer();
+    let files = ctx.media.files();
+    let mut read = 0_u64;
     let mut after = (String::new(), String::new());
     loop {
-        let batch: Vec<(String, String, Json<Value>)> = ctx
-            .db
+        let mut tx = ctx.db.begin_write().await?;
+        let batch: Vec<(String, String, Json<Value>)> = tx
             .fetch_all(
                 &Query::select()
                     .columns(["namespace", "key", "value"])
                     .from("kv")
                     .cond_where(
-                        corlith_db::sea_query::Cond::any()
+                        Cond::any()
                             .add(Expr::col("namespace").gt(after.0.as_str()))
                             .add(
                                 Expr::col("namespace")
@@ -229,6 +437,7 @@ pub async fn record_existing(ctx: &AppContext) -> Result<Recorded> {
                     .order_by("namespace", Order::Asc)
                     .order_by("key", Order::Asc)
                     .limit(BATCH)
+                    .lock_shared()
                     .to_owned(),
             )
             .await?;
@@ -238,76 +447,119 @@ pub async fn record_existing(ctx: &AppContext) -> Result<Recorded> {
         after = (namespace.clone(), key.clone());
         for (namespace, key, value) in batch {
             files
-                .record_held(
+                .keep_held_in(
+                    &mut tx,
                     &corlith_entity::kv_holder(&namespace, &key),
                     &namer.named(&value.0),
+                    KEPT,
                 )
                 .await?;
-            recorded.entries += 1;
+            read += 1;
         }
+        tx.commit().await?;
     }
-    // Working copies and redirects.
-    let copies: Vec<(Uuid, Json<Value>)> = ctx
-        .db
-        .fetch_all(
-            &Query::select()
-                .columns(["id", "data"])
-                .from(crate::editorial::WORKING_COPIES)
-                .to_owned(),
-        )
-        .await?;
-    for (id, data) in copies {
-        files
-            .record_held(&working_copy_holder(id), &namer.named(&data.0))
-            .await?;
-        recorded.working_copies += 1;
-    }
-    let redirects: Vec<(Uuid, String)> = ctx
-        .db
-        .fetch_all(
-            &Query::select()
-                .columns(["id", "target"])
-                .from(corlith_paths::schema::REDIRECTS)
-                .to_owned(),
-        )
-        .await?;
-    for (id, target) in redirects {
-        files
-            .record_held(&redirect_holder(id), &namer.named(&Value::String(target)))
-            .await?;
-        recorded.redirects += 1;
-    }
-    let namespace = Identifier::new(RECORDED_NAMESPACE)?;
-    ctx.kv
-        .namespace(namespace)
-        .set(RECORDED_KEY, &Value::from(USES_VERSION))
-        .await?;
-    tracing::info!(?recorded, "recorded the files stored content names");
-    Ok(recorded)
+    Ok(read)
 }
 
-/// Record what every configuration document names now. How many documents were read.
-async fn record_configuration(ctx: &AppContext) -> Result<u64> {
+/// Working copies (kept only), as [`keep_configuration`] reads documents.
+async fn keep_working_copies(ctx: &AppContext) -> Result<u64> {
+    keep_rows(
+        ctx,
+        crate::editorial::WORKING_COPIES,
+        "data",
+        working_copy_holder,
+        DRAFT,
+    )
+    .await
+}
+
+/// Redirects, as [`keep_configuration`] reads documents.
+async fn keep_redirects(ctx: &AppContext) -> Result<u64> {
+    keep_rows(
+        ctx,
+        corlith_paths::schema::REDIRECTS,
+        "target",
+        redirect_holder,
+        KEPT,
+    )
+    .await
+}
+
+/// The rows of `table` (keyed by a UUID `id`), batch by batch: what column `value` (JSON, or
+/// text) names is added for the holder `holder(id)`, with `marker`.
+async fn keep_rows(
+    ctx: &AppContext,
+    table: &'static str,
+    value: &'static str,
+    holder: fn(Uuid) -> String,
+    marker: &str,
+) -> Result<u64> {
     let namer = ctx.media.namer();
-    let documents = ctx.config.list("").await?;
-    for (name, data) in &documents {
-        ctx.media
-            .files()
-            .record_held(&corlith_entity::config_holder(name), &namer.named(data))
-            .await?;
+    let files = ctx.media.files();
+    let mut read = 0_u64;
+    let mut after = Uuid::nil();
+    loop {
+        let mut tx = ctx.db.begin_write().await?;
+        let select = Query::select()
+            .column("id")
+            .column(value)
+            .from(table)
+            .and_where(Expr::col("id").gt(after))
+            .order_by("id", Order::Asc)
+            .limit(BATCH)
+            .lock_shared()
+            .to_owned();
+        let batch: Vec<(Uuid, Value)> = if value == "target" {
+            tx.fetch_all::<(Uuid, String)>(&select)
+                .await?
+                .into_iter()
+                .map(|(id, text)| (id, Value::String(text)))
+                .collect()
+        } else {
+            tx.fetch_all::<(Uuid, Json<Value>)>(&select)
+                .await?
+                .into_iter()
+                .map(|(id, data)| (id, data.0))
+                .collect()
+        };
+        let Some((last, _)) = batch.last() else {
+            break;
+        };
+        after = *last;
+        for (id, data) in batch {
+            files
+                .keep_held_in(&mut tx, &holder(id), &namer.named(&data), marker)
+                .await?;
+            read += 1;
+        }
+        tx.commit().await?;
     }
-    Ok(u64::try_from(documents.len()).unwrap_or(u64::MAX))
+    Ok(read)
 }
 
 /// Before a collection: record what was stored before [`USES_VERSION`] if that is not done,
-/// read configuration again, and forget the working copies and redirects that are gone.
+/// otherwise read every place again adding only (a write that did not record — a subtype
+/// document, open item (b) — is recorded then), and forget the revisions, working copies and
+/// redirects that are gone.
 async fn before_collection(ctx: &AppContext) -> Result<()> {
     if !recorded(ctx).await? {
         record_existing(ctx).await?;
     } else {
-        record_configuration(ctx).await?;
+        keep_configuration(ctx).await?;
+        keep_entries(ctx).await?;
+        keep_working_copies(ctx).await?;
+        keep_redirects(ctx).await?;
     }
     let files = ctx.media.files();
+    files
+        .forget_orphans(
+            "revision",
+            Query::select()
+                .column("id")
+                .from("entity_revisions")
+                .to_owned(),
+        )
+        .await?;
     files
         .forget_orphans(
             "working_copy",
@@ -362,11 +614,16 @@ const SECRET: &str = "a secret, hash or digest";
 const PLAIN_TEXT: &str = "plain text shown as text: a file's address written there is no use of it";
 const FILE_RECORD: &str = "the media library's own record of a file, its derivatives and its uses";
 const QUEUED: &str = "work queued for later: a job or follow-up that finds its file gone ends; it keeps nothing shown";
+const ROW_ID: &str =
+    "the id of a row (its own, or an item's, a revision's, an account's, a job's): never a file's";
 
-/// Every text or JSON column of every table, classified (see the module documentation). The
+/// Every text, JSON or UUID column of every table, classified (see the module documentation). The
 /// tripwire test compares this with the columns the migrations create ([`stored_columns`]).
 pub const PLACES: &[(&str, &str, Place)] = &[
+    ("account_cards", "account_id", Place::NotAUse(ROW_ID)),
+    ("account_cards", "card_id", Place::NotAUse(ROW_ID)),
     ("account_cards", "consent", Place::NotAUse(HISTORY)),
+    ("api_idempotency", "id", Place::NotAUse(ROW_ID)),
     (
         "api_idempotency",
         "idempotency_key",
@@ -374,15 +631,22 @@ pub const PLACES: &[(&str, &str, Place)] = &[
     ),
     ("api_idempotency", "request_digest", Place::NotAUse(SECRET)),
     ("api_idempotency", "response", Place::NotAUse(DERIVED)),
+    ("api_idempotency", "user_id", Place::NotAUse(ROW_ID)),
+    ("api_token_use", "token_id", Place::NotAUse(ROW_ID)),
+    ("api_tokens", "created_by", Place::NotAUse(ROW_ID)),
     ("api_tokens", "digest", Place::NotAUse(SECRET)),
+    ("api_tokens", "id", Place::NotAUse(ROW_ID)),
     ("api_tokens", "name", Place::NotAUse(PLAIN_TEXT)),
     ("api_tokens", "prefix", Place::NotAUse(SECRET)),
+    ("api_tokens", "revoked_by", Place::NotAUse(ROW_ID)),
     ("api_tokens", "scopes", Place::NotAUse(IDENTIFIER)),
+    ("api_tokens", "user_id", Place::NotAUse(ROW_ID)),
     ("authority_audit", "action", Place::NotAUse(HISTORY)),
     ("authority_audit", "actor_id", Place::NotAUse(HISTORY)),
     ("authority_audit", "actor_kind", Place::NotAUse(HISTORY)),
     ("authority_audit", "actor_name", Place::NotAUse(HISTORY)),
     ("authority_audit", "hash", Place::NotAUse(HISTORY)),
+    ("authority_audit", "id", Place::NotAUse(ROW_ID)),
     ("authority_audit", "ip", Place::NotAUse(HISTORY)),
     ("authority_audit", "prev_hash", Place::NotAUse(HISTORY)),
     ("authority_audit", "session", Place::NotAUse(HISTORY)),
@@ -401,43 +665,73 @@ pub const PLACES: &[(&str, &str, Place)] = &[
     ("entities", "entity_type", Place::NotAUse(IDENTIFIER)),
     ("entities", "fields", Place::Recorded(ENTITY_HOOKS)),
     ("entities", "fields_search", Place::NotAUse(DERIVED)),
+    ("entities", "id", Place::NotAUse(ROW_ID)),
     ("entities", "language", Place::NotAUse(IDENTIFIER)),
+    ("entities", "owner_id", Place::NotAUse(ROW_ID)),
+    ("entities", "pending_revision_id", Place::NotAUse(ROW_ID)),
     ("entities", "pending_stage", Place::NotAUse(IDENTIFIER)),
+    ("entities", "revision_id", Place::NotAUse(ROW_ID)),
     ("entities", "stage", Place::NotAUse(IDENTIFIER)),
     ("entities", "subtype", Place::NotAUse(IDENTIFIER)),
     ("entities", "title", Place::NotAUse(PLAIN_TEXT)),
     ("entities", "title_folded", Place::NotAUse(DERIVED)),
+    ("entities", "translation_of", Place::NotAUse(ROW_ID)),
     (
         "entity_pending_references",
         "field_name",
         Place::NotAUse(IDENTIFIER),
     ),
     (
+        "entity_pending_references",
+        "source_id",
+        Place::NotAUse(ROW_ID),
+    ),
+    (
+        "entity_pending_references",
+        "target_id",
+        Place::NotAUse(ROW_ID),
+    ),
+    (
         "entity_references",
         "field_name",
         Place::NotAUse(IDENTIFIER),
     ),
+    ("entity_references", "source_id", Place::NotAUse(ROW_ID)),
+    ("entity_references", "target_id", Place::NotAUse(ROW_ID)),
+    ("entity_revisions", "author_id", Place::NotAUse(ROW_ID)),
+    ("entity_revisions", "entity_id", Place::NotAUse(ROW_ID)),
     ("entity_revisions", "fields", Place::Recorded(REVISIONS)),
+    ("entity_revisions", "id", Place::NotAUse(ROW_ID)),
     ("entity_revisions", "log", Place::NotAUse(PLAIN_TEXT)),
+    ("entity_revisions", "parent_id", Place::NotAUse(ROW_ID)),
     ("entity_revisions", "stage", Place::NotAUse(IDENTIFIER)),
     ("entity_revisions", "title", Place::NotAUse(PLAIN_TEXT)),
+    ("entity_translations", "based_on", Place::NotAUse(ROW_ID)),
     (
         "entity_translations",
         "language",
         Place::NotAUse(IDENTIFIER),
     ),
+    ("entity_translations", "original_id", Place::NotAUse(ROW_ID)),
     (
         "entity_translations",
         "source_language",
         Place::NotAUse(IDENTIFIER),
     ),
+    (
+        "entity_translations",
+        "translation_id",
+        Place::NotAUse(ROW_ID),
+    ),
     ("event_log", "code", Place::NotAUse(HISTORY)),
     ("event_log", "detail", Place::NotAUse(HISTORY)),
+    ("event_log", "id", Place::NotAUse(ROW_ID)),
     ("event_log", "message", Place::NotAUse(HISTORY)),
     ("event_log", "severity", Place::NotAUse(HISTORY)),
     ("event_log", "source", Place::NotAUse(HISTORY)),
     ("file_derivatives", "backend", Place::NotAUse(FILE_RECORD)),
     ("file_derivatives", "digest", Place::NotAUse(FILE_RECORD)),
+    ("file_derivatives", "file_id", Place::NotAUse(FILE_RECORD)),
     ("file_derivatives", "mime", Place::NotAUse(FILE_RECORD)),
     ("file_derivatives", "rendition", Place::NotAUse(FILE_RECORD)),
     (
@@ -446,25 +740,33 @@ pub const PLACES: &[(&str, &str, Place)] = &[
         Place::NotAUse(FILE_RECORD),
     ),
     ("file_quota", "scope", Place::NotAUse(FILE_RECORD)),
+    ("file_references", "entity_id", Place::NotAUse(FILE_RECORD)),
     (
         "file_references",
         "entity_type",
         Place::NotAUse(FILE_RECORD),
     ),
     ("file_references", "field_name", Place::NotAUse(FILE_RECORD)),
+    ("file_references", "file_id", Place::NotAUse(FILE_RECORD)),
     ("files", "backend", Place::NotAUse(FILE_RECORD)),
     ("files", "filename", Place::NotAUse(FILE_RECORD)),
+    ("files", "id", Place::NotAUse(FILE_RECORD)),
     ("files", "mime", Place::NotAUse(FILE_RECORD)),
+    ("files", "owner_id", Place::NotAUse(FILE_RECORD)),
     ("files", "sha256", Place::NotAUse(FILE_RECORD)),
     ("files", "status", Place::NotAUse(FILE_RECORD)),
     ("files", "storage_key", Place::NotAUse(FILE_RECORD)),
     ("files", "visibility", Place::NotAUse(FILE_RECORD)),
+    ("job_effects", "claimed_by", Place::NotAUse(ROW_ID)),
+    ("job_effects", "job_id", Place::NotAUse(ROW_ID)),
     ("job_effects", "name", Place::NotAUse(IDENTIFIER)),
     ("job_producers", "producer", Place::NotAUse(IDENTIFIER)),
     ("job_schedules", "name", Place::NotAUse(IDENTIFIER)),
     ("job_schedules", "spec", Place::NotAUse(QUEUED)),
+    ("jobs", "id", Place::NotAUse(ROW_ID)),
     ("jobs", "job_type", Place::NotAUse(IDENTIFIER)),
     ("jobs", "last_error", Place::NotAUse(HISTORY)),
+    ("jobs", "lease_token", Place::NotAUse(ROW_ID)),
     ("jobs", "locked_by", Place::NotAUse(IDENTIFIER)),
     ("jobs", "payload", Place::NotAUse(QUEUED)),
     ("jobs", "producer", Place::NotAUse(IDENTIFIER)),
@@ -477,6 +779,7 @@ pub const PLACES: &[(&str, &str, Place)] = &[
     ("kv", "value", Place::Recorded(KEY_VALUE)),
     ("kv_namespaces", "namespace", Place::NotAUse(IDENTIFIER)),
     ("login_attempts", "action", Place::NotAUse(HISTORY)),
+    ("login_attempts", "id", Place::NotAUse(ROW_ID)),
     ("login_attempts", "identifier", Place::NotAUse(HISTORY)),
     ("login_attempts", "ip", Place::NotAUse(HISTORY)),
     ("mail_deliveries", "message_id", Place::NotAUse(IDENTIFIER)),
@@ -484,17 +787,23 @@ pub const PLACES: &[(&str, &str, Place)] = &[
     ("mail_suppressions", "address", Place::NotAUse(IDENTIFIER)),
     ("mail_suppressions", "reason", Place::NotAUse(HISTORY)),
     ("page_metadata", "description", Place::NotAUse(PLAIN_TEXT)),
+    ("page_metadata", "entity_id", Place::NotAUse(ROW_ID)),
     ("page_metadata", "entity_type", Place::NotAUse(IDENTIFIER)),
     ("page_metadata", "title", Place::NotAUse(PLAIN_TEXT)),
+    ("path_aliases", "entity_id", Place::NotAUse(ROW_ID)),
     ("path_aliases", "entity_type", Place::NotAUse(IDENTIFIER)),
+    ("path_aliases", "id", Place::NotAUse(ROW_ID)),
     ("path_aliases", "language", Place::NotAUse(IDENTIFIER)),
     ("path_aliases", "path", Place::NotAUse(IDENTIFIER)),
     ("path_aliases", "sources", Place::NotAUse(IDENTIFIER)),
     ("path_claims", "owner", Place::NotAUse(IDENTIFIER)),
     ("path_claims", "path", Place::NotAUse(IDENTIFIER)),
+    ("path_follow_ups", "id", Place::NotAUse(ROW_ID)),
     ("path_follow_ups", "kind", Place::NotAUse(IDENTIFIER)),
     ("path_follow_ups", "summary", Place::NotAUse(QUEUED)),
+    ("path_redirects", "entity_id", Place::NotAUse(ROW_ID)),
     ("path_redirects", "entity_type", Place::NotAUse(IDENTIFIER)),
+    ("path_redirects", "id", Place::NotAUse(ROW_ID)),
     ("path_redirects", "language", Place::NotAUse(IDENTIFIER)),
     ("path_redirects", "source", Place::NotAUse(IDENTIFIER)),
     ("path_redirects", "sources", Place::NotAUse(IDENTIFIER)),
@@ -505,10 +814,22 @@ pub const PLACES: &[(&str, &str, Place)] = &[
     ("publication_schedule", "action", Place::NotAUse(IDENTIFIER)),
     (
         "publication_schedule",
+        "base_revision",
+        Place::NotAUse(ROW_ID),
+    ),
+    ("publication_schedule", "entity_id", Place::NotAUse(ROW_ID)),
+    (
+        "publication_schedule",
         "entity_type",
         Place::NotAUse(IDENTIFIER),
     ),
+    ("publication_schedule", "id", Place::NotAUse(ROW_ID)),
     ("publication_schedule", "outcome", Place::NotAUse(HISTORY)),
+    (
+        "publication_schedule",
+        "scheduled_by",
+        Place::NotAUse(ROW_ID),
+    ),
     ("publication_schedule", "state", Place::NotAUse(IDENTIFIER)),
     ("role_permissions", "permission", Place::NotAUse(IDENTIFIER)),
     ("role_permissions", "role", Place::NotAUse(IDENTIFIER)),
@@ -516,12 +837,21 @@ pub const PLACES: &[(&str, &str, Place)] = &[
     ("roles", "name", Place::NotAUse(IDENTIFIER)),
     ("search_documents", "body", Place::NotAUse(DERIVED)),
     ("search_documents", "body_terms", Place::NotAUse(DERIVED)),
+    ("search_documents", "entity_id", Place::NotAUse(ROW_ID)),
     ("search_documents", "entity_type", Place::NotAUse(DERIVED)),
     ("search_documents", "fields", Place::NotAUse(DERIVED)),
+    ("search_documents", "item_id", Place::NotAUse(ROW_ID)),
     ("search_documents", "language", Place::NotAUse(DERIVED)),
+    ("search_documents", "revision_id", Place::NotAUse(ROW_ID)),
+    (
+        "search_documents",
+        "source_revision",
+        Place::NotAUse(ROW_ID),
+    ),
     ("search_documents", "subtype", Place::NotAUse(DERIVED)),
     ("search_documents", "title", Place::NotAUse(DERIVED)),
     ("search_documents", "title_terms", Place::NotAUse(DERIVED)),
+    ("search_terms", "document_id", Place::NotAUse(ROW_ID)),
     ("search_terms", "term", Place::NotAUse(DERIVED)),
     ("two_step_enrolment_codes", "digest", Place::NotAUse(SECRET)),
     (
@@ -529,45 +859,73 @@ pub const PLACES: &[(&str, &str, Place)] = &[
         "source",
         Place::NotAUse(HISTORY),
     ),
+    (
+        "two_step_enrolment_codes",
+        "user_id",
+        Place::NotAUse(ROW_ID),
+    ),
     ("two_step_methods", "pending_secret", Place::NotAUse(SECRET)),
     ("two_step_methods", "secret", Place::NotAUse(SECRET)),
+    ("two_step_methods", "user_id", Place::NotAUse(ROW_ID)),
     ("two_step_recovery_codes", "digest", Place::NotAUse(SECRET)),
+    ("two_step_recovery_codes", "id", Place::NotAUse(ROW_ID)),
+    ("two_step_recovery_codes", "user_id", Place::NotAUse(ROW_ID)),
     ("two_step_roles", "role", Place::NotAUse(IDENTIFIER)),
     ("user_roles", "role", Place::NotAUse(IDENTIFIER)),
+    ("user_roles", "user_id", Place::NotAUse(ROW_ID)),
+    ("user_tokens", "id", Place::NotAUse(ROW_ID)),
     ("user_tokens", "purpose", Place::NotAUse(IDENTIFIER)),
     ("user_tokens", "token_hash", Place::NotAUse(SECRET)),
+    ("user_tokens", "user_id", Place::NotAUse(ROW_ID)),
     ("users", "email", Place::NotAUse(IDENTIFIER)),
     ("users", "email_folded", Place::NotAUse(IDENTIFIER)),
+    ("users", "id", Place::NotAUse(ROW_ID)),
     ("users", "password_hash", Place::NotAUse(SECRET)),
     ("users", "status", Place::NotAUse(IDENTIFIER)),
     ("users", "username", Place::NotAUse(IDENTIFIER)),
     ("users", "username_folded", Place::NotAUse(IDENTIFIER)),
+    ("working_copies", "account_id", Place::NotAUse(ROW_ID)),
+    ("working_copies", "base_revision", Place::NotAUse(ROW_ID)),
     ("working_copies", "data", Place::Recorded(WORKING_COPIES)),
+    ("working_copies", "entity_id", Place::NotAUse(ROW_ID)),
     ("working_copies", "entity_type", Place::NotAUse(IDENTIFIER)),
     ("working_copies", "entry_form", Place::NotAUse(IDENTIFIER)),
+    ("working_copies", "id", Place::NotAUse(ROW_ID)),
     ("working_copies", "subject", Place::NotAUse(IDENTIFIER)),
     ("working_copies", "subtype", Place::NotAUse(IDENTIFIER)),
 ];
 
-/// Every text and JSON column `migrations` leave in the schema, `(table, column)`, and the
-/// raw steps that create a table or add a column (which the tripwire cannot read, so it
-/// refuses them).
+/// Raw migration steps the tripwire cannot read, each acknowledged with what it creates: a
+/// raw step that creates a table, or adds or changes a column, fails the tripwire unless it is
+/// listed here as `"provider/migration"` (thirty-second review Y8).
+pub const RAW_STEPS: &[(&str, Place)] = &[(
+    "search/0001_create",
+    Place::NotAUse(
+        "SQLite's full-text index of search documents (a virtual table): derived from content \
+         recorded elsewhere",
+    ),
+)];
+
+/// Every column of a type that can hold a file's id or address — text, JSON and UUID columns
+/// (thirty-second review Y8) — that `migrations` leave in the schema, `(table, column)`, and the
+/// raw steps that create a table or add or change a column (which the tripwire cannot read, so
+/// it refuses them unless [`RAW_STEPS`] acknowledges them), as `"provider/migration"`.
 pub fn stored_columns(
     migrations: &[corlith_db::schema::Migration],
 ) -> (BTreeSet<(String, String)>, Vec<String>) {
     use corlith_db::schema::{Sql, Step, Type};
     let mut columns = BTreeSet::new();
     let mut unreadable = Vec::new();
-    let texty = |ty: Type| matches!(ty, Type::Text { .. } | Type::Json);
+    let holds_an_id = |ty: Type| matches!(ty, Type::Text { .. } | Type::Json | Type::Uuid);
     for migration in migrations {
         for step in migration.steps {
             match step {
                 Step::CreateTable(table) => {
-                    for column in table.columns.iter().filter(|column| texty(column.ty)) {
+                    for column in table.columns.iter().filter(|column| holds_an_id(column.ty)) {
                         columns.insert((table.name.to_owned(), column.name.to_owned()));
                     }
                 }
-                Step::AddColumn { table, column } if texty(column.ty) => {
+                Step::AddColumn { table, column } if holds_an_id(column.ty) => {
                     columns.insert(((*table).to_owned(), column.name.to_owned()));
                 }
                 Step::DropTable(name) => columns.retain(|(table, _)| table != name),
@@ -576,14 +934,11 @@ pub fn stored_columns(
                     mysql,
                     sqlite,
                 } => {
-                    for sql in [postgres, mysql, sqlite] {
-                        if let Sql::Run(sql) = sql {
-                            let upper = sql.to_ascii_uppercase();
-                            if upper.contains("CREATE TABLE") || upper.contains("ADD COLUMN") {
-                                unreadable
-                                    .push(format!("{}/{}", migration.provider, migration.name));
-                            }
-                        }
+                    let changes_columns = [postgres, mysql, sqlite]
+                        .into_iter()
+                        .any(|sql| matches!(sql, Sql::Run(sql) if changes_columns(sql)));
+                    if changes_columns {
+                        unreadable.push(format!("{}/{}", migration.provider, migration.name));
                     }
                 }
                 _ => {}
@@ -592,4 +947,44 @@ pub fn stored_columns(
     }
     unreadable.dedup();
     (columns, unreadable)
+}
+
+/// Whether raw `sql` creates a table (`CREATE [TEMPORARY | VIRTUAL | …] TABLE`, whatever the
+/// spacing or case) or adds, changes, renames or drops a column (`ALTER TABLE … ADD` other
+/// than an index or a constraint, with or without `COLUMN`; `ALTER`, `MODIFY`, `CHANGE`,
+/// `RENAME`, `DROP` in an `ALTER TABLE`).
+pub fn changes_columns(sql: &str) -> bool {
+    let upper = sql.to_ascii_uppercase();
+    let words: Vec<&str> = upper
+        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .filter(|word| !word.is_empty())
+        .collect();
+    const NOT_A_COLUMN: [&str; 9] = [
+        "INDEX",
+        "FULLTEXT",
+        "SPATIAL",
+        "UNIQUE",
+        "CONSTRAINT",
+        "PRIMARY",
+        "FOREIGN",
+        "CHECK",
+        "KEY",
+    ];
+    words.iter().enumerate().any(|(at, word)| match *word {
+        "CREATE" => words[at + 1..].iter().take(3).any(|next| *next == "TABLE"),
+        "ALTER" if words.get(at + 1) == Some(&"TABLE") => {
+            words[at + 2..]
+                .iter()
+                .any(|next| matches!(*next, "ALTER" | "MODIFY" | "CHANGE" | "RENAME" | "DROP"))
+                || words[at + 2..]
+                    .iter()
+                    .position(|next| *next == "ADD")
+                    .is_some_and(|add| {
+                        words
+                            .get(at + 2 + add + 1)
+                            .is_none_or(|what| !NOT_A_COLUMN.contains(what))
+                    })
+        }
+        _ => false,
+    })
 }

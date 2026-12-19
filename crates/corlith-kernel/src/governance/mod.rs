@@ -944,15 +944,19 @@ pub(crate) fn is_refusal(error: &Error) -> bool {
 
 /// The summary of an `audit.failure_detail` record of `action` failing with `error`, or `None`
 /// for a refusal ([`is_refusal`]): the action, the error's kind, where its text comes from
-/// (`origin`: `plugin` for a package's own words, which are hostile until shown otherwise, and
-/// `server` otherwise) and the text itself, passed through [`detail_text`].
+/// (`origin`: `plugin` for a package's own words; `unverified` for any other kind, whose text
+/// may quote a package, a database value or another system — both hostile until shown
+/// otherwise) and the text itself, passed through [`detail_text`].
 pub(crate) fn failure_detail(action: AuditAction, error: &Error) -> Option<Value> {
     if is_refusal(error) {
         return None;
     }
+    // Thirty-second review Y7: every other kind can carry a package's words too (a manifest
+    // quoted in a configuration error, a package's path in a storage error, a hook's reply
+    // wrapped in an internal one), so none is vouched for as the server's own.
     let origin = match error {
         Error::Plugin(_) => "plugin",
-        _ => "server",
+        _ => "unverified",
     };
     Some(json!({
         "action": action.name(),
@@ -968,10 +972,69 @@ pub(crate) fn failure_detail(action: AuditAction, error: &Error) -> Option<Value
 /// values such as signatures, tokens and key material), then cut to
 /// [`FAILURE_DETAIL_CHARS`] characters. The one function every detail goes through.
 pub fn detail_text(text: &str) -> String {
-    crate::events::redact(text)
+    personal_data_hidden(&crate::events::redact(text))
         .chars()
         .take(FAILURE_DETAIL_CHARS)
         .collect()
+}
+
+/// `text` without the personal data a database error quotes (thirty-second review Y7): the
+/// value of a PostgreSQL key in `Key (column)=(value)`, the entry of a MySQL or MariaDB
+/// `Duplicate entry 'value'`, and any e-mail address. The column, the constraint and the
+/// error's kind stay.
+fn personal_data_hidden(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    // `Key (email)=(ada@example.org)`: the value, up to the parenthesis that closes it.
+    while let Some(at) = rest.find(")=(") {
+        let (head, tail) = rest.split_at(at + 3);
+        out.push_str(head);
+        let mut depth = 1_usize;
+        let end = tail
+            .char_indices()
+            .find(|(_, c)| {
+                match c {
+                    '(' => depth += 1,
+                    ')' => depth -= 1,
+                    _ => {}
+                }
+                depth == 0
+            })
+            .map_or(tail.len(), |(index, _)| index);
+        out.push_str("[redacted]");
+        rest = &tail[end..];
+    }
+    out.push_str(rest);
+    let mut hidden = String::with_capacity(out.len());
+    let mut rest = out.as_str();
+    // `Duplicate entry 'ada@example.org' for key`: the quoted entry.
+    while let Some(at) = rest.to_ascii_lowercase().find("duplicate entry '") {
+        let (head, tail) = rest.split_at(at + "duplicate entry '".len());
+        hidden.push_str(head);
+        let end = tail
+            .find("' for key")
+            .or_else(|| tail.find('\''))
+            .unwrap_or(tail.len());
+        hidden.push_str("[redacted]");
+        rest = &tail[end..];
+    }
+    hidden.push_str(rest);
+    hidden
+        .split(' ')
+        .map(|word| {
+            let address =
+                word.trim_matches(|c: char| !(c.is_alphanumeric() || "@._-+".contains(c)));
+            match address.split_once('@') {
+                Some((local, domain))
+                    if !local.is_empty() && domain.contains('.') && !domain.starts_with('.') =>
+                {
+                    word.replace(address, "[redacted]")
+                }
+                _ => word.to_owned(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// An audit summary: `intent` (and `result`, when there is one) as one object with `phase`.
@@ -3890,7 +3953,7 @@ mod tests {
             let read = newest(&administrator).await;
             assert_eq!(
                 read[0].summary,
-                json!({ "action": "media.delete", "error": kind, "origin": "server", "text": text }),
+                json!({ "action": "media.delete", "error": kind, "origin": "unverified", "text": text }),
                 "W6"
             );
             assert_eq!(read[0].target, read[1].target);

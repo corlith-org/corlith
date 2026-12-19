@@ -1139,7 +1139,7 @@ impl EntityService {
                 fields,
                 ..current.data()
             };
-            self.update_inner(id, current.revision_id, data, meta, Some(revision), None)
+            restoring(self.update_inner(id, current.revision_id, data, meta, Some(revision), None))
                 .await
         })
         .await
@@ -1552,6 +1552,9 @@ impl EntityService {
             Check::Detach => payload = with_keys(payload, [("detaching", Value::Bool(true))]),
             Check::Save => {}
         }
+        if RESTORING.try_with(|()| ()).is_ok() {
+            payload = with_keys(payload, [("reverting", Value::Bool(true))]);
+        }
         for reply in hooks::collect(&self.hooks, &names, &payload).await? {
             merge_errors(errors, &reply)?;
         }
@@ -1778,6 +1781,20 @@ enum Check {
     Save,
     Draft,
     Detach,
+}
+
+tokio::task_local! {
+    /// Set while a save restores an earlier revision's values ([`restoring`]).
+    static RESTORING: ();
+}
+
+/// Run `work` as the restoring of an earlier revision: the `validate` payload of each save it
+/// makes says `"reverting": true`, so a value naming something gone since — a file an
+/// administrator purged — is restored naming nothing (thirty-second review Y1).
+/// [`EntityService::revert_keeping`] runs in it; so does a restore that goes through another
+/// save path (a staged item's).
+pub async fn restoring<F: std::future::Future>(work: F) -> F::Output {
+    RESTORING.scope((), work).await
 }
 
 /// A reference value that needs an existence check.

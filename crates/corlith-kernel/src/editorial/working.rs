@@ -339,7 +339,7 @@ pub async fn save(
     };
     ctx.media
         .files()
-        .record_held_in(&mut tx, &crate::file_uses::working_copy_holder(id), &named)
+        .record_draft_in(&mut tx, &crate::file_uses::working_copy_holder(id), &named)
         .await?;
     tx.commit().await?;
     Ok(Saved {

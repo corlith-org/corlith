@@ -48,17 +48,18 @@ pub use crate::admission::{UploadSlot, UploadSlotLimits, UploadSlots};
 pub use crate::derivatives::Derivatives;
 pub use crate::field::{FileField, FileFieldSettings};
 pub use crate::files::{
-    DerivativeRecord, EntityFiles, FilePage, FileRecord, FileReference, FileStatus, FileStore,
-    GcReport, KEPT, NAMED, Quotas, REVISION, Usage, Visibility, holder_id, holder_type,
+    CITED, DRAFT, DerivativeRecord, EntityFiles, FilePage, FileRecord, FileReference, FileStatus,
+    FileStore, GcReport, KEEPS_ONLY, KEPT, NAMED, Quotas, RECENT_CLAIM, REVISION, REVISION_HOLDER,
+    Usage, Visibility, holder_id, holder_type,
 };
 pub use crate::image::{Animation, ImageInfo, ImageLimits, RasterFormat};
 pub use crate::key::StorageKey;
-pub use crate::named::{Markup, MarkupUrls, file_in_url, named_files};
+pub use crate::named::{Markup, MarkupUrls, file_in_url, ids_in, named_files};
 pub use crate::rendition::{Anchor, ImageRendition, Operation};
 pub use crate::scan::{HOOK_SCAN, ScanSubject, ScanVerdict, Scanner};
 pub use crate::schema::SCHEMA;
 pub use crate::serve::{FileServer, ServeOptions};
-pub use crate::settings::{Media, MediaSettings};
+pub use crate::settings::{MIN_GC_GRACE_SECS, Media, MediaSettings};
 pub use crate::signing::{Signature, UrlSigner};
 pub use crate::storage::{
     ByteRange, ByteReader, LocalStorage, ObjectMeta, S3Settings, S3Storage, Storage,

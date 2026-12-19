@@ -75,8 +75,11 @@ pub const MEDIA_MODULE: &str = corlith_media::PROVIDER;
 pub const MEDIA_UPLOAD: &str = "media.upload";
 /// See and delete every file (restricted; never to `anonymous` or `authenticated`).
 pub const MEDIA_ADMINISTER: &str = "media.administer";
+/// Erase a file whatever names it, behind a step-up (restricted; never to `anonymous` or
+/// `authenticated`; not implied by [`MEDIA_ADMINISTER`]: thirty-second review Y1).
+pub const MEDIA_PURGE: &str = "media.purge";
 /// Permissions only roles an administrator assigns may hold (eighth review Y5).
-pub const TRUSTED_ROLES_ONLY: [&str; 2] = [MEDIA_UPLOAD, MEDIA_ADMINISTER];
+pub const TRUSTED_ROLES_ONLY: [&str; 3] = [MEDIA_UPLOAD, MEDIA_ADMINISTER, MEDIA_PURGE];
 /// Where files are served: `/files/<id>`.
 pub const FILES_PATH: &str = "/files";
 /// Where derivatives are served: `/files/renditions/<rendition>/<id>?<signature>`.
@@ -84,6 +87,7 @@ pub const RENDITIONS_PATH: &str = "/files/renditions";
 /// Audit actions (family `media.`).
 pub const UPLOAD_ACTION: crate::governance::AuditAction = crate::governance::actions::MEDIA_UPLOAD;
 pub const DELETE_ACTION: crate::governance::AuditAction = crate::governance::actions::MEDIA_DELETE;
+pub const PURGE_ACTION: crate::governance::AuditAction = crate::governance::actions::MEDIA_PURGE;
 /// Room for the multipart framing and form fields around an upload's bytes.
 pub const UPLOAD_OVERHEAD: usize = 16 * 1024;
 /// How long a private file's derivative URL put into a page stays valid.
@@ -133,6 +137,13 @@ pub fn plan(settings: &Settings) -> Result<MediaSettings> {
     })?;
     media.local_root = Some(settings.storage.files_dir.clone());
     media.upload.validate()?;
+    if media.gc_grace_secs < corlith_media::MIN_GC_GRACE_SECS {
+        return Err(Error::config(format!(
+            "media.gc_grace_secs must be at least {}: a file a save claimed or a collection's \
+             reading found named must outlive their recording",
+            corlith_media::MIN_GC_GRACE_SECS
+        )));
+    }
     for rendition in &media.renditions {
         rendition.validate().map_err(|error| {
             Error::config(format!("media.renditions.{}: {error}", rendition.name))
@@ -200,6 +211,12 @@ fn administer_permission() -> Permission {
     .restricted()
 }
 
+fn purge_permission() -> Permission {
+    Permission::new(MEDIA_MODULE, MEDIA_PURGE, msg!("kernel-media-purge"))
+        .description(msg!("kernel-media-purge-description"))
+        .restricted()
+}
+
 /// Generate the configured image renditions of an uploaded image.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MediaDerive {
@@ -246,7 +263,11 @@ impl Module for MediaModule {
     }
 
     fn permissions(&self) -> Vec<Permission> {
-        vec![upload_permission(), administer_permission()]
+        vec![
+            upload_permission(),
+            administer_permission(),
+            purge_permission(),
+        ]
     }
 
     fn register(&self, registrar: &mut Registrar) {
@@ -306,6 +327,8 @@ pub(crate) struct MediaWiring {
     pub clock: Arc<dyn Clock>,
     /// The text formats, for reading what stored text names ([`crate::file_uses::Namer`]).
     pub text: crate::text::TextService,
+    /// Where entity writes record what they name.
+    pub uses: crate::file_uses::EntityUses,
 }
 
 /// Files and media of one application (cheap to clone).
@@ -324,6 +347,7 @@ struct Inner {
     cache: corlith_cache::Cache,
     kv: KvStore,
     namer: crate::file_uses::Namer,
+    uses: crate::file_uses::EntityUses,
 }
 
 impl std::fmt::Debug for MediaService {
@@ -402,8 +426,58 @@ pub struct LibraryFile {
     #[serde(flatten)]
     pub file: FileView,
     pub owner_id: Option<Uuid>,
-    /// Entity fields referencing it.
+    /// Its live uses: fields, names its writers could attach, the site's configuration (what
+    /// only keeps it — a revision, an unsaved working copy, someone else's text — is not
+    /// counted: none of those refuses its deletion).
     pub usage: u64,
+}
+
+/// One place that names a file, as the library shows it to one principal
+/// ([`MediaService::usage`]; thirty-second review Y9).
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct FileUse {
+    /// `field` (a file or image field shows it), `text` (an item's values name it),
+    /// `revision` (one of its revisions names it), `working_copy` (an unsaved edit names it),
+    /// `configuration`, `key_value` (a module's or plugin's stored entry), `redirect`, or
+    /// `hidden`: a place this principal may not see (only its kind of use is told: whether it
+    /// keeps the file in use).
+    pub kind: &'static str,
+    /// Whether it refuses deleting the file through the library (it uses the file live).
+    pub live: bool,
+    /// The item, when the principal may see it.
+    pub entity: Option<UsedBy>,
+    /// The field's label (`field`).
+    pub field: Option<String>,
+    /// The holder's name: a configuration document, a redirect's source (`configuration`,
+    /// `redirect`; to administrators of files only).
+    pub name: Option<String>,
+}
+
+/// An item that names a file, as [`FileUse`] shows it.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct UsedBy {
+    pub id: Uuid,
+    pub title: String,
+    pub entity_type: String,
+}
+
+impl FileUse {
+    fn hidden(live: bool) -> Self {
+        Self {
+            kind: "hidden",
+            live,
+            entity: None,
+            field: None,
+            name: None,
+        }
+    }
+
+    fn of(kind: &'static str, live: bool) -> Self {
+        Self {
+            kind,
+            ..Self::hidden(live)
+        }
+    }
 }
 
 /// What an upload says about itself (the body is passed beside it).
@@ -439,6 +513,7 @@ impl MediaService {
                 cache: wiring.cache,
                 kv: wiring.kv,
                 namer: crate::file_uses::Namer::new(&wiring.text),
+                uses: wiring.uses,
             }),
         })
     }
@@ -472,12 +547,18 @@ impl MediaService {
         &self.inner.settings
     }
 
-    /// Register the crate's entity hooks (`file`/`image` validation and usage). A new file
-    /// reference is judged for the writer of the save — the author of the
-    /// [`EntityAccess`](crate::EntityAccess) operation, as formatted text is — never for the
-    /// entity's owner; a write with no author (a plugin's, a nested save) may only keep the
-    /// references already stored (tenth review A2).
-    pub(crate) fn register_hooks(&self, hooks: &HookBus, subtypes: &SubtypeStore) {
+    /// Register the crate's entity hook (`file`/`image` validation) and return its recorder of
+    /// what each entity write names, for the entity storages. A new file reference is judged
+    /// for the writer of the save — the author of the [`EntityAccess`](crate::EntityAccess)
+    /// operation, as formatted text is — never for the entity's owner; a write with no author
+    /// (a plugin's, a nested save) may only keep the references already stored (tenth review
+    /// A2), and a file its values newly name is kept only, never in use (thirty-second review
+    /// Y1).
+    pub(crate) fn register_hooks(
+        &self,
+        hooks: &HookBus,
+        subtypes: &SubtypeStore,
+    ) -> Arc<dyn corlith_entity::BeforeCommit> {
         use corlith_media::hooks::Writer;
         let writer: corlith_media::hooks::WriterOf =
             Arc::new(|| match crate::text::current_author() {
@@ -496,7 +577,12 @@ impl MediaService {
             subtypes,
             writer,
             Arc::new(move |fields| namer.named(fields)),
-        );
+        )
+    }
+
+    /// Where entity writes record what they name, and the passes' test hooks.
+    pub fn uses(&self) -> &crate::file_uses::EntityUses {
+        &self.inner.uses
     }
 
     // -- uploads ---------------------------------------------------------------------
@@ -617,9 +703,11 @@ impl MediaService {
     }
 
     /// Collect temporary files nothing names past `media.gc_grace_secs`, batch by batch.
-    /// Refuses (collects nothing) until what the site stored before every place that can name
-    /// a file was recorded has been recorded ([`crate::file_uses::record_existing`]): a file
-    /// that cannot be decided about is kept.
+    /// Refuses (collects nothing) unless the site's record of what stored content names is
+    /// exactly this code's ([`crate::file_uses::USES_VERSION`]): before it is recorded a file
+    /// that cannot be decided about is kept, and once newer code has recorded it, this older
+    /// code no longer knows every use, so only the newest instances collect (thirty-second
+    /// review Y4).
     pub async fn collect_garbage(&self) -> Result<u64> {
         let namespace = Identifier::new(crate::file_uses::RECORDED_NAMESPACE)?;
         let version = self
@@ -630,12 +718,24 @@ impl MediaService {
             .await?
             .and_then(|value| value.as_i64())
             .unwrap_or(0);
-        if version < crate::file_uses::USES_VERSION {
-            tracing::warn!(
-                "no file is collected until the files stored content names are recorded \
-                 (`corlith db record-file-uses`, or the next collection run)"
-            );
-            return Ok(0);
+        match version.cmp(&crate::file_uses::USES_VERSION) {
+            std::cmp::Ordering::Less => {
+                tracing::warn!(
+                    "no file is collected until the files stored content names are recorded \
+                     (`corlith db record-file-uses`, or the next collection run)"
+                );
+                return Ok(0);
+            }
+            std::cmp::Ordering::Greater => {
+                tracing::warn!(
+                    recorded = version,
+                    known = crate::file_uses::USES_VERSION,
+                    "no file is collected by this instance: newer code recorded what stored \
+                     content names; only instances on that code collect"
+                );
+                return Ok(0);
+            }
+            std::cmp::Ordering::Equal => {}
         }
         let mut removed = 0;
         loop {
@@ -913,6 +1013,215 @@ impl MediaService {
         ))
     }
 
+    /// Every place that names `file`, as `principal` may see it (thirty-second review Y9): an
+    /// item only when they may view it — a field only when they may see that field, a name in
+    /// its values only when a value they may see holds it, an earlier revision or a pending
+    /// version only when they may see unpublished versions, an unsaved working copy only when
+    /// they may view the item it edits (or wrote the copy) — and a configuration document's or
+    /// redirect's name only to administrators of files. Anything else is `hidden`, with
+    /// whether it keeps the file in use.
+    pub async fn usage(
+        &self,
+        ctx: &AppContext,
+        principal: &Principal,
+        file: Uuid,
+    ) -> Result<Vec<FileUse>> {
+        let administer = principal.can(MEDIA_ADMINISTER);
+        let mut found = Vec::new();
+        for reference in self.files().references(file).await? {
+            let live = !corlith_media::KEEPS_ONLY.contains(&reference.field_name.as_str());
+            let seen = match (
+                reference.entity_type.as_str(),
+                reference.field_name.as_str(),
+            ) {
+                (corlith_media::REVISION_HOLDER, _) => {
+                    self.revision_use(ctx, principal, reference.entity_id)
+                        .await?
+                }
+                ("~working_copy", _) => {
+                    self.working_copy_use(ctx, principal, reference.entity_id)
+                        .await?
+                }
+                ("~config", _) if administer => Some(FileUse {
+                    name: configuration_name(ctx, reference.entity_id).await?,
+                    ..FileUse::of("configuration", live)
+                }),
+                ("~kv", _) if administer => Some(FileUse::of("key_value", live)),
+                ("~redirect", _) if administer => Some(FileUse {
+                    name: redirect_source(ctx, reference.entity_id).await?,
+                    ..FileUse::of("redirect", live)
+                }),
+                (kind, _) if kind.starts_with('~') => None,
+                (_, field) => {
+                    self.item_use(ctx, principal, reference.entity_id, field, file, live)
+                        .await?
+                }
+            };
+            found.push(seen.unwrap_or_else(|| FileUse::hidden(live)));
+        }
+        Ok(found)
+    }
+
+    /// The item `id` (as stored), its subtype and the fields `principal` may see, if they may
+    /// view it.
+    async fn viewable(
+        &self,
+        ctx: &AppContext,
+        principal: &Principal,
+        id: Uuid,
+    ) -> Result<Option<(Entity, BTreeSet<String>)>> {
+        let raw = match ctx.entities.get_raw(id).await {
+            Ok(raw) => raw,
+            Err(Error::NotFound(_)) => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        if !ctx
+            .entity_access
+            .allows(principal, Operation::View, &Target::entity(&raw))
+            .await?
+        {
+            return Ok(None);
+        }
+        let subtype = match ctx.subtypes.get(&raw.entity_type, &raw.subtype).await {
+            Ok(subtype) => subtype,
+            Err(Error::NotFound(_)) => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        let visible = ctx
+            .display
+            .visible_fields(principal, &raw, &subtype)
+            .await?;
+        Ok(Some((raw, visible)))
+    }
+
+    /// A field row or a name in item `id`'s values.
+    async fn item_use(
+        &self,
+        ctx: &AppContext,
+        principal: &Principal,
+        id: Uuid,
+        field: &str,
+        file: Uuid,
+        live: bool,
+    ) -> Result<Option<FileUse>> {
+        let Some((raw, visible)) = self.viewable(ctx, principal, id).await? else {
+            return Ok(None);
+        };
+        let mut shown = raw.fields.clone();
+        shown.retain(|name, _| visible.contains(name));
+        let in_row = self
+            .inner
+            .namer
+            .named(&Value::Object(shown))
+            .contains(&file);
+        // A file only the item's pending version names is that version's content (seventeenth
+        // review H9).
+        if !in_row
+            && !ctx
+                .entity_access
+                .may_view_unpublished(principal, &raw)
+                .await?
+        {
+            return Ok(None);
+        }
+        let used_by = Some(UsedBy {
+            id: raw.id,
+            title: raw.title.clone(),
+            entity_type: raw.entity_type.to_string(),
+        });
+        if field.starts_with('~') {
+            return Ok(Some(FileUse {
+                entity: used_by,
+                ..FileUse::of("text", live)
+            }));
+        }
+        if !visible.contains(field) {
+            return Ok(None);
+        }
+        let label = ctx
+            .subtypes
+            .get(&raw.entity_type, &raw.subtype)
+            .await?
+            .field(field)
+            .map(|definition| definition.label.clone());
+        Ok(Some(FileUse {
+            entity: used_by,
+            field: label.or_else(|| Some(field.to_owned())),
+            ..FileUse::of("field", live)
+        }))
+    }
+
+    /// Revision `revision` of an item, to those who may see the item's unpublished versions.
+    async fn revision_use(
+        &self,
+        ctx: &AppContext,
+        principal: &Principal,
+        revision: Uuid,
+    ) -> Result<Option<FileUse>> {
+        let item = match ctx.entities.get_revision(revision).await {
+            Ok(revision) => revision.entity_id,
+            Err(Error::NotFound(_)) => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        let Some((raw, _)) = self.viewable(ctx, principal, item).await? else {
+            return Ok(None);
+        };
+        if !ctx
+            .entity_access
+            .may_view_unpublished(principal, &raw)
+            .await?
+        {
+            return Ok(None);
+        }
+        Ok(Some(FileUse {
+            entity: Some(UsedBy {
+                id: raw.id,
+                title: raw.title,
+                entity_type: raw.entity_type.to_string(),
+            }),
+            ..FileUse::of("revision", false)
+        }))
+    }
+
+    /// Working copy `copy`: to its author, and to those who may view the item it edits.
+    async fn working_copy_use(
+        &self,
+        ctx: &AppContext,
+        principal: &Principal,
+        copy: Uuid,
+    ) -> Result<Option<FileUse>> {
+        use corlith_db::sea_query::ExprTrait as _;
+        let row: Option<(Uuid, Option<Uuid>)> = ctx
+            .db
+            .fetch_optional(
+                &corlith_db::sea_query::Query::select()
+                    .columns(["account_id", "entity_id"])
+                    .from(crate::editorial::WORKING_COPIES)
+                    .and_where(corlith_db::sea_query::Expr::col("id").eq(copy))
+                    .to_owned(),
+            )
+            .await?;
+        let Some((author, item)) = row else {
+            return Ok(None);
+        };
+        let entity = match item {
+            Some(item) => match self.viewable(ctx, principal, item).await? {
+                Some((raw, _)) => Some(UsedBy {
+                    id: raw.id,
+                    title: raw.title,
+                    entity_type: raw.entity_type.to_string(),
+                }),
+                None => return Ok(None),
+            },
+            None if principal.user_id() == Some(author) => None,
+            None => return Ok(None),
+        };
+        Ok(Some(FileUse {
+            entity,
+            ..FileUse::of("working_copy", false)
+        }))
+    }
+
     /// One file of the library, if `principal` may manage it (their own with
     /// `media.upload`, any with `media.administer`); otherwise not found.
     pub async fn manageable(&self, principal: &Principal, id: Uuid) -> Result<FileRecord> {
@@ -959,6 +1268,94 @@ impl MediaService {
             Err(Error::not_found("file"))
         }
     }
+
+    /// **Erase** `id` as `principal` whatever names it (thirty-second review Y1): its row, its
+    /// stored bytes and every rendition. Needs `media.purge` (not implied by
+    /// `media.administer`) and a stepped-up session, like the other changes that cannot be
+    /// undone; audited `media.purge` with what named the file. What named it is left naming
+    /// nothing: pages render without it, its addresses and renditions answer "not found", a
+    /// revision that named it is restored without it, and every cached page is computed again
+    /// ([`crate::pages::authority_changed`]).
+    pub async fn purge(
+        &self,
+        ctx: &AppContext,
+        principal: &Principal,
+        actor: &Actor,
+        id: Uuid,
+    ) -> Result<FileRecord> {
+        crate::governance::require_step_up(actor)?;
+        principal.require(MEDIA_PURGE)?;
+        let file = self.files().get(id).await?;
+        let references = self.files().references(file.id).await?;
+        let storages = self.inner.media.service.storages();
+        let purged = crate::governance::run_media_action(
+            ctx,
+            actor,
+            MEDIA_PURGE,
+            PURGE_ACTION,
+            &file.id.to_string(),
+            json!({
+                "filename": file.filename,
+                "mime": file.mime,
+                "size": file.size,
+                "sha256": file.sha256,
+                "owner": file.owner_id,
+                "named_by": uses_summary(&references),
+            }),
+            || async { self.files().delete(file.id, storages).await },
+            |purged| json!({ "purged": purged }),
+        )
+        .await?;
+        if !purged {
+            return Err(Error::not_found("file"));
+        }
+        // Whatever was computed from the file — a page showing it, a logo — is computed again.
+        crate::pages::authority_changed(&self.inner.cache).await;
+        Ok(file)
+    }
+}
+
+/// The name of the configuration document recorded as holder `id`, if one has it.
+async fn configuration_name(ctx: &AppContext, id: Uuid) -> Result<Option<String>> {
+    Ok(ctx
+        .config
+        .list("")
+        .await?
+        .into_keys()
+        .find(|name| corlith_media::holder_id(&corlith_entity::config_holder(name)) == id))
+}
+
+/// The source of redirect `id`, if it exists.
+async fn redirect_source(ctx: &AppContext, id: Uuid) -> Result<Option<String>> {
+    use corlith_db::sea_query::ExprTrait as _;
+    Ok(ctx
+        .db
+        .fetch_optional::<(String,)>(
+            &corlith_db::sea_query::Query::select()
+                .column("source")
+                .from(corlith_paths::schema::REDIRECTS)
+                .and_where(corlith_db::sea_query::Expr::col("id").eq(id))
+                .to_owned(),
+        )
+        .await?
+        .map(|(source,)| source))
+}
+
+/// What names a file, by kind of use, as a purge records it.
+fn uses_summary(references: &[corlith_media::FileReference]) -> Value {
+    let mut kinds: BTreeMap<&str, u64> = BTreeMap::new();
+    for reference in references {
+        let kind = match reference.field_name.as_str() {
+            corlith_media::NAMED => "named",
+            corlith_media::CITED => "cited",
+            corlith_media::REVISION => "revisions",
+            corlith_media::DRAFT => "working_copies",
+            corlith_media::KEPT => "holders",
+            _ => "fields",
+        };
+        *kinds.entry(kind).or_default() += 1;
+    }
+    json!(kinds)
 }
 
 /// The permission that lets `principal` manage `file`, if any.

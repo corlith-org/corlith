@@ -136,24 +136,77 @@ const INSERT_CHUNK: usize = 500;
 pub struct DbEntityStorage {
     db: Db,
     marker: Option<Arc<UpdateStatement>>,
-    before_commit: Option<Arc<dyn BeforeCommit>>,
+    before_commit: Vec<Arc<dyn BeforeCommit>>,
 }
 
-/// An entity a write transaction wrote: its id and the revision it now shows.
+/// An entity a write transaction wrote: its id and the revision it wrote.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Written {
     pub entity_id: Uuid,
     pub revision_id: Uuid,
+    /// The revision is the entity's **pending** version: the row (and the revision it shows)
+    /// is unchanged.
+    pub pending: bool,
 }
 
-/// Work of the module that owns the entities a storage writes, run in each of its write
-/// transactions after the entity writes and before the commit marker
-/// ([`DbEntityStorage::with_before_commit`]): what it records commits with the entities, or
-/// not at all.
+/// An entity a write transaction is about to delete, with its revisions.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Deleting {
+    pub entity_id: Uuid,
+    pub entity_type: Identifier,
+    pub revisions: Vec<Uuid>,
+}
+
+/// Work run in every write transaction of a storage ([`DbEntityStorage::with_before_commit`]):
+/// what it records commits with the entities, or not at all — the module that owns the
+/// entities (a card's link and trimmed revisions) and the records kept beside every entity
+/// (the files an entity names, thirty-second review Y3).
 #[async_trait]
 pub trait BeforeCommit: Send + Sync + Debug {
-    /// Run in `tx`, which wrote `written` (in order). An error rolls everything back.
+    /// Run in `tx`, which wrote `written` (in order), after the writes and before the commit
+    /// marker. An error rolls everything back.
     async fn run(&self, tx: &mut Tx, written: &[Written]) -> Result<()>;
+
+    /// Run in `tx` just before it deletes `deleting` (and their revisions). An error rolls
+    /// everything back.
+    async fn deleting(&self, _tx: &mut Tx, _deleting: &[Deleting]) -> Result<()> {
+        Ok(())
+    }
+}
+
+/// Entity `id` as transaction `tx` sees it (for [`BeforeCommit`] work).
+pub async fn entity_in(tx: &mut Tx, id: Uuid) -> Result<Option<Entity>> {
+    let statement = select_entities()
+        .and_where(entity::col("id").eq(id))
+        .to_owned();
+    tx.fetch_optional::<EntityRow>(&statement)
+        .await?
+        .map(Entity::try_from)
+        .transpose()
+}
+
+/// Revision `id` as transaction `tx` sees it (for [`BeforeCommit`] work).
+pub async fn revision_in(tx: &mut Tx, id: Uuid) -> Result<Option<Revision>> {
+    tx.fetch_optional::<RevisionRow>(&entity::revision(id))
+        .await?
+        .map(Revision::try_from)
+        .transpose()
+}
+
+/// The subtype `entity_type`/`name` as transaction `tx` sees it (for [`BeforeCommit`] work).
+pub async fn subtype_in(
+    tx: &mut Tx,
+    entity_type: &Identifier,
+    name: &Identifier,
+) -> Result<Option<crate::Subtype>> {
+    let config = crate::Subtype::config_name(entity_type, name);
+    tx.fetch_optional::<(Json<Value>,)>(&crate::config::select_one(&config))
+        .await?
+        .map(|(data,)| {
+            serde_json::from_value(data.0)
+                .map_err(|error| Error::config(format!("config `{config}` is malformed: {error}")))
+        })
+        .transpose()
 }
 
 impl DbEntityStorage {
@@ -162,15 +215,15 @@ impl DbEntityStorage {
         Self {
             db: db.into(),
             marker: None,
-            before_commit: None,
+            before_commit: Vec::new(),
         }
     }
 
-    /// Run `work` in every write transaction that wrote an entity, after the writes and before
-    /// the commit marker.
+    /// Run `work` in every write transaction ([`BeforeCommit`]), after the work added before
+    /// it.
     #[must_use]
     pub fn with_before_commit(mut self, work: Arc<dyn BeforeCommit>) -> Self {
-        self.before_commit = Some(work);
+        self.before_commit.push(work);
         self
     }
 
@@ -350,7 +403,7 @@ impl EntityStorage for DbEntityStorage {
 struct DbEntityTransaction {
     tx: Tx,
     marker: Option<Arc<UpdateStatement>>,
-    before_commit: Option<Arc<dyn BeforeCommit>>,
+    before_commit: Vec<Arc<dyn BeforeCommit>>,
     written: Vec<Written>,
 }
 
@@ -452,6 +505,7 @@ impl EntityTransaction for DbEntityTransaction {
         self.written.push(Written {
             entity_id: entity.id,
             revision_id: entity.revision_id,
+            pending: false,
         });
         self.insert_in("entity_references", entity.id, references)
             .await
@@ -483,6 +537,7 @@ impl EntityTransaction for DbEntityTransaction {
         self.written.push(Written {
             entity_id: entity.id,
             revision_id: entity.revision_id,
+            pending: false,
         });
         self.replace_references(entity.id, references).await?;
         Ok(true)
@@ -509,6 +564,7 @@ impl EntityTransaction for DbEntityTransaction {
         self.written.push(Written {
             entity_id: entity.id,
             revision_id: entity.revision_id,
+            pending: false,
         });
         self.replace_references(entity.id, references).await?;
         self.replace_in("entity_pending_references", entity.id, &[])
@@ -550,6 +606,11 @@ impl EntityTransaction for DbEntityTransaction {
                 Some(expected_pending.unwrap_or(expected_revision)),
             )?)
             .await?;
+        self.written.push(Written {
+            entity_id: revision.id,
+            revision_id: revision.revision_id,
+            pending: true,
+        });
         self.replace_in("entity_pending_references", revision.id, references)
             .await?;
         Ok(true)
@@ -558,6 +619,34 @@ impl EntityTransaction for DbEntityTransaction {
     async fn delete(&mut self, ids: &[Uuid]) -> Result<u64> {
         if ids.is_empty() {
             return Ok(0);
+        }
+        if !self.before_commit.is_empty() {
+            let kinds = kinds_from_rows(self.tx.fetch_all(&kinds_statement(ids)).await?)?;
+            let revisions: Vec<(Uuid, Uuid)> = self
+                .tx
+                .fetch_all(
+                    &Query::select()
+                        .columns(["id", "entity_id"])
+                        .from("entity_revisions")
+                        .and_where(Expr::col("entity_id").is_in(ids.iter().copied()))
+                        .to_owned(),
+                )
+                .await?;
+            let deleting: Vec<Deleting> = kinds
+                .into_iter()
+                .map(|(id, kind)| Deleting {
+                    entity_id: id,
+                    entity_type: kind.entity_type,
+                    revisions: revisions
+                        .iter()
+                        .filter(|(_, entity)| *entity == id)
+                        .map(|(revision, _)| *revision)
+                        .collect(),
+                })
+                .collect();
+            for work in self.before_commit.clone() {
+                work.deleting(&mut self.tx, &deleting).await?;
+            }
         }
         self.tx
             .execute(
@@ -591,12 +680,11 @@ impl EntityTransaction for DbEntityTransaction {
     }
 
     async fn commit(mut self: Box<Self>) -> Result<()> {
-        if let Some(work) = &self.before_commit
-            && !self.written.is_empty()
-        {
-            let work = Arc::clone(work);
+        if !self.written.is_empty() {
             let written = std::mem::take(&mut self.written);
-            work.run(&mut self.tx, &written).await?;
+            for work in self.before_commit.clone() {
+                work.run(&mut self.tx, &written).await?;
+            }
         }
         // A transaction nested in an enclosing one (a `Scope`: the authority gate's) leaves the
         // marker to the enclosing transaction's owner, who runs it as the last write before

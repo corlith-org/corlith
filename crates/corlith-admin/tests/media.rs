@@ -357,7 +357,15 @@ async fn uploading_needs_the_permission_and_the_csrf_token(db: Db) {
     let show = page(&mut ed, &format!("/admin/media/{id}"), "Admin/Media/Show").await;
     assert_props(
         &show,
-        &["file", "owner", "status", "sha256", "usage", "can_delete"],
+        &[
+            "file",
+            "owner",
+            "status",
+            "sha256",
+            "usage",
+            "can_delete",
+            "can_purge",
+        ],
     );
     assert_eq!(show.props["owner"], "editor1");
     // A refused file is a 422 on `file`.
@@ -669,8 +677,16 @@ async fn files_are_deleted_only_when_unused(db: Db) {
     )
     .await;
     assert_eq!(show.props["can_delete"], false);
-    assert_eq!(show.props["usage"][0]["field"], "cover");
-    assert_eq!(show.props["usage"][0]["entity"]["title"], "Holiday");
+    // The field by its label (thirty-second review Y9), with the item it is in.
+    let field = show.props["usage"]
+        .as_array()
+        .expect("usage")
+        .iter()
+        .find(|place| place["kind"] == "field")
+        .expect("the field that shows it");
+    assert_eq!(field["field"], "Cover");
+    assert_eq!(field["live"], true);
+    assert_eq!(field["entity"]["title"], "Holiday");
 
     // Without the CSRF header nothing happens.
     let response = editor
@@ -700,5 +716,184 @@ async fn files_are_deleted_only_when_unused(db: Db) {
             .get(unused.parse().expect("uuid"))
             .await
             .is_err()
+    );
+}
+
+// -- erasing (thirty-second review Y1) and what the usage list tells (Y9) ------------------------
+
+/// Y1: an administrator erases a file content uses, from the library: only after confirming
+/// who they are (the step-up dialog's error, then the password), and someone without
+/// `media.purge` cannot at all. The file and the item's page go on without it.
+#[corlith_db::test]
+async fn y1_a_file_in_use_is_erased_from_the_library_after_a_step_up(db: Db) {
+    let app = app(db).await;
+    let ctx = app.context();
+    admin(ctx).await;
+    albums(ctx).await;
+    let mut editor = editor(&app, "editor1").await;
+    let used = file_id(&upload(&mut editor, "a.png", &png(), None).await);
+    album_with(&mut editor, &used).await;
+    let purge = format!("/admin/media/{used}/purge");
+    let show = format!("/admin/media/{used}");
+    // An uploader may not erase, even their own file.
+    let page_props = page(&mut editor, &show, "Admin/Media/Show").await;
+    assert_eq!(page_props.props["can_purge"], false);
+    let refused = send(&mut editor, Method::POST, &purge, json!({}), &show).await;
+    assert_eq!(refused.status, StatusCode::FORBIDDEN, "{}", refused.text());
+    // An administrator who has not confirmed who they are is asked to.
+    let mut root = sign_in(&app, "root").await;
+    let page_props = page(&mut root, &show, "Admin/Media/Show").await;
+    assert_eq!(page_props.props["can_purge"], true);
+    assert_eq!(page_props.props["can_delete"], false);
+    let asked = send(&mut root, Method::POST, &purge, json!({}), &show).await;
+    assert!(asked.status.is_redirection(), "{}", asked.text());
+    assert_eq!(asked.location(), Some(show.as_str()));
+    let errors = root.inertia_get(&show).await.page().props["errors"].clone();
+    assert!(errors.get("step_up").is_some(), "{errors}");
+    assert!(
+        ctx.media
+            .files()
+            .get(used.parse().expect("uuid"))
+            .await
+            .is_ok(),
+        "erased without the step-up"
+    );
+    let confirmed = step_up(&mut root).await;
+    assert_eq!(confirmed.status, StatusCode::FOUND);
+    let erased = send(&mut root, Method::POST, &purge, json!({}), &show).await;
+    assert!(erased.status.is_redirection(), "{}", erased.text());
+    assert_eq!(erased.location(), Some("/admin/media"));
+    let flash = flash_after(&mut root, &erased).await;
+    assert!(
+        flash.iter().any(|m| m.contains("Erased a.png")),
+        "{flash:?}"
+    );
+    assert!(
+        ctx.media
+            .files()
+            .get(used.parse().expect("uuid"))
+            .await
+            .is_err(),
+        "the file is still stored"
+    );
+    let mut visitor = visitor(&app).await;
+    assert_eq!(
+        visitor.get(&format!("/files/{used}")).await.status,
+        StatusCode::NOT_FOUND
+    );
+}
+
+/// Y9 (exploit): the usage list showed every holder's raw kind to whoever manages the file — an
+/// administrator of files learnt that someone's unsaved working copy of an item they may not
+/// see names it. Each place is shown only as its reader may see it; the copy's author sees it as
+/// a working copy of the item, by name.
+#[corlith_db::test]
+async fn y9_the_usage_list_names_no_holder_its_reader_may_not_see(db: Db) {
+    let app = app(db).await;
+    let ctx = app.context();
+    albums(ctx).await;
+    let mut editor = editor(&app, "editor1").await;
+    let file = file_id(&upload(&mut editor, "a.png", &png(), None).await);
+    let send_album = send(
+        &mut editor,
+        Method::POST,
+        "/admin/content/content/new/album",
+        json!({ "title": "Secret plans", "published": false, "fields": {} }),
+        "/admin/content/content/new/album",
+    )
+    .await;
+    assert_eq!(
+        send_album.status,
+        StatusCode::FOUND,
+        "{}",
+        send_album.text()
+    );
+    let (album,): (uuid::Uuid,) = ctx
+        .db
+        .fetch_one(
+            &corlith_db::sea_query::Query::select()
+                .column("id")
+                .from("entities")
+                .and_where(corlith_db::sea_query::ExprTrait::eq(
+                    corlith_db::sea_query::Expr::col("title"),
+                    "Secret plans",
+                ))
+                .to_owned(),
+        )
+        .await
+        .expect("the album");
+    let album = ctx.entities.get_raw(album).await.expect("the album");
+    let author = ctx
+        .users
+        .find_by_username("editor1")
+        .await
+        .expect("read")
+        .expect("editor1");
+    let author = ctx
+        .access
+        .principal_for(Some(author.id))
+        .await
+        .expect("principal");
+    let mut fields = serde_json::Map::new();
+    fields.insert(
+        "cover".to_owned(),
+        json!({ "file_id": file, "alt": "The plan" }),
+    );
+    corlith_kernel::editorial::working::save(
+        ctx,
+        &author,
+        &corlith_kernel::editorial::working::Subject::Item {
+            entity_type: name("content"),
+            id: album.id,
+        },
+        "default",
+        Some(album.revision_id),
+        corlith_kernel::editorial::working::Draft {
+            title: "Secret plans".to_owned(),
+            published: false,
+            fields,
+        },
+    )
+    .await
+    .expect("autosaved");
+    role(ctx, "librarian", &["admin.access", MEDIA_ADMINISTER]).await;
+    user(ctx, "librarian", &["librarian"]).await;
+    let mut librarian = login(&app, "librarian").await;
+    let shown = page(
+        &mut librarian,
+        &format!("/admin/media/{file}"),
+        "Admin/Media/Show",
+    )
+    .await;
+    let usage = shown.props["usage"].to_string();
+    assert!(
+        !usage.contains("working_copy") && !usage.contains("Secret plans"),
+        "a working copy of an item the librarian may not see is told: {usage}"
+    );
+    assert!(
+        shown.props["usage"]
+            .as_array()
+            .expect("usage")
+            .iter()
+            .any(|place| place["kind"] == "hidden" && place["live"] == false),
+        "{usage}"
+    );
+    let shown = page(
+        &mut editor,
+        &format!("/admin/media/{file}"),
+        "Admin/Media/Show",
+    )
+    .await;
+    let mine = shown.props["usage"]
+        .as_array()
+        .expect("usage")
+        .iter()
+        .find(|place| place["kind"] == "working_copy")
+        .cloned()
+        .unwrap_or_default();
+    assert_eq!(
+        mine["entity"]["title"], "Secret plans",
+        "{}",
+        shown.props["usage"]
     );
 }

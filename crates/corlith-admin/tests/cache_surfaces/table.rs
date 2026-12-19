@@ -528,6 +528,16 @@ pub(crate) const SURFACES: &[Surface] = &[
                     new: |_| "banded".to_owned(),
                 },
             },
+            // Thirty-second review: the logo's file can be removed again — erased by an
+            // administrator, whatever names it — so the page follows it.
+            Input {
+                name: "the logo's file erased",
+                change: |env, _| Box::pin(env.purge_logo()),
+                expect: Expect::Hidden {
+                    gone: |_| vec![format!("{}/", corlith_kernel::media::FILES_PATH)],
+                    status: None,
+                },
+            },
             Input {
                 name: "the site's theme changed",
                 change: |env, _| Box::pin(built_in_look(env.two())),

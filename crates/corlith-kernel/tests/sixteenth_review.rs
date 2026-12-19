@@ -24,19 +24,25 @@ fn name(value: &str) -> Identifier {
     Identifier::new(value).expect("identifier")
 }
 
-/// Uploads of PNG files, collected at once when unreferenced (grace 0).
-async fn app(db: Db) -> App {
+/// Uploads of PNG files, on `clock` (collection waits out the default grace period of that
+/// clock; `media.gc_grace_secs` has a lower bound: thirty-second review Y2).
+async fn app_on(db: Db, clock: std::sync::Arc<corlith_cache::ManualClock>) -> App {
     AppBuilder::testing(db)
+        .clock(clock)
         .settings(|settings| {
             settings.media = serde_json::from_value(json!({
                 "upload": { "max_bytes": 64 * 1024, "allowed_types": ["image/png"] },
-                "gc_grace_secs": 0,
             }))
             .expect("media settings");
         })
         .build()
         .await
         .expect("builds")
+}
+
+/// Uploads of PNG files.
+async fn app(db: Db) -> App {
+    app_on(db, corlith_cache::ManualClock::fixed()).await
 }
 
 async fn role(ctx: &AppContext, role: &str, permissions: &[&str]) {
@@ -508,7 +514,8 @@ async fn g1_a_rename_leaves_no_configuration_naming_the_old_subtype(db: Db) {
 /// period, and refused to the reviewer's move as "someone else's" file.
 #[corlith_db::test]
 async fn g3_a_reviewer_promotes_a_pending_version_with_the_authors_upload(db: Db) {
-    let app = app(db).await;
+    let clock = corlith_cache::ManualClock::fixed();
+    let app = app_on(db, clock.clone()).await;
     let site = Site::new(app.context().clone(), "report").await;
     let ctx = &site.ctx;
     let live = site.published("Live").await;
@@ -527,7 +534,8 @@ async fn g3_a_reviewer_promotes_a_pending_version_with_the_authors_upload(db: Db
         )
         .await
         .expect("pending");
-    // Collection (grace 0) leaves the file the pending version names.
+    // Collection past the grace period leaves the file the pending version names.
+    clock.advance(std::time::Duration::from_secs(7 * 3600));
     corlith_kernel::file_uses::collect(ctx)
         .await
         .expect("collected");

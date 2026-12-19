@@ -94,9 +94,16 @@ pub struct InterfaceService {
     packages: Arc<Mutex<PackageState>>,
     /// Held across a whole sync — compare, load, store — so two syncs never interleave.
     syncing: Arc<tokio::sync::Mutex<()>>,
+    /// The longest one load of the packages' catalogues may take, in milliseconds
+    /// ([`LOAD_TIMEOUT`]; a test may shorten it).
+    load_timeout_ms: Arc<std::sync::atomic::AtomicU64>,
     #[cfg(any(test, feature = "testing"))]
     pause: Pause,
 }
+
+/// The longest one load of the packages' catalogues may take before the sync gives up and keeps
+/// what it had (thirty-second review Y7): a hung load never holds the next sync back for good.
+pub const LOAD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// The packages' checked catalogues, `(language, catalogue)`, and the running package
 /// versions they were read from (`None`: set directly, compared with nothing).
@@ -170,9 +177,21 @@ impl InterfaceService {
             built: Arc::default(),
             packages: Arc::default(),
             syncing: Arc::default(),
+            load_timeout_ms: Arc::new(std::sync::atomic::AtomicU64::new(
+                u64::try_from(LOAD_TIMEOUT.as_millis()).unwrap_or(u64::MAX),
+            )),
             #[cfg(any(test, feature = "testing"))]
             pause: Pause::default(),
         }
+    }
+
+    /// Shorten the longest a load of the packages' catalogues may take (tests only).
+    #[cfg(any(test, feature = "testing"))]
+    pub fn set_load_timeout(&self, timeout: std::time::Duration) {
+        self.load_timeout_ms.store(
+            u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX),
+            std::sync::atomic::Ordering::SeqCst,
+        );
     }
 
     /// Hold every later catalogue sync at its [`SyncPoint`]s with `at` (tests only).
@@ -226,19 +245,35 @@ impl InterfaceService {
     ///
     /// Compare, load and store are one step (thirty-first review X2): a sync holds
     /// [`syncing`](Self::syncing) throughout, compares again under it, and stores the
-    /// catalogues together with the versions read before loading them. A sync that waited
-    /// finds the state another left and loads only if it is still not current; catalogues
-    /// newer than their recorded versions are only read once more.
+    /// catalogues together with the versions read before loading them; catalogues newer than
+    /// their recorded versions are only read once more.
+    ///
+    /// **Never waits for another sync** (thirty-second review Y7): while one loads, every other
+    /// request goes on with the catalogues already stored (the change shows on a later
+    /// request), so one slow load does not stall every page. A load that takes longer than
+    /// [`LOAD_TIMEOUT`] is given up: what was stored stays, and the next request tries again.
     pub async fn sync_packages(&self, plugins: &dyn PackageSource) {
         if self.known().as_deref() == Some(plugins.running_identities().as_str()) {
             return;
         }
-        let _one = self.syncing.lock().await;
+        let Ok(_one) = self.syncing.try_lock() else {
+            return;
+        };
         let identities = plugins.running_identities();
         if self.known().as_deref() == Some(identities.as_str()) {
             return;
         }
-        let catalogues = plugins.catalogues().await;
+        let timeout = std::time::Duration::from_millis(
+            self.load_timeout_ms
+                .load(std::sync::atomic::Ordering::SeqCst),
+        );
+        let Ok(catalogues) = tokio::time::timeout(timeout, plugins.catalogues()).await else {
+            tracing::warn!(
+                ?timeout,
+                "loading the packages' catalogues took too long; the stored ones stay"
+            );
+            return;
+        };
         #[cfg(any(test, feature = "testing"))]
         pause(&self.pause, SyncPoint::Loaded).await;
         self.store(Some(identities), &catalogues);
