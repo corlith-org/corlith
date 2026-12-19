@@ -247,101 +247,113 @@ pub async fn save(
     // What the copy names (a file uploaded for it) is recorded with it: no file it names is
     // collected while it is kept (thirty-first review X3).
     let named = ctx.media.namer().named(&data);
-    let mut tx = ctx.db.begin_write().await?;
-    let existing: Option<(Uuid,)> = tx
-        .fetch_optional(
-            &Query::select()
-                .column("id")
-                .from(WORKING_COPIES)
-                .and_where(Expr::col("account_id").eq(account))
-                .and_where(Expr::col("subject").eq(key.as_str()))
-                .to_owned(),
-        )
-        .await?;
-    let id = match existing {
-        Some((id,)) => {
-            tx.execute(
-                &Query::update()
-                    .table(WORKING_COPIES)
-                    .value("data", data)
-                    .value("bytes", bytes)
-                    .value("base_revision", base_revision)
-                    .value("entry_form", form.as_str())
-                    .value("updated_at", now)
-                    .and_where(Expr::col("id").eq(id))
-                    .to_owned(),
-            )
-            .await?;
-            id
-        }
-        None => {
-            // Room for one more: the least recently saved copies of this account go first.
-            let held: Vec<(Uuid,)> = tx
-                .fetch_all(
+    // The write runs again if it loses a lock conflict (thirty-fifth review AB4): it reads
+    // what it changes and commits nothing until the end, so a second run is the same write.
+    let id = ctx
+        .db
+        .retry_transient(|| async {
+            let data = data.clone();
+            let mut tx = ctx.db.begin_write().await?;
+            let existing: Option<(Uuid,)> = tx
+                .fetch_optional(
                     &Query::select()
                         .column("id")
                         .from(WORKING_COPIES)
                         .and_where(Expr::col("account_id").eq(account))
-                        .order_by("updated_at", Order::Asc)
-                        .order_by("id", Order::Asc)
+                        .and_where(Expr::col("subject").eq(key.as_str()))
                         .to_owned(),
                 )
                 .await?;
-            let held_count = i64::try_from(held.len()).unwrap_or(i64::MAX);
-            let excess = usize::try_from(held_count - MAX_PER_ACCOUNT + 1).unwrap_or(0);
-            if excess > 0 {
-                tx.execute(
-                    &Query::delete()
-                        .from_table(WORKING_COPIES)
-                        .and_where(Expr::col("id").is_in(held.iter().take(excess).map(|(id,)| *id)))
-                        .to_owned(),
-                )
+            let id = match existing {
+                Some((id,)) => {
+                    tx.execute(
+                        &Query::update()
+                            .table(WORKING_COPIES)
+                            .value("data", data)
+                            .value("bytes", bytes)
+                            .value("base_revision", base_revision)
+                            .value("entry_form", form.as_str())
+                            .value("updated_at", now)
+                            .and_where(Expr::col("id").eq(id))
+                            .to_owned(),
+                    )
+                    .await?;
+                    id
+                }
+                None => {
+                    // Room for one more: the least recently saved copies of this account go first.
+                    let held: Vec<(Uuid,)> = tx
+                        .fetch_all(
+                            &Query::select()
+                                .column("id")
+                                .from(WORKING_COPIES)
+                                .and_where(Expr::col("account_id").eq(account))
+                                .order_by("updated_at", Order::Asc)
+                                .order_by("id", Order::Asc)
+                                .to_owned(),
+                        )
+                        .await?;
+                    let held_count = i64::try_from(held.len()).unwrap_or(i64::MAX);
+                    let excess = usize::try_from(held_count - MAX_PER_ACCOUNT + 1).unwrap_or(0);
+                    if excess > 0 {
+                        tx.execute(
+                            &Query::delete()
+                                .from_table(WORKING_COPIES)
+                                .and_where(
+                                    Expr::col("id")
+                                        .is_in(held.iter().take(excess).map(|(id,)| *id)),
+                                )
+                                .to_owned(),
+                        )
+                        .await?;
+                    }
+                    let id = Uuid::now_v7();
+                    tx.execute(
+                        &Query::insert()
+                            .into_table(WORKING_COPIES)
+                            .columns([
+                                "id",
+                                "account_id",
+                                "subject",
+                                "entity_type",
+                                "subtype",
+                                "entity_id",
+                                "base_revision",
+                                "entry_form",
+                                "data",
+                                "bytes",
+                                "created_at",
+                                "updated_at",
+                            ])
+                            .values([
+                                id.into(),
+                                account.into(),
+                                key.as_str().into(),
+                                subtype.entity_type.as_str().into(),
+                                subtype.name.as_str().into(),
+                                stored.as_ref().map(|stored| stored.id).into(),
+                                base_revision.into(),
+                                form.as_str().into(),
+                                data.into(),
+                                bytes.into(),
+                                now.into(),
+                                now.into(),
+                            ])
+                            .map_err(Error::internal)?
+                            .to_owned(),
+                    )
+                    .await?;
+                    id
+                }
+            };
+            ctx.media
+                .files()
+                .record_draft_in(&mut tx, &crate::file_uses::working_copy_holder(id), &named)
                 .await?;
-            }
-            let id = Uuid::now_v7();
-            tx.execute(
-                &Query::insert()
-                    .into_table(WORKING_COPIES)
-                    .columns([
-                        "id",
-                        "account_id",
-                        "subject",
-                        "entity_type",
-                        "subtype",
-                        "entity_id",
-                        "base_revision",
-                        "entry_form",
-                        "data",
-                        "bytes",
-                        "created_at",
-                        "updated_at",
-                    ])
-                    .values([
-                        id.into(),
-                        account.into(),
-                        key.as_str().into(),
-                        subtype.entity_type.as_str().into(),
-                        subtype.name.as_str().into(),
-                        stored.as_ref().map(|stored| stored.id).into(),
-                        base_revision.into(),
-                        form.as_str().into(),
-                        data.into(),
-                        bytes.into(),
-                        now.into(),
-                        now.into(),
-                    ])
-                    .map_err(Error::internal)?
-                    .to_owned(),
-            )
-            .await?;
-            id
-        }
-    };
-    ctx.media
-        .files()
-        .record_draft_in(&mut tx, &crate::file_uses::working_copy_holder(id), &named)
+            tx.commit().await?;
+            Ok(id)
+        })
         .await?;
-    tx.commit().await?;
     Ok(Saved {
         id,
         saved_at: now.as_datetime(),

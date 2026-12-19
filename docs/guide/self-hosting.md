@@ -383,10 +383,11 @@ can erase a file whatever names it. What happens, and what is outside Corlith's 
   recorded for removal in the same database transaction, then removed from the files directory
   or the bucket. A removal storage refuses (a permission error, an object store that times out)
   is retried by the `media.remove_objects` job every five minutes, waiting longer after each
-  failure (up to six hours between attempts), until storage confirms the copy gone. The audit
-  log records the erasure as requested, then a second record (phase `erased`) once every copy is
-  confirmed gone; the records keep the file's id and what named it by kind, not its name or
-  digest. `corlith db check-file-uses` lists removals still not done after an hour, and
+  failure (up to six hours between attempts), until storage confirms the copy gone. Two hours
+  later the job deletes each copy's key once more (the last pass, below). The audit log records
+  the erasure as requested, then a second record (phase `erased`) once every copy is confirmed
+  gone **and** the last pass is done; the records keep the file's id and what named it by kind,
+  not its name or digest. `corlith db check-file-uses` lists removals still not done after an hour, and
   `/healthz` and the dashboard show a warning while there are any. Deletions through the library
   and garbage collection remove stored copies the same way.
 - **Caches.** Browsers and any cache in front of the site keep a public file for up to
@@ -395,13 +396,19 @@ can erase a file whatever names it. What happens, and what is outside Corlith's 
   and do not serve stale copies past it — `stale-while-revalidate` or `stale-if-error` settings
   of the CDN would); otherwise purge `/files/<id>` and `/files/renditions/*/<id>` there yourself
   after an erasure. Copies a visitor already downloaded are beyond any site's reach.
-- **What "erased" means.** The `erased` record and the "Erased …" message say that the store
-  answered each deletion with success (or that the copy was already missing), and that no
-  upload or rendition of the file was still being written: a copy being written when the
-  erasure was asked for is removed by its writer once it lands, and the erasure is reported
-  complete only after that. A writer paused for over an hour (a suspended machine) loses its
-  hold, and removes its late copy itself when it resumes — possibly after `erased` was
-  recorded. An erasure does **not** reach the copies listed below.
+- **What "erased" means.** The "Erased …" message says that the store answered each deletion
+  with success (or that the copy was already missing), and that no upload or rendition of the
+  file was still being written: a copy being written when the erasure was asked for is removed
+  by its writer once it lands. The `erased` record says more: two hours later (two leases of a
+  write's hold), the key of every copy was deleted once more, so a copy that a writer paused for
+  over an hour (a suspended machine) landed late is gone even if that writer then stopped for
+  good. A writer that lands a copy more than two hours after losing its hold, and then stops
+  before removing it, is the one case left: no lease can fence a store write. An erasure does
+  **not** reach the copies listed below.
+- **Clocks.** Holds, removals and their waits are measured on the database server's clock, not
+  each server's own, so a server whose clock is off neither takes over a running write nor keeps
+  a stalled one. Collection's grace period and signed URLs still use each server's clock: run
+  NTP everywhere.
 - **Bucket versioning.** On an S3 bucket with versioning enabled, a deletion only adds a delete
   marker: the earlier version keeps the bytes. For erasure to remove them, use an unversioned
   bucket, or add a lifecycle rule that expires non-current versions (and delete markers) after
@@ -838,6 +845,17 @@ Notes:
   collected, so do it only once no newer server runs. The same check lists places whose files
   could not be read (nothing is collected until they can) and stored copies of deleted files
   storage keeps refusing to remove.
+- **Before rolling back to an earlier release, or running one beside this one,** wait until
+  `corlith db check-file-uses` prints `outstanding: 0 hold(s) of writes, 0 removal(s) not
+  settled, 0 upload(s) not stored`. Stop new uploads first (for example, stop every server but
+  one and let it go quiet): the job settles removals within about two hours of their last
+  attempt. An earlier release does not know this release's removal claims, last passes or
+  uploads in flight: it may overwrite a removal's claim with a write (and lose that write's
+  bytes), and it lists a row whose bytes are still in flight as a file, so a save may name it.
+  A release from before holds were recorded (media migration `0003_holds`) deletes the original
+  of an upload still being written once its hold's lease time passes, while its row stays.
+  Removals it does not finish (the last pass) stay recorded, and this release finishes them
+  when it runs again.
 - Plugins upgrade on their own under the rules of `plugins.install_gate` and
   `[plugins.release_age]`. Upgrades that need review wait for an administrator. See the
   [site builders guide](site-builders.md#install-and-review-plugins).

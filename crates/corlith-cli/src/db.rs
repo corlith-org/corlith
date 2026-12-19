@@ -318,6 +318,21 @@ async fn check_file_uses(env: &Environment, io: &mut Io<'_>) -> Result<()> {
              an hour: storage keeps refusing (see the log); the removal job keeps retrying"
         ));
     }
+    // What is outstanding of the hold protocol (thirty-fifth review AB8): an earlier release
+    // may be started, or run beside this one, only once all three are zero. Informational:
+    // outstanding work is the normal state of a running site.
+    let outstanding = setup.context().media.files().outstanding().await?;
+    io.line(format!(
+        "outstanding: {} hold(s) of writes, {} removal(s) not settled, {} upload(s) not stored{}",
+        outstanding.holds,
+        outstanding.removals,
+        outstanding.storing,
+        if outstanding.is_clear() {
+            " (an earlier release may be started)"
+        } else {
+            " (wait for zero before rolling back to, or running, an earlier release)"
+        }
+    ))?;
     if problems.is_empty() {
         Ok(())
     } else {

@@ -99,13 +99,22 @@ impl StorageRegistry {
         Ok(self)
     }
 
-    /// [`Storage::sweep_abandoned`] on every backend: how many were removed in all.
-    pub async fn sweep_abandoned(&self, older_than: std::time::Duration) -> Result<u64> {
+    /// [`Storage::sweep_abandoned`] on every backend: how many were removed in all, and the
+    /// backends whose sweep failed (each logged; the others are still swept: thirty-fifth
+    /// review AB9).
+    pub async fn sweep_abandoned(&self, older_than: std::time::Duration) -> (u64, Vec<String>) {
         let mut swept = 0;
-        for storage in self.backends.values() {
-            swept += storage.sweep_abandoned(older_than).await?;
+        let mut failed = Vec::new();
+        for (name, storage) in &self.backends {
+            match storage.sweep_abandoned(older_than).await {
+                Ok(count) => swept += count,
+                Err(error) => {
+                    tracing::warn!(backend = %name, %error, "the temporary files of writes that stopped could not be swept");
+                    failed.push(name.clone());
+                }
+            }
         }
-        Ok(swept)
+        (swept, failed)
     }
 
     pub fn get(&self, name: &str) -> Result<&Arc<dyn Storage>> {

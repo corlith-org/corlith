@@ -776,7 +776,10 @@ REST layer for the UI.
   through which a viewer of the item may be served a private file: `FileReference::shows`); a
   value naming it (formatted text — read through the text pipeline, as its format renders it
   and as written — links, URLs and ids anywhere in an item's values: a name a save
-  *introduces* is `~named` when that save's writer may attach the file and `~cited` otherwise,
+  *introduces* is `~named` when that save's writer may attach the file and `~cited` otherwise
+  (one that a save naming more than `MAX_PINNING_CANDIDATES` introduces is `~undecided`, with
+  the account that introduced it, and decided by the next save that can be read in full with
+  that account's rights as they are then, whoever saves — thirty-fifth review AB5),
   and a name already recorded for the item keeps the marker it had whoever saves later, so a
   moderator's publish or an administrator's typo fix never turns a citation into a pin, nor a
   save by someone who may not attach the file demotes a name in use (thirty-third review Z1); a
@@ -877,23 +880,40 @@ REST layer for the UI.
     meanwhile is either among them or refused. The objects are then removed at once, and
     `media.remove_objects` (`FileStore::remove_pending`) retries what the store did not confirm
     — a missing object counts as gone — waiting 30 s after the first failure, doubling up to six
-    hours; a record is cleared only once its object is confirmed gone, so a process that stops
-    between the commit and the removal leaves the record for the job.
-  - *Holds* (thirty-fourth review AA1, AA2, AA7: `files::Hold`, one mechanism). No object is
-    written, and no recorded object removed, without first holding its `file_removals` record
-    under a fresh token (`holder`, `held_until`; `media` `0003_holds`). An upload's original is
-    held in the transaction that inserts its row, a rendition in one that locks its file's row
-    (and not at all once the file is gone). A deletion meanwhile changes the record's cause and
-    due time but never its hold, so the object is not removed — nor an erasure reported
-    complete — while the write runs. The writer renews its lease (`HOLD_LEASE`, an hour) every
-    quarter of it while it writes, then confirms the write in a transaction that locks the
-    file's row and the record — only while the file exists and the hold is still its own —
-    or gives the object up: its record (written if there is none) becomes a removal due now and
-    the object is removed at once (an upload that did not complete also loses its row, as a
-    deletion, never an erasure: AA3). The removal job takes a record (an expired lease
-    included) in a transaction that locks it, drops it instead when a file's row names the
-    object, and marks the object removed only while the record is still its own. Temporary
-    files of local writes that stopped half way are swept by the same job (AA4).
+    hours; a record is cleared only once its object is confirmed gone and its key deleted once
+    more two leases later (the last pass, below), so a process that stops between the commit and
+    the removal leaves the record for the job.
+  - *Holds: the state machine of one stored object* (thirty-fourth review AA1, AA2, AA7;
+    thirty-fifth review AB1–AB3, AB7: `files::Hold`, one mechanism). Every stored object — an
+    upload's original, a rendition — is in exactly one of these states, kept in its
+    `file_removals` record (`backend`, `storage_key`):
+
+    | State | Columns | Who may enter it, and under which lock |
+    |---|---|---|
+    | **No record** | none | the writer confirming its write (below); the clearing of a settled record |
+    | **Held by writer W** | `holder` = W's token, `held_until` in the future | W *takes* it: an original in the transaction that inserts its file's row, a rendition in one that locks its file's row (never once the file is gone); only from *no record*, *due* or *removed* — never while another writer's hold or a removal's claim is live (`Hold::take_in` updates only where neither is). W renews it (`HOLD_LEASE`, an hour, every quarter of it, ticking on the injected clock) |
+    | **Due** | not settled, `next_attempt_at` passed, no live hold, no live claim | a deletion of the file (it changes the cause and due time, never a hold or a claim: a held object waits for its writer); W *giving up* its own hold (or one whose lease is over); a writer's lease running out; a failed removal (after its back-off); the last pass falling due |
+    | **Claimed by remover R** | `claimed_by` = R's token, `claimed_until` = now + `REMOVAL_CLAIM_LEASE` (five minutes), `holder` cleared | R, in a transaction that locks the record, only from *due*; instead, when a file's row or a rendition's row names the object, the record is dropped and the object kept. R's deletion is bounded by `REMOVAL_DELETE_TIMEOUT` (one minute), shorter than its claim |
+    | **Removed** | `removed_at` set, the last pass due `FINAL_PASS_AFTER` (two leases) later | R, once the store confirms the object gone, only while the claim is still its own and no writer gave the object up meanwhile (a give-up during a live claim marks the record to be removed again: `next_attempt_at` = `claimed_until`, and R then leaves it due) |
+    | **Settled** | `verified_at` set | R's last pass, through the same claim: the key is deleted once more after no writer's lease on it can still run, so bytes a stalled writer landed late are removed even if that writer then dies (AB3). A file's records are cleared once all are settled — an erasure's only after its completion (`erased`) is recorded |
+
+    Confirming: W, in a transaction that locks the file's row and the record, only while the
+    file exists and `holder` is still W's — the rendition's row is inserted (or the original's
+    row made usable: `storing_since` cleared) and the record deleted. A writer that finds its
+    file gone or its hold taken gives the object up: its own hold (or a lapsed one) becomes due
+    now and the object is removed at once; another writer's live hold is left alone (that writer
+    owns the key). Two writers of one rendition (two instances): the second finds the hold
+    taken, waits for the first's result and reuses it, or answers "still being generated" if it
+    does not come within the rendition wait. Every lease, claim and due time is computed and
+    compared on the **database's clock** (`FileStore::database_now`), never an instance's (AB7).
+    Temporary files of local writes that stopped half way are swept by the removal job (AA4); a
+    sweep that fails is logged and the job goes on (AB9).
+  - *An upload is not a file until its bytes are stored* (AB2). Its row carries
+    `storing_since` from the insert until its write is confirmed; until then it is not listed,
+    not found, not a duplicate, not claimed by a save and not recorded as named (`usable`, one
+    predicate every reader applies). An upload that does not complete deletes its row only while
+    nothing names it; otherwise the row is kept, usable, its missing bytes reported in the
+    upload's error (audited as the upload's failure) and the log.
   - Removals still not confirmed an hour after they were asked for (and not held by a running
     write) are listed by `corlith db check-file-uses` (which then fails) and stand as a warning
     on `/healthz` and the dashboard. Copies outside the store — backups of the object store,
@@ -914,11 +934,12 @@ REST layer for the UI.
     erases holds `media.administer` too). Deletes the file's row and every row naming it
     whatever names it, recording its stored objects for removal (above). Audited `media.purge`:
     `attempted`, then `completed` with `"erasure": "requested"` and the objects not yet confirmed
-    gone (`objects_pending`), then a second record, phase `erased`, once the store has confirmed
-    every object gone (at once, as the purger, when it does; otherwise by the removal job, as
-    the system). The records keep only what proves the erasure — the file's id, the time, the
+    gone (`objects_pending`), then a second record, phase `erased`, by the removal job (as the
+    system) once every object is settled — confirmed gone, and its key deleted once more
+    `FINAL_PASS_AFTER` (two leases) later (thirty-fifth review AB3). The records keep only what proves the erasure — the file's id, the time, the
     actor and what named it by kind — never its name, digest, owner or type (Z6). The page
-    flashes "Erased" only when every object is gone, "Erasure requested" otherwise, and the
+    flashes "Erased" only when every object is gone (saying that the last pass follows),
+    "Erasure requested" otherwise, and the
     dialog says copies cached elsewhere may be shown for up to the public lifetime; the page
     lists the purger's other files with identical content, each to be erased from its own page
     (Z7). Readers: the file and its renditions answer "not found"; pages list only files that
@@ -941,8 +962,13 @@ REST layer for the UI.
   - *Lock conflicts* (Z5). An entity save that loses a deadlock or serialization failure runs
     its write transaction again, up to `corlith_db::TRANSIENT_ATTEMPTS` times
     (`corlith_db::retry_transient`; the checks and hooks before it are not repeated; not inside
-    an enclosing scope). Recording locks the temporary files it will make permanent first, in id
-    order, so two saves naming one new file no longer deadlock on MySQL and MariaDB. What a
+    an enclosing scope). Recording (`files::write_rows`, one function for every holder) writes
+    only what changes and first locks, in one pass in file id order for every holder the write
+    records (an entity and its new revision together), the rows it changes or depends on: a newly
+    named temporary file and a released file exclusively, a newly named permanent file shared; a
+    text saved again unchanged locks nothing (thirty-fifth review AB4). Two saves naming one new
+    file, or swapping files, no longer deadlock. Working copies and the pass before collection
+    are retried too; redirect writes, inside the gate's scope, are not (ROADMAP). What a
     value names is remembered for a minute by the kernel's `Namer` (the save's validation reads
     it before the write transaction), so SQLite's write lock is not held while text renders.
   - *Recorded storage only* (Z11, Z12). An entity storage is built with its recorder

@@ -49,3 +49,7 @@ tokio = { workspace = true, features = ["test-util"] }
 [[test]]
 name = "deadlock"
 required-features = ["testing"]
+
+[[test]]
+name = "removals"
+required-features = ["testing"]

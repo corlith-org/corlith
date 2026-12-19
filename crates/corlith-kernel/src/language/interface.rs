@@ -639,6 +639,29 @@ pub fn problems(ctx_packages: &[(String, Checked)], overrides: &Overrides) -> Va
     errors
 }
 
+/// What a change of overrides from `stored` to `changed` must have checked: all of them while
+/// the running packages' catalogues are `current`; otherwise (a load still running) the
+/// overrides it adds or alters only, with the count of the whole set — an override it leaves as
+/// it was was checked when it was stored (thirty-fifth review AB10).
+fn to_check(stored: &Overrides, changed: &Overrides, current: bool) -> Overrides {
+    if current {
+        return changed.clone();
+    }
+    let mut checked = Overrides {
+        messages: changed
+            .messages
+            .iter()
+            .filter(|(id, text)| stored.messages.get(*id) != Some(*text))
+            .map(|(id, text)| (id.clone(), text.clone()))
+            .collect(),
+    };
+    // The cap on how many there may be is the whole set's.
+    if changed.messages.len() > corlith_i18n::MAX_OVERRIDES {
+        checked = changed.clone();
+    }
+    checked
+}
+
 /// Store `code`'s overrides as `actor` (who needs [`INTERFACE_OVERRIDE`] and a step-up), under
 /// the authority gate's lock, audited [`OVERRIDES_UPDATE`] with the overrides before and after.
 /// An empty set removes the document.
@@ -701,15 +724,23 @@ async fn update_overrides(
         Some(value) => serde_json::from_value(value.clone()).map_err(Error::internal)?,
         None => Overrides::default(),
     };
+    let stored = overrides.clone();
     change(&mut overrides);
     // Checked against the packages running now (this process may not have read them since
-    // another instance changed them); while their catalogues are still loading, against the
-    // core wording only — never a removed package's (thirty-fourth review AA11).
+    // another instance changed them); while their catalogues are still loading after the
+    // one-second wait (`REQUEST_WAIT`), against the core wording only — never a removed
+    // package's (thirty-fourth review AA11) — and then only what this change adds or alters, so
+    // a stored override of a package's message does not refuse every other change until the
+    // load ends (thirty-fifth review AB10).
     let current = ctx
         .interface
         .sync_packages_for_request(Arc::clone(&ctx.plugins) as Arc<dyn PackageSource>)
         .await;
-    problems(&ctx.interface.packages_for_request(current), &overrides).into_result()?;
+    problems(
+        &ctx.interface.packages_for_request(current),
+        &to_check(&stored, &overrides, current),
+    )
+    .into_result()?;
     let after = if overrides.messages.is_empty() {
         config.delete(&document).await?;
         Value::Null
@@ -803,6 +834,32 @@ impl ConfigSchema for OverridesSchema {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Thirty-fifth review AB10: while a load of the packages' catalogues runs, a stored
+    /// override of a package's message (unknown to the core wording) refused every change. Only
+    /// what a change adds or alters is checked then; everything once the load is done.
+    #[test]
+    fn while_a_load_runs_only_what_a_change_alters_is_checked() {
+        let set = |pairs: &[(&str, &str)]| Overrides {
+            messages: pairs
+                .iter()
+                .map(|(id, text)| ((*id).to_owned(), (*text).to_owned()))
+                .collect(),
+        };
+        let stored = set(&[("pkg-acme-hello", "Hi")]);
+        let changed = set(&[("pkg-acme-hello", "Hi"), ("common-save", "Keep")]);
+        assert!(
+            !problems(&[], &changed).is_empty(),
+            "the package message is unknown"
+        );
+        let checked = to_check(&stored, &changed, false);
+        assert_eq!(checked, set(&[("common-save", "Keep")]));
+        assert!(problems(&[], &checked).is_empty(), "the change is accepted");
+        assert_eq!(to_check(&stored, &changed, true), changed);
+        // A changed override of the package's message is still checked (and refused).
+        let altered = set(&[("pkg-acme-hello", "Hello")]);
+        assert!(!problems(&[], &to_check(&stored, &altered, false)).is_empty());
+    }
 
     #[test]
     fn documents_and_admin_paths() {

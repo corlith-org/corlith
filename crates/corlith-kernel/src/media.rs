@@ -612,12 +612,28 @@ impl MediaService {
                 None => Writer::Nobody,
             });
         let namer = self.inner.namer.clone();
+        // What the account that introduced an undecided name may do now (thirty-fifth review
+        // AB5): an account that is gone or blocked resolves to no account, and its names stay
+        // undecided.
+        let access = corlith_auth::AccessService::new(self.files().db().clone());
+        let rights: corlith_media::hooks::RightsOf = Arc::new(move |account| {
+            let access = access.clone();
+            Box::pin(async move {
+                let principal = access.principal_for(Some(account)).await?;
+                Ok(principal.user_id().map(|id| Writer::Account {
+                    id: Some(id),
+                    upload: principal.can(MEDIA_UPLOAD),
+                    administer: principal.can(MEDIA_ADMINISTER),
+                }))
+            })
+        });
         corlith_media::hooks::register_with(
             hooks,
             self.files(),
             subtypes,
             writer,
             Arc::new(move |fields| namer.named(fields)),
+            rights,
         )
     }
 
@@ -1385,9 +1401,10 @@ impl MediaService {
     /// checked first) and a stepped-up session, like the other changes that cannot be undone.
     /// Audited `media.purge`: the request (`attempted`, then `completed` with
     /// `"erasure": "requested"` and how many stored objects are not confirmed gone yet), and a
-    /// second record, phase `erased`, once the store has confirmed every object gone — at once
-    /// when it does, otherwise when the removal job ([`remove_objects`](Self::remove_objects))
-    /// gets there. The records keep only what proves the erasure: the file's id, the time,
+    /// second record, phase `erased`, recorded by the removal job
+    /// ([`remove_objects`](Self::remove_objects)) once every object is gone **and** its key has
+    /// been deleted once more after no write's lease on it can still run
+    /// ([`corlith_media::FINAL_PASS_AFTER`]; thirty-fifth review AB3) — never at once. The records keep only what proves the erasure: the file's id, the time,
     /// the actor and what named it by kind, never its name, digest, owner or type
     /// (thirty-third review Z6). What named it is left naming nothing: pages render without it,
     /// its addresses and renditions answer "not found", a revision that named it is restored
@@ -1431,9 +1448,6 @@ impl MediaService {
         let Some(deleted) = deleted else {
             return Err(Error::not_found("file"));
         };
-        if deleted.pending == 0 {
-            self.erasure_complete(ctx, actor, file.id).await?;
-        }
         // Whatever was computed from the file — a page showing it, a logo — is computed again:
         // the gate's release after the `completed` record (which follows the row's deletion)
         // forgets every page tagged with the authority tag (`GovernanceLock::commit`), so no
@@ -1445,8 +1459,8 @@ impl MediaService {
         })
     }
 
-    /// Record that the erasure of `file` is complete (every stored object confirmed gone),
-    /// then clear its removal records.
+    /// Record that the erasure of `file` is complete (every stored object settled), then clear
+    /// its removal records.
     async fn erasure_complete(&self, ctx: &AppContext, actor: &Actor, file: Uuid) -> Result<()> {
         crate::governance::record_media_phase(
             ctx,
@@ -1461,9 +1475,10 @@ impl MediaService {
     }
 
     /// The `media.remove_objects` job (thirty-third review Z2): remove, batch by batch, the
-    /// stored objects of deleted files whose removal is due, and record the completion of each
-    /// erasure whose objects are all confirmed gone (as the system). How many objects were
-    /// removed.
+    /// stored objects of deleted files whose removal (or last pass) is due, and record the
+    /// completion of each erasure whose objects are all settled (as the system). How many
+    /// objects were removed. A sweep that fails is logged and the job goes on (thirty-fifth
+    /// review AB9).
     pub async fn remove_objects(&self, ctx: &AppContext) -> Result<u64> {
         let storages = self.inner.media.service.storages();
         let mut removed = 0;
@@ -1478,7 +1493,7 @@ impl MediaService {
             }
         }
         // What writes that stopped half way left behind (thirty-fourth review AA4).
-        let swept = storages.sweep_abandoned(corlith_media::HOLD_LEASE).await?;
+        let (swept, _) = storages.sweep_abandoned(corlith_media::HOLD_LEASE).await;
         if swept > 0 {
             tracing::info!(
                 swept,
@@ -1507,8 +1522,9 @@ impl MediaService {
 pub struct Purged {
     /// The file as it was.
     pub file: FileRecord,
-    /// Its stored objects the store has not confirmed gone yet: the erasure is requested, not
-    /// complete, until the removal job confirms them.
+    /// Its stored objects the store has not confirmed gone yet. Even at zero the erasure is
+    /// requested, not complete: the removal job records it complete after the last pass over
+    /// its keys ([`corlith_media::FINAL_PASS_AFTER`]; thirty-fifth review AB3).
     pub pending: u64,
 }
 

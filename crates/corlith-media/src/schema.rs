@@ -172,6 +172,38 @@ pub const SCHEMA: &[Migration] = &[
             },
         ],
     ),
+    // Thirty-fifth review AB1–AB3, AB5 (the state machine in ARCHITECTURE "Holds"): a removal's
+    // own claim, apart from a writer's hold (`claimed_by`, `claimed_until`); the last pass over
+    // a removed object (`verified_at`); an upload's row while its bytes are in flight
+    // (`storing_since`, null once stored, and for every row stored before); and who introduced a
+    // name recorded undecided (`introduced_by`: null for a name the pass that records what older
+    // versions stored first recorded, the nil id when no account introduced it).
+    Migration::new(
+        PROVIDER,
+        "0004_claims",
+        &[
+            Step::AddColumn {
+                table: "file_removals",
+                column: Column::new("claimed_by", Type::Uuid).nullable(),
+            },
+            Step::AddColumn {
+                table: "file_removals",
+                column: Column::new("claimed_until", Type::Timestamp).nullable(),
+            },
+            Step::AddColumn {
+                table: "file_removals",
+                column: Column::new("verified_at", Type::Timestamp).nullable(),
+            },
+            Step::AddColumn {
+                table: "files",
+                column: Column::new("storing_since", Type::Timestamp).nullable(),
+            },
+            Step::AddColumn {
+                table: "file_references",
+                column: Column::new("introduced_by", Type::Uuid).nullable(),
+            },
+        ],
+    ),
 ];
 
 #[cfg(test)]
@@ -185,7 +217,7 @@ mod tests {
     fn the_schema_is_valid_on_every_dialect() {
         for dialect in [Dialect::Postgres, Dialect::MySql, Dialect::Sqlite] {
             let statements = render(SCHEMA, dialect).expect("the schema is valid");
-            assert_eq!(statements.len(), 13, "{dialect:?}");
+            assert_eq!(statements.len(), 18, "{dialect:?}");
         }
     }
 }

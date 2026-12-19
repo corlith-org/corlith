@@ -18,8 +18,10 @@
 //!   a stepped-up session) deletes the file whatever names it and removes its stored copies,
 //!   after the page has listed what names it and the identical files the user may manage
 //!   (thirty-second review Y1; thirty-third review Z2, Z7); the flash says "Erased" only once
-//!   storage has confirmed every copy gone, and that copies cached elsewhere may outlive it for
-//!   the public lifetime (Z3); the step-up dialog asks for the password when it is needed.
+//!   storage has confirmed every copy gone, that a last pass follows before the erasure is
+//!   recorded complete (thirty-fifth review AB3), and that copies cached elsewhere may outlive
+//!   it for the public lifetime (Z3); the step-up dialog asks for the password when it is
+//!   needed.
 
 use axum::Json;
 use axum::extract::{FromRequest, Multipart, Path, Query, Request, State};
@@ -276,13 +278,16 @@ pub async fn purge(
         .media
         .purge(&ctx, &principal, &principal.actor(), id)
         .await?;
-    // "Erased" only once the store has confirmed every object gone (thirty-third review Z2);
-    // either way, copies cached elsewhere may outlive it for the public lifetime (Z3).
+    // "Erased" only once the store has confirmed every object gone (thirty-third review Z2),
+    // saying that a last pass follows before the erasure is recorded complete (thirty-fifth
+    // review AB3); either way, copies cached elsewhere may outlive it for the public lifetime
+    // (Z3).
     let minutes = cached_minutes(&ctx);
     let message = if purged.pending == 0 {
         msg!(
             "admin-media-purged",
             name = purged.file.filename,
+            hours = corlith_media::FINAL_PASS_AFTER.as_secs().div_ceil(3600),
             minutes = minutes
         )
     } else {

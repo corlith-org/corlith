@@ -76,7 +76,10 @@ admin-media-purge-message = Le fichier et ses déclinaisons sont retirés du sto
     [one] minute
    *[other] minutes
  } au plus ; les sauvegardes ne sont pas atteintes. Votre mot de passe peut vous être demandé d'abord.
-admin-media-purged = { $name } effacé : ses copies stockées ont disparu. Les copies gardées ailleurs peuvent encore être affichées pendant { NUMBER($minutes, useGrouping: "false") } { $minutes ->
+admin-media-purged = { $name } effacé : ses copies stockées ont disparu. Un dernier passage dans { NUMBER($hours, useGrouping: "false") } { $hours ->
+    [one] heure
+   *[other] heures
+ } retire ce qu'une écriture encore en cours laisserait, puis l'effacement est enregistré comme terminé. Les copies gardées ailleurs peuvent encore être affichées pendant { NUMBER($minutes, useGrouping: "false") } { $minutes ->
     [one] minute
    *[other] minutes
  } au plus.

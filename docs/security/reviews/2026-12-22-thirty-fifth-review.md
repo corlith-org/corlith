@@ -267,3 +267,65 @@ Conditions before the release is described as supporting erasure:
 4. **AB4:** lock only rows whose status may change, in one global order, or record the cost and the unretried writers as open items.
 5. **AB5/AB6:** take the owner's decision on deciding undecided names, and on the upgrade change.
 6. **Tests:** renewal (with tokio's paused time, or a renewal interval driven by the clock) and the Kept path.
+
+---
+
+## Status of the fixes (fix author's record, not a verification)
+
+Fixes for AB1–AB11 and the "Tests that do not prove their claim" list, on `foundation` at `3d10060`. Every row is written, awaiting independent verification. "Failed first" means the test was run against the code before its fix (the fix set aside, the test unchanged) and failed at the assertion named; the media exploit tests ran first on MySQL, the kernel's on MySQL. Mutations were applied one at a time to the fixed code and reverted (a script restored each file); each failed the tests named, on MySQL.
+
+### The protocol, written down first
+
+ARCHITECTURE "Holds: the state machine of one stored object" now names the states (no record, held by a writer, due, claimed by a remover, removed, settled), who may make each transition and under which lock. `media` `0004_claims` adds `file_removals.claimed_by`, `claimed_until`, `verified_at`, `files.storing_since` and `file_references.introduced_by` (the DSL's `AddColumn`, all four backends; the two id columns classified in the column tripwire, which passes). The findings below are the code made to match it.
+
+| Finding | What changed | Test | Failed first | Mutations (each failed the tests named) |
+|---|---|---|---|---|
+| AB1 a | A hold is taken only from no record, due or removed: `Hold::take_in` inserts or updates only where no other writer's hold and no removal's claim is live. The removal's claim is its own pair of columns, a real lease (`REMOVAL_CLAIM_LEASE`, five minutes) longer than the bound on its store deletion (`REMOVAL_DELETE_TIMEOUT`, one minute). A renderer that finds the object held waits for the result or for the object, within the rendition wait. | media `removals.rs` `ab1_a_renderer_never_takes_an_object_the_removal_job_is_deleting` (both store backends; the job is paused inside its deletion) | Yes: "a recorded rendition has its bytes" | M1 `take_in` without the live-hold and live-claim conditions; M3 a claim with no lease (`until = now`) |
+| AB1 b | The same rule: the second instance finds the rendition held, waits and reuses the first's result. `give_up_write` clears only its own (or a lapsed) hold, leaves another writer's live hold alone, and during a live claim marks the record to be removed again (`next_attempt_at = claimed_until`), which the remover then leaves due instead of removed. The lapsed-hold error now says the hold lapsed. | media `ab1_two_instances_rendering_one_rendition_at_once_both_succeed` (two `Derivatives` on one database and store) | Yes: the first render failed ("took too long to store") | M1 |
+| AB1 record | ROADMAP "Thirty-third review (rest)" (a) and "Thirty-fourth review (rest)" (a) corrected (the earlier sentences are named as untrue there). | — | — | — |
+| AB2 | `files.storing_since` from the insert until the write is confirmed; `usable()` is the one predicate applied by `find` (and `get`), `find_duplicate`, `same_content`, `list` (and its count), `claim_for_save` and the recording's lock (a row in flight cannot be named). An abandoned upload deletes its row only while nothing names it (`Guard::Abandoned`); otherwise the row is kept, made usable, and the upload's error says its bytes are missing (audited as the upload's failure, with the text in `audit.failure_detail`). A running write's renewal also keeps its row's `updated_at` fresh, so collection never takes the row of an upload still being written. | media `ab2_an_upload_in_flight_cannot_be_named_and_then_silently_removed` (the library, a second upload of the same content, a holder naming the in-flight id, then a failed write); `ab2_an_abandoned_upload_something_names_keeps_its_row` | The first, yes: "an upload in flight is listed" (the duplicate and the silent removal followed); the second is new (a reference an earlier release could have recorded) | M4 `usable()` admitting rows in flight; M5 `Guard::Abandoned` without its condition |
+| AB3 | The first confirmed removal leaves the record removed, its last pass due `FINAL_PASS_AFTER` (two leases) later; the last pass goes through the same claim (kept if a row names the key again) and settles the record (`verified_at`). Records are cleared, and an erasure reported `erased`, only once every record of the file is settled. The purge no longer records `erased` itself. The "Erased …" flash says the last pass follows (English and French). | media `ab3_bytes_a_writer_lands_after_an_erasure_and_then_dies_are_removed` (the renderer stalls past its lease, the file is erased, the late bytes land and the writer task is dropped; the manual and database clocks moved two leases); kernel `file_uses.rs` erasure tests now pass the last pass before finding `erased` | Yes: "bytes a dead writer landed after the erasure stay" | M6 no last pass |
+| AB4 | `files::write_rows`, one function for every recording: only rows that change are written; one lock pass in file id order for every holder of the write (an entity and its new revision together; the pass before collection likewise; a deletion's holders likewise): exclusive for a newly named temporary file and a released file, shared for a newly named permanent one; the lock reads the status again and a file released meanwhile is locked exclusively a second time and made permanent. Working copies and each place of the pass before collection run in `retry_transient`. Redirect writes, inside the gate's scope, are not retried (ROADMAP open item). | media `deadlock.rs` `ab4_two_holders_swapping_files_do_not_deadlock` (two connections, held after their first lock); `ab4_a_text_naming_thousands_of_files_saves_within_a_bound` (5 000 files; not discriminating, ROADMAP) | Yes on MySQL: `1213 Deadlock found` | M10 two lock passes (named, then released) |
+| AB5 | An undecided name records the account that introduced it (`introduced_by`; the nil id when no account wrote; null for a name the pass recorded). The next save that can be read in full decides it with that account's rights as they are then (`hooks::RightsOf`: the kernel resolves the account through `AccessService::principal_for`; an account gone or blocked leaves it undecided). | kernel `file_uses.rs` `ab5_an_undecided_name_is_decided_for_whoever_introduced_it` (a co-editor pads and names the writer's file; a moderator holding `media.administer` trims and saves; the owner deletes her file) | Yes: the marker was `~named` | K1 deciding for the saving writer |
+| AB6 | Not decided by the fix author: ROADMAP "Owner decisions" (thirty-fifth review AB6) records today's behaviour, kept. | — | — | — |
+| AB7 | Every lease, claim, due time and stuck check is computed and compared on the database's clock (`FileStore::database_now` / `database_now_in`, one statement per dialect). Tests move it with `advance_database_clock` (`testing` feature). | media `ab7_an_instance_whose_clock_runs_ahead_takes_no_live_hold` (only the instance's clock moves two hours) | Yes: the upload failed ("took too long to store") | M7 the instance's clock |
+| AB8 | Self-hosting guide "Upgrade": wait for `outstanding: 0 …` before rolling back or running an earlier release beside this one, and what an earlier release does otherwise. `corlith db check-file-uses` prints the outstanding holds, unsettled removals and uploads in flight (`FileStore::outstanding`). | cli `cli.rs` `the_file_uses_record_is_checked_against_this_code` (zero, then one unsettled removal) | New output | — |
+| AB9 | `StorageRegistry::sweep_abandoned` logs a backend's failure and goes on; the job no longer fails on it and still refreshes the stuck-removal warning. | kernel `file_uses.rs` `ab9_the_removal_job_sweeps_and_a_failing_sweep_does_not_stop_it` (through the job: a stale temporary file swept; then the temporary directory made a file, and a stuck removal) | Written with the fix (the earlier `?` is K3) | K3 the job failing on a failed sweep |
+| AB10 | While the packages' catalogues still load after the one-second wait, only the overrides a change adds or alters are checked (against the core wording); an unchanged stored override of a package's message no longer refuses every change. Documented at `update_overrides`. | kernel `language::interface` unit test `while_a_load_runs_only_what_a_change_alters_is_checked` | Not run first (a unit of the new function) | — |
+| AB11 | `probe.weight{n}` renamed `probe.position{n}`; `corlith-entity`'s release-build warning gone (the test constructor names its types in full). | entity `retry.rs`; `cargo check -p corlith-entity` without features: no warning | — | — |
+
+### The "Tests that do not prove their claim" list
+
+| Item | Now |
+|---|---|
+| Lease renewal | The renewal ticks on the injected clock (`Clock::monotonic`, looked at every second); media `a_write_renews_its_lease_while_it_runs` moves both clocks 40 minutes three times past the lease and runs the job each time. M8 (no renewal) fails it. Tests of a writer that stalls past its lease stall its renewals (`FileStore::stall_writers`). |
+| Kept, where an upload's hold lapses while its row exists | media `a_lapsed_uploads_hold_is_dropped_while_its_row_exists` (the record is dropped, the row kept; the writer then abandons) and `a_stale_record_of_a_stored_original_never_removes_its_bytes` (a record an earlier release left for a stored original). M9 (the file-row check removed) fails both. |
+| AB1, AB3 | Tested above. AB3's residual (a writer landing bytes more than two leases after losing its hold, then stopping) cannot be tested without fencing: ROADMAP. |
+| Key/value retry alone | E1 (the key/value retry removed alone) — see the record below. |
+| The sweep through the job | kernel `ab9_…` above. |
+| kernel `save_deadlock.rs` proved the retry, not the lock | It now counts the recordings that ran (`files::testing::recordings`): two, one per save; a save run again after a lock conflict counts three. K2 (the exclusive lock made shared) fails it on MySQL with the retry still present. |
+| AA8 tests with a different privileged writer | kernel `ab5_…` above. |
+| AA11 override refusal | The unit test above. |
+
+### Mutations run (each on MySQL, one at a time, reverted after)
+
+M1 `take_in` without the live-hold and live-claim conditions: both AB1 tests fail. M3 the removal's claim without a lease: AB1 a fails. M4 `usable()` admitting rows in flight: AB2's exploit fails. M5 `Guard::Abandoned` without its condition: `ab2_an_abandoned_upload_something_names_keeps_its_row` fails. M6 no last pass: AB3 fails. M7 the instance's clock for leases: AB7 fails. M8 no renewal: `a_write_renews_its_lease_while_it_runs` fails. M9 the file-row check of the removal job removed: both Kept tests fail. M10 two lock passes (named, then released): AB4's deadlock test fails (1213). K1 undecided names decided for the saving writer: AB5 fails (`~named`). K2 the exclusive lock made shared: kernel `save_deadlock.rs` fails on its attempt count (three recordings where two are expected) with the retry present. K3 the job failing on a failed sweep: AB9 fails. E1 the key/value retry removed alone: entity `aa5_configuration_and_key_value_saves_that_lose_a_deadlock_are_run_again` fails (the entity-save test still passes).
+
+### Further bugs found
+
+None beyond the review's findings.
+
+### What ran
+
+After the last change: `cargo fmt --all --check` and `cargo clippy --workspace --all-targets --all-features -- -D warnings` clean; `cargo check -p corlith-entity -p corlith-media` without features: no warning; the English test catalogues regenerated (`cargo xtask catalogues`' step). The complete suites of the crates this pass touched (`corlith-media`, `corlith-entity`, `corlith-kernel`, `corlith-cli`, `corlith-admin`, `corlith-i18n`), all features:
+
+| Database | Passed | Failed |
+|---|---|---|
+| SQLite | 1 514 | 0 |
+| PostgreSQL | 1 514 | 0 |
+| MySQL | 1 514 | 0 |
+| MariaDB | 1 514 | 0 |
+
+The media tests ran on the filesystem backend and the S3-compatible store (the compose `objectstore` service).
+
+**Not run:** Playwright, the fuzz targets, the GitHub workflows, Vitest (no frontend code changed; only the generated test catalogue), and the suites of crates this pass did not touch. The exploit tests were run unfixed on MySQL only (media and kernel), not on all four databases.

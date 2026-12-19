@@ -179,11 +179,10 @@ async fn local_storage_sweeps_the_temporary_files_of_writes_that_stopped() {
     let registry = corlith_media::StorageRegistry::new()
         .with("local", std::sync::Arc::new(storage.clone()))
         .expect("registered");
-    let swept = registry
+    let (swept, failed) = registry
         .sweep_abandoned(std::time::Duration::from_secs(3600))
-        .await
-        .expect("swept");
-    assert_eq!(swept, 1);
+        .await;
+    assert_eq!((swept, failed), (1, Vec::<String>::new()));
     assert!(!stopped.exists(), "the stopped write's file is gone");
     assert!(running.exists(), "a write in progress is kept");
     assert!(other.exists(), "only temporary files of writes are swept");

@@ -6,7 +6,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use corlith_core::{Error, HookBus, Identifier, Message, Result, Text, ValidationErrors, msg};
-use corlith_db::Db;
 use serde::Serialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -18,7 +17,7 @@ use crate::query::{EntityQuery, MAX_RESTRICTION_SIZE, Page, Restriction};
 use crate::references::{
     self, EntityKind, IndexedReference, MAX_REFERENCE_CASCADE, OnDelete, Referrer,
 };
-use crate::storage::{DbEntityStorage, EntityStorage, EntityTransaction};
+use crate::storage::{EntityStorage, EntityTransaction};
 use crate::subtype::{Subtype, SubtypeStore};
 
 /// `entity.before_save`; see [`crate::hooks`].
@@ -96,11 +95,16 @@ struct DeletePlan {
 impl EntityService {
     /// The service over SQL storage on `db` that records nothing before its commits: tests only
     /// (`testing` feature; thirty-third review Z11). An application builds its storage with
-    /// [`DbEntityStorage::recorded`] and uses [`with_storage`](Self::with_storage).
-    /// Also attaches `hooks` to `subtypes` for subtype and field events.
+    /// [`DbEntityStorage::recorded`](crate::storage::DbEntityStorage::recorded) and uses
+    /// [`with_storage`](Self::with_storage). Also attaches `hooks` to `subtypes` for subtype and
+    /// field events.
     #[cfg(any(test, feature = "testing"))]
-    pub fn new(db: impl Into<Db>, hooks: Arc<HookBus>, subtypes: SubtypeStore) -> Self {
-        Self::with_storage(Arc::new(DbEntityStorage::new(db)), hooks, subtypes)
+    pub fn new(db: impl Into<corlith_db::Db>, hooks: Arc<HookBus>, subtypes: SubtypeStore) -> Self {
+        Self::with_storage(
+            Arc::new(crate::storage::DbEntityStorage::new(db)),
+            hooks,
+            subtypes,
+        )
     }
 
     /// The service over any [`EntityStorage`] backend.

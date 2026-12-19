@@ -332,3 +332,11 @@ After the last change: `cargo fmt --all --check` and `cargo clippy --workspace -
 Vitest: 868 tests, branch coverage 91.91 % (`Show.tsx` 96.07 %). The media tests ran on the filesystem backend and the S3-compatible store (the compose `objectstore` service).
 
 **Not run:** Playwright, the fuzz targets, the GitHub workflows, and the suites of crates this pass did not touch. No admin string changed, so the catalogues were not regenerated. The AA4 sweep is tested against the store, not through the job.
+
+### Corrections (thirty-fifth review, 2026-12-22)
+
+Added after the thirty-fifth review; the rows above are left as written.
+
+- **AA1, AA2, AA7:** "nothing removes a held object while its lease runs" held only for holds taken before the removal job's claim: a hold overwrote any other hold, a removal's claim included, so a renderer could take an object the job was deleting (thirty-fifth review AB1 a), and two renderers of one rendition made each other fail (AB1 b). The AA7 residual was not limited to another instance. A late write whose writer then stopped was named by nothing (AB3). Fixes: the thirty-fifth review's status table.
+- **AA5:** "every named file locked" was accurate but locked every id a long text names on every save, in two separately ordered phases (AB4); working-copy, redirect and pre-collection writes were not retried.
+- **AA8:** deciding an undecided name for the next writer let a privileged save pin a name someone else introduced (AB5); it is now decided with the introducer's rights.

@@ -251,6 +251,24 @@ impl Site {
             .map(drop)
     }
 
+    /// Time passes on the site's clock and on the database's, which holds and removals are
+    /// measured on (thirty-fifth review AB7).
+    fn later(&self, by: Duration) {
+        self.clock.advance(by);
+        self.ctx().media.files().advance_database_clock(by);
+    }
+
+    /// The last pass over an erased file's keys falls due and the removal job runs
+    /// (thirty-fifth review AB3).
+    async fn last_pass(&self) {
+        self.later(corlith_media::FINAL_PASS_AFTER + Duration::from_secs(1));
+        self.ctx()
+            .media
+            .remove_objects(self.ctx())
+            .await
+            .expect("ran");
+    }
+
     /// The grace period passes and a collection runs, as the hourly job runs it.
     async fn collect(&self) {
         self.clock.advance(PAST_GRACE);
@@ -1061,6 +1079,60 @@ async fn aa8_a_name_the_pass_recorded_is_decided_by_the_next_save(db: Db) {
     );
 }
 
+/// Thirty-fifth review AB5 (exploit): Z1 by cooperation. A co-editor who may not attach the
+/// writer's file pads a shared note past the cap of what may count as in use and, in the same
+/// save, names that file: the name is left undecided. A moderator who administers files trims
+/// the padding and saves. Before, the moderator's save decided the name for the moderator — in
+/// use — and the file's owner could no longer delete her file. An undecided name is now decided
+/// with the rights of the account that introduced it: kept only.
+#[corlith_db::test]
+async fn ab5_an_undecided_name_is_decided_for_whoever_introduced_it(db: Db) {
+    let site = Site::new(db).await;
+    let ctx = site.ctx();
+    let mallory = site.account("mallory", NOTE_WRITER).await;
+    let moderator = site
+        .account(
+            "moderator",
+            &[
+                "content.note.edit_any",
+                "text.format.rich.use",
+                corlith_kernel::media::MEDIA_ADMINISTER,
+            ],
+        )
+        .await;
+    let file = site.upload().await;
+    let mut ids = many_ids(&file);
+    ids.drain(..ids.len() - 10_500);
+    let padded = site
+        .note_as(
+            &mallory,
+            json!({ "body": text("rich", &format!("<p>{}</p>", ids.join(" "))) }),
+        )
+        .await;
+    assert_eq!(
+        markers(&site, &file, padded.id).await,
+        vec![corlith_media::UNDECIDED]
+    );
+    ctx.entity_access
+        .update(
+            &moderator,
+            padded.id,
+            padded.revision_id,
+            edit(json!({ "body": link_to(&file) })),
+        )
+        .await
+        .expect("the moderator trims the padding");
+    assert_eq!(
+        markers(&site, &file, padded.id).await,
+        vec![corlith_media::CITED],
+        "decided for the moderator, not for the co-editor who introduced the name"
+    );
+    site.clock.advance(PAST_CLAIM);
+    site.delete(&site.writer, &file)
+        .await
+        .expect("the owner deletes her file: only someone else's citation names it");
+}
+
 /// Z4: a stored place whose recording fails stopped every pass, silently but for the log, and
 /// collection with it. Now the other places are still recorded, nothing is collected while one
 /// fails, and the place is listed (and a warning stands) until it is recorded.
@@ -1522,6 +1594,15 @@ async fn y1_an_administrator_erases_a_file_whatever_names_it(db: Db) {
         .expect("the purge is audited");
     assert!(completed.summary["named_by"]["revisions"].as_u64() >= Some(2));
     assert_eq!(completed.summary["erasure"], json!("requested"));
+    // Complete only after the last pass over its keys (thirty-fifth review AB3).
+    assert!(
+        !records
+            .iter()
+            .any(|entry| entry.action == "media.purge" && entry.summary["phase"] == json!("erased")),
+        "complete before the last pass: {records:?}"
+    );
+    site.last_pass().await;
+    let records = audit_of(ctx, photo.id).await;
     assert!(
         records
             .iter()
@@ -1625,14 +1706,21 @@ async fn z2_an_erasure_the_store_refuses_is_requested_until_the_bytes_are_gone(d
     assert!(!objects[1].exists(), "the rendition went");
     // The store recovers; the removal job, past the retry wait, completes the erasure.
     drop(held);
-    site.clock
-        .advance(corlith_media::REMOVAL_RETRY_FIRST + Duration::from_secs(1));
+    site.later(corlith_media::REMOVAL_RETRY_FIRST + Duration::from_secs(1));
     assert_eq!(
         ctx.media.remove_objects(ctx).await.expect("ran"),
         1,
         "the original is removed"
     );
     assert!(!objects[0].exists(), "the bytes are gone");
+    assert!(
+        !audit_of(ctx, photo.id)
+            .await
+            .iter()
+            .any(|entry| entry.summary["phase"] == json!("erased")),
+        "complete before the last pass"
+    );
+    site.last_pass().await;
     let erased = audit_of(ctx, photo.id)
         .await
         .into_iter()
@@ -1646,6 +1734,83 @@ async fn z2_an_erasure_the_store_refuses_is_requested_until_the_bytes_are_gone(d
             .await
             .expect("read"),
         0
+    );
+}
+
+/// Thirty-fifth review AB9: the sweep of what writes that stopped half way left behind, through
+/// the removal job. A stopped write's temporary file is removed; a sweep that fails (its
+/// directory is not a directory any more) no longer fails the job, which still reports a
+/// removal storage keeps refusing.
+#[corlith_db::test]
+async fn ab9_the_removal_job_sweeps_and_a_failing_sweep_does_not_stop_it(db: Db) {
+    let site = Site::new(db).await;
+    let ctx = site.ctx();
+    let root = ctx
+        .media
+        .settings()
+        .local_root
+        .clone()
+        .expect("the files directory");
+    let temp = root.join(".tmp");
+    let stopped = temp.join("stopped.part");
+    std::fs::write(&stopped, b"partial").expect("written");
+    std::fs::File::options()
+        .write(true)
+        .open(&stopped)
+        .expect("opened")
+        .set_modified(std::time::SystemTime::now() - Duration::from_secs(7200))
+        .expect("aged");
+    ctx.media.remove_objects(ctx).await.expect("ran");
+    assert!(
+        !stopped.exists(),
+        "the stopped write's file is swept by the job"
+    );
+    // A removal storage keeps refusing, asked for two hours ago (on the database's clock).
+    ctx.db
+        .execute(
+            &corlith_db::sea_query::Query::insert()
+                .into_table("file_removals")
+                .columns([
+                    "backend",
+                    "storage_key",
+                    "file_id",
+                    "cause",
+                    "attempts",
+                    "requested_at",
+                    "next_attempt_at",
+                ])
+                .values_panic([
+                    "local".into(),
+                    "files/zz/stuck".into(),
+                    uuid::Uuid::now_v7().into(),
+                    "delete".into(),
+                    7_i32.into(),
+                    corlith_db::Timestamp::saturating(
+                        chrono::Utc::now() - chrono::TimeDelta::hours(2),
+                    )
+                    .into(),
+                    corlith_db::Timestamp::saturating(
+                        chrono::Utc::now() + chrono::TimeDelta::hours(1),
+                    )
+                    .into(),
+                ])
+                .to_owned(),
+        )
+        .await
+        .expect("a stuck removal");
+    std::fs::remove_dir_all(&temp).expect("removed");
+    std::fs::write(&temp, b"not a directory").expect("written");
+    let ran = ctx.media.remove_objects(ctx).await;
+    std::fs::remove_file(&temp).expect("removed");
+    std::fs::create_dir_all(&temp).expect("restored");
+    ran.expect("a failing sweep does not fail the job");
+    assert!(
+        ctx.warnings
+            .list()
+            .iter()
+            .any(|warning| warning.contains("have not been removed for over an hour")),
+        "the stuck removal is still reported: {:?}",
+        ctx.warnings.list()
     );
 }
 

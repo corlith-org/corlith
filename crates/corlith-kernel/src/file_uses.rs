@@ -529,10 +529,18 @@ async fn record_batch(
     }
     drop(tx);
     for place in places {
-        let mut tx = ctx.db.begin_write().await?;
-        match place.record(ctx, &mut tx).await {
-            Ok(()) => tx.commit().await?,
-            Err(error) => failed.add(place.label(), &error),
+        // Recording only adds, from what was read: a place that loses a lock conflict is
+        // recorded again (thirty-fifth review AB4).
+        let recorded = ctx
+            .db
+            .retry_transient(|| async {
+                let mut tx = ctx.db.begin_write().await?;
+                place.record(ctx, &mut tx).await?;
+                tx.commit().await
+            })
+            .await;
+        if let Err(error) = recorded {
+            failed.add(place.label(), &error);
         }
     }
     Ok(())
@@ -1092,8 +1100,14 @@ pub const PLACES: &[(&str, &str, Place)] = &[
     ),
     ("file_references", "field_name", Place::NotAUse(FILE_RECORD)),
     ("file_references", "file_id", Place::NotAUse(FILE_RECORD)),
+    (
+        "file_references",
+        "introduced_by",
+        Place::NotAUse(FILE_RECORD),
+    ),
     ("file_removals", "backend", Place::NotAUse(FILE_RECORD)),
     ("file_removals", "cause", Place::NotAUse(FILE_RECORD)),
+    ("file_removals", "claimed_by", Place::NotAUse(FILE_RECORD)),
     ("file_removals", "file_id", Place::NotAUse(FILE_RECORD)),
     ("file_removals", "holder", Place::NotAUse(FILE_RECORD)),
     ("file_removals", "storage_key", Place::NotAUse(FILE_RECORD)),

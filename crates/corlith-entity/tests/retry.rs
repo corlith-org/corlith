@@ -58,7 +58,7 @@ impl DeadlockOnce {
             tokio::spawn(async move {
                 let mut tx = db.begin_write().await?;
                 for n in 0..200 {
-                    tx.execute(&touch(&format!("probe.weight{n}"))).await?;
+                    tx.execute(&touch(&format!("probe.position{n}"))).await?;
                 }
                 tx.execute(&touch("probe.b")).await?;
                 other_has_b.notify_one();
@@ -109,9 +109,9 @@ impl NamedValues for DeadlockOnce {
 async fn probes(config: &ConfigStore) {
     for n in 0..200 {
         config
-            .set(&format!("probe.weight{n}"), &json!({}))
+            .set(&format!("probe.position{n}"), &json!({}))
             .await
-            .expect("weight");
+            .expect("position");
     }
     for probe in ["probe.a", "probe.b"] {
         config.set(probe, &json!({})).await.expect("probe");

@@ -75,7 +75,10 @@ admin-media-purge-message = The file and its renditions are removed from storage
     [one] minute
    *[other] minutes
  } more; backups are not reached. You may be asked for your password first.
-admin-media-purged = Erased { $name }: its stored copies are gone. Copies cached elsewhere may be shown for up to { NUMBER($minutes, useGrouping: "false") } { $minutes ->
+admin-media-purged = Erased { $name }: its stored copies are gone. A last pass in { NUMBER($hours, useGrouping: "false") } { $hours ->
+    [one] hour
+   *[other] hours
+ } removes anything a write still running leaves, and the erasure is then recorded complete. Copies cached elsewhere may be shown for up to { NUMBER($minutes, useGrouping: "false") } { $minutes ->
     [one] minute
    *[other] minutes
  } more.

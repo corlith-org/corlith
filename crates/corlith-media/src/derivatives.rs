@@ -17,7 +17,7 @@ use chrono::{DateTime, Utc};
 use corlith_core::{Error, Identifier, Result};
 use uuid::Uuid;
 
-use crate::files::{DerivativeRecord, FileRecord, Hold, Visibility, Written};
+use crate::files::{DerivativeRecord, FileRecord, Hold, Take, Visibility, Written};
 use crate::image::{self, ImageLimits, RasterFormat};
 use crate::key::StorageKey;
 use crate::rendition::ImageRendition;
@@ -27,6 +27,15 @@ use crate::work::Requester;
 
 /// The signing purpose of derivative URLs.
 pub const PURPOSE: &str = "image_rendition";
+
+/// How often a renderer that found its rendition held by another instance (or claimed by the
+/// removal job) looks again for that instance's result (thirty-fifth review AB1).
+const BUSY_POLL: Duration = Duration::from_millis(100);
+
+/// The answer while another request or instance is still generating a derivative.
+fn still_generating() -> Error {
+    Error::storage("the image derivative is still being generated")
+}
 
 type Flights = Mutex<HashMap<(Uuid, String), Arc<tokio::sync::Mutex<()>>>>;
 
@@ -172,7 +181,7 @@ impl Derivatives {
         let outcome = async {
             let _guard = tokio::time::timeout(self.wait, lock.lock())
                 .await
-                .map_err(|_| Error::storage("the image derivative is still being generated"))?;
+                .map_err(|_| still_generating())?;
             if let Some(existing) = self.existing(file, definition, digest).await? {
                 return Ok(existing);
             }
@@ -246,7 +255,19 @@ impl Derivatives {
         // (thirty-third review Z2; thirty-fourth review AA2): a rendition racing its file's
         // deletion leaves no bytes behind, even if this process stops half way.
         let hold = Hold::new(file.id, &file.backend, &key);
-        files.hold_write(&hold).await?;
+        // Another instance writing the same rendition, or the removal job deleting an earlier
+        // copy, holds the object (thirty-fifth review AB1): wait for its result, or for the
+        // object to be free, within the rendition wait.
+        let deadline = tokio::time::Instant::now() + self.wait;
+        while files.hold_write(&hold).await? == Take::Busy {
+            if let Some(existing) = self.existing(file, rendition, digest).await? {
+                return Ok(existing);
+            }
+            if tokio::time::Instant::now() >= deadline {
+                return Err(still_generating());
+            }
+            tokio::time::sleep(BUSY_POLL).await;
+        }
         let written = files
             .held(&hold, async {
                 let reader = tokio::fs::File::open(&output)
@@ -278,7 +299,8 @@ impl Derivatives {
         // retries.
         let pending = files
             .give_up_write(&hold, false, self.media.storages())
-            .await?;
+            .await?
+            .pending;
         if pending > 0 {
             tracing::warn!(
                 file = %file.id,
@@ -290,7 +312,7 @@ impl Derivatives {
             (Err(error), _) => Err(error),
             (Ok(_), Written::FileGone) => Err(Error::not_found("file")),
             (Ok(_), _) => Err(Error::storage(
-                "the image derivative took too long to store; try again",
+                "the image derivative took too long to store (its hold lapsed); try again",
             )),
         }
     }

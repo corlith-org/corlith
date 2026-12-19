@@ -18,9 +18,9 @@ use corlith_cache::Clock;
 use corlith_core::{Identifier, Result};
 use corlith_db::Db;
 use corlith_media::{
-    ByteRange, ByteReader, Derivatives, FileRecord, FileStore, ImageRendition, MediaService,
-    ObjectMeta, Operation, REMOVAL_RETRY_FIRST, S3Settings, S3Storage, Storage, StorageKey,
-    StorageRegistry, UrlSigner,
+    ByteRange, ByteReader, Derivatives, FINAL_PASS_AFTER, FileRecord, FileStore, HOLD_LEASE,
+    ImageRendition, MediaService, ObjectMeta, Operation, REMOVAL_CLAIM_LEASE, REMOVAL_RETRY_FIRST,
+    S3Settings, S3Storage, Storage, StorageKey, StorageRegistry, UrlSigner,
 };
 use tokio::sync::Notify;
 use uuid::Uuid;
@@ -43,6 +43,9 @@ struct Faulty {
     delete: AtomicU8,
     /// While set: the next `put` says it was reached, then waits to be released.
     hold: std::sync::Mutex<Option<(Arc<Notify>, Arc<Notify>)>>,
+    /// While set: the next `put` writes its bytes, then says so and never returns (its writer
+    /// stops there: the test drops it).
+    stop_after_put: std::sync::Mutex<Option<Arc<Notify>>>,
     /// While set: the next `put` fails after writing nothing.
     fail_put: std::sync::atomic::AtomicBool,
     /// While set: the next `delete` (which always reaches the store) says it was reached and
@@ -56,6 +59,7 @@ impl Faulty {
             inner,
             delete: AtomicU8::new(WORKS),
             hold: std::sync::Mutex::new(None),
+            stop_after_put: std::sync::Mutex::new(None),
             fail_put: std::sync::atomic::AtomicBool::new(false),
             hold_delete: std::sync::Mutex::new(None),
         })
@@ -79,6 +83,14 @@ impl Faulty {
         *self.hold.lock().expect("lock") = Some(gate.clone());
         gate
     }
+
+    /// Stop the next write's writer once its bytes have landed: returns the notice that they
+    /// have.
+    fn stop_after_next_put(&self) -> Arc<Notify> {
+        let landed = Arc::new(Notify::new());
+        *self.stop_after_put.lock().expect("lock") = Some(Arc::clone(&landed));
+        landed
+    }
 }
 
 #[async_trait]
@@ -92,7 +104,13 @@ impl Storage for Faulty {
         if self.fail_put.swap(false, Ordering::SeqCst) {
             return Err(corlith_core::Error::storage("the store refused the write"));
         }
-        self.inner.put(key, body).await
+        let stop = self.stop_after_put.lock().expect("lock").take();
+        let written = self.inner.put(key, body).await;
+        if let Some(landed) = stop {
+            landed.notify_one();
+            std::future::pending::<()>().await;
+        }
+        written
     }
 
     async fn get(&self, key: &StorageKey, range: Option<ByteRange>) -> Result<ByteReader> {
@@ -137,6 +155,12 @@ const BACKENDS: [Backend; 2] = [Backend::Filesystem, Backend::ObjectStore];
 
 fn s3_endpoint() -> String {
     std::env::var("TEST_S3_ENDPOINT").unwrap_or_else(|_| "http://127.0.0.1:39009".to_owned())
+}
+
+/// An upload's row while its bytes are in flight.
+struct InFlight {
+    id: Uuid,
+    storage_key: StorageKey,
 }
 
 /// A media service on `backend` (behind [`Faulty`]), with renditions.
@@ -239,9 +263,11 @@ impl Bench {
         self.plain.exists(key).await.expect("checked")
     }
 
-    /// The retry wait passes.
+    /// Time passes: on this instance's clock and on the database's, which holds and removals
+    /// are measured on.
     fn later(&self, by: Duration) {
         self.env.clock.advance(by);
+        self.files.advance_database_clock(by);
     }
 }
 
@@ -301,10 +327,23 @@ async fn z2_a_failing_store_leaves_a_pending_removal_that_a_later_run_clears(db:
             .await
             .expect("ran");
         assert_eq!(recovered.removed, 2, "{backend:?}");
-        assert_eq!(recovered.erased, vec![file.id], "{backend:?}");
         for key in &keys {
             assert!(!bench.stored(key).await, "{backend:?}: {key:?} is gone");
         }
+        assert_eq!(
+            bench.files.pending_removals(file.id).await.expect("read"),
+            0,
+            "{backend:?}: nothing waits to be removed but the last pass"
+        );
+        // Complete only after the last pass over its keys (thirty-fifth review AB3).
+        assert!(recovered.erased.is_empty(), "{backend:?}: {recovered:?}");
+        bench.later(FINAL_PASS_AFTER + Duration::from_secs(1));
+        let last = bench
+            .files
+            .remove_pending(&bench.storages, 100)
+            .await
+            .expect("ran");
+        assert_eq!(last.erased, vec![file.id], "{backend:?}");
         // Reported again until the completion is recorded and cleared.
         assert_eq!(
             bench
@@ -334,7 +373,9 @@ async fn z2_a_failing_store_leaves_a_pending_removal_that_a_later_run_clears(db:
 
 /// Z2: the process stops between the commit that deleted the row and the removal of the
 /// objects (the deletion never returns; the task is dropped). After a restart — a new store
-/// on the same database and objects — the removal job finds the record and removes them.
+/// on the same database and objects — the removal job finds the record and removes them: the
+/// object whose deletion was cut off once the stopped run's claim has lapsed
+/// ([`REMOVAL_CLAIM_LEASE`]; thirty-fifth review AB1).
 #[corlith_db::test]
 async fn z2_a_stop_between_the_row_and_the_bytes_is_recovered_after_a_restart(db: Db) {
     for backend in BACKENDS {
@@ -362,12 +403,20 @@ async fn z2_a_stop_between_the_row_and_the_bytes_is_recovered_after_a_restart(db
         let storages = StorageRegistry::new()
             .with(bench.name, Arc::clone(&bench.plain))
             .expect("registered");
+        let early = restarted.remove_pending(&storages, 100).await.expect("ran");
+        assert_eq!(
+            early.removed, 1,
+            "{backend:?}: the object the stopped run claimed waits for its claim to lapse"
+        );
+        restarted.advance_database_clock(REMOVAL_CLAIM_LEASE + Duration::from_secs(1));
         let report = restarted.remove_pending(&storages, 100).await.expect("ran");
-        assert_eq!(report.removed, 2, "{backend:?}");
-        assert_eq!(report.erased, vec![file.id]);
+        assert_eq!(report.removed, 1, "{backend:?}");
         for key in &keys {
             assert!(!bench.stored(key).await, "{backend:?}: {key:?} removed");
         }
+        restarted.advance_database_clock(FINAL_PASS_AFTER + Duration::from_secs(1));
+        let last = restarted.remove_pending(&storages, 100).await.expect("ran");
+        assert_eq!(last.erased, vec![file.id]);
         restarted.clear_erased(&[file.id]).await.expect("cleared");
     }
 }
@@ -444,16 +493,56 @@ async fn z2_a_rendition_racing_its_files_deletion_leaves_no_bytes(db: Db) {
 }
 
 impl Bench {
+    /// The row an upload of `owner`'s inserted, read from the table itself (the library does
+    /// not list a file whose bytes are still in flight: thirty-fifth review AB2).
+    async fn row_of(&self, owner: Uuid) -> InFlight {
+        use corlith_db::sea_query::{Expr, ExprTrait, Order, Query};
+        let (id,): (Uuid,) = self
+            .env
+            .db
+            .fetch_one(
+                &Query::select()
+                    .column("id")
+                    .from("files")
+                    .and_where(Expr::col("owner_id").eq(owner))
+                    .order_by("id", Order::Desc)
+                    .limit(1)
+                    .to_owned(),
+            )
+            .await
+            .expect("the row is there");
+        InFlight {
+            id,
+            storage_key: StorageKey::original(id),
+        }
+    }
+
+    /// Whether file `id`'s row exists (whatever its state).
+    async fn row_exists(&self, id: Uuid) -> bool {
+        use corlith_db::sea_query::{Expr, ExprTrait, Query};
+        self.env
+            .db
+            .fetch_optional::<(Uuid,)>(
+                &Query::select()
+                    .column("id")
+                    .from("files")
+                    .and_where(Expr::col("id").eq(id))
+                    .to_owned(),
+            )
+            .await
+            .expect("read")
+            .is_some()
+    }
+
     /// Start uploading a new image of `owner`'s and hold its write in the store: the upload's
-    /// task and the row it inserted (visible in the library while its bytes are in flight), and
-    /// the gate that lets the write go on.
+    /// task and the row it inserted, and the gate that lets the write go on.
     async fn held_upload(
         &self,
         owner: Uuid,
         shade: u32,
     ) -> (
         tokio::task::JoinHandle<Result<corlith_media::Upload>>,
-        FileRecord,
+        InFlight,
         Arc<Notify>,
     ) {
         let (reached, release) = self.faulty.hold_next_put();
@@ -470,8 +559,7 @@ impl Bench {
             })
         };
         reached.notified().await;
-        let listed = self.files.list(Some(owner), 0, 10).await.expect("listed");
-        let row = listed.files.into_iter().next().expect("the row is listed");
+        let row = self.row_of(owner).await;
         (uploading, row, release)
     }
 
@@ -559,6 +647,8 @@ async fn aa1_an_erasure_during_an_upload_is_complete_only_once_its_bytes_are_gon
             "{backend:?}: {uploaded:?}"
         );
         assert!(!bench.stored(&row.storage_key).await, "{backend:?}");
+        // Complete after the last pass over its key (thirty-fifth review AB3).
+        bench.later(FINAL_PASS_AFTER + Duration::from_secs(1));
         let report = bench
             .files
             .remove_pending(&bench.storages, 100)
@@ -665,6 +755,8 @@ async fn aa2_a_regenerated_rendition_racing_an_erasure_leaves_no_bytes(db: Db) {
             matches!(rendered, Err(corlith_core::Error::NotFound(_))),
             "{backend:?}: {rendered:?}"
         );
+        // Complete after the last pass over its keys (thirty-fifth review AB3).
+        bench.later(FINAL_PASS_AFTER + Duration::from_secs(1));
         let report = bench
             .files
             .remove_pending(&bench.storages, 100)
@@ -701,6 +793,7 @@ async fn aa2_a_renderer_resuming_after_its_lease_with_its_file_erased_leaves_no_
         };
         reached.notified().await;
         // The lease (an hour) is over: the job takes the hold.
+        bench.files.stall_writers(true);
         bench.later(Duration::from_secs(3601));
         bench
             .files
@@ -817,6 +910,7 @@ async fn lease_race(bench: &Bench, shade: u32, delete_after: bool) -> LeaseRace 
         tokio::spawn(async move { derivatives.generate("thumb", &file).await })
     };
     put_reached.notified().await;
+    bench.files.stall_writers(true);
     bench.later(Duration::from_secs(3601));
     let (delete_reached, release_delete) = bench.faulty.hold_next_delete(delete_after);
     let removing = {
@@ -1008,4 +1102,531 @@ async fn aa9_a_deletion_says_what_named_the_file_as_it_was_deleted(db: Db) {
         })
         .collect();
     assert_eq!(named_by, vec![("~config", corlith_media::KEPT)]);
+}
+
+/// The `thumb` rendition of `file` as recorded, if it is.
+async fn recorded_thumb(
+    bench: &Bench,
+    file: &FileRecord,
+) -> Option<corlith_media::DerivativeRecord> {
+    bench
+        .files
+        .derivative(
+            file.id,
+            &Identifier::new("thumb").expect("valid"),
+            &bench
+                .derivatives
+                .rendition("thumb")
+                .expect("defined")
+                .digest()
+                .expect("digest"),
+        )
+        .await
+        .expect("read")
+}
+
+/// Thirty-fifth review AB1 a (exploit): the removal job has taken a rendition's record (left due
+/// by an earlier render whose removal the store refused) and is deleting its object when a
+/// renderer asks for the rendition again. Before, the renderer's hold overwrote the job's claim,
+/// it wrote and recorded the rendition, and the job's deletion then landed on the recorded
+/// rendition's bytes. Now a hold is taken only where no live hold or claim is: the renderer waits
+/// for the job, then writes, and the rendition it records has its bytes.
+#[corlith_db::test]
+async fn ab1_a_renderer_never_takes_an_object_the_removal_job_is_deleting(db: Db) {
+    for backend in BACKENDS {
+        let bench = bench(db.clone(), backend).await;
+        let file = bench
+            .media
+            .upload(
+                &request("photo.png", None, Some(Uuid::now_v7())),
+                &png(120 + backend as u32, 8)[..],
+                &images_only(),
+            )
+            .await
+            .expect("uploaded")
+            .file;
+        // A render whose write fails, and whose clean-up the store refuses: its record stays,
+        // due again after the retry wait.
+        bench.faulty.fail_put.store(true, Ordering::SeqCst);
+        bench.faulty.deletions(FAILS);
+        assert!(bench.derivatives.generate("thumb", &file).await.is_err());
+        bench.faulty.deletions(WORKS);
+        bench.later(REMOVAL_RETRY_FIRST + Duration::from_secs(1));
+        // The job claims the record and is about to delete the object.
+        let (delete_reached, release_delete) = bench.faulty.hold_next_delete(false);
+        let removing = {
+            let (files, storages) = (bench.files.clone(), bench.storages.clone());
+            tokio::spawn(async move { files.remove_pending(&storages, 100).await })
+        };
+        delete_reached.notified().await;
+        let mut rendering = {
+            let (derivatives, file) = (bench.derivatives.clone(), file.clone());
+            tokio::spawn(async move { derivatives.generate("thumb", &file).await })
+        };
+        // The renderer either finishes at once (it took the object from under the job) or
+        // waits for the job.
+        let early = tokio::time::timeout(Duration::from_secs(2), &mut rendering).await;
+        release_delete.notify_one();
+        removing.await.expect("joined").expect("ran");
+        let rendered = match early {
+            Ok(joined) => joined.expect("joined"),
+            Err(_) => rendering.await.expect("joined"),
+        };
+        let rendition = rendered.expect("rendered");
+        assert!(
+            recorded_thumb(&bench, &file).await.is_some(),
+            "{backend:?}: recorded"
+        );
+        assert!(
+            bench.stored(&rendition.storage_key).await,
+            "{backend:?}: a recorded rendition has its bytes"
+        );
+    }
+}
+
+/// AB1 b (exploit): two instances render the same new rendition at once (two visitors behind a
+/// load balancer). Before, the second's hold overwrote the first's, and the first, finding its
+/// hold gone, gave the object up: it failed (and its give-up cleared whatever hold was there).
+/// Now the second waits for the first and reuses its result: both succeed.
+#[corlith_db::test]
+async fn ab1_two_instances_rendering_one_rendition_at_once_both_succeed(db: Db) {
+    for backend in BACKENDS {
+        let bench = bench(db.clone(), backend).await;
+        let file = bench
+            .media
+            .upload(
+                &request("photo.png", None, Some(Uuid::now_v7())),
+                &png(130 + backend as u32, 8)[..],
+                &images_only(),
+            )
+            .await
+            .expect("uploaded")
+            .file;
+        // Another instance: its own single flight, the same database and store.
+        let other = Derivatives::new(
+            bench.media.clone(),
+            vec![ImageRendition::new(
+                Identifier::new("thumb").expect("valid"),
+                vec![Operation::ScaleAndCrop {
+                    width: 4,
+                    height: 4,
+                }],
+            )],
+            UrlSigner::new(&KEY).expect("key"),
+        )
+        .expect("renditions");
+        let (reached, release) = bench.faulty.hold_next_put();
+        let first = {
+            let (derivatives, file) = (bench.derivatives.clone(), file.clone());
+            tokio::spawn(async move { derivatives.generate("thumb", &file).await })
+        };
+        reached.notified().await;
+        let mut second = {
+            let file = file.clone();
+            tokio::spawn(async move { other.generate("thumb", &file).await })
+        };
+        let early = tokio::time::timeout(Duration::from_secs(2), &mut second).await;
+        release.notify_one();
+        let first = first.await.expect("joined");
+        let second = match early {
+            Ok(joined) => joined.expect("joined"),
+            Err(_) => second.await.expect("joined"),
+        };
+        assert!(
+            first.is_ok() && second.is_ok(),
+            "{backend:?}: {first:?} {second:?}"
+        );
+        let recorded = recorded_thumb(&bench, &file).await.expect("recorded");
+        assert!(bench.stored(&recorded.storage_key).await, "{backend:?}");
+    }
+}
+
+/// Thirty-fifth review AB2 (exploit): while an upload's bytes are in flight, its row was listed
+/// in the library and returned as the duplicate of the same content, so a save could name it;
+/// the upload's write then failed and its clean-up deleted the row whatever named it, with no
+/// record of a deletion. Now the row is not usable until its write is confirmed — not listed,
+/// not a duplicate, not nameable — and an abandoned upload's row goes only while nothing names
+/// it.
+#[corlith_db::test]
+async fn ab2_an_upload_in_flight_cannot_be_named_and_then_silently_removed(db: Db) {
+    for backend in BACKENDS {
+        let bench = bench(db.clone(), backend).await;
+        let owner = Uuid::now_v7();
+        let shade = 140 + backend as u32;
+        let (uploading, row, release) = bench.held_upload(owner, shade).await;
+        // The library, and the same content uploaded again (a retry after a timeout).
+        let listed = bench.files.list(Some(owner), 0, 10).await.expect("listed");
+        let again = bench
+            .media
+            .upload(
+                &request("photo.png", None, Some(owner)),
+                &png(40 + shade, 9)[..],
+                &images_only(),
+            )
+            .await
+            .expect("uploaded again");
+        // A holder names the in-flight file (the id was in the duplicate answer).
+        let mut tx = bench.env.db.begin_write().await.expect("began");
+        bench
+            .files
+            .record_held_in(&mut tx, "config:cover", &[row.id])
+            .await
+            .expect("recorded");
+        tx.commit().await.expect("committed");
+        let named = !bench
+            .files
+            .references(row.id)
+            .await
+            .expect("read")
+            .is_empty();
+        // The first upload's write fails.
+        bench.faulty.fail_put.store(true, Ordering::SeqCst);
+        release.notify_one();
+        assert!(uploading.await.expect("joined").is_err(), "{backend:?}");
+        assert!(
+            listed.files.iter().all(|file| file.id != row.id),
+            "{backend:?}: an upload in flight is listed"
+        );
+        assert!(
+            !again.duplicate && again.file.id != row.id,
+            "{backend:?}: an upload in flight is answered as the duplicate"
+        );
+        assert!(
+            !named || bench.row_exists(row.id).await,
+            "{backend:?}: a file something names was removed with no deletion asked for"
+        );
+    }
+}
+
+/// Thirty-fifth review AB3 (exploit): a renderer stalls past its lease, its file is erased, the
+/// erasure is reported complete, and then the renderer's late write lands and its process stops
+/// before it can give the object up. Before, nothing named those bytes: no row and no record.
+/// Now an erasure keeps each object's record until no writer's lease can still run and deletes
+/// the object once more then, before the erasure is reported complete.
+#[corlith_db::test]
+async fn ab3_bytes_a_writer_lands_after_an_erasure_and_then_dies_are_removed(db: Db) {
+    for backend in BACKENDS {
+        let bench = bench(db.clone(), backend).await;
+        let file = bench
+            .media
+            .upload(
+                &request("photo.png", None, Some(Uuid::now_v7())),
+                &png(150 + backend as u32, 8)[..],
+                &images_only(),
+            )
+            .await
+            .expect("uploaded")
+            .file;
+        let key = thumb_key(&bench, &file);
+        let (reached, release) = bench.faulty.hold_next_put();
+        let landed = bench.faulty.stop_after_next_put();
+        let rendering = {
+            let (derivatives, file) = (bench.derivatives.clone(), file.clone());
+            tokio::spawn(async move { derivatives.generate("thumb", &file).await })
+        };
+        reached.notified().await;
+        // The renderer stalls past its lease; the file is erased meanwhile.
+        bench.files.stall_writers(true);
+        bench.later(Duration::from_secs(3601));
+        bench
+            .files
+            .delete(file.id, &bench.storages)
+            .await
+            .expect("erased")
+            .expect("it existed");
+        let first = bench
+            .files
+            .remove_pending(&bench.storages, 100)
+            .await
+            .expect("ran");
+        bench
+            .files
+            .clear_erased(&first.erased)
+            .await
+            .expect("cleared");
+        // The late write lands, and its writer stops for good.
+        release.notify_one();
+        landed.notified().await;
+        rendering.abort();
+        assert!(
+            bench.stored(&key).await,
+            "{backend:?}: the late bytes landed"
+        );
+        // Long enough that no writer's lease can still run.
+        bench.later(Duration::from_secs(2 * 3600 + 1));
+        let last = bench
+            .files
+            .remove_pending(&bench.storages, 100)
+            .await
+            .expect("ran");
+        assert!(
+            !bench.stored(&key).await,
+            "{backend:?}: bytes a dead writer landed after the erasure stay"
+        );
+        assert!(
+            first.erased.is_empty() && last.erased == vec![file.id],
+            "{backend:?}: the erasure is reported complete only after the last pass: {first:?} {last:?}"
+        );
+        bench
+            .files
+            .clear_erased(&last.erased)
+            .await
+            .expect("cleared");
+    }
+}
+
+/// Thirty-fifth review AB7 (exploit): leases were measured on each instance's own clock, so an
+/// instance whose clock runs ahead saw every hold as expired: its removal job took the holds of
+/// writes still running, and those uploads failed. Leases are now measured on the database's
+/// clock: an instance two hours ahead takes nothing.
+#[corlith_db::test]
+async fn ab7_an_instance_whose_clock_runs_ahead_takes_no_live_hold(db: Db) {
+    for backend in BACKENDS {
+        let bench = bench(db.clone(), backend).await;
+        let owner = Uuid::now_v7();
+        let (uploading, row, release) = bench.held_upload(owner, 160 + backend as u32).await;
+        // Only this instance's clock moves: the database's does not.
+        bench.env.clock.advance(Duration::from_secs(2 * 3600));
+        bench
+            .files
+            .remove_pending(&bench.storages, 100)
+            .await
+            .expect("ran");
+        release.notify_one();
+        let uploaded = uploading.await.expect("joined");
+        assert!(
+            uploaded.is_ok(),
+            "{backend:?}: a write under its lease failed: {uploaded:?}"
+        );
+        assert!(bench.stored(&row.storage_key).await, "{backend:?}");
+    }
+}
+
+impl Bench {
+    /// The end of the lease recorded for the object at `key`, if it is held.
+    async fn held_until(&self, key: &StorageKey) -> Option<corlith_db::Timestamp> {
+        use corlith_db::sea_query::{Expr, ExprTrait, Query};
+        self.env
+            .db
+            .fetch_optional::<(Option<corlith_db::Timestamp>,)>(
+                &Query::select()
+                    .column("held_until")
+                    .from("file_removals")
+                    .and_where(Expr::col("storage_key").eq(key.as_str()))
+                    .to_owned(),
+            )
+            .await
+            .expect("read")
+            .and_then(|(until,)| until)
+    }
+
+    /// Wait (a few seconds at most) until the lease of the object at `key` ends after `after`.
+    async fn renewed_past(&self, key: &StorageKey, after: Option<corlith_db::Timestamp>) -> bool {
+        for _ in 0..100 {
+            if self.held_until(key).await > after {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        false
+    }
+
+    /// Whether a removal record of the object at `key` exists.
+    async fn recorded_for_removal(&self, key: &StorageKey) -> bool {
+        use corlith_db::sea_query::{Expr, ExprTrait, Query};
+        self.env
+            .db
+            .fetch_optional::<(String,)>(
+                &Query::select()
+                    .column("storage_key")
+                    .from("file_removals")
+                    .and_where(Expr::col("storage_key").eq(key.as_str()))
+                    .to_owned(),
+            )
+            .await
+            .expect("read")
+            .is_some()
+    }
+}
+
+/// Thirty-fifth review (untested before): a write renews its lease while it runs. The renewal
+/// ticks on the injected clock, so the test moves time past several quarters of the lease and
+/// past the lease itself: the hold is renewed each time, the removal job takes nothing, and the
+/// rendition is recorded with its bytes. (Without the renewal, the job takes the hold and the
+/// render fails.)
+#[corlith_db::test]
+async fn a_write_renews_its_lease_while_it_runs(db: Db) {
+    for backend in BACKENDS {
+        let bench = bench(db.clone(), backend).await;
+        let file = bench
+            .media
+            .upload(
+                &request("photo.png", None, Some(Uuid::now_v7())),
+                &png(170 + backend as u32, 8)[..],
+                &images_only(),
+            )
+            .await
+            .expect("uploaded")
+            .file;
+        let key = thumb_key(&bench, &file);
+        let (reached, release) = bench.faulty.hold_next_put();
+        let rendering = {
+            let (derivatives, file) = (bench.derivatives.clone(), file.clone());
+            tokio::spawn(async move { derivatives.generate("thumb", &file).await })
+        };
+        reached.notified().await;
+        for _ in 0..3 {
+            let before = bench.held_until(&key).await;
+            assert!(before.is_some(), "{backend:?}: held");
+            bench.later(Duration::from_secs(40 * 60));
+            assert!(
+                bench.renewed_past(&key, before).await,
+                "{backend:?}: the lease was not renewed"
+            );
+            let report = bench
+                .files
+                .remove_pending(&bench.storages, 100)
+                .await
+                .expect("ran");
+            assert_eq!((report.removed, report.failed), (0, 0), "{backend:?}");
+        }
+        release.notify_one();
+        let rendition = rendering.await.expect("joined").expect("rendered");
+        assert!(bench.stored(&rendition.storage_key).await, "{backend:?}");
+    }
+}
+
+/// Thirty-fifth review (untested before): the removal job's "a file's row names the object:
+/// keep it". An upload's hold lapses while its row exists (its writer is stalled); the job drops
+/// the record and keeps the object. The writer, resuming, finds its hold gone and abandons the
+/// upload: nothing names the row, so it goes with its bytes, and nothing is left counted.
+#[corlith_db::test]
+async fn a_lapsed_uploads_hold_is_dropped_while_its_row_exists(db: Db) {
+    for backend in BACKENDS {
+        let bench = bench(db.clone(), backend).await;
+        let owner = Uuid::now_v7();
+        let (uploading, row, release) = bench.held_upload(owner, 180 + backend as u32).await;
+        bench.files.stall_writers(true);
+        bench.later(HOLD_LEASE + Duration::from_secs(1));
+        let report = bench
+            .files
+            .remove_pending(&bench.storages, 100)
+            .await
+            .expect("ran");
+        assert_eq!(
+            (report.removed, report.failed),
+            (1, 0),
+            "{backend:?}: kept counts as done"
+        );
+        assert!(
+            !bench.recorded_for_removal(&row.storage_key).await,
+            "{backend:?}: the record is dropped, not claimed"
+        );
+        assert!(
+            bench.row_exists(row.id).await,
+            "{backend:?}: the row is kept"
+        );
+        release.notify_one();
+        let uploaded = uploading.await.expect("joined");
+        assert!(uploaded.is_err(), "{backend:?}: the hold was lost");
+        assert!(!bench.row_exists(row.id).await, "{backend:?}");
+        assert!(!bench.stored(&row.storage_key).await, "{backend:?}");
+        assert_eq!(bench.usage_of(owner).await, (0, 0), "{backend:?}");
+    }
+}
+
+/// The same rule where it matters most: a record of a stored original's key that an earlier
+/// release left behind (thirty-fifth review AB8) is dropped by the removal job, and the
+/// original's bytes stay. (Without the check of the file's row, the job deletes them.)
+#[corlith_db::test]
+async fn a_stale_record_of_a_stored_original_never_removes_its_bytes(db: Db) {
+    for backend in BACKENDS {
+        let bench = bench(db.clone(), backend).await;
+        let (file, _) = bench.image(190 + backend as u32).await;
+        bench
+            .env
+            .db
+            .execute(
+                &corlith_db::sea_query::Query::insert()
+                    .into_table("file_removals")
+                    .columns([
+                        "backend",
+                        "storage_key",
+                        "file_id",
+                        "cause",
+                        "attempts",
+                        "requested_at",
+                        "next_attempt_at",
+                    ])
+                    .values_panic([
+                        bench.name.into(),
+                        file.storage_key.as_str().into(),
+                        file.id.into(),
+                        "collect".into(),
+                        0_i32.into(),
+                        corlith_db::Timestamp::saturating(
+                            chrono::Utc::now() - chrono::TimeDelta::hours(3),
+                        )
+                        .into(),
+                        corlith_db::Timestamp::saturating(
+                            chrono::Utc::now() - chrono::TimeDelta::hours(2),
+                        )
+                        .into(),
+                    ])
+                    .to_owned(),
+            )
+            .await
+            .expect("a stale record");
+        bench
+            .files
+            .remove_pending(&bench.storages, 100)
+            .await
+            .expect("ran");
+        assert!(
+            bench.stored(&file.storage_key).await,
+            "{backend:?}: a stored original's bytes were removed"
+        );
+        assert!(!bench.recorded_for_removal(&file.storage_key).await);
+    }
+}
+
+/// AB2: an upload that did not complete, whose row something names (here a reference an earlier
+/// release recorded while the row was in flight), keeps its row — usable, its bytes missing —
+/// and says so in its error; it is never removed silently.
+#[corlith_db::test]
+async fn ab2_an_abandoned_upload_something_names_keeps_its_row(db: Db) {
+    for backend in BACKENDS {
+        let bench = bench(db.clone(), backend).await;
+        let owner = Uuid::now_v7();
+        let (uploading, row, release) = bench.held_upload(owner, 200 + backend as u32).await;
+        bench
+            .env
+            .db
+            .execute(
+                &corlith_db::sea_query::Query::insert()
+                    .into_table("file_references")
+                    .columns(["file_id", "entity_id", "entity_type", "field_name"])
+                    .values_panic([
+                        row.id.into(),
+                        Uuid::now_v7().into(),
+                        "~config".into(),
+                        corlith_media::KEPT.into(),
+                    ])
+                    .to_owned(),
+            )
+            .await
+            .expect("a reference");
+        bench.faulty.fail_put.store(true, Ordering::SeqCst);
+        release.notify_one();
+        let uploaded = uploading.await.expect("joined");
+        let error = uploaded.expect_err("the write failed").to_string();
+        assert!(
+            error.contains("something already names its file") && error.contains("missing"),
+            "{backend:?}: {error}"
+        );
+        let kept = bench.files.get(row.id).await.expect("kept, and usable");
+        assert_eq!(kept.id, row.id);
+        assert_eq!(bench.files.references(row.id).await.expect("read").len(), 1);
+        assert!(!bench.stored(&row.storage_key).await, "{backend:?}");
+    }
 }

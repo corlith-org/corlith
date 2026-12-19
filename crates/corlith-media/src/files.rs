@@ -15,12 +15,13 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::Duration;
 
 use corlith_cache::Clock;
 use corlith_core::{Error, Identifier, Result, msg};
 use corlith_db::sea_query::{Asterisk, Cond, Expr, ExprTrait, Func, Order, Query, SelectStatement};
-use corlith_db::{Db, Timestamp, Tx, in_chunks, insert_ignore, upsert};
+use corlith_db::{Db, Dialect, IN_LIST_MAX, Timestamp, Tx, frag, in_chunks, insert_ignore, upsert};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -299,6 +300,24 @@ pub struct RemovalReport {
     pub erased: Vec<Uuid>,
 }
 
+/// What is outstanding of the hold protocol ([`FileStore::outstanding`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Outstanding {
+    /// Records carrying a writer's hold (live, or lapsed and not yet taken).
+    pub holds: u64,
+    /// Records of stored objects not settled (to remove, or awaiting their last pass).
+    pub removals: u64,
+    /// Uploads whose bytes are not confirmed stored.
+    pub storing: u64,
+}
+
+impl Outstanding {
+    /// Nothing outstanding: an earlier release may be started.
+    pub fn is_clear(&self) -> bool {
+        self.holds == 0 && self.removals == 0 && self.storing == 0
+    }
+}
+
 /// The first wait before a failed removal is tried again; it doubles with each failure.
 pub const REMOVAL_RETRY_FIRST: Duration = Duration::from_secs(30);
 /// The longest wait between two attempts at one removal.
@@ -307,6 +326,50 @@ pub const REMOVAL_RETRY_MOST: Duration = Duration::from_secs(6 * 3600);
 /// every quarter of this while it writes; a writer that stopped leaves bytes the removal job
 /// deletes after this (unless a file's row names them by then).
 pub const HOLD_LEASE: Duration = Duration::from_secs(3600);
+/// How long a removal's claim on an object lasts (thirty-fifth review AB1): no writer may hold
+/// the object meanwhile. Longer than [`REMOVAL_DELETE_TIMEOUT`], so a deletion still running is
+/// never overtaken by a write.
+pub const REMOVAL_CLAIM_LEASE: Duration = Duration::from_secs(300);
+/// The longest one store deletion of the removal job may take; one that takes longer counts as
+/// failed and is retried.
+pub const REMOVAL_DELETE_TIMEOUT: Duration = Duration::from_secs(60);
+/// How long after an object's removal its key is deleted once more, before its record is
+/// settled (thirty-fifth review AB3): two leases, so no writer's lease on the key can still run
+/// and bytes a stalled writer landed late are gone even if that writer then stopped. An erasure
+/// is reported complete only after this last pass.
+pub const FINAL_PASS_AFTER: Duration = Duration::from_secs(2 * HOLD_LEASE.as_secs());
+/// How often a running write looks at the clock to renew its hold (every quarter of
+/// [`HOLD_LEASE`] of the injected clock).
+const RENEWAL_POLL: Duration = Duration::from_secs(1);
+
+/// `at + by` on the database clock's timeline.
+fn after(at: Timestamp, by: Duration) -> Timestamp {
+    Timestamp::saturating(
+        at.as_datetime() + chrono::TimeDelta::from_std(by).unwrap_or(chrono::TimeDelta::MAX),
+    )
+}
+
+/// `at - by`.
+fn before(at: Timestamp, by: Duration) -> Timestamp {
+    Timestamp::saturating(
+        at.as_datetime() - chrono::TimeDelta::from_std(by).unwrap_or(chrono::TimeDelta::MAX),
+    )
+}
+
+/// The database's current time (thirty-fifth review AB7), as one value the statement reads.
+fn database_clock(dialect: Dialect) -> Result<SelectStatement> {
+    let now = match dialect {
+        Dialect::Postgres => frag(dialect, "CURRENT_TIMESTAMP", Vec::<Timestamp>::new())?,
+        Dialect::MySql => frag(dialect, "UTC_TIMESTAMP(6)", Vec::<Timestamp>::new())?,
+        // The fixed-width text form of `Timestamp` (microseconds; SQLite gives milliseconds).
+        Dialect::Sqlite => frag(
+            dialect,
+            "strftime('%Y-%m-%dT%H:%M:%f000Z', 'now')",
+            Vec::<Timestamp>::new(),
+        )?,
+    };
+    Ok(Query::select().expr(now).to_owned())
+}
 
 /// The wait after the `attempts`-th failed attempt at one removal.
 fn removal_backoff(attempts: i32) -> Duration {
@@ -329,12 +392,17 @@ struct RemovalRow {
 
 /// What [`FileStore::claim_removal`] found.
 enum Claim {
-    /// Nothing to do: removed, held, not due, or no longer recorded.
+    /// Nothing to do: settled, held, claimed, not due, or no longer recorded.
     Nothing,
     /// A file's row names the object: its record was dropped, the object kept.
     Kept,
-    /// Held for removal under the claim's token; the record's attempts so far.
-    Claimed { attempts: i32 },
+    /// Claimed for removal under the claim's token: the record's attempts so far, whether this
+    /// is the last pass (the object was removed once already), and when the claim ends.
+    Claimed {
+        attempts: i32,
+        last_pass: bool,
+        until: Timestamp,
+    },
 }
 
 const REMOVAL_COLUMNS: [&str; 7] = [
@@ -385,6 +453,9 @@ fn removal_records(
         "removed_at",
         "holder",
         "held_until",
+        "claimed_by",
+        "claimed_until",
+        "verified_at",
     ]);
     for (backend, key) in objects {
         insert
@@ -399,17 +470,23 @@ fn removal_records(
                 Option::<Timestamp>::None.into(),
                 holder.map(|(token, _)| token).into(),
                 holder.map(|(_, until)| until).into(),
+                Option::<Uuid>::None.into(),
+                Option::<Timestamp>::None.into(),
+                Option::<Timestamp>::None.into(),
             ])
             .map_err(Error::internal)?;
     }
-    insert.on_conflict(upsert(&["backend", "storage_key"], update));
+    if !update.is_empty() {
+        insert.on_conflict(upsert(&["backend", "storage_key"], update));
+    }
     Ok(insert)
 }
 
 /// Record, in `tx`, that `objects` (backend, key) of file `file` are to be removed, from
 /// `due` on, replacing the cause and due time of any earlier record of the same object — but
-/// never its hold (thirty-fourth review AA2): an object still being written is removed only
-/// once its writer is done with it ([`FileStore::give_up_write`]) or its lease is over.
+/// never its hold or a removal's claim (thirty-fourth review AA2; thirty-fifth review AB1): an
+/// object still being written is removed only once its writer is done with it
+/// ([`FileStore::give_up_write`]) or its lease is over.
 async fn request_removal_in(
     tx: &mut Tx,
     file: Uuid,
@@ -434,6 +511,7 @@ async fn request_removal_in(
                 "requested_at",
                 "next_attempt_at",
                 "removed_at",
+                "verified_at",
             ],
         )?)
         .await?;
@@ -441,29 +519,42 @@ async fn request_removal_in(
     Ok(())
 }
 
-/// What a removal may do now: not yet removed, due, and not held by a writer (or a removal)
-/// whose lease still runs.
-fn removal_due(now: Timestamp) -> Cond {
-    Cond::all()
-        .add(Expr::col("removed_at").is_null())
-        .add(Expr::col("next_attempt_at").lte(now))
-        .add(
-            Cond::any()
-                .add(Expr::col("holder").is_null())
-                .add(Expr::col("held_until").lte(now)),
-        )
+/// No writer's hold on the record is live at `now` (none, or its lease is over).
+fn no_live_hold(now: Timestamp) -> Cond {
+    Cond::any()
+        .add(Expr::col("holder").is_null())
+        .add(Expr::col("held_until").lte(now))
 }
 
-/// **The one hold on a stored object** (thirty-fourth review AA1, AA2, AA7): no object — an
-/// upload's original or a rendition — is written, and no recorded object is removed, without
-/// first holding its removal record under a fresh token. The hold is written in a transaction
-/// that sees the file's row (for an original, the one that inserts it); a deletion meanwhile
-/// changes the record's cause and due time but never its hold, so its removal waits for the
-/// holder. A writer confirms its write ([`FileStore::confirm_write`]) only while its file exists
-/// and the hold is still its own, and otherwise gives the object up for removal
-/// ([`FileStore::give_up_write`]); a removal marks an object removed only while it still holds
-/// it. A writer renews its lease while it writes ([`FileStore::held`]); once a lease is over,
-/// the removal job may take the hold, and the writer, finding it gone, gives its object up.
+/// No removal's claim on the record is live at `now`.
+fn no_live_claim(now: Timestamp) -> Cond {
+    Cond::any()
+        .add(Expr::col("claimed_by").is_null())
+        .add(Expr::col("claimed_until").lte(now))
+}
+
+/// **Due** (the state machine in ARCHITECTURE "Holds"): not settled, its next attempt (a first
+/// removal, a retry or the last pass) has come, and neither a writer's hold nor a removal's claim
+/// is live — all on the database's clock (`now`).
+fn removal_due(now: Timestamp) -> Cond {
+    Cond::all()
+        .add(Expr::col("verified_at").is_null())
+        .add(Expr::col("next_attempt_at").lte(now))
+        .add(no_live_hold(now))
+        .add(no_live_claim(now))
+}
+
+/// **The one hold on a stored object** (thirty-fourth review AA1, AA2, AA7; thirty-fifth review
+/// AB1; the state machine in ARCHITECTURE "Holds"): no object — an upload's original or a
+/// rendition — is written without first holding its removal record under a fresh token, and no
+/// recorded object is removed without first claiming it. A hold is taken only where no other
+/// writer's hold and no removal's claim is live, in a transaction that sees the file's row (for
+/// an original, the one that inserts it); a deletion meanwhile changes the record's cause and due
+/// time but never its hold, so its removal waits for the holder. A writer confirms its write
+/// ([`FileStore::confirm_write`]) only while its file exists and the hold is still its own, and
+/// otherwise gives the object up for removal ([`FileStore::give_up_write`]). A writer renews its
+/// lease while it writes ([`FileStore::held`]); once a lease is over, the removal job may claim
+/// the object, and the writer, finding its hold gone, gives its object up.
 #[derive(Debug, Clone)]
 pub(crate) struct Hold {
     pub file_id: Uuid,
@@ -483,6 +574,14 @@ pub(crate) enum Written {
     HoldLost,
 }
 
+/// Whether a hold was taken ([`FileStore::hold_write`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Take {
+    Taken,
+    /// Another writer's hold or a removal's claim on the object is live: wait for it.
+    Busy,
+}
+
 impl Hold {
     pub(crate) fn new(file_id: Uuid, backend: &str, storage_key: &StorageKey) -> Self {
         Self {
@@ -499,39 +598,62 @@ impl Hold {
             .add(Expr::col("storage_key").eq(self.storage_key.as_str()))
     }
 
-    /// Hold the object in `tx` until `until`, whatever recorded it before. The caller has
-    /// seen the file's row in `tx`.
-    async fn take_in(&self, tx: &mut Tx, now: Timestamp, until: Timestamp) -> Result<()> {
+    /// Hold the object in `tx` until `until` (`now` and `until` on the database's clock), from
+    /// **no record**, **due** or **removed** only: never over another writer's live hold or a
+    /// removal's live claim (thirty-fifth review AB1). The caller has seen the file's row in `tx`.
+    async fn take_in(&self, tx: &mut Tx, now: Timestamp, until: Timestamp) -> Result<Take> {
         let object = (self.backend.clone(), self.storage_key.clone());
-        tx.execute(&removal_records(
+        let mut insert = removal_records(
             self.file_id,
             RemovalCause::Collect,
             &[&object],
             now,
             until,
             Some((self.token, until)),
-            &[
-                "file_id",
-                "cause",
-                "attempts",
-                "requested_at",
-                "next_attempt_at",
-                "removed_at",
-                "holder",
-                "held_until",
-            ],
-        )?)
-        .await?;
-        Ok(())
+            &[],
+        )?;
+        insert.on_conflict(insert_ignore(&["backend", "storage_key"]));
+        tx.execute(&insert).await?;
+        // The affected-row count of an ignored insert differs between backends: whose hold the
+        // record carries says whether it was this one's.
+        let holder: Option<(Option<Uuid>,)> = tx
+            .fetch_optional(
+                &Query::select()
+                    .column("holder")
+                    .from("file_removals")
+                    .cond_where(self.of_object())
+                    .lock_exclusive()
+                    .to_owned(),
+            )
+            .await?;
+        if holder == Some((Some(self.token),)) {
+            return Ok(Take::Taken);
+        }
+        let taken = tx
+            .execute(
+                &Query::update()
+                    .table("file_removals")
+                    .values([
+                        ("file_id", Expr::val(self.file_id)),
+                        ("cause", Expr::val(RemovalCause::Collect.as_str())),
+                        ("attempts", Expr::val(0_i32)),
+                        ("requested_at", Expr::val(now)),
+                        ("next_attempt_at", Expr::val(until)),
+                        ("removed_at", Expr::val(Option::<Timestamp>::None)),
+                        ("verified_at", Expr::val(Option::<Timestamp>::None)),
+                        ("holder", Expr::val(self.token)),
+                        ("held_until", Expr::val(until)),
+                        ("claimed_by", Expr::val(Option::<Uuid>::None)),
+                        ("claimed_until", Expr::val(Option::<Timestamp>::None)),
+                    ])
+                    .cond_where(self.of_object())
+                    .cond_where(no_live_hold(now))
+                    .cond_where(no_live_claim(now))
+                    .to_owned(),
+            )
+            .await?;
+        Ok(if taken == 1 { Take::Taken } else { Take::Busy })
     }
-}
-
-/// The end of a lease taken or renewed at `now`.
-fn lease_end(now: Timestamp) -> Timestamp {
-    Timestamp::saturating(
-        now.as_datetime()
-            + chrono::TimeDelta::from_std(HOLD_LEASE).unwrap_or(chrono::TimeDelta::MAX),
-    )
 }
 
 /// One page of file records, newest first, and how many there are in all.
@@ -560,6 +682,16 @@ enum Guard {
     Unreferenced { before: Timestamp },
     /// Only while it is temporary, unreferenced and unchanged since `before`.
     Garbage { before: Timestamp },
+    /// Only while nothing names it at all (an upload that did not complete: thirty-fifth review
+    /// AB2).
+    Abandoned,
+}
+
+/// **The one predicate of a usable file** (thirty-fifth review AB2): its bytes are stored. An
+/// upload's row carries `storing_since` from its insert until its write is confirmed; until
+/// then no reader lists, finds, deduplicates to, claims or records it as named.
+fn usable() -> corlith_db::sea_query::SimpleExpr {
+    Expr::col("storing_since").is_null()
 }
 
 /// **The one rule of what is in use:** a file is unused while no row of `file_references`
@@ -625,6 +757,30 @@ pub const KEEPS_ONLY: [&str; 4] = [REVISION, CITED, DRAFT, UNDECIDED];
 /// derived from its whole name (thirty-second review Y6).
 const ROW_KINDS: [&str; 2] = ["working_copy", "redirect"];
 
+/// How a save decides the names it records ([`FileStore::record_entity_in`]).
+pub struct Decision<'a> {
+    /// Whether the save's values could be read in full (no more candidates than
+    /// [`crate::hooks::MAX_PINNING_CANDIDATES`]): only then does it decide a name.
+    pub decides: bool,
+    /// The account of the save's writer, recorded with a name it introduces undecided; the nil
+    /// id when no account writes (such a name then stays undecided).
+    pub introducer: Uuid,
+    /// Whether an account may attach a file owned by the given owner: `None` asks for the save's
+    /// writer, `Some(account)` for that account as it is now (the introducer of an undecided
+    /// name, whose rights the kernel read before the save recorded). `None` when that account
+    /// cannot be judged (it does not exist any more).
+    pub may_attach: &'a (dyn Fn(Option<Uuid>, Option<Uuid>) -> Option<bool> + Send + Sync),
+}
+
+impl std::fmt::Debug for Decision<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Decision")
+            .field("decides", &self.decides)
+            .field("introducer", &self.introducer)
+            .finish_non_exhaustive()
+    }
+}
+
 /// Every file one entity names now, for [`FileStore::record_entity_in`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct EntityFiles {
@@ -670,92 +826,239 @@ fn of_holder(holder_type: &str, holder: Uuid) -> Cond {
         .add(Expr::col("entity_id").eq(holder))
 }
 
-/// Replace what `(holder_type, holder)` was recorded to name with `rows` (file, marker or
-/// field), in `tx`. Files of `rows` that exist become permanent; files that lost their last
-/// reference become temporary.
+/// What one holder is recorded to name: (file, marker or field) → who introduced the name (an
+/// [`UNDECIDED`] name only: thirty-fifth review AB5; `None` for every other row).
+pub(crate) type Rows = BTreeMap<(Uuid, String), Option<Uuid>>;
+
+/// `rows` (file, marker or field), none of them undecided by someone.
+fn plain_rows(rows: impl IntoIterator<Item = (Uuid, String)>) -> Rows {
+    rows.into_iter().map(|row| (row, None)).collect()
+}
+
+/// How a recording locks a file's row (thirty-fifth review AB4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Lock {
+    /// The row must exist until the reference is added (a file already permanent).
+    Shared,
+    /// The recording may change the row's status (a temporary file it names, a file it
+    /// releases).
+    Exclusive,
+}
+
+/// Replace what `(holder_type, holder)` was recorded to name with `rows`, in `tx`. Files of
+/// `rows` that exist become permanent; files that lost their last reference become temporary.
 async fn record_in(
     tx: &mut Tx,
     holder_type: &str,
     holder: Uuid,
-    rows: &BTreeSet<(Uuid, String)>,
+    rows: &Rows,
     now: Timestamp,
 ) -> Result<()> {
-    let previous: Vec<(Uuid,)> = tx
-        .fetch_all(
-            &Query::select()
-                .column("file_id")
-                .from("file_references")
-                .cond_where(of_holder(holder_type, holder))
-                .to_owned(),
-        )
-        .await?;
-    tx.execute(
-        &Query::delete()
-            .from_table("file_references")
-            .cond_where(of_holder(holder_type, holder))
-            .to_owned(),
-    )
-    .await?;
-    let existing = add_in(tx, holder_type, holder, rows, now).await?;
-    release_in(
-        tx,
-        previous
-            .into_iter()
-            .map(|(id,)| id)
-            .filter(|id| !existing.contains(id))
-            .collect(),
-        now,
-    )
-    .await
+    write_rows(tx, &[HolderWrite::replace(holder_type, holder, rows)], now).await
 }
 
-/// Add `rows` (file, marker or field) for `holder` in `tx` (rows already there stay); the
-/// files that exist become permanent. Returns the files that exist.
+/// Add `rows` for `holder` in `tx` (rows already there stay); the files that exist become
+/// permanent.
 async fn add_in(
     tx: &mut Tx,
     holder_type: &str,
     holder: Uuid,
-    rows: &BTreeSet<(Uuid, String)>,
+    rows: &Rows,
     now: Timestamp,
-) -> Result<BTreeSet<Uuid>> {
-    let wanted: BTreeSet<Uuid> = rows.iter().map(|(file, _)| *file).collect();
-    if wanted.is_empty() {
-        return Ok(BTreeSet::new());
-    }
-    let wanted: Vec<Uuid> = wanted.into_iter().collect();
-    let existing = lock_named_in(tx, &wanted).await?;
-    let rows: Vec<&(Uuid, String)> = rows
-        .iter()
-        .filter(|(file, _)| existing.contains(file))
-        .collect();
-    if rows.is_empty() {
-        return Ok(existing);
-    }
-    for chunk in in_chunks(&rows) {
-        let mut insert = Query::insert();
-        insert.into_table("file_references").columns([
-            "file_id",
-            "entity_id",
-            "entity_type",
-            "field_name",
-        ]);
-        for (file, field) in chunk {
-            insert
-                .values([
-                    (*file).into(),
-                    holder.into(),
-                    holder_type.into(),
-                    field.as_str().into(),
-                ])
-                .map_err(Error::internal)?;
+) -> Result<()> {
+    write_rows(tx, &[HolderWrite::add(holder_type, holder, rows)], now).await
+}
+
+/// One holder's part of a recording ([`write_rows`]).
+struct HolderWrite<'a> {
+    holder_type: &'a str,
+    holder: Uuid,
+    rows: &'a Rows,
+    /// Exactly `rows` (rows no longer wanted go), or `rows` added to what is there.
+    replace: bool,
+}
+
+impl<'a> HolderWrite<'a> {
+    fn replace(holder_type: &'a str, holder: Uuid, rows: &'a Rows) -> Self {
+        Self {
+            holder_type,
+            holder,
+            rows,
+            replace: true,
         }
-        insert.on_conflict(insert_ignore(&["file_id", "entity_id", "field_name"]));
-        tx.execute(&insert).await?;
+    }
+
+    fn add(holder_type: &'a str, holder: Uuid, rows: &'a Rows) -> Self {
+        Self {
+            holder_type,
+            holder,
+            rows,
+            replace: false,
+        }
+    }
+}
+
+/// One holder's changes, worked out before anything is locked.
+struct Changes<'a> {
+    write: &'a HolderWrite<'a>,
+    added: Vec<(&'a (Uuid, String), &'a Option<Uuid>)>,
+    gone: Vec<(Uuid, String)>,
+}
+
+/// **The one recording of what holders name** (thirty-third review Z5; thirty-fourth review
+/// AA5; thirty-fifth review AB4), for every holder one write records (an entity and the
+/// revision it wrote). Only what changes is written: rows no longer wanted go (with
+/// `replace`), new rows are added, and rows already recorded are left as they are — so a long
+/// text saved again unchanged locks and writes nothing for the files it already named. The rows
+/// the write changes or depends on are locked first, **in one pass, in file id order, for every
+/// holder at once**: a file newly named that is temporary (it becomes permanent) and a file
+/// released (it may become temporary) exclusively, a file newly named that is already permanent
+/// shared (it must exist until its reference is added). The lock reads the status again: a file
+/// released to temporary between the unlocked read and the lock is then locked exclusively too
+/// (a rare second lock, which can lose a deadlock to another write doing the same; retried
+/// writes run again) and made permanent.
+async fn write_rows(tx: &mut Tx, writes: &[HolderWrite<'_>], now: Timestamp) -> Result<()> {
+    #[cfg(feature = "testing")]
+    for write in writes {
+        testing::recording(write.holder_type);
+    }
+    let mut changes = Vec::with_capacity(writes.len());
+    for write in writes {
+        let previous: Rows = tx
+            .fetch_all::<(Uuid, String, Option<Uuid>)>(
+                &Query::select()
+                    .columns(["file_id", "field_name", "introduced_by"])
+                    .from("file_references")
+                    .cond_where(of_holder(write.holder_type, write.holder))
+                    .to_owned(),
+            )
+            .await?
+            .into_iter()
+            .map(|(file, marker, by)| ((file, marker), by))
+            .collect();
+        let added = write
+            .rows
+            .iter()
+            .filter(|(row, by)| previous.get(*row) != Some(*by))
+            .collect();
+        let gone = if write.replace {
+            previous
+                .into_iter()
+                .filter(|(row, by)| write.rows.get(row) != Some(by))
+                .map(|(row, _)| row)
+                .collect()
+        } else {
+            Vec::new()
+        };
+        changes.push(Changes { write, added, gone });
+    }
+    let named: BTreeSet<Uuid> = writes
+        .iter()
+        .flat_map(|write| write.rows.keys().map(|(file, _)| *file))
+        .collect();
+    let released: BTreeSet<Uuid> = changes
+        .iter()
+        .flat_map(|change| change.gone.iter().map(|(file, _)| *file))
+        .filter(|file| !named.contains(file))
+        .collect();
+    let newly: Vec<Uuid> = changes
+        .iter()
+        .flat_map(|change| change.added.iter().map(|((file, _), _)| *file))
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let read_temporary = temporary_among(tx, &newly).await?;
+    let mut locks: BTreeMap<Uuid, Lock> = newly
+        .iter()
+        .map(|file| {
+            let lock = if read_temporary.contains(file) {
+                Lock::Exclusive
+            } else {
+                Lock::Shared
+            };
+            (*file, lock)
+        })
+        .collect();
+    locks.extend(released.iter().map(|file| (*file, Lock::Exclusive)));
+    let locked = lock_files_in(tx, &locks).await?;
+    // Released between the read and the lock: locked exclusively now, to be made permanent.
+    let turned: BTreeMap<Uuid, Lock> = locked
+        .iter()
+        .filter(|(file, status)| {
+            **status == FileStatus::Temporary && locks.get(*file) == Some(&Lock::Shared)
+        })
+        .map(|(file, _)| (*file, Lock::Exclusive))
+        .collect();
+    if !turned.is_empty() {
+        lock_files_in(tx, &turned).await?;
+    }
+    #[cfg(feature = "testing")]
+    testing::after_files_locked().await;
+    for change in &changes {
+        let write = change.write;
+        // Pairs bind two values each.
+        for chunk in change.gone.chunks(IN_LIST_MAX / 2) {
+            let mut pairs = Cond::any();
+            for (file, marker) in chunk {
+                pairs = pairs.add(
+                    Cond::all()
+                        .add(Expr::col("file_id").eq(*file))
+                        .add(Expr::col("field_name").eq(marker.as_str())),
+                );
+            }
+            tx.execute(
+                &Query::delete()
+                    .from_table("file_references")
+                    .cond_where(of_holder(write.holder_type, write.holder))
+                    .cond_where(pairs)
+                    .to_owned(),
+            )
+            .await?;
+        }
+        let inserted: Vec<&(&(Uuid, String), &Option<Uuid>)> = change
+            .added
+            .iter()
+            .filter(|((file, _), _)| locked.contains_key(file))
+            .collect();
+        for chunk in in_chunks(&inserted) {
+            let mut insert = Query::insert();
+            insert.into_table("file_references").columns([
+                "file_id",
+                "entity_id",
+                "entity_type",
+                "field_name",
+                "introduced_by",
+            ]);
+            for ((file, field), by) in chunk {
+                insert
+                    .values([
+                        (*file).into(),
+                        write.holder.into(),
+                        write.holder_type.into(),
+                        field.as_str().into(),
+                        (**by).into(),
+                    ])
+                    .map_err(Error::internal)?;
+            }
+            insert.on_conflict(upsert(
+                &["file_id", "entity_id", "field_name"],
+                &["entity_type", "introduced_by"],
+            ));
+            tx.execute(&insert).await?;
+        }
     }
     #[cfg(feature = "testing")]
     testing::after_references_added().await;
-    let existing_ids: Vec<Uuid> = existing.iter().copied().collect();
-    for chunk in in_chunks(&existing_ids) {
+    // Only rows locked exclusively, read temporary, are made permanent.
+    let promoted: Vec<Uuid> = newly
+        .iter()
+        .copied()
+        .filter(|file| {
+            locked.get(file) == Some(&FileStatus::Temporary)
+                && (read_temporary.contains(file) || turned.contains_key(file))
+        })
+        .collect();
+    for chunk in in_chunks(&promoted) {
         tx.execute(
             &Query::update()
                 .table("files")
@@ -769,7 +1072,31 @@ async fn add_in(
         )
         .await?;
     }
-    Ok(existing)
+    let released: Vec<Uuid> = released
+        .into_iter()
+        .filter(|file| locked.contains_key(file))
+        .collect();
+    make_temporary_in(tx, &released, now).await
+}
+
+/// The usable files among `files` read as temporary, unlocked.
+async fn temporary_among(tx: &mut Tx, files: &[Uuid]) -> Result<BTreeSet<Uuid>> {
+    let mut temporary = BTreeSet::new();
+    for chunk in in_chunks(files) {
+        let rows: Vec<(Uuid,)> = tx
+            .fetch_all(
+                &Query::select()
+                    .column("id")
+                    .from("files")
+                    .and_where(Expr::col("id").is_in(chunk.iter().copied()))
+                    .and_where(Expr::col("status").eq(FileStatus::Temporary.as_str()))
+                    .and_where(usable())
+                    .to_owned(),
+            )
+            .await?;
+        temporary.extend(rows.into_iter().map(|(id,)| id));
+    }
+    Ok(temporary)
 }
 
 /// Make `released` files that nothing names any more temporary (their grace period starts
@@ -778,8 +1105,17 @@ async fn add_in(
 /// that waited for a save naming the file would otherwise still see it unnamed and make a
 /// named file temporary.
 async fn release_in(tx: &mut Tx, released: Vec<Uuid>, now: Timestamp) -> Result<()> {
-    lock_files_in(tx, &released).await?;
-    for chunk in in_chunks(&released) {
+    let locks: BTreeMap<Uuid, Lock> = released
+        .into_iter()
+        .map(|file| (file, Lock::Exclusive))
+        .collect();
+    let existing: Vec<Uuid> = lock_files_in(tx, &locks).await?.into_keys().collect();
+    make_temporary_in(tx, &existing, now).await
+}
+
+/// Make `files` (locked) that nothing names temporary, in `tx`.
+async fn make_temporary_in(tx: &mut Tx, files: &[Uuid], now: Timestamp) -> Result<()> {
+    for chunk in in_chunks(files) {
         tx.execute(
             &Query::update()
                 .table("files")
@@ -796,39 +1132,38 @@ async fn release_in(tx: &mut Tx, released: Vec<Uuid>, now: Timestamp) -> Result<
     Ok(())
 }
 
-/// Which of `files` exist, read in `tx` with every row locked, in id order (thirty-third review
-/// Z5; thirty-fourth review AA5). Each row this write may update to permanent is locked before
-/// the reference that names it is added: without it two saves naming the same new file each
-/// took the foreign key's shared lock on its row (the reference) and then each waited for the
-/// other to update it, a deadlock on MySQL and MariaDB. Every row is locked, not only those
-/// read as temporary: a file released to temporary between an unlocked read and the lock would
-/// otherwise be updated without having been locked first.
-async fn lock_named_in(tx: &mut Tx, files: &[Uuid]) -> Result<BTreeSet<Uuid>> {
-    let existing = lock_files_in(tx, files).await?;
-    #[cfg(feature = "testing")]
-    testing::after_files_locked().await;
-    Ok(existing)
-}
-
-/// Lock the rows of `files` in `tx`, in id order: the ones that exist.
-async fn lock_files_in(tx: &mut Tx, files: &[Uuid]) -> Result<BTreeSet<Uuid>> {
-    let mut sorted = files.to_vec();
-    sorted.sort_unstable();
-    sorted.dedup();
-    let mut existing = BTreeSet::new();
-    for chunk in in_chunks(&sorted) {
-        let rows: Vec<(Uuid,)> = tx
-            .fetch_all(
-                &Query::select()
-                    .column("id")
-                    .from("files")
-                    .and_where(Expr::col("id").is_in(chunk.iter().copied()))
-                    .order_by("id", Order::Asc)
-                    .lock_exclusive()
-                    .to_owned(),
-            )
-            .await?;
-        existing.extend(rows.into_iter().map(|(id,)| id));
+/// Lock the rows of `files` in `tx`, each as asked, in one pass in id order (one global order,
+/// whatever the modes: thirty-fifth review AB4): the usable ones that exist, with their status
+/// as read under the lock.
+async fn lock_files_in(
+    tx: &mut Tx,
+    files: &BTreeMap<Uuid, Lock>,
+) -> Result<BTreeMap<Uuid, FileStatus>> {
+    let ordered: Vec<(Uuid, Lock)> = files.iter().map(|(id, lock)| (*id, *lock)).collect();
+    let mut existing = BTreeMap::new();
+    let mut start = 0;
+    while let Some((_, lock)) = ordered.get(start) {
+        let run = ordered[start..]
+            .iter()
+            .take(IN_LIST_MAX)
+            .take_while(|(_, next)| next == lock)
+            .count();
+        let ids = ordered[start..start + run].iter().map(|(id, _)| *id);
+        let mut select = Query::select();
+        select
+            .columns(["id", "status"])
+            .from("files")
+            .and_where(Expr::col("id").is_in(ids))
+            .and_where(usable())
+            .order_by("id", Order::Asc);
+        match lock {
+            Lock::Shared => select.lock_shared(),
+            Lock::Exclusive => select.lock_exclusive(),
+        };
+        for (id, status) in tx.fetch_all::<(Uuid, String)>(&select).await? {
+            existing.insert(id, FileStatus::parse(&status)?);
+        }
+        start += run;
     }
     Ok(existing)
 }
@@ -881,6 +1216,21 @@ pub mod testing {
     pub(crate) async fn after_files_locked() {
         pause(&AFTER_LOCKED).await;
         pause(&LOCKED_RELEASE).await;
+    }
+
+    static RECORDINGS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+    /// How many recordings of what a holder other than a revision names have run in this
+    /// process: one per write transaction of an entity save, so a save run again after a lock
+    /// conflict counts twice (thirty-fifth review: a lock test that the retry cannot rescue).
+    pub fn recordings() -> u64 {
+        RECORDINGS.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    pub(crate) fn recording(holder_type: &str) {
+        if holder_type != super::REVISION_HOLDER {
+            RECORDINGS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
     }
 
     async fn pause(point: &Mutex<Option<Hold>>) {
@@ -952,12 +1302,23 @@ fn user_scope(owner: Uuid) -> String {
 pub struct FileStore {
     db: Db,
     clock: Arc<dyn Clock>,
+    /// Microseconds added to the database's clock: zero but in tests
+    /// ([`advance_database_clock`](Self::advance_database_clock)).
+    skew: Arc<AtomicI64>,
+    /// Whether running writes renew their holds: always but in tests
+    /// ([`stall_writers`](Self::stall_writers)).
+    renewing: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl FileStore {
     /// A store on `db`, whose schema ([`SCHEMA`](crate::SCHEMA)) must be applied.
     pub fn new(db: Db, clock: Arc<dyn Clock>) -> Self {
-        Self { db, clock }
+        Self {
+            db,
+            clock,
+            skew: Arc::new(AtomicI64::new(0)),
+            renewing: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+        }
     }
 
     pub fn db(&self) -> &Db {
@@ -966,6 +1327,47 @@ impl FileStore {
 
     pub(crate) fn now(&self) -> Timestamp {
         Timestamp::saturating(self.clock.now())
+    }
+
+    /// **The one clock of holds, claims and removals** (thirty-fifth review AB7): the database's,
+    /// read in `tx`, never an instance's own, so an instance whose clock is off neither takes a
+    /// live hold nor keeps a lapsed one.
+    async fn database_now_in(&self, tx: &mut Tx) -> Result<Timestamp> {
+        let (now,): (Timestamp,) = tx.fetch_one(&database_clock(tx.dialect())?).await?;
+        Ok(self.skewed(now))
+    }
+
+    /// [`database_now_in`](Self::database_now_in) outside a transaction.
+    async fn database_now(&self) -> Result<Timestamp> {
+        let (now,): (Timestamp,) = self
+            .db
+            .fetch_one(&database_clock(self.db.dialect())?)
+            .await?;
+        Ok(self.skewed(now))
+    }
+
+    fn skewed(&self, now: Timestamp) -> Timestamp {
+        match self.skew.load(Ordering::SeqCst) {
+            0 => now,
+            micros => {
+                Timestamp::saturating(now.as_datetime() + chrono::TimeDelta::microseconds(micros))
+            }
+        }
+    }
+
+    /// Stop (or let go on) the renewals of this store's running writes, as if their process were
+    /// paused: a test of a writer that stalls past its lease (`testing` feature only).
+    #[cfg(feature = "testing")]
+    pub fn stall_writers(&self, stalled: bool) {
+        self.renewing.store(!stalled, Ordering::SeqCst);
+    }
+
+    /// Move the clock holds and removals are measured on forward by `by`, for this store and its
+    /// clones: the database's clock cannot be moved by a test (`testing` feature only).
+    #[cfg(feature = "testing")]
+    pub fn advance_database_clock(&self, by: Duration) {
+        let micros = i64::try_from(by.as_micros()).unwrap_or(i64::MAX);
+        self.skew.fetch_add(micros, Ordering::SeqCst);
     }
 
     pub(crate) fn clock(&self) -> &Arc<dyn Clock> {
@@ -990,6 +1392,7 @@ impl FileStore {
                             .columns(COLUMNS)
                             .from("files")
                             .and_where(Expr::col("id").is_in(chunk.iter().copied()))
+                            .and_where(usable())
                             .to_owned(),
                     )
                     .await?,
@@ -1016,6 +1419,7 @@ impl FileStore {
             .and_where(Expr::col("sha256").eq(sha256))
             .and_where(Expr::col("owner_id").eq(owner))
             .and_where(Expr::col("visibility").eq(visibility.as_str()))
+            .and_where(usable())
             .limit(1);
         self.db
             .fetch_optional::<FileRow>(&select)
@@ -1040,6 +1444,7 @@ impl FileStore {
                     .from("files")
                     .and_where(Expr::col("sha256").eq(sha256))
                     .and_where(Expr::col("id").ne(except))
+                    .and_where(usable())
                     .order_by("created_at", Order::Asc)
                     .order_by("id", Order::Asc)
                     .limit(limit)
@@ -1123,7 +1528,8 @@ impl FileStore {
 
     /// Insert `record`, refusing it (nothing written) if it would exceed `quotas`, and, in
     /// the same transaction, take `hold` on its original before its bytes are written
-    /// (thirty-fourth review AA1).
+    /// (thirty-fourth review AA1). The row is not usable until the write is confirmed
+    /// ([`confirm_write`](Self::confirm_write); thirty-fifth review AB2).
     pub(crate) async fn insert(
         &self,
         record: &FileRecord,
@@ -1131,8 +1537,11 @@ impl FileStore {
         quotas: &Quotas,
     ) -> Result<()> {
         let mut tx = self.db.begin_write().await?;
-        let now = self.now();
-        hold.take_in(&mut tx, now, lease_end(now)).await?;
+        let now = self.database_now_in(&mut tx).await?;
+        // A fresh id names a fresh key: nothing else can hold it.
+        if hold.take_in(&mut tx, now, after(now, HOLD_LEASE)).await? == Take::Busy {
+            return Err(Error::conflict("the new file's storage key is held"));
+        }
         let locked = Self::lock_quota(&mut tx, record.owner_id).await?;
         for (scope, usage) in &locked {
             let (max_bytes, max_files) = if scope == SITE {
@@ -1165,7 +1574,7 @@ impl FileStore {
         tx.execute(
             &Query::insert()
                 .into_table("files")
-                .columns(COLUMNS)
+                .columns(COLUMNS.into_iter().chain(["storing_since"]))
                 .values([
                     record.id.into(),
                     record.backend.clone().into(),
@@ -1187,6 +1596,7 @@ impl FileStore {
                         .into(),
                     record.created_at.into(),
                     record.updated_at.into(),
+                    record.created_at.into(),
                 ])
                 .map_err(Error::internal)?
                 .to_owned(),
@@ -1258,11 +1668,15 @@ impl FileStore {
             .columns(COLUMNS)
             .from("files")
             .order_by("created_at", Order::Desc)
+            .and_where(usable())
             .order_by("id", Order::Desc)
             .limit(limit)
             .offset(offset);
         let mut count = Query::select();
-        count.expr(Func::count(Expr::col(Asterisk))).from("files");
+        count
+            .expr(Func::count(Expr::col(Asterisk)))
+            .from("files")
+            .and_where(usable());
         if let Some(owner) = owner {
             select.and_where(Expr::col("owner_id").eq(owner));
             count.and_where(Expr::col("owner_id").eq(owner));
@@ -1360,6 +1774,9 @@ impl FileStore {
                     .and_where(Expr::col("updated_at").lt(before))
                     .and_where(unused());
             }
+            Guard::Abandoned => {
+                delete.and_where(unused());
+            }
         }
         if tx.execute(&delete).await? == 0 {
             return Ok(None);
@@ -1377,7 +1794,7 @@ impl FileStore {
         ))
         .chain(derivatives)
         .collect();
-        let now = self.now();
+        let now = self.database_now_in(&mut tx).await?;
         request_removal_in(&mut tx, id, cause, &objects, now, now).await?;
         tx.commit().await?;
         let pending = self.remove_objects_of(id, storages).await?;
@@ -1398,7 +1815,7 @@ impl FileStore {
                     .columns(REMOVAL_COLUMNS)
                     .from("file_removals")
                     .and_where(Expr::col("file_id").eq(id))
-                    .cond_where(removal_due(self.now()))
+                    .cond_where(removal_due(self.database_now().await?))
                     .to_owned(),
             )
             .await?;
@@ -1427,7 +1844,7 @@ impl FileStore {
                 &Query::select()
                     .columns(REMOVAL_COLUMNS)
                     .from("file_removals")
-                    .cond_where(removal_due(self.now()))
+                    .cond_where(removal_due(self.database_now().await?))
                     .order_by("next_attempt_at", Order::Asc)
                     .limit(batch)
                     .to_owned(),
@@ -1445,10 +1862,12 @@ impl FileStore {
         Ok(report)
     }
 
-    /// One attempt at removing one recorded object, under a hold of its own (thirty-fourth
-    /// review AA7): `Some(true)` once it is confirmed gone (or a file's row turned out to name
-    /// it, which keeps it), `Some(false)` if the store failed, `None` if someone else holds it
-    /// or it is no longer due.
+    /// One attempt at removing one recorded object, under a claim of its own (thirty-fourth
+    /// review AA7; thirty-fifth review AB1, AB3): `Some(true)` once it is confirmed gone (or a
+    /// file's row turned out to name it, which keeps it), `Some(false)` if the store failed or
+    /// did not answer within [`REMOVAL_DELETE_TIMEOUT`], `None` if it is not due or someone else
+    /// holds or claims it. A first removal leaves the record **removed**, its last pass due
+    /// [`FINAL_PASS_AFTER`] later; the last pass settles it.
     async fn attempt_removal(
         &self,
         row: &RemovalRow,
@@ -1460,39 +1879,69 @@ impl FileStore {
             storage_key: row.storage_key.clone(),
             token: Uuid::now_v7(),
         };
-        let attempts = match self
+        let (attempts, last_pass, until) = match self
             .db
             .retry_transient(|| self.claim_removal(&hold))
             .await?
         {
             Claim::Nothing => return Ok(None),
             Claim::Kept => return Ok(Some(true)),
-            Claim::Claimed { attempts } => attempts,
+            Claim::Claimed {
+                attempts,
+                last_pass,
+                until,
+            } => (attempts, last_pass, until),
         };
         let removed = match (
             storages.get(&row.backend),
             StorageKey::parse(&row.storage_key),
         ) {
-            (Ok(storage), Ok(key)) => storage.delete(&key).await,
+            (Ok(storage), Ok(key)) => {
+                match tokio::time::timeout(REMOVAL_DELETE_TIMEOUT, storage.delete(&key)).await {
+                    Ok(deleted) => deleted,
+                    Err(_) => Err(Error::storage(
+                        "the store did not confirm the deletion in time",
+                    )),
+                }
+            }
             (Err(error), _) | (_, Err(error)) => Err(error),
         };
-        let now = self.now();
-        // Only while the hold is still this removal's: a writer that gave the object up
-        // meanwhile (its bytes may have landed after the deletion) has made it due again.
-        let mut release = Query::update();
-        release
-            .table("file_removals")
-            .values([
-                ("holder", Expr::val(Option::<Uuid>::None)),
-                ("held_until", Expr::val(Option::<Timestamp>::None)),
-            ])
-            .cond_where(hold.of_object())
-            .and_where(Expr::col("holder").eq(hold.token));
+        let now = self.database_now().await?;
+        // Every release is only while the claim is still this removal's (a claim that ran out
+        // may have been taken over meanwhile).
+        let release = || {
+            let mut release = Query::update();
+            release
+                .table("file_removals")
+                .values([
+                    ("claimed_by", Expr::val(Option::<Uuid>::None)),
+                    ("claimed_until", Expr::val(Option::<Timestamp>::None)),
+                ])
+                .cond_where(hold.of_object())
+                .and_where(Expr::col("claimed_by").eq(hold.token));
+            release
+        };
         match removed {
             Ok(()) => {
-                self.db
-                    .execute(release.value("removed_at", Expr::val(now)))
-                    .await?;
+                // Unless a writer gave the object up while it was claimed (its bytes may have
+                // landed after the deletion: it marked the record `next_attempt_at` =
+                // `claimed_until`), the object is gone.
+                let mut gone = release();
+                gone.and_where(Expr::col("next_attempt_at").lt(until))
+                    .value("attempts", Expr::val(0_i32));
+                if last_pass {
+                    gone.value("verified_at", Expr::val(now));
+                } else {
+                    gone.values([
+                        ("removed_at", Expr::val(now)),
+                        ("next_attempt_at", Expr::val(after(now, FINAL_PASS_AFTER))),
+                    ]);
+                }
+                if self.db.execute(&gone).await? == 0 {
+                    self.db
+                        .execute(release().value("next_attempt_at", Expr::val(now)))
+                        .await?;
+                }
                 Ok(Some(true))
             }
             Err(error) => {
@@ -1506,36 +1955,28 @@ impl FileStore {
                     "a stored object of a deleted file could not be removed yet"
                 );
                 self.db
-                    .execute(
-                        release.values([
-                            ("attempts", Expr::val(attempts)),
-                            (
-                                "next_attempt_at",
-                                Expr::val(Timestamp::saturating(
-                                    now.as_datetime()
-                                        + chrono::TimeDelta::from_std(wait)
-                                            .unwrap_or(chrono::TimeDelta::MAX),
-                                )),
-                            ),
-                        ]),
-                    )
+                    .execute(release().values([
+                        ("attempts", Expr::val(attempts)),
+                        ("next_attempt_at", Expr::val(after(now, wait))),
+                    ]))
                     .await?;
                 Ok(Some(false))
             }
         }
     }
 
-    /// Hold `hold`'s object for its removal if it is due and no writer holds it (a writer's
-    /// lease that is over is taken), in one transaction that locks the record; a record of an
-    /// object a file's row names (an original, a recorded rendition) is dropped instead, and
-    /// the object kept.
+    /// **Due → claimed** (the state machine in ARCHITECTURE "Holds"): claim `hold`'s object for
+    /// its removal if it is due — no live hold, no live claim (a lapsed writer's hold is cleared)
+    /// — in one transaction that locks the record, for [`REMOVAL_CLAIM_LEASE`]: no writer may
+    /// take it meanwhile (thirty-fifth review AB1). A record of an object a file's row names (an
+    /// original, a recorded rendition) is dropped instead, and the object kept.
     async fn claim_removal(&self, hold: &Hold) -> Result<Claim> {
-        let now = self.now();
         let mut tx = self.db.begin_write().await?;
-        let Some((attempts,)) = tx
-            .fetch_optional::<(i32,)>(
+        let now = self.database_now_in(&mut tx).await?;
+        let Some((attempts, removed_at)) = tx
+            .fetch_optional::<(i32, Option<Timestamp>)>(
                 &Query::select()
-                    .column("attempts")
+                    .columns(["attempts", "removed_at"])
                     .from("file_removals")
                     .cond_where(hold.of_object())
                     .cond_where(removal_due(now))
@@ -1571,39 +2012,45 @@ impl FileStore {
             tx.commit().await?;
             return Ok(Claim::Kept);
         }
+        let until = after(now, REMOVAL_CLAIM_LEASE);
         tx.execute(
             &Query::update()
                 .table("file_removals")
-                // No lease: deletions are idempotent, so another run (after a restart, say) may
-                // take the object over at once; the token only makes sure no run marks it
-                // removed after a writer gave it up again.
                 .values([
-                    ("holder", Expr::val(hold.token)),
-                    ("held_until", Expr::val(now)),
+                    ("claimed_by", Expr::val(hold.token)),
+                    ("claimed_until", Expr::val(until)),
+                    // A lapsed writer's hold is taken away: that writer, resuming, finds its
+                    // hold gone and gives its object up.
+                    ("holder", Expr::val(Option::<Uuid>::None)),
+                    ("held_until", Expr::val(Option::<Timestamp>::None)),
                 ])
                 .cond_where(hold.of_object())
                 .to_owned(),
         )
         .await?;
         tx.commit().await?;
-        Ok(Claim::Claimed { attempts })
+        Ok(Claim::Claimed {
+            attempts,
+            last_pass: removed_at.is_some(),
+            until,
+        })
     }
 
-    /// Clear the records of files (of `only`, or all) whose every recorded object is gone,
-    /// except erased files' (returned: their completion is recorded before
-    /// [`clear_erased`](Self::clear_erased)).
+    /// Clear the records of files (of `only`, or all) whose every recorded object is settled
+    /// (its last pass done), except erased files' (returned: their completion is recorded
+    /// before [`clear_erased`](Self::clear_erased)).
     async fn settle(&self, only: Option<Uuid>) -> Result<Vec<Uuid>> {
         let mut done = Query::select();
         done.distinct()
             .column("file_id")
             .from("file_removals")
-            .and_where(Expr::col("removed_at").is_not_null())
+            .and_where(Expr::col("verified_at").is_not_null())
             .and_where(
                 Expr::col("file_id").not_in_subquery(
                     Query::select()
                         .column("file_id")
                         .from("file_removals")
-                        .and_where(Expr::col("removed_at").is_null())
+                        .and_where(Expr::col("verified_at").is_null())
                         .to_owned(),
                 ),
             );
@@ -1633,15 +2080,15 @@ impl FileStore {
         Ok(erased.into_iter().collect())
     }
 
-    /// Clear the records of erased files whose every object is gone, once the completion of
-    /// their erasure has been recorded ([`RemovalReport::erased`]). Records of an object not yet
-    /// confirmed gone are never cleared.
+    /// Clear the records of erased files whose every object is settled, once the completion of
+    /// their erasure has been recorded ([`RemovalReport::erased`]). Records not settled are
+    /// never cleared.
     pub async fn clear_erased(&self, ids: &[Uuid]) -> Result<()> {
         self.clear_removals(ids).await
     }
 
-    /// Delete the records of `ids` that are marked removed (a record not confirmed gone stays,
-    /// whenever it was written).
+    /// Delete the records of `ids` that are settled (a record not settled stays, whenever it
+    /// was written).
     async fn clear_removals(&self, ids: &[Uuid]) -> Result<()> {
         for chunk in in_chunks(ids) {
             self.db
@@ -1649,7 +2096,7 @@ impl FileStore {
                     &Query::delete()
                         .from_table("file_removals")
                         .and_where(Expr::col("file_id").is_in(chunk.iter().copied()))
-                        .and_where(Expr::col("removed_at").is_not_null())
+                        .and_where(Expr::col("verified_at").is_not_null())
                         .to_owned(),
                 )
                 .await?;
@@ -1657,7 +2104,8 @@ impl FileStore {
         Ok(())
     }
 
-    /// How many stored objects of file `id` are recorded for removal and not confirmed gone.
+    /// How many stored objects of file `id` are recorded for removal and not confirmed gone yet
+    /// (not even once: an object awaiting only its last pass is gone).
     pub async fn pending_removals(&self, id: Uuid) -> Result<u64> {
         let (count,): (i64,) = self
             .db
@@ -1673,28 +2121,37 @@ impl FileStore {
         Ok(unsigned(count))
     }
 
-    /// Removals not confirmed after `after` (requested before then), oldest first, at most
-    /// `limit`, and how many there are in all: for `corlith db check-file-uses` and the
-    /// status page (thirty-third review Z2).
+    /// Removals not done an `after` past when they were due — a first removal asked for before
+    /// then, or a last pass due before then — and not held by a running write or claimed by a
+    /// running removal, oldest first, at most `limit`, and how many there are in all: for
+    /// `corlith db check-file-uses` and the status page (thirty-third review Z2). On the
+    /// database's clock.
     pub async fn stuck_removals(
         &self,
         after: Duration,
         limit: u64,
     ) -> Result<(Vec<PendingRemoval>, u64)> {
-        let before = Timestamp::saturating(
-            self.clock.now() - chrono::TimeDelta::from_std(after).unwrap_or(chrono::TimeDelta::MAX),
-        );
-        let now = self.now();
+        let now = self.database_now().await?;
+        let cutoff = before(now, after);
         // A write still under its lease is not stuck, however long it has run.
         let stuck = || {
             Cond::all()
-                .add(Expr::col("removed_at").is_null())
-                .add(Expr::col("requested_at").lt(before))
+                .add(Expr::col("verified_at").is_null())
                 .add(
                     Cond::any()
-                        .add(Expr::col("holder").is_null())
-                        .add(Expr::col("held_until").lte(now)),
+                        .add(
+                            Cond::all()
+                                .add(Expr::col("removed_at").is_null())
+                                .add(Expr::col("requested_at").lt(cutoff)),
+                        )
+                        .add(
+                            Cond::all()
+                                .add(Expr::col("removed_at").is_not_null())
+                                .add(Expr::col("next_attempt_at").lt(cutoff)),
+                        ),
                 )
+                .add(no_live_hold(now))
+                .add(no_live_claim(now))
         };
         let rows: Vec<RemovalRow> = self
             .db
@@ -1724,6 +2181,42 @@ impl FileStore {
         ))
     }
 
+    /// What is outstanding (thirty-fifth review AB8: an operator waits for all three to be zero
+    /// before rolling back to an earlier release, or running one beside this): holds of writes
+    /// (live or lapsed), removals not settled, and uploads whose bytes are not confirmed.
+    pub async fn outstanding(&self) -> Result<Outstanding> {
+        let count = |table: &'static str, cond: Cond| async move {
+            let (count,): (i64,) = self
+                .db
+                .fetch_one(
+                    &Query::select()
+                        .expr(Func::count(Expr::col(Asterisk)))
+                        .from(table)
+                        .cond_where(cond)
+                        .to_owned(),
+                )
+                .await?;
+            Ok::<u64, Error>(unsigned(count))
+        };
+        Ok(Outstanding {
+            holds: count(
+                "file_removals",
+                Cond::all().add(Expr::col("holder").is_not_null()),
+            )
+            .await?,
+            removals: count(
+                "file_removals",
+                Cond::all().add(Expr::col("verified_at").is_null()),
+            )
+            .await?,
+            storing: count(
+                "files",
+                Cond::all().add(Expr::col("storing_since").is_not_null()),
+            )
+            .await?,
+        })
+    }
+
     /// Record that `entity_id`'s fields reference exactly `references` (field, file) now,
     /// replacing what it was recorded to name (its revisions are holders of their own).
     /// Referenced files become permanent; files that lost their last reference become
@@ -1735,45 +2228,70 @@ impl FileStore {
         entity_id: Uuid,
         references: &[(Identifier, Uuid)],
     ) -> Result<()> {
-        let rows: BTreeSet<(Uuid, String)> = references
-            .iter()
-            .map(|(field, file)| (*file, field.as_str().to_owned()))
-            .collect();
+        let rows = plain_rows(
+            references
+                .iter()
+                .map(|(field, file)| (*file, field.as_str().to_owned())),
+        );
         let mut tx = self.db.begin_write().await?;
         record_in(&mut tx, entity_type.as_str(), entity_id, &rows, self.now()).await?;
         tx.commit().await
+    }
+
+    /// The accounts that introduced the names `entity_id` has recorded undecided (thirty-fifth
+    /// review AB5), read in `tx`: whose rights decide them ([`Decision::may_attach`]).
+    pub async fn introducers_in(
+        &self,
+        tx: &mut Tx,
+        entity_type: &str,
+        entity_id: Uuid,
+    ) -> Result<BTreeSet<Uuid>> {
+        Ok(tx
+            .fetch_all::<(Option<Uuid>,)>(
+                &Query::select()
+                    .column("introduced_by")
+                    .from("file_references")
+                    .cond_where(of_holder(entity_type, entity_id))
+                    .and_where(Expr::col("field_name").eq(UNDECIDED))
+                    .to_owned(),
+            )
+            .await?
+            .into_iter()
+            .filter_map(|(by,)| by.filter(|by| !by.is_nil()))
+            .collect())
     }
 
     /// Record, in `tx` (the entity's own write transaction: thirty-second review Y3), every
     /// file entity `entity_id` names now ([`EntityFiles`]), replacing what it was recorded to
     /// name: its fields show their files; a file its values name keeps the marker the entity
     /// recorded for it before ([`NAMED`] or [`CITED`]), whoever writes now (thirty-third review
-    /// Z1); a name this write introduces — or one recorded [`UNDECIDED`] — is decided now when
-    /// the write's values could be read in full (`decides`): [`NAMED`] (in use) when
-    /// `may_attach` says its writer may attach the file (given the file's owner), [`CITED`]
-    /// (kept only) otherwise; it stays [`UNDECIDED`] when they could not (thirty-fourth review
-    /// AA8). `revision`, when the write made one, is recorded as a holder of everything that
-    /// revision names ([`REVISION`]): a file the entity stops naming stays kept while a
-    /// revision that names it exists.
-    #[allow(clippy::too_many_arguments)]
+    /// Z1); a name this write introduces is decided now when the write's values could be read in
+    /// full ([`Decision::decides`]) — [`NAMED`] (in use) when its writer may attach the file,
+    /// [`CITED`] (kept only) otherwise — and is otherwise recorded [`UNDECIDED`] with the account
+    /// that introduced it (thirty-fourth review AA8). An undecided name is decided by the next
+    /// write that can be read in full, **with the rights of the account that introduced it**,
+    /// whoever writes (thirty-fifth review AB5), and stays undecided while that account cannot be
+    /// judged (gone, or no account introduced it); one the pass recorded (who introduced it is not
+    /// known) is decided for the writer of the next such write (thirty-fifth review AB6: an owner
+    /// decision). `revision`, when the write made one, is recorded as a holder of everything that
+    /// revision names ([`REVISION`]): a file the entity stops naming stays kept while a revision
+    /// that names it exists.
     pub async fn record_entity_in(
         &self,
         tx: &mut Tx,
         entity_type: &str,
         entity_id: Uuid,
         files: &EntityFiles,
-        decides: bool,
-        may_attach: &(dyn Fn(Option<Uuid>) -> bool + Send + Sync),
+        decision: &Decision<'_>,
         revision: Option<(Uuid, &BTreeSet<Uuid>)>,
     ) -> Result<()> {
         let now = self.now();
-        if let Some((revision, named)) = revision {
-            let rows = named
-                .iter()
-                .map(|file| (*file, REVISION.to_owned()))
-                .collect();
-            add_in(tx, REVISION_HOLDER, revision, &rows, now).await?;
-        }
+        let in_revision = revision.map(|(revision, named)| {
+            (
+                revision,
+                plain_rows(named.iter().map(|file| (*file, REVISION.to_owned()))),
+            )
+        });
         let in_fields: BTreeSet<Uuid> = files.fields.iter().map(|(_, file)| *file).collect();
         let named: BTreeSet<Uuid> = files
             .named
@@ -1781,11 +2299,12 @@ impl FileStore {
             .copied()
             .filter(|file| !in_fields.contains(file))
             .collect();
-        let mut rows: BTreeSet<(Uuid, String)> = files
-            .fields
-            .iter()
-            .map(|(field, file)| (*file, field.as_str().to_owned()))
-            .collect();
+        let mut rows = plain_rows(
+            files
+                .fields
+                .iter()
+                .map(|(field, file)| (*file, field.as_str().to_owned())),
+        );
         if !named.is_empty() {
             // The marker each name had before this save: a name the save did not introduce
             // keeps it, whoever saves (thirty-third review Z1) — a later save by someone who
@@ -1795,11 +2314,11 @@ impl FileStore {
             // `~named`, then `~cited`, then `~undecided`.
             let strength =
                 |marker: &str| [UNDECIDED, CITED, NAMED].iter().position(|m| *m == marker);
-            let mut before: BTreeMap<Uuid, String> = BTreeMap::new();
-            for (file, marker) in tx
-                .fetch_all::<(Uuid, String)>(
+            let mut before: BTreeMap<Uuid, (String, Option<Uuid>)> = BTreeMap::new();
+            for (file, marker, by) in tx
+                .fetch_all::<(Uuid, String, Option<Uuid>)>(
                     &Query::select()
-                        .columns(["file_id", "field_name"])
+                        .columns(["file_id", "field_name", "introduced_by"])
                         .from("file_references")
                         .cond_where(of_holder(entity_type, entity_id))
                         .and_where(Expr::col("field_name").is_in([NAMED, CITED, UNDECIDED]))
@@ -1809,33 +2328,61 @@ impl FileStore {
             {
                 let stronger = before
                     .get(&file)
-                    .is_none_or(|kept| strength(&marker) > strength(kept));
+                    .is_none_or(|(kept, _)| strength(&marker) > strength(kept));
                 if stronger {
-                    before.insert(file, marker);
+                    before.insert(file, (marker, by));
                 }
             }
+            let decided = |yes: Option<bool>| match yes {
+                Some(true) => Some(NAMED),
+                Some(false) => Some(CITED),
+                None => None,
+            };
             let named: Vec<Uuid> = named.into_iter().collect();
             for (file, owner) in owners_in(tx, &named).await? {
-                let marker = match before.get(&file).map(String::as_str) {
-                    Some(marker) if marker != UNDECIDED => marker.to_owned(),
-                    // Introduced by this save (or not decided yet): decided for its writer
-                    // when its values could be read in full.
-                    _ if !decides => UNDECIDED.to_owned(),
-                    _ if may_attach(owner) => NAMED.to_owned(),
-                    _ => CITED.to_owned(),
+                let (marker, by) = match before.get(&file) {
+                    Some((marker, _)) if marker != UNDECIDED => (marker.clone(), None),
+                    // Undecided by an account (or by none: the nil id): decided with that
+                    // account's rights when this save can be read in full.
+                    Some((_, Some(by))) => {
+                        let judged = (decision.decides && !by.is_nil())
+                            .then(|| (decision.may_attach)(Some(*by), owner))
+                            .flatten();
+                        match decided(judged) {
+                            Some(marker) => (marker.to_owned(), None),
+                            None => (UNDECIDED.to_owned(), Some(*by)),
+                        }
+                    }
+                    // Recorded by the pass: nobody known introduced it.
+                    Some(_) if !decision.decides => (UNDECIDED.to_owned(), None),
+                    // Introduced by this save and not decided now.
+                    None if !decision.decides => (UNDECIDED.to_owned(), Some(decision.introducer)),
+                    // Introduced by this save (or recorded by the pass): decided for its writer.
+                    _ => (
+                        decided(Some((decision.may_attach)(None, owner) == Some(true)))
+                            .unwrap_or(CITED)
+                            .to_owned(),
+                        None,
+                    ),
                 };
-                rows.insert((file, marker));
+                rows.insert((file, marker), by);
             }
         }
-        record_in(tx, entity_type, entity_id, &rows, now).await
+        // The revision's rows and the entity's, locked in one pass (thirty-fifth review AB4).
+        let mut writes = Vec::with_capacity(2);
+        if let Some((revision, revision_rows)) = &in_revision {
+            writes.push(HolderWrite::add(REVISION_HOLDER, *revision, revision_rows));
+        }
+        writes.push(HolderWrite::replace(entity_type, entity_id, &rows));
+        write_rows(tx, &writes, now).await
     }
 
     /// Add, removing nothing, what `entity_id` names in its values (`named`, recorded
-    /// [`UNDECIDED`]: who introduced a name is not known here, so it is kept only until the
-    /// next save that names it decides it; thirty-fourth review AA8) and what each of its
-    /// revisions names (`revisions`), leaving out what is already recorded: for recording what
-    /// was stored before these were recorded with each save. Rows of the earlier record of
-    /// revisions (kept per entity, not per revision) are replaced by these.
+    /// [`UNDECIDED`] with no introducer: who introduced a name is not known here, so it is kept
+    /// only until the next save that names it decides it; thirty-fourth review AA8) and what
+    /// each of its revisions names (`revisions`), leaving out what is already recorded: for
+    /// recording what was stored before these were recorded with each save. Rows of the earlier
+    /// record of revisions (kept per entity, not per revision) are replaced by these.
     pub async fn keep_for_entity_in(
         &self,
         tx: &mut Tx,
@@ -1845,13 +2392,15 @@ impl FileStore {
         revisions: &BTreeMap<Uuid, BTreeSet<Uuid>>,
     ) -> Result<()> {
         let now = self.now();
-        for (revision, files) in revisions {
-            let rows = files
-                .iter()
-                .map(|file| (*file, REVISION.to_owned()))
-                .collect();
-            add_in(tx, REVISION_HOLDER, *revision, &rows, now).await?;
-        }
+        let revision_rows: Vec<(Uuid, Rows)> = revisions
+            .iter()
+            .map(|(revision, files)| {
+                (
+                    *revision,
+                    plain_rows(files.iter().map(|file| (*file, REVISION.to_owned()))),
+                )
+            })
+            .collect();
         let recorded: BTreeSet<Uuid> = tx
             .fetch_all::<(Uuid,)>(
                 &Query::select()
@@ -1865,18 +2414,20 @@ impl FileStore {
             .into_iter()
             .map(|(file,)| file)
             .collect();
-        let wanted: Vec<Uuid> = named
+        let wanted = plain_rows(
+            named
+                .iter()
+                .copied()
+                .filter(|file| !recorded.contains(file))
+                .map(|file| (file, UNDECIDED.to_owned())),
+        );
+        // Every holder's rows locked in one pass (thirty-fifth review AB4).
+        let mut writes: Vec<HolderWrite<'_>> = revision_rows
             .iter()
-            .copied()
-            .filter(|file| !recorded.contains(file))
+            .map(|(revision, rows)| HolderWrite::add(REVISION_HOLDER, *revision, rows))
             .collect();
-        if !wanted.is_empty() {
-            let rows = wanted
-                .into_iter()
-                .map(|file| (file, UNDECIDED.to_owned()))
-                .collect();
-            add_in(tx, entity_type, entity_id, &rows, now).await?;
-        }
+        writes.push(HolderWrite::add(entity_type, entity_id, &wanted));
+        write_rows(tx, &writes, now).await?;
         // The earlier record kept what left an entity for all its revisions at once; each
         // revision holds its own files now (recorded above, in this transaction).
         let legacy = Cond::all()
@@ -1913,14 +2464,17 @@ impl FileStore {
         entities: &[(&str, Uuid)],
         revisions: &[Uuid],
     ) -> Result<()> {
-        let now = self.now();
-        for (entity_type, id) in entities {
-            record_in(tx, entity_type, *id, &BTreeSet::new(), now).await?;
-        }
-        for revision in revisions {
-            record_in(tx, REVISION_HOLDER, *revision, &BTreeSet::new(), now).await?;
-        }
-        Ok(())
+        let none = Rows::new();
+        let writes: Vec<HolderWrite<'_>> = entities
+            .iter()
+            .map(|(entity_type, id)| HolderWrite::replace(entity_type, *id, &none))
+            .chain(
+                revisions
+                    .iter()
+                    .map(|revision| HolderWrite::replace(REVISION_HOLDER, *revision, &none)),
+            )
+            .collect();
+        write_rows(tx, &writes, self.now()).await
     }
 
     /// Record, in `tx`, that `holder` (a configuration document, a key/value entry, a
@@ -1937,10 +2491,7 @@ impl FileStore {
     }
 
     async fn hold_in(&self, tx: &mut Tx, holder: &str, files: &[Uuid], marker: &str) -> Result<()> {
-        let rows: BTreeSet<(Uuid, String)> = files
-            .iter()
-            .map(|file| (*file, marker.to_owned()))
-            .collect();
+        let rows = plain_rows(files.iter().map(|file| (*file, marker.to_owned())));
         record_in(
             tx,
             &holder_type(holder),
@@ -1961,10 +2512,7 @@ impl FileStore {
         files: &[Uuid],
         marker: &str,
     ) -> Result<()> {
-        let rows: BTreeSet<(Uuid, String)> = files
-            .iter()
-            .map(|file| (*file, marker.to_owned()))
-            .collect();
+        let rows = plain_rows(files.iter().map(|file| (*file, marker.to_owned())));
         add_in(
             tx,
             &holder_type(holder),
@@ -1973,7 +2521,6 @@ impl FileStore {
             self.now(),
         )
         .await
-        .map(drop)
     }
 
     /// Forget what holders of `kind` (the part of their name before `:`) that no longer exist
@@ -2033,6 +2580,7 @@ impl FileStore {
                         .value("updated_at", Expr::val(self.now()))
                         .and_where(Expr::col("id").is_in(chunk.iter().copied()))
                         .and_where(Expr::col("status").eq(FileStatus::Temporary.as_str()))
+                        .and_where(usable())
                         .to_owned(),
                 )
                 .await?;
@@ -2123,19 +2671,22 @@ impl FileStore {
     }
 
     /// Before a rendition's object is written: take `hold` on it in a transaction that locks
-    /// its file's row ([`Hold`]). `NotFound` if the file is gone (nothing may be written then).
-    pub(crate) async fn hold_write(&self, hold: &Hold) -> Result<()> {
+    /// its file's row ([`Hold`]). `NotFound` if the file is gone (nothing may be written then);
+    /// [`Take::Busy`] while another writer holds the object or the removal job claims it
+    /// (thirty-fifth review AB1).
+    pub(crate) async fn hold_write(&self, hold: &Hold) -> Result<Take> {
         // Two instances holding the same rendition at once may deadlock here (MySQL's gap
         // locks): the loser runs again.
         self.db
             .retry_transient(|| async {
-                let now = self.now();
                 let mut tx = self.db.begin_write().await?;
                 if Self::lock_file_in(&mut tx, hold.file_id).await?.is_none() {
                     return Err(Error::not_found("file"));
                 }
-                hold.take_in(&mut tx, now, lease_end(now)).await?;
-                tx.commit().await
+                let now = self.database_now_in(&mut tx).await?;
+                let taken = hold.take_in(&mut tx, now, after(now, HOLD_LEASE)).await?;
+                tx.commit().await?;
+                Ok(taken)
             })
             .await
     }
@@ -2154,33 +2705,26 @@ impl FileStore {
     }
 
     /// Run `write` (the writing of `hold`'s object), renewing the hold every quarter of
-    /// [`HOLD_LEASE`] while it runs, so a slow write keeps it.
+    /// [`HOLD_LEASE`] while it runs, so a slow write keeps it. The quarters are counted on the
+    /// injected clock (thirty-fifth review: a test moves it), the lease on the database's.
     pub(crate) async fn held<T>(
         &self,
         hold: &Hold,
         write: impl std::future::Future<Output = Result<T>>,
     ) -> Result<T> {
         let every = HOLD_LEASE / 4;
-        let mut renew = tokio::time::interval_at(tokio::time::Instant::now() + every, every);
+        let mut renewed = self.clock.monotonic();
         tokio::pin!(write);
         loop {
             tokio::select! {
                 written = &mut write => return written,
-                _ = renew.tick() => {
-                    let now = self.now();
-                    let until = lease_end(now);
-                    let renewed = self
-                        .db
-                        .execute(
-                            &Query::update()
-                                .table("file_removals")
-                                .value("held_until", Expr::val(until))
-                                .cond_where(hold.of_object())
-                                .and_where(Expr::col("holder").eq(hold.token))
-                                .to_owned(),
-                        )
-                        .await;
-                    if let Err(error) = renewed {
+                () = tokio::time::sleep(RENEWAL_POLL) => {
+                    let at = self.clock.monotonic();
+                    if at.saturating_sub(renewed) < every || !self.renewing.load(Ordering::SeqCst) {
+                        continue;
+                    }
+                    renewed = at;
+                    if let Err(error) = self.renew(hold).await {
                         tracing::warn!(file = %hold.file_id, %error, "a held write's lease could not be renewed");
                     }
                 }
@@ -2188,9 +2732,36 @@ impl FileStore {
         }
     }
 
+    /// Renew `hold`'s lease (only while it is still the writer's), and keep an upload's row —
+    /// not usable until its write is confirmed — from looking abandoned to garbage collection.
+    async fn renew(&self, hold: &Hold) -> Result<()> {
+        let mut tx = self.db.begin_write().await?;
+        let now = self.database_now_in(&mut tx).await?;
+        tx.execute(
+            &Query::update()
+                .table("file_removals")
+                .value("held_until", Expr::val(after(now, HOLD_LEASE)))
+                .cond_where(hold.of_object())
+                .and_where(Expr::col("holder").eq(hold.token))
+                .to_owned(),
+        )
+        .await?;
+        tx.execute(
+            &Query::update()
+                .table("files")
+                .value("updated_at", Expr::val(self.now()))
+                .and_where(Expr::col("id").eq(hold.file_id))
+                .and_where(Expr::col("storing_since").is_not_null())
+                .to_owned(),
+        )
+        .await?;
+        tx.commit().await
+    }
+
     /// After `hold`'s object was written: in one transaction that locks the file's row and
     /// the record, confirm it — only while the file exists and the hold is still the
-    /// writer's — recording `rendition` (rendition, digest, record) if it is one, and lifting the
+    /// writer's — recording `rendition` (rendition, digest, record) if it is one, or making the
+    /// upload's row usable if it is the original (thirty-fifth review AB2), and lifting the
     /// hold. Otherwise nothing is recorded, and the writer must give the object up
     /// ([`give_up_write`](Self::give_up_write)).
     pub(crate) async fn confirm_write(
@@ -2217,35 +2788,47 @@ impl FileStore {
                 if holder != Some((Some(hold.token),)) {
                     return Ok(Written::HoldLost);
                 }
-                if let Some((name, digest, derivative)) = rendition {
-                    tx.execute(
-                        &Query::insert()
-                            .into_table("file_derivatives")
-                            .columns([
-                                "file_id",
-                                "rendition",
-                                "digest",
-                                "backend",
-                                "storage_key",
-                                "mime",
-                                "size",
-                                "created_at",
-                            ])
-                            .values([
-                                hold.file_id.into(),
-                                name.as_str().into(),
-                                digest.into(),
-                                derivative.backend.clone().into(),
-                                derivative.storage_key.as_str().into(),
-                                derivative.mime.clone().into(),
-                                signed(derivative.size).into(),
-                                derivative.created_at.into(),
-                            ])
-                            .map_err(Error::internal)?
-                            .on_conflict(insert_ignore(&["file_id", "rendition", "digest"]))
-                            .to_owned(),
-                    )
-                    .await?;
+                match rendition {
+                    Some((name, digest, derivative)) => {
+                        tx.execute(
+                            &Query::insert()
+                                .into_table("file_derivatives")
+                                .columns([
+                                    "file_id",
+                                    "rendition",
+                                    "digest",
+                                    "backend",
+                                    "storage_key",
+                                    "mime",
+                                    "size",
+                                    "created_at",
+                                ])
+                                .values([
+                                    hold.file_id.into(),
+                                    name.as_str().into(),
+                                    digest.into(),
+                                    derivative.backend.clone().into(),
+                                    derivative.storage_key.as_str().into(),
+                                    derivative.mime.clone().into(),
+                                    signed(derivative.size).into(),
+                                    derivative.created_at.into(),
+                                ])
+                                .map_err(Error::internal)?
+                                .on_conflict(insert_ignore(&["file_id", "rendition", "digest"]))
+                                .to_owned(),
+                        )
+                        .await?;
+                    }
+                    None => {
+                        tx.execute(
+                            &Query::update()
+                                .table("files")
+                                .value("storing_since", Expr::val(Option::<Timestamp>::None))
+                                .and_where(Expr::col("id").eq(hold.file_id))
+                                .to_owned(),
+                        )
+                        .await?;
+                    }
                 }
                 tx.execute(
                     &Query::delete()
@@ -2262,41 +2845,138 @@ impl FileStore {
     }
 
     /// Give up `hold`'s object — a write that failed, whose file was deleted meanwhile, or
-    /// whose hold was taken — and remove it now: its record (whatever recorded it, written now
-    /// if there is none) becomes a removal due now that no one holds, so a removal that ran
-    /// before the bytes landed runs again. With `abandon`, the file's row goes too (an upload
-    /// that did not complete), as an ordinary deletion, never an erasure (thirty-fourth review
-    /// AA3). How many of the file's objects are still not confirmed gone (the removal job
-    /// retries them).
+    /// whose hold was taken — and remove it now. **Held → due**, from its own hold only (or one
+    /// whose lease is over, or none: its record is written if there is none); another writer's
+    /// live hold is left alone — that writer owns the key (thirty-fifth review AB1); during a
+    /// removal's live claim the record is marked to be removed again once the claim ends (its
+    /// bytes may have landed after that removal's deletion). With `abandon` (an upload that did
+    /// not complete), the file's row goes too, as an ordinary deletion, never an erasure
+    /// (thirty-fourth review AA3) — **only while nothing names it** (thirty-fifth review AB2):
+    /// otherwise the row is kept, usable, without its bytes, and [`GivenUp::kept`] says so.
     pub(crate) async fn give_up_write(
         &self,
         hold: &Hold,
         abandon: bool,
         storages: &StorageRegistry,
-    ) -> Result<u64> {
-        if abandon {
-            self.delete_where(hold.file_id, Guard::None, RemovalCause::Delete, storages)
-                .await?;
+    ) -> Result<GivenUp> {
+        let mut kept = false;
+        if abandon
+            && self
+                .delete_where(
+                    hold.file_id,
+                    Guard::Abandoned,
+                    RemovalCause::Delete,
+                    storages,
+                )
+                .await?
+                .is_none()
+        {
+            kept = self
+                .db
+                .execute(
+                    &Query::update()
+                        .table("files")
+                        .value("storing_since", Expr::val(Option::<Timestamp>::None))
+                        .and_where(Expr::col("id").eq(hold.file_id))
+                        .and_where(Expr::col("storing_since").is_not_null())
+                        .to_owned(),
+                )
+                .await?
+                > 0;
         }
-        let now = self.now();
-        let object = (hold.backend.clone(), hold.storage_key.clone());
-        self.db
-            .execute(&removal_records(
-                hold.file_id,
-                RemovalCause::Collect,
-                &[&object],
-                now,
-                now,
-                None,
-                &[
-                    "attempts",
-                    "next_attempt_at",
-                    "removed_at",
-                    "holder",
-                    "held_until",
-                ],
-            )?)
-            .await?;
-        self.remove_objects_of(hold.file_id, storages).await
+        self.db.retry_transient(|| self.release_hold(hold)).await?;
+        Ok(GivenUp {
+            pending: self.remove_objects_of(hold.file_id, storages).await?,
+            kept,
+        })
     }
+
+    /// The writer's side of giving an object up ([`give_up_write`](Self::give_up_write)), in
+    /// one transaction that locks the record.
+    async fn release_hold(&self, hold: &Hold) -> Result<()> {
+        let mut tx = self.db.begin_write().await?;
+        let now = self.database_now_in(&mut tx).await?;
+        let record: Option<HoldAndClaim> = tx
+            .fetch_optional(
+                &Query::select()
+                    .columns(["holder", "held_until", "claimed_by", "claimed_until"])
+                    .from("file_removals")
+                    .cond_where(hold.of_object())
+                    .lock_exclusive()
+                    .to_owned(),
+            )
+            .await?;
+        let live = |token: Option<Uuid>, until: Option<Timestamp>| {
+            token.is_some() && until.is_some_and(|until| until > now)
+        };
+        let due_now = [
+            ("holder", Expr::val(Option::<Uuid>::None)),
+            ("held_until", Expr::val(Option::<Timestamp>::None)),
+            ("removed_at", Expr::val(Option::<Timestamp>::None)),
+            ("verified_at", Expr::val(Option::<Timestamp>::None)),
+        ];
+        match record {
+            None => {
+                let object = (hold.backend.clone(), hold.storage_key.clone());
+                let mut insert = removal_records(
+                    hold.file_id,
+                    RemovalCause::Collect,
+                    &[&object],
+                    now,
+                    now,
+                    None,
+                    &[],
+                )?;
+                // Unless a writer took it meanwhile: that writer owns the key.
+                insert.on_conflict(insert_ignore(&["backend", "storage_key"]));
+                tx.execute(&insert).await?;
+            }
+            Some((holder, held_until, _, _))
+                if holder != Some(hold.token) && live(holder, held_until) => {}
+            Some((_, _, claimed_by, claimed_until)) if live(claimed_by, claimed_until) => {
+                tx.execute(
+                    &Query::update()
+                        .table("file_removals")
+                        .values(due_now)
+                        .value("next_attempt_at", Expr::val(claimed_until))
+                        .cond_where(hold.of_object())
+                        .to_owned(),
+                )
+                .await?;
+            }
+            Some(_) => {
+                tx.execute(
+                    &Query::update()
+                        .table("file_removals")
+                        .values(due_now)
+                        .values([
+                            ("claimed_by", Expr::val(Option::<Uuid>::None)),
+                            ("claimed_until", Expr::val(Option::<Timestamp>::None)),
+                            ("next_attempt_at", Expr::val(now)),
+                        ])
+                        .cond_where(hold.of_object())
+                        .to_owned(),
+                )
+                .await?;
+            }
+        }
+        tx.commit().await
+    }
+}
+
+/// A record's hold and claim: `holder`, `held_until`, `claimed_by`, `claimed_until`.
+type HoldAndClaim = (
+    Option<Uuid>,
+    Option<Timestamp>,
+    Option<Uuid>,
+    Option<Timestamp>,
+);
+
+/// What giving up a write did ([`FileStore::give_up_write`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct GivenUp {
+    /// The file's objects still not confirmed gone (the removal job retries them).
+    pub pending: u64,
+    /// An abandoned upload's row was kept, without its bytes, because something names it.
+    pub kept: bool,
 }

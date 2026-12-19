@@ -480,11 +480,22 @@ impl MediaService {
             Err(error) => error,
         };
         // Release the record and its quota and remove whatever was written, as a deletion
-        // (never an erasure: AA3); what the store does not confirm, the removal job retries.
-        if let Err(error) = self.files.give_up_write(&hold, true, &self.storages).await {
-            tracing::warn!(file = %id, %error, "an upload that did not complete was not cleaned up yet");
+        // (never an erasure: AA3) and only while nothing names the row (thirty-fifth review
+        // AB2); what the store does not confirm, the removal job retries.
+        match self.files.give_up_write(&hold, true, &self.storages).await {
+            Ok(given_up) if given_up.kept => {
+                tracing::warn!(file = %id, "an upload that did not complete is named by something: its row is kept without its bytes");
+                Err(Error::storage(format!(
+                    "the upload did not complete ({failed}); something already names its file \
+                     {id}, so the file is kept and its stored bytes are missing"
+                )))
+            }
+            Ok(_) => Err(failed),
+            Err(error) => {
+                tracing::warn!(file = %id, %error, "an upload that did not complete was not cleaned up yet");
+                Err(failed)
+            }
         }
-        Err(failed)
     }
 }
 

@@ -3,8 +3,9 @@
 //! at once; each save's recording of the files its note names is held after it added its
 //! reference, until the other has added its own. Before Z5 the two saves deadlocked on MySQL
 //! and MariaDB and one failed; the file's row is now locked before any reference is added, and
-//! a save that still loses a lock conflict is run again. Both saves succeed, the file is
-//! permanent and named twice. (Its own binary: the hold is process-wide.)
+//! a save that still loses a lock conflict is run again. Both saves succeed, each in one run of
+//! its write transaction (so the lock, not the retry, is what holds), the file is permanent and
+//! named twice. (Its own binary: the hold is process-wide.)
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -159,8 +160,19 @@ async fn z5_two_notes_naming_one_new_file_saved_at_once_both_succeed(db: Db) {
             },
         )
     };
+    let recorded_before = corlith_media::files::testing::recordings();
     let (first, second) = tokio::join!(note(), note());
     corlith_media::files::testing::hold_after_references(None);
+    // Thirty-fifth review: the retry would rescue a save that lost a deadlock, so the outcome
+    // alone does not prove the lock. Each save's write transaction ran exactly once: neither
+    // lost a lock conflict. (Discriminates on MySQL and MariaDB, where the saves deadlocked;
+    // PostgreSQL's foreign key lock does not conflict with the update, and SQLite has one
+    // writer.)
+    assert_eq!(
+        corlith_media::files::testing::recordings() - recorded_before,
+        2,
+        "a save was run again after a lock conflict"
+    );
     assert!(
         first.is_ok() && second.is_ok(),
         "a save failed: {first:?} {second:?}"

@@ -25,7 +25,7 @@ use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
 use crate::field::{FileField, FileFieldSettings};
-use crate::files::{EntityFiles, FileRecord, FileStatus, FileStore};
+use crate::files::{Decision, EntityFiles, FileRecord, FileStatus, FileStore};
 
 /// The provider name the handlers register under.
 pub const PROVIDER: &str = crate::PROVIDER;
@@ -33,9 +33,10 @@ pub const PROVIDER: &str = crate::PROVIDER;
 /// The most candidate file ids one save's values may name for what they newly name to count as
 /// in use (thirty-third review Z4). A save naming more is never refused for it: every
 /// candidate is still recorded (a slice at a time), but what it newly names is kept only and
-/// left undecided (`~undecided`, decided by the next save that can be read in full: thirty-fourth
-/// review AA8), so such a value can neither fail its save nor pin files by volume, nor fix a
-/// name as kept only for good.
+/// left undecided (`~undecided`, with the account that introduced it, decided by the next save
+/// that can be read in full with that account's rights: thirty-fourth review AA8, thirty-fifth
+/// review AB5), so such a value can neither fail its save nor pin files by volume, nor fix a
+/// name as kept only for good, nor have a privileged writer decide someone else's name.
 pub const MAX_PINNING_CANDIDATES: usize = 10_000;
 
 /// Who writes the entity being validated, as far as files are concerned (tenth review A2).
@@ -65,6 +66,18 @@ pub enum Writer {
 
 /// Who writes the entity being validated, asked by the `entity.validate` handler.
 pub type WriterOf = Arc<dyn Fn() -> Writer + Send + Sync>;
+
+/// What an account may do now, as a writer, asked by the [`Recorder`] when a save decides an
+/// undecided name that account introduced (thirty-fifth review AB5): `None` when the account
+/// does not exist any more (or may not act at all).
+pub type RightsOf =
+    Arc<dyn Fn(Uuid) -> futures::future::BoxFuture<'static, Result<Option<Writer>>> + Send + Sync>;
+
+/// [`RightsOf`] for an embedding without principals: an introducer is the entity's owner
+/// ([`Writer::EntityOwner`]).
+fn owners_rights() -> RightsOf {
+    Arc::new(|_| Box::pin(async { Ok(Some(Writer::EntityOwner)) }))
+}
 
 /// The files an entity's values (its `fields` object) name by id or address
 /// ([`crate::named`]), asked by the `entity.validate` handler and the [`Recorder`].
@@ -299,6 +312,7 @@ pub struct Recorder {
     types: Arc<FieldTypeRegistry>,
     writer: WriterOf,
     named: NamedBy,
+    rights: RightsOf,
 }
 
 impl std::fmt::Debug for Recorder {
@@ -359,16 +373,42 @@ impl Recorder {
                 "an item's values name very many possible files: what they newly name is kept only"
             );
         }
-        let may_attach =
-            move |file_owner: Option<Uuid>| may_newly_reference(writer, file_owner, owner);
+        // An undecided name is decided with the rights of the account that introduced it, as
+        // they are now (thirty-fifth review AB5), read before anything is decided.
+        let mut introducers: BTreeMap<Uuid, Option<Writer>> = BTreeMap::new();
+        if pins {
+            for account in self
+                .files
+                .introducers_in(tx, entity.entity_type.as_str(), entity.id)
+                .await?
+            {
+                introducers.insert(account, (self.rights)(account).await?);
+            }
+        }
+        let introducer = match writer {
+            Writer::Account { id: Some(id), .. } => id,
+            Writer::EntityOwner => owner.unwrap_or_else(Uuid::nil),
+            _ => Uuid::nil(),
+        };
+        let may_attach = move |who: Option<Uuid>, file_owner: Option<Uuid>| match who {
+            None => Some(may_newly_reference(writer, file_owner, owner)),
+            Some(account) => introducers
+                .get(&account)
+                .copied()
+                .flatten()
+                .map(|rights| may_newly_reference(rights, file_owner, owner)),
+        };
         self.files
             .record_entity_in(
                 tx,
                 entity.entity_type.as_str(),
                 entity.id,
                 &EntityFiles { fields, named },
-                pins,
-                &may_attach,
+                &Decision {
+                    decides: pins,
+                    introducer,
+                    may_attach: &may_attach,
+                },
                 Some((written.revision_id, &in_revision)),
             )
             .await
@@ -401,20 +441,22 @@ impl BeforeCommit for Recorder {
     }
 }
 
-/// The [`Recorder`] of `files`, asking `writer` who writes each save and `named` what its
-/// values name.
+/// The [`Recorder`] of `files`, asking `writer` who writes each save, `named` what its values
+/// name and `rights` what the introducer of an undecided name may do now.
 #[must_use = "a recorder records nothing until an entity storage runs it"]
 pub fn recorder(
     files: &FileStore,
     subtypes: &SubtypeStore,
     writer: WriterOf,
     named: NamedBy,
+    rights: RightsOf,
 ) -> Arc<dyn BeforeCommit> {
     Arc::new(Recorder {
         files: files.clone(),
         types: Arc::clone(subtypes.field_types()),
         writer,
         named,
+        rights,
     })
 }
 
@@ -452,12 +494,13 @@ pub fn register(
         subtypes,
         Arc::new(|| Writer::EntityOwner),
         named_without_markup(),
+        owners_rights(),
     )
 }
 
-/// Register [`hook_handlers`] on `bus`, asking `writer` who writes each validated save and
-/// `named` what its values name, and return the matching [`recorder`], for the entity storage
-/// of every service that writes entities.
+/// Register [`hook_handlers`] on `bus`, asking `writer` who writes each validated save,
+/// `named` what its values name and `rights` what an account may do now, and return the
+/// matching [`recorder`], for the entity storage of every service that writes entities.
 #[must_use = "attach the recorder to every entity storage, or saves record nothing they name"]
 pub fn register_with(
     bus: &HookBus,
@@ -465,9 +508,10 @@ pub fn register_with(
     subtypes: &SubtypeStore,
     writer: WriterOf,
     named: NamedBy,
+    rights: RightsOf,
 ) -> Arc<dyn BeforeCommit> {
     for (hook, handler) in hook_handlers(files, subtypes, Arc::clone(&writer), Arc::clone(&named)) {
         bus.register(hook, PROVIDER, HookBus::DEFAULT_PRIORITY, handler);
     }
-    recorder(files, subtypes, writer, named)
+    recorder(files, subtypes, writer, named, rights)
 }

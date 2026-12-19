@@ -817,6 +817,9 @@ async fn y1_a_file_in_use_is_erased_from_the_library_after_a_step_up(db: Db) {
         flash
             .iter()
             .any(|m| m.contains("Erased a.png: its stored copies are gone")
+                && m.contains(
+                    "A last pass in 2 hours removes anything a write still running leaves"
+                )
                 && m.contains("up to 5 minutes more")),
         "{flash:?}"
     );

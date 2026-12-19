@@ -3404,6 +3404,14 @@ async fn the_file_uses_record_is_checked_against_this_code(db: Db) {
     let (result, out) = exec(&env, &["db", "check-file-uses"], "").await;
     result.expect("checked");
     assert!(out.contains("garbage collection runs"), "{out}");
+    // Thirty-fifth review AB8: what is outstanding of the hold protocol, for a rollback.
+    assert!(
+        out.contains(
+            "outstanding: 0 hold(s) of writes, 0 removal(s) not settled, 0 upload(s) not stored \
+             (an earlier release may be started)"
+        ),
+        "{out}"
+    );
     // Thirty-third review Z2: a removal storage keeps refusing is listed, and fails the check.
     let file = uuid::Uuid::now_v7();
     setup
@@ -3441,6 +3449,11 @@ async fn the_file_uses_record_is_checked_against_this_code(db: Db) {
     assert!(result.is_err(), "{out}");
     assert!(
         out.contains(&format!("files/stuck of file {file} (purge, 7 attempt(s)")),
+        "{out}"
+    );
+    assert!(
+        out.contains("1 removal(s) not settled")
+            && out.contains("wait for zero before rolling back"),
         "{out}"
     );
 }

@@ -135,3 +135,140 @@ async fn aa5_a_file_released_between_the_read_and_the_lock_does_not_deadlock(db:
         FileStatus::Permanent
     );
 }
+
+/// Thirty-fifth review AB4 (exploit): a recording locked the files it names, in id order, and
+/// then, separately, the files it releases, in id order — two orders, not one. One holder that
+/// stops naming the first file and names the second, saved beside another doing the reverse,
+/// each locked its named file and then waited for the other's released one: a deadlock on
+/// MySQL, MariaDB and PostgreSQL, failing one write (a configuration document or a redirect is
+/// not run again). The files a recording changes or depends on are now locked in one pass, in
+/// one order. (SQLite has one writer.)
+#[corlith_db::test]
+async fn ab4_two_holders_swapping_files_do_not_deadlock(db: Db) {
+    let _serial = ONE_AT_A_TIME.lock().await;
+    let env = env(db).await;
+    let mut files = Vec::new();
+    for shade in [6, 7] {
+        files.push(
+            env.media
+                .upload(
+                    &request("photo.png", None, Some(Uuid::now_v7())),
+                    &png(shade, shade)[..],
+                    &images_only(),
+                )
+                .await
+                .expect("uploaded")
+                .file
+                .id,
+        );
+    }
+    files.sort_unstable();
+    let (low, high) = (files[0], files[1]);
+    for (holder, file) in [("config:first", low), ("config:second", high)] {
+        let mut tx = env.db.begin_write().await.expect("began");
+        env.files
+            .record_held_in(&mut tx, holder, &[file])
+            .await
+            .expect("recorded");
+        tx.commit().await.expect("committed");
+    }
+    // Each recording waits, once it has locked what it locks first, for the other (or two
+    // seconds).
+    let wait = Duration::from_secs(2);
+    corlith_media::files::testing::hold_after_files_locked(Some((
+        Arc::new(tokio::sync::Barrier::new(2)),
+        Arc::new(tokio::sync::Barrier::new(2)),
+        wait,
+    )));
+    let save = |holder: &'static str, file: Uuid| {
+        let (db, files) = (env.db.clone(), env.files.clone());
+        tokio::spawn(async move {
+            let mut tx = db.begin_write().await?;
+            files.record_held_in(&mut tx, holder, &[file]).await?;
+            tx.commit().await
+        })
+    };
+    let (first, second) = (save("config:first", high), save("config:second", low));
+    let first = first.await.expect("joined");
+    let second = second.await.expect("joined");
+    corlith_media::files::testing::hold_after_files_locked(None);
+    assert!(
+        first.is_ok() && second.is_ok(),
+        "a recording failed: {first:?} {second:?}"
+    );
+    for file in [low, high] {
+        assert_eq!(
+            env.files.get(file).await.expect("read").status,
+            FileStatus::Permanent
+        );
+    }
+}
+
+/// AB4 (cost): a text naming thousands of existing files — their ids are public in their
+/// addresses — locked every one of their rows exclusively on every save. Now a save locks and
+/// writes only what changes: the first recording of such a text stays within a bound, and saving
+/// it again unchanged is quick and writes nothing.
+#[corlith_db::test]
+async fn ab4_a_text_naming_thousands_of_files_saves_within_a_bound(db: Db) {
+    use corlith_db::sea_query::Query;
+    let _serial = ONE_AT_A_TIME.lock().await;
+    let env = env(db).await;
+    let owner = Uuid::now_v7();
+    let now = corlith_db::Timestamp::now();
+    let ids: Vec<Uuid> = (0..5_000).map(|_| Uuid::now_v7()).collect();
+    for chunk in ids.chunks(500) {
+        let mut insert = Query::insert();
+        insert.into_table("files").columns([
+            "id",
+            "backend",
+            "storage_key",
+            "size",
+            "sha256",
+            "mime",
+            "filename",
+            "owner_id",
+            "visibility",
+            "status",
+            "created_at",
+            "updated_at",
+        ]);
+        for id in chunk {
+            insert.values_panic([
+                (*id).into(),
+                "local".into(),
+                corlith_media::StorageKey::original(*id).as_str().into(),
+                1_i64.into(),
+                "0".repeat(64).into(),
+                "image/png".into(),
+                "a.png".into(),
+                owner.into(),
+                "public".into(),
+                "permanent".into(),
+                now.into(),
+                now.into(),
+            ]);
+        }
+        env.db.execute(&insert).await.expect("files");
+    }
+    let save = || async {
+        let started = std::time::Instant::now();
+        let mut tx = env.db.begin_write().await.expect("began");
+        env.files
+            .record_held_in(&mut tx, "config:long", &ids)
+            .await
+            .expect("recorded");
+        tx.commit().await.expect("committed");
+        started.elapsed()
+    };
+    let first = save().await;
+    let again = save().await;
+    assert!(
+        first < Duration::from_secs(60),
+        "the first save took {first:?}"
+    );
+    assert!(
+        again < Duration::from_secs(5),
+        "saving it again unchanged took {again:?}"
+    );
+    assert_eq!(env.files.references(ids[0]).await.expect("read").len(), 1);
+}
