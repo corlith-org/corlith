@@ -46,7 +46,7 @@ async fn site(db: Db) -> Site {
     let recorder = corlith_media::hooks::register(&hooks, &env.files, &subtypes);
     // What each write names is recorded in its own transaction.
     let entities = EntityService::with_storage(
-        Arc::new(corlith_entity::DbEntityStorage::new(db).with_before_commit(recorder)),
+        Arc::new(corlith_entity::DbEntityStorage::recorded(db, recorder)),
         Arc::clone(&hooks),
         subtypes.clone(),
     );
@@ -221,7 +221,7 @@ async fn references_make_files_permanent_and_garbage_is_collected(db: Db) {
         report.files, 1,
         "the orphan; photo b is kept for its revision"
     );
-    assert_eq!(report.failed_objects, 0);
+    assert_eq!(report.pending_objects, 0);
     assert_eq!(report.bytes, orphan.size);
     assert!(env.files.get(photo_b.id).await.is_ok());
     for gone in [&orphan] {
@@ -432,10 +432,11 @@ async fn reference_sync_ignores_unknown_files_and_is_idempotent(db: Db) {
     );
     // Deleting a file that does not exist reports it.
     assert!(
-        !env.files
+        env.files
             .delete(Uuid::now_v7(), &env.storages)
             .await
             .expect("ran")
+            .is_none()
     );
     assert!(env.files.find(&[]).await.expect("empty").is_empty());
     // A file referenced elsewhere is not garbage even when temporary and old.

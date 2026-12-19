@@ -563,9 +563,12 @@ impl SubtypeStore {
         let mut next = current.clone();
         change(&mut next)?;
         self.validate(&next, Some(&current))?;
-        strip_removed_fields(&mut tx, &current, &next).await?;
+        let stripped = strip_removed_fields(&mut tx, &current, &next).await?;
         let data = serde_json::to_value(&next).map_err(Error::internal)?;
         config::write(&mut tx, &key, &data).await?;
+        // With the subtype as changed: what the stripped values named is released, as a save
+        // releases it (thirty-third review Z12).
+        self.config.record_stripped(&mut tx, &stripped).await?;
         tx.commit().await?;
         self.events(SubtypeHook::Updated, Some(&next), Some(&current))
             .await;
@@ -919,7 +922,11 @@ async fn in_use_tx(tx: &mut Tx, entity_type: &Identifier, name: &Identifier) -> 
 /// Remove the values (and reference index rows) of fields `next` dropped from `current`.
 ///
 /// `fields` and its search mirror `fields_search` are rewritten in the same statement.
-async fn strip_removed_fields(tx: &mut Tx, current: &Subtype, next: &Subtype) -> Result<()> {
+async fn strip_removed_fields(
+    tx: &mut Tx,
+    current: &Subtype,
+    next: &Subtype,
+) -> Result<Vec<crate::Written>> {
     let removed: Vec<Identifier> = current
         .fields
         .iter()
@@ -927,10 +934,21 @@ async fn strip_removed_fields(tx: &mut Tx, current: &Subtype, next: &Subtype) ->
         .map(|field| field.name.clone())
         .collect();
     if removed.is_empty() {
-        return Ok(());
+        return Ok(Vec::new());
     }
     let json = json::for_backend(tx.backend());
     let (entity_type, name) = (&current.entity_type, &current.name);
+    // The entities whose values change: written, for what records their writes.
+    let changed: Vec<(uuid::Uuid, uuid::Uuid)> = tx
+        .fetch_all(
+            &Query::select()
+                .columns(["id", "revision_id"])
+                .from("entities")
+                .and_where(of_subtype(entity_type, name))
+                .and_where(json.has_any_key(Expr::col("fields"), &removed)?)
+                .to_owned(),
+        )
+        .await?;
     tx.execute(
         &Query::update()
             .table("entities")
@@ -962,7 +980,14 @@ async fn strip_removed_fields(tx: &mut Tx, current: &Subtype, next: &Subtype) ->
             .to_owned(),
     )
     .await?;
-    Ok(())
+    Ok(changed
+        .into_iter()
+        .map(|(entity_id, revision_id)| crate::Written {
+            entity_id,
+            revision_id,
+            pending: false,
+        })
+        .collect())
 }
 
 /// The subtype changes an import plans: `(key, stored, incoming)` for each subtype document
@@ -1001,7 +1026,8 @@ pub(crate) async fn import_problems(
 
 /// Inside the import transaction: lock every subtype document the import touches, re-check
 /// deletions under the lock and strip the values of removed fields.
-pub(crate) async fn apply_import(tx: &mut Tx, plan: &ImportPlan) -> Result<()> {
+pub(crate) async fn apply_import(tx: &mut Tx, plan: &ImportPlan) -> Result<Vec<crate::Written>> {
+    let mut stripped = Vec::new();
     for (key, _, incoming) in planned_subtypes(plan) {
         let Some((entity_type, name)) = subtype_key(key) else {
             continue;
@@ -1017,12 +1043,12 @@ pub(crate) async fn apply_import(tx: &mut Tx, plan: &ImportPlan) -> Result<()> {
                 let current = stored.and_then(|data| serde_json::from_value::<Subtype>(data).ok());
                 let next = serde_json::from_value::<Subtype>(incoming.clone()).ok();
                 if let (Some(current), Some(next)) = (current, next) {
-                    strip_removed_fields(tx, &current, &next).await?;
+                    stripped.extend(strip_removed_fields(tx, &current, &next).await?);
                 }
             }
         }
     }
-    Ok(())
+    Ok(stripped)
 }
 
 /// After an import commits: the subtype and field events for every subtype it changed.

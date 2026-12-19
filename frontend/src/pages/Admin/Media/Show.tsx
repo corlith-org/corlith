@@ -41,8 +41,11 @@ function placeUse(use: MediaUsage, t: Translate): string {
  * One file of the library: what is known about it, where it is used, deleting it while nothing
  * uses it, and erasing it whatever names it (for those who may, after confirming who they are).
  */
-export default function MediaShow({ file, owner, status, sha256, usage, can_delete, can_purge }: MediaShowProps) {
+export default function MediaShow({ file, owner, status, sha256, usage, usage_more, can_delete, can_purge, cache_minutes, same_content }: MediaShowProps) {
   const t = useT();
+  // Places the user may not see are left without the file too: said before deleting it.
+  const unseen = usage.filter((use) => use.kind === "hidden").length;
+  const deleteMessage = unseen === 0 ? t("admin-media-delete-message") : `${t("admin-media-delete-message")} ${t("admin-media-delete-unseen", { count: unseen })}`;
   const dimensions = file.width !== null && file.height !== null ? t("admin-media-dimensions-value", { width: file.width, height: file.height }) : null;
   return (
     <>
@@ -55,7 +58,7 @@ export default function MediaShow({ file, owner, status, sha256, usage, can_dele
               label={t("common-delete")}
               ariaLabel={t("admin-media-delete-aria", { name: file.filename })}
               title={t("admin-media-delete-title", { name: file.filename })}
-              message={t("admin-media-delete-message")}
+              message={deleteMessage}
               disabled={!can_delete}
               onConfirm={() => {
                 router.delete(mediaUrl(file.id));
@@ -66,7 +69,7 @@ export default function MediaShow({ file, owner, status, sha256, usage, can_dele
                 label={t("admin-media-purge")}
                 ariaLabel={t("admin-media-purge-aria", { name: file.filename })}
                 title={t("admin-media-purge-title", { name: file.filename })}
-                message={t("admin-media-purge-message", { count: usage.length })}
+                message={t("admin-media-purge-message", { count: usage.length + usage_more, minutes: cache_minutes })}
                 onConfirm={() => {
                   router.post(mediaPurgeUrl(file.id));
                 }}
@@ -129,6 +132,20 @@ export default function MediaShow({ file, owner, status, sha256, usage, can_dele
           </dd>
         </div>
       </dl>
+      {same_content.length > 0 && (
+        <section aria-labelledby="media-same-content">
+          <h2 id="media-same-content">{t("admin-media-same-content")}</h2>
+          <p>{t("admin-media-same-content-description")}</p>
+          <ul>
+            {same_content.map((other) => (
+              <li key={other.id}>
+                <Link href={mediaUrl(other.id)}>{other.filename}</Link>
+                {other.owner !== null && <> ({other.owner})</>}
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
       <section aria-labelledby="media-usage">
         <h2 id="media-usage">{t("admin-media-usage")}</h2>
         {usage.length === 0 ? (
@@ -149,6 +166,7 @@ export default function MediaShow({ file, owner, status, sha256, usage, can_dele
             ))}
           </ul>
         )}
+        {usage_more > 0 && <p>{t("admin-media-usage-more", { count: usage_more })}</p>}
       </section>
     </>
   );

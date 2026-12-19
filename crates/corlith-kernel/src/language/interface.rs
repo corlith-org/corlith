@@ -105,6 +105,10 @@ pub struct InterfaceService {
 /// what it had (thirty-second review Y7): a hung load never holds the next sync back for good.
 pub const LOAD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
+/// The longest a request waits for a load of the packages' catalogues it started
+/// ([`InterfaceService::sync_packages_for_request`]).
+pub const REQUEST_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
+
 /// The packages' checked catalogues, `(language, catalogue)`, and the running package
 /// versions they were read from (`None`: set directly, compared with nothing).
 #[derive(Debug, Default)]
@@ -233,7 +237,7 @@ impl InterfaceService {
     }
 
     /// The running versions the stored catalogues were read from.
-    fn known(&self) -> Option<String> {
+    pub fn known(&self) -> Option<String> {
         self.packages
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -279,6 +283,23 @@ impl InterfaceService {
         self.store(Some(identities), &catalogues);
         #[cfg(any(test, feature = "testing"))]
         pause(&self.pause, SyncPoint::Stored).await;
+    }
+
+    /// [`sync_packages`](Self::sync_packages) for a request (thirty-third review Z13): the
+    /// sync runs in a task of its own, and the request waits for it at most [`REQUEST_WAIT`],
+    /// then goes on with the catalogues already stored while the load finishes (within
+    /// [`LOAD_TIMEOUT`]). One slow load no longer holds the request that started it.
+    pub async fn sync_packages_for_request(&self, plugins: Arc<dyn PackageSource>) {
+        if self.known().as_deref() == Some(plugins.running_identities().as_str()) {
+            return;
+        }
+        let this = self.clone();
+        let sync = tokio::spawn(async move { this.sync_packages(plugins.as_ref()).await });
+        if tokio::time::timeout(REQUEST_WAIT, sync).await.is_err() {
+            tracing::debug!(
+                "the packages' catalogues are still loading; this request uses the stored ones"
+            );
+        }
     }
 
     /// The packages' checked catalogues, `(language, catalogue)`.
@@ -405,7 +426,9 @@ pub async fn within<F: std::future::Future>(
     language: super::RequestLanguage,
     work: F,
 ) -> F::Output {
-    ctx.interface.sync_packages(ctx.plugins.as_ref()).await;
+    ctx.interface
+        .sync_packages_for_request(Arc::clone(&ctx.plugins) as Arc<dyn PackageSource>)
+        .await;
     let messages = ctx
         .interface
         .messages(&language.code, language.direction == super::Direction::Rtl)
@@ -434,7 +457,9 @@ pub async fn enter(
     // Whether or not a package is installed now: after the last one is removed, its
     // catalogues must go too (thirtieth review; the running versions are compared first, so
     // this reads nothing while they are unchanged).
-    ctx.interface.sync_packages(ctx.plugins.as_ref()).await;
+    ctx.interface
+        .sync_packages_for_request(Arc::clone(&ctx.plugins) as Arc<dyn PackageSource>)
+        .await;
     let messages = match ctx.interface.built(&language.code, rtl).await {
         Ok(built) => {
             let scope = if admin { Scope::Admin } else { Scope::Public };
@@ -484,7 +509,9 @@ async fn catalogue(
     };
     // As every page does: never an old package's wording at its old address, `immutable`
     // (thirty-first review X2).
-    ctx.interface.sync_packages(ctx.plugins.as_ref()).await;
+    ctx.interface
+        .sync_packages_for_request(Arc::clone(&ctx.plugins) as Arc<dyn PackageSource>)
+        .await;
     let built = match ctx
         .interface
         .built(&language.code, language.direction == super::Direction::Rtl)
@@ -612,7 +639,9 @@ async fn update_overrides(
     change(&mut overrides);
     // Checked against the packages running now (this process may not have read them since
     // another instance changed them).
-    ctx.interface.sync_packages(ctx.plugins.as_ref()).await;
+    ctx.interface
+        .sync_packages_for_request(Arc::clone(&ctx.plugins) as Arc<dyn PackageSource>)
+        .await;
     problems(&ctx.interface.packages(), &overrides).into_result()?;
     let after = if overrides.messages.is_empty() {
         config.delete(&document).await?;

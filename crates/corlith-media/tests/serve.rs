@@ -83,7 +83,10 @@ async fn public_files_are_served_with_safe_headers(db: Db) {
         get(&response, header::CONTENT_DISPOSITION)
             .starts_with("inline; filename=\"notes v2.txt\"")
     );
-    assert_eq!(get(&response, header::CACHE_CONTROL), "public, max-age=600");
+    assert_eq!(
+        get(&response, header::CACHE_CONTROL),
+        "public, max-age=600, must-revalidate"
+    );
     assert_eq!(get(&response, header::ETAG), format!("\"{}\"", file.sha256));
     assert_eq!(get(&response, header::ACCEPT_RANGES), "bytes");
     assert_eq!(get(&response, header::CONTENT_LENGTH), "20");
@@ -515,11 +518,14 @@ async fn derivatives_need_a_signed_url_and_are_generated_once(db: Db) {
         .expect("regenerated");
     assert!(env.local.exists(&again.storage_key).await.expect("checked"));
     // Deleting the file deletes its derivatives.
-    assert!(
+    assert_eq!(
         env.files
             .delete(image.id, &env.storages)
             .await
             .expect("deleted")
+            .map(|deleted| (deleted.objects, deleted.pending)),
+        Some((6, 0)),
+        "the original and its five renditions, all confirmed gone"
     );
     assert!(!env.local.exists(&again.storage_key).await.expect("checked"));
 }

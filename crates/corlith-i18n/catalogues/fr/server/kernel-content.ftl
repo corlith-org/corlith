@@ -41,7 +41,7 @@ kernel-media-upload-description = Téléverser des fichiers et des images, et su
 kernel-media-administer = Administrer les fichiers
 kernel-media-administer-description = Voir tous les fichiers, y compris les privés, et supprimer tout fichier que rien n’utilise. Uniquement pour les rôles qu’un administrateur attribue.
 kernel-media-purge = Effacer des fichiers
-kernel-media-purge-description = Effacer tout fichier et ses déclinaisons, même quand du contenu, une révision ou les réglages du site le nomment, après confirmation par votre mot de passe. Ce qui le nommait ne le montre plus. Uniquement pour les rôles qu’un administrateur attribue.
+kernel-media-purge-description = Effacer du stockage tout fichier et ses déclinaisons, même quand du contenu, une révision ou les réglages du site le nomment, après confirmation par votre mot de passe. Ce qui le nommait ne le montre plus ; les copies gardées ailleurs expirent d’elles-mêmes. Uniquement pour les rôles qu’un administrateur attribue.
 
 ## Search
 

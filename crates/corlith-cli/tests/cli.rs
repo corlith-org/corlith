@@ -3356,4 +3356,72 @@ async fn the_file_uses_record_is_checked_against_this_code(db: Db) {
         newer,
         "the mark newer code set was lowered"
     );
+    // Thirty-third review Z13: the recovery after a rollback, only when confirmed.
+    let (result, _) = exec(&env, &["db", "record-file-uses", "--as-this-version"], "").await;
+    assert!(
+        matches!(result, Err(corlith_core::Error::Validation(_))),
+        "{result:?}"
+    );
+    assert_eq!(
+        corlith_kernel::file_uses::recorded_version(setup.context())
+            .await
+            .expect("read"),
+        newer
+    );
+    let (result, out) = exec(
+        &env,
+        &["db", "record-file-uses", "--as-this-version", "--yes"],
+        "",
+    )
+    .await;
+    result.expect("marked for this code");
+    assert!(out.contains("Files only newer code knew"), "{out}");
+    assert_eq!(
+        corlith_kernel::file_uses::recorded_version(setup.context())
+            .await
+            .expect("read"),
+        corlith_kernel::file_uses::USES_VERSION
+    );
+    let (result, out) = exec(&env, &["db", "check-file-uses"], "").await;
+    result.expect("checked");
+    assert!(out.contains("garbage collection runs"), "{out}");
+    // Thirty-third review Z2: a removal storage keeps refusing is listed, and fails the check.
+    let file = uuid::Uuid::now_v7();
+    setup
+        .context()
+        .db
+        .execute(
+            &corlith_db::sea_query::Query::insert()
+                .into_table("file_removals")
+                .columns([
+                    "backend",
+                    "storage_key",
+                    "file_id",
+                    "cause",
+                    "attempts",
+                    "requested_at",
+                    "next_attempt_at",
+                ])
+                .values_panic([
+                    "local".into(),
+                    "files/stuck".into(),
+                    file.into(),
+                    "purge".into(),
+                    7_i32.into(),
+                    corlith_db::Timestamp::saturating(
+                        chrono::Utc::now() - chrono::TimeDelta::hours(2),
+                    )
+                    .into(),
+                    corlith_db::Timestamp::now().into(),
+                ])
+                .to_owned(),
+        )
+        .await
+        .expect("a stuck removal");
+    let (result, out) = exec(&env, &["db", "check-file-uses"], "").await;
+    assert!(result.is_err(), "{out}");
+    assert!(
+        out.contains(&format!("files/stuck of file {file} (purge, 7 attempt(s)")),
+        "{out}"
+    );
 }

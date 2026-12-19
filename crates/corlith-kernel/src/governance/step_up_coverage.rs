@@ -176,6 +176,11 @@ const ENTRY_POINTS: &[(&str, &str, Rule)] = &[
         "run_media_action",
         Exempt(CONTENT),
     ),
+    (
+        "kernel/governance/mod.rs",
+        "record_media_phase",
+        Exempt(AUDIT),
+    ),
     ("kernel/governance/mod.rs", "create_user", Held),
     ("kernel/governance/mod.rs", "update_user", Held),
     ("kernel/governance/mod.rs", "set_user_status", Held),
@@ -398,6 +403,13 @@ const ENTRY_POINTS: &[(&str, &str, Rule)] = &[
     ("kernel/media.rs", "MediaService::delete", Exempt(CONTENT)),
     // Erasing a file whatever names it cannot be undone (thirty-second review Y1).
     ("kernel/media.rs", "MediaService::purge", Held),
+    // Records that an erasure asked for under the step-up has completed (thirty-third review
+    // Z2): the purge itself was held to it.
+    (
+        "kernel/media.rs",
+        "MediaService::erasure_complete",
+        Exempt(AUDIT),
+    ),
     ("kernel/paths/changes.rs", "finish", Exempt(CONTENT)),
     (
         "kernel/paths/changes.rs",

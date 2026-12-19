@@ -10,6 +10,10 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+# Test hooks (`files::testing`): never enable in production.
+testing = []
+
 [dependencies]
 async-trait.workspace = true
 axum.workspace = true
@@ -41,3 +45,7 @@ cap.workspace = true
 proptest.workspace = true
 reqwest.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
+
+[[test]]
+name = "deadlock"
+required-features = ["testing"]

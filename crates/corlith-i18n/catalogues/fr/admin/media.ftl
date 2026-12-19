@@ -47,6 +47,10 @@ admin-media-temporary = Temporaire : pas encore utilisé par un contenu
 admin-media-permanent = Permanent
 admin-media-sha = SHA-256
 admin-media-usage = Où il est utilisé
+admin-media-usage-more = { $count ->
+    [one] …et un autre endroit.
+   *[other] …et { NUMBER($count, useGrouping: "false") } autres endroits.
+ }
 admin-media-unused = Rien n'utilise ce fichier.
 admin-media-field-use = (champ { $field })
 admin-media-text-use = (son texte nomme le fichier)
@@ -63,10 +67,29 @@ admin-media-hidden-live-use = Quelque chose que vous ne pouvez pas voir utilise 
 admin-media-hidden-kept-use = Quelque chose que vous ne pouvez pas voir nomme le fichier (cela n'empêche pas de le supprimer)
 admin-media-purge = Effacer
 admin-media-purge-aria = Effacer { $name } quoi qui le nomme
-admin-media-purge-title = Effacer « { $name } » définitivement ?
-admin-media-purge-message = Le fichier et ses déclinaisons sont effacés définitivement, même si quelque chose le nomme. { $count ->
+admin-media-purge-title = Effacer « { $name } » ?
+admin-media-purge-message = Le fichier et ses déclinaisons sont retirés du stockage, même si quelque chose le nomme. { $count ->
     [0] Rien ne le nomme actuellement.
-    [one] L'endroit listé ci-dessous n'affichera plus rien à sa place.
-   *[other] Les { NUMBER($count, useGrouping: "false") } endroits listés ci-dessous n'afficheront plus rien à sa place.
- } Votre mot de passe peut vous être demandé d'abord.
-admin-media-purged = { $name } effacé.
+    [one] L'endroit listé ci-dessous affichera une image manquante ou un lien qui ne mène nulle part à sa place.
+   *[other] Les { NUMBER($count, useGrouping: "false") } endroits listés ci-dessous afficheront une image manquante ou un lien qui ne mène nulle part à sa place.
+ } Les copies déjà gardées par un navigateur ou un autre cache peuvent encore être affichées pendant { NUMBER($minutes, useGrouping: "false") } { $minutes ->
+    [one] minute
+   *[other] minutes
+ } au plus ; les sauvegardes ne sont pas atteintes. Votre mot de passe peut vous être demandé d'abord.
+admin-media-purged = { $name } effacé : ses copies stockées ont disparu. Les copies gardées ailleurs peuvent encore être affichées pendant { NUMBER($minutes, useGrouping: "false") } { $minutes ->
+    [one] minute
+   *[other] minutes
+ } au plus.
+admin-media-purge-requested = Effacement de { $name } demandé : { $count ->
+    [one] une copie stockée n'est pas encore retirée
+   *[other] { NUMBER($count, useGrouping: "false") } copies stockées ne sont pas encore retirées
+ } ; le retrait est réessayé jusqu'à ce que le stockage le confirme. Les copies gardées ailleurs peuvent encore être affichées pendant { NUMBER($minutes, useGrouping: "false") } { $minutes ->
+    [one] minute
+   *[other] minutes
+ } au plus.
+admin-media-delete-unseen = { $count ->
+    [one] Un endroit que vous ne pouvez pas voir nomme ce fichier ; il en sera privé.
+   *[other] { NUMBER($count, useGrouping: "false") } endroits que vous ne pouvez pas voir nomment ce fichier ; ils en seront privés.
+ }
+admin-media-same-content = Fichiers identiques
+admin-media-same-content-description = Ces fichiers que vous pouvez gérer ont exactement le même contenu. Effacer celui-ci les laisse : effacez chacun depuis sa propre page.

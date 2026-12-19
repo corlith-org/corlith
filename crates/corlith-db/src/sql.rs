@@ -56,6 +56,18 @@ where
     Ok(Expr::cust_with_exprs(text, args))
 }
 
+/// The most values one `IN (…)` list binds (thirty-third review Z4): well below SQLite's
+/// default limit of 32 766 bound parameters (PostgreSQL, MySQL and MariaDB allow 65 535),
+/// leaving room for a statement's other parameters.
+pub const IN_LIST_MAX: usize = 1000;
+
+/// `values` in slices of at most [`IN_LIST_MAX`]: every `IN (…)` list built from a list of
+/// any length (ids a value names, a page of candidates) is bound one slice at a time, so no
+/// statement exceeds a backend's limit on bound parameters.
+pub fn in_chunks<T>(values: &[T]) -> std::slice::Chunks<'_, T> {
+    values.chunks(IN_LIST_MAX)
+}
+
 fn invalid(sql: &str, why: &str) -> Error {
     Error::internal(format!("SQL fragment `{sql}` {why}"))
 }

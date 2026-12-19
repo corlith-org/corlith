@@ -84,6 +84,7 @@ impl Site {
             .settings(|settings| {
                 settings.media = serde_json::from_value(json!({
                     "upload": { "max_bytes": 64 * 1024, "allowed_types": ["image/png"] },
+                    "renditions": [{ "name": "thumb", "operations": [{ "op": "scale", "width": 1 }] }],
                 }))
                 .expect("media settings");
                 settings.api.enabled = true;
@@ -742,6 +743,346 @@ async fn y1_a_name_someone_may_attach_keeps_the_file_until_the_text_drops_it(db:
         .expect("only an earlier revision names it: its owner may delete it");
 }
 
+/// `saver` saves `item` again as it is, under `title` (and `published`).
+async fn resave(
+    ctx: &AppContext,
+    saver: &Principal,
+    item: &corlith_entity::Entity,
+    title: &str,
+    published: bool,
+) -> corlith_entity::Entity {
+    let stored = ctx.entities.get_raw(item.id).await.expect("stored");
+    ctx.entity_access
+        .update(
+            saver,
+            stored.id,
+            stored.revision_id,
+            EntityEdit {
+                title: title.to_owned(),
+                published,
+                fields: stored.fields.clone(),
+            },
+        )
+        .await
+        .expect("saved")
+}
+
+/// Z1 (exploit): a cited name became a pin through ordinary work. Mallory, who may not attach
+/// the writer's file, names it in an unpublished note (`~cited`). A moderator who administers
+/// files publishes the note, and an administrator fixes a typo in it. Before, each save decided
+/// the marker again for whoever saved last: the moderator's publish turned the name into
+/// `~named`, which stuck, and the owner could no longer delete her own file. A name a save does
+/// not introduce keeps the marker it had; the deletion's audit record counts what named the
+/// file.
+#[corlith_db::test]
+async fn z1_a_privileged_save_does_not_turn_someone_elses_citation_into_a_pin(db: Db) {
+    let site = Site::new(db).await;
+    let ctx = site.ctx();
+    let mallory = site.account("mallory", NOTE_WRITER).await;
+    let moderator = site
+        .account(
+            "moderator",
+            &[
+                "content.note.edit_any",
+                "text.format.rich.use",
+                corlith_kernel::media::MEDIA_ADMINISTER,
+            ],
+        )
+        .await;
+    let administrator = site
+        .account(
+            "typist",
+            &[
+                "content.note.edit_any",
+                "text.format.rich.use",
+                corlith_kernel::media::MEDIA_ADMINISTER,
+                MEDIA_UPLOAD,
+            ],
+        )
+        .await;
+    let file = site.upload().await;
+    let draft = ctx
+        .entity_access
+        .create(
+            &mallory,
+            name("content"),
+            name("note"),
+            EntityEdit {
+                title: "Draft".to_owned(),
+                published: false,
+                fields: json!({ "body": link_to(&file) })
+                    .as_object()
+                    .cloned()
+                    .unwrap_or_default(),
+            },
+        )
+        .await
+        .expect("Mallory's draft");
+    let published = resave(ctx, &moderator, &draft, "Draft", true).await;
+    resave(ctx, &administrator, &published, "Drafted", true).await;
+    let markers: Vec<String> = ctx
+        .media
+        .files()
+        .references(file.id)
+        .await
+        .expect("read")
+        .into_iter()
+        .filter(|reference| reference.entity_id == draft.id)
+        .map(|reference| reference.field_name)
+        .collect();
+    assert_eq!(
+        markers,
+        vec![corlith_media::CITED.to_owned()],
+        "the moderator's and the administrator's saves decided the name again"
+    );
+    site.clock.advance(PAST_CLAIM);
+    site.delete(&site.writer, &file)
+        .await
+        .expect("the owner deletes her file: someone else's text, saved by others since, cites it");
+    let records = audit_of(ctx, file.id).await;
+    let deleted = records
+        .iter()
+        .find(|entry| {
+            entry.action == "media.delete" && entry.summary["phase"] == json!("completed")
+        })
+        .expect("the deletion is audited");
+    assert_eq!(
+        deleted.summary["named_by"]["cited"],
+        json!(1),
+        "{}",
+        deleted.summary
+    );
+}
+
+/// Z1 (the reverse): a name in use is not demoted by a later save of someone who may not
+/// attach the file. The writer names her own file (`~named`); an editor who may edit any note
+/// but attach no file fixes a typo. The name stays in use and the library still refuses to
+/// delete the file.
+#[corlith_db::test]
+async fn z1_a_save_by_someone_who_may_not_attach_does_not_demote_a_name_in_use(db: Db) {
+    let site = Site::new(db).await;
+    let ctx = site.ctx();
+    let editor = site
+        .account(
+            "corrector",
+            &["content.note.edit_any", "text.format.rich.use"],
+        )
+        .await;
+    let file = site.upload().await;
+    let note = site.note(json!({ "body": link_to(&file) })).await;
+    resave(ctx, &editor, &note, "Note, corrected", true).await;
+    let markers: Vec<String> = ctx
+        .media
+        .files()
+        .references(file.id)
+        .await
+        .expect("read")
+        .into_iter()
+        .filter(|reference| reference.entity_id == note.id)
+        .map(|reference| reference.field_name)
+        .collect();
+    assert_eq!(markers, vec![corlith_media::NAMED.to_owned()]);
+    site.clock.advance(PAST_CLAIM);
+    assert!(
+        matches!(
+            site.delete(&site.writer, &file).await,
+            Err(corlith_core::Error::Conflict(_))
+        ),
+        "a name in use was demoted by a save that did not introduce it"
+    );
+}
+
+/// More distinct candidate ids than SQLite binds in one statement (32 766), with `real` last,
+/// 33 003 in all.
+fn many_ids(real: &FileRecord) -> Vec<String> {
+    let mut ids: Vec<String> = (0..33_002)
+        .map(|_| uuid::Uuid::new_v4().simple().to_string())
+        .collect();
+    ids.push(real.id.simple().to_string());
+    ids
+}
+
+/// Z4 (exploit): every `IN (…)` list built from what a value names was bound whole, so a value
+/// naming more candidate ids than a backend binds failed its save with an internal error, and
+/// once stored, failed every pass before collection. They are bound a slice at a time now:
+/// the document and the item save, the file they name is kept, and collection runs.
+#[corlith_db::test]
+async fn z4_a_value_naming_more_ids_than_a_backend_binds_saves_and_keeps_its_file(db: Db) {
+    let site = Site::new(db).await;
+    let ctx = site.ctx();
+    let in_document = site.upload().await;
+    let in_text = site.upload().await;
+    ctx.config
+        .set("example.many", &json!({ "ids": many_ids(&in_document) }))
+        .await
+        .expect("a document naming very many ids is saved");
+    // A text field takes at most 512 KiB, about 15 000 ids: three of them name more than a
+    // statement binds.
+    let subtype = Subtype::new(name("content"), name("long"), "Long")
+        .with_field(FieldDefinition::new(name("a"), "A", name("formatted_text")))
+        .with_field(FieldDefinition::new(name("b"), "B", name("formatted_text")))
+        .with_field(FieldDefinition::new(name("c"), "C", name("formatted_text")));
+    ctx.entity_access
+        .create_subtype(&Actor::operator(), subtype)
+        .await
+        .expect("subtype");
+    let author = site
+        .account(
+            "author",
+            &["content.long.create", "text.format.markdown.use"],
+        )
+        .await;
+    let ids = many_ids(&in_text);
+    let part = |n: usize| text("markdown", &ids[n * 11_001..(n + 1) * 11_001].join(" "));
+    ctx.entity_access
+        .create(
+            &author,
+            name("content"),
+            name("long"),
+            edit(json!({ "a": part(0), "b": part(1), "c": part(2) })),
+        )
+        .await
+        .expect("an item naming very many ids is saved");
+    site.collect().await;
+    site.assert_kept(&in_document, "a file a long document names")
+        .await;
+    site.assert_kept(&in_text, "a file a long text names").await;
+    // More than the cap of what may count as in use: kept, but pinning nothing.
+    assert!(
+        ctx.media
+            .files()
+            .references(in_text.id)
+            .await
+            .expect("read")
+            .iter()
+            .any(|reference| reference.field_name == corlith_media::CITED),
+        "a value naming more than the cap pins nothing new"
+    );
+}
+
+/// Z4: a stored place whose recording fails stopped every pass, silently but for the log, and
+/// collection with it. Now the other places are still recorded, nothing is collected while one
+/// fails, and the place is listed (and a warning stands) until it is recorded.
+#[corlith_db::test]
+async fn z4_a_place_that_cannot_be_recorded_holds_collection_and_is_listed(db: Db) {
+    let site = Site::new(db).await;
+    let ctx = site.ctx();
+    let named = site.upload().await;
+    let garbage = site.upload().await;
+    ctx.config
+        .set("example.after", &json!({ "image": named.id }))
+        .await
+        .expect("a document");
+    ctx.config
+        .set("example.broken", &json!({ "note": "nothing" }))
+        .await
+        .expect("a document");
+    ctx.media
+        .uses()
+        .fail_recording_of(Some("config:example.broken".to_owned()));
+    site.collect().await;
+    assert!(
+        !ctx.media
+            .files()
+            .find(&[garbage.id])
+            .await
+            .expect("read")
+            .is_empty(),
+        "nothing is collected while a place cannot be read"
+    );
+    let listed = corlith_kernel::file_uses::unreadable(ctx)
+        .await
+        .expect("read");
+    assert_eq!(listed.total, 1);
+    assert_eq!(listed.listed, vec!["config:example.broken".to_owned()]);
+    assert!(
+        ctx.warnings
+            .list()
+            .iter()
+            .any(|warning| warning.contains("could not be read")),
+        "{:?}",
+        ctx.warnings.list()
+    );
+    site.assert_kept(&named, "a file a document after the broken one names")
+        .await;
+    ctx.media.uses().fail_recording_of(None);
+    site.collect().await;
+    site.assert_collected(&garbage, "collection runs again")
+        .await;
+    assert_eq!(
+        corlith_kernel::file_uses::unreadable(ctx)
+            .await
+            .expect("read")
+            .total,
+        0
+    );
+    assert!(
+        !ctx.warnings
+            .list()
+            .iter()
+            .any(|warning| warning.contains("could not be read"))
+    );
+}
+
+/// Z12: removing a field from a subtype strips its values from every item, past the entity
+/// storage. Before, the field's rows of `file_references` stayed: a file only that field showed
+/// stayed "in use", and its owner could not delete it until each item was saved again. The
+/// strip now records the items as a save does, in its transaction.
+#[corlith_db::test]
+async fn z12_removing_a_field_releases_the_files_its_values_showed(db: Db) {
+    let site = Site::new(db).await;
+    let ctx = site.ctx();
+    let file = site.upload().await;
+    let note = site
+        .note(json!({ "cover": { "file_id": file.id, "alt": "Grey" } }))
+        .await;
+    let subtype = ctx
+        .subtypes
+        .get(&name("content"), &name("note"))
+        .await
+        .expect("subtype");
+    let without_cover = Subtype {
+        fields: subtype
+            .fields
+            .iter()
+            .filter(|field| field.name.as_str() != "cover")
+            .cloned()
+            .collect(),
+        ..subtype
+    };
+    ctx.entity_access
+        .update_subtype(&Actor::operator(), without_cover)
+        .await
+        .expect("the field is removed");
+    assert!(
+        !ctx.entities
+            .get_raw(note.id)
+            .await
+            .expect("stored")
+            .fields
+            .contains_key("cover"),
+        "the value is stripped"
+    );
+    let shown: Vec<String> = ctx
+        .media
+        .files()
+        .references(file.id)
+        .await
+        .expect("read")
+        .into_iter()
+        .filter(|reference| reference.entity_id == note.id)
+        .map(|reference| reference.field_name)
+        .collect();
+    assert!(
+        shown.is_empty(),
+        "a removed field still shows the file: {shown:?}"
+    );
+    site.clock.advance(PAST_CLAIM);
+    site.delete(&site.writer, &file)
+        .await
+        .expect("only the item's earlier revision names the file now");
+}
+
 /// Y1 (exploit, card trimming): an account card keeps five revisions. A portrait replaced
 /// more than five saves ago is named by no revision that exists, yet it was kept — and
 /// refused deletion — until the account was deleted. Once no kept revision names it, it is
@@ -829,12 +1170,101 @@ fn stepped_up(principal: &Principal) -> Actor {
     })
 }
 
-/// Y1 (erasure): a person asks for their photo to be removed, and items, a revision, a
-/// working copy and the site's configuration name it. Before, no path could delete it. An
-/// administrator holding `media.purge` erases it — behind the step-up, audited with what named
-/// it — and every reader copes: the bytes and renditions are gone and not served, the items
-/// load without it, the revision that named it is restored without it, and the item is saved
-/// again as it is.
+/// The audit records of `file` (newest first), as an administrator reads them.
+async fn audit_of(ctx: &AppContext, file: uuid::Uuid) -> Vec<governance::AuditEntry> {
+    let administrator = Principal {
+        is_admin: true,
+        ..Principal::anonymous(Vec::<String>::new())
+    };
+    governance::audit_log_for(
+        ctx,
+        &administrator,
+        &governance::AuditQuery {
+            search: Some(file.to_string()),
+            limit: 20,
+            ..governance::AuditQuery::default()
+        },
+    )
+    .await
+    .expect("audit")
+    .entries
+}
+
+/// The stored objects of `file` on the site's files directory: its original and its `thumb`
+/// rendition (made now), each checked to be there.
+async fn stored_objects(site: &Site, file: &FileRecord) -> Vec<std::path::PathBuf> {
+    let ctx = site.ctx();
+    let rendition = ctx
+        .media
+        .media()
+        .derivatives
+        .generate("thumb", file)
+        .await
+        .expect("a real rendition");
+    let root = ctx
+        .media
+        .settings()
+        .local_root
+        .clone()
+        .expect("the files directory");
+    let paths = vec![
+        file.storage_key.path_below(&root),
+        rendition.storage_key.path_below(&root),
+    ];
+    for path in &paths {
+        assert!(path.is_file(), "{} is stored", path.display());
+    }
+    paths
+}
+
+/// While held, the stored object at a path cannot be deleted, as with a permission error of the
+/// files directory: on Windows a handle that does not share deletion is kept open; on Unix the
+/// directory is made read-only (restored when dropped).
+struct Undeletable {
+    #[cfg(windows)]
+    _handle: std::fs::File,
+    #[cfg(unix)]
+    dir: std::path::PathBuf,
+}
+
+impl Undeletable {
+    fn hold(path: &std::path::Path) -> Self {
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            // FILE_SHARE_READ only: no other handle may delete the file meanwhile.
+            let handle = std::fs::OpenOptions::new()
+                .read(true)
+                .share_mode(1)
+                .open(path)
+                .expect("held open");
+            Self { _handle: handle }
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let dir = path.parent().expect("a directory").to_path_buf();
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o500))
+                .expect("permissions");
+            Self { dir }
+        }
+    }
+}
+
+#[cfg(unix)]
+impl Drop for Undeletable {
+    fn drop(&mut self) {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&self.dir, std::fs::Permissions::from_mode(0o750));
+    }
+}
+
+/// Y1 (erasure): a person asks for their photo to be removed, and an item, its revisions and
+/// the site's configuration name it. Before, no path could delete it. An administrator holding
+/// `media.purge` erases it — behind the step-up, audited with what named it — and every reader
+/// copes: the bytes and a real rendition leave the store and are not served, the item loads
+/// without it, and a revision that named it is restored, into an item that no longer names it,
+/// without it (the `restoring` allowance; thirty-third review "Tests").
 #[corlith_db::test]
 async fn y1_an_administrator_erases_a_file_whatever_names_it(db: Db) {
     let site = Site::new(db).await;
@@ -849,6 +1279,7 @@ async fn y1_an_administrator_erases_a_file_whatever_names_it(db: Db) {
         )
         .await;
     let photo = site.upload().await;
+    let objects = stored_objects(&site, &photo).await;
     let first = site
         .note(json!({
             "cover": { "file_id": photo.id, "alt": "Grey" },
@@ -869,26 +1300,43 @@ async fn y1_an_administrator_erases_a_file_whatever_names_it(db: Db) {
         .set("example.banner", &json!({ "image": photo.id }))
         .await
         .expect("a document names it");
-    let usage = ctx
+    let (usage, more) = ctx
         .media
         .usage(ctx, &purger, photo.id)
         .await
         .expect("what names it");
-    // The field and the document; the two revisions, which this purger may not read, only as
-    // places that keep the file.
+    // The field and the document, which use it live, first; the item's two revisions, which
+    // this purger may not read, as one place that keeps the file (thirty-third review Z8).
     let kinds: Vec<(&str, bool)> = usage.iter().map(|place| (place.kind, place.live)).collect();
+    assert_eq!(more, 0);
     assert!(
         kinds.contains(&("field", true))
             && kinds.contains(&("configuration", true))
-            && kinds
-                .iter()
-                .filter(|kind| **kind == ("hidden", false))
-                .count()
-                == 2
-            && kinds.len() == 4,
+            && kinds[2] == ("hidden", false)
+            && kinds.len() == 3,
         "the purger is shown what names the file first: {usage:?}"
     );
-    // Not without the step-up, not without the permission.
+    // The item stops naming the file: only its earlier revisions do.
+    let current = ctx
+        .entity_access
+        .update(
+            &site.writer,
+            second.id,
+            second.revision_id,
+            edit(json!({ "body": text("rich", "<p>No picture.</p>") })),
+        )
+        .await
+        .expect("the file is taken out");
+    // Not without the permission (asked first: thirty-third review Z9), not without the
+    // step-up.
+    let refused = ctx
+        .media
+        .purge(ctx, &site.writer, &Actor::principal(&site.writer), photo.id)
+        .await;
+    assert!(
+        matches!(refused, Err(corlith_core::Error::AccessDenied(_))),
+        "media.purge is needed, before any password is asked: {refused:?}"
+    );
     let refused = ctx
         .media
         .purge(ctx, &purger, &Actor::principal(&purger), photo.id)
@@ -896,14 +1344,6 @@ async fn y1_an_administrator_erases_a_file_whatever_names_it(db: Db) {
     assert!(
         matches!(&refused, Err(corlith_core::Error::Validation(errors)) if !errors.get(governance::STEP_UP_FIELD).is_empty()),
         "a session that has not confirmed who it is: {refused:?}"
-    );
-    let refused = ctx
-        .media
-        .purge(ctx, &site.writer, &stepped_up(&site.writer), photo.id)
-        .await;
-    assert!(
-        matches!(refused, Err(corlith_core::Error::AccessDenied(_))),
-        "media.purge is needed"
     );
     assert!(
         !ctx.media
@@ -913,11 +1353,13 @@ async fn y1_an_administrator_erases_a_file_whatever_names_it(db: Db) {
             .expect("read")
             .is_empty()
     );
-    ctx.media
+    let purged = ctx
+        .media
         .purge(ctx, &purger, &stepped_up(&purger), photo.id)
         .await
         .expect("erased");
-    // Gone, with what named it.
+    assert_eq!(purged.pending, 0, "the store confirmed every object gone");
+    // Gone, with what named it, from the database and from the store.
     assert!(
         ctx.media
             .files()
@@ -934,6 +1376,9 @@ async fn y1_an_administrator_erases_a_file_whatever_names_it(db: Db) {
             .expect("read")
             .is_empty()
     );
+    for path in &objects {
+        assert!(!path.exists(), "{} is still stored", path.display());
+    }
     let anonymous = ctx.access.principal_for(None).await.expect("anonymous");
     assert!(matches!(
         ctx.media
@@ -949,6 +1394,7 @@ async fn y1_an_administrator_erases_a_file_whatever_names_it(db: Db) {
         Err(corlith_core::Error::NotFound(_))
     ));
     let view = ctx.media.view(&photo);
+    assert!(!view.renditions.is_empty(), "a rendition is configured");
     for url in view.renditions.values() {
         let (path, query) = url.split_once('?').unwrap_or((url, ""));
         let rendition = path.split('/').nth(3).expect("a rendition name");
@@ -966,29 +1412,31 @@ async fn y1_an_administrator_erases_a_file_whatever_names_it(db: Db) {
             "a purged file's rendition is not served"
         );
     }
-    // Audited, with what named it.
-    let administrator = Principal {
-        is_admin: true,
-        ..Principal::anonymous(Vec::<String>::new())
-    };
-    let records = governance::audit_log_for(
-        ctx,
-        &administrator,
-        &governance::AuditQuery {
-            search: Some(photo.id.to_string()),
-            limit: 10,
-            ..governance::AuditQuery::default()
-        },
-    )
-    .await
-    .expect("audit")
-    .entries;
+    // Audited: asked for, with what named it, then complete — and nothing that identifies the
+    // erased content (thirty-third review Z6).
+    let records = audit_of(ctx, photo.id).await;
     let completed = records
         .iter()
         .find(|entry| entry.action == "media.purge" && entry.summary["phase"] == json!("completed"))
         .expect("the purge is audited");
-    assert!(completed.summary["named_by"]["fields"].as_u64() >= Some(1));
-    // The item still loads, without the file; its page lists no file.
+    assert!(completed.summary["named_by"]["revisions"].as_u64() >= Some(2));
+    assert_eq!(completed.summary["erasure"], json!("requested"));
+    assert!(
+        records
+            .iter()
+            .any(|entry| entry.action == "media.purge" && entry.summary["phase"] == json!("erased")),
+        "{records:?}"
+    );
+    for record in records.iter().filter(|entry| entry.action == "media.purge") {
+        for kept in ["filename", "sha256", "owner", "mime"] {
+            assert!(
+                record.summary.get(kept).is_none(),
+                "the erasure record keeps the file's {kept}: {}",
+                record.summary
+            );
+        }
+    }
+    // The item still loads; its page lists no file.
     let item = ctx
         .entity_access
         .load(&site.writer, first.id, corlith_kernel::Operation::View)
@@ -1005,21 +1453,99 @@ async fn y1_an_administrator_erases_a_file_whatever_names_it(db: Db) {
         .await
         .expect("page media");
     assert!(media.files.is_empty(), "the page shows no purged file");
-    // Saving the item as it is, and restoring the revision that named the file, both succeed.
-    let saved = ctx
+    // Restoring the first revision, which names the erased file, into the item that no longer
+    // does: saved, without the file.
+    let restored = ctx
         .entity_access
-        .update(
-            &site.writer,
-            second.id,
-            second.revision_id,
-            edit(json!({ "cover": { "file_id": photo.id, "alt": "Still grey" }, "body": text("rich", "<p>Kept.</p>") })),
-        )
-        .await
-        .expect("an item whose file was erased is saved again");
-    ctx.entity_access
-        .revert(&site.writer, saved.id, first.revision_id)
+        .revert(&site.writer, current.id, first.revision_id)
         .await
         .expect("the revision that named the erased file is restored without it");
+    let media = ctx
+        .media
+        .page_media(&subtype, &restored.fields)
+        .await
+        .expect("page media");
+    assert!(media.files.is_empty(), "the restored item shows no file");
+    assert!(
+        ctx.media
+            .files()
+            .references(photo.id)
+            .await
+            .expect("read")
+            .is_empty(),
+        "nothing records the erased file again"
+    );
+}
+
+/// Z2 (exploit): an erasure whose store refuses to delete the bytes. Before, the row was
+/// deleted and committed, the failure logged and dropped, and the audit said
+/// `{"purged": true}` while the bytes stayed, recorded nowhere. Now the erasure is audited as
+/// requested, with the objects not removed counted; the removal job retries them, and a second
+/// record marks the erasure complete only once the store confirms them gone.
+#[corlith_db::test]
+async fn z2_an_erasure_the_store_refuses_is_requested_until_the_bytes_are_gone(db: Db) {
+    let site = Site::new(db).await;
+    let ctx = site.ctx();
+    let purger = site
+        .account(
+            "eraser",
+            &[
+                corlith_kernel::media::MEDIA_PURGE,
+                corlith_kernel::media::MEDIA_ADMINISTER,
+            ],
+        )
+        .await;
+    let photo = site.upload().await;
+    let objects = stored_objects(&site, &photo).await;
+    let held = Undeletable::hold(&objects[0]);
+    ctx.media
+        .purge(ctx, &purger, &stepped_up(&purger), photo.id)
+        .await
+        .expect("the erasure is asked for");
+    let records = audit_of(ctx, photo.id).await;
+    let completed = records
+        .iter()
+        .find(|entry| entry.action == "media.purge" && entry.summary["phase"] == json!("completed"))
+        .expect("the purge is audited");
+    assert_eq!(
+        completed.summary["erasure"],
+        json!("requested"),
+        "the audit says the file is erased while its bytes remain: {}",
+        completed.summary
+    );
+    assert_eq!(completed.summary["objects_pending"], json!(1));
+    assert!(
+        !records
+            .iter()
+            .any(|entry| entry.summary["phase"] == json!("erased")),
+        "complete while the bytes remain"
+    );
+    assert!(objects[0].exists(), "the store refused");
+    assert!(!objects[1].exists(), "the rendition went");
+    // The store recovers; the removal job, past the retry wait, completes the erasure.
+    drop(held);
+    site.clock
+        .advance(corlith_media::REMOVAL_RETRY_FIRST + Duration::from_secs(1));
+    assert_eq!(
+        ctx.media.remove_objects(ctx).await.expect("ran"),
+        1,
+        "the original is removed"
+    );
+    assert!(!objects[0].exists(), "the bytes are gone");
+    let erased = audit_of(ctx, photo.id)
+        .await
+        .into_iter()
+        .find(|entry| entry.action == "media.purge" && entry.summary["phase"] == json!("erased"))
+        .expect("the completion is audited");
+    assert_eq!(erased.actor_kind, "system");
+    assert_eq!(
+        ctx.media
+            .files()
+            .pending_removals(photo.id)
+            .await
+            .expect("read"),
+        0
+    );
 }
 
 /// Y1: purging needs its own permission: administering files does not imply it.
@@ -1103,6 +1629,35 @@ async fn y2_a_use_recorded_during_a_pass_survives_it(db: Db) {
     );
     site.collect_recorded_only().await;
     site.assert_kept(&new, "the file the document names now")
+        .await;
+    // Thirty-third review ("Tests"): a pass adds, never replaces. A writer recorded a use the
+    // pass cannot read from the stored value — as one on another instance does for text in a
+    // format only it knows how to render. A replacing pass would drop it; an adding pass keeps
+    // it.
+    let rendered = site.upload().await;
+    let mut tx = ctx.db.begin_write().await.expect("tx");
+    ctx.media
+        .files()
+        .keep_held_in(
+            &mut tx,
+            &corlith_entity::config_holder("example.logo"),
+            &[rendered.id],
+            corlith_media::KEPT,
+        )
+        .await
+        .expect("recorded");
+    tx.commit().await.expect("committed");
+    site.collect().await;
+    assert!(
+        !ctx.media
+            .files()
+            .references(rendered.id)
+            .await
+            .expect("read")
+            .is_empty(),
+        "the pass replaced what the writer recorded with what it could read"
+    );
+    site.assert_kept(&rendered, "a use only the writer could read")
         .await;
 }
 

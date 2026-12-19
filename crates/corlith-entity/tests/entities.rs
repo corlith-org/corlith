@@ -931,3 +931,40 @@ async fn work_before_the_commit_sees_pending_versions_and_deletes(db: Db) {
     expected.sort();
     assert_eq!(revisions, expected);
 }
+
+/// Thirty-third review Z11: an entity storage that records nothing of what its entities name
+/// (`DbEntityStorage::new`, `EntityService::new`) exists only with the `testing` feature; no
+/// other crate's runtime code builds one — each storage is `DbEntityStorage::recorded`.
+#[test]
+fn no_runtime_code_builds_a_storage_without_a_recorder() {
+    fn walk(dir: &std::path::Path, found: &mut Vec<String>) {
+        for entry in std::fs::read_dir(dir).expect("readable") {
+            let path = entry.expect("entry").path();
+            if path.is_dir() {
+                walk(&path, found);
+            } else if path.extension().is_some_and(|ext| ext == "rs") {
+                let text = std::fs::read_to_string(&path).expect("source");
+                for needle in ["DbEntityStorage::new(", "EntityService::new("] {
+                    if text.contains(needle) {
+                        found.push(format!("{}: {needle}", path.display()));
+                    }
+                }
+            }
+        }
+    }
+    let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("the crates directory");
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(crates).expect("crates") {
+        let dir = entry.expect("entry").path();
+        if dir.ends_with("corlith-entity") {
+            continue;
+        }
+        let src = dir.join("src");
+        if src.is_dir() {
+            walk(&src, &mut found);
+        }
+    }
+    assert!(found.is_empty(), "{found:#?}");
+}

@@ -13,6 +13,14 @@ pub const UNCONFIGURED_PROXY: &str = "unconfigured_proxy";
 /// The warning of an adoption of the ledger key that waits for an operator.
 pub const LEDGER_ADOPTION_PENDING: &str = "ledger_adoption_pending";
 
+/// The warning of stored places whose file uses could not be recorded: nothing is collected
+/// meanwhile (thirty-third review Z4).
+pub const FILE_USES_UNREADABLE: &str = "file_uses_unreadable";
+
+/// The warning of stored objects of deleted files that storage has not confirmed removed for
+/// a long time (thirty-third review Z2).
+pub const FILE_REMOVALS_STUCK: &str = "file_removals_stuck";
+
 /// What this process has noticed (shared by every clone).
 #[derive(Debug, Clone, Default)]
 pub struct ConfigWarnings(Arc<Mutex<BTreeMap<&'static str, String>>>);

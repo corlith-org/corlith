@@ -18,21 +18,10 @@ use crate::{DbCommand, Environment, Io, SiteKeyArg};
 pub async fn run(command: DbCommand, env: &Environment, io: &mut Io<'_>) -> Result<()> {
     match command {
         DbCommand::CheckPaths => check_paths(env, io).await,
-        DbCommand::RecordFileUses => {
-            let setup = env.setup().await?;
-            let recorded = corlith_kernel::file_uses::record_existing(setup.context()).await?;
-            io.line(format!(
-                "Recorded the files named by {} items ({} revisions), {} configuration \
-                 documents, {} key/value entries, {} working copies and {} redirects. Garbage \
-                 collection may run.",
-                recorded.entities,
-                recorded.revisions,
-                recorded.documents,
-                recorded.entries,
-                recorded.working_copies,
-                recorded.redirects
-            ))
-        }
+        DbCommand::RecordFileUses {
+            as_this_version,
+            yes,
+        } => record_file_uses(env, as_this_version, yes, io).await,
         DbCommand::CheckFileUses => check_file_uses(env, io).await,
         DbCommand::SiteKeyReset { key, yes } => site_key_reset(env, key, yes, io).await,
         DbCommand::Harden { role, password } => {
@@ -204,6 +193,57 @@ async fn check_paths(env: &Environment, io: &mut Io<'_>) -> Result<()> {
     Err(Error::conflict(problems.join("; ")))
 }
 
+/// `db record-file-uses`: record what stored places name; with `--as-this-version --yes`, the
+/// recovery after a rollback (thirty-third review Z13): a mark newer code set is replaced by
+/// this code's, so this code collects again.
+async fn record_file_uses(
+    env: &Environment,
+    as_this_version: bool,
+    yes: bool,
+    io: &mut Io<'_>,
+) -> Result<()> {
+    if as_this_version && !yes {
+        return Err(Error::invalid(
+            "yes",
+            "--as-this-version lets this code collect files on a site newer code recorded: files \
+             only the newer code knows to be named would be deleted. Stop every instance on \
+             newer code first, then add --yes to go ahead",
+        ));
+    }
+    let setup = env.setup().await?;
+    let ctx = setup.context();
+    let recorded = corlith_kernel::file_uses::record_existing(ctx).await?;
+    io.line(format!(
+        "Recorded the files named by {} items ({} revisions), {} configuration documents, {} \
+         key/value entries, {} working copies and {} redirects.",
+        recorded.entities,
+        recorded.revisions,
+        recorded.documents,
+        recorded.entries,
+        recorded.working_copies,
+        recorded.redirects
+    ))?;
+    if recorded.failed > 0 {
+        return Err(Error::conflict(format!(
+            "{} stored place(s) could not be read for the files they name: nothing is \
+             collected until they are (`corlith db check-file-uses` lists them)",
+            recorded.failed
+        )));
+    }
+    if as_this_version {
+        let lowered = corlith_kernel::file_uses::mark_recorded_for_this_code(ctx).await?;
+        if let Some(previous) = lowered {
+            io.line(format!(
+                "The record was marked by newer code (version {previous}); it is now marked for \
+                 this code (version {}). Files only newer code knew to be named may now be \
+                 collected.",
+                corlith_kernel::file_uses::USES_VERSION
+            ))?;
+        }
+    }
+    io.line("Garbage collection may run.")
+}
+
 /// `db check-file-uses` (thirty-second review Y4): the version of the record of which stored
 /// files are named, against this code's; collection runs only where they are equal. Always
 /// prints the upgrade order: an instance on older code writes without recording what the
@@ -233,10 +273,53 @@ async fn check_file_uses(env: &Environment, io: &mut Io<'_>) -> Result<()> {
          before file uses were recorded deletes files only content, configuration or other \
          places name — nothing stored can stop an older binary that is already running.",
     )?;
+    let mut problems = Vec::new();
     if recorded > known {
-        return Err(corlith_core::Error::conflict(
-            "this binary is older than the code that recorded the site's file uses",
+        problems.push(
+            "this binary is older than the code that recorded the site's file uses (after a \
+             rollback: `corlith db record-file-uses --as-this-version --yes`)"
+                .to_owned(),
+        );
+    }
+    // Places a pass could not read (thirty-third review Z4): nothing is collected meanwhile.
+    let unreadable = corlith_kernel::file_uses::unreadable(setup.context()).await?;
+    for place in &unreadable.listed {
+        io.line(format!("could not be read for the files it names: {place}"))?;
+    }
+    if unreadable.total > 0 {
+        problems.push(format!(
+            "{} stored place(s) could not be read for the files they name: nothing is collected \
+             until they are (see the log for why)",
+            unreadable.total
         ));
     }
-    Ok(())
+    // Stored objects of deleted files storage keeps refusing to remove (thirty-third review Z2).
+    let (stuck, total) = setup
+        .context()
+        .media
+        .files()
+        .stuck_removals(corlith_kernel::media::REMOVAL_STUCK_AFTER, 20)
+        .await?;
+    for removal in &stuck {
+        io.line(format!(
+            "not removed yet: {} object {} of file {} ({}, {} attempt(s), asked {})",
+            removal.backend,
+            removal.storage_key,
+            removal.file_id,
+            removal.cause,
+            removal.attempts,
+            removal.requested_at.to_text()
+        ))?;
+    }
+    if total > 0 {
+        problems.push(format!(
+            "{total} stored object(s) of deleted or erased files have not been removed for over \
+             an hour: storage keeps refusing (see the log); the removal job keeps retrying"
+        ));
+    }
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(corlith_core::Error::conflict(problems.join("; ")))
+    }
 }

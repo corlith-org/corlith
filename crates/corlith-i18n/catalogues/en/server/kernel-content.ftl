@@ -41,7 +41,7 @@ kernel-media-upload-description = Upload files and images, and delete one's own 
 kernel-media-administer = Administer files
 kernel-media-administer-description = See every file, private ones included, and delete any file nothing uses. Only for roles an administrator assigns.
 kernel-media-purge = Erase files
-kernel-media-purge-description = Erase any file and its renditions even while content, a revision or the site's settings name it, after confirming with your password. What named it is left without it. Only for roles an administrator assigns.
+kernel-media-purge-description = Erase any file and its renditions from storage even while content, a revision or the site's settings name it, after confirming with your password. What named it is left without it; copies cached elsewhere expire on their own. Only for roles an administrator assigns.
 
 ## Search
 

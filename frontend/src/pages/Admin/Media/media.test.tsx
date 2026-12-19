@@ -136,6 +136,9 @@ function showProps(overrides: Partial<MediaShowProps> = {}): MediaShowProps {
     ],
     can_delete: false,
     can_purge: false,
+    usage_more: 0,
+    cache_minutes: 5,
+    same_content: [],
     ...overrides,
   };
 }
@@ -213,25 +216,73 @@ describe("Admin/Media/Show", () => {
     ]);
   });
 
-  it("erases after confirmation, saying what will show nothing in its place", async () => {
+  it("erases after confirmation, saying what is left without it and how long caches keep it", async () => {
     const visits = spyVisits();
     renderPage(MediaShow, showProps({ can_purge: true }));
     await userEvent.click(screen.getByRole("button", { name: "Erase photo.png whatever names it" }));
-    const dialog = within(screen.getByRole("dialog", { hidden: true, name: "Erase “photo.png” for good?" }));
-    expect(dialog.getByText(/The 2 places listed below will show nothing in its place/)).toBeInTheDocument();
+    const dialog = within(screen.getByRole("dialog", { hidden: true, name: "Erase “photo.png”?" }));
+    expect(dialog.getByText(/The 2 places listed below will show a missing image or a link that leads nowhere where it was/)).toBeInTheDocument();
+    expect(dialog.getByText(/may be shown for up to 5 minutes more; backups are not reached/)).toBeInTheDocument();
+    expect(dialog.queryByText(/for good/)).not.toBeInTheDocument();
     await userEvent.click(dialog.getByRole("button", { name: "Erase", hidden: true }));
     expect(visit(visits)).toMatchObject({ url: `/admin/media/${FILE_ID}/purge`, method: "post" });
   });
 
   it("says when nothing names the file it erases", async () => {
-    renderPage(MediaShow, showProps({ can_purge: true, can_delete: true, usage: [] }));
+    renderPage(MediaShow, showProps({ can_purge: true, can_delete: true, usage: [], cache_minutes: 1 }));
     await userEvent.click(screen.getByRole("button", { name: "Erase photo.png whatever names it" }));
-    expect(within(screen.getByRole("dialog", { hidden: true, name: "Erase “photo.png” for good?" })).getByText(/Nothing names it now/)).toBeInTheDocument();
+    const dialog = within(screen.getByRole("dialog", { hidden: true, name: "Erase “photo.png”?" }));
+    expect(dialog.getByText(/Nothing names it now/)).toBeInTheDocument();
+    expect(dialog.getByText(/for up to 1 minute more/)).toBeInTheDocument();
   });
 
   it("says when one place names the file it erases", async () => {
     renderPage(MediaShow, showProps({ can_purge: true, usage: [{ kind: "hidden", live: true, field: null, name: null, entity: null }] }));
     await userEvent.click(screen.getByRole("button", { name: "Erase photo.png whatever names it" }));
-    expect(within(screen.getByRole("dialog", { hidden: true, name: "Erase “photo.png” for good?" })).getByText(/The place listed below will show nothing in its place/)).toBeInTheDocument();
+    expect(within(screen.getByRole("dialog", { hidden: true, name: "Erase “photo.png”?" })).getByText(/The place listed below will show a missing image/)).toBeInTheDocument();
+  });
+
+  it("tells the deleter how many places they may not see name the file", async () => {
+    renderPage(
+      MediaShow,
+      showProps({
+        can_delete: true,
+        usage: [
+          { kind: "hidden", live: false, field: null, name: null, entity: null },
+          { kind: "hidden", live: false, field: null, name: null, entity: null },
+        ],
+      }),
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Delete photo.png" }));
+    expect(within(screen.getByRole("dialog", { hidden: true })).getByText(/2 places you may not see name this file; they will be left without it/)).toBeInTheDocument();
+  });
+
+  it("tells the deleter of one place they may not see", async () => {
+    renderPage(MediaShow, showProps({ can_delete: true, usage: [{ kind: "hidden", live: false, field: null, name: null, entity: null }] }));
+    await userEvent.click(screen.getByRole("button", { name: "Delete photo.png" }));
+    expect(within(screen.getByRole("dialog", { hidden: true })).getByText(/One place you may not see names this file/)).toBeInTheDocument();
+  });
+
+  it("says how many more places name the file than are listed, and counts them when erasing", async () => {
+    renderPage(MediaShow, showProps({ can_purge: true, usage_more: 120 }));
+    expect(screen.getByText("…and 120 more places.")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Erase photo.png whatever names it" }));
+    expect(within(screen.getByRole("dialog", { hidden: true, name: "Erase “photo.png”?" })).getByText(/The 122 places listed below/)).toBeInTheDocument();
+  });
+
+  it("lists identical files to erase each from its own page", () => {
+    renderPage(
+      MediaShow,
+      showProps({
+        can_purge: true,
+        same_content: [
+          { id: "0190a000-0000-7000-8000-0000000000bb", filename: "copy.png", owner: "bob" },
+          { id: "0190a000-0000-7000-8000-0000000000cc", filename: "orphan.png", owner: null },
+        ],
+      }),
+    );
+    const section = within(screen.getByRole("region", { name: "Identical files" }));
+    expect(section.getByRole("link", { name: "copy.png" })).toHaveAttribute("href", "/admin/media/0190a000-0000-7000-8000-0000000000bb");
+    expect(section.getAllByRole("listitem").map((item) => item.textContent)).toEqual(["copy.png (bob)", "orphan.png"]);
   });
 });

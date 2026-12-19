@@ -1023,8 +1023,8 @@ impl CardService {
     /// beside the entity (its link, its consent, its trimmed revisions), in the same
     /// transaction, before the counter moves (nineteenth review K4, K5).
     fn entities(&self, public: bool, step: Option<Arc<SaveStep>>) -> corlith_entity::EntityService {
-        let mut storage = corlith_entity::DbEntityStorage::new(self.db.clone())
-            .with_before_commit(Arc::new(self.uses.clone()));
+        let mut storage =
+            corlith_entity::DbEntityStorage::recorded(self.db.clone(), Arc::new(self.uses.clone()));
         if public {
             storage = storage.with_commit_marker(crate::plugins::decision_epoch_bump());
         }

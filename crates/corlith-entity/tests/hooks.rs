@@ -792,3 +792,87 @@ async fn load_handlers_cannot_change_identity_ownership_or_status(db: Db) {
         Err(Error::Conflict(_))
     ));
 }
+
+/// Thirty-third review Z10 (exploit): the restore of an earlier revision tells its `validate`
+/// handlers `"reverting": true` (a file purged since may be restored naming nothing). Before,
+/// the flag was task-wide: an item a hook handler saved during the restore was told the same,
+/// and could store a reference to a missing file as if it were restored. Only the restoring
+/// save is told now.
+#[corlith_db::test]
+async fn only_the_restoring_save_is_told_it_restores(db: Db) {
+    let f = fixture(db).await;
+    let told = Arc::new(Mutex::new(Vec::<(String, bool)>::new()));
+    {
+        let sink = Arc::clone(&told);
+        f.hooks.register(
+            EntityHook::Validate.name(),
+            "listen",
+            0,
+            handler_fn(move |payload: Value| {
+                let sink = Arc::clone(&sink);
+                async move {
+                    sink.lock().expect("lock").push((
+                        payload["title"].as_str().unwrap_or_default().to_owned(),
+                        payload["reverting"] == json!(true),
+                    ));
+                    Ok(json!({}))
+                }
+            }),
+        );
+    }
+    let article = f.article("First").await;
+    let second = f
+        .entities
+        .update(
+            article.id,
+            article.revision_id,
+            edit(&article, "Second"),
+            RevisionMeta::default(),
+        )
+        .await
+        .expect("saved");
+    // While the article is restored, a handler saves another item (a nested save), once.
+    let again = f.entities.clone();
+    let armed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    {
+        let armed = Arc::clone(&armed);
+        f.hooks.register(
+            EntityHook::Updated.for_type(&name("content")),
+            "nested",
+            0,
+            handler_fn(move |payload: Value| {
+                let (again, armed) = (again.clone(), Arc::clone(&armed));
+                async move {
+                    if armed.swap(false, Ordering::SeqCst) {
+                        again
+                            .create(
+                                NewEntity::new(
+                                    name("term"),
+                                    name("tags"),
+                                    EntityData::new("Nested"),
+                                ),
+                                RevisionMeta::default(),
+                            )
+                            .await?;
+                    }
+                    Ok(payload)
+                }
+            }),
+        );
+    }
+    told.lock().expect("lock").clear();
+    armed.store(true, Ordering::SeqCst);
+    f.entities
+        .revert_to_revision(second.id, article.revision_id, RevisionMeta::default())
+        .await
+        .expect("restored");
+    let told = told.lock().expect("lock").clone();
+    assert!(
+        told.contains(&("First".to_owned(), true)),
+        "the restore is told: {told:?}"
+    );
+    assert!(
+        told.contains(&("Nested".to_owned(), false)),
+        "a save a handler made during the restore is told it restores: {told:?}"
+    );
+}

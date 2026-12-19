@@ -10,6 +10,11 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+# `EntityService::new` and `DbEntityStorage::new`: storage that records nothing of what an
+# entity names (thirty-third review Z11). Tests only.
+testing = []
+
 [dependencies]
 async-trait.workspace = true
 corlith-core.workspace = true
@@ -25,4 +30,5 @@ tracing.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+corlith-entity = { workspace = true, features = ["testing"] }
 futures.workspace = true

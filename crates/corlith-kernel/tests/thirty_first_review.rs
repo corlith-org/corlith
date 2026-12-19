@@ -141,6 +141,11 @@ fn listing_work_never_leaves_its_task() {
             "the plugin watch and the cache's retry, started with the application",
         ),
         (
+            "corlith-kernel/src/language/interface.rs",
+            1,
+            "loading the packages' catalogues, which reads no listing (thirty-third review Z13)",
+        ),
+        (
             "corlith-kernel/src/assistant.rs",
             4,
             "the assistant's compile checks and its container",

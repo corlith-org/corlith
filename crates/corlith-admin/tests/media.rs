@@ -19,7 +19,7 @@ use corlith_entity::{FieldDefinition, Subtype};
 use corlith_http::testing::{TestClient, TestResponse};
 use corlith_jobs::testing::InlineRunner;
 use corlith_kernel::governance::Actor;
-use corlith_kernel::media::{MEDIA_ADMINISTER, MEDIA_UPLOAD};
+use corlith_kernel::media::{MEDIA_ADMINISTER, MEDIA_PURGE, MEDIA_UPLOAD};
 use corlith_kernel::{App, AppContext};
 use corlith_mail::testing::MemoryTransport;
 use corlith_media::ClientKey;
@@ -363,11 +363,20 @@ async fn uploading_needs_the_permission_and_the_csrf_token(db: Db) {
             "status",
             "sha256",
             "usage",
+            "usage_more",
             "can_delete",
             "can_purge",
+            "cache_minutes",
+            "same_content",
         ],
     );
     assert_eq!(show.props["owner"], "editor1");
+    assert_eq!(show.props["cache_minutes"], 5);
+    assert_eq!(
+        show.props["same_content"],
+        json!([]),
+        "listed to holders of media.purge only"
+    );
     // A refused file is a 422 on `file`.
     let response = upload(&mut ed, "a.jpg", &png(), None).await;
     assert_eq!(response.status, StatusCode::UNPROCESSABLE_ENTITY);
@@ -723,7 +732,11 @@ async fn files_are_deleted_only_when_unused(db: Db) {
 
 /// Y1: an administrator erases a file content uses, from the library: only after confirming
 /// who they are (the step-up dialog's error, then the password), and someone without
-/// `media.purge` cannot at all. The file and the item's page go on without it.
+/// `media.purge` cannot at all — refused before any password is asked (thirty-third review Z9:
+/// the uploader here has confirmed who they are, as `login` does, so before the reordering too
+/// the refusal was the permission's 403; one who has not is refused the same way). The file
+/// and the item's page go on without it, and the page a visitor was served from the cache
+/// before shows it no more (the purge's own cache invalidation, M14).
 #[corlith_db::test]
 async fn y1_a_file_in_use_is_erased_from_the_library_after_a_step_up(db: Db) {
     let app = app(db).await;
@@ -732,14 +745,33 @@ async fn y1_a_file_in_use_is_erased_from_the_library_after_a_step_up(db: Db) {
     albums(ctx).await;
     let mut editor = editor(&app, "editor1").await;
     let used = file_id(&upload(&mut editor, "a.png", &png(), None).await);
-    album_with(&mut editor, &used).await;
+    let album = album_with(&mut editor, &used).await;
     let purge = format!("/admin/media/{used}/purge");
     let show = format!("/admin/media/{used}");
+    // A visitor's page of the item, twice: the second from the cache.
+    let item = format!("/content/{album}");
+    let mut visitor = visitor(&app).await;
+    for _ in 0..2 {
+        let shown = page(&mut visitor, &item, "Site/Entity").await;
+        assert!(
+            shown.props["media"].get(&used).is_some(),
+            "{}",
+            shown.props["media"]
+        );
+    }
     // An uploader may not erase, even their own file.
     let page_props = page(&mut editor, &show, "Admin/Media/Show").await;
     assert_eq!(page_props.props["can_purge"], false);
     let refused = send(&mut editor, Method::POST, &purge, json!({}), &show).await;
     assert_eq!(refused.status, StatusCode::FORBIDDEN, "{}", refused.text());
+    let mut unconfirmed = sign_in(&app, "editor1").await;
+    let refused = send(&mut unconfirmed, Method::POST, &purge, json!({}), &show).await;
+    assert_eq!(
+        refused.status,
+        StatusCode::FORBIDDEN,
+        "asked for a password before being refused: {}",
+        refused.text()
+    );
     // An administrator who has not confirmed who they are is asked to.
     let mut root = sign_in(&app, "root").await;
     let page_props = page(&mut root, &show, "Admin/Media/Show").await;
@@ -760,12 +792,32 @@ async fn y1_a_file_in_use_is_erased_from_the_library_after_a_step_up(db: Db) {
     );
     let confirmed = step_up(&mut root).await;
     assert_eq!(confirmed.status, StatusCode::FOUND);
+    // Without the CSRF header nothing happens, stepped up or not.
+    let forged = root
+        .send_without_xsrf(
+            corlith_http::testing::inertia(Method::POST, &purge, root.version())
+                .body(Body::empty())
+                .expect("request"),
+        )
+        .await;
+    assert_eq!(forged.status, StatusCode::FORBIDDEN);
+    assert!(
+        ctx.media
+            .files()
+            .get(used.parse().expect("uuid"))
+            .await
+            .is_ok(),
+        "erased by a request without the CSRF header"
+    );
     let erased = send(&mut root, Method::POST, &purge, json!({}), &show).await;
     assert!(erased.status.is_redirection(), "{}", erased.text());
     assert_eq!(erased.location(), Some("/admin/media"));
     let flash = flash_after(&mut root, &erased).await;
     assert!(
-        flash.iter().any(|m| m.contains("Erased a.png")),
+        flash
+            .iter()
+            .any(|m| m.contains("Erased a.png: its stored copies are gone")
+                && m.contains("up to 5 minutes more")),
         "{flash:?}"
     );
     assert!(
@@ -776,10 +828,85 @@ async fn y1_a_file_in_use_is_erased_from_the_library_after_a_step_up(db: Db) {
             .is_err(),
         "the file is still stored"
     );
-    let mut visitor = visitor(&app).await;
     assert_eq!(
         visitor.get(&format!("/files/{used}")).await.status,
         StatusCode::NOT_FOUND
+    );
+    let shown = page(&mut visitor, &item, "Site/Entity").await;
+    assert!(
+        shown.props["media"].get(&used).is_none(),
+        "the cached page still shows the erased file: {}",
+        shown.props["media"]
+    );
+}
+
+/// Thirty-third review Z9: erasing is reached through the media library, whose gate is
+/// `media.upload` or `media.administer`; `media.purge` alone opens nothing (decided and
+/// documented: a role that erases files also holds `media.administer`, which shows every file
+/// and what names it). With both, the library and the erasing page are reached.
+#[corlith_db::test]
+async fn z9_erasing_needs_the_library_as_well(db: Db) {
+    let app = app(db).await;
+    let ctx = app.context();
+    albums(ctx).await;
+    let mut uploader = editor(&app, "editor1").await;
+    let file = file_id(&upload(&mut uploader, "a.png", &png(), None).await);
+    role(ctx, "eraser", &["admin.access", MEDIA_PURGE]).await;
+    user(ctx, "eraser", &["eraser"]).await;
+    let mut eraser = login(&app, "eraser").await;
+    assert_eq!(
+        eraser.inertia_get("/admin/media").await.status,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        eraser
+            .inertia_get(&format!("/admin/media/{file}"))
+            .await
+            .status,
+        StatusCode::FORBIDDEN
+    );
+    role(
+        ctx,
+        "librarian",
+        &["admin.access", MEDIA_PURGE, MEDIA_ADMINISTER],
+    )
+    .await;
+    user(ctx, "librarian", &["librarian"]).await;
+    let mut librarian = login(&app, "librarian").await;
+    page(&mut librarian, "/admin/media", "Admin/Media/Index").await;
+    let shown = page(
+        &mut librarian,
+        &format!("/admin/media/{file}"),
+        "Admin/Media/Show",
+    )
+    .await;
+    assert_eq!(shown.props["can_purge"], true);
+    assert_eq!(shown.props["same_content"], json!([]));
+    // Z7: the same bytes uploaded by another account are another file, which an erasure of this
+    // one leaves: the erasing page lists it, to be erased from its own page.
+    let mut other = editor(&app, "editor2").await;
+    let copy = file_id(&upload(&mut other, "copy.png", &png(), None).await);
+    assert_ne!(copy, file);
+    let shown = page(
+        &mut librarian,
+        &format!("/admin/media/{file}"),
+        "Admin/Media/Show",
+    )
+    .await;
+    assert_eq!(
+        shown.props["same_content"],
+        json!([{ "id": copy, "filename": "copy.png", "owner": "editor2" }])
+    );
+    let own = page(
+        &mut uploader,
+        &format!("/admin/media/{file}"),
+        "Admin/Media/Show",
+    )
+    .await;
+    assert_eq!(
+        own.props["same_content"],
+        json!([]),
+        "an account that may not erase is told of no other account's file"
     );
 }
 

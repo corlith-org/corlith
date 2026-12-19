@@ -20,6 +20,9 @@ use crate::scope::{Nested, Shared};
 pub const SQLITE_BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long [`Db::begin_locked`] keeps retrying SQLite's write lock.
 pub const SQLITE_LOCK_WAIT: Duration = Duration::from_secs(60);
+/// How many times in all [`Db::retry_transient`] runs a transaction that keeps losing lock
+/// conflicts.
+pub const TRANSIENT_ATTEMPTS: u32 = 3;
 
 /// A connection pool to any supported database. One binary serves all of them; the backend
 /// is chosen by [`Db::connect`] from the URL scheme.
@@ -356,6 +359,19 @@ impl Db {
         }
     }
 
+    /// Run `transaction` — which must begin, and commit, its own transaction on this handle and
+    /// do nothing outside it, so that running it again is safe — again when it fails with a
+    /// deadlock or serialization failure ([`crate::is_transient`]), up to
+    /// [`TRANSIENT_ATTEMPTS`] times in all (thirty-third review Z5). On a scoped handle it runs
+    /// once: the scope's own transaction has failed with it.
+    pub async fn retry_transient<T, F, Fut>(&self, transaction: F) -> Result<T>
+    where
+        F: FnMut() -> Fut,
+        Fut: std::future::Future<Output = Result<T>>,
+    {
+        retry_transient(!self.is_scoped(), transaction).await
+    }
+
     /// Close every connection, waiting for checked-out ones to come back. Does nothing on
     /// a scoped handle.
     pub async fn close(&self) {
@@ -582,6 +598,28 @@ pub(crate) fn sqlite_options(options: SqliteConnectOptions) -> SqliteConnectOpti
         // guards of the audit log and the publisher ledger rely on it).
         .pragma("recursive_triggers", "ON")
         .create_if_missing(true)
+}
+
+/// [`Db::retry_transient`] for code that holds no [`Db`] (an entity storage behind its trait):
+/// with `enabled` false, `transaction` runs once.
+pub async fn retry_transient<T, F, Fut>(enabled: bool, mut transaction: F) -> Result<T>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<T>>,
+{
+    let mut attempt = 1;
+    loop {
+        match transaction().await {
+            Err(error)
+                if enabled && attempt < TRANSIENT_ATTEMPTS && crate::is_transient(&error) =>
+            {
+                tracing::debug!(attempt, %error, "a transaction lost a lock conflict; running it again");
+                tokio::time::sleep(Duration::from_millis(20 * u64::from(attempt))).await;
+                attempt += 1;
+            }
+            outcome => return outcome,
+        }
+    }
 }
 
 #[cfg(test)]

@@ -4,14 +4,14 @@
 //! applies that one rule (`corlith_media`'s `unused`), and keeps any file it names, whatever
 //! its age. Deletion through the library is refused only while a row uses the file *live*
 //! (`corlith_media::KEEPS_ONLY` lists the rows that only keep it: an earlier revision, a name
-//! its writer could not attach, an unsaved working copy). An administrator's purge
+//! introduced by someone who could not attach the file, an unsaved working copy). An administrator's purge
 //! ([`crate::media::MediaService::purge`]) deletes a file whatever names it. Every place that
 //! can name a file records what it names there, at write time, in the writing transaction:
 //!
 //! | Place | Recorded by |
 //! |---|---|
 //! | An entity's file and image fields, and files inside structured values | the media recorder ([`EntityUses`], a `BeforeCommit` of every entity storage), in the entity write's own transaction: rows per field, which may show the file |
-//! | Anything else an entity's values name — formatted text, links, URLs, ids | the same recorder, through [`Namer`]: in use when the writer may attach the file, kept only otherwise |
+//! | Anything else an entity's values name — formatted text, links, URLs, ids | the same recorder, through [`Namer`]: a name a save introduces is in use when that save's writer may attach the file and kept only otherwise; a name already recorded keeps its marker whoever saves (thirty-third review Z1) |
 //! | Each revision (a pending version included) | the same recorder: the revision holds what it names; a trimmed or deleted revision holds nothing (its rows go with the entity's delete, or before the next collection) |
 //! | Configuration documents (theme settings and their logo, site settings, placements and pieces, menus, listings, mail texts, overlays of configuration translation, imports) | [`ConfigStore::watch`](corlith_entity::ConfigStore::watch): every set, import, rename and removal, in its transaction. Subtype documents are written past the store (open item (b)): read again before each collection |
 //! | Key/value entries (plugins' data and settings) | [`KvStore::watch`](corlith_entity::KvStore::watch): every set and removal, in its transaction |
@@ -67,15 +67,35 @@ const BATCH: u64 = 200;
 
 /// Reads what a stored value names ([`corlith_media::named_files`]), markup through the text
 /// pipeline.
+///
+/// The last few readings are remembered for a short while (thirty-third review Z5): a save
+/// reads its values when it is validated, before its write transaction, and the recorder reads
+/// the same values again inside it — on SQLite while holding the database's only write lock —
+/// so the formatted text is rendered outside the lock, and only once.
 #[derive(Debug, Clone)]
 pub struct Namer {
     formats: FormatsNow,
+    recent: Arc<std::sync::Mutex<std::collections::VecDeque<Reading>>>,
 }
+
+/// One remembered reading: the digest of the value, when, and what it names.
+#[derive(Debug)]
+struct Reading {
+    digest: [u8; 32],
+    at: std::time::Instant,
+    named: Vec<Uuid>,
+}
+
+/// How many readings [`Namer`] remembers.
+const RECENT_READINGS: usize = 32;
+/// How long a reading is remembered.
+const READING_KEPT: std::time::Duration = std::time::Duration::from_secs(60);
 
 impl Namer {
     pub(crate) fn new(text: &TextService) -> Self {
         Self {
             formats: text.formats_now(),
+            recent: Arc::default(),
         }
     }
 
@@ -99,6 +119,39 @@ impl Namer {
 
     /// Every file `value` may name (candidates: recording keeps those that exist).
     pub fn named(&self, value: &Value) -> Vec<Uuid> {
+        use sha2::Digest as _;
+        let digest: [u8; 32] = match serde_json::to_vec(value) {
+            Ok(bytes) => sha2::Sha256::digest(&bytes).into(),
+            Err(_) => return self.read(value),
+        };
+        let now = std::time::Instant::now();
+        {
+            let mut recent = self
+                .recent
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            recent.retain(|reading| now.duration_since(reading.at) < READING_KEPT);
+            if let Some(reading) = recent.iter().find(|reading| reading.digest == digest) {
+                return reading.named.clone();
+            }
+        }
+        let named = self.read(value);
+        let mut recent = self
+            .recent
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if recent.len() >= RECENT_READINGS {
+            recent.pop_front();
+        }
+        recent.push_back(Reading {
+            digest,
+            at: now,
+            named: named.clone(),
+        });
+        named
+    }
+
+    fn read(&self, value: &Value) -> Vec<Uuid> {
         corlith_media::named_files(value, &|markup| self.urls(markup))
             .into_iter()
             .collect()
@@ -146,6 +199,8 @@ struct UsesState {
     fail: std::sync::atomic::AtomicBool,
     #[cfg(any(test, feature = "testing"))]
     pause: OnceLock<PassPause>,
+    #[cfg(any(test, feature = "testing"))]
+    fail_place: std::sync::Mutex<Option<String>>,
 }
 
 /// The work every entity write transaction runs to record what it names (thirty-second review
@@ -205,6 +260,27 @@ impl EntityUses {
         }
     }
 
+    /// Make every pass fail to record the place named `place` (`item <id>`, or a holder name
+    /// such as `config:<name>`), or none (tests only).
+    #[cfg(any(test, feature = "testing"))]
+    pub fn fail_recording_of(&self, place: Option<String>) {
+        *self
+            .state
+            .fail_place
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = place;
+    }
+
+    #[cfg(any(test, feature = "testing"))]
+    fn fails(&self, place: &str) -> bool {
+        self.state
+            .fail_place
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_deref()
+            == Some(place)
+    }
+
     #[cfg(any(test, feature = "testing"))]
     async fn pause(&self, point: PassPoint) {
         if let Some(pause) = self.state.pause.get() {
@@ -243,6 +319,166 @@ pub struct Recorded {
     pub entries: u64,
     pub working_copies: u64,
     pub redirects: u64,
+    /// Places whose recording failed (thirty-third review Z4): the site is not marked recorded
+    /// while any does, and they are listed by [`unreadable`].
+    pub failed: u64,
+}
+
+/// Where the places a pass could not record are kept (the media module's key/value
+/// namespace): `{ "total": n, "listed": [..] }`, replaced by each full pass.
+pub(crate) const UNREADABLE_KEY: &str = "file_uses_unreadable";
+/// The most failed places one pass lists by name.
+const UNREADABLE_LISTED: usize = 20;
+
+/// What a pass could not record (thirty-third review Z4): how many places, and the first few
+/// by name (an item's id, a configuration document's, key/value entry's, working copy's or
+/// redirect's holder name).
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Unreadable {
+    pub total: u64,
+    pub listed: Vec<String>,
+}
+
+impl Unreadable {
+    fn add(&mut self, place: String, error: &Error) {
+        tracing::warn!(%place, %error, "a stored place's file uses could not be recorded");
+        self.total += 1;
+        if self.listed.len() < UNREADABLE_LISTED {
+            self.listed.push(place);
+        }
+    }
+}
+
+/// The places the last pass could not record (empty when it recorded every one).
+pub async fn unreadable(ctx: &AppContext) -> Result<Unreadable> {
+    let namespace = Identifier::new(RECORDED_NAMESPACE)?;
+    Ok(ctx
+        .kv
+        .namespace(namespace)
+        .get(UNREADABLE_KEY)
+        .await?
+        .and_then(|value| serde_json::from_value(value).ok())
+        .unwrap_or_default())
+}
+
+/// Keep what a full pass could not record, shown by `corlith db check-file-uses` and the
+/// status page (a warning while any place fails).
+async fn remember_unreadable(ctx: &AppContext, found: &Unreadable) -> Result<()> {
+    let namespace = Identifier::new(RECORDED_NAMESPACE)?;
+    let store = ctx.kv.namespace(namespace);
+    if found.total == 0 {
+        store.delete(UNREADABLE_KEY).await?;
+        ctx.warnings.clear(crate::warnings::FILE_USES_UNREADABLE);
+    } else {
+        store
+            .set(
+                UNREADABLE_KEY,
+                &serde_json::to_value(found).map_err(Error::internal)?,
+            )
+            .await?;
+        ctx.warnings.note(
+            crate::warnings::FILE_USES_UNREADABLE,
+            &format!(
+                "{} stored place(s) could not be read for the files they name: no file is \
+                 collected until they are (see `corlith db check-file-uses`)",
+                found.total
+            ),
+        );
+    }
+    Ok(())
+}
+
+/// One place a pass records, as read.
+enum Stored {
+    Entity {
+        id: Uuid,
+        entity_type: String,
+        owner: Option<Uuid>,
+        named: BTreeSet<Uuid>,
+        revisions: BTreeMap<Uuid, BTreeSet<Uuid>>,
+    },
+    Held {
+        holder: String,
+        named: Vec<Uuid>,
+        marker: &'static str,
+    },
+}
+
+impl Stored {
+    fn label(&self) -> String {
+        match self {
+            Self::Entity { id, .. } => format!("item {id}"),
+            Self::Held { holder, .. } => holder.clone(),
+        }
+    }
+
+    async fn record(&self, ctx: &AppContext, tx: &mut Tx) -> Result<()> {
+        #[cfg(any(test, feature = "testing"))]
+        if ctx.media.uses().fails(&self.label()) {
+            return Err(Error::internal(
+                "recording this place fails (a test's failure)",
+            ));
+        }
+        let files = ctx.media.files();
+        match self {
+            Self::Entity {
+                id,
+                entity_type,
+                owner,
+                named,
+                revisions,
+            } => {
+                files
+                    .keep_for_entity_in(
+                        tx,
+                        entity_type,
+                        *id,
+                        named,
+                        &owners_rule(*owner),
+                        revisions,
+                    )
+                    .await
+            }
+            Self::Held {
+                holder,
+                named,
+                marker,
+            } => files.keep_held_in(tx, holder, named, marker).await,
+        }
+    }
+}
+
+/// Record one batch, read locked in `tx`, in `tx`. If one place fails, the batch is rolled
+/// back and each place recorded in a transaction of its own, from what was read (recording
+/// only adds, so a value read before a later write never takes anything away): one place that
+/// cannot be recorded never stops the others, and is counted in `failed` (thirty-third review
+/// Z4).
+async fn record_batch(
+    ctx: &AppContext,
+    tx: Tx,
+    places: &[Stored],
+    failed: &mut Unreadable,
+) -> Result<()> {
+    let mut tx = tx;
+    let mut whole = Ok(());
+    for place in places {
+        whole = place.record(ctx, &mut tx).await;
+        if whole.is_err() {
+            break;
+        }
+    }
+    if whole.is_ok() {
+        return tx.commit().await;
+    }
+    drop(tx);
+    for place in places {
+        let mut tx = ctx.db.begin_write().await?;
+        match place.record(ctx, &mut tx).await {
+            Ok(()) => tx.commit().await?,
+            Err(error) => failed.add(place.label(), &error),
+        }
+    }
+    Ok(())
 }
 
 /// Whether what was stored before [`USES_VERSION`] has been recorded.
@@ -270,18 +506,23 @@ fn owners_rule(entity_owner: Option<Uuid>) -> impl Fn(Option<Uuid>) -> bool + Se
 }
 
 /// Record every file named by what is stored now (see the module documentation), then mark
-/// the site recorded at [`USES_VERSION`] (unless newer code marked it higher). Adds references only (and moves the record of
-/// earlier versions to its current shape): safe to run at any time and more than once. The
-/// mark is set last, so a pass that fails part way leaves it unset.
+/// the site recorded at [`USES_VERSION`] (unless newer code marked it higher). Adds references
+/// only (and moves the record of earlier versions to its current shape): safe to run at any
+/// time and more than once. The mark is set last, and only when every place was recorded: a
+/// pass that fails part way, or that could not record a place ([`Recorded::failed`], listed by
+/// [`unreadable`]), leaves it unset.
 pub async fn record_existing(ctx: &AppContext) -> Result<Recorded> {
+    let mut failed = Unreadable::default();
     let mut recorded = Recorded::default();
-    let (entities, revisions) = keep_entities(ctx).await?;
+    let (entities, revisions) = keep_entities(ctx, &mut failed).await?;
     recorded.entities = entities;
     recorded.revisions = revisions;
-    recorded.documents = keep_configuration(ctx).await?;
-    recorded.entries = keep_entries(ctx).await?;
-    recorded.working_copies = keep_working_copies(ctx).await?;
-    recorded.redirects = keep_redirects(ctx).await?;
+    recorded.documents = keep_configuration(ctx, &mut failed).await?;
+    recorded.entries = keep_entries(ctx, &mut failed).await?;
+    recorded.working_copies = keep_working_copies(ctx, &mut failed).await?;
+    recorded.redirects = keep_redirects(ctx, &mut failed).await?;
+    recorded.failed = failed.total;
+    remember_unreadable(ctx, &failed).await?;
     // A working copy's files were in use under the first record; they are kept only now.
     let mut tx = ctx.db.begin_write().await?;
     tx.execute(
@@ -294,6 +535,13 @@ pub async fn record_existing(ctx: &AppContext) -> Result<Recorded> {
     )
     .await?;
     tx.commit().await?;
+    if failed.total > 0 {
+        tracing::warn!(
+            failed = failed.total,
+            "what stored content names is not fully recorded: nothing is collected until it is"
+        );
+        return Ok(recorded);
+    }
     // Never lowered: a site newer code recorded stays marked as it did, so this code's
     // collection keeps refusing (thirty-second review Y4).
     if recorded_version(ctx).await? < USES_VERSION {
@@ -307,11 +555,31 @@ pub async fn record_existing(ctx: &AppContext) -> Result<Recorded> {
     Ok(recorded)
 }
 
+/// Mark the site recorded for this code ([`USES_VERSION`]) when newer code marked it higher:
+/// the recovery after a rollback (`corlith db record-file-uses --as-this-version --yes`;
+/// thirty-third review Z13). Run [`record_existing`] first. The mark it replaced, if it did.
+pub async fn mark_recorded_for_this_code(ctx: &AppContext) -> Result<Option<i64>> {
+    let previous = recorded_version(ctx).await?;
+    if previous <= USES_VERSION {
+        return Ok(None);
+    }
+    let namespace = Identifier::new(RECORDED_NAMESPACE)?;
+    ctx.kv
+        .namespace(namespace)
+        .set(RECORDED_KEY, &Value::from(USES_VERSION))
+        .await?;
+    tracing::warn!(
+        previous,
+        now = USES_VERSION,
+        "the record of file uses newer code marked is marked for this code"
+    );
+    Ok(Some(previous))
+}
+
 /// Entities and their revisions, batch by batch, each batch read locked in the transaction
 /// that records it. How many entities and revisions were read.
-async fn keep_entities(ctx: &AppContext) -> Result<(u64, u64)> {
+async fn keep_entities(ctx: &AppContext, failed: &mut Unreadable) -> Result<(u64, u64)> {
     let namer = ctx.media.namer();
-    let files = ctx.media.files();
     let (mut entities, mut revisions) = (0_u64, 0_u64);
     let mut after = Uuid::nil();
     loop {
@@ -343,37 +611,32 @@ async fn keep_entities(ctx: &AppContext) -> Result<(u64, u64)> {
             )
             .await?;
         revisions += u64::try_from(stored.len()).unwrap_or(u64::MAX);
-        for (id, entity_type, owner, fields) in batch {
-            let named: BTreeSet<Uuid> = namer.named(&fields.0).into_iter().collect();
-            let by_revision: BTreeMap<Uuid, BTreeSet<Uuid>> = stored
-                .iter()
-                .filter(|(_, entity, _)| *entity == id)
-                .map(|(revision, _, fields)| {
-                    (*revision, namer.named(&fields.0).into_iter().collect())
-                })
-                .collect();
-            files
-                .keep_for_entity_in(
-                    &mut tx,
-                    &entity_type,
-                    id,
-                    &named,
-                    &owners_rule(owner),
-                    &by_revision,
-                )
-                .await?;
-            entities += 1;
-        }
-        tx.commit().await?;
+        let places: Vec<Stored> = batch
+            .into_iter()
+            .map(|(id, entity_type, owner, fields)| Stored::Entity {
+                id,
+                entity_type,
+                owner,
+                named: namer.named(&fields.0).into_iter().collect(),
+                revisions: stored
+                    .iter()
+                    .filter(|(_, entity, _)| *entity == id)
+                    .map(|(revision, _, fields)| {
+                        (*revision, namer.named(&fields.0).into_iter().collect())
+                    })
+                    .collect(),
+            })
+            .collect();
+        entities += u64::try_from(places.len()).unwrap_or(u64::MAX);
+        record_batch(ctx, tx, &places, failed).await?;
     }
     Ok((entities, revisions))
 }
 
 /// Read again, and record adding only, what every configuration document names (each batch
 /// read locked in the transaction that records it). How many documents were read.
-async fn keep_configuration(ctx: &AppContext) -> Result<u64> {
+async fn keep_configuration(ctx: &AppContext, failed: &mut Unreadable) -> Result<u64> {
     let namer = ctx.media.namer();
-    let files = ctx.media.files();
     let mut read = 0_u64;
     let mut after = String::new();
     loop {
@@ -396,26 +659,23 @@ async fn keep_configuration(ctx: &AppContext) -> Result<u64> {
             break;
         };
         after.clone_from(last);
-        for (name, data) in batch {
-            files
-                .keep_held_in(
-                    &mut tx,
-                    &corlith_entity::config_holder(&name),
-                    &namer.named(&data.0),
-                    KEPT,
-                )
-                .await?;
-            read += 1;
-        }
-        tx.commit().await?;
+        let places: Vec<Stored> = batch
+            .into_iter()
+            .map(|(name, data)| Stored::Held {
+                holder: corlith_entity::config_holder(&name),
+                named: namer.named(&data.0),
+                marker: KEPT,
+            })
+            .collect();
+        read += u64::try_from(places.len()).unwrap_or(u64::MAX);
+        record_batch(ctx, tx, &places, failed).await?;
     }
     Ok(read)
 }
 
 /// Key/value entries, as [`keep_configuration`] reads documents.
-async fn keep_entries(ctx: &AppContext) -> Result<u64> {
+async fn keep_entries(ctx: &AppContext, failed: &mut Unreadable) -> Result<u64> {
     let namer = ctx.media.namer();
-    let files = ctx.media.files();
     let mut read = 0_u64;
     let mut after = (String::new(), String::new());
     loop {
@@ -445,42 +705,42 @@ async fn keep_entries(ctx: &AppContext) -> Result<u64> {
             break;
         };
         after = (namespace.clone(), key.clone());
-        for (namespace, key, value) in batch {
-            files
-                .keep_held_in(
-                    &mut tx,
-                    &corlith_entity::kv_holder(&namespace, &key),
-                    &namer.named(&value.0),
-                    KEPT,
-                )
-                .await?;
-            read += 1;
-        }
-        tx.commit().await?;
+        let places: Vec<Stored> = batch
+            .into_iter()
+            .map(|(namespace, key, value)| Stored::Held {
+                holder: corlith_entity::kv_holder(&namespace, &key),
+                named: namer.named(&value.0),
+                marker: KEPT,
+            })
+            .collect();
+        read += u64::try_from(places.len()).unwrap_or(u64::MAX);
+        record_batch(ctx, tx, &places, failed).await?;
     }
     Ok(read)
 }
 
 /// Working copies (kept only), as [`keep_configuration`] reads documents.
-async fn keep_working_copies(ctx: &AppContext) -> Result<u64> {
+async fn keep_working_copies(ctx: &AppContext, failed: &mut Unreadable) -> Result<u64> {
     keep_rows(
         ctx,
         crate::editorial::WORKING_COPIES,
         "data",
         working_copy_holder,
         DRAFT,
+        failed,
     )
     .await
 }
 
 /// Redirects, as [`keep_configuration`] reads documents.
-async fn keep_redirects(ctx: &AppContext) -> Result<u64> {
+async fn keep_redirects(ctx: &AppContext, failed: &mut Unreadable) -> Result<u64> {
     keep_rows(
         ctx,
         corlith_paths::schema::REDIRECTS,
         "target",
         redirect_holder,
         KEPT,
+        failed,
     )
     .await
 }
@@ -492,10 +752,10 @@ async fn keep_rows(
     table: &'static str,
     value: &'static str,
     holder: fn(Uuid) -> String,
-    marker: &str,
+    marker: &'static str,
+    failed: &mut Unreadable,
 ) -> Result<u64> {
     let namer = ctx.media.namer();
-    let files = ctx.media.files();
     let mut read = 0_u64;
     let mut after = Uuid::nil();
     loop {
@@ -526,13 +786,16 @@ async fn keep_rows(
             break;
         };
         after = *last;
-        for (id, data) in batch {
-            files
-                .keep_held_in(&mut tx, &holder(id), &namer.named(&data), marker)
-                .await?;
-            read += 1;
-        }
-        tx.commit().await?;
+        let places: Vec<Stored> = batch
+            .into_iter()
+            .map(|(id, data)| Stored::Held {
+                holder: holder(id),
+                named: namer.named(&data),
+                marker,
+            })
+            .collect();
+        read += u64::try_from(places.len()).unwrap_or(u64::MAX);
+        record_batch(ctx, tx, &places, failed).await?;
     }
     Ok(read)
 }
@@ -540,16 +803,21 @@ async fn keep_rows(
 /// Before a collection: record what was stored before [`USES_VERSION`] if that is not done,
 /// otherwise read every place again adding only (a write that did not record — a subtype
 /// document, open item (b) — is recorded then), and forget the revisions, working copies and
-/// redirects that are gone.
-async fn before_collection(ctx: &AppContext) -> Result<()> {
-    if !recorded(ctx).await? {
-        record_existing(ctx).await?;
+/// redirects that are gone. Whether every place was recorded: when one could not be
+/// (thirty-third review Z4), nothing is collected this time, and the places are listed by
+/// [`unreadable`] and on the status page.
+async fn before_collection(ctx: &AppContext) -> Result<bool> {
+    let complete = if !recorded(ctx).await? {
+        record_existing(ctx).await?.failed == 0
     } else {
-        keep_configuration(ctx).await?;
-        keep_entries(ctx).await?;
-        keep_working_copies(ctx).await?;
-        keep_redirects(ctx).await?;
-    }
+        let mut failed = Unreadable::default();
+        keep_configuration(ctx, &mut failed).await?;
+        keep_entries(ctx, &mut failed).await?;
+        keep_working_copies(ctx, &mut failed).await?;
+        keep_redirects(ctx, &mut failed).await?;
+        remember_unreadable(ctx, &failed).await?;
+        failed.total == 0
+    };
     let files = ctx.media.files();
     files
         .forget_orphans(
@@ -578,13 +846,20 @@ async fn before_collection(ctx: &AppContext) -> Result<()> {
                 .to_owned(),
         )
         .await?;
-    Ok(())
+    Ok(complete)
 }
 
 /// One collection run, as the `media.collect_garbage` job does it: [`before_collection`],
-/// then [`crate::media::MediaService::collect_garbage`]. How many files were collected.
+/// then [`crate::media::MediaService::collect_garbage`] — unless a stored place could not be
+/// read, when nothing is collected (it is listed instead). How many files were collected.
 pub async fn collect(ctx: &AppContext) -> Result<u64> {
-    before_collection(ctx).await?;
+    if !before_collection(ctx).await? {
+        tracing::warn!(
+            "no file is collected this time: a stored place could not be read for the files it \
+             names (see `corlith db check-file-uses`)"
+        );
+        return Ok(0);
+    }
     ctx.media.collect_garbage().await
 }
 
@@ -597,9 +872,8 @@ pub enum Place {
     NotAUse(&'static str),
 }
 
-const ENTITY_HOOKS: &str = "the media entity hooks, with every save (fields, and what values name)";
-const REVISIONS: &str =
-    "the media entity hooks, what each save's revision names; record_existing for older ones";
+const ENTITY_HOOKS: &str = "the media recorder (EntityUses, a BeforeCommit of every entity storage), in each write's own transaction (fields, and what values name)";
+const REVISIONS: &str = "the media recorder, in each write's own transaction: what the revision it wrote names; record_existing for older ones";
 const CONFIGURATION: &str =
     "ConfigStore::watch, with every write in its transaction; read again before each collection";
 const KEY_VALUE: &str = "KvStore::watch, with every write in its transaction";
@@ -612,7 +886,7 @@ const DERIVED: &str =
     "derived from content recorded elsewhere (a cache, an index, a folded copy, a stored response)";
 const SECRET: &str = "a secret, hash or digest";
 const PLAIN_TEXT: &str = "plain text shown as text: a file's address written there is no use of it";
-const FILE_RECORD: &str = "the media library's own record of a file, its derivatives and its uses";
+const FILE_RECORD: &str = "the media library's own record of a file, its derivatives, its uses and the stored objects left to remove";
 const QUEUED: &str = "work queued for later: a job or follow-up that finds its file gone ends; it keeps nothing shown";
 const ROW_ID: &str =
     "the id of a row (its own, or an item's, a revision's, an account's, a job's): never a file's";
@@ -748,6 +1022,10 @@ pub const PLACES: &[(&str, &str, Place)] = &[
     ),
     ("file_references", "field_name", Place::NotAUse(FILE_RECORD)),
     ("file_references", "file_id", Place::NotAUse(FILE_RECORD)),
+    ("file_removals", "backend", Place::NotAUse(FILE_RECORD)),
+    ("file_removals", "cause", Place::NotAUse(FILE_RECORD)),
+    ("file_removals", "file_id", Place::NotAUse(FILE_RECORD)),
+    ("file_removals", "storage_key", Place::NotAUse(FILE_RECORD)),
     ("files", "backend", Place::NotAUse(FILE_RECORD)),
     ("files", "filename", Place::NotAUse(FILE_RECORD)),
     ("files", "id", Place::NotAUse(FILE_RECORD)),

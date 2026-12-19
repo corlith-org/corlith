@@ -369,7 +369,7 @@ async fn garbage_collection_never_deletes_a_file_a_save_validated(db: Db) {
     );
     // What each write names is recorded in its own transaction.
     let entities = EntityService::with_storage(
-        Arc::new(corlith_entity::DbEntityStorage::new(db).with_before_commit(recorder)),
+        Arc::new(corlith_entity::DbEntityStorage::recorded(db, recorder)),
         Arc::clone(&hooks),
         subtypes.clone(),
     );

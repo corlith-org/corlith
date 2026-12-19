@@ -2406,6 +2406,39 @@
       },
       "”?"
     ],
+    "admin-media-delete-unseen": [
+      {
+        "d": 1,
+        "k": [
+          [
+            "one",
+            "One place you may not see names this file; it will be left without it."
+          ],
+          [
+            "other",
+            [
+              {
+                "f": "NUMBER",
+                "o": {
+                  "useGrouping": {
+                    "s": "false"
+                  }
+                },
+                "p": [
+                  {
+                    "v": "count"
+                  }
+                ]
+              },
+              " places you may not see name this file; they will be left without it."
+            ]
+          ]
+        ],
+        "sel": {
+          "v": "count"
+        }
+      }
+    ],
     "admin-media-dimensions": "Dimensions",
     "admin-media-dimensions-value": [
       {
@@ -2481,7 +2514,7 @@
       " whatever names it"
     ],
     "admin-media-purge-message": [
-      "The file and its renditions are erased for good, even while something names it. ",
+      "The file and its renditions are removed from storage, even while something names it. ",
       {
         "d": 2,
         "k": [
@@ -2491,7 +2524,7 @@
           ],
           [
             "one",
-            "The place listed below will show nothing in its place."
+            "The place listed below will show a missing image or a link that leads nowhere where it was."
           ],
           [
             "other",
@@ -2510,7 +2543,7 @@
                   }
                 ]
               },
-              " places listed below will show nothing in its place."
+              " places listed below will show a missing image or a link that leads nowhere where it was."
             ]
           ]
         ],
@@ -2518,21 +2551,153 @@
           "v": "count"
         }
       },
-      " You may be asked for your password first."
+      " Copies a browser or another cache already holds may be shown for up to ",
+      {
+        "f": "NUMBER",
+        "o": {
+          "useGrouping": {
+            "s": "false"
+          }
+        },
+        "p": [
+          {
+            "v": "minutes"
+          }
+        ]
+      },
+      " ",
+      {
+        "d": 1,
+        "k": [
+          [
+            "one",
+            "minute"
+          ],
+          [
+            "other",
+            "minutes"
+          ]
+        ],
+        "sel": {
+          "v": "minutes"
+        }
+      },
+      " more; backups are not reached. You may be asked for your password first."
+    ],
+    "admin-media-purge-requested": [
+      "Erasure of ",
+      {
+        "v": "name"
+      },
+      " requested: ",
+      {
+        "d": 1,
+        "k": [
+          [
+            "one",
+            "one stored copy is"
+          ],
+          [
+            "other",
+            [
+              {
+                "f": "NUMBER",
+                "o": {
+                  "useGrouping": {
+                    "s": "false"
+                  }
+                },
+                "p": [
+                  {
+                    "v": "count"
+                  }
+                ]
+              },
+              " stored copies are"
+            ]
+          ]
+        ],
+        "sel": {
+          "v": "count"
+        }
+      },
+      " not removed yet and will be retried until storage confirms it. Copies cached elsewhere may be shown for up to ",
+      {
+        "f": "NUMBER",
+        "o": {
+          "useGrouping": {
+            "s": "false"
+          }
+        },
+        "p": [
+          {
+            "v": "minutes"
+          }
+        ]
+      },
+      " ",
+      {
+        "d": 1,
+        "k": [
+          [
+            "one",
+            "minute"
+          ],
+          [
+            "other",
+            "minutes"
+          ]
+        ],
+        "sel": {
+          "v": "minutes"
+        }
+      },
+      " more."
     ],
     "admin-media-purge-title": [
       "Erase “",
       {
         "v": "name"
       },
-      "” for good?"
+      "”?"
     ],
     "admin-media-purged": [
       "Erased ",
       {
         "v": "name"
       },
-      "."
+      ": its stored copies are gone. Copies cached elsewhere may be shown for up to ",
+      {
+        "f": "NUMBER",
+        "o": {
+          "useGrouping": {
+            "s": "false"
+          }
+        },
+        "p": [
+          {
+            "v": "minutes"
+          }
+        ]
+      },
+      " ",
+      {
+        "d": 1,
+        "k": [
+          [
+            "one",
+            "minute"
+          ],
+          [
+            "other",
+            "minutes"
+          ]
+        ],
+        "sel": {
+          "v": "minutes"
+        }
+      },
+      " more."
     ],
     "admin-media-redirect-named-use": [
       "A redirect from ",
@@ -2542,6 +2707,8 @@
     ],
     "admin-media-redirect-use": "A redirect",
     "admin-media-revision-use": "(one of its revisions names the file; it does not stop deleting it)",
+    "admin-media-same-content": "Identical files",
+    "admin-media-same-content-description": "These files you may manage have exactly the same content. Erasing this one leaves them: erase each one from its own page.",
     "admin-media-sha": "SHA-256",
     "admin-media-size": "Size",
     "admin-media-temporary": "Temporary: not used by any content yet",
@@ -2575,6 +2742,40 @@
       "."
     ],
     "admin-media-usage": "Where it is used",
+    "admin-media-usage-more": [
+      {
+        "d": 1,
+        "k": [
+          [
+            "one",
+            "…and one more place."
+          ],
+          [
+            "other",
+            [
+              "…and ",
+              {
+                "f": "NUMBER",
+                "o": {
+                  "useGrouping": {
+                    "s": "false"
+                  }
+                },
+                "p": [
+                  {
+                    "v": "count"
+                  }
+                ]
+              },
+              " more places."
+            ]
+          ]
+        ],
+        "sel": {
+          "v": "count"
+        }
+      }
+    ],
     "admin-media-used": "Used",
     "admin-media-used-times": [
       {

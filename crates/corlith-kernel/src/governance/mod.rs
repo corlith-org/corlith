@@ -825,6 +825,28 @@ where
     .await
 }
 
+/// Record one later stage of a file's audited operation, phase `phase` (the completion of an
+/// erasure, once its stored objects are confirmed gone: thirty-third review Z2), as `actor`.
+/// No permission is asked: the operation was gated and audited when it was asked for.
+pub(crate) async fn record_media_phase(
+    ctx: &AppContext,
+    actor: &Actor,
+    action: AuditAction,
+    target: &str,
+    phase: &str,
+    detail: Value,
+) -> Result<()> {
+    let lock = ctx.governance.lock().await?;
+    lock.record(
+        actor,
+        action,
+        Target::file(target),
+        phased(phase, &detail, None),
+    )
+    .await?;
+    lock.release().await
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn run_action<T, F, Fut>(
     ctx: &AppContext,
@@ -983,11 +1005,20 @@ pub fn detail_text(text: &str) -> String {
 /// `Duplicate entry 'value'`, and any e-mail address. The column, the constraint and the
 /// error's kind stay.
 fn personal_data_hidden(text: &str) -> String {
+    // `Failing row contains (…)` (PostgreSQL's detail of a check or not-null violation: the
+    // whole row, names and addresses included; thirty-third review Z13), then
+    // `Key (email)=(ada@example.org)`: each value, up to the parenthesis that closes it.
+    let text = parenthesised_hidden(text, "Failing row contains (");
+    quoted_entries_hidden(&parenthesised_hidden(&text, ")=("))
+}
+
+/// `text` with what follows each `marker` (which ends with an opening parenthesis), up to the
+/// parenthesis that closes it, replaced by `[redacted]`.
+fn parenthesised_hidden(text: &str, marker: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
-    // `Key (email)=(ada@example.org)`: the value, up to the parenthesis that closes it.
-    while let Some(at) = rest.find(")=(") {
-        let (head, tail) = rest.split_at(at + 3);
+    while let Some(at) = rest.find(marker) {
+        let (head, tail) = rest.split_at(at + marker.len());
         out.push_str(head);
         let mut depth = 1_usize;
         let end = tail
@@ -1005,8 +1036,14 @@ fn personal_data_hidden(text: &str) -> String {
         rest = &tail[end..];
     }
     out.push_str(rest);
+    out
+}
+
+/// `out` without MySQL's quoted duplicate entries and without e-mail addresses (the rest of
+/// [`personal_data_hidden`]).
+fn quoted_entries_hidden(out: &str) -> String {
     let mut hidden = String::with_capacity(out.len());
-    let mut rest = out.as_str();
+    let mut rest = out;
     // `Duplicate entry 'ada@example.org' for key`: the quoted entry.
     while let Some(at) = rest.to_ascii_lowercase().find("duplicate entry '") {
         let (head, tail) = rest.split_at(at + "duplicate entry '".len());

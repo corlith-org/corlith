@@ -39,15 +39,32 @@ pub const FILE_CSP: &str = "default-src 'none'; sandbox";
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ServeOptions {
-    /// `max-age` for public files, seconds.
+    /// `max-age` for public files, seconds: how long a browser or shared cache may answer
+    /// without asking again. After it, a cache revalidates (`must-revalidate`, with the
+    /// file's `ETag`: a cheap `304` while the file exists, and the deletion or erasure takes
+    /// effect once it does not; thirty-third review Z3).
     pub public_max_age: u32,
 }
+
+/// The default [`ServeOptions::public_max_age`]: five minutes, after which a deleted or erased
+/// public file is no longer answered from caches that obey `Cache-Control`.
+pub const DEFAULT_PUBLIC_MAX_AGE: u32 = 300;
 
 impl Default for ServeOptions {
     fn default() -> Self {
         Self {
-            public_max_age: 86_400,
+            public_max_age: DEFAULT_PUBLIC_MAX_AGE,
         }
+    }
+}
+
+/// The `Cache-Control` of a file response: never stored when private; otherwise cached for
+/// `max_age` seconds and revalidated after.
+fn cache_control(private: bool, max_age: u32) -> String {
+    if private {
+        "private, no-store".to_owned()
+    } else {
+        format!("public, max-age={max_age}, must-revalidate")
     }
 }
 
@@ -323,12 +340,10 @@ async fn respond(
         value(&http_date(target.last_modified))?,
     );
     out.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
-    let cache = if target.private {
-        "private, no-store".to_owned()
-    } else {
-        format!("public, max-age={}", options.public_max_age)
-    };
-    out.insert(header::CACHE_CONTROL, value(&cache)?);
+    out.insert(
+        header::CACHE_CONTROL,
+        value(&cache_control(target.private, options.public_max_age))?,
+    );
 
     let not_modified = match header_str(headers, header::IF_NONE_MATCH) {
         Some(list) => etag_matches(list, &target.etag),
@@ -425,6 +440,14 @@ mod tests {
         let at = DateTime::from_timestamp(1_700_000_000, 0).expect("valid");
         assert_eq!(parse_http_date(&http_date(at)), Some(at));
         assert_eq!(parse_http_date("yesterday"), None);
-        assert_eq!(ServeOptions::default().public_max_age, 86_400);
+        assert_eq!(
+            ServeOptions::default().public_max_age,
+            DEFAULT_PUBLIC_MAX_AGE
+        );
+        assert_eq!(
+            cache_control(false, 300),
+            "public, max-age=300, must-revalidate"
+        );
+        assert_eq!(cache_control(true, 300), "private, no-store");
     }
 }

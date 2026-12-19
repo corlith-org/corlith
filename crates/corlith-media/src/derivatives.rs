@@ -17,7 +17,7 @@ use chrono::{DateTime, Utc};
 use corlith_core::{Error, Identifier, Result};
 use uuid::Uuid;
 
-use crate::files::{DerivativeRecord, FileRecord, Visibility};
+use crate::files::{DerivativeRecord, FileRecord, RenditionKey, Visibility};
 use crate::image::{self, ImageLimits, RasterFormat};
 use crate::key::StorageKey;
 use crate::rendition::ImageRendition;
@@ -241,6 +241,19 @@ impl Derivatives {
             .await?;
         let key =
             StorageKey::derivative(&rendition.name, digest, file.id, info.format.extension())?;
+        let files = self.media.files();
+        // Recorded for removal before anything is written, and not written at all once the
+        // file is gone (thirty-third review Z2): a rendition racing its file's deletion leaves
+        // no bytes behind, even if this process stops half way.
+        files
+            .hold_rendition(
+                file.id,
+                &RenditionKey {
+                    backend: &file.backend,
+                    storage_key: key.as_str(),
+                },
+            )
+            .await?;
         let reader = tokio::fs::File::open(&output)
             .await
             .map_err(|error| Error::storage(format!("derivative: {error}")))?;
@@ -252,16 +265,28 @@ impl Derivatives {
             size: meta.size,
             created_at: self.media.files().now(),
         };
-        if let Err(error) = self
-            .media
-            .files()
+        match files
             .record_derivative(file.id, &rendition.name, digest, &record)
             .await
         {
-            // The file was deleted meanwhile: do not leave its derivative behind.
-            let _ = storage.delete(&record.storage_key).await;
-            return Err(error);
+            Ok(()) => Ok(record),
+            Err(Error::NotFound(what)) => {
+                // The file was deleted meanwhile: its rendition is recorded for removal (due
+                // now) and removed here; what the store does not confirm, the removal job
+                // retries.
+                let pending = files
+                    .remove_lost_rendition(file.id, self.media.storages())
+                    .await?;
+                if pending > 0 {
+                    tracing::warn!(
+                        file = %file.id,
+                        pending,
+                        "a rendition of a deleted file is not removed yet; the removal job retries it"
+                    );
+                }
+                Err(Error::NotFound(what))
+            }
+            Err(error) => Err(error),
         }
-        Ok(record)
     }
 }

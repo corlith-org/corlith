@@ -10,11 +10,16 @@
 //!   (`201 { "file": FileView }`, or the usual error body with errors keyed `file`), so a
 //!   page can show the progress of the request. CSRF applies as to every unsafe request.
 //! * Deleting goes through the kernel (audited, refused while anything uses the file live: a
-//!   field, a name its writer could attach, the site's configuration; an earlier revision, an
-//!   unsaved working copy or someone else's text never refuse it).
-//! * Erasing (`POST /admin/media/<id>/purge`, `media.purge`, a stepped-up session) deletes the
-//!   file and its renditions whatever names it, after the page has listed what does
-//!   (thirty-second review Y1); the step-up dialog asks for the password when it is needed.
+//!   field, a name introduced by someone who could attach the file, the site's configuration;
+//!   an earlier revision, an unsaved working copy or a name introduced by someone who could not
+//!   attach it never refuse it — the delete dialog says how many places the user may not see
+//!   name it).
+//! * Erasing (`POST /admin/media/<id>/purge`, `media.purge` — checked before the step-up — and
+//!   a stepped-up session) deletes the file whatever names it and removes its stored copies,
+//!   after the page has listed what names it and the identical files the user may manage
+//!   (thirty-second review Y1; thirty-third review Z2, Z7); the flash says "Erased" only once
+//!   storage has confirmed every copy gone, and that copies cached elsewhere may outlive it for
+//!   the public lifetime (Z3); the step-up dialog asks for the password when it is needed.
 
 use axum::Json;
 use axum::extract::{FromRequest, Multipart, Path, Query, Request, State};
@@ -121,9 +126,25 @@ pub async fn show(
     gate(&principal)?;
     let file = ctx.media.manageable(&principal, parse_id(&id)?).await?;
     // Each place as this principal may see it (thirty-second review Y9).
-    let usage = ctx.media.usage(&ctx, &principal, file.id).await?;
+    let (usage, usage_more) = ctx.media.usage(&ctx, &principal, file.id).await?;
     let in_use = usage.iter().any(|place| place.live);
-    let owner = usernames(&ctx, [file.owner_id]).await?;
+    // What an erasure of this copy leaves (thirty-third review Z7; to `media.purge` only).
+    let same = ctx.media.same_content(&principal, &file).await?;
+    let owner = usernames(
+        &ctx,
+        std::iter::once(file.owner_id).chain(same.iter().map(|other| other.owner_id)),
+    )
+    .await?;
+    let same_content: Vec<Value> = same
+        .iter()
+        .map(|other| {
+            json!({
+                "id": other.id,
+                "filename": other.filename,
+                "owner": other.owner_id.and_then(|id| owner.get(&id).cloned()),
+            })
+        })
+        .collect();
     inertia
         .render(
             "Admin/Media/Show",
@@ -136,8 +157,11 @@ pub async fn show(
                 .value("status", file.status)
                 .value("sha256", &file.sha256)
                 .value("usage", usage)
+                .value("usage_more", usage_more)
                 .value("can_delete", !in_use)
-                .value("can_purge", principal.can(MEDIA_PURGE)),
+                .value("can_purge", principal.can(MEDIA_PURGE))
+                .value("cache_minutes", cached_minutes(&ctx))
+                .value("same_content", same_content),
         )
         .await
 }
@@ -248,15 +272,32 @@ pub async fn purge(
 ) -> Result<Response, HttpError> {
     gate(&principal)?;
     let id = parse_id(&id)?;
-    let file = ctx
+    let purged = ctx
         .media
         .purge(&ctx, &principal, &principal.actor(), id)
         .await?;
-    done(
-        &inertia,
-        &session,
-        msg!("admin-media-purged", name = file.filename),
-        INDEX,
-    )
-    .await
+    // "Erased" only once the store has confirmed every object gone (thirty-third review Z2);
+    // either way, copies cached elsewhere may outlive it for the public lifetime (Z3).
+    let minutes = cached_minutes(&ctx);
+    let message = if purged.pending == 0 {
+        msg!(
+            "admin-media-purged",
+            name = purged.file.filename,
+            minutes = minutes
+        )
+    } else {
+        msg!(
+            "admin-media-purge-requested",
+            name = purged.file.filename,
+            count = purged.pending,
+            minutes = minutes
+        )
+    };
+    done(&inertia, &session, message, INDEX).await
+}
+
+/// How long, in whole minutes rounded up, a public file may stay in a cache elsewhere
+/// (`media.serve.public_max_age`).
+fn cached_minutes(ctx: &AppContext) -> u64 {
+    u64::from(ctx.media.settings().serve.public_max_age).div_ceil(60)
 }

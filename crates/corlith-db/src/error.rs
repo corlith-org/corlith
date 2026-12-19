@@ -14,8 +14,11 @@ use sqlx::sqlite::SqliteError;
 /// * a unique or foreign-key violation becomes [`Error::Conflict`], naming only the
 ///   constraint, never the offending values;
 /// * a missing row becomes [`Error::NotFound`];
-/// * everything else (including deadlocks, lock-wait timeouts and `SQLITE_BUSY`) is an
-///   opaque [`Error::Storage`].
+/// * a deadlock or a serialization failure (SQLSTATE `40001` or `40P01`; MySQL's 1213) is an
+///   [`Error::Storage`] that [`is_transient`] recognises: running the whole transaction again
+///   may succeed ([`crate::Db::retry_transient`]);
+/// * everything else (including lock-wait timeouts and `SQLITE_BUSY`) is an opaque
+///   [`Error::Storage`].
 ///
 /// The constraint name is the one the schema declared, on every backend: Postgres reports
 /// it; MySQL and MariaDB name the key in the message; SQLite names only the columns, which
@@ -31,6 +34,7 @@ pub fn map_error(error: sqlx::Error) -> Error {
                 "{} references a missing or in-use record",
                 constraint_name(db.as_ref())
             )),
+            _ if transient(db.as_ref()) => Error::storage(format!("{TRANSIENT}: {error}")),
             _ => Error::storage(error),
         },
         _ => Error::storage(error),
@@ -39,6 +43,24 @@ pub fn map_error(error: sqlx::Error) -> Error {
 
 /// How [`map_error`] words a unique violation, after the constraint name.
 const UNIQUE_SUFFIX: &str = " already exists";
+
+/// How [`map_error`] begins a deadlock or serialization failure (thirty-third review Z5).
+const TRANSIENT: &str = "the transaction lost a lock conflict";
+
+/// A deadlock or a serialization failure: SQLSTATE `40001` (PostgreSQL's serialization
+/// failure, and MySQL's and MariaDB's deadlock, 1213) or `40P01` (PostgreSQL's deadlock).
+fn transient(db: &dyn DatabaseError) -> bool {
+    if let Some(mysql) = db.try_downcast_ref::<MySqlDatabaseError>() {
+        return mysql.number() == 1213 || mysql.code() == Some("40001");
+    }
+    matches!(db.code().as_deref(), Some("40001" | "40P01"))
+}
+
+/// Whether `error` is a deadlock or serialization failure [`map_error`] produced: the whole
+/// transaction may be run again.
+pub fn is_transient(error: &Error) -> bool {
+    matches!(error, Error::Storage(message) if message.starts_with(TRANSIENT))
+}
 
 /// The constraint a unique violation names, when `error` is one that [`map_error`] produced
 /// (the same name on every backend). Services use it to turn a duplicate into a field error.

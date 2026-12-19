@@ -634,12 +634,14 @@ async fn quotas_hold_per_user_and_site_and_are_released(db: Db) {
         .await
         .expect_err("byte quota");
     assert!(message(&error).contains("storage quota"));
-    assert!(
+    assert_eq!(
         media
             .files()
             .delete(a.file.id, media.storages())
             .await
             .expect("deleted")
+            .map(|deleted| deleted.pending),
+        Some(0)
     );
     assert!(
         !env.local

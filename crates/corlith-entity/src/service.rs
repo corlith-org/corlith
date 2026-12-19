@@ -94,8 +94,11 @@ struct DeletePlan {
 }
 
 impl EntityService {
-    /// The service over SQL storage on `db`.
+    /// The service over SQL storage on `db` that records nothing before its commits: tests only
+    /// (`testing` feature; thirty-third review Z11). An application builds its storage with
+    /// [`DbEntityStorage::recorded`] and uses [`with_storage`](Self::with_storage).
     /// Also attaches `hooks` to `subtypes` for subtype and field events.
+    #[cfg(any(test, feature = "testing"))]
     pub fn new(db: impl Into<Db>, hooks: Arc<HookBus>, subtypes: SubtypeStore) -> Self {
         Self::with_storage(Arc::new(DbEntityStorage::new(db)), hooks, subtypes)
     }
@@ -181,10 +184,13 @@ impl EntityService {
         entity.apply(new.data);
         let prepared = self.prepare(entity, None, &subtype).await?;
 
-        let mut tx = self.storage.begin().await?;
-        self.recheck(tx.as_mut(), &prepared, &subtype).await?;
-        tx.insert(&prepared.entity, &meta, &prepared.index).await?;
-        tx.commit().await?;
+        self.write(|| async {
+            let mut tx = self.storage.begin().await?;
+            self.recheck(tx.as_mut(), &prepared, &subtype).await?;
+            tx.insert(&prepared.entity, &meta, &prepared.index).await?;
+            tx.commit().await
+        })
+        .await?;
         self.after_save(&prepared.entity, None, &meta, None).await;
         Ok(prepared.entity)
     }
@@ -286,27 +292,30 @@ impl EntityService {
             entity.revision_id = Uuid::now_v7();
             entity.updated_at = now();
             let prepared = self.prepare(entity, Some(&base), &subtype).await?;
-            let mut tx = self.storage.begin().await?;
-            self.recheck(tx.as_mut(), &prepared, &subtype)
-                .await
-                .map_err(|error| match error {
-                    Error::Validation(errors) if !errors.get("subtype").is_empty() => stale(id),
-                    other => other,
-                })?;
             let expected_pending = current.pending.as_ref().map(|pending| pending.revision_id);
-            if !tx
-                .insert_pending(
-                    &prepared.entity,
-                    current.revision_id,
-                    expected_pending,
-                    &meta,
-                    &prepared.index,
-                )
-                .await?
-            {
-                return Err(stale(id));
-            }
-            tx.commit().await?;
+            self.write(|| async {
+                let mut tx = self.storage.begin().await?;
+                self.recheck(tx.as_mut(), &prepared, &subtype)
+                    .await
+                    .map_err(|error| match error {
+                        Error::Validation(errors) if !errors.get("subtype").is_empty() => stale(id),
+                        other => other,
+                    })?;
+                if !tx
+                    .insert_pending(
+                        &prepared.entity,
+                        current.revision_id,
+                        expected_pending,
+                        &meta,
+                        &prepared.index,
+                    )
+                    .await?
+                {
+                    return Err(stale(id));
+                }
+                tx.commit().await
+            })
+            .await?;
             let mut row = current;
             row.pending = Some(Pending {
                 revision_id: prepared.entity.revision_id,
@@ -316,6 +325,18 @@ impl EntityService {
             Ok(prepared.entity)
         })
         .await
+    }
+
+    /// Run one write transaction — `transaction` begins it on the storage, does only database
+    /// work in it and commits it — again when it loses a lock conflict (a deadlock, a
+    /// serialization failure), a bounded number of times (thirty-third review Z5). The save's
+    /// checks and hooks ran before it; nothing outside the transaction is repeated.
+    async fn write<F, Fut>(&self, transaction: F) -> Result<()>
+    where
+        F: FnMut() -> Fut,
+        Fut: std::future::Future<Output = Result<()>>,
+    {
+        corlith_db::retry_transient(self.storage.retries_transient(), transaction).await
     }
 
     /// [`HOOK_PENDING_SAVED`] for `row` and its pending version `pending`.
@@ -370,26 +391,29 @@ impl EntityService {
             entity.revision_id = Uuid::now_v7();
             entity.updated_at = now();
             let prepared = self.prepare(entity, Some(&base), &subtype).await?;
-            let mut tx = self.storage.begin().await?;
-            self.recheck(tx.as_mut(), &prepared, &subtype)
-                .await
-                .map_err(|error| match error {
-                    Error::Validation(errors) if !errors.get("subtype").is_empty() => stale(id),
-                    other => other,
-                })?;
-            if !tx
-                .promote(
-                    &prepared.entity,
-                    current.revision_id,
-                    expected_pending,
-                    &meta,
-                    &prepared.index,
-                )
-                .await?
-            {
-                return Err(stale(id));
-            }
-            tx.commit().await?;
+            self.write(|| async {
+                let mut tx = self.storage.begin().await?;
+                self.recheck(tx.as_mut(), &prepared, &subtype)
+                    .await
+                    .map_err(|error| match error {
+                        Error::Validation(errors) if !errors.get("subtype").is_empty() => stale(id),
+                        other => other,
+                    })?;
+                if !tx
+                    .promote(
+                        &prepared.entity,
+                        current.revision_id,
+                        expected_pending,
+                        &meta,
+                        &prepared.index,
+                    )
+                    .await?
+                {
+                    return Err(stale(id));
+                }
+                tx.commit().await
+            })
+            .await?;
             self.after_save(&prepared.entity, Some(&current), &meta, None)
                 .await;
             Ok(prepared.entity)
@@ -498,24 +522,27 @@ impl EntityService {
                 let ready = self.prepare(entity, Some(&current), &subtype).await?;
                 prepared.push((current, ready, subtype));
             }
-            let mut tx = self.storage.begin().await?;
-            for (current, ready, subtype) in &prepared {
-                self.recheck(tx.as_mut(), ready, subtype)
-                    .await
-                    .map_err(|error| match error {
-                        Error::Validation(errors) if !errors.get("subtype").is_empty() => {
-                            stale(current.id)
-                        }
-                        other => other,
-                    })?;
-                if !tx
-                    .update(&ready.entity, current.revision_id, &meta, &ready.index)
-                    .await?
-                {
-                    return Err(stale(current.id));
+            self.write(|| async {
+                let mut tx = self.storage.begin().await?;
+                for (current, ready, subtype) in &prepared {
+                    self.recheck(tx.as_mut(), ready, subtype).await.map_err(
+                        |error| match error {
+                            Error::Validation(errors) if !errors.get("subtype").is_empty() => {
+                                stale(current.id)
+                            }
+                            other => other,
+                        },
+                    )?;
+                    if !tx
+                        .update(&ready.entity, current.revision_id, &meta, &ready.index)
+                        .await?
+                    {
+                        return Err(stale(current.id));
+                    }
                 }
-            }
-            tx.commit().await?;
+                tx.commit().await
+            })
+            .await?;
             let mut saved = Vec::with_capacity(prepared.len());
             for (current, ready, _) in prepared {
                 self.after_save(&ready.entity, Some(&current), &meta, None)
@@ -559,23 +586,26 @@ impl EntityService {
         entity.updated_at = now();
         let prepared = self.prepare(entity, Some(&current), &subtype).await?;
 
-        let mut tx = self.storage.begin().await?;
-        // The subtype existed when the save was prepared: gone now means it was renamed or
-        // deleted meanwhile, a concurrent change (as above).
-        self.recheck(tx.as_mut(), &prepared, &subtype)
-            .await
-            .map_err(|error| match error {
-                Error::Validation(errors) if !errors.get("subtype").is_empty() => stale(id),
-                other => other,
-            })?;
-        if !tx
-            .update(&prepared.entity, expected_revision, &meta, &prepared.index)
-            .await?
-        {
-            // Someone saved (or deleted) between our read and this write.
-            return Err(stale(id));
-        }
-        tx.commit().await?;
+        self.write(|| async {
+            let mut tx = self.storage.begin().await?;
+            // The subtype existed when the save was prepared: gone now means it was renamed or
+            // deleted meanwhile, a concurrent change (as above).
+            self.recheck(tx.as_mut(), &prepared, &subtype)
+                .await
+                .map_err(|error| match error {
+                    Error::Validation(errors) if !errors.get("subtype").is_empty() => stale(id),
+                    other => other,
+                })?;
+            if !tx
+                .update(&prepared.entity, expected_revision, &meta, &prepared.index)
+                .await?
+            {
+                // Someone saved (or deleted) between our read and this write.
+                return Err(stale(id));
+            }
+            tx.commit().await
+        })
+        .await?;
         self.after_save(
             &prepared.entity,
             Some(&current),
@@ -1111,7 +1141,8 @@ impl EntityService {
         mut meta: RevisionMeta,
         keep: &BTreeSet<String>,
     ) -> Result<Entity> {
-        hooks::nested(async move {
+        // Restoring is the save this operation makes, one level down (thirty-third review Z10).
+        restoring(hooks::nested(async move {
             let revision = self.get_revision(revision_id).await?;
             if revision.entity_id != id {
                 return Err(Error::not_found(format!(
@@ -1139,9 +1170,9 @@ impl EntityService {
                 fields,
                 ..current.data()
             };
-            restoring(self.update_inner(id, current.revision_id, data, meta, Some(revision), None))
+            self.update_inner(id, current.revision_id, data, meta, Some(revision), None)
                 .await
-        })
+        }))
         .await
     }
 
@@ -1552,7 +1583,7 @@ impl EntityService {
             Check::Detach => payload = with_keys(payload, [("detaching", Value::Bool(true))]),
             Check::Save => {}
         }
-        if RESTORING.try_with(|()| ()).is_ok() {
+        if is_restoring() {
             payload = with_keys(payload, [("reverting", Value::Bool(true))]);
         }
         for reply in hooks::collect(&self.hooks, &names, &payload).await? {
@@ -1784,17 +1815,27 @@ enum Check {
 }
 
 tokio::task_local! {
-    /// Set while a save restores an earlier revision's values ([`restoring`]).
-    static RESTORING: ();
+    /// Set while a save restores an earlier revision's values ([`restoring`]): the entity
+    /// nesting depth `restoring` was entered at.
+    static RESTORING: u32;
 }
 
-/// Run `work` as the restoring of an earlier revision: the `validate` payload of each save it
+/// Run `work` as the restoring of an earlier revision: the `validate` payload of the save it
 /// makes says `"reverting": true`, so a value naming something gone since — a file an
-/// administrator purged — is restored naming nothing (thirty-second review Y1).
+/// administrator purged — is restored naming nothing (thirty-second review Y1). Only the
+/// entity operation `work` starts — one level below where `restoring` was entered — is the
+/// restore: a save a hook handler makes inside it is not (thirty-third review Z10).
 /// [`EntityService::revert_keeping`] runs in it; so does a restore that goes through another
 /// save path (a staged item's).
 pub async fn restoring<F: std::future::Future>(work: F) -> F::Output {
-    RESTORING.scope((), work).await
+    RESTORING.scope(hooks::hook_depth(), work).await
+}
+
+/// Whether the save being validated is the restore itself ([`restoring`]).
+fn is_restoring() -> bool {
+    RESTORING
+        .try_with(|depth| hooks::hook_depth() == depth.saturating_add(1))
+        .unwrap_or(false)
 }
 
 /// A reference value that needs an existence check.

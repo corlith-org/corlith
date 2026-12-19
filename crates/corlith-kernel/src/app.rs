@@ -831,12 +831,14 @@ impl AppBuilder {
         // What every entity write names is recorded in its own transaction (thirty-second
         // review Y3), by the media module's recorder, bound once media is built below.
         let file_uses = crate::file_uses::EntityUses::default();
+        // A subtype change that strips a removed field's values records them as a save would
+        // (thirty-third review Z12).
+        config.record_entity_writes(Arc::new(file_uses.clone()));
         // Every entity write moves the shared decision epoch in its own transaction, so no
         // instance serves a plugin decision made before it (fourth review F5).
         let entities = EntityService::with_storage(
             Arc::new(
-                DbEntityStorage::new(db.clone())
-                    .with_before_commit(Arc::new(file_uses.clone()))
+                DbEntityStorage::recorded(db.clone(), Arc::new(file_uses.clone()))
                     .with_commit_marker(crate::plugins::decision_epoch_bump()),
             ),
             Arc::clone(&hooks),

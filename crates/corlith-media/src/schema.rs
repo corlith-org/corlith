@@ -89,29 +89,72 @@ const QUOTA: Table = Table::new("file_quota")
     ])
     .primary_key(&["scope"]);
 
+/// Stored objects to remove (thirty-third review Z2): written in the transaction that deletes
+/// a file's row — one per object, its original and every rendition, on whichever backend holds
+/// it — and by a rendition about to be written (`render`, held back until `next_attempt_at`).
+/// A removal job deletes each object and marks it `removed_at` only once the store confirms it
+/// is gone; a file's records go once every one of them is marked (after an erasure's
+/// completion is audited). No foreign key: the file's row is gone first.
+const REMOVALS: Table = Table::new("file_removals")
+    .columns(&[
+        Column::new("backend", NAME),
+        Column::new("storage_key", KEY),
+        Column::new("file_id", Type::Uuid),
+        // `purge`, `delete`, `collect` or `render`.
+        Column::new("cause", Type::Text { max: Some(16) }),
+        Column::new("attempts", Type::Int),
+        Column::new("requested_at", Type::Timestamp),
+        Column::new("next_attempt_at", Type::Timestamp),
+        Column::new("removed_at", Type::Timestamp).nullable(),
+    ])
+    .primary_key(&["backend", "storage_key"])
+    .checks(&[Check::new(
+        "file_removals_cause_check",
+        "cause IN ('purge', 'delete', 'collect', 'render')",
+    )]);
+
 /// The media tables. Apply with `Db::migrate`.
-pub const SCHEMA: &[Migration] = &[Migration::new(
-    PROVIDER,
-    "0001_create",
-    &[
-        Step::CreateTable(FILES),
-        Step::CreateIndex(Index::new("files_sha256", "files", &["sha256", "owner_id"])),
-        Step::CreateIndex(Index::new(
-            "files_status",
-            "files",
-            &["status", "updated_at"],
-        )),
-        Step::CreateIndex(Index::new("files_owner", "files", &["owner_id"])),
-        Step::CreateTable(REFERENCES),
-        Step::CreateIndex(Index::new(
-            "file_references_entity",
-            "file_references",
-            &["entity_id"],
-        )),
-        Step::CreateTable(DERIVATIVES),
-        Step::CreateTable(QUOTA),
-    ],
-)];
+pub const SCHEMA: &[Migration] = &[
+    Migration::new(
+        PROVIDER,
+        "0001_create",
+        &[
+            Step::CreateTable(FILES),
+            Step::CreateIndex(Index::new("files_sha256", "files", &["sha256", "owner_id"])),
+            Step::CreateIndex(Index::new(
+                "files_status",
+                "files",
+                &["status", "updated_at"],
+            )),
+            Step::CreateIndex(Index::new("files_owner", "files", &["owner_id"])),
+            Step::CreateTable(REFERENCES),
+            Step::CreateIndex(Index::new(
+                "file_references_entity",
+                "file_references",
+                &["entity_id"],
+            )),
+            Step::CreateTable(DERIVATIVES),
+            Step::CreateTable(QUOTA),
+        ],
+    ),
+    Migration::new(
+        PROVIDER,
+        "0002_removals",
+        &[
+            Step::CreateTable(REMOVALS),
+            Step::CreateIndex(Index::new(
+                "file_removals_due",
+                "file_removals",
+                &["next_attempt_at"],
+            )),
+            Step::CreateIndex(Index::new(
+                "file_removals_file",
+                "file_removals",
+                &["file_id"],
+            )),
+        ],
+    ),
+];
 
 #[cfg(test)]
 mod tests {
@@ -124,7 +167,7 @@ mod tests {
     fn the_schema_is_valid_on_every_dialect() {
         for dialect in [Dialect::Postgres, Dialect::MySql, Dialect::Sqlite] {
             let statements = render(SCHEMA, dialect).expect("the schema is valid");
-            assert_eq!(statements.len(), 8, "{dialect:?}");
+            assert_eq!(statements.len(), 11, "{dialect:?}");
         }
     }
 }

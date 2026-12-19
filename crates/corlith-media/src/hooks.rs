@@ -3,13 +3,14 @@
 //! | Where | What it does |
 //! |---|---|
 //! | `entity.validate` ([`register`], [`hook_handlers`]) | claims the referenced temporary files (those of `file`/`image` fields and those held inside structured values, such as a composition's image and file parts) for the save (not for a draft, `"draft": true`, which saves nothing; their garbage-collection grace period restarts, so collection cannot delete them before the save records them); every referenced file exists (a file the entity already held in that field, or a revision being restored held, may be gone: an administrator purged it, and the value is left naming nothing); a file not already referenced by this entity must be one the *writer* may use ([`Writer`]), so nobody can attach — and so publish — someone else's upload; type, size and dimensions are within the field's settings |
-//! | every entity write transaction ([`recorder`], a [`BeforeCommit`] of the entity storage) | records, **in the write's own transaction** (thirty-second review Y3: a failure to record fails the save), every file the entity names ([`FileStore::record_entity_in`]): the fields showing one (its row's and its pending version's), the files its values name by id or address ([`NamedBy`]: formatted text, links) — in use when the writer may attach the file, kept only otherwise — and everything the revision it wrote names (kept while that revision exists); named files become permanent, files that lost their last reference temporary. Before a delete: the entity's and its revisions' references go ([`FileStore::forget_entities_in`]) |
+//! | every entity write transaction ([`recorder`], a [`BeforeCommit`] of the entity storage) | records, **in the write's own transaction** (thirty-second review Y3: a failure to record fails the save), every file the entity names ([`FileStore::record_entity_in`]): the fields showing one (its row's and its pending version's), the files its values name by id or address ([`NamedBy`]: formatted text, links) — a name the write introduces is in use when its writer may attach the file and kept only otherwise, a name already recorded keeps its marker (thirty-third review Z1) — and everything the revision it wrote names (kept while that revision exists); named files become permanent, files that lost their last reference temporary. Before a delete: the entity's and its revisions' references go ([`FileStore::forget_entities_in`]) |
 //!
 //! Files a value names by id or address are claimed with the save (so collection cannot
 //! delete them before they are recorded) but not checked: naming a file shows nothing that
-//! the file's own address does not, and grants no access to it. A name written by someone who
-//! may not attach the file keeps it from collection and never stops its owner deleting it
-//! (thirty-second review Y1).
+//! the file's own address does not, and grants no access to it. A name introduced by someone who
+//! may not attach the file keeps it from collection and never stops its owner deleting it, even
+//! after someone who may attach it saves the item (thirty-second review Y1; thirty-third review
+//! Z1).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -28,6 +29,12 @@ use crate::files::{EntityFiles, FileRecord, FileStatus, FileStore};
 
 /// The provider name the handlers register under.
 pub const PROVIDER: &str = crate::PROVIDER;
+
+/// The most candidate file ids one save's values may name for what they newly name to count as
+/// in use (thirty-third review Z4). A save naming more is never refused for it: every
+/// candidate is still recorded (a slice at a time), but what it newly names is kept only
+/// (`~cited`), so such a value can neither fail its save nor pin files by volume.
+pub const MAX_PINNING_CANDIDATES: usize = 10_000;
 
 /// Who writes the entity being validated, as far as files are concerned (tenth review A2).
 /// A reference this entity did not already hold *in the same field* is new, and a new
@@ -282,8 +289,8 @@ async fn validate(
 
 /// Records what every entity write names, in the write's own transaction (see the module
 /// documentation). Attach it to the entity storage
-/// ([`DbEntityStorage::with_before_commit`](corlith_entity::DbEntityStorage::with_before_commit))
-/// of every service that writes entities: [`recorder`].
+/// ([`DbEntityStorage::recorded`](corlith_entity::DbEntityStorage::recorded)) of every service
+/// that writes entities: [`recorder`].
 #[derive(Clone)]
 pub struct Recorder {
     files: FileStore,
@@ -340,8 +347,18 @@ impl Recorder {
             .chain((self.named)(&revision))
             .collect();
         let owner = entity.owner_id;
+        // A value naming more candidates than any text plausibly does is recorded in full (so
+        // nothing it names is collected) but pins nothing new (thirty-third review Z4).
+        let pins = named.len() <= MAX_PINNING_CANDIDATES;
+        if !pins {
+            tracing::warn!(
+                entity = %entity.id,
+                candidates = named.len(),
+                "an item's values name very many possible files: what they newly name is kept only"
+            );
+        }
         let may_attach =
-            move |file_owner: Option<Uuid>| may_newly_reference(writer, file_owner, owner);
+            move |file_owner: Option<Uuid>| pins && may_newly_reference(writer, file_owner, owner);
         self.files
             .record_entity_in(
                 tx,
@@ -383,6 +400,7 @@ impl BeforeCommit for Recorder {
 
 /// The [`Recorder`] of `files`, asking `writer` who writes each save and `named` what its
 /// values name.
+#[must_use = "a recorder records nothing until an entity storage runs it"]
 pub fn recorder(
     files: &FileStore,
     subtypes: &SubtypeStore,
@@ -419,6 +437,7 @@ pub fn hook_handlers(
 /// ([`Writer::EntityOwner`]) or text formats ([`named_without_markup`]), and return its
 /// [`recorder`], for the entity storage. An application with accounts uses
 /// [`register_with`].
+#[must_use = "attach the recorder to every entity storage, or saves record nothing they name"]
 pub fn register(
     bus: &HookBus,
     files: &FileStore,
@@ -436,6 +455,7 @@ pub fn register(
 /// Register [`hook_handlers`] on `bus`, asking `writer` who writes each validated save and
 /// `named` what its values name, and return the matching [`recorder`], for the entity storage
 /// of every service that writes entities.
+#[must_use = "attach the recorder to every entity storage, or saves record nothing they name"]
 pub fn register_with(
     bus: &HookBus,
     files: &FileStore,

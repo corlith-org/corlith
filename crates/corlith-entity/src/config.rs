@@ -303,6 +303,9 @@ struct Shared {
     secrets: RwLock<Vec<String>>,
     /// What each written document names, recorded with the write ([`ConfigStore::watch`]).
     watch: crate::watch::Watch,
+    /// What a subtype change that strips a removed field's values from its entities runs for
+    /// them in its transaction ([`ConfigStore::record_entity_writes`]).
+    entity_writes: OnceLock<Arc<dyn crate::BeforeCommit>>,
 }
 
 /// Configuration documents keyed by dotted names (see [`validate_config_name`]).
@@ -352,6 +355,30 @@ impl ConfigStore {
     /// Record what every document names with each write of it from now on, for every clone of
     /// this store ([`crate::watch`]): set, import, rename and removal alike, in the writing
     /// transaction. The first attachment wins.
+    /// Run `recorder` — the same work an entity storage runs before each commit
+    /// ([`crate::DbEntityStorage::recorded`]) — for the entities whose values a subtype change
+    /// strips (a removed field's values), in that change's transaction (thirty-third review
+    /// Z12): what those values named is released as an entity save would release it. Once, for
+    /// every clone of this store; a second is refused and logged.
+    pub fn record_entity_writes(&self, recorder: Arc<dyn crate::BeforeCommit>) {
+        if self.shared.entity_writes.set(recorder).is_err() {
+            tracing::error!("the recorder of stripped entity values was set twice");
+        }
+    }
+
+    /// Run [`record_entity_writes`](Self::record_entity_writes)' recorder for `written`, in
+    /// `tx`.
+    pub(crate) async fn record_stripped(
+        &self,
+        tx: &mut Tx,
+        written: &[crate::Written],
+    ) -> Result<()> {
+        match self.shared.entity_writes.get() {
+            Some(recorder) if !written.is_empty() => recorder.run(tx, written).await,
+            _ => Ok(()),
+        }
+    }
+
     pub fn watch(&self, reader: Arc<dyn crate::watch::NamedValues>) {
         self.shared.watch.attach(reader);
     }
@@ -622,7 +649,7 @@ impl ConfigStore {
             .map(|(name, data)| (name, self.shared.watch.named(Some(data))))
             .collect();
         let mut tx = self.db.begin_write().await?;
-        crate::subtype::apply_import(&mut tx, &plan).await?;
+        let stripped = crate::subtype::apply_import(&mut tx, &plan).await?;
         for name in plan.summary.created.iter().chain(&plan.summary.updated) {
             if let Some(data) = plan.incoming.get(name) {
                 write(&mut tx, name, data).await?;
@@ -638,6 +665,8 @@ impl ConfigStore {
                 self.unrecord(&mut tx, &removed).await?;
             }
         }
+        // With the subtypes as imported: what stripped values named is released.
+        self.record_stripped(&mut tx, &stripped).await?;
         tx.commit().await?;
         let summary = plan.summary.clone();
         Ok((

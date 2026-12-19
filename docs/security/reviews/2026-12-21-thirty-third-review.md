@@ -268,3 +268,89 @@ Conditions:
 2. **Z1:** decide `~named`/`~cited` only for names a save introduces, and carry the marker forward otherwise. Record `named_by` in `media.delete`. Move "owners may delete files others' text embeds" to Owner decisions.
 3. **Tests:** a revert of a revision naming a purged file into a row that no longer names it (`restoring`); a cited name not promoted by an administrator's publish.
 4. **Record** Z3–Z7 as open items. Correct the "erased for good", `PAGES.md` and `PLACES` texts.
+
+---
+
+## Status of the fixes (fix author's record, not a verification)
+
+Fixes for Z1–Z13, the tests above and the record, on `foundation` at `6f50de7`. Every row is written, awaiting independent verification. "Failed first" for Z1 and Z2 means the exploit test was run, unchanged but for the parts that call the new API, against `6f50de7`'s sources in a separate checkout (SQLite). Mutations were applied one or a few at a time to the fixed code and reverted; each named test failed under it.
+
+### Z2 — erasure is true only when it is
+
+- **Durable removal.** `FileStore::delete_where` (the one path of a purge, a library deletion and garbage collection) locks the file's row first, then, in the transaction that deletes it, writes one `file_removals` record per stored object — the original and every rendition, with the backend holding it (`RemovalCause`: `purge`, `delete`, `collect`). After the commit the objects are removed at once; `media.remove_objects` (every five minutes, `FileStore::remove_pending`) retries what storage did not confirm, waiting 30 s after the first failure and doubling up to six hours. A record is marked removed only when storage confirms the object gone (a missing object is gone); a file's records are cleared once all are. New table through the migration mechanism (`media` `0002_removals`, all four backends), classified in the column tripwire.
+- **Audit and page.** `media.purge`: `attempted`, then `completed` with `"erasure": "requested"`, `objects` and `objects_pending`; a second record, phase `erased`, once every object is confirmed gone — by the purger at once when storage confirms, otherwise by the job as the system (recorded before the file's records are cleared: at least once). The flash says "Erased …: its stored copies are gone" only then, "Erasure of … requested" otherwise.
+- **Renditions.** A rendition is recorded for removal (`render`, held an hour) before its object is written and is not written if its file is gone; recording the rendition lifts the hold in one transaction. If the file was deleted meanwhile the hold becomes a removal due now and is removed by the renderer; a failure there is logged and left to the job (the `let _ =` is gone).
+- **Stuck removals.** `corlith db check-file-uses` lists removals not confirmed after an hour and fails; `/healthz` and the dashboard carry a warning while any stands.
+
+| Test | What it shows | Failed first | Mutations (each failed it) |
+|---|---|---|---|
+| kernel `z2_an_erasure_the_store_refuses_is_requested_until_the_bytes_are_gone` | A stored original that cannot be deleted (a held handle on Windows, a read-only directory on Unix): the audit says "requested" with one object pending, no `erased` record, the bytes remain; after storage recovers and the retry wait passes, the job removes them and records `erased` as the system | Yes, on `6f50de7`: the `completed` record said `{"purged": true, "filename": …, "sha256": …}` while the bytes remained | M12 (completion not recorded when nothing is pending) fails `y1_an_administrator_erases_a_file_whatever_names_it` |
+| media `removals.rs` `z2_a_failing_store_leaves_a_pending_removal_that_a_later_run_clears` | Filesystem and S3-compatible store: a failing store leaves both objects (original and a real rendition) recorded; a run before the wait does nothing, a failing run backs off (the second wait twice the first), a run after recovery removes both and reports the erasure until it is cleared | New API | M1 (no removal record in the deleting transaction) |
+| media `z2_a_stop_between_the_row_and_the_bytes_is_recovered_after_a_restart` | Both backends: the deletion is cut off after the commit (a store whose deletion never returns); a new `FileStore` on the same database and objects removes both | New API | M1 |
+| media `z2_a_rendition_racing_its_files_deletion_leaves_no_bytes` | Both backends: a rendition's write is held while its file is deleted and the store then refuses the clean-up; the rendition is recorded for removal and a later run removes it | New API | M10 (the hold before the write removed) |
+| media `z2_a_removal_that_keeps_failing_is_listed_as_stuck` | Listed only after the hour, at most the limit asked | New API | M1 |
+| cli `the_file_uses_record_is_checked_against_this_code` (extended) | A stuck removal is listed by `db check-file-uses`, which fails | — | — |
+
+### Z1 — a name keeps the marker it had
+
+**The rule.** `FileStore::record_entity_in` decides `~named` against `~cited` only for a name the save *introduces* — one the item's recorded rows did not hold — and decides it for the account making that save (`may_newly_reference`). A name already recorded for the item keeps the marker it had, whoever saves (a moderator's publish, an administrator's typo fix, a nested or plugin write), so neither a later privileged save promotes a citation into a pin nor a later unprivileged save demotes a name in use. A name both ways in older records keeps `~named`. `media.delete`'s audit intent now has `named_by` (counts by kind, as the purge). The delete dialog says how many places the deleter may not see name the file ("they will be left without it"). The policy question — may an uploader delete a file someone else's published text embeds — is under "Owner decisions" in the ROADMAP; today's behaviour is kept.
+
+| Test | What it shows | Failed first | Mutations |
+|---|---|---|---|
+| kernel `z1_a_privileged_save_does_not_turn_someone_elses_citation_into_a_pin` | Mallory cites the writer's file in an unpublished note; a moderator administering files publishes it and an administrator fixes its title; the row stays `~cited`, the owner deletes her file, and `media.delete` records `named_by.cited = 1` | Yes, on `6f50de7`: `["~named"]` after the moderator's save | M2 (a cited name decided again for the saver), M2b (every recorded name decided again) |
+| kernel `z1_a_save_by_someone_who_may_not_attach_does_not_demote_a_name_in_use` | The writer names her own file; an editor who may attach nothing fixes the title; the name stays `~named` and the deletion is refused | Passed on `6f50de7` too (the old `already` kept `~named`): a regression guard | M2b |
+| Vitest `tells the deleter how many places they may not see name the file`, `… of one place …` | The delete dialog's count | — | — |
+
+### Z3–Z13
+
+| Finding | What changed | Test | Failed first / mutations |
+|---|---|---|---|
+| Z3 | Public files `public, max-age=<n>, must-revalidate` with their `ETag`; `media.serve.public_max_age` default 300 s (was 86 400). Private files stay `private, no-store`. The self-hosting guide says what a CDN must do (honour the origin's lifetime, no stale serving, or purge `/files/<id>` and its renditions) and that backups are not reached; the purge dialog and flash say copies cached elsewhere may be shown for up to the configured minutes (Fluent, English and French; `cargo xtask catalogues`) | media `serve::tests` (`cache_control`), `serve.rs` header assertion; Vitest `erases after confirmation, saying what is left without it and how long caches keep it`, `says when nothing names the file it erases`; admin `y1_a_file_in_use_is_erased_from_the_library_after_a_step_up` (the flash) | Not an exploit test (a default) |
+| Z4 | One helper, `corlith_db::in_chunks` (`IN_LIST_MAX` = 1 000), for every `IN` list built from a list of ids in `corlith-media` (`find`, `claim_for_save`, `reference_counts`, the owners of named files, `add_in`'s insert and update, `release_in`, removal clearing) and the kernel's usage list. A save whose values name more than `MAX_PINNING_CANDIDATES` (10 000) candidates is recorded in full (slice by slice) but what it newly names is `~cited`. A pass that cannot record one place rolls back its batch, records the others one by one, lists the failing place (`file_uses::unreadable`, `db check-file-uses`, a status warning), does not mark the site recorded and collects nothing that run | kernel `z4_a_value_naming_more_ids_than_a_backend_binds_saves_and_keeps_its_file` (a document and an item naming 33 003 ids), `z4_a_place_that_cannot_be_recorded_holds_collection_and_is_listed` | M6 (`IN_LIST_MAX` unbounded): `too many SQL variables` on SQLite. Other `IN` lists in the workspace were read: those bound by a batch or a page (`keep_entities`' 200 items, library pages of 50, card and listing pages) were left as they are |
+| Z5 | `corlith_db::retry_transient` (and `Db::retry_transient`): a write transaction that fails with SQLSTATE 40001/40P01 or MySQL 1213 runs again, three times in all, only where the closure begins and commits its own transaction (not on a scoped handle); used by every entity save path (create, update, promote, pending version, several items at once). Recording locks the temporary files it makes permanent first, in id order (`lock_named_in`). The kernel's `Namer` remembers a reading for a minute, so a save's validation (before the transaction) renders its text and the recorder (inside it, under SQLite's write lock) reads the remembered result | media `deadlock.rs` `z5_two_saves_naming_one_new_file_at_once_both_succeed` (two connections, held between adding the reference and making the file permanent) | M4 (no lock): `1213 Deadlock found when trying to get lock` on MySQL; passes on MySQL and MariaDB with the lock. The retry and the remembered reading have no test of their own |
+| Z6 | `media.purge` records only the file's id (the target), the time, the actor and `named_by`; never the name, digest, owner, type or size. "Should erasure records keep the file's name or digest" is under Owner decisions with this stricter default | kernel `y1_an_administrator_erases_a_file_whatever_names_it` (no record of the purge has `filename`, `sha256`, `owner`, `mime`) | — |
+| Z7 | The erasing page lists, to `media.purge` holders, other files with the same digest that they may manage (at most 20), each linked to its own page where its own erasure is checked and audited | admin `z9_erasing_needs_the_library_as_well` (another account's identical upload listed; an uploader is told of none); Vitest `lists identical files to erase each from its own page` | — |
+| Z8 | `MediaService::usage`: live places first, an item's revisions one place (their items read in slices), configuration names read once per request, at most 100 places described and `usage_more` counting the rest (shown, and counted in the purge dialog) | kernel `y1_an_administrator_erases_a_file_whatever_names_it` (two revisions are one hidden place); Vitest `says how many more places name the file than are listed …` | — |
+| Z9 | `purge` checks `media.purge` before the step-up. Why the admin test's uploader got 403: `editor()` signs in through `login()`, which steps up, so the step-up passed and the permission refused; an uploader who has not stepped up now gets the same 403. Decided: erasing is reached through the library, so a purging role holds `media.administer` too (documented, ROADMAP item (e) of the thirty-second review updated). A CSRF-negative case for the purge route | admin `y1_a_file_in_use_is_erased_from_the_library_after_a_step_up` (both uploaders 403; a stepped-up administrator's request without the CSRF header is 403 and erases nothing), `z9_erasing_needs_the_library_as_well`; kernel `y1_an_administrator_erases_…` | M7 (step-up first) fails the kernel test |
+| Z10 | `restoring` records the entity depth it is entered at; only the operation one level below it is told `"reverting": true`. `revert_keeping` enters it around its own operation | entity `hooks.rs` `only_the_restoring_save_is_told_it_restores` (an item a hook handler saves during the restore is not told) | M11 (the flag task-wide, as before) |
+| Z11 | `#[must_use]` on `hooks::register`, `register_with` and `recorder`. `DbEntityStorage::recorded(db, recorder)` is the only constructor outside tests; `DbEntityStorage::new` and `EntityService::new` exist only with corlith-entity's new `testing` feature | entity `entities.rs` `no_runtime_code_builds_a_storage_without_a_recorder` (reads every other crate's sources) | Compile-enforced |
+| Z12 | A subtype change that strips a removed field's values (an update or an import) runs the entity recorder (`ConfigStore::record_entity_writes`, wired by the kernel) for the items it changed, after the new subtype is written, in the same transaction | kernel `z12_removing_a_field_releases_the_files_its_values_showed` | M8 (not recorded): the field row stays |
+| Z13 | `corlith db record-file-uses --as-this-version --yes` (refused without `--yes`, with the warning) marks a site newer code recorded for this code, for a rollback; documented. A request starts a catalogue load in its own task and waits at most `REQUEST_WAIT` (1 s), the load finishing and storing on its own (classified in the spawn tripwire). The personal-data filter hides PostgreSQL's `Failing row contains (…)` | cli `the_file_uses_record_is_checked_against_this_code` (extended); kernel `z13_a_request_waits_a_bounded_time_for_the_catalogue_load_it_started`, `y7_a_failure_detail_keeps_no_personal_data` (a failing row added) | — |
+
+### Tests that did not prove their claim
+
+| Test | Now |
+|---|---|
+| kernel `y1_an_administrator_erases_a_file_whatever_names_it` | Makes a real rendition and checks the original's and the rendition's files are on disk before and gone after; takes the file out of the item's current revision before the purge, then restores the first revision into the item that no longer names it — saved, showing no file, recording nothing (M3, the restoring allowance removed: `references a file that does not exist`); its comment no longer mentions a working copy. It also checks the permission before the step-up, both audit records and Z6 |
+| kernel `y2_a_use_recorded_during_a_pass_survives_it` | Extended: a use the writer recorded that the pass cannot read from the stored value (as for a format only another instance renders) survives the pass (M13, the pass replacing instead of adding: fails) |
+| admin `y1_a_file_in_use_is_erased_from_the_library_after_a_step_up` | Explains the uploader's 403 (above); CSRF-negative case added; a visitor's page cached before the erasure no longer lists the file after it |
+| M14: the purge's explicit `pages::authority_changed` | Redundant, and removed: the gate's release after the `completed` record (which follows the row's deletion) forgets every page tagged with the authority tag (`GovernanceLock::commit`). With the call removed (M5) the cached-page assertion above still passed, which is what showed it |
+| `y1_naming_someone_elses_file_does_not_pin_it` | Kept; the later privileged save is `z1_a_privileged_save_…` |
+| Purge byte deletion, Y5 beyond the limit | The Z2 and Z4 tests above |
+
+### Records corrected
+
+- "Erased for good", "the bytes and renditions go", "will show nothing in its place": the dialog, the flash, the permission's description, `ARCHITECTURE.md`, the kernel's and the admin's comments, and the thirty-second review's status rows (marked "Corrected by the thirty-third review").
+- "Someone else's text never pins": `ARCHITECTURE.md`, `files.rs` (`NAMED`, `CITED`, `delete_unreferenced`, `record_entity_in`), `hooks.rs`, `file_uses.rs`, the admin's comment, the thirty-second review's rows.
+- `PAGES.md`: the `Admin/Media/Index` row's `usage` (live uses), the `Admin/Media/Show` props and the purge's audit and flash, the public files' `Cache-Control`.
+- `file_uses.rs` `ENTITY_HOOKS` and `REVISIONS`: the media recorder, in each write's own transaction.
+
+### Bugs found beyond the review
+
+- **The Z2 race was wider than the review said.** `delete_where` read a file's renditions before deleting its row without locking the row: on MySQL, MariaDB and PostgreSQL (READ COMMITTED) a rendition recorded between that read and the delete was removed by the foreign key's cascade without being in the list, so its bytes stayed even when every deletion succeeded. The row is now locked first. Present at public `a445e14` (`git show a445e14:crates/corlith-media/src/files.rs`: the same unlocked read).
+- **The purge's audit record kept the file's name, digest and owner** (Z6) — reported by the review; fixed as above.
+
+### Runs after the last change
+
+The complete suites of every crate this pass touched — `corlith-db`, `corlith-entity`, `corlith-media`, `corlith-kernel`, `corlith-admin`, `corlith-cli` and `corlith-i18n` (`--all-features --no-fail-fast`) — on each backend, with the compose object store up for the S3-compatible tests:
+
+| Backend | Passed | Failed |
+|---|---|---|
+| SQLite | 1 565 | 0 (the step-up coverage table missed two new functions taking an actor in the first run; classified, and the kernel's library tests run again: 167 passed) |
+| PostgreSQL | 1 565 | 0 |
+| MySQL | 1 565 | 0 |
+| MariaDB | 1 565 | 0 |
+
+Also run: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --all-features -- -D warnings` (clean), `cargo xtask catalogues`, Vitest (93 files, 867 tests; the media pages' branch coverage 94.66 %), `tsc --noEmit`. The mutations above ran on SQLite, M4 on MySQL; the Z5 test passes on MySQL and MariaDB.
+
+**Not run:** Playwright, the fuzz targets, the GitHub workflows, and the suites of crates this pass did not touch. The Z1 and Z2 exploit tests on `6f50de7` ran on SQLite only; the other findings' "failed first" is shown by mutations that restore the earlier behaviour (M3, M4, M6, M7, M8, M11, M13).

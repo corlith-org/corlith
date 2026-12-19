@@ -848,6 +848,7 @@ dependencies = [
  "chrono",
  "corlith-core",
  "corlith-db",
+ "corlith-entity",
  "corlith-i18n",
  "futures",
  "serde",

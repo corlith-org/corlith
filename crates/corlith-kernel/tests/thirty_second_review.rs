@@ -97,6 +97,12 @@ fn y7_a_failure_detail_keeps_no_personal_data() {
             "could not deliver to ada.lovelace+site@example.org: refused",
             "ada.lovelace",
         ),
+        // Thirty-third review Z13: PostgreSQL's detail of a check or not-null violation
+        // quotes the whole row.
+        (
+            "new row for relation \"users\" violates check constraint \"users_name_check\" DETAIL: Failing row contains (0190a000-0000-7000-8000-000000000001, Ada Lovelace (née Byron), x).",
+            "Lovelace",
+        ),
     ] {
         let kept = detail_text(text);
         assert!(!kept.contains(personal), "{personal} survived: {kept}");
@@ -105,4 +111,42 @@ fn y7_a_failure_detail_keeps_no_personal_data() {
     assert!(kept.contains("users_email_key"), "{kept}");
     let kept = detail_text("Duplicate entry 'x' for key 'users.users_email_key'");
     assert!(kept.contains("for key 'users.users_email_key'"), "{kept}");
+}
+
+/// Thirty-third review Z13 (exploit): the request that started a load of the packages'
+/// catalogues waited for it, up to the load's bound (30 s), on every page while loads kept
+/// timing out. A request waits at most a second now; the load finishes in its own task and
+/// stores what it read.
+#[corlith_db::test]
+async fn z13_a_request_waits_a_bounded_time_for_the_catalogue_load_it_started(db: Db) {
+    let app = AppBuilder::testing(db).build().await.expect("builds");
+    let interface = app.context().interface.clone();
+    let source = Arc::new(Slow {
+        identities: "slow@2".to_owned(),
+        started: Arc::new(Notify::new()),
+        release: Arc::new(Notify::new()),
+    });
+    let started = std::time::Instant::now();
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        interface.sync_packages_for_request(Arc::clone(&source) as Arc<dyn PackageSource>),
+    )
+    .await
+    .expect("the request waited for its load");
+    assert!(
+        started.elapsed()
+            < corlith_kernel::language::interface::REQUEST_WAIT + Duration::from_secs(1),
+        "{:?}",
+        started.elapsed()
+    );
+    // The load goes on without the request, and is stored when it ends: the next request
+    // finds nothing to load.
+    source.release.notify_one();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while interface.known().as_deref() != Some("slow@2") {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the load finished on its own");
 }

@@ -43,11 +43,14 @@ pub use sea_query;
 pub use sqlx;
 
 pub use crate::backend::{Backend, Dialect, MySqlFlavor};
-pub use crate::db::{Db, DbWatch, SQLITE_BUSY_TIMEOUT, SQLITE_LOCK_WAIT, SqlxPool, Tx};
-pub use crate::error::{DbResultExt, map_error, register_unique, unique_violation};
+pub use crate::db::{
+    Db, DbWatch, SQLITE_BUSY_TIMEOUT, SQLITE_LOCK_WAIT, SqlxPool, TRANSIENT_ATTEMPTS, Tx,
+    retry_transient,
+};
+pub use crate::error::{DbResultExt, is_transient, map_error, register_unique, unique_violation};
 pub use crate::exec::{FromAnyRow, Statement};
 pub use crate::migrator::{INTENTS, LEDGER};
 pub use crate::roles::{RuntimeRole, SQLITE_HAS_NO_ROLES};
 pub use crate::scope::Scope;
-pub use crate::sql::{frag, frag_with, insert_ignore, upsert};
+pub use crate::sql::{IN_LIST_MAX, frag, frag_with, in_chunks, insert_ignore, upsert};
 pub use crate::timestamp::Timestamp;

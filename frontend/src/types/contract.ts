@@ -1823,10 +1823,22 @@ export interface MediaShowProps {
   status: "temporary" | "permanent";
   sha256: string;
   usage: MediaUsage[];
+  /** How many more places name the file than `usage` lists (it lists at most 100). */
+  usage_more: number;
   /** Nothing uses the file live: it may be deleted. */
   can_delete: boolean;
   /** The user may erase the file whatever names it (`media.purge`, after a step-up). */
   can_purge: boolean;
+  /**
+   * How long, in minutes, copies of a public file cached elsewhere (a browser, a CDN) may still
+   * be shown after it is erased or deleted (`media.serve.public_max_age`, rounded up).
+   */
+  cache_minutes: number;
+  /**
+   * Other files the user may manage with exactly the same content (to `media.purge` holders
+   * only; empty otherwise): erasing this one leaves them.
+   */
+  same_content: { id: string; filename: string; owner: string | null }[];
 }
 
 // ---------------------------------------------------------------------------------------

@@ -267,10 +267,22 @@ pub enum DbCommand {
     /// redirects name (what was stored before each place was recorded with its writes). Files
     /// are collected as garbage only once this has run; the collection job runs it itself when
     /// it is needed. Adds records only: safe to run at any time.
-    RecordFileUses,
+    RecordFileUses {
+        /// Recovery after a rollback (thirty-third review Z13): when newer code recorded the
+        /// site, mark it recorded for this code instead, so that this code collects again. Only
+        /// once every instance runs this code: files only newer code knows to be named would
+        /// be collected. Needs `--yes`.
+        #[arg(long)]
+        as_this_version: bool,
+        /// Confirm `--as-this-version`.
+        #[arg(long)]
+        yes: bool,
+    },
     /// Report whether the record of which stored files are named is this code's, so that
     /// garbage collection runs here, and what an upgrade must do first: stop every instance on
-    /// older code before starting this one. Changes nothing.
+    /// older code before starting this one; list stored places whose uses could not be read
+    /// (nothing is collected meanwhile) and stored objects of deleted files that storage has
+    /// not confirmed removed for over an hour. Fails while there is one. Changes nothing.
     CheckFileUses,
     /// Replace a site key that is stored but can no longer be read (a damaged restore or a
     /// manual change): the site refuses to replace it by itself, because what it protects

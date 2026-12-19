@@ -54,6 +54,12 @@ pub trait EntityStorage: Send + Sync + Debug {
     /// Up to `limit` entities with ids above `after`, in id order (for full scans).
     async fn scan(&self, after: Uuid, limit: u32) -> Result<Vec<Entity>>;
     async fn begin(&self) -> Result<Box<dyn EntityTransaction>>;
+    /// Whether a write transaction that lost a lock conflict (a deadlock, a serialization
+    /// failure) may be run again from its start (thirty-third review Z5): not inside an
+    /// enclosing transaction, which has failed with it.
+    fn retries_transient(&self) -> bool {
+        false
+    }
 }
 
 /// One write transaction. Dropping it without committing rolls it back.
@@ -210,7 +216,21 @@ pub async fn subtype_in(
 }
 
 impl DbEntityStorage {
-    /// Storage on `db`.
+    /// Storage on `db` whose every write transaction runs `recorder` ([`BeforeCommit`]: what
+    /// an application records of each write — the media module's record of what entities name)
+    /// before it commits. There is no other way to build one outside tests (thirty-third review
+    /// Z11): a storage that recorded nothing would let collection delete what its entities
+    /// name.
+    pub fn recorded(db: impl Into<Db>, recorder: Arc<dyn BeforeCommit>) -> Self {
+        Self {
+            db: db.into(),
+            marker: None,
+            before_commit: vec![recorder],
+        }
+    }
+
+    /// Storage on `db` that runs no work before its commits: tests only (`testing` feature).
+    #[cfg(any(test, feature = "testing"))]
     pub fn new(db: impl Into<Db>) -> Self {
         Self {
             db: db.into(),
@@ -324,6 +344,10 @@ fn by_ids(ids: &[Uuid]) -> SelectStatement {
 
 #[async_trait]
 impl EntityStorage for DbEntityStorage {
+    fn retries_transient(&self) -> bool {
+        !self.db.is_scoped()
+    }
+
     async fn load(&self, id: Uuid) -> Result<Option<Entity>> {
         let statement = select_entities()
             .and_where(entity::col("id").eq(id))

@@ -775,16 +775,26 @@ REST layer for the UI.
   selection and its deleting statement). Rows: an entity field showing the file (the only kind
   through which a viewer of the item may be served a private file: `FileReference::shows`); a
   value naming it (formatted text — read through the text pipeline, as its format renders it
-  and as written — links, URLs and ids anywhere in an item's values: `~named` when the writer
-  may attach the file or the item named it so already, `~cited` otherwise); a revision naming
+  and as written — links, URLs and ids anywhere in an item's values: a name a save
+  *introduces* is `~named` when that save's writer may attach the file and `~cited` otherwise,
+  and a name already recorded for the item keeps the marker it had whoever saves later, so a
+  moderator's publish or an administrator's typo fix never turns a citation into a pin, nor a
+  save by someone who may not attach the file demotes a name in use (thirty-third review Z1); a
+  value naming more than `hooks::MAX_PINNING_CANDIDATES` candidates newly pins nothing); a
+  revision naming
   it (`~revision`, held by the revision itself — `entity_type` `~revision`, `entity_id` the
   revision's id — so a trimmed or deleted revision keeps nothing: released in the item's delete
   transaction, or by a statement before the next collection that checks the revision is gone);
   and a holder that is not an entity (`~kept`: configuration documents, key/value entries,
   redirects; `~draft`: working copies). Every row is selected by holder kind and id together
   (Y6). **Deletion through the library** is refused only by a live use — any row but
-  `KEEPS_ONLY` (`~revision`, `~cited`, `~draft`) — so history, an unsaved copy or someone else's
-  text never pins a file against its owner (Y1). What a value names is read by one function
+  `KEEPS_ONLY` (`~revision`, `~cited`, `~draft`) — so history, an unsaved copy or text whose
+  name was introduced by someone who could not attach the file never pins it against its owner
+  (Y1, Z1). Deleting a file such text names leaves the text showing a missing image or a dead
+  link: the library's usage list tells the deleter how many places they may not see name it,
+  and `media.delete`'s audit record counts what named the file by kind (`named_by`); whether
+  such a deletion should be refused instead is an owner decision (ROADMAP). What a value names is
+  read by one function
   (`corlith_media::named_files`): any string holding a file's id in any spelling once decoded
   (hyphenated or 32 hex digits, braced, `urn:uuid:`, percent-encoded, tabs and line breaks
   removed), so every address shape keeps its file (Y5), plus the URLs markup loads or links to.
@@ -853,24 +863,78 @@ REST layer for the UI.
     the 404 of a missing file. `GET /files/renditions/<rendition>/<id>` serves signed derivatives. The
     crate's `nosniff`, sandboxing CSP and `Content-Disposition` survive the stack (the security
     layer keeps a handler's CSP); private files are `private, no-store`, public files
-    `public, max-age` unless the answer sets a cookie (then `no-store`, `default_cache_control`).
+    `public, max-age, must-revalidate` unless the answer sets a cookie (then `no-store`,
+    `default_cache_control`).
     `Site/Entity` lists the files its fields show; a page showing a private file merges
     `CacheMetadata::uncacheable()` and is never stored or served to another visitor.
   - *Jobs.* `media.derive` (one per configured rendition after an image upload, within the image
-    limits) and the hourly `media.collect_garbage` schedule.
+    limits), the hourly `media.collect_garbage` schedule and `media.remove_objects` every five
+    minutes (below).
+  - *Removing stored objects* (thirty-third review Z2). Every deletion of a file's row — an
+    erasure, a deletion through the library, a garbage collection — records, in the same
+    transaction, each stored object it had (the original and every rendition, on whichever
+    backend holds it) in `file_removals`; the row is locked first, so a rendition being recorded
+    meanwhile is either among them or refused. The objects are then removed at once, and
+    `media.remove_objects` (`FileStore::remove_pending`) retries what the store did not confirm
+    — a missing object counts as gone — waiting 30 s after the first failure, doubling up to six
+    hours; a record is cleared only once its object is confirmed gone, so a process that stops
+    between the commit and the removal leaves the record for the job. A rendition is recorded
+    (held back an hour, `RENDER_LEASE`) before its object is written and not written once its
+    file is gone; one that loses the race with the deletion becomes a removal due now, removed by
+    the renderer or the job (its own clean-up failures are logged and left to the job, never
+    dropped). Removals still not confirmed an hour after they were asked for are listed by
+    `corlith db check-file-uses` (which then fails) and stand as a warning on `/healthz` and the
+    dashboard. Copies outside the store — backups of the object store, caches — are not reached.
+  - *Public file caching* (thirty-third review Z3). Public files are `public, max-age=<n>,
+    must-revalidate` with their `ETag` (`media.serve.public_max_age`, default 300 s): after a
+    deletion or erasure, caches that obey `Cache-Control` stop serving the file within that time;
+    a CDN in front must honour it (the self-hosting guide says what to configure). Private files
+    are `private, no-store`.
   - *Deletion* only while nothing uses a file live and no save claimed or released it in the
     last two minutes, checked by the deleting statement (`FileStore::delete_unreferenced`),
     audited `media.delete`.
   - *Erasure* (`MediaService::purge`, thirty-second review Y1): `media.purge` (restricted,
-    trusted roles only, not implied by `media.administer`) and a stepped-up session
-    (`governance::require_step_up`); deletes the file, its renditions and every row naming it
-    whatever names it, audited `media.purge` with what named it (by kind), after the library
-    page has listed each place as the purger may see it (`MediaService::usage`). Readers: the
-    file and its renditions answer "not found"; pages list only files that exist; a value still
-    naming the erased file is saved again as it is, and a revision naming it is restored without
-    it (the `validate` hook lets a missing file through where the item held it in that field or
-    while restoring: `corlith_entity::restoring`); every cached page is computed again
-    (`pages::authority_changed`).
+    trusted roles only, not implied by `media.administer`; checked before the step-up, Z9) and
+    a stepped-up session (`governance::require_step_up`); reached through the media library,
+    whose gate also needs `media.upload` or `media.administer` (decided and tested: a role that
+    erases holds `media.administer` too). Deletes the file's row and every row naming it
+    whatever names it, recording its stored objects for removal (above). Audited `media.purge`:
+    `attempted`, then `completed` with `"erasure": "requested"` and the objects not yet confirmed
+    gone (`objects_pending`), then a second record, phase `erased`, once the store has confirmed
+    every object gone (at once, as the purger, when it does; otherwise by the removal job, as
+    the system). The records keep only what proves the erasure — the file's id, the time, the
+    actor and what named it by kind — never its name, digest, owner or type (Z6). The page
+    flashes "Erased" only when every object is gone, "Erasure requested" otherwise, and the
+    dialog says copies cached elsewhere may be shown for up to the public lifetime; the page
+    lists the purger's other files with identical content, each to be erased from its own page
+    (Z7). Readers: the file and its renditions answer "not found"; pages list only files that
+    exist; a value still naming the erased file is saved again as it is, and a revision naming it
+    is restored without it (the `validate` hook lets a missing file through where the item held
+    it in that field or while restoring: `corlith_entity::restoring`, which tells only the
+    restoring save, not saves its hook handlers make, Z10); every cached page is computed again
+    (the gate's release after the `completed` record forgets every page tagged with the authority
+    tag; the purge's own extra call was redundant and is gone — M14; the admin test of the
+    erasure shows a page cached before it no longer listing the file).
+  - *Usage list* (`MediaService::usage`, Z8): places that use the file live first; an item's
+    revisions are one place (their items read in batches); configuration names read once; at
+    most `USAGE_LISTED` (100) places described, with how many more there are.
+  - *Bounded lists and failing places* (Z4). Every `IN (…)` list built from ids is bound in
+    slices of `corlith_db::IN_LIST_MAX` (`corlith_db::in_chunks`), below every backend's limit on
+    bound parameters. A pass before collection that cannot record one place rolls back its
+    batch, records the others one by one, and lists the failing places (`file_uses::unreadable`,
+    `corlith db check-file-uses`, a warning on `/healthz` and the dashboard); nothing is
+    collected while one fails, and the site is not marked recorded.
+  - *Lock conflicts* (Z5). An entity save that loses a deadlock or serialization failure runs
+    its write transaction again, up to `corlith_db::TRANSIENT_ATTEMPTS` times
+    (`corlith_db::retry_transient`; the checks and hooks before it are not repeated; not inside
+    an enclosing scope). Recording locks the temporary files it will make permanent first, in id
+    order, so two saves naming one new file no longer deadlock on MySQL and MariaDB. What a
+    value names is remembered for a minute by the kernel's `Namer` (the save's validation reads
+    it before the write transaction), so SQLite's write lock is not held while text renders.
+  - *Recorded storage only* (Z11, Z12). An entity storage is built with its recorder
+    (`DbEntityStorage::recorded`); one without exists only with the `testing` feature. A subtype
+    change that strips a removed field's values runs the same recorder for the items it changes
+    (`ConfigStore::record_entity_writes`), so their file rows are released in that transaction.
 
 ## Background jobs (`corlith-jobs`)
 
