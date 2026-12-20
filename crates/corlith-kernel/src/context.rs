@@ -109,6 +109,9 @@ pub struct Services {
     pub search: crate::search::SearchService,
     /// Operational events for the admin's events page ([`crate::events`]).
     pub events: crate::events::EventLog,
+    /// What the application was built from — its modules' migrations and routes — for the
+    /// tools that report on the site (`site.status`, `routes.list`: [`crate::tools`]).
+    pub facts: crate::tools::SiteFacts,
 }
 
 /// Shared application state handed to every handler (`State<AppContext>`).

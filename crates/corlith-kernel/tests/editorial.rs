@@ -33,10 +33,20 @@ async fn app(db: Db) -> App {
     AppBuilder::testing(db).build().await.expect("builds")
 }
 
+/// [`app`] with the kernel's clock standing still at the present: the autosave and preview
+/// budgets (token buckets timed by that clock) regain nothing however slowly the test runs.
+async fn still_app(db: Db) -> App {
+    AppBuilder::testing(db)
+        .clock(corlith_cache::ManualClock::new(chrono::Utc::now()))
+        .build()
+        .await
+        .expect("builds")
+}
+
 async fn role(ctx: &AppContext, name: &str, permissions: &[&str]) {
     governance::create_role(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         NewRole {
             name: name.to_owned(),
             label: name.to_owned(),
@@ -98,7 +108,7 @@ async fn stories(ctx: &AppContext) -> Subtype {
             name("integer"),
         ));
     ctx.entity_access
-        .create_subtype(&Actor::operator(), subtype)
+        .create_subtype(&Actor::testing_operator(), subtype)
         .await
         .expect("subtype")
 }
@@ -379,7 +389,7 @@ async fn a_newer_revision_is_reported_as_a_conflict(db: Db) {
 
 #[corlith_db::test]
 async fn working_copies_are_bounded_per_account_and_pruned(db: Db) {
-    let app = app(db).await;
+    let app = still_app(db).await;
     let ctx = app.context();
     stories(ctx).await;
     let alice = writer(ctx, "alice").await;
@@ -917,7 +927,7 @@ async fn the_site_time_zone_is_configuration_changed_through_the_gate(db: Db) {
     assert!(
         editorial::save_settings(
             ctx,
-            &Actor::operator(),
+            &Actor::testing_operator(),
             editorial::Settings {
                 time_zone: "Not/AZone".into()
             }
@@ -927,7 +937,7 @@ async fn the_site_time_zone_is_configuration_changed_through_the_gate(db: Db) {
     );
     editorial::save_settings(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         editorial::Settings {
             time_zone: "Europe/Berlin".into(),
         },

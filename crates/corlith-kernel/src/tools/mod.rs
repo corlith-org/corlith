@@ -1,0 +1,317 @@
+//! **The site's tools** (ARCHITECTURE "Tools"): the operations declared once with
+//! [`corlith_tools`] and the one executor every front calls — the `corlith` command, the web
+//! API (`/api/v1/tools/<name>`) and the agent interface (`/api/v1/agent`, [`crate::api`]).
+//!
+//! A front establishes who calls ([`Invoker`]) and nothing else. The checks are the
+//! executor's ([`corlith_tools::Registry::run`]): the invoker's permissions (a web caller's
+//! narrowed to its token's scope), that a person is present for what destroys something or
+//! changes authority (never an API token), confirmation of a destructive tool, the step-up of
+//! a tool that changes authority — for a dry run as for the real call —, the input's type.
+//!
+//! The tool's body is never handed the site's context ([`AppContext`]). Its plan gets a view
+//! that reads only ([`Reads`]), as the invoker bound to reading; its commit gets a handle
+//! whose every write goes through the authority gate as the invoker's [`Actor`] ([`Writes`]):
+//! narrowed to the request's permissions (a token's scope) for every authority the gate reads,
+//! and bound to the tool's definition (no change of authority unless it declares one, no write
+//! for a read). So the gate's own checks, its audit record and its attribution (who, through
+//! which front, with which token: [`Source`], [`crate::governance::Origin`]) are the same
+//! whichever front called, and a body neither writes around the gate nor acts as anyone else
+//! (thirty-eighth review AE3, AE4; a syntax-tree scan holds `defs.rs` to it). The tools are
+//! private to this module: [`run`] is the only way to run one.
+
+mod defs;
+#[cfg(test)]
+mod scan;
+mod site;
+
+pub use site::{Reads, Writes};
+
+pub use defs::{PASSWORD_ENV, SITE_STATUS};
+
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use corlith_auth::Principal;
+use corlith_core::{Error, Result};
+use corlith_db::schema::Migration;
+pub use corlith_tools::{
+    CliShape, Definition, Described, Effect, Files, Flags, Front, Ran, Stability,
+};
+
+use crate::context::AppContext;
+use crate::governance::{Actor, Source};
+use crate::module::Module;
+
+/// The command-line operator's capability (thirty-seventh review AD9, thirty-eighth review
+/// AE9): what [`Invoker::operator`] and [`Actor::operator`] take. The `corlith` binary claims it
+/// once, first thing; no other code in the process can claim it after that, and nothing else
+/// makes one (but the `testing` feature's [`testing`](Self::testing), which only tests enable,
+/// and which a release build cannot contain: `cargo xtask release-features`). A host that
+/// embeds the kernel without the binary's entry must claim it itself before running any other
+/// code: whoever claims first holds it.
+#[derive(Debug)]
+pub struct OperatorKey(());
+
+/// Whether the [`OperatorKey`] of this process has been claimed.
+static OPERATOR_CLAIMED: AtomicBool = AtomicBool::new(false);
+
+impl OperatorKey {
+    /// The key, the first time this process asks; `None` ever after.
+    pub fn claim() -> Option<Self> {
+        (!OPERATOR_CLAIMED.swap(true, Ordering::SeqCst)).then_some(Self(()))
+    }
+
+    /// A key for tests (`testing` feature only).
+    #[cfg(feature = "testing")]
+    pub fn testing() -> Self {
+        Self(())
+    }
+}
+
+/// Who calls a tool, as its front established it.
+#[derive(Debug, Clone)]
+pub struct Invoker {
+    principal: Principal,
+    actor: Actor,
+    front: Front,
+}
+
+impl Invoker {
+    /// The command-line operator: every permission (no account), full authority, recorded as
+    /// the command line. Only the holder of the process's [`OperatorKey`] can make one.
+    pub fn operator(key: &OperatorKey) -> Self {
+        Self {
+            principal: Principal {
+                is_admin: true,
+                ..Principal::default()
+            },
+            actor: Actor::operator(key),
+            front: Front::Cli,
+        }
+    }
+
+    /// The caller of a web request through `front` (the web API or the agent interface): its
+    /// principal as the request resolved it — for a token, the owner's narrowed to the
+    /// token's scope — and the request's own actor ([`crate::api::Caller::actor`]: its origin,
+    /// token and ceiling), recorded as that front.
+    pub(crate) fn caller(caller: &crate::api::Caller, front: Front) -> Self {
+        let source = match front {
+            Front::Agent => Source::Agent,
+            Front::Api | Front::Cli => Source::Api,
+        };
+        Self::made(caller.principal.clone(), caller.actor(source), front)
+    }
+
+    /// An invoker made of its parts: tests that drive several fronts with one principal
+    /// (`testing` feature only). Its actor is narrowed to the principal, as a caller's is.
+    #[cfg(feature = "testing")]
+    pub fn of(principal: Principal, actor: Actor, front: Front) -> Self {
+        Self::made(principal, actor, front)
+    }
+
+    /// An invoker whose actor can never do more than its principal holds: unless the principal
+    /// is an administrator's own, every authority the gate reads for the actor is narrowed to
+    /// the principal's permissions (a token's scope; thirty-seventh review AD1).
+    fn made(principal: Principal, actor: Actor, front: Front) -> Self {
+        let actor = if principal.is_admin {
+            actor
+        } else {
+            actor.within(&principal.permissions)
+        };
+        Self {
+            principal,
+            actor,
+            front,
+        }
+    }
+
+    /// The actor the tool acts as through the authority gate.
+    pub fn actor(&self) -> &Actor {
+        &self.actor
+    }
+
+    pub fn principal(&self) -> &Principal {
+        &self.principal
+    }
+}
+
+impl corlith_tools::Invoker for Invoker {
+    fn front(&self) -> Front {
+        self.front
+    }
+
+    fn holds(&self, permission: &str) -> bool {
+        self.principal.can(permission)
+    }
+
+    /// An allow-list (thirty-ninth review AF3): the command line's operator, and a signed-in
+    /// session acting for the principal's own account. A token, a job's or a schedule's actor
+    /// (unattended) and an actor that states nothing are no one; so is any origin added later
+    /// until it is listed here.
+    fn person_present(&self) -> bool {
+        use crate::governance::Bearer;
+        if self.actor.is_operator() {
+            return true;
+        }
+        match self.actor.origin().bearer {
+            Bearer::Session => {
+                self.principal.user_id().is_some()
+                    && self.principal.user_id() == self.actor.user_id()
+            }
+            Bearer::Unstated | Bearer::Token | Bearer::Unattended => false,
+        }
+    }
+
+    fn may_change_authority(&self) -> Result<()> {
+        crate::governance::require_step_up(&self.actor)
+    }
+
+    fn bound(&self, definition: &'static Definition) -> Self {
+        Self {
+            actor: self
+                .actor
+                .clone()
+                .bound_to(definition.authority, definition.effect != Effect::Read),
+            ..self.clone()
+        }
+    }
+
+    fn planning(&self, definition: &'static Definition) -> Self {
+        Self {
+            actor: self.actor.clone().bound_to(definition.authority, false),
+            ..self.clone()
+        }
+    }
+}
+
+/// The site's tools.
+pub type Tools = corlith_tools::Registry<AppContext, Invoker>;
+
+/// Every tool of the site (built once).
+pub fn registry() -> Result<&'static Tools> {
+    static TOOLS: OnceLock<std::result::Result<Tools, String>> = OnceLock::new();
+    TOOLS
+        .get_or_init(|| defs::registry().map_err(|error| error.to_string()))
+        .as_ref()
+        .map_err(|error| Error::internal(error.clone()))
+}
+
+/// Run tool `name` for `invoker` (the one executor; see the module documentation).
+pub async fn run(
+    ctx: &AppContext,
+    invoker: &Invoker,
+    name: &str,
+    input: serde_json::Value,
+    flags: Flags,
+) -> Result<Ran> {
+    registry()?.run(ctx, invoker, name, input, flags).await
+}
+
+/// Tool `name`'s plan alone, for `invoker` (`testing` feature only): the test that every
+/// tool's plan changes nothing.
+#[cfg(feature = "testing")]
+pub async fn plan_only(
+    ctx: &AppContext,
+    invoker: &Invoker,
+    name: &str,
+    input: serde_json::Value,
+) -> Result<()> {
+    registry()?.plan_only(ctx, invoker, name, input).await
+}
+
+/// One route the application's modules declared.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeclaredRoute {
+    pub method: String,
+    pub path: String,
+    pub module: &'static str,
+}
+
+/// What the application was built from, for the tools that report on the site.
+#[derive(Debug, Clone, Default)]
+pub struct SiteFacts {
+    /// Every migration of every module, in order.
+    pub migrations: Vec<Migration>,
+    /// Every route the modules declared (the web API's are described by its own table).
+    pub routes: Vec<DeclaredRoute>,
+}
+
+impl SiteFacts {
+    pub(crate) fn of(modules: &[std::sync::Arc<dyn Module>], migrations: &[Migration]) -> Self {
+        Self {
+            migrations: migrations.to_vec(),
+            routes: modules
+                .iter()
+                .flat_map(|module| {
+                    module
+                        .routes()
+                        .declared()
+                        .into_iter()
+                        .map(|(method, path)| DeclaredRoute {
+                            method: method.to_string(),
+                            path,
+                            module: module.name(),
+                        })
+                })
+                .collect(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use corlith_auth::{Principal, UserSummary};
+    use corlith_tools::{Front, Invoker as _};
+    use uuid::Uuid;
+
+    use super::{Invoker, OperatorKey};
+    use crate::governance::{Actor, Bearer, Origin};
+
+    /// Thirty-ninth review AF3: a person is present for the operator and for a signed-in
+    /// session, and for nothing else — not a token, not a job's or a schedule's actor
+    /// (unattended), not an actor that states nothing — on every front.
+    #[test]
+    fn a_person_is_present_only_for_a_session_or_the_operator() {
+        let id = Uuid::now_v7();
+        let signed_in = Principal {
+            user: Some(UserSummary {
+                id,
+                username: "ada".to_owned(),
+                email: "ada@example.com".to_owned(),
+            }),
+            is_admin: true,
+            ..Principal::default()
+        };
+        // The account's actor with each origin in turn.
+        let with = |bearer| {
+            Actor::unattended(id).from_origin(Origin {
+                bearer,
+                ..Origin::default()
+            })
+        };
+        for front in Front::ALL {
+            let present =
+                |actor: Actor| Invoker::of(signed_in.clone(), actor, front).person_present();
+            assert!(present(with(Bearer::Session)), "{front:?}: a session");
+            assert!(!present(with(Bearer::Token)), "{front:?}: a token");
+            assert!(!present(with(Bearer::Unattended)), "{front:?}: unattended");
+            assert!(!present(Actor::unattended(id)), "{front:?}: unattended");
+            assert!(!present(with(Bearer::Unstated)), "{front:?}: unstated");
+            // A session whose principal is no one signed in is no one.
+            let anonymous = Invoker::of(Principal::default(), with(Bearer::Session), front);
+            assert!(!anonymous.person_present(), "{front:?}: no one signed in");
+        }
+        let operator = Invoker::operator(&OperatorKey::testing());
+        assert!(operator.person_present(), "the operator");
+    }
+
+    /// Thirty-seventh review AD9: the operator's key is had once per process; whoever asks after
+    /// the `corlith` binary's entry claimed it gets nothing.
+    #[test]
+    fn the_operators_key_is_claimed_once_per_process() {
+        assert!(OperatorKey::claim().is_some());
+        for _ in 0..3 {
+            assert!(OperatorKey::claim().is_none());
+        }
+    }
+}

@@ -24,8 +24,8 @@ use corlith_http::session::Session;
 use uuid::Uuid;
 
 use super::{ApiState, framework_error};
-use crate::governance::Origin;
 use crate::governance::api_tokens::{self, USE_TABLE};
+use crate::governance::{Actor, Origin, Source};
 
 /// How often a token's last use is written, at most.
 const TOUCH_EVERY_SECS: i64 = 60;
@@ -54,6 +54,14 @@ pub struct Caller {
 }
 
 impl Caller {
+    /// The actor of this request, recorded as coming through `source`: its origin (the token's
+    /// id included) and, for a token, its scope as a ceiling ([`Actor::for_request`], the one
+    /// constructor of a request's actor; thirty-eighth review AE6). Every API handler and tool
+    /// front that acts through the gate obtains its actor here.
+    pub(crate) fn actor(&self, source: Source) -> Actor {
+        Actor::for_request(&self.principal, self.origin.clone(), source)
+    }
+
     /// The key of the per-credential budget: the token, or the signed-in account.
     pub(crate) fn budget_key(&self) -> Option<String> {
         match &self.credential {
@@ -133,6 +141,7 @@ pub(crate) async fn authenticate(
                 session: None,
                 stepped_up: false,
                 bearer: crate::governance::Bearer::Token,
+                token: Some(found.id),
             },
         };
         return Ok((request, caller));
@@ -175,6 +184,7 @@ pub(crate) async fn authenticate(
         } else {
             crate::governance::Bearer::Unstated
         },
+        token: None,
     };
     Ok((
         Request::from_parts(parts, body),

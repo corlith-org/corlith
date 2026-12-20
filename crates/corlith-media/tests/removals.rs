@@ -20,7 +20,7 @@ use corlith_db::Db;
 use corlith_media::{
     ByteRange, ByteReader, Derivatives, FINAL_PASS_AFTER, FileRecord, FileStore, HOLD_LEASE,
     ImageRendition, MediaService, ObjectMeta, Operation, REMOVAL_CLAIM_LEASE, REMOVAL_RETRY_FIRST,
-    S3Settings, S3Storage, Storage, StorageKey, StorageRegistry, UrlSigner,
+    RENDITION_HOLD_LEASE, S3Settings, S3Storage, Storage, StorageKey, StorageRegistry, UrlSigner,
 };
 use tokio::sync::Notify;
 use uuid::Uuid;
@@ -28,6 +28,21 @@ use uuid::Uuid;
 /// A held store call: whether it is held after the call (deletions only), the notice that it
 /// was reached, and the gate that releases it.
 type Gate = (bool, Arc<Notify>, Arc<Notify>);
+
+/// A detached deletion's notices: that it was reached, the gate that releases it, that it
+/// completed, and that its caller stopped it (dropped it before it completed).
+type Detached = (Arc<Notify>, Arc<Notify>, Arc<Notify>, Arc<Notify>);
+
+/// Says `stopped` when dropped before it was disarmed: a caller that stopped a call.
+struct Stopped(Option<Arc<Notify>>);
+
+impl Drop for Stopped {
+    fn drop(&mut self) {
+        if let Some(stopped) = self.0.take() {
+            stopped.notify_one();
+        }
+    }
+}
 
 /// Deletions succeed.
 const WORKS: u8 = 0;
@@ -51,6 +66,10 @@ struct Faulty {
     /// While set: the next `delete` (which always reaches the store) says it was reached and
     /// waits to be released, before (`false`) or after (`true`) it deletes.
     hold_delete: std::sync::Mutex<Option<Gate>>,
+    /// While set: the next `delete` says it was reached and runs on in a task of its own, which
+    /// waits to be released, deletes and says so — a deletion that carries on after its caller
+    /// stopped waiting for it (a local unlink on the blocking pool, a request already sent).
+    detached_delete: std::sync::Mutex<Option<Detached>>,
 }
 
 impl Faulty {
@@ -62,7 +81,20 @@ impl Faulty {
             stop_after_put: std::sync::Mutex::new(None),
             fail_put: std::sync::atomic::AtomicBool::new(false),
             hold_delete: std::sync::Mutex::new(None),
+            detached_delete: std::sync::Mutex::new(None),
         })
+    }
+
+    /// Detach the next deletion: returns (reached, release, done, stopped).
+    fn detach_next_delete(&self) -> Detached {
+        let gate = (
+            Arc::new(Notify::new()),
+            Arc::new(Notify::new()),
+            Arc::new(Notify::new()),
+            Arc::new(Notify::new()),
+        );
+        *self.detached_delete.lock().expect("lock") = Some(gate.clone());
+        gate
     }
 
     fn deletions(&self, mode: u8) {
@@ -118,6 +150,21 @@ impl Storage for Faulty {
     }
 
     async fn delete(&self, key: &StorageKey) -> Result<()> {
+        let detached = self.detached_delete.lock().expect("lock").take();
+        if let Some((reached, release, done, stopped)) = detached {
+            let (inner, key) = (Arc::clone(&self.inner), key.clone());
+            let deletion = tokio::spawn(async move {
+                release.notified().await;
+                let deleted = inner.delete(&key).await;
+                done.notify_one();
+                deleted
+            });
+            let mut stopped = Stopped(Some(stopped));
+            reached.notify_one();
+            let deleted = deletion.await.expect("joined");
+            stopped.0 = None;
+            return deleted;
+        }
         let gate = self.hold_delete.lock().expect("lock").take();
         if let Some((after, reached, release)) = gate {
             if !after {
@@ -858,7 +905,9 @@ async fn aa2_a_live_hold_is_never_removed_under_its_writer(db: Db) {
             tokio::spawn(async move { derivatives.generate("thumb", &file).await })
         };
         reached.notified().await;
-        bench.later(Duration::from_secs(3000));
+        // Within the rendition's lease (thirty-sixth review AC4: shorter than an upload's).
+        let within = RENDITION_HOLD_LEASE - Duration::from_secs(60);
+        bench.later(within);
         let report = bench
             .files
             .remove_pending(&bench.storages, 100)
@@ -868,7 +917,7 @@ async fn aa2_a_live_hold_is_never_removed_under_its_writer(db: Db) {
         release.notify_one();
         let rendition = rendering.await.expect("joined").expect("rendered");
         assert!(bench.stored(&rendition.storage_key).await, "{backend:?}");
-        bench.later(Duration::from_secs(3000));
+        bench.later(within);
         bench
             .files
             .remove_pending(&bench.storages, 100)
@@ -1005,6 +1054,370 @@ async fn aa7_a_removal_never_marks_gone_an_object_given_up_after_it_deleted(db: 
             "{backend:?}"
         );
     }
+}
+
+/// Thirty-fifth review AB1's "give-up during a live claim", tested on its own (thirty-sixth
+/// review): the removal job claims a lapsed renderer's rendition and deletes it (nothing there
+/// yet); before it records the object gone, the renderer's write lands and is given up. The
+/// give-up marks the record to be removed again once the claim ends, and the job, seeing that,
+/// leaves it due instead of removed: the very next run removes the late bytes. If either half
+/// were missing, the record would be marked removed and the bytes would stay until its last
+/// pass, two hours later.
+#[corlith_db::test]
+async fn a_give_up_during_a_live_claim_leaves_the_object_due_at_once(db: Db) {
+    for backend in BACKENDS {
+        let bench = bench(db.clone(), backend).await;
+        let race = lease_race(&bench, 104 + backend as u32, true).await;
+        race.release_put.notify_one();
+        assert!(
+            race.rendering.await.expect("joined").is_err(),
+            "{backend:?}: the renderer lost its hold"
+        );
+        assert!(
+            bench.stored(&race.key).await,
+            "{backend:?}: its bytes landed after the job's deletion"
+        );
+        race.release_delete.notify_one();
+        race.removing.await.expect("joined").expect("ran");
+        bench
+            .files
+            .remove_pending(&bench.storages, 100)
+            .await
+            .expect("ran");
+        assert!(
+            !bench.stored(&race.key).await,
+            "{backend:?}: the next run removes the late bytes, without waiting for a last pass"
+        );
+    }
+}
+
+/// Thirty-sixth review AC1 (exploit): the removal job's deletion of a rendition does not answer
+/// within its wait, but is not stopped by the job no longer waiting (a hung unlink completes
+/// later; a request already sent is carried out). Before, the job released its claim at once, a
+/// renderer took the key and recorded the rendition, and the late deletion then removed its
+/// bytes. Now the claim stays until the deletion has ended: the renderer waits, and the rendition
+/// it records keeps its bytes.
+#[corlith_db::test]
+async fn ac1_a_deletion_that_outlives_its_wait_never_removes_a_rendition_written_after(db: Db) {
+    for backend in BACKENDS {
+        let bench = bench(db.clone(), backend).await;
+        let file = bench
+            .media
+            .upload(
+                &request("photo.png", None, Some(Uuid::now_v7())),
+                &png(150 + backend as u32, 8)[..],
+                &images_only(),
+            )
+            .await
+            .expect("uploaded")
+            .file;
+        // A render whose write fails, and whose clean-up the store refuses: its record stays,
+        // due again after the retry wait.
+        bench.faulty.fail_put.store(true, Ordering::SeqCst);
+        bench.faulty.deletions(FAILS);
+        assert!(bench.derivatives.generate("thumb", &file).await.is_err());
+        bench.faulty.deletions(WORKS);
+        bench.later(REMOVAL_RETRY_FIRST + Duration::from_secs(1));
+        bench.files.wait_for_deletions(Duration::from_millis(300));
+        let (reached, release, done, _) = bench.faulty.detach_next_delete();
+        let report = bench
+            .files
+            .remove_pending(&bench.storages, 100)
+            .await
+            .expect("ran");
+        assert_eq!(
+            report.failed, 1,
+            "{backend:?}: the deletion did not answer in time"
+        );
+        reached.notified().await;
+        let derivatives = bench.derivatives.clone().with_wait(Duration::from_secs(1));
+        let first = derivatives.generate("thumb", &file).await;
+        // The late deletion completes.
+        release.notify_one();
+        done.notified().await;
+        let rendition = match first {
+            Ok(rendition) => rendition,
+            Err(_) => {
+                // The claim ends with the deletion: the renderer gets the key then.
+                let mut rendered = derivatives.generate("thumb", &file).await;
+                for _ in 0..50 {
+                    if rendered.is_ok() {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    rendered = derivatives.generate("thumb", &file).await;
+                }
+                rendered.expect("rendered once the deletion ended")
+            }
+        };
+        assert!(
+            recorded_thumb(&bench, &file).await.is_some(),
+            "{backend:?}: recorded"
+        );
+        assert!(
+            bench.stored(&rendition.storage_key).await,
+            "{backend:?}: a recorded rendition keeps its bytes"
+        );
+    }
+}
+
+/// A rendition whose removal is due, for a removal run: (file, its rendition's key). Its render
+/// failed and its clean-up was refused, so its record stays, due after the retry wait.
+async fn due_rendition(bench: &Bench, shade: u32) -> FileRecord {
+    let file = bench
+        .media
+        .upload(
+            &request("photo.png", None, Some(Uuid::now_v7())),
+            &png(shade, 8)[..],
+            &images_only(),
+        )
+        .await
+        .expect("uploaded")
+        .file;
+    bench.faulty.fail_put.store(true, Ordering::SeqCst);
+    bench.faulty.deletions(FAILS);
+    assert!(bench.derivatives.generate("thumb", &file).await.is_err());
+    bench.faulty.deletions(WORKS);
+    file
+}
+
+/// Waits for `notice`, at most `within`: whether it came.
+async fn within(notice: &Notify, within: Duration) -> bool {
+    tokio::time::timeout(within, notice.notified())
+        .await
+        .is_ok()
+}
+
+/// Thirty-seventh review AD12 (exploit): a deletion the removal job stopped waiting for runs on
+/// under a claim it renews. When the renewals fail — the database does not answer — the claim
+/// would run out while the deletion still runs, and a writer could take the key under it. Now the
+/// deletion is stopped before its claim can lapse (with a quarter of the lease to spare), and the
+/// claim is left to run out, not released. Before, it ran on, its renewals failing, for as long
+/// as the store took.
+#[corlith_db::test]
+async fn ad12_a_deletion_whose_claim_cannot_be_renewed_is_stopped_before_it_lapses(db: Db) {
+    for backend in BACKENDS {
+        let bench = bench(db.clone(), backend).await;
+        let _file = due_rendition(&bench, 170 + backend as u32).await;
+        bench.later(REMOVAL_RETRY_FIRST + Duration::from_secs(1));
+        bench.files.wait_for_deletions(Duration::from_millis(200));
+        bench.files.bound_detached_deletions(
+            Duration::from_millis(1200),
+            Duration::from_secs(3600),
+            4,
+        );
+        bench.files.fail_claim_renewals(true);
+        let (reached, _release, done, stopped) = bench.faulty.detach_next_delete();
+        let report = bench
+            .files
+            .remove_pending(&bench.storages, 100)
+            .await
+            .expect("ran");
+        assert_eq!(report.failed, 1, "{backend:?}: it did not answer in time");
+        reached.notified().await;
+        assert_eq!(
+            bench.files.detached_deletions(),
+            1,
+            "{backend:?}: it runs on"
+        );
+        assert!(
+            within(&stopped, Duration::from_secs(10)).await,
+            "{backend:?}: the deletion was stopped before its claim lapsed"
+        );
+        assert_eq!(bench.files.detached_deletions(), 0, "{backend:?}");
+        assert!(
+            !within(&done, Duration::from_millis(100)).await,
+            "{backend:?}: it never completed"
+        );
+        bench.files.fail_claim_renewals(false);
+    }
+}
+
+/// Thirty-eighth review AE7 (exploit): the same, but the renewal does not fail — it never
+/// returns (the database took the statement and does not answer). Before, the loop was parked in
+/// that await: the lapse check, the limit and the deletion's own end went unobserved, the claim ran
+/// out and the deletion ran on past it. Now a renewal that has not answered by the time the claim
+/// would have a quarter of its lease left counts as failed, and the deletion is stopped then.
+#[corlith_db::test]
+async fn ae7_a_deletion_whose_claim_renewal_hangs_is_stopped_before_it_lapses(db: Db) {
+    for backend in BACKENDS {
+        let bench = bench(db.clone(), backend).await;
+        let _file = due_rendition(&bench, 175 + backend as u32).await;
+        bench.later(REMOVAL_RETRY_FIRST + Duration::from_secs(1));
+        bench.files.wait_for_deletions(Duration::from_millis(200));
+        bench.files.bound_detached_deletions(
+            Duration::from_millis(1200),
+            Duration::from_secs(3600),
+            4,
+        );
+        bench.files.hang_claim_renewals(true);
+        let (reached, _release, done, stopped) = bench.faulty.detach_next_delete();
+        let report = bench
+            .files
+            .remove_pending(&bench.storages, 100)
+            .await
+            .expect("ran");
+        assert_eq!(report.failed, 1, "{backend:?}: it did not answer in time");
+        reached.notified().await;
+        assert_eq!(
+            bench.files.detached_deletions(),
+            1,
+            "{backend:?}: it runs on"
+        );
+        assert!(
+            within(&stopped, Duration::from_secs(10)).await,
+            "{backend:?}: the deletion was stopped before its claim lapsed, its renewal hanging"
+        );
+        assert_eq!(bench.files.detached_deletions(), 0, "{backend:?}");
+        assert!(
+            !within(&done, Duration::from_millis(100)).await,
+            "{backend:?}: it never completed"
+        );
+        bench.files.hang_claim_renewals(false);
+    }
+}
+
+/// Thirty-eighth review AE7, the residual: a deletion stopped while it ran is not recalled — the
+/// store may still carry it out once its claim has run out and a renderer has written the
+/// rendition again under a new hold. Nothing but time bounds that, so the key is looked at again
+/// after the old claim's end: the missing bytes are reported (and logged), and the rendition is
+/// rendered again on its next request. Before, nothing looked, and nothing said it.
+#[corlith_db::test]
+async fn ae7_a_late_deletion_landing_on_a_fresh_rendition_is_found_and_reported(db: Db) {
+    for backend in BACKENDS {
+        let bench = bench(db.clone(), backend).await;
+        let file = due_rendition(&bench, 200 + backend as u32).await;
+        bench.later(REMOVAL_RETRY_FIRST + Duration::from_secs(1));
+        bench.files.wait_for_deletions(Duration::from_millis(200));
+        bench.files.bound_detached_deletions(
+            Duration::from_millis(3000),
+            Duration::from_secs(3600),
+            4,
+        );
+        bench.files.fail_claim_renewals(true);
+        let (reached, release, done, stopped) = bench.faulty.detach_next_delete();
+        let report = bench
+            .files
+            .remove_pending(&bench.storages, 100)
+            .await
+            .expect("ran");
+        assert_eq!(report.failed, 1, "{backend:?}: it did not answer in time");
+        reached.notified().await;
+        assert!(
+            within(&stopped, Duration::from_secs(10)).await,
+            "{backend:?}: stopped, its claim left to run out"
+        );
+        bench.files.fail_claim_renewals(false);
+        // The claim runs out; a renderer writes the rendition again under a hold of its own.
+        bench.later(REMOVAL_CLAIM_LEASE + Duration::from_secs(1));
+        let fresh = bench
+            .derivatives
+            .generate("thumb", &file)
+            .await
+            .expect("rendered again");
+        assert!(bench.stored(&fresh.storage_key).await, "{backend:?}");
+        // The stopped deletion lands now, on the fresh bytes.
+        release.notify_one();
+        assert!(within(&done, Duration::from_secs(10)).await, "{backend:?}");
+        assert!(
+            !bench.stored(&fresh.storage_key).await,
+            "{backend:?}: removed late"
+        );
+        let lost = format!("{}:{}", bench.name, fresh.storage_key.as_str());
+        let mut reported = Vec::new();
+        for _ in 0..100 {
+            reported.extend(
+                bench
+                    .files
+                    .remove_pending(&bench.storages, 100)
+                    .await
+                    .expect("ran")
+                    .lost,
+            );
+            if reported.contains(&lost) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        assert_eq!(
+            reported,
+            [lost],
+            "{backend:?}: found missing and reported once"
+        );
+        let again = bench
+            .derivatives
+            .generate("thumb", &file)
+            .await
+            .expect("rendered on its next request");
+        assert!(bench.stored(&again.storage_key).await, "{backend:?}");
+    }
+}
+
+/// Thirty-seventh review AD12: a deletion that never answers is not waited for, nor its claim
+/// renewed, for ever: after its limit it is stopped and its claim left to run out.
+#[corlith_db::test]
+async fn ad12_a_deletion_that_never_ends_is_stopped_after_its_limit(db: Db) {
+    let bench = bench(db, Backend::Filesystem).await;
+    let _file = due_rendition(&bench, 180).await;
+    bench.later(REMOVAL_RETRY_FIRST + Duration::from_secs(1));
+    bench.files.wait_for_deletions(Duration::from_millis(200));
+    bench
+        .files
+        .bound_detached_deletions(Duration::from_secs(300), Duration::from_millis(800), 4);
+    let (reached, _release, done, stopped) = bench.faulty.detach_next_delete();
+    let report = bench
+        .files
+        .remove_pending(&bench.storages, 100)
+        .await
+        .expect("ran");
+    assert_eq!(report.failed, 1);
+    reached.notified().await;
+    assert!(
+        within(&stopped, Duration::from_secs(10)).await,
+        "stopped after its limit"
+    );
+    assert_eq!(bench.files.detached_deletions(), 0);
+    assert!(!within(&done, Duration::from_millis(100)).await);
+    // Its claim was left to run out: the record is not due again before it has.
+    let report = bench
+        .files
+        .remove_pending(&bench.storages, 100)
+        .await
+        .expect("ran");
+    assert_eq!(
+        (report.removed, report.failed),
+        (0, 0),
+        "still claimed: {report:?}"
+    );
+}
+
+/// Thirty-seventh review AD12: a hung store does not gather one running deletion and one claim
+/// renewal per due object without bound: past the cap, a deletion that does not answer is
+/// stopped at once and its claim left to run out.
+#[corlith_db::test]
+async fn ad12_detached_deletions_are_capped(db: Db) {
+    let bench = bench(db, Backend::Filesystem).await;
+    let _one = due_rendition(&bench, 190).await;
+    let _two = due_rendition(&bench, 191).await;
+    bench.later(REMOVAL_RETRY_FIRST + Duration::from_secs(1));
+    bench.files.wait_for_deletions(Duration::from_millis(200));
+    bench
+        .files
+        .bound_detached_deletions(Duration::from_secs(300), Duration::from_secs(3600), 1);
+    // Every deletion hangs: the first is detached, the second finds the cap reached.
+    bench.faulty.deletions(HANGS);
+    let report = bench
+        .files
+        .remove_pending(&bench.storages, 100)
+        .await
+        .expect("ran");
+    assert_eq!(report.failed, 2, "{report:?}");
+    assert_eq!(
+        bench.files.detached_deletions(),
+        1,
+        "one runs on; the other was stopped"
+    );
+    bench.faulty.deletions(WORKS);
 }
 
 /// Thirty-fourth review AA3 (exploit): an upload whose write fails cleans up after itself.

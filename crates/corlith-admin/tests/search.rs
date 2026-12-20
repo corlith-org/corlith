@@ -28,7 +28,7 @@ use serde_json::{Value, json};
 async fn stories(ctx: &AppContext) {
     ctx.entity_access
         .create_subtype(
-            &Actor::operator(),
+            &Actor::testing_operator(),
             Subtype::new(name("content"), name("story"), "Story")
                 .with_field(FieldDefinition::new(
                     name("body"),
@@ -47,7 +47,7 @@ async fn stories(ctx: &AppContext) {
         "fields": { "content.story": ["body", "code", "summary"] },
     }))
     .expect("settings");
-    search::save_settings(ctx, &Actor::operator(), settings)
+    search::save_settings(ctx, &Actor::testing_operator(), settings)
         .await
         .expect("saved");
     index(ctx).await;
@@ -266,7 +266,7 @@ async fn translations_are_never_more_visible_than_their_original(db: Db) {
         prefix: Some("fr".into()),
         domain: None,
     });
-    language::save_settings(ctx, &Actor::operator(), settings)
+    language::save_settings(ctx, &Actor::testing_operator(), settings)
         .await
         .expect("languages");
     let root_user = admin(ctx).await;
@@ -495,9 +495,16 @@ async fn input_cannot_reach_any_query_syntax(db: Db) {
     assert_eq!(markup.props["search"]["query"], json!("<script>garden"));
 }
 
+/// The budgets are token buckets that regain searches as the kernel's clock moves: it stands
+/// still here, so a slow run regains none while it searches.
 #[corlith_db::test]
 async fn searches_are_limited_per_client_and_account(db: Db) {
-    let app = app(db).await;
+    let clock = corlith_cache::ManualClock::new(chrono::Utc::now());
+    let app = app_with(db, {
+        let clock = clock.clone();
+        move |builder| builder.clock(clock)
+    })
+    .await;
     let ctx = app.context();
     stories(ctx).await;
     roles(ctx).await;
@@ -525,6 +532,12 @@ async fn searches_are_limited_per_client_and_account(db: Db) {
     let mut carla = login(&app, "carla").await;
     let own = search_page(&mut carla, "/search?q=garden").await;
     assert_eq!(titles(&own), ["Garden tools"]);
+    // The client's budget comes back as the clock moves: one search every two seconds.
+    clock.advance(std::time::Duration::from_secs(2));
+    let again = search_page(&mut anonymous, "/search?q=garden").await;
+    assert_eq!(again.props["search"]["throttled"], Value::Null);
+    let response = anonymous.inertia_get("/search?q=garden").await;
+    assert_eq!(response.status, StatusCode::TOO_MANY_REQUESTS);
 }
 
 #[corlith_db::test]
@@ -542,7 +555,7 @@ async fn anonymous_results_follow_changes_and_vary_by_language(db: Db) {
         prefix: Some("fr".into()),
         domain: None,
     });
-    language::save_settings(ctx, &Actor::operator(), settings)
+    language::save_settings(ctx, &Actor::testing_operator(), settings)
         .await
         .expect("languages");
     let first = story(ctx, "Garden one", true, json!({})).await;

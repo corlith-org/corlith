@@ -98,7 +98,7 @@ async fn app(db: Db) -> App {
 async fn role(ctx: &AppContext, name: &str, permissions: &[&str]) {
     governance::create_role(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         NewRole {
             name: name.to_owned(),
             label: name.to_owned(),
@@ -188,7 +188,7 @@ fn refused_on<T: std::fmt::Debug>(result: &Result<T, Error>, field: &str) -> boo
 async fn stories(ctx: &AppContext) -> Subtype {
     ctx.entity_access
         .create_subtype(
-            &Actor::operator(),
+            &Actor::testing_operator(),
             Subtype::new(name("content"), name("story"), "Story")
                 .with_field(FieldDefinition::new(name("image"), "Image", name("image")))
                 .with_field(FieldDefinition::new(
@@ -434,7 +434,7 @@ async fn c2_every_item_of_a_multi_valued_composition_gets_the_author_checks(db: 
     let subtype = ctx
         .entity_access
         .create_subtype(
-            &Actor::operator(),
+            &Actor::testing_operator(),
             Subtype::new(name("content"), name("leaflet"), "Leaflet").with_field(
                 FieldDefinition::new(name("body"), "Body", name("composition"))
                     .cardinality(Cardinality::Unlimited)
@@ -707,9 +707,15 @@ async fn c4_a_private_file_in_a_hidden_field_is_not_served_through_it(db: Db) {
 async fn c5_a_tree_save_writes_nothing_unless_every_move_is_saved(db: Db) {
     let app = app(db).await;
     let ctx = app.context();
-    terms::create_set(ctx, &Actor::operator(), name("topics"), "Topics", "")
-        .await
-        .expect("term set");
+    terms::create_set(
+        ctx,
+        &Actor::testing_operator(),
+        name("topics"),
+        "Topics",
+        "",
+    )
+    .await
+    .expect("term set");
     let admin = administrator(ctx, "root").await;
     let term = |title: &'static str, parent: Option<Uuid>| {
         let admin = admin.clone();
@@ -1282,7 +1288,7 @@ async fn c9_working_copies_go_with_their_account(db: Db) {
         .expect("saved");
     }
     let (gone_id, blocked_id) = (gone.user_id().expect("id"), blocked.user_id().expect("id"));
-    governance::delete_user(ctx, &Actor::operator(), gone_id)
+    governance::delete_user(ctx, &Actor::testing_operator(), gone_id)
         .await
         .expect("deleted");
     assert_eq!(
@@ -1290,9 +1296,14 @@ async fn c9_working_copies_go_with_their_account(db: Db) {
         0,
         "C9: a deleted account's drafts stayed"
     );
-    governance::set_user_status(ctx, &Actor::operator(), blocked_id, UserStatus::Blocked)
-        .await
-        .expect("blocked");
+    governance::set_user_status(
+        ctx,
+        &Actor::testing_operator(),
+        blocked_id,
+        UserStatus::Blocked,
+    )
+    .await
+    .expect("blocked");
     assert_eq!(
         copies_of(ctx, blocked_id).await,
         0,

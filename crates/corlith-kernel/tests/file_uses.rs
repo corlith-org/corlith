@@ -101,12 +101,12 @@ impl Site {
             ))
             .with_field(FieldDefinition::new(name("cover"), "Cover", name("image")));
         ctx.entity_access
-            .create_subtype(&Actor::operator(), subtype)
+            .create_subtype(&Actor::testing_operator(), subtype)
             .await
             .expect("subtype");
         governance::create_role(
             ctx,
-            &Actor::operator(),
+            &Actor::testing_operator(),
             NewRole {
                 name: "writer".to_owned(),
                 label: "Writer".to_owned(),
@@ -169,7 +169,7 @@ impl Site {
         let ctx = self.ctx();
         governance::create_role(
             ctx,
-            &Actor::operator(),
+            &Actor::testing_operator(),
             NewRole {
                 name: username.to_owned(),
                 label: username.to_owned(),
@@ -487,12 +487,12 @@ async fn a_file_a_menu_links_to_is_kept(db: Db) {
     let site = Site::new(db).await;
     let file = site.upload().await;
     let ctx = site.ctx();
-    corlith_kernel::paths::create_menu(ctx, &Actor::operator(), "nav", "Navigation")
+    corlith_kernel::paths::create_menu(ctx, &Actor::testing_operator(), "nav", "Navigation")
         .await
         .expect("menu");
     corlith_kernel::paths::save_menu(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         "nav",
         "Navigation",
         serde_json::from_value(json!([
@@ -513,7 +513,7 @@ async fn a_file_a_redirect_leads_to_is_kept(db: Db) {
     let ctx = site.ctx();
     let redirect = corlith_kernel::paths::save_redirect(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         None,
         "/leaflet",
         &format!("/files/{}", file.id),
@@ -523,7 +523,7 @@ async fn a_file_a_redirect_leads_to_is_kept(db: Db) {
     .expect("redirect");
     site.collect().await;
     site.assert_kept(&file, "a file a redirect leads to").await;
-    corlith_kernel::paths::delete_redirect(ctx, &Actor::operator(), redirect.id)
+    corlith_kernel::paths::delete_redirect(ctx, &Actor::testing_operator(), redirect.id)
         .await
         .expect("deleted");
     site.collect().await;
@@ -941,7 +941,7 @@ async fn z4_a_value_naming_more_ids_than_a_backend_binds_saves_and_keeps_its_fil
         .with_field(FieldDefinition::new(name("b"), "B", name("formatted_text")))
         .with_field(FieldDefinition::new(name("c"), "C", name("formatted_text")));
     ctx.entity_access
-        .create_subtype(&Actor::operator(), subtype)
+        .create_subtype(&Actor::testing_operator(), subtype)
         .await
         .expect("subtype");
     let author = site
@@ -1088,42 +1088,10 @@ async fn aa8_a_name_the_pass_recorded_is_decided_by_the_next_save(db: Db) {
 #[corlith_db::test]
 async fn ab5_an_undecided_name_is_decided_for_whoever_introduced_it(db: Db) {
     let site = Site::new(db).await;
-    let ctx = site.ctx();
     let mallory = site.account("mallory", NOTE_WRITER).await;
-    let moderator = site
-        .account(
-            "moderator",
-            &[
-                "content.note.edit_any",
-                "text.format.rich.use",
-                corlith_kernel::media::MEDIA_ADMINISTER,
-            ],
-        )
-        .await;
-    let file = site.upload().await;
-    let mut ids = many_ids(&file);
-    ids.drain(..ids.len() - 10_500);
-    let padded = site
-        .note_as(
-            &mallory,
-            json!({ "body": text("rich", &format!("<p>{}</p>", ids.join(" "))) }),
-        )
-        .await;
+    let (file, padded) = undecided_name(&site, &mallory).await;
     assert_eq!(
-        markers(&site, &file, padded.id).await,
-        vec![corlith_media::UNDECIDED]
-    );
-    ctx.entity_access
-        .update(
-            &moderator,
-            padded.id,
-            padded.revision_id,
-            edit(json!({ "body": link_to(&file) })),
-        )
-        .await
-        .expect("the moderator trims the padding");
-    assert_eq!(
-        markers(&site, &file, padded.id).await,
+        trimmed_by_a_moderator(&site, &file, &padded).await,
         vec![corlith_media::CITED],
         "decided for the moderator, not for the co-editor who introduced the name"
     );
@@ -1131,6 +1099,165 @@ async fn ab5_an_undecided_name_is_decided_for_whoever_introduced_it(db: Db) {
     site.delete(&site.writer, &file)
         .await
         .expect("the owner deletes her file: only someone else's citation names it");
+}
+
+/// AB5's scenario: `introducer`, who may not attach the writer's file, pads a shared note past
+/// the cap of what may count as in use and, in the same save, names that file: the name is left
+/// undecided. Returns the file and the note.
+async fn undecided_name(
+    site: &Site,
+    introducer: &Principal,
+) -> (FileRecord, corlith_entity::Entity) {
+    let file = site.upload().await;
+    let mut ids = many_ids(&file);
+    ids.drain(..ids.len() - 10_500);
+    let padded = site
+        .note_as(
+            introducer,
+            json!({ "body": text("rich", &format!("<p>{}</p>", ids.join(" "))) }),
+        )
+        .await;
+    assert_eq!(
+        markers(site, &file, padded.id).await,
+        vec![corlith_media::UNDECIDED]
+    );
+    (file, padded)
+}
+
+/// A moderator, who administers files.
+async fn moderator(site: &Site) -> Principal {
+    site.account(
+        "moderator",
+        &[
+            "content.note.edit_any",
+            "text.format.rich.use",
+            corlith_kernel::media::MEDIA_ADMINISTER,
+        ],
+    )
+    .await
+}
+
+/// A moderator (made now) trims `padded`'s padding and saves: the markers of `file` on the note
+/// after that save.
+async fn trimmed_by_a_moderator(
+    site: &Site,
+    file: &FileRecord,
+    padded: &corlith_entity::Entity,
+) -> Vec<String> {
+    trimmed_by(site, &moderator(site).await, file, padded).await
+}
+
+/// `moderator` trims `padded`'s padding and saves: the markers of `file` on the note after that
+/// save.
+async fn trimmed_by(
+    site: &Site,
+    moderator: &Principal,
+    file: &FileRecord,
+    padded: &corlith_entity::Entity,
+) -> Vec<String> {
+    site.ctx()
+        .entity_access
+        .update(
+            moderator,
+            padded.id,
+            padded.revision_id,
+            edit(json!({ "body": link_to(file) })),
+        )
+        .await
+        .expect("the moderator trims the padding");
+    markers(site, file, padded.id).await
+}
+
+/// Thirty-sixth review AC2: the introducer's rights were read on a second connection of the pool
+/// while the save held its write transaction's. On a pool of one connection, such a save waited
+/// for a connection it held itself until the pool gave up, and failed. They are now read through
+/// the save's own transaction.
+#[tokio::test]
+async fn ac2_deciding_an_undecided_name_needs_no_second_connection() {
+    let url = corlith_db::testing::test_database_url().expect("a test database URL");
+    let database = corlith_db::testing::TestDatabase::create_sized(&url, 1)
+        .await
+        .expect("database");
+    let work = async {
+        let site = Site::new(database.db()).await;
+        let mallory = site.account("mallory", NOTE_WRITER).await;
+        let (file, padded) = undecided_name(&site, &mallory).await;
+        assert_eq!(
+            trimmed_by_a_moderator(&site, &file, &padded).await,
+            vec![corlith_media::CITED]
+        );
+    };
+    tokio::time::timeout(Duration::from_secs(120), work)
+        .await
+        .expect("the save never waits for a second connection");
+    database.drop_database().await.expect("dropped");
+}
+
+/// Thirty-sixth review AC6: a name introduced by an account that is blocked, or deleted, by the
+/// time a later save could decide it stays undecided — kept only, never in use — whoever saves.
+#[corlith_db::test]
+async fn ac6_a_blocked_or_deleted_introducers_name_stays_undecided(db: Db) {
+    let site = Site::new(db).await;
+    let blocked = site.account("blocked", NOTE_WRITER).await;
+    let deleted = site.account("deleted", NOTE_WRITER).await;
+    let first = undecided_name(&site, &blocked).await;
+    let second = undecided_name(&site, &deleted).await;
+    let ctx = site.ctx();
+    let id = |principal: &Principal| principal.user_id().expect("an account");
+    governance::set_user_status(
+        ctx,
+        &Actor::testing_operator(),
+        id(&blocked),
+        corlith_auth::UserStatus::Blocked,
+    )
+    .await
+    .expect("blocked");
+    governance::delete_user(ctx, &Actor::testing_operator(), id(&deleted))
+        .await
+        .expect("deleted");
+    let moderator = moderator(&site).await;
+    assert_eq!(
+        trimmed_by(&site, &moderator, &first.0, &first.1).await,
+        vec![corlith_media::UNDECIDED],
+        "a blocked introducer decides nothing"
+    );
+    assert_eq!(
+        trimmed_by(&site, &moderator, &second.0, &second.1).await,
+        vec![corlith_media::UNDECIDED],
+        "a deleted introducer decides nothing"
+    );
+    site.clock.advance(PAST_CLAIM);
+    site.delete(&site.writer, &first.0)
+        .await
+        .expect("an undecided name never refuses its owner's deletion");
+}
+
+/// Thirty-sixth review AC6 (the owner decision in ROADMAP): a name is decided with its
+/// introducer's rights as they are when a save decides it, not as they were when it was written.
+/// An introducer who gains the right to attach the file meanwhile turns their old name into a
+/// use on the next full save of the item.
+#[corlith_db::test]
+async fn ac6_an_undecided_name_is_decided_with_its_introducers_rights_as_they_are_now(db: Db) {
+    let site = Site::new(db).await;
+    let mallory = site.account("mallory", NOTE_WRITER).await;
+    let (file, padded) = undecided_name(&site, &mallory).await;
+    site.ctx()
+        .roles
+        .set_permissions(
+            &corlith_auth::testing::authorized(),
+            "mallory",
+            NOTE_WRITER
+                .iter()
+                .copied()
+                .chain([corlith_kernel::media::MEDIA_ADMINISTER]),
+        )
+        .await
+        .expect("grants");
+    assert_eq!(
+        trimmed_by_a_moderator(&site, &file, &padded).await,
+        vec![corlith_media::NAMED],
+        "decided with the rights the introducer holds now"
+    );
 }
 
 /// Z4: a stored place whose recording fails stopped every pass, silently but for the log, and
@@ -1224,7 +1351,7 @@ async fn z12_removing_a_field_releases_the_files_its_values_showed(db: Db) {
         ..subtype
     };
     ctx.entity_access
-        .update_subtype(&Actor::operator(), without_cover)
+        .update_subtype(&Actor::testing_operator(), without_cover)
         .await
         .expect("the field is removed");
     assert!(
@@ -1340,6 +1467,7 @@ fn stepped_up(principal: &Principal) -> Actor {
         session: Some("0123456789abcdef".to_owned()),
         stepped_up: true,
         bearer: governance::Bearer::Session,
+        token: None,
     })
 }
 
@@ -2135,7 +2263,7 @@ async fn naming_a_private_file_grants_no_access_to_it(db: Db) {
     // The web API answers as for a file that does not exist.
     let token = corlith_kernel::governance::api_tokens::create(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         corlith_kernel::governance::api_tokens::NewToken {
             owner: mallory.user_id().expect("an account"),
             name: "test".to_owned(),
@@ -2252,7 +2380,7 @@ async fn the_backfill_records_every_place_and_marks_only_when_complete(db: Db) {
     .expect("autosaved");
     corlith_kernel::paths::save_redirect(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         None,
         "/leaflet",
         &format!("/files/{}", in_redirect.id),

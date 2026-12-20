@@ -642,6 +642,22 @@ where
     .await
 }
 
+/// What [`run_action`] checks under the gate's lock — that `actor` holds `permission` — read
+/// now, without the lock and without recording anything: for a tool's dry run, which must
+/// refuse what the operation would refuse and change nothing (ARCHITECTURE "Tools").
+pub async fn require_now(ctx: &AppContext, actor: &Actor, permission: &str) -> Result<()> {
+    if actor.is_powerless() {
+        return Err(Error::access_denied(said(no_authority())));
+    }
+    match authority_now(ctx, actor).await? {
+        Authority::Nothing => Err(Error::access_denied(said(no_authority()))),
+        Authority::Limited(held) if !held.contains(permission) => {
+            Err(Error::access_denied(said(needs_permission(permission))))
+        }
+        _ => Ok(()),
+    }
+}
+
 /// [`run_job_action`] for the cache.
 pub async fn run_cache_action<T, F, Fut>(
     ctx: &AppContext,
@@ -914,9 +930,26 @@ const FAILURE_DETAIL_CHARS: usize = 1000;
 /// bucket: this many at once, refilled over a minute).
 pub const FAILURE_DETAILS_PER_MINUTE: u32 = 10;
 
-fn admit_detail(details: &corlith_api::limits::Buckets<String>, actor: &Actor) -> bool {
-    let key = format!("{:?}", actor.kind);
-    details.admit(&key, std::time::Instant::now()).is_ok()
+/// The `audit.failure_detail` records each actor may still write ([`FAILURE_DETAILS_PER_MINUTE`]),
+/// timed by the kernel's clock.
+#[derive(Debug)]
+pub(crate) struct FailureDetails {
+    buckets: corlith_api::limits::Buckets<String>,
+    clock: Arc<dyn corlith_cache::Clock>,
+}
+
+impl FailureDetails {
+    fn new(clock: Arc<dyn corlith_cache::Clock>) -> Self {
+        Self {
+            buckets: corlith_api::limits::Buckets::per_minute(FAILURE_DETAILS_PER_MINUTE),
+            clock,
+        }
+    }
+
+    fn admit(&self, actor: &Actor) -> bool {
+        let key = format!("{:?}", actor.kind);
+        self.buckets.admit(&key, self.clock.monotonic()).is_ok()
+    }
 }
 
 /// Record that `action` on `target` failed with `error`: its record names the error's kind
@@ -944,7 +977,7 @@ async fn record_failure(
     let Some(detail) = failure_detail(action, error) else {
         return Ok(());
     };
-    if !admit_detail(&lock.details, actor) {
+    if !lock.details.admit(actor) {
         tracing::warn!(%error, action = action.name(), "too many failure details from one actor; this one is logged only");
         return Ok(());
     }
@@ -1140,6 +1173,8 @@ pub enum Source {
     Plugin,
     /// The web API (`/api/v1/…`).
     Api,
+    /// The agent interface (`/api/v1/agent`): a tool called by an agent.
+    Agent,
 }
 
 impl Source {
@@ -1152,11 +1187,12 @@ impl Source {
             Self::SelfService => "self-service",
             Self::Plugin => "plugin",
             Self::Api => "api",
+            Self::Agent => "agent",
         }
     }
 
     /// Every source, for filters.
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Admin,
         Self::Cli,
         Self::Import,
@@ -1164,6 +1200,7 @@ impl Source {
         Self::SelfService,
         Self::Plugin,
         Self::Api,
+        Self::Agent,
     ];
 }
 
@@ -1215,6 +1252,9 @@ pub struct Origin {
     pub stepped_up: bool,
     /// How the acting account is present.
     pub bearer: Bearer,
+    /// The API token the request was made with, by its id — never its secret — so two
+    /// tokens of one account are told apart in the audit log (thirty-seventh review AD6).
+    pub token: Option<Uuid>,
 }
 
 impl Origin {
@@ -1231,6 +1271,33 @@ pub struct Actor {
     kind: ActorKind,
     source: Source,
     origin: Origin,
+    /// The front a change came through when [`source`](Self::source) names the kind of change
+    /// instead ([`Source::Import`]): both are recorded (thirty-seventh review AD6).
+    front: Option<Source>,
+    /// The most this actor may do, whatever its account holds: the permissions of the request
+    /// it acts for (a token's scope). Every authority the gate reads for it — under the lock
+    /// and outside it — is narrowed to this ([`within`](Self::within); thirty-seventh review
+    /// AD1), so no read or write through the gate can reach past the request's scope.
+    ceiling: Option<Arc<BTreeSet<String>>>,
+    /// What this actor is bound to do ([`bound_to`](Self::bound_to)): a tool's body that does
+    /// not declare it changes authority, or that only reads.
+    bound: Bound,
+    /// The acting account gave its password in this request, to the gate or to the page that
+    /// called it ([`with_password`](Self::with_password)): what a session's change of
+    /// credentials needs when it has not stepped up (thirty-eighth review AE5). Set only from
+    /// the proof [`crate::step_up::confirm_password`] makes.
+    password_now: bool,
+}
+
+/// What an actor may not do because of what it acts for (a tool's definition): checked by the
+/// gate itself, so a definition that understates its body is refused rather than believed
+/// (thirty-seventh review AD8).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Bound {
+    /// It may not change authority: every step-up gate refuses it.
+    no_authority: bool,
+    /// It may not write: the gate records nothing for it, so no change through the gate commits.
+    read_only: bool,
 }
 
 impl Actor {
@@ -1243,6 +1310,10 @@ impl Actor {
             kind: ActorKind::User(id),
             source: Source::Admin,
             origin: Origin::default(),
+            front: None,
+            ceiling: None,
+            bound: Bound::default(),
+            password_now: false,
         }
     }
 
@@ -1256,7 +1327,30 @@ impl Actor {
         })
     }
 
-    /// The request's principal (anonymous visitors have no authority).
+    /// The actor of a request: `principal` as the request resolved it, from `origin`, recorded
+    /// as coming through `source`. **The one constructor of a request's actor** (thirty-eighth
+    /// review AE6): a token's — the web API's caller, a tool's invoker — carries its token's id
+    /// in `origin` and is narrowed to the token's scope ([`within`](Self::within): the
+    /// principal's permissions, which the API resolved within the scope), so every change it
+    /// makes is recorded with the token and none reaches past the scope. A session's actor is
+    /// its account's.
+    pub fn for_request(
+        principal: &corlith_auth::Principal,
+        origin: Origin,
+        source: Source,
+    ) -> Self {
+        let token = origin.bearer == Bearer::Token;
+        let actor = Self::principal(principal).via(source).from_origin(origin);
+        if token {
+            actor.within(&principal.permissions)
+        } else {
+            actor
+        }
+    }
+
+    /// The request's principal, with no origin (anonymous visitors have no authority). A request
+    /// path uses [`for_request`](Self::for_request); this is for code acting for a principal
+    /// outside one, and for the gate's own tests.
     pub fn principal(principal: &corlith_auth::Principal) -> Self {
         match principal.user_id() {
             Some(id) => Self::user(id),
@@ -1264,25 +1358,58 @@ impl Actor {
                 kind: ActorKind::Anonymous,
                 source: Source::Admin,
                 origin: Origin::default(),
+                front: None,
+                ceiling: None,
+                bound: Bound::default(),
+                password_now: false,
             },
         }
     }
 
-    /// The command-line operator: full authority, audited.
-    pub fn operator() -> Self {
+    /// The command-line operator: full authority, audited. Only the holder of the process's
+    /// operator key makes one (thirty-eighth review AE9): the `corlith` binary, which claims it
+    /// first thing, or a host embedding the kernel, which must claim it itself before anything
+    /// else in the process can (ARCHITECTURE "Tools").
+    pub fn operator(_key: &crate::tools::OperatorKey) -> Self {
+        Self::operator_unchecked()
+    }
+
+    /// The operator, for tests (`testing` feature only).
+    #[cfg(feature = "testing")]
+    pub fn testing_operator() -> Self {
+        Self::operator_unchecked()
+    }
+
+    fn operator_unchecked() -> Self {
         Self {
             kind: ActorKind::Operator,
             source: Source::Cli,
             origin: Origin::default(),
+            front: None,
+            ceiling: None,
+            bound: Bound::default(),
+            password_now: false,
         }
     }
 
-    /// The installer and startup repairs: full authority, audited.
-    pub fn system() -> Self {
+    /// The system, for tests (`testing` feature only).
+    #[cfg(feature = "testing")]
+    pub fn testing_system() -> Self {
+        Self::system()
+    }
+
+    /// The installer and startup repairs: full authority, audited. Private to the kernel
+    /// (thirty-eighth review AE4): code outside it — a tool body included — cannot act as the
+    /// system.
+    pub(crate) fn system() -> Self {
         Self {
             kind: ActorKind::System,
             source: Source::System,
             origin: Origin::default(),
+            front: None,
+            ceiling: None,
+            bound: Bound::default(),
+            password_now: false,
         }
     }
 
@@ -1292,6 +1419,10 @@ impl Actor {
             kind: ActorKind::Plugin(id),
             source: Source::Plugin,
             origin: Origin::default(),
+            front: None,
+            ceiling: None,
+            bound: Bound::default(),
+            password_now: false,
         }
     }
 
@@ -1301,6 +1432,10 @@ impl Actor {
             kind: ActorKind::TokenHolder,
             source: Source::SelfService,
             origin: Origin::default(),
+            front: None,
+            ceiling: None,
+            bound: Bound::default(),
+            password_now: false,
         }
     }
 
@@ -1324,6 +1459,38 @@ impl Actor {
         self
     }
 
+    /// The same actor, its account having given its password in this request (`proof` is made
+    /// only by [`crate::step_up::confirm_password`] when the password is right): what tells the
+    /// gate that the page calling it took the password just now (thirty-eighth review AE5).
+    #[must_use]
+    pub fn with_password(mut self, _proof: crate::step_up::PasswordConfirmed) -> Self {
+        self.password_now = true;
+        self
+    }
+
+    /// Whether the acting account gave its password in this request
+    /// ([`with_password`](Self::with_password)).
+    pub(crate) fn gave_password(&self) -> bool {
+        self.password_now
+    }
+
+    /// Whether this actor stands for the whole of account `account`: it is that account's, and
+    /// no ceiling narrows it (thirty-eighth review AE2). **Every rule that exempts or trusts
+    /// "self" asks this** — an actor narrowed to a token's scope holds less than its account,
+    /// so it is never treated as its owner: it does not pass the takeover rule's self
+    /// exemption, change its owner's credentials or two-step settings, or mint a credential
+    /// wider than itself. Rules that refuse a change to oneself (blocking, deleting or
+    /// demoting oneself) ask [`user_id`](Self::user_id) instead, so a narrowed actor meets them
+    /// too.
+    pub fn is_unnarrowed_self(&self, account: Uuid) -> bool {
+        self.ceiling.is_none() && self.user_id() == Some(account)
+    }
+
+    /// Whether a ceiling narrows this actor ([`within`](Self::within)).
+    pub(crate) fn is_narrowed(&self) -> bool {
+        self.ceiling.is_some()
+    }
+
     /// Whether the actor has no authority at all whatever it holds (a plugin, a visitor, a
     /// token holder).
     pub(crate) fn is_powerless(&self) -> bool {
@@ -1333,11 +1500,79 @@ impl Actor {
         )
     }
 
-    /// The same actor, recorded as acting through `source` (e.g. [`Source::Import`]).
+    /// The same actor, recorded as acting through `source` (e.g. [`Source::Import`]). Made an
+    /// import, it keeps the front it came through as well ([`front`](Self::front)).
     #[must_use]
     pub fn via(mut self, source: Source) -> Self {
+        if source == Source::Import && self.source != Source::Import {
+            self.front = Some(self.source);
+        }
         self.source = source;
         self
+    }
+
+    /// The front a change of this actor came through, when its source names the kind of
+    /// change ([`Source::Import`]).
+    pub fn front(&self) -> Option<Source> {
+        self.front
+    }
+
+    /// The same actor, never able to do more than `permissions` — whatever its account holds,
+    /// now or when the gate reads it under its lock (thirty-seventh review AD1). Narrowed again
+    /// it keeps what both allow.
+    #[must_use]
+    pub fn within(mut self, permissions: &BTreeSet<String>) -> Self {
+        let ceiling = match self.ceiling.take() {
+            Some(held) => held.intersection(permissions).cloned().collect(),
+            None => permissions.clone(),
+        };
+        self.ceiling = Some(Arc::new(ceiling));
+        self
+    }
+
+    /// The same actor, bound to what it acts for: unable to change authority unless
+    /// `changes_authority`, unable to write anything through the gate unless `writes`
+    /// (thirty-seventh review AD8: a tool's body is bound to its definition). Bound again it
+    /// keeps both restrictions.
+    #[must_use]
+    pub fn bound_to(mut self, changes_authority: bool, writes: bool) -> Self {
+        self.bound.no_authority |= !changes_authority;
+        self.bound.read_only |= !writes;
+        self
+    }
+
+    /// `authority` narrowed to this actor's [`ceiling`](Self::within).
+    fn narrowed(&self, authority: Authority) -> Authority {
+        match (&self.ceiling, authority) {
+            (None, authority) | (Some(_), authority @ Authority::Nothing) => authority,
+            (Some(ceiling), Authority::Full) => Authority::Limited(ceiling.as_ref().clone()),
+            (Some(ceiling), Authority::Limited(held)) => {
+                Authority::Limited(held.intersection(ceiling).cloned().collect())
+            }
+        }
+    }
+
+    /// Refuse an actor bound not to change authority (a tool that does not declare it): the
+    /// first thing every step-up gate checks, before any exemption.
+    pub(crate) fn refuse_unbound_authority(&self) -> Result<()> {
+        if self.bound.no_authority {
+            Err(Error::access_denied(said(msg!(
+                "kernel-governance-not-an-authority-tool"
+            ))))
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Refuse a write by an actor bound to read only.
+    pub(crate) fn refuse_read_only(&self) -> Result<()> {
+        if self.bound.read_only {
+            Err(Error::access_denied(said(msg!(
+                "kernel-governance-read-only-tool"
+            ))))
+        } else {
+            Ok(())
+        }
     }
 
     pub fn source(&self) -> Source {
@@ -1361,6 +1596,36 @@ impl Actor {
     pub fn is_unlimited(&self) -> bool {
         matches!(self.kind, ActorKind::Operator | ActorKind::System)
     }
+}
+
+tokio::task_local! {
+    /// The actor of the API request this task serves ([`acting_for_request`]).
+    static REQUEST_ACTOR: Actor;
+}
+
+/// Run `future` — an API request's handling — with `actor` as the actor of the request
+/// (thirty-eighth review AE6): what [`request_actor`] gives a service that records a change of
+/// the request's account without being handed an actor.
+pub(crate) async fn acting_for_request<F: std::future::Future>(
+    actor: Actor,
+    future: F,
+) -> F::Output {
+    REQUEST_ACTOR.scope(actor, future).await
+}
+
+/// The actor of a change `principal` makes: the actor of the request in progress when it is
+/// that account's — its origin, its token and its ceiling, as [`Actor::for_request`] built it —
+/// and otherwise `principal`'s own, with no origin (a job, a schedule, a page that records
+/// with its own actor).
+pub(crate) fn request_actor(principal: &corlith_auth::Principal) -> Actor {
+    REQUEST_ACTOR
+        .try_with(|actor| {
+            (actor.user_id().is_some() && actor.user_id() == principal.user_id())
+                .then(|| actor.clone())
+        })
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| Actor::principal(principal))
 }
 
 impl fmt::Display for Actor {
@@ -1391,6 +1656,7 @@ pub const STEP_UP_NEEDED: &str = "Confirm it is you (your password, and a code f
 /// when stated ([`Actor::unattended`]): an actor whose origin is unstated is refused like a
 /// session, and an API token (which cannot step up) is refused. Errors keyed [`STEP_UP_FIELD`].
 pub fn require_step_up(actor: &Actor) -> Result<()> {
+    actor.refuse_unbound_authority()?;
     let exempt = actor.user_id().is_none()
         || actor.origin.stepped_up
         || actor.origin.bearer == Bearer::Unattended;
@@ -1446,7 +1712,7 @@ pub struct Governance {
     declarations: Arc<std::sync::OnceLock<DeclareHook>>,
     /// How many `audit.failure_detail` records each actor may still write
     /// ([`FAILURE_DETAILS_PER_MINUTE`]; thirty-first review X4).
-    details: Arc<corlith_api::limits::Buckets<String>>,
+    details: Arc<FailureDetails>,
 }
 
 /// What [`Governance::on_lock_declare`] runs: re-declare permissions from the configuration
@@ -1655,7 +1921,7 @@ pub struct GovernanceLock {
     /// The bound on the transaction's lock waits it was taken with ([`Governance::lock_within`]).
     limit: Option<Duration>,
     /// The gate's [`Governance::admit_failure_detail`] budget.
-    details: Arc<corlith_api::limits::Buckets<String>>,
+    details: Arc<FailureDetails>,
     _local: tokio::sync::OwnedMutexGuard<()>,
 }
 
@@ -1889,6 +2155,7 @@ impl RecordLock {
 impl Governance {
     /// The gate over `db` (an unguarded handle). `mint` is the one the user and role
     /// services are bound to ([`corlith_auth::UserService::bound_to`]); the gate owns it.
+    /// `clock` is the kernel's ([`crate::AppContext::clock`]): the gate's budgets follow it.
     pub fn new(
         db: Db,
         users: UserService,
@@ -1896,6 +2163,7 @@ impl Governance {
         access: AccessService,
         permissions: Arc<PermissionRegistry>,
         mint: GateMint,
+        clock: Arc<dyn corlith_cache::Clock>,
     ) -> Self {
         Self {
             db,
@@ -1910,9 +2178,7 @@ impl Governance {
             cache: Arc::new(std::sync::OnceLock::new()),
             self_service: Arc::default(),
             declarations: Arc::new(std::sync::OnceLock::new()),
-            details: Arc::new(corlith_api::limits::Buckets::per_minute(
-                FAILURE_DETAILS_PER_MINUTE,
-            )),
+            details: Arc::new(FailureDetails::new(clock)),
         }
     }
 
@@ -1921,7 +2187,7 @@ impl Governance {
     /// repeating a failing operation. Past the limit the failure is still recorded (its kind),
     /// and its text is logged only.
     pub(crate) fn admit_failure_detail(&self, actor: &Actor) -> bool {
-        admit_detail(&self.details, actor)
+        self.details.admit(actor)
     }
 
     /// Run `declare` in every lock's transaction, before anything is checked (set once): the
@@ -2349,9 +2615,10 @@ impl Plan {
     }
 }
 
-/// The authority of `actor`, read under the lock (see the module's rules).
+/// The authority of `actor`, read under the lock (see the module's rules), narrowed to its
+/// ceiling ([`Actor::within`]).
 async fn authority(g: &GovernanceLock, plan: &Plan, actor: &Actor) -> Result<Authority> {
-    Ok(match &actor.kind {
+    Ok(actor.narrowed(match &actor.kind {
         ActorKind::Operator | ActorKind::System => Authority::Full,
         ActorKind::User(id) => match plan.actor(g, *id).await? {
             Some((true, _)) => Authority::Full,
@@ -2359,6 +2626,15 @@ async fn authority(g: &GovernanceLock, plan: &Plan, actor: &Actor) -> Result<Aut
             None => Authority::Nothing,
         },
         ActorKind::Anonymous | ActorKind::Plugin(_) | ActorKind::TokenHolder => Authority::Nothing,
+    }))
+}
+
+/// Whether `actor`'s account is an administrator's in `plan`, whatever ceiling narrows the actor
+/// (the self-demotion checks ask this: thirty-eighth review AE2).
+async fn account_is_admin(g: &GovernanceLock, plan: &Plan, actor: &Actor) -> Result<bool> {
+    Ok(match actor.user_id() {
+        Some(id) => plan.actor(g, id).await?.is_some_and(|(admin, _)| admin),
+        None => false,
     })
 }
 
@@ -2425,7 +2701,8 @@ async fn administrator_holds(g: &GovernanceLock, plan: &Plan, role: &Role) -> Re
 }
 
 /// The takeover rule: a limited actor may change another account only if it covers every
-/// role that account holds. Changing one's own account is not a takeover.
+/// role that account holds. Changing one's own account is not a takeover, for an actor that
+/// stands for its whole account ([`Actor::is_unnarrowed_self`]).
 async fn guard_account(
     g: &GovernanceLock,
     plan: &Plan,
@@ -2437,7 +2714,9 @@ async fn guard_account(
     let Authority::Limited(held) = authority else {
         return Ok(());
     };
-    if actor.user_id() == Some(target) {
+    // One's own account is not a takeover — unless a ceiling narrows the actor below its
+    // account (thirty-eighth review AE2): then it is guarded like any other.
+    if actor.is_unnarrowed_self(target) {
         return Ok(());
     }
     for role in g.users.roles_of(target).await? {
@@ -2604,8 +2883,12 @@ pub async fn update_user(
     if is_self && change.status == UserStatus::Blocked {
         errors.add("status", self_block());
     }
-    let actor_is_admin = matches!(authority, Authority::Full) && actor.user_id().is_some();
-    if is_self && actor_is_admin && !change.roles.iter().any(|role| plan.is_admin_role(role)) {
+    // An administrator's account — narrowed or not — does not demote itself (thirty-eighth
+    // review AE2: asked of the account, not of the actor's narrowed authority).
+    if is_self
+        && account_is_admin(g, &before, actor).await?
+        && !change.roles.iter().any(|role| plan.is_admin_role(role))
+    {
         errors.add("roles", self_demote());
     }
     plan.users
@@ -2627,7 +2910,7 @@ pub async fn update_user(
         .password
         .as_deref()
         .is_some_and(|password| !password.is_empty());
-    if !is_self
+    if !actor.is_unnarrowed_self(target.id)
         && (email_changes || password_changes)
         && matches!(&authority, Authority::Limited(held) if !held.contains(corlith_auth::TWO_STEP_RESET))
         && g.users.two_step_required(target.id).await?
@@ -3248,8 +3531,8 @@ pub async fn delete_role(
     let mut plan = before.clone();
     plan.roles.retain(|planned| planned.name != name);
     plan.grants.remove(name);
+    let was_admin = account_is_admin(g, &before, actor).await?;
     if let Some(actor) = actor.user_id() {
-        let was_admin = matches!(authority, Authority::Full);
         let is_admin = plan.actor(g, actor).await?.is_some_and(|(admin, _)| admin);
         if was_admin && !is_admin {
             return Err(Error::conflict(said(self_demote())));
@@ -3484,9 +3767,10 @@ pub async fn reset_password(
     Ok(user)
 }
 
-/// The authority of `actor` now, outside the lock (for reads such as an export).
+/// The authority of `actor` now, outside the lock (for reads such as an export), narrowed to
+/// its ceiling ([`Actor::within`]).
 pub async fn authority_now(ctx: &AppContext, actor: &Actor) -> Result<Authority> {
-    Ok(match &actor.kind {
+    Ok(actor.narrowed(match &actor.kind {
         ActorKind::Operator | ActorKind::System => Authority::Full,
         ActorKind::User(id) => {
             let principal = ctx.access.principal_for(Some(*id)).await?;
@@ -3499,42 +3783,37 @@ pub async fn authority_now(ctx: &AppContext, actor: &Actor) -> Result<Authority>
             }
         }
         ActorKind::Anonymous | ActorKind::Plugin(_) | ActorKind::TokenHolder => Authority::Nothing,
-    })
+    }))
 }
 
-/// Import configuration `documents` (see [`crate::config_transfer`] for the namespace
-/// rules) through the gate: under the lock, in one transaction with its audit record and
-/// with the grants of subtypes it deletes retired. With `dry_run` nothing changes and only
-/// what would change is returned (the same checks run). Content problems are reported on
-/// the `archive` field; a document of a namespace the actor does not administer is
-/// refused with access denied.
-pub async fn import_config(
+/// What an import decided under the gate's lock before anything is written: what is stored,
+/// what will be, and a directory holding exactly what the store should hold after
+/// it.
+struct CheckedImport {
+    stored: BTreeMap<String, Value>,
+    after: BTreeMap<String, Value>,
+    dir: tempfile::TempDir,
+}
+
+/// Every check of an import of `documents` by `actor`, under `g` (the lock with the plugin state
+/// current): the namespaces it administers, plugin settings, text formats, presentations and
+/// entry forms, languages, listings, stage sets, search settings and translation overlays — and
+/// the redacted secrets restored from what is stored. Writes nothing.
+async fn check_import(
     ctx: &AppContext,
+    g: &GovernanceLock,
     actor: &Actor,
-    mut documents: crate::config_transfer::Documents,
-    dry_run: bool,
-) -> Result<corlith_entity::ImportSummary> {
-    // The import asks for the password itself; the second factor comes from the session's
-    // recent step-up (sixteenth review G4).
-    if !dry_run {
-        two_step::require_second_factor(ctx, actor).await?;
-    }
+    documents: &mut crate::config_transfer::Documents,
+) -> Result<CheckedImport> {
     use crate::config_transfer::{
-        check_namespaces, check_plugin_settings, on_archive, restore_secrets, stage, staged,
+        check_namespaces, check_plugin_settings, restore_secrets, stage, staged,
     };
-    // Who may import what is decided first (and again under the lock).
-    check_namespaces(&authority_now(ctx, actor).await?, &documents)?;
-    // Under the lock with the plugin state this process holds being the stored one: no
-    // plugin can change (that takes the lock too) between the settings check and the write.
-    let lock = plugins::lock_with_current_plugins(ctx).await?;
-    let g = &lock;
     let plan = Plan::current(g).await?;
     let authority = authority(g, &plan, actor).await?;
     refuse_nothing(&authority)?;
-    check_namespaces(&authority, &documents)?;
-    check_plugin_settings(ctx, &documents, &ctx.plugins.manager().list().await?)?;
-    let config = ctx.config.on(g.db());
-    let stored = config.list("").await?;
+    check_namespaces(&authority, documents)?;
+    check_plugin_settings(ctx, documents, &ctx.plugins.manager().list().await?)?;
+    let stored = ctx.config.on(g.db()).list("").await?;
     // Text formats: widening one needs full authority, as in the admin.
     crate::text::check_import(&authority, &documents.0, &stored)?;
     // Presentations and entry forms against the subtypes they describe (imported or stored).
@@ -3542,7 +3821,7 @@ pub async fn import_config(
     // Languages: no prefix taking a route, no language removed that content is written in —
     // decided on what the store will hold, so a document the actor does not administer is
     // kept, never read as removed (fourteenth review E6).
-    let after = staged(&authority, &documents, &stored);
+    let after = staged(&authority, documents, &stored);
     crate::language::check_import(ctx, &g.db(), &after, &stored).await?;
     // Listings: every one the store will hold against the subtypes it will hold, and the ones
     // that change against the site's paths (fifteenth review F14: not the archive alone).
@@ -3553,23 +3832,83 @@ pub async fn import_config(
     crate::search::check_import(&documents.0, &stored)?;
     // Overlays of configuration translation: against their originals as they will be stored.
     crate::language::configuration::check_import(ctx, &authority, &mut documents.0, &after)?;
-    restore_secrets(ctx, &mut documents, &stored)?;
-    let dir = stage(&authority, &documents, &stored)?;
-    if dry_run {
-        let mut summary = config.diff_dir(dir.path()).await.map_err(on_archive)?;
-        // The same refusals as the import itself (sixth review W7), and its warnings.
-        drop(config);
-        summary.warnings = plugins::subtype_changes(
-            ctx,
-            &summary.deleted,
-            &summary.updated,
-            &stored,
-            &documents.0,
-        )
-        .await?
-        .0;
-        return Ok(summary);
+    restore_secrets(ctx, documents, &stored)?;
+    let dir = stage(&authority, documents, &stored)?;
+    Ok(CheckedImport { stored, after, dir })
+}
+
+/// What an import of `documents` by `actor` would change, changing nothing (thirty-eighth
+/// review AE3, AE5): the same step-up as the import, asked by the gate itself, and the same
+/// checks under the lock, then the difference — and the lock let go without a write. A secret
+/// document sent with a value is reported as updated whatever is stored, and one sent redacted
+/// as unchanged: the report never says whether a secret sent equals the one stored, which
+/// `config.export` does not show the same caller.
+pub async fn preview_import(
+    ctx: &AppContext,
+    actor: &Actor,
+    mut documents: crate::config_transfer::Documents,
+) -> Result<corlith_entity::ImportSummary> {
+    two_step::require_second_factor(ctx, actor).await?;
+    use crate::config_transfer::on_archive;
+    // Who may import what is decided first (and again under the lock).
+    crate::config_transfer::check_namespaces(&authority_now(ctx, actor).await?, &documents)?;
+    let given = crate::config_transfer::secrets_given(ctx, &documents);
+    let lock = plugins::lock_with_current_plugins(ctx).await?;
+    let checked = check_import(ctx, &lock, actor, &mut documents).await?;
+    let mut summary = ctx
+        .config
+        .on(lock.db())
+        .diff_dir(checked.dir.path())
+        .await
+        .map_err(on_archive)?;
+    // The same refusals as the import itself (sixth review W7), and its warnings.
+    summary.warnings = plugins::subtype_changes(
+        ctx,
+        &summary.deleted,
+        &summary.updated,
+        &checked.stored,
+        &documents.0,
+    )
+    .await?
+    .0;
+    for name in given {
+        if checked.stored.contains_key(&name) && !summary.updated.contains(&name) {
+            summary.updated.push(name);
+        }
     }
+    summary.updated.sort();
+    // Nothing was written: the lock is let go and its transaction rolled back.
+    drop(lock);
+    Ok(summary)
+}
+
+/// Import configuration `documents` (see [`crate::config_transfer`] for the namespace
+/// rules) through the gate: under the lock, in one transaction with its audit record and
+/// with the grants of subtypes it deletes retired. With `dry_run` nothing changes and only
+/// what would change is returned ([`preview_import`], the same step-up and checks). Content
+/// problems are reported on the `archive` field; a document of a namespace the actor does not
+/// administer is refused with access denied.
+pub async fn import_config(
+    ctx: &AppContext,
+    actor: &Actor,
+    mut documents: crate::config_transfer::Documents,
+    dry_run: bool,
+) -> Result<corlith_entity::ImportSummary> {
+    if dry_run {
+        return preview_import(ctx, actor, documents).await;
+    }
+    // The import asks for the password itself; the second factor comes from the session's
+    // recent step-up (sixteenth review G4).
+    two_step::require_second_factor(ctx, actor).await?;
+    use crate::config_transfer::on_archive;
+    // Who may import what is decided first (and again under the lock).
+    crate::config_transfer::check_namespaces(&authority_now(ctx, actor).await?, &documents)?;
+    // Under the lock with the plugin state this process holds being the stored one: no
+    // plugin can change (that takes the lock too) between the settings check and the write.
+    let lock = plugins::lock_with_current_plugins(ctx).await?;
+    let CheckedImport { stored, after, dir } =
+        check_import(ctx, &lock, actor, &mut documents).await?;
+    let config = ctx.config.on(lock.db());
     let (mut summary, events) = config
         .import_from_dir_deferred(dir.path())
         .await
@@ -3951,7 +4290,7 @@ mod tests {
             let text = error.to_string();
             let failed: Result<()> = run_media_action(
                 ctx,
-                &Actor::operator(),
+                &Actor::testing_operator(),
                 crate::media::MEDIA_ADMINISTER,
                 audit::actions::MEDIA_DELETE,
                 &format!("file-{index}"),
@@ -4064,7 +4403,7 @@ mod tests {
         };
         assert!(!refused(&Actor::user(id).from_origin(stepped_up)));
         assert!(!refused(&Actor::unattended(id)));
-        assert!(!refused(&Actor::operator()));
+        assert!(!refused(&Actor::testing_operator()));
         assert!(!refused(&Actor::system()));
         assert!(!refused(&Actor::plugin(
             Identifier::new("p").expect("name")
@@ -4080,14 +4419,14 @@ mod tests {
         let id = Uuid::now_v7();
         assert_eq!(Actor::user(id).user_id(), Some(id));
         assert_eq!(Actor::user(id).source(), Source::Admin);
-        assert_eq!(Actor::operator().source(), Source::Cli);
-        assert!(Actor::operator().is_unlimited() && Actor::system().is_unlimited());
+        assert_eq!(Actor::testing_operator().source(), Source::Cli);
+        assert!(Actor::testing_operator().is_unlimited() && Actor::system().is_unlimited());
         assert!(!Actor::user(id).is_unlimited());
         let plugin = Actor::plugin(Identifier::new("p").expect("name"));
         assert_eq!(plugin.source(), Source::Plugin);
         assert_eq!(plugin.user_id(), None);
         assert_eq!(
-            Actor::operator().via(Source::Import).source(),
+            Actor::testing_operator().via(Source::Import).source(),
             Source::Import
         );
         assert_eq!(

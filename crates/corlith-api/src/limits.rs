@@ -5,11 +5,15 @@
 //! are kept per process (N instances allow N times the rate; recorded in the roadmap's open
 //! items) and bounded in number: past [`MAX_KEYS`] the full buckets are forgotten first
 //! (forgetting a full bucket changes nothing), then the oldest.
+//!
+//! Time is a monotonic reading the caller passes (`now`: time since a fixed point of its
+//! clock that never goes back), so a limiter follows the clock of the site it serves — the
+//! kernel's, which a test sets — and not a second one of its own.
 
 use std::collections::HashMap;
 use std::hash::Hash;
 use std::sync::{Mutex, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// Buckets kept at most per limiter.
 pub const MAX_KEYS: usize = 50_000;
@@ -20,7 +24,7 @@ pub struct Buckets<K> {
     capacity: f64,
     /// Requests regained per second.
     rate: f64,
-    buckets: Mutex<HashMap<K, (f64, Instant)>>,
+    buckets: Mutex<HashMap<K, (f64, Duration)>>,
 }
 
 impl<K: Hash + Eq + Clone> Buckets<K> {
@@ -34,14 +38,14 @@ impl<K: Hash + Eq + Clone> Buckets<K> {
         }
     }
 
-    /// Take one request from `key`'s bucket at `now`; when it is empty, how long until it
-    /// holds one again.
-    pub fn admit(&self, key: &K, now: Instant) -> Result<(), Duration> {
+    /// Take one request from `key`'s bucket at `now` (a monotonic reading of the caller's
+    /// clock); when it is empty, how long until it holds one again.
+    pub fn admit(&self, key: &K, now: Duration) -> Result<(), Duration> {
         let mut buckets = self.buckets.lock().unwrap_or_else(PoisonError::into_inner);
         if buckets.len() >= MAX_KEYS && !buckets.contains_key(key) {
             let (capacity, rate) = (self.capacity, self.rate);
             buckets.retain(|_, (tokens, at)| {
-                *tokens + now.saturating_duration_since(*at).as_secs_f64() * rate < capacity
+                *tokens + now.saturating_sub(*at).as_secs_f64() * rate < capacity
             });
             if buckets.len() >= MAX_KEYS
                 && let Some(oldest) = buckets
@@ -53,7 +57,7 @@ impl<K: Hash + Eq + Clone> Buckets<K> {
             }
         }
         let (tokens, at) = buckets.entry(key.clone()).or_insert((self.capacity, now));
-        let refill = now.saturating_duration_since(*at).as_secs_f64() * self.rate;
+        let refill = now.saturating_sub(*at).as_secs_f64() * self.rate;
         *tokens = (*tokens + refill).min(self.capacity);
         *at = now;
         if *tokens < 1.0 {
@@ -84,7 +88,7 @@ mod tests {
     #[test]
     fn a_bucket_empties_and_refills() {
         let buckets = Buckets::per_minute(3);
-        let start = Instant::now();
+        let start = Duration::from_secs(1000);
         for _ in 0..3 {
             assert!(buckets.admit(&"a", start).is_ok());
         }
@@ -108,7 +112,7 @@ mod tests {
     #[test]
     fn the_number_of_buckets_is_bounded() {
         let buckets = Buckets::per_minute(1);
-        let now = Instant::now();
+        let now = Duration::ZERO;
         for key in 0..MAX_KEYS + 10 {
             let _ = buckets.admit(&key, now);
         }

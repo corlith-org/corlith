@@ -23,7 +23,7 @@ async fn delete(client: &mut TestClient, path: &str) -> TestResponse {
 /// A `note` subtype whose `about` field references content with `policy`.
 async fn note_subtype(ctx: &AppContext, policy: &str) {
     ctx.entity_access
-        .create_subtype(&corlith_kernel::governance::Actor::system(), Subtype::new(name("content"), name("note"), "Note").with_field(
+        .create_subtype(&corlith_kernel::governance::Actor::testing_system(), Subtype::new(name("content"), name("note"), "Note").with_field(
                 FieldDefinition::new(name("about"), "About", name("entity_reference")).settings(
                     json!({ "target_type": "content", "target_subtypes": ["article"], "on_delete": policy }),
                 ),

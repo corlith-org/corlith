@@ -1,31 +1,31 @@
-//! `jobs work|list|retry|cancel|prune`: the background job queue from the command line, and
-//! `cache clear`. Commands are thin: the kernel's jobs system and cache do the work, and
+//! `jobs work|retry|cancel|prune`: the background job queue from the command line (`jobs list`
+//! is a tool: [`crate::tool`]). Commands are thin: the kernel's jobs system does the work, and
 //! every change is audited (as the command-line operator).
 
 use std::future::Future;
 
 use chrono::{Duration, Utc};
 use corlith_core::{Error, Result};
-use corlith_kernel::governance::{self, Actor, CACHE_CLEAR, JOB_CANCEL, JOB_PURGE, JOB_RETRY};
-use corlith_kernel::jobs::{JobFilter, JobState, Purge};
-use corlith_kernel::{AppContext, pages};
+use corlith_kernel::AppContext;
+use corlith_kernel::governance::{self, Actor, JOB_CANCEL, JOB_PURGE, JOB_RETRY};
+use corlith_kernel::jobs::{JobState, Purge};
 use serde_json::json;
 use uuid::Uuid;
 
-use crate::{CacheCommand, Environment, Io, JobsCommand};
+use crate::{Environment, Io, JobsCommand};
+use corlith_kernel::tools::OperatorKey;
 
-pub async fn run(command: JobsCommand, env: &Environment, io: &mut Io<'_>) -> Result<()> {
+pub async fn run(
+    command: JobsCommand,
+    env: &Environment,
+    io: &mut Io<'_>,
+    operator: &OperatorKey,
+) -> Result<()> {
     match command {
         JobsCommand::Work => work(env, io, crate::serve::shutdown_signal()).await,
-        JobsCommand::List {
-            state,
-            queue,
-            job_type,
-            limit,
-        } => {
-            let setup = env.setup().await?;
-            list(setup.context(), io, state, queue, job_type, limit).await
-        }
+        JobsCommand::Tool(_) => Err(Error::internal(
+            "a tool command runs through the tool front",
+        )),
         JobsCommand::Retry { id } => {
             let setup = env.setup().await?;
             let ctx = setup.context();
@@ -38,7 +38,7 @@ pub async fn run(command: JobsCommand, env: &Environment, io: &mut Io<'_>) -> Re
                 .ok_or_else(|| Error::not_found("job"))?;
             governance::run_job_action(
                 ctx,
-                &Actor::operator(),
+                &Actor::operator(operator),
                 JOB_RETRY,
                 &id.to_string(),
                 json!({ "job_type": info.job_type, "queue": info.queue, "was": info.state }),
@@ -60,7 +60,7 @@ pub async fn run(command: JobsCommand, env: &Environment, io: &mut Io<'_>) -> Re
                 .ok_or_else(|| Error::not_found("job"))?;
             let outcome = governance::run_job_action(
                 ctx,
-                &Actor::operator(),
+                &Actor::operator(operator),
                 JOB_CANCEL,
                 &id.to_string(),
                 json!({ "job_type": info.job_type, "queue": info.queue }),
@@ -76,27 +76,15 @@ pub async fn run(command: JobsCommand, env: &Environment, io: &mut Io<'_>) -> Re
             queue,
         } => {
             let setup = env.setup().await?;
-            prune(setup.context(), io, state, older_than_hours, queue).await
-        }
-    }
-}
-
-pub async fn cache(command: CacheCommand, env: &Environment, io: &mut Io<'_>) -> Result<()> {
-    match command {
-        CacheCommand::Clear => {
-            let setup = env.setup().await?;
-            let ctx = setup.context();
-            governance::run_cache_action(
-                ctx,
-                &Actor::operator(),
-                CACHE_CLEAR,
-                "all",
-                json!({ "scope": "every cache, on every instance" }),
-                || pages::clear_all(&ctx.cache),
-                |()| json!({}),
+            prune(
+                setup.context(),
+                io,
+                state,
+                older_than_hours,
+                queue,
+                operator,
             )
-            .await?;
-            io.line("Every cache was cleared.")
+            .await
         }
     }
 }
@@ -150,53 +138,19 @@ pub async fn work(
     ))
 }
 
-async fn list(
-    ctx: &AppContext,
-    io: &mut Io<'_>,
-    state: Option<String>,
-    queue: Option<String>,
-    job_type: Option<String>,
-    limit: u32,
-) -> Result<()> {
-    let filter = JobFilter {
-        state: state.as_deref().map(parse_state).transpose()?,
-        queue,
-        job_type,
-        producer: None,
-        limit,
-        offset: 0,
-    };
-    let jobs = ctx.jobs.jobs().list(&filter).await?;
-    if jobs.is_empty() {
-        return io.line("No jobs.");
-    }
-    for job in jobs {
-        io.line(format!(
-            "{}  {:9}  {:8}  {}  attempt {}/{}  {}",
-            job.id,
-            job.state,
-            job.queue,
-            job.job_type,
-            job.attempts,
-            job.max_attempts,
-            job.last_error.as_deref().unwrap_or("")
-        ))?;
-    }
-    Ok(())
-}
-
 async fn prune(
     ctx: &AppContext,
     io: &mut Io<'_>,
     state: Option<String>,
     older_than_hours: u64,
     queue: Option<String>,
+    operator: &OperatorKey,
 ) -> Result<()> {
     let Some(state) = state else {
         let retention = corlith_kernel::jobs::retention_from(&ctx.settings.jobs);
         let pruned = governance::run_job_action(
             ctx,
-            &Actor::operator(),
+            &Actor::operator(operator),
             JOB_PURGE,
             "retention",
             json!({}),
@@ -218,7 +172,7 @@ async fn prune(
     };
     let deleted = governance::run_job_action(
         ctx,
-        &Actor::operator(),
+        &Actor::operator(operator),
         JOB_PURGE,
         state.as_str(),
         json!({ "state": state, "older_than_hours": older_than_hours, "queue": queue }),

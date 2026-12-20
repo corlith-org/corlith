@@ -156,7 +156,38 @@ async fn upload(request: Request) -> Result<Upload, Error> {
     Ok(upload)
 }
 
-/// `POST /admin/config/import/preview` (multipart `archive`): what an import would change.
+/// The importer's actor once its account re-entered its password in this request (under the
+/// step-up budget, not the anonymous login throttle; see `corlith_kernel::step_up`): the gate
+/// asks for that proof of the import and of its preview alike (thirty-eighth review AE5).
+async fn importer(
+    ctx: &AppContext,
+    principal: &Principal,
+    password: &str,
+) -> Result<governance::Actor, HttpError> {
+    if password.is_empty() {
+        return Err(
+            Error::invalid(PASSWORD_FIELD, msg!("admin-config-import-password-needed")).into(),
+        );
+    }
+    let user = principal.user_id().ok_or(Error::Unauthenticated)?;
+    let proof = match step_up::confirm_password(ctx, user, password).await? {
+        StepUp::Confirmed(proof) => proof,
+        StepUp::WrongPassword => {
+            return Err(Error::invalid(PASSWORD_FIELD, wrong_password()).into());
+        }
+        StepUp::Throttled(retry_after) => {
+            return Err(Error::invalid(PASSWORD_FIELD, crate::auth::throttled(retry_after)).into());
+        }
+    };
+    Ok(principal
+        .actor()
+        .via(governance::Source::Import)
+        .with_password(proof))
+}
+
+/// `POST /admin/config/import/preview` (multipart `archive`, `password`): what an import would
+/// change. It asks for the password as the import does: a preview compares what is sent with
+/// what is stored.
 pub async fn preview(
     State(ctx): State<AppContext>,
     principal: Principal,
@@ -167,8 +198,8 @@ pub async fn preview(
     let upload = upload(request).await?;
     let archive = config_transfer::read_archive(&upload.archive)?;
     let documents = Documents::from_archive(&archive)?;
-    let actor = principal.actor().via(governance::Source::Import);
-    let summary = governance::import_config(&ctx, &actor, documents, true).await?;
+    let actor = importer(&ctx, &principal, &upload.password).await?;
+    let summary = governance::preview_import(&ctx, &actor, documents).await?;
     render(&ctx, inertia, Some(ImportPreview::new(&archive, summary))).await
 }
 
@@ -194,20 +225,9 @@ pub async fn import(
     if archive.digest() != upload.digest {
         return Err(Error::invalid(FIELD, msg!("admin-config-import-not-previewed")).into());
     }
-    // Step-up: the acting user re-enters their password, under a budget of its own (not
-    // the anonymous login throttle; see `corlith_kernel::step_up`).
-    let user = principal.user_id().ok_or(Error::Unauthenticated)?;
-    match step_up::confirm_password(&ctx, user, &upload.password).await? {
-        StepUp::Confirmed => {}
-        StepUp::WrongPassword => {
-            return Err(Error::invalid(PASSWORD_FIELD, wrong_password()).into());
-        }
-        StepUp::Throttled(retry_after) => {
-            return Err(Error::invalid(PASSWORD_FIELD, crate::auth::throttled(retry_after)).into());
-        }
-    }
+    // Step-up: the acting user re-enters their password, and the gate is shown the proof.
+    let actor = importer(&ctx, &principal, &upload.password).await?;
     let documents = Documents::from_archive(&archive)?;
-    let actor = principal.actor().via(governance::Source::Import);
     let summary = governance::import_config(&ctx, &actor, documents, false).await?;
     let changed = summary.created.len() + summary.updated.len() + summary.deleted.len();
     let message = if changed == 0 {

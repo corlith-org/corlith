@@ -80,14 +80,14 @@ async fn install(
     ctx: &AppContext,
     bytes: &[u8],
 ) -> corlith_core::Result<corlith_plugin::InstalledPlugin> {
-    governance::plugins::install(ctx, &Actor::operator(), bytes).await
+    governance::plugins::install(ctx, &Actor::testing_operator(), bytes).await
 }
 
 async fn enable(ctx: &AppContext, id: &str, granted: &[&str]) {
     let review = ctx.plugins.review(&name(id)).await.expect("review");
     governance::plugins::enable(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         None,
         &name(id),
         caps(granted),
@@ -190,7 +190,7 @@ async fn x14_a_release_refused_for_its_dependencies_does_not_keep_its_soak_clock
     assert!(matches!(started.as_slice(), [Some(_)]), "{started:?}");
 
     // `dep` is disabled; offered again, replacing the running version is refused.
-    governance::plugins::disable(ctx, &Actor::operator(), None, &name("dep"), None)
+    governance::plugins::disable(ctx, &Actor::testing_operator(), None, &name("dep"), None)
         .await
         .expect("disabled");
     let refused = install(ctx, &release).await;
@@ -285,9 +285,15 @@ async fn x13_gated_plugin_actions_while_an_adoption_waits_keep_it_possible(db: D
 
     // Plugin actions through the gate while it waits: a revocation, a maintenance run.
     let (_, revoked) = corlith_plugin::generate_keypair();
-    governance::plugins::revoke_publisher_key(&ctx, &Actor::operator(), None, &revoked, "incident")
-        .await
-        .expect("a revocation is not refused");
+    governance::plugins::revoke_publisher_key(
+        &ctx,
+        &Actor::testing_operator(),
+        None,
+        &revoked,
+        "incident",
+    )
+    .await
+    .expect("a revocation is not refused");
     governance::plugins::maintain(&ctx, None)
         .await
         .expect("maintains");
@@ -323,7 +329,7 @@ async fn x13_gated_plugin_actions_while_an_adoption_waits_keep_it_possible(db: D
     // The operator decides: the adoption succeeds, and the plugin runs again at once.
     governance::plugins::adopt_ledger(
         &ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         &corlith_plugin::AdoptionDecision {
             accept: vec![],
             reject: vec![forged],

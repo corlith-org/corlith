@@ -26,12 +26,18 @@ use uuid::Uuid;
 /// The `story` content type: a rating, a code only some may see, topics, a per-language
 /// summary.
 async fn stories(ctx: &AppContext) {
-    corlith_kernel::terms::create_set(ctx, &Actor::operator(), name("topics"), "Topics", "")
-        .await
-        .expect("set");
+    corlith_kernel::terms::create_set(
+        ctx,
+        &Actor::testing_operator(),
+        name("topics"),
+        "Topics",
+        "",
+    )
+    .await
+    .expect("set");
     ctx.entity_access
         .create_subtype(
-            &Actor::operator(),
+            &Actor::testing_operator(),
             Subtype::new(name("content"), name("story"), "Story")
                 .with_field(FieldDefinition::new(
                     name("rating"),
@@ -102,13 +108,13 @@ fn news(extra: Value) -> Listing {
 }
 
 async fn define(ctx: &AppContext, listing: Listing) {
-    listings::save(ctx, &Actor::operator(), listing, true)
+    listings::save(ctx, &Actor::testing_operator(), listing, true)
         .await
         .expect("saved");
 }
 
 async fn redefine(ctx: &AppContext, listing: Listing) {
-    listings::save(ctx, &Actor::operator(), listing, false)
+    listings::save(ctx, &Actor::testing_operator(), listing, false)
         .await
         .expect("saved");
 }
@@ -297,7 +303,7 @@ async fn translations_are_never_more_visible_than_their_original(db: Db) {
         prefix: None,
         domain: None,
     });
-    language::save_settings(ctx, &Actor::operator(), settings)
+    language::save_settings(ctx, &Actor::testing_operator(), settings)
         .await
         .expect("languages");
     let root_user = admin(ctx).await;
@@ -371,12 +377,12 @@ async fn item_addresses_never_name_a_hidden_translations_alias(db: Db) {
         prefix: None,
         domain: None,
     });
-    language::save_settings(ctx, &Actor::operator(), settings)
+    language::save_settings(ctx, &Actor::testing_operator(), settings)
         .await
         .expect("languages");
     corlith_kernel::paths::save_pattern(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         "content",
         "story",
         "{title}",
@@ -460,7 +466,7 @@ async fn item_addresses_never_name_a_hidden_translations_alias(db: Db) {
         { "id": "latest", "zone": "footer", "title": "Latest", "piece": { "kind": "listing", "listing": "news", "limit": 5 } },
     ]}))
     .expect("placements");
-    corlith_kernel::themes::placements::save(ctx, &Actor::operator(), placements)
+    corlith_kernel::themes::placements::save(ctx, &Actor::testing_operator(), placements)
         .await
         .expect("placed");
 
@@ -1004,7 +1010,7 @@ async fn paths_are_checked_and_resolved(db: Db) {
     roles(ctx).await;
     corlith_kernel::paths::save_pattern(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         "content",
         "story",
         "{title}",
@@ -1030,7 +1036,7 @@ async fn paths_are_checked_and_resolved(db: Db) {
     ] {
         let error = listings::save(
             ctx,
-            &Actor::operator(),
+            &Actor::testing_operator(),
             news(json!({ "page": { "path": path, "title": "News" } })),
             true,
         )
@@ -1054,7 +1060,7 @@ async fn paths_are_checked_and_resolved(db: Db) {
     }))
     .expect("listing");
     assert!(
-        listings::save(ctx, &Actor::operator(), other, true)
+        listings::save(ctx, &Actor::testing_operator(), other, true)
             .await
             .is_err()
     );
@@ -1236,7 +1242,7 @@ async fn listing_pieces_show_each_viewer_what_they_may_view(db: Db) {
         { "id": "latest", "zone": "footer", "title": "Latest", "piece": { "kind": "listing", "listing": "news", "limit": 5 } },
     ]}))
     .expect("placements");
-    corlith_kernel::themes::placements::save(ctx, &Actor::operator(), placements)
+    corlith_kernel::themes::placements::save(ctx, &Actor::testing_operator(), placements)
         .await
         .expect("placed");
     let piece = |page: &corlith_http::inertia::Page| {
@@ -1272,11 +1278,11 @@ async fn listing_pieces_show_each_viewer_what_they_may_view(db: Db) {
     ]}))
     .expect("placements");
     assert!(
-        corlith_kernel::themes::placements::save(ctx, &Actor::operator(), unknown)
+        corlith_kernel::themes::placements::save(ctx, &Actor::testing_operator(), unknown)
             .await
             .is_err()
     );
-    listings::delete(ctx, &Actor::operator(), "news")
+    listings::delete(ctx, &Actor::testing_operator(), "news")
         .await
         .expect("deleted");
     assert!(piece(&page(&mut anonymous, "/", "Site/Home").await).is_none());
@@ -1323,7 +1329,7 @@ async fn the_web_api_reads_only_listings_that_offer_it(db: Db) {
     assert!(!body.to_string().contains("Draft"));
     let token = corlith_kernel::governance::api_tokens::create(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         corlith_kernel::governance::api_tokens::NewToken {
             owner: eddie.id,
             name: "test".to_owned(),
@@ -1343,7 +1349,7 @@ async fn the_web_api_reads_only_listings_that_offer_it(db: Db) {
     // A token scoped without the unpublished permission reads what its scope allows.
     let narrow = corlith_kernel::governance::api_tokens::create(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         corlith_kernel::governance::api_tokens::NewToken {
             owner: eddie.id,
             name: "narrow".to_owned(),
@@ -1372,7 +1378,7 @@ async fn imports_check_listings_against_subtypes_and_paths(db: Db) {
     roles(ctx).await;
     corlith_kernel::paths::save_pattern(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         "content",
         "story",
         "{title}",
@@ -1392,7 +1398,7 @@ async fn imports_check_listings_against_subtypes_and_paths(db: Db) {
     );
     let import = |listing: Value| async move {
         let dir = tempfile::tempdir().expect("dir");
-        corlith_kernel::config_transfer::export_to_dir(ctx, &Actor::operator(), dir.path())
+        corlith_kernel::config_transfer::export_to_dir(ctx, &Actor::testing_operator(), dir.path())
             .await
             .expect("exports");
         let name = listing["name"].as_str().expect("name").to_owned();
@@ -1404,7 +1410,8 @@ async fn imports_check_listings_against_subtypes_and_paths(db: Db) {
         .expect("written");
         let documents =
             corlith_kernel::config_transfer::Documents::from_dir(dir.path()).expect("documents");
-        corlith_kernel::governance::import_config(ctx, &Actor::operator(), documents, false).await
+        corlith_kernel::governance::import_config(ctx, &Actor::testing_operator(), documents, false)
+            .await
     };
     let good = serde_json::to_value(news(json!({}))).expect("json");
     for (bad, why) in [

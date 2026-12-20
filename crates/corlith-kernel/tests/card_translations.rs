@@ -30,7 +30,7 @@ async fn app(db: Db) -> App {
     let ctx = app.context();
     governance::grant(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         corlith_auth::AUTHENTICATED_ROLE,
         cards::CARDS_PUBLISH_OWN,
         false,
@@ -46,7 +46,7 @@ async fn app(db: Db) -> App {
         prefix: None,
         domain: None,
     });
-    language::save_settings(ctx, &Actor::operator(), languages)
+    language::save_settings(ctx, &Actor::testing_operator(), languages)
         .await
         .expect("languages");
     let mut subtype = cards::subtype(ctx).await.expect("subtype");
@@ -59,12 +59,12 @@ async fn app(db: Db) -> App {
         .fields
         .push(FieldDefinition::new(name("notes"), "Notes", name("text")).per_language(true));
     ctx.entity_access
-        .update_subtype(&Actor::operator(), subtype)
+        .update_subtype(&Actor::testing_operator(), subtype)
         .await
         .expect("per-language card fields");
     cards::save_settings(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         CardSettings {
             pages: Pages::Chosen,
             bylines: true,
@@ -109,6 +109,7 @@ fn stepped_up(account: &User) -> Actor {
         session: Some("0123456789abcdef".to_owned()),
         stepped_up: true,
         bearer: governance::Bearer::Session,
+        token: None,
     })
 }
 
@@ -243,7 +244,7 @@ async fn attack_a_translation_is_never_more_public_than_its_card(db: Db) {
     // The site narrows the biography's audience: hidden in every language at once.
     cards::save_settings(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         CardSettings {
             pages: Pages::Chosen,
             bylines: true,
@@ -374,6 +375,7 @@ async fn attack_translations_take_no_shared_field_and_no_rename_by_others(db: Db
         session: Some("0123456789abcdef".to_owned()),
         stepped_up: false,
         bearer: governance::Bearer::Session,
+        token: None,
     });
     let unstepped = cards::save_translation(
         ctx,
@@ -480,7 +482,7 @@ async fn translations_are_trimmed_swept_with_their_card_and_deleted_with_it(db: 
     assert_eq!(cards::sweep(ctx).await.expect("sweeps"), 0);
     assert!(ctx.entities.get_raw(translation).await.is_ok());
     // The account is deleted: its card and the card's translation go.
-    governance::delete_user(ctx, &Actor::operator(), ada.id)
+    governance::delete_user(ctx, &Actor::testing_operator(), ada.id)
         .await
         .expect("deleted");
     assert!(ctx.entities.get_raw(id).await.is_err());
@@ -532,7 +534,7 @@ async fn a_cards_fallback_stops_at_its_own_language(db: Db) {
     settings
         .fallback
         .insert("de".into(), vec!["en".into(), "fr".into()]);
-    language::save_settings(ctx, &Actor::operator(), settings)
+    language::save_settings(ctx, &Actor::testing_operator(), settings)
         .await
         .expect("German");
     let ada = user(ctx, "ada", &[]).await;

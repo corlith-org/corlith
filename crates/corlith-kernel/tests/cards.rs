@@ -27,10 +27,20 @@ fn name(value: &str) -> Identifier {
 /// The application, with every account allowed to turn its own card on (granted to nobody
 /// on install: `a_self_registered_account_cannot_publish_a_card_without_permission`).
 async fn app(db: Db) -> App {
-    let app = AppBuilder::testing(db).build().await.expect("builds");
+    app_on(AppBuilder::testing(db)).await
+}
+
+/// [`app`] with the kernel's clock standing still at the present: the save budget (a token
+/// bucket timed by that clock) regains nothing however slowly the test runs.
+async fn still_app(db: Db) -> App {
+    app_on(AppBuilder::testing(db).clock(corlith_cache::ManualClock::new(chrono::Utc::now()))).await
+}
+
+async fn app_on(builder: AppBuilder) -> App {
+    let app = builder.build().await.expect("builds");
     governance::grant(
         app.context(),
-        &Actor::operator(),
+        &Actor::testing_operator(),
         corlith_auth::AUTHENTICATED_ROLE,
         cards::CARDS_PUBLISH_OWN,
         false,
@@ -55,6 +65,7 @@ fn stepped_up(account: &User) -> Actor {
         session: Some("0123456789abcdef".to_owned()),
         stepped_up: true,
         bearer: corlith_kernel::governance::Bearer::Session,
+        token: None,
     })
 }
 
@@ -102,7 +113,7 @@ async fn epoch(ctx: &AppContext) -> i64 {
 async fn role(ctx: &AppContext, role: &str, permissions: &[&str], is_admin: bool) {
     governance::create_role(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         NewRole {
             name: role.to_owned(),
             label: role.to_owned(),
@@ -187,7 +198,7 @@ async fn own_card(ctx: &AppContext, account: &User, published: bool, fields: Val
 async fn set_settings(ctx: &AppContext, pages: Pages, bylines: bool, fields: &[(&str, Audience)]) {
     cards::save_settings(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         CardSettings {
             pages,
             bylines,
@@ -247,7 +258,7 @@ async fn no_card_field_may_carry_an_authority_name(db: Db) {
             .push(FieldDefinition::new(field_name, "Mirror", name("text")));
         let refused = ctx
             .entity_access
-            .update_subtype(&Actor::operator(), changed.clone())
+            .update_subtype(&Actor::testing_operator(), changed.clone())
             .await;
         assert!(
             matches!(refused, Err(Error::Validation(_))),
@@ -267,7 +278,7 @@ async fn no_card_field_may_carry_an_authority_name(db: Db) {
     let other = Subtype::new(name(cards::CARD), name("other"), "Other");
     assert!(
         ctx.entity_access
-            .create_subtype(&Actor::operator(), other)
+            .create_subtype(&Actor::testing_operator(), other)
             .await
             .is_err()
     );
@@ -354,7 +365,7 @@ async fn a_card_carries_nothing_of_the_accounts_authority(db: Db) {
     for revision in ctx.entities.revisions(id).await.expect("revisions") {
         reached.push(serde_json::to_string(&revision).expect("json"));
     }
-    let export = corlith_kernel::config_transfer::export_documents(ctx, &Actor::operator())
+    let export = corlith_kernel::config_transfer::export_documents(ctx, &Actor::testing_operator())
         .await
         .expect("export");
     reached.push(serde_json::to_string(&export).expect("json"));
@@ -688,7 +699,7 @@ async fn a_card_is_seen_only_by_its_audiences(db: Db) {
     );
     own_card(ctx, &ada, true, json!({})).await;
     // A blocked account's card is gone for everyone but people administrators.
-    governance::set_user_status(ctx, &Actor::operator(), ada.id, UserStatus::Blocked)
+    governance::set_user_status(ctx, &Actor::testing_operator(), ada.id, UserStatus::Blocked)
         .await
         .expect("blocks");
     assert!(
@@ -764,7 +775,7 @@ async fn authors_cards_are_public_through_their_published_content(db: Db) {
     assert!(
         cards::save_settings(
             ctx,
-            &Actor::operator(),
+            &Actor::testing_operator(),
             CardSettings {
                 pages: Pages::Hidden,
                 bylines: true,
@@ -824,6 +835,7 @@ async fn someone_elses_card_changes_under_the_takeover_rule_and_the_step_up(db: 
         session: Some("0123456789abcdef".to_owned()),
         stepped_up: false,
         bearer: corlith_kernel::governance::Bearer::Session,
+        token: None,
     });
     let refused = cards::save(ctx, &acting, &session, plain.id, None, change(), None).await;
     match &refused {
@@ -898,7 +910,7 @@ async fn a_deleted_accounts_card_is_deleted(db: Db) {
             .expect("bylines")
             .is_empty()
     );
-    governance::delete_user(ctx, &Actor::operator(), ada.id)
+    governance::delete_user(ctx, &Actor::testing_operator(), ada.id)
         .await
         .expect("deletes");
     assert!(matches!(
@@ -927,7 +939,7 @@ async fn card_settings_are_imported_and_their_cached_form_follows(db: Db) {
         cards::settings(ctx).await.expect("settings").pages,
         Pages::Hidden
     );
-    let mut all = export_documents(ctx, &Actor::operator())
+    let mut all = export_documents(ctx, &Actor::testing_operator())
         .await
         .expect("export");
     all.insert(
@@ -943,13 +955,13 @@ async fn card_settings_are_imported_and_their_cached_form_follows(db: Db) {
         .expect("written");
     }
     let documents = Documents::from_dir(dir.path()).expect("documents");
-    governance::import_config(ctx, &Actor::operator(), documents, false)
+    governance::import_config(ctx, &Actor::testing_operator(), documents, false)
         .await
         .expect("imports");
     let settings = cards::settings(ctx).await.expect("settings");
     assert_eq!((settings.pages, settings.bylines), (Pages::Chosen, true));
     // Settings that make no sense are refused on import as on save.
-    let mut all = export_documents(ctx, &Actor::operator())
+    let mut all = export_documents(ctx, &Actor::testing_operator())
         .await
         .expect("export");
     all.insert(
@@ -966,7 +978,7 @@ async fn card_settings_are_imported_and_their_cached_form_follows(db: Db) {
     }
     let documents = Documents::from_dir(dir.path()).expect("documents");
     assert!(
-        governance::import_config(ctx, &Actor::operator(), documents, false)
+        governance::import_config(ctx, &Actor::testing_operator(), documents, false)
             .await
             .is_err()
     );
@@ -1270,7 +1282,7 @@ async fn authors_mode_does_not_publish_a_card_its_account_kept_private(db: Db) {
 /// shows moves no shared change counter; own saves are limited; revisions are bounded.
 #[corlith_db::test]
 async fn own_card_saves_are_rate_limited_and_private_saves_flush_nothing(db: Db) {
-    let app = app(db).await;
+    let app = still_app(db).await;
     let ctx = app.context();
     let ada = user(ctx, "ada", &[]).await;
     let id = own_card(ctx, &ada, false, json!({})).await;
@@ -1408,7 +1420,7 @@ async fn an_import_without_the_card_subtype_keeps_it(db: Db) {
     let app = app(db).await;
     let ctx = app.context();
     let card_document = Subtype::config_name(&name(cards::CARD), &name(cards::CARD));
-    let mut all = export_documents(ctx, &Actor::operator())
+    let mut all = export_documents(ctx, &Actor::testing_operator())
         .await
         .expect("export");
     assert!(
@@ -1424,7 +1436,7 @@ async fn an_import_without_the_card_subtype_keeps_it(db: Db) {
         .expect("written");
     }
     let documents = Documents::from_dir(dir.path()).expect("documents");
-    governance::import_config(ctx, &Actor::operator(), documents, false)
+    governance::import_config(ctx, &Actor::testing_operator(), documents, false)
         .await
         .expect("an export from before cards imports cleanly");
     cards::subtype(ctx).await.expect("the card subtype is kept");
@@ -1444,7 +1456,7 @@ async fn an_unlinked_card_is_swept_and_a_deleted_accounts_link_goes_with_it(db: 
     let ctx = app.context();
     let ada = user(ctx, "ada", &[]).await;
     let id = own_card(ctx, &ada, false, json!({})).await;
-    governance::delete_user(ctx, &Actor::operator(), ada.id)
+    governance::delete_user(ctx, &Actor::testing_operator(), ada.id)
         .await
         .expect("deletes");
     assert!(cards::card_id(ctx, ada.id).await.expect("reads").is_none());
@@ -1484,7 +1496,7 @@ async fn an_unlinked_card_is_swept_and_a_deleted_accounts_link_goes_with_it(db: 
     assert_eq!(card_rows(ctx).await, 0);
     // A blocked account gets no new card: decided where the link is written.
     let bob = user(ctx, "bob", &[]).await;
-    governance::set_user_status(ctx, &Actor::operator(), bob.id, UserStatus::Blocked)
+    governance::set_user_status(ctx, &Actor::testing_operator(), bob.id, UserStatus::Blocked)
         .await
         .expect("blocks");
     let bob_principal = principal(ctx, Some(&bob)).await;
@@ -1572,11 +1584,11 @@ async fn no_reference_field_may_target_cards(db: Db) {
     pinned.fields.push(reference_field(cards::CARD));
     let refused = ctx
         .entity_access
-        .update_subtype(&Actor::operator(), pinned.clone())
+        .update_subtype(&Actor::testing_operator(), pinned.clone())
         .await;
     assert!(matches!(refused, Err(Error::Validation(_))), "{refused:?}");
     // The import.
-    let mut all = export_documents(ctx, &Actor::operator())
+    let mut all = export_documents(ctx, &Actor::testing_operator())
         .await
         .expect("export");
     all.insert(
@@ -1592,7 +1604,8 @@ async fn no_reference_field_may_target_cards(db: Db) {
         .expect("written");
     }
     let documents = Documents::from_dir(dir.path()).expect("documents");
-    let refused = governance::import_config(ctx, &Actor::operator(), documents, false).await;
+    let refused =
+        governance::import_config(ctx, &Actor::testing_operator(), documents, false).await;
     assert!(refused.is_err(), "an import cannot target cards either");
     // A field stored before the rule (written raw): its values still cannot point at a card.
     ctx.config
@@ -1621,7 +1634,7 @@ async fn no_reference_field_may_target_cards(db: Db) {
         other => panic!("a reference to a card is refused: {other:?}"),
     }
     // So the account's deletion still deletes its card.
-    governance::delete_user(ctx, &Actor::operator(), ada.id)
+    governance::delete_user(ctx, &Actor::testing_operator(), ada.id)
         .await
         .expect("deletes");
     assert_eq!(card_rows(ctx).await, 0);
@@ -1715,7 +1728,8 @@ async fn generic_entry_points_refuse_cards(db: Db) {
         "page": { "path": "/people", "title": "People" }
     }))
     .expect("listing");
-    let refused = corlith_kernel::listings::save(ctx, &Actor::operator(), listing, true).await;
+    let refused =
+        corlith_kernel::listings::save(ctx, &Actor::testing_operator(), listing, true).await;
     match refused {
         Err(Error::Validation(errors)) => {
             assert!(!errors.get("entity_type").is_empty(), "{errors:?}");
@@ -1745,7 +1759,7 @@ async fn generic_entry_points_refuse_cards(db: Db) {
         prefix: None,
         domain: None,
     });
-    corlith_kernel::language::save_settings(ctx, &Actor::operator(), french)
+    corlith_kernel::language::save_settings(ctx, &Actor::testing_operator(), french)
         .await
         .expect("languages");
     use corlith_kernel::language::translation;

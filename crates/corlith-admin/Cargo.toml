@@ -51,6 +51,7 @@ corlith-plugin = { workspace = true, features = ["testing"] }
 corlith-db.workspace = true
 corlith-jobs = { workspace = true, features = ["testing"] }
 corlith-mail = { workspace = true, features = ["auth", "testing"] }
+corlith-tools.workspace = true
 ed25519-dalek.workspace = true
 hex.workspace = true
 html5ever.workspace = true

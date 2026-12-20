@@ -22,7 +22,7 @@ use serde_json::json;
 async fn staged_site(ctx: &AppContext) {
     ctx.entity_access
         .create_subtype(
-            &Actor::operator(),
+            &Actor::testing_operator(),
             Subtype::new(name("content"), name("report"), "Report")
                 .with_field(FieldDefinition::new(name("body"), "Body", name("text"))),
         )
@@ -45,7 +45,7 @@ async fn staged_site(ctx: &AppContext) {
         "subtypes": ["report"]
     }))
     .expect("set");
-    stages::config::save(ctx, &Actor::operator(), set, true)
+    stages::config::save(ctx, &Actor::testing_operator(), set, true)
         .await
         .expect("stage set");
     let base = [
@@ -374,7 +374,7 @@ async fn g12_secret_pages_are_cleared_when_the_session_ends_elsewhere(db: Db) {
     assert!(!client.inertia_get("/admin").await.page().clear_history);
     corlith_kernel::governance::update_user(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         root.id,
         corlith_kernel::governance::UserChange {
             username: "root".into(),
@@ -411,11 +411,13 @@ async fn g7_one_search_makes_bounded_access_decisions_and_never_starves_page_vie
     use corlith_entity::{EntityData, NewEntity, RevisionMeta};
     use corlith_kernel::search;
 
-    let app = app(db).await;
+    // The share is a token bucket timed by the kernel's clock, which stands still here.
+    let clock = corlith_cache::ManualClock::new(chrono::Utc::now());
+    let app = app_with(db, move |builder| builder.clock(clock)).await;
     let ctx = app.context();
     ctx.entity_access
         .create_subtype(
-            &Actor::operator(),
+            &Actor::testing_operator(),
             Subtype::new(name("content"), name("story"), "Story").with_field(FieldDefinition::new(
                 name("body"),
                 "Body",
@@ -475,11 +477,10 @@ async fn g7_one_search_makes_bounded_access_decisions_and_never_starves_page_vie
         "one search made {made} access decisions"
     );
     // Anonymous searches spend at most their share; past it they answer 429, and an anonymous
-    // page view is still decided (and shown).
-    // The share is a token bucket that regains one search every three seconds, so a slow run
-    // regains some while it searches: it searches on until refused, but never as far as the
-    // client's own budget (`SEARCHES_PER_MINUTE`, with the search above), so a refusal here is
-    // the share's.
+    // page view is still decided (and shown). With the clock standing still nothing is
+    // regained: one client's part of the share (`HOOKED_SEARCHES_PER_CLIENT`, the search above
+    // included) is spent exactly, far short of its own budget (`SEARCHES_PER_MINUTE`), so the
+    // refusal is the share's.
     let mut refused = None;
     for attempt in 0..search::SEARCHES_PER_MINUTE - 1 {
         let response = anonymous
@@ -490,7 +491,11 @@ async fn g7_one_search_makes_bounded_access_decisions_and_never_starves_page_vie
             break;
         }
     }
-    assert!(refused.is_some(), "anonymous searches have no share");
+    assert_eq!(
+        refused,
+        Some(search::HOOKED_SEARCHES_PER_CLIENT - 1),
+        "anonymous searches are not held to their share"
+    );
     let item = last.expect("an item");
     let view = anonymous.get(&format!("/content/{}", item.id)).await;
     assert_ne!(view.status, StatusCode::NOT_FOUND);

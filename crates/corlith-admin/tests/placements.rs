@@ -69,7 +69,7 @@ async fn pieces_follow_their_conditions_and_their_order(db: Db) {
     // The listing piece shows a listing's first results (`corlith_kernel::listings`).
     corlith_kernel::listings::save(
         ctx,
-        &corlith_kernel::governance::Actor::operator(),
+        &corlith_kernel::governance::Actor::testing_operator(),
         serde_json::from_value(json!({
             "name": "latest", "label": "Latest", "entity_type": "content", "subtypes": ["article"],
         }))
@@ -185,7 +185,7 @@ async fn a_content_piece_shows_only_to_viewers_who_may_see_it(db: Db) {
     admin(ctx).await;
     ctx.entity_access
         .create_subtype(
-            &Actor::operator(),
+            &Actor::testing_operator(),
             Subtype::new(name("block"), name("basic"), "Basic piece")
                 .with_field(FieldDefinition::new(name("body"), "Body", name("text"))),
         )
@@ -379,7 +379,7 @@ mod plugin_pieces {
         admin(ctx).await;
         let installed = corlith_kernel::governance::plugins::install(
             ctx,
-            &Actor::operator(),
+            &Actor::testing_operator(),
             &hostile_package(&key),
         )
         .await
@@ -387,7 +387,7 @@ mod plugin_pieces {
         let review = ctx.plugins.review(&installed.id).await.expect("review");
         corlith_kernel::governance::plugins::enable(
             ctx,
-            &Actor::operator(),
+            &Actor::testing_operator(),
             None,
             &installed.id,
             ["kv".parse().expect("capability")].into_iter().collect(),
@@ -436,7 +436,7 @@ async fn bilingual(ctx: &corlith_kernel::AppContext) {
         prefix: None,
         domain: None,
     });
-    corlith_kernel::language::save_settings(ctx, &Actor::operator(), settings)
+    corlith_kernel::language::save_settings(ctx, &Actor::testing_operator(), settings)
         .await
         .expect("languages saved");
 }
@@ -541,7 +541,7 @@ async fn content_term_and_menu_pieces_show_the_viewers_language(db: Db) {
         .expect("principal");
     ctx.entity_access
         .create_subtype(
-            &Actor::operator(),
+            &Actor::testing_operator(),
             Subtype::new(name("block"), name("basic"), "Basic piece").with_field(
                 FieldDefinition::new(name("body"), "Body", name("text")).per_language(true),
             ),
@@ -587,9 +587,15 @@ async fn content_term_and_menu_pieces_show_the_viewers_language(db: Db) {
         )
         .await
         .expect("block created");
-    corlith_kernel::terms::create_set(ctx, &Actor::operator(), name("topics"), "Topics", "")
-        .await
-        .expect("set");
+    corlith_kernel::terms::create_set(
+        ctx,
+        &Actor::testing_operator(),
+        name("topics"),
+        "Topics",
+        "",
+    )
+    .await
+    .expect("set");
     let weather = ctx
         .entity_access
         .create(
@@ -623,7 +629,7 @@ async fn content_term_and_menu_pieces_show_the_viewers_language(db: Db) {
     .expect("article translated");
     corlith_kernel::paths::save_menu(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         "footer",
         "Footer",
         vec![corlith_paths::menu::MenuLink {
@@ -747,7 +753,7 @@ async fn pieces_never_show_a_translation_of_a_hidden_original(db: Db) {
         .expect("principal");
     ctx.entity_access
         .create_subtype(
-            &Actor::operator(),
+            &Actor::testing_operator(),
             Subtype::new(name("block"), name("basic"), "Basic piece").with_field(
                 FieldDefinition::new(name("body"), "Body", name("text")).per_language(true),
             ),
@@ -774,9 +780,15 @@ async fn pieces_never_show_a_translation_of_a_hidden_original(db: Db) {
     )
     .await
     .expect("block translated");
-    corlith_kernel::terms::create_set(ctx, &Actor::operator(), name("topics"), "Topics", "")
-        .await
-        .expect("set");
+    corlith_kernel::terms::create_set(
+        ctx,
+        &Actor::testing_operator(),
+        name("topics"),
+        "Topics",
+        "",
+    )
+    .await
+    .expect("set");
     let weather = ctx
         .entity_access
         .create(

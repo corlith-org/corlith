@@ -131,7 +131,7 @@ async fn x4_a_pending_sign_up_gets_no_roles(db: Db) {
         .expect("pending");
     let editor = governance::create_role(
         ctx,
-        &Actor::system(),
+        &Actor::testing_system(),
         corlith_auth::NewRole {
             name: "editor".to_owned(),
             label: "Editor".to_owned(),
@@ -148,7 +148,7 @@ async fn x4_a_pending_sign_up_gets_no_roles(db: Db) {
         roles: vec![editor.name.clone()],
         password: None,
     };
-    let error = governance::update_user(ctx, &Actor::system(), pending.id, change, &[])
+    let error = governance::update_user(ctx, &Actor::testing_system(), pending.id, change, &[])
         .await
         .expect_err("X4: a pending sign-up was given roles");
     let Error::Validation(errors) = error else {

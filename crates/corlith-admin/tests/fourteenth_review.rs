@@ -44,7 +44,7 @@ async fn french(ctx: &AppContext) {
         prefix: None,
         domain: None,
     });
-    language::save_settings(ctx, &Actor::operator(), settings)
+    language::save_settings(ctx, &Actor::testing_operator(), settings)
         .await
         .expect("languages");
 }
@@ -52,7 +52,7 @@ async fn french(ctx: &AppContext) {
 async fn stories(ctx: &AppContext) {
     ctx.entity_access
         .create_subtype(
-            &Actor::operator(),
+            &Actor::testing_operator(),
             Subtype::new(name("content"), name("story"), "Story").with_field(
                 FieldDefinition::new(name("summary"), "Summary", name("text")).per_language(true),
             ),
@@ -75,7 +75,7 @@ async fn e3_an_unpublished_translations_alias_is_never_shown_to_visitors(db: Db)
     stories(ctx).await;
     paths::save_pattern(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         "content",
         "story",
         "{title}",

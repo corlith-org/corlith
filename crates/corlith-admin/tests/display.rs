@@ -31,7 +31,7 @@ async fn reports(ctx: &AppContext) {
                 .settings(json!({ "target_type": "content", "on_delete": "set_null" })),
         );
     ctx.entity_access
-        .create_subtype(&Actor::operator(), subtype)
+        .create_subtype(&Actor::testing_operator(), subtype)
         .await
         .expect("subtype");
     role(

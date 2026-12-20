@@ -29,7 +29,7 @@ async fn import_as_operator(
     archive: &ConfigArchive,
     dry_run: bool,
 ) -> Result<ImportSummary> {
-    let actor = Actor::operator().via(Source::Import);
+    let actor = Actor::testing_operator().via(Source::Import);
     governance::import_config(ctx, &actor, Documents::from_archive(archive)?, dry_run).await
 }
 
@@ -94,7 +94,7 @@ async fn plugin_settings_are_checked_against_the_manifest(db: Db) {
     user(ctx, "plain", &["visitor"]).await;
     corlith_kernel::governance::plugins::install(
         ctx,
-        &corlith_kernel::governance::Actor::operator(),
+        &corlith_kernel::governance::Actor::testing_operator(),
         &hello(),
     )
     .await
@@ -187,7 +187,7 @@ async fn secret_settings_are_redacted_and_kept(db: Db) {
     admin(ctx).await;
     corlith_kernel::governance::plugins::install(
         ctx,
-        &corlith_kernel::governance::Actor::operator(),
+        &corlith_kernel::governance::Actor::testing_operator(),
         &hello(),
     )
     .await

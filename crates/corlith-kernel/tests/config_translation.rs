@@ -62,7 +62,7 @@ fn languages() -> LanguageSettings {
 async fn role(ctx: &AppContext, role: &str, permissions: &[&str]) {
     governance::create_role(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         NewRole {
             name: role.to_owned(),
             label: role.to_owned(),
@@ -147,7 +147,7 @@ fn texts(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
 /// The site: its languages, settings, a content type, a menu, a listing, placements and a
 /// stage set, all as stored originals in English.
 async fn site(ctx: &AppContext) {
-    language::save_settings(ctx, &Actor::operator(), languages())
+    language::save_settings(ctx, &Actor::testing_operator(), languages())
         .await
         .expect("languages");
     ctx.save_site(corlith_kernel::SiteConfig {
@@ -158,7 +158,7 @@ async fn site(ctx: &AppContext) {
     .expect("site");
     ctx.entity_access
         .create_subtype(
-            &Actor::operator(),
+            &Actor::testing_operator(),
             Subtype::new(name("content"), name("report"), "Article")
                 .with_field(
                     FieldDefinition::new(name("body"), "Body", name("long_text"))
@@ -168,12 +168,12 @@ async fn site(ctx: &AppContext) {
         )
         .await
         .expect("subtype");
-    corlith_kernel::paths::create_menu(ctx, &Actor::operator(), "nav", "Navigation")
+    corlith_kernel::paths::create_menu(ctx, &Actor::testing_operator(), "nav", "Navigation")
         .await
         .expect("menu");
     corlith_kernel::paths::save_menu(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         "nav",
         "Navigation",
         serde_json::from_value(json!([
@@ -187,7 +187,7 @@ async fn site(ctx: &AppContext) {
     .expect("links saved");
     corlith_kernel::themes::placements::save(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         serde_json::from_value(json!({ "placements": [
             { "id": "hello", "zone": "feature", "title": "Welcome", "piece": { "kind": "text", "text": "Fresh news\nevery day" } },
             { "id": "nav", "zone": "navigation", "title": "Sections", "piece": { "kind": "menu", "menu": "nav" } }
@@ -198,7 +198,7 @@ async fn site(ctx: &AppContext) {
     .expect("placements saved");
     corlith_kernel::listings::save(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         serde_json::from_value(json!({
                 "name": "news", "label": "News", "description": "Every article",
                 "entity_type": "content", "subtypes": ["report"],
@@ -262,7 +262,7 @@ async fn stored(ctx: &AppContext, code: &str, original: &str) -> Option<Value> {
 
 /// Every exported document with `changes` (`None` deletes), as import documents.
 async fn with_changes(ctx: &AppContext, changes: &[(&str, Option<Value>)]) -> Documents {
-    let mut all: BTreeMap<String, Value> = export_documents(ctx, &Actor::operator())
+    let mut all: BTreeMap<String, Value> = export_documents(ctx, &Actor::testing_operator())
         .await
         .expect("export");
     for (document, value) in changes {
@@ -328,7 +328,7 @@ async fn an_overlay_cannot_change_structure_or_behaviour_on_save(db: Db) {
     for (document, key, text) in structural_keys() {
         let result = configuration::save(
             ctx,
-            &Actor::operator(),
+            &Actor::testing_operator(),
             "fr",
             document,
             texts(&[(key, text)]),
@@ -350,7 +350,7 @@ async fn an_overlay_cannot_change_structure_or_behaviour_on_save(db: Db) {
     assert!(matches!(
         configuration::save(
             ctx,
-            &Actor::operator(),
+            &Actor::testing_operator(),
             "fr",
             "config_translation.de.menu.nav",
             texts(&[("texts", "x")])
@@ -361,7 +361,7 @@ async fn an_overlay_cannot_change_structure_or_behaviour_on_save(db: Db) {
     assert!(matches!(
         configuration::save(
             ctx,
-            &Actor::operator(),
+            &Actor::testing_operator(),
             "fr",
             "menu.nope",
             texts(&[("label", "x")])
@@ -383,13 +383,13 @@ async fn a_stage_set_overlay_changes_labels_only_and_no_moves_meaning(db: Db) {
     let ctx = app.context();
     site(ctx).await;
     let original = ctx.stages.get("review").await.expect("read").expect("set");
-    stages::config::save(ctx, &Actor::operator(), original.clone(), false)
+    stages::config::save(ctx, &Actor::testing_operator(), original.clone(), false)
         .await
         .expect("declared");
     role(ctx, "reviewer", &[]).await;
     governance::grant(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         "reviewer",
         "stage_move.review.publish",
         true,
@@ -415,7 +415,7 @@ async fn a_stage_set_overlay_changes_labels_only_and_no_moves_meaning(db: Db) {
         let errors = refused_as_invalid(
             configuration::save(
                 ctx,
-                &Actor::operator(),
+                &Actor::testing_operator(),
                 "fr",
                 "stage_set.review",
                 texts(&[(key, "draft")]),
@@ -430,7 +430,7 @@ async fn a_stage_set_overlay_changes_labels_only_and_no_moves_meaning(db: Db) {
     // Its labels are.
     configuration::save(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         "fr",
         "stage_set.review",
         texts(&[
@@ -482,7 +482,7 @@ async fn a_stage_set_overlay_changes_labels_only_and_no_moves_meaning(db: Db) {
     );
     // The permission is the same one, and its grant stands — also after the set is saved
     // again, as an edit of it would (G14 sees no change of meaning).
-    stages::config::save(ctx, &Actor::operator(), stored, false)
+    stages::config::save(ctx, &Actor::testing_operator(), stored, false)
         .await
         .expect("saved again");
     let now = ctx
@@ -511,7 +511,8 @@ async fn an_overlay_cannot_change_structure_or_behaviour_on_import(db: Db) {
             &[(overlay.as_str(), Some(json!({ "texts": { key: text } })))],
         )
         .await;
-        let refused = governance::import_config(ctx, &Actor::operator(), documents, false).await;
+        let refused =
+            governance::import_config(ctx, &Actor::testing_operator(), documents, false).await;
         assert!(
             matches!(refused, Err(Error::Validation(_))),
             "{document} {key}: {refused:?}"
@@ -544,7 +545,8 @@ async fn an_overlay_cannot_change_structure_or_behaviour_on_import(db: Db) {
         ),
     ] {
         let documents = with_changes(ctx, &[(overlay.as_str(), Some(data.clone()))]).await;
-        let refused = governance::import_config(ctx, &Actor::operator(), documents, false).await;
+        let refused =
+            governance::import_config(ctx, &Actor::testing_operator(), documents, false).await;
         assert!(refused.is_err(), "{overlay}: {data}");
         assert_eq!(ctx.config.get(&overlay).await.expect("read"), None);
     }
@@ -693,7 +695,7 @@ async fn overlay_text_with_hidden_characters_is_refused(db: Db) {
         let errors = refused_as_invalid(
             configuration::save(
                 ctx,
-                &Actor::operator(),
+                &Actor::testing_operator(),
                 "fr",
                 "menu.nav",
                 texts(&[("links.home.title", text)]),
@@ -710,7 +712,7 @@ async fn overlay_text_with_hidden_characters_is_refused(db: Db) {
         )
         .await;
         assert!(
-            governance::import_config(ctx, &Actor::operator(), documents, false)
+            governance::import_config(ctx, &Actor::testing_operator(), documents, false)
                 .await
                 .is_err(),
             "{text:?}"
@@ -720,7 +722,7 @@ async fn overlay_text_with_hidden_characters_is_refused(db: Db) {
     // Directional marks a right-to-left language needs are text.
     configuration::save(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         "ar",
         "menu.nav",
         texts(&[("links.home.title", "\u{200f}الرئيسية")]),
@@ -731,7 +733,7 @@ async fn overlay_text_with_hidden_characters_is_refused(db: Db) {
     let errors = refused_as_invalid(
         configuration::save(
             ctx,
-            &Actor::operator(),
+            &Actor::testing_operator(),
             "fr",
             "menu.nav",
             texts(&[(
@@ -919,7 +921,7 @@ async fn overlays_are_saved_through_the_gate_and_audited(db: Db) {
         let errors = refused_as_invalid(
             configuration::save(
                 ctx,
-                &Actor::operator(),
+                &Actor::testing_operator(),
                 code,
                 "menu.nav",
                 texts(&[("label", "x")]),
@@ -947,7 +949,7 @@ async fn permissions_are_declared_per_language_and_retired_with_it(db: Db) {
     without_german
         .languages
         .retain(|language| language.code != "de");
-    language::save_settings(ctx, &Actor::operator(), without_german)
+    language::save_settings(ctx, &Actor::testing_operator(), without_german)
         .await
         .expect("German removed");
     assert!(
@@ -971,7 +973,7 @@ async fn overlays_export_and_import_with_the_configuration(db: Db) {
     site(ctx).await;
     configuration::save(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         "fr",
         "menu.nav",
         texts(&[
@@ -984,7 +986,7 @@ async fn overlays_export_and_import_with_the_configuration(db: Db) {
     // The link is removed from the original: its translation is no longer exported.
     corlith_kernel::paths::save_menu(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         "nav",
         "Navigation",
         serde_json::from_value(json!([
@@ -994,7 +996,7 @@ async fn overlays_export_and_import_with_the_configuration(db: Db) {
     )
     .await
     .expect("saved");
-    let exported = export_documents(ctx, &Actor::operator())
+    let exported = export_documents(ctx, &Actor::testing_operator())
         .await
         .expect("export");
     let overlay = overlay_document("fr", "menu.nav");
@@ -1009,7 +1011,7 @@ async fn overlays_export_and_import_with_the_configuration(db: Db) {
     // new text stores it. Every imported text names the original it translates (nineteenth
     // review K2).
     let documents = with_changes(ctx, &[]).await;
-    governance::import_config(ctx, &Actor::operator(), documents, true)
+    governance::import_config(ctx, &Actor::testing_operator(), documents, true)
         .await
         .expect("dry run");
     let imported = json!({
@@ -1017,13 +1019,13 @@ async fn overlays_export_and_import_with_the_configuration(db: Db) {
         "of": { "label": { "text": "Navigation" }, "links.home.title": { "text": "Home" } }
     });
     let documents = with_changes(ctx, &[(overlay.as_str(), Some(imported.clone()))]).await;
-    governance::import_config(ctx, &Actor::operator(), documents, false)
+    governance::import_config(ctx, &Actor::testing_operator(), documents, false)
         .await
         .expect("imported");
     assert_eq!(stored(ctx, "fr", "menu.nav").await, Some(imported));
     // An import that leaves the overlay out deletes it (the operator administers it).
     let documents = with_changes(ctx, &[(overlay.as_str(), None)]).await;
-    governance::import_config(ctx, &Actor::operator(), documents, false)
+    governance::import_config(ctx, &Actor::testing_operator(), documents, false)
         .await
         .expect("imported");
     assert_eq!(stored(ctx, "fr", "menu.nav").await, None);
@@ -1038,7 +1040,7 @@ async fn every_family_is_shown_in_the_request_language(db: Db) {
     let app = app(db).await;
     let ctx = app.context();
     site(ctx).await;
-    let op = Actor::operator();
+    let op = Actor::testing_operator();
     configuration::save(
         ctx,
         &op,
@@ -1170,7 +1172,7 @@ async fn labels_reach_render_trees_and_entry_forms(db: Db) {
     site(ctx).await;
     configuration::save(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         "fr",
         "subtype.content.report",
         texts(&[
@@ -1221,7 +1223,7 @@ async fn cached_text_varies_by_language_and_follows_changes(db: Db) {
     let app = app(db).await;
     let ctx = app.context();
     site(ctx).await;
-    let op = Actor::operator();
+    let op = Actor::testing_operator();
     configuration::save(
         ctx,
         &op,
@@ -1401,7 +1403,7 @@ async fn an_imported_overlay_is_recorded_against_the_original_it_was_imported_fo
         }
     });
     let documents = with_changes(ctx, &[(overlay.as_str(), Some(forged))]).await;
-    governance::import_config(ctx, &Actor::operator(), documents, false)
+    governance::import_config(ctx, &Actor::testing_operator(), documents, false)
         .await
         .expect("imported");
     assert_eq!(
@@ -1436,7 +1438,8 @@ async fn an_imported_translation_without_its_record_is_refused(db: Db) {
         )],
     )
     .await;
-    let refused = governance::import_config(ctx, &Actor::operator(), documents, false).await;
+    let refused =
+        governance::import_config(ctx, &Actor::testing_operator(), documents, false).await;
     match refused {
         Err(Error::Validation(errors)) => {
             assert!(errors.to_string().contains("title"), "{errors}");
@@ -1468,7 +1471,7 @@ async fn a_rename_does_not_adopt_an_orphaned_translation(db: Db) {
         .expect("an orphan from before");
     corlith_kernel::subtype_rename::rename_subtype(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         &name("content"),
         &name("report"),
         name("news"),
@@ -1559,7 +1562,7 @@ async fn every_translatable_document_kind_is_read_by_its_originals_readers(db: D
         assert_eq!(action.readers(), readers, "V2: {document}");
         configuration::save(
             ctx,
-            &Actor::operator(),
+            &Actor::testing_operator(),
             "fr",
             &document,
             texts(&[(&member.key, "Traduit")]),

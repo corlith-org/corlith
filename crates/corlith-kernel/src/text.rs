@@ -39,7 +39,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
-use std::time::Instant;
+use std::time::Duration;
 
 use async_trait::async_trait;
 use corlith_auth::{AUTHENTICATED_ROLE, Principal};
@@ -305,9 +305,10 @@ struct Table {
 
 /// Per-account token buckets (per process): `burst` requests at once, then one every
 /// `interval_ms`. Used for text previews and by the editorial module (autosave, preview).
+/// Timed by a monotonic reading of the kernel's clock ([`crate::AppContext::clock`]).
 #[derive(Debug)]
 pub(crate) struct PreviewLimiter {
-    buckets: Mutex<HashMap<Uuid, (f64, Instant)>>,
+    buckets: Mutex<HashMap<Uuid, (f64, Duration)>>,
     burst: f64,
     interval_ms: f64,
 }
@@ -327,16 +328,18 @@ impl PreviewLimiter {
         }
     }
 
-    pub(crate) fn admit(&self, account: Uuid, now: Instant) -> bool {
+    /// Take one request from `account`'s bucket at `now` (the kernel clock's monotonic
+    /// reading); false when it is empty.
+    pub(crate) fn admit(&self, account: Uuid, now: Duration) -> bool {
         let (burst, interval) = (self.burst, self.interval_ms);
         let mut buckets = self.buckets.lock().unwrap_or_else(PoisonError::into_inner);
         if buckets.len() > 10_000 {
             buckets.retain(|_, (tokens, at)| {
-                *tokens + now.saturating_duration_since(*at).as_millis() as f64 / interval < burst
+                *tokens + now.saturating_sub(*at).as_millis() as f64 / interval < burst
             });
         }
         let (tokens, at) = buckets.entry(account).or_insert((burst, now));
-        let refill = now.saturating_duration_since(*at).as_millis() as f64 / interval;
+        let refill = now.saturating_sub(*at).as_millis() as f64 / interval;
         *tokens = (*tokens + refill).min(burst);
         *at = now;
         if *tokens < 1.0 {
@@ -439,6 +442,8 @@ struct Inner {
     /// The compiled formats (shared with [`FormatsNow`] handles).
     table: Arc<RwLock<Arc<Table>>>,
     previews: PreviewLimiter,
+    /// The kernel's clock, which times the previews' budget.
+    clock: Arc<dyn corlith_cache::Clock>,
     /// Digest of the documents the format permissions were last declared from.
     declared: Mutex<String>,
     memory: Mutex<Memory>,
@@ -455,6 +460,7 @@ pub(crate) struct TextWiring {
     pub permissions: Arc<PermissionRegistry>,
     pub documents: CacheBin,
     pub cache: corlith_cache::Cache,
+    pub clock: Arc<dyn corlith_cache::Clock>,
 }
 
 impl TextService {
@@ -470,6 +476,7 @@ impl TextService {
                 rendered: wiring.cache.bin(Identifier::new(RENDER_BIN)?),
                 table: Arc::default(),
                 previews: PreviewLimiter::default(),
+                clock: wiring.clock,
                 declared: Mutex::new(String::new()),
                 memory: Mutex::new(Memory::default()),
                 permits: Arc::new(tokio::sync::Semaphore::new(RENDER_PERMITS)),
@@ -900,7 +907,11 @@ impl TextService {
                 .current(),
             ));
         }
-        if !self.inner.previews.admit(account, Instant::now()) {
+        if !self
+            .inner
+            .previews
+            .admit(account, self.inner.clock.monotonic())
+        {
             return Err(Error::invalid(
                 "value",
                 msg!("kernel-text-previews-throttled"),
@@ -1459,13 +1470,13 @@ mod tests {
     fn previews_are_limited_per_account() {
         let limiter = PreviewLimiter::default();
         let (one, two) = (Uuid::now_v7(), Uuid::now_v7());
-        let start = Instant::now();
+        let start = Duration::from_secs(1000);
         for _ in 0..PREVIEW_BURST as usize {
             assert!(limiter.admit(one, start));
         }
         assert!(!limiter.admit(one, start));
         assert!(limiter.admit(two, start));
-        let later = start + std::time::Duration::from_millis(PREVIEW_INTERVAL_MS as u64);
+        let later = start + Duration::from_millis(PREVIEW_INTERVAL_MS as u64);
         assert!(limiter.admit(one, later));
         assert!(!limiter.admit(one, later));
     }

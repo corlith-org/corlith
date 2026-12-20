@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 async fn stories(ctx: &AppContext) {
     ctx.entity_access
         .create_subtype(
-            &Actor::operator(),
+            &Actor::testing_operator(),
             Subtype::new(name("content"), name("story"), "Story")
                 .with_field(FieldDefinition::new(
                     name("summary"),
@@ -305,7 +305,7 @@ async fn schedules_are_set_in_the_site_zone_and_listed(db: Db) {
     user(ctx, "carol", &["plain"]).await;
     corlith_kernel::editorial::save_settings(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         corlith_kernel::editorial::Settings {
             time_zone: "Europe/Berlin".into(),
         },

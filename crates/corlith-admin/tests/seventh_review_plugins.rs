@@ -51,9 +51,13 @@ fn granted() -> BTreeSet<Capability> {
 }
 
 async fn install(ctx: &AppContext, key: &SigningKey, version: &str, hooks: &[&str]) {
-    governance::plugins::install(ctx, &Actor::operator(), &guard_package(key, version, hooks))
-        .await
-        .expect("installed");
+    governance::plugins::install(
+        ctx,
+        &Actor::testing_operator(),
+        &guard_package(key, version, hooks),
+    )
+    .await
+    .expect("installed");
 }
 
 async fn site(db: Db) -> (App, SigningKey) {
@@ -72,7 +76,7 @@ async fn enable_as_operator(ctx: &AppContext, acknowledged: &[String]) -> corlit
     let review = ctx.plugins.review(&name("guard")).await.expect("review");
     governance::plugins::enable(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         None,
         &name("guard"),
         granted(),
@@ -86,7 +90,7 @@ async fn disable_as_operator(ctx: &AppContext) {
     let removal = ctx.plugins.removal(&name("guard")).await.expect("removal");
     governance::plugins::disable(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         None,
         &name("guard"),
         Some(&RemovalConfirmation::from(&removal)),
@@ -194,7 +198,7 @@ async fn w7_a_rename_while_a_restricting_plugin_is_disabled_is_acknowledged_when
     // The type-level hook is a dormant restriction: a warning names it.
     let renamed = corlith_kernel::subtype_rename::rename_subtype(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         &name("content"),
         &name("page"),
         name("sheet"),
@@ -286,7 +290,7 @@ async fn w7_deleting_a_field_is_refused_while_a_restricting_plugin_runs_and_note
     );
     let refused = ctx
         .entity_access
-        .update_subtype(&Actor::operator(), without.clone())
+        .update_subtype(&Actor::testing_operator(), without.clone())
         .await;
     assert!(
         matches!(&refused, Err(Error::Conflict(message)) if message.contains("guard") && message.contains("`body`")),
@@ -306,13 +310,13 @@ async fn w7_deleting_a_field_is_refused_while_a_restricting_plugin_runs_and_note
     let mut relabelled = article.clone();
     relabelled.label = "Story".to_owned();
     ctx.entity_access
-        .update_subtype(&Actor::operator(), relabelled)
+        .update_subtype(&Actor::testing_operator(), relabelled)
         .await
         .expect("a label change goes ahead");
 
     disable_as_operator(ctx).await;
     ctx.entity_access
-        .update_subtype(&Actor::operator(), without)
+        .update_subtype(&Actor::testing_operator(), without)
         .await
         .expect("with the plugin disabled, the field is deleted");
     let review = ctx.plugins.review(&name("guard")).await.expect("review");

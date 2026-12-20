@@ -57,7 +57,7 @@ async fn languages(ctx: &AppContext) {
     settings.languages.push(language("de", "Deutsch", true));
     settings.languages.push(language("es", "Español", false));
     settings.fallback.insert("de".into(), vec!["fr".into()]);
-    language::save_settings(ctx, &Actor::operator(), settings)
+    language::save_settings(ctx, &Actor::testing_operator(), settings)
         .await
         .expect("languages");
 }
@@ -108,7 +108,7 @@ async fn user(ctx: &AppContext, username: &str, roles: &[&str]) -> User {
 async fn token(ctx: &AppContext, owner: Uuid, scopes: Option<&[&str]>) -> String {
     api_tokens::create(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         NewToken {
             owner,
             name: "test".to_owned(),
@@ -135,7 +135,7 @@ async fn principal(ctx: &AppContext, user: &User) -> Principal {
 async fn types(ctx: &AppContext) {
     ctx.entity_access
         .create_subtype(
-            &Actor::operator(),
+            &Actor::testing_operator(),
             Subtype::new(name("content"), name("story"), "Story")
                 .with_field(
                     FieldDefinition::new(name("summary"), "Summary", name("text"))
@@ -150,7 +150,7 @@ async fn types(ctx: &AppContext) {
         .expect("story");
     ctx.entity_access
         .create_subtype(
-            &Actor::operator(),
+            &Actor::testing_operator(),
             Subtype::new(name("content"), name("brief"), "Brief").with_field(
                 FieldDefinition::new(name("summary"), "Summary", name("text")).per_language(true),
             ),
@@ -546,7 +546,7 @@ async fn attack_a_translation_held_in_review_is_not_shown(db: Db) {
         "subtypes": ["story"]
     }))
     .expect("set");
-    stages::config::save(ctx, &Actor::operator(), set, true)
+    stages::config::save(ctx, &Actor::testing_operator(), set, true)
         .await
         .expect("stage set");
     // The translator adds the French version: it begins in the starting stage.
@@ -1095,7 +1095,7 @@ async fn the_batched_translation_decision_is_the_per_item_one(db: Db) {
         "subtypes": ["brief"]
     }))
     .expect("set");
-    stages::config::save(ctx, &Actor::operator(), set, true)
+    stages::config::save(ctx, &Actor::testing_operator(), set, true)
         .await
         .expect("stage set");
     // Twenty-fourth review Q9: an owner-dependent grant over items of different owners (there
@@ -1940,7 +1940,7 @@ async fn paths_resolve_per_language(db: Db) {
     let ctx = site.app.context();
     corlith_kernel::paths::save_pattern(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         "content",
         "story",
         "{title}",
@@ -2070,7 +2070,7 @@ async fn the_cost_of_a_list_in_a_language(db: Db) {
         if code != "de" {
             let mut settings = ctx.languages.settings().await.expect("languages");
             settings.languages.push(language(code, code, true));
-            language::save_settings(ctx, &Actor::operator(), settings)
+            language::save_settings(ctx, &Actor::testing_operator(), settings)
                 .await
                 .expect("another language");
         }

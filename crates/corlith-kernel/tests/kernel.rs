@@ -410,7 +410,10 @@ async fn entity_access_decisions(db: Db) {
     assert!(!ctx.permissions.contains("content.page.create"));
     let subtype = Subtype::new(content, name("note"), "Note");
     ctx.entity_access
-        .create_subtype(&corlith_kernel::governance::Actor::system(), subtype)
+        .create_subtype(
+            &corlith_kernel::governance::Actor::testing_system(),
+            subtype,
+        )
         .await
         .expect("created");
     assert!(ctx.permissions.contains("content.note.delete_any"));

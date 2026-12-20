@@ -89,7 +89,7 @@ async fn app(db: Db) -> App {
 async fn role(ctx: &AppContext, name: &str, permissions: &[&str]) {
     governance::create_role(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         NewRole {
             name: name.to_owned(),
             label: name.to_owned(),
@@ -154,7 +154,7 @@ async fn pages(ctx: &AppContext) -> Subtype {
                 .settings(json!({ "format": "rich" })),
         );
     ctx.entity_access
-        .create_subtype(&Actor::operator(), subtype)
+        .create_subtype(&Actor::testing_operator(), subtype)
         .await
         .expect("subtype")
 }

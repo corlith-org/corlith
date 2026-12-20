@@ -305,7 +305,7 @@ async fn the_last_role_administrator_is_kept_on_every_path(db: Db) {
     // …and where nothing limits the actor (the command line), the invariant refuses it.
     let refused = governance::update_user(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         governor.id,
         UserChange {
             username: "governor".into(),
@@ -325,7 +325,7 @@ async fn the_last_role_administrator_is_kept_on_every_path(db: Db) {
     );
     // Blocking as the command line does.
     assert!(matches!(
-        governance::set_user_status(ctx, &Actor::operator(), governor.id, UserStatus::Blocked).await,
+        governance::set_user_status(ctx, &Actor::testing_operator(), governor.id, UserStatus::Blocked).await,
         Err(corlith_core::Error::Conflict(message)) if message == LAST_ROLE_ADMINISTRATOR
     ));
     // Grant changes (no actor: the command line) and role deletion.
@@ -334,16 +334,16 @@ async fn the_last_role_administrator_is_kept_on_every_path(db: Db) {
         vec!["admin.access".to_owned()],
     )]);
     assert!(matches!(
-        governance::save_grants(ctx, &Actor::operator(), grants, false, &[]).await,
+        governance::save_grants(ctx, &Actor::testing_operator(), grants, false, &[]).await,
         Err(corlith_core::Error::Validation(_))
     ));
     assert!(matches!(
-        governance::delete_role(ctx, &Actor::operator(), "governor", &[]).await,
+        governance::delete_role(ctx, &Actor::testing_operator(), "governor", &[]).await,
         Err(corlith_core::Error::Conflict(message)) if message == LAST_ROLE_ADMINISTRATOR
     ));
     // Deleting the user as the command line would.
     assert!(matches!(
-        governance::delete_user(ctx, &Actor::operator(), governor.id).await,
+        governance::delete_user(ctx, &Actor::testing_operator(), governor.id).await,
         Err(corlith_core::Error::Conflict(message)) if message == LAST_ROLE_ADMINISTRATOR
     ));
     assert_eq!(
@@ -359,7 +359,7 @@ async fn the_last_role_administrator_is_kept_on_every_path(db: Db) {
     let second = user(ctx, "deputy", &["governor"]).await;
     governance::update_user(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         governor.id,
         UserChange {
             username: "governor".into(),
@@ -373,7 +373,7 @@ async fn the_last_role_administrator_is_kept_on_every_path(db: Db) {
     .await
     .expect("one of two blocked");
     assert!(
-        governance::delete_user(ctx, &Actor::operator(), second.id)
+        governance::delete_user(ctx, &Actor::testing_operator(), second.id)
             .await
             .is_err()
     );
@@ -531,13 +531,17 @@ async fn attack_an_auditor_without_path_rights_reads_no_listed_paths(db: Db) {
     admin(ctx).await;
     role(ctx, "auditor", &["admin.access", "audit.view"]).await;
     user(ctx, "auditor", &["auditor"]).await;
-    corlith_kernel::paths::prune_redirects(ctx, &corlith_kernel::governance::Actor::operator(), 30)
-        .await
-        .expect("pruned");
+    corlith_kernel::paths::prune_redirects(
+        ctx,
+        &corlith_kernel::governance::Actor::testing_operator(),
+        30,
+    )
+    .await
+    .expect("pruned");
     // Twenty-sixth review S1: a manual redirect's record names its source in the target.
     corlith_kernel::paths::save_redirect(
         ctx,
-        &corlith_kernel::governance::Actor::operator(),
+        &corlith_kernel::governance::Actor::testing_operator(),
         None,
         "/embargoed-source",
         "/",

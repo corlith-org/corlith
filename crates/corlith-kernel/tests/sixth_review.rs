@@ -67,9 +67,13 @@ async fn start(
 }
 
 async fn install_tenancy(app: &App, key: &ed25519_dalek::SigningKey) -> corlith_core::Result<()> {
-    governance::plugins::install(app.context(), &Actor::operator(), &tenancy_package(key))
-        .await
-        .map(drop)
+    governance::plugins::install(
+        app.context(),
+        &Actor::testing_operator(),
+        &tenancy_package(key),
+    )
+    .await
+    .map(drop)
 }
 
 fn refused_with_the_command(error: &corlith_core::Error) -> bool {
@@ -361,7 +365,7 @@ async fn w3_surplus_ledger_entries_are_not_adopted_automatically(db: Db) {
     let review = unkeyed.context().plugins.review(&id).await.expect("review");
     governance::plugins::enable(
         unkeyed.context(),
-        &Actor::operator(),
+        &Actor::testing_operator(),
         None,
         &id,
         ["entity:read:content", "entity:write:content"]
@@ -418,7 +422,7 @@ async fn w3_surplus_ledger_entries_are_not_adopted_automatically(db: Db) {
     assert_eq!(surplus[0].entry_sha256, forged);
     let silent = governance::plugins::adopt_ledger(
         &ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         &corlith_plugin::AdoptionDecision::default(),
     )
     .await;
@@ -444,7 +448,7 @@ async fn w3_surplus_ledger_entries_are_not_adopted_automatically(db: Db) {
 
     governance::plugins::adopt_ledger(
         &ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         &corlith_plugin::AdoptionDecision {
             accept: vec![],
             reject: vec![forged.clone()],
@@ -486,7 +490,7 @@ async fn w3_surplus_ledger_entries_are_not_adopted_automatically(db: Db) {
     let review = ctx.plugins.review(&id).await.expect("review");
     governance::plugins::enable(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         None,
         &id,
         ["entity:read:content", "entity:write:content"]
@@ -543,7 +547,7 @@ fn content_caps() -> std::collections::BTreeSet<corlith_plugin::Capability> {
 /// may cause (a stale state), never on anything else.
 async fn lifecycle(app: &App, key: &ed25519_dalek::SigningKey, id: &str, approve: bool) {
     let ctx = app.context();
-    let actor = Actor::operator();
+    let actor = Actor::testing_operator();
     let plugin = name_of(id);
     governance::plugins::install(
         ctx,
@@ -659,7 +663,7 @@ async fn two_instances_append_to_the_ledger_only_under_the_gate_and_it_stays_one
         lifecycle(&second, &key, "beta", false),
     );
     // A key revocation from each side, and a final maintenance run each.
-    let operator = Actor::operator();
+    let operator = Actor::testing_operator();
     let (_, revoked_a) = corlith_plugin::generate_keypair();
     let (_, revoked_b) = corlith_plugin::generate_keypair();
     let (a, b) = tokio::join!(

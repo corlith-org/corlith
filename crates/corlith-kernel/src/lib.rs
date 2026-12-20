@@ -96,6 +96,7 @@ pub mod system;
 pub mod terms;
 pub mod text;
 pub mod themes;
+pub mod tools;
 pub mod two_step;
 pub mod warnings;
 

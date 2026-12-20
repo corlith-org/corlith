@@ -26,6 +26,7 @@ corlith-kernel.workspace = true
 corlith-mail.workspace = true
 corlith-paths.workspace = true
 corlith-admin.workspace = true
+corlith-tools.workspace = true
 serde_json.workspace = true
 uuid.workspace = true
 chrono.workspace = true
@@ -38,6 +39,13 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 
 [dev-dependencies]
+async-trait.workspace = true
+schemars.workspace = true
+serde.workspace = true
+axum.workspace = true
+corlith-api.workspace = true
+serde_yaml_ng.workspace = true
+corlith-http = { workspace = true, features = ["testing"] }
 corlith-auth = { workspace = true, features = ["testing"] }
 corlith-ai = { workspace = true, features = ["testing"] }
 corlith-kernel = { workspace = true, features = ["testing"] }

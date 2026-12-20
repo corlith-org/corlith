@@ -16,8 +16,14 @@ use corlith_plugin::{Package, PackageKind};
 use corlith_theme::settings::ThemeSettings;
 
 use crate::{Environment, Io, ThemeCommand};
+use corlith_kernel::tools::OperatorKey;
 
-pub async fn run(command: ThemeCommand, env: &Environment, io: &mut Io<'_>) -> Result<()> {
+pub async fn run(
+    command: ThemeCommand,
+    env: &Environment,
+    io: &mut Io<'_>,
+    operator: &OperatorKey,
+) -> Result<()> {
     match command {
         ThemeCommand::Check { path } => check(&path, io),
         ThemeCommand::List => list(env.setup().await?.context(), io).await,
@@ -33,11 +39,18 @@ pub async fn run(command: ThemeCommand, env: &Environment, io: &mut Io<'_>) -> R
                     ));
                 }
             };
-            use_theme(setup.context(), id.as_ref(), io).await
+            use_theme(setup.context(), id.as_ref(), io, operator).await
         }
         ThemeCommand::Settings { id, file } => {
             let setup = env.setup().await?;
-            settings(setup.context(), &theme_id(&id)?, file.as_deref(), io).await
+            settings(
+                setup.context(),
+                &theme_id(&id)?,
+                file.as_deref(),
+                io,
+                operator,
+            )
+            .await
         }
     }
 }
@@ -104,8 +117,13 @@ pub async fn list(ctx: &AppContext, io: &mut Io<'_>) -> Result<()> {
 }
 
 /// `theme use <id>` / `theme use --built-in`: the site's theme (audited `theme.activate`).
-pub async fn use_theme(ctx: &AppContext, id: Option<&Identifier>, io: &mut Io<'_>) -> Result<()> {
-    changes::use_theme(ctx, &Actor::operator(), id).await?;
+pub async fn use_theme(
+    ctx: &AppContext,
+    id: Option<&Identifier>,
+    io: &mut Io<'_>,
+    operator: &OperatorKey,
+) -> Result<()> {
+    changes::use_theme(ctx, &Actor::operator(operator), id).await?;
     io.line(match id {
         Some(id) => format!("The site now uses `{id}`."),
         None => "The site now uses the built-in look.".to_owned(),
@@ -119,6 +137,7 @@ pub async fn settings(
     id: &Identifier,
     file: Option<&Path>,
     io: &mut Io<'_>,
+    operator: &OperatorKey,
 ) -> Result<()> {
     let settings = match file {
         Some(file) => {
@@ -126,7 +145,7 @@ pub async fn settings(
                 .map_err(|error| Error::invalid("file", format!("{}: {error}", file.display())))?;
             let settings: ThemeSettings = serde_json::from_str(&text)
                 .map_err(|error| Error::invalid("file", format!("not theme settings: {error}")))?;
-            changes::save_settings(ctx, &Actor::operator(), id, settings).await?
+            changes::save_settings(ctx, &Actor::operator(operator), id, settings).await?
         }
         None => ctx.themes.settings(id).await?,
     };

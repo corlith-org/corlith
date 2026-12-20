@@ -66,7 +66,7 @@ async fn enable_plugin(ctx: &AppContext, id: &str, capabilities: &[&str]) {
         .expect("archive");
     corlith_kernel::governance::plugins::install(
         ctx,
-        &corlith_kernel::governance::Actor::operator(),
+        &corlith_kernel::governance::Actor::testing_operator(),
         &package,
     )
     .await
@@ -78,7 +78,7 @@ async fn enable_plugin(ctx: &AppContext, id: &str, capabilities: &[&str]) {
         .collect();
     corlith_kernel::governance::plugins::enable(
         ctx,
-        &corlith_kernel::governance::Actor::operator(),
+        &corlith_kernel::governance::Actor::testing_operator(),
         None,
         &name(id),
         granted,
@@ -99,7 +99,7 @@ async fn l3_a_plugin_delete_cascades_only_into_types_it_may_write(db: Db) {
     let ctx = app.context();
     ctx.entity_access
         .create_subtype(
-            &corlith_kernel::governance::Actor::system(),
+            &corlith_kernel::governance::Actor::testing_system(),
             Subtype::new(name("note"), name("memo"), "Memo").with_field(
                 FieldDefinition::new(name("about"), "About", name("entity_reference"))
                     .settings(json!({ "target_type": "content", "on_delete": "cascade" })),
@@ -187,7 +187,7 @@ async fn f9_the_database_refuses_to_change_or_delete_audit_records(db: Db) {
     let ctx = app.context();
     governance::create_role(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         corlith_auth::NewRole {
             name: "editor".into(),
             label: "Editor".into(),

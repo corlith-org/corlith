@@ -31,6 +31,8 @@ pub const PURPOSE: &str = "image_rendition";
 /// How often a renderer that found its rendition held by another instance (or claimed by the
 /// removal job) looks again for that instance's result (thirty-fifth review AB1).
 const BUSY_POLL: Duration = Duration::from_millis(100);
+/// The longest pause between two looks while it waits.
+const BUSY_POLL_MOST: Duration = Duration::from_secs(2);
 
 /// The answer while another request or instance is still generating a derivative.
 fn still_generating() -> Error {
@@ -254,19 +256,28 @@ impl Derivatives {
         // Held before anything is written, and not written at all once the file is gone
         // (thirty-third review Z2; thirty-fourth review AA2): a rendition racing its file's
         // deletion leaves no bytes behind, even if this process stops half way.
-        let hold = Hold::new(file.id, &file.backend, &key);
+        let hold = Hold::rendition(file.id, &file.backend, &key);
         // Another instance writing the same rendition, or the removal job deleting an earlier
         // copy, holds the object (thirty-fifth review AB1): wait for its result, or for the
         // object to be free, within the rendition wait.
+        // While it waits it polls with plain reads, backing off, and takes the hold (a write
+        // transaction that locks the file's row) only once the object looks free (thirty-sixth
+        // review AC4).
         let deadline = tokio::time::Instant::now() + self.wait;
-        while files.hold_write(&hold).await? == Take::Busy {
+        let (mut pause, mut free) = (BUSY_POLL, true);
+        loop {
+            if free && files.hold_write(&hold).await? == Take::Taken {
+                break;
+            }
             if let Some(existing) = self.existing(file, rendition, digest).await? {
                 return Ok(existing);
             }
             if tokio::time::Instant::now() >= deadline {
                 return Err(still_generating());
             }
-            tokio::time::sleep(BUSY_POLL).await;
+            tokio::time::sleep(pause).await;
+            pause = (pause * 2).min(BUSY_POLL_MOST);
+            free = files.looks_free(&hold).await?;
         }
         let written = files
             .held(&hold, async {

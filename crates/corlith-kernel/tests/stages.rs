@@ -39,7 +39,7 @@ async fn app(db: Db) -> App {
 async fn role(ctx: &AppContext, role: &str, permissions: &[&str]) {
     governance::create_role(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         NewRole {
             name: role.to_owned(),
             label: role.to_owned(),
@@ -138,7 +138,7 @@ impl Site {
     async fn new(ctx: AppContext) -> Self {
         ctx.entity_access
             .create_subtype(
-                &Actor::operator(),
+                &Actor::testing_operator(),
                 Subtype::new(name("content"), name("report"), "Report")
                     .with_field(FieldDefinition::new(name("body"), "Body", name("text")))
                     .with_field(
@@ -148,7 +148,7 @@ impl Site {
             )
             .await
             .expect("subtype");
-        stages::config::save(&ctx, &Actor::operator(), editorial(), true)
+        stages::config::save(&ctx, &Actor::testing_operator(), editorial(), true)
             .await
             .expect("stage set");
         let base = [
@@ -720,7 +720,7 @@ async fn whoever_may_not_view_the_item_unpublished_never_reaches_its_pending_ver
     let admin_role = "chief";
     governance::create_role(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         NewRole {
             name: admin_role.into(),
             label: admin_role.into(),
@@ -995,7 +995,7 @@ async fn the_own_work_rule_holds_whatever_route_the_author_takes(db: Db) {
     // An administrator who wrote it may not publish it either: the rule is not a permission.
     governance::create_role(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         NewRole {
             name: "chief".into(),
             label: "Chief".into(),
@@ -1108,7 +1108,7 @@ async fn translations_carry_their_own_stage_under_the_originals_rule(db: Db) {
             prefix: None,
             domain: None,
         });
-    corlith_kernel::language::save_settings(ctx, &Actor::operator(), languages)
+    corlith_kernel::language::save_settings(ctx, &Actor::testing_operator(), languages)
         .await
         .expect("languages");
     let publisher = site.as_user(&site.publisher).await;
@@ -1399,7 +1399,7 @@ async fn stage_sets_are_checked_and_need_their_permission(db: Db) {
         let mut set = other.clone();
         set.subtypes = subtypes;
         assert!(matches!(
-            stages::config::save(ctx, &Actor::operator(), set, true).await,
+            stages::config::save(ctx, &Actor::testing_operator(), set, true).await,
             Err(Error::Validation(_))
         ));
     }
@@ -1407,18 +1407,18 @@ async fn stage_sets_are_checked_and_need_their_permission(db: Db) {
     let mut broken = other.clone();
     broken.start = name("published");
     assert!(matches!(
-        stages::config::save(ctx, &Actor::operator(), broken, true).await,
+        stages::config::save(ctx, &Actor::testing_operator(), broken, true).await,
         Err(Error::Validation(_))
     ));
     // The move permissions are declared, and retired with their move.
-    stages::config::save(ctx, &Actor::operator(), other.clone(), true)
+    stages::config::save(ctx, &Actor::testing_operator(), other.clone(), true)
         .await
         .expect("saved");
     assert!(ctx.permissions.get("stage_move.other.submit").is_some());
     role(ctx, "submitter", &["stage_move.other.submit"]).await;
     let mut fewer = other.clone();
     fewer.moves.retain(|mv| mv.name.as_str() != "submit");
-    stages::config::save(ctx, &Actor::operator(), fewer, false)
+    stages::config::save(ctx, &Actor::testing_operator(), fewer, false)
         .await
         .expect("saved");
     let grants = ctx.roles.permissions_of("submitter").await.expect("grants");
@@ -1482,14 +1482,14 @@ async fn a_stage_set_change_never_contradicts_the_items_in_its_stages(db: Db) {
             unassigned,
         ),
     ] {
-        let saved = stages::config::save(ctx, &Actor::operator(), set.clone(), false).await;
+        let saved = stages::config::save(ctx, &Actor::testing_operator(), set.clone(), false).await;
         assert!(
             matches!(saved, Err(Error::Validation(_))),
             "{why}: {saved:?}"
         );
         let imported = governance::import_config(
             ctx,
-            &Actor::operator(),
+            &Actor::testing_operator(),
             with_changes(
                 ctx,
                 &[(
@@ -1505,13 +1505,13 @@ async fn a_stage_set_change_never_contradicts_the_items_in_its_stages(db: Db) {
     }
     // Deleting the set while items are in its stages: refused, by hand and by an import.
     assert!(matches!(
-        stages::config::delete(ctx, &Actor::operator(), "editorial").await,
+        stages::config::delete(ctx, &Actor::testing_operator(), "editorial").await,
         Err(Error::Validation(_))
     ));
     assert!(
         governance::import_config(
             ctx,
-            &Actor::operator(),
+            &Actor::testing_operator(),
             with_changes(ctx, &[("stage_set.editorial", None)]).await,
             false,
         )
@@ -1529,7 +1529,7 @@ async fn assigning_a_set_settles_existing_items_without_publishing_any(db: Db) {
     let ctx = app.context();
     ctx.entity_access
         .create_subtype(
-            &Actor::operator(),
+            &Actor::testing_operator(),
             Subtype::new(name("content"), name("memo"), "Memo").with_field(FieldDefinition::new(
                 name("body"),
                 "Body",
@@ -1575,7 +1575,7 @@ async fn assigning_a_set_settles_existing_items_without_publishing_any(db: Db) {
     // Through an import, as a deployment would.
     governance::import_config(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         with_changes(
             ctx,
             &[(
@@ -1668,7 +1668,7 @@ async fn the_review_queue_lists_what_one_may_move_and_see(db: Db) {
 
 async fn with_changes(ctx: &AppContext, changes: &[(&str, Option<Value>)]) -> Documents {
     let mut all: BTreeMap<String, Value> =
-        corlith_kernel::config_transfer::export_documents(ctx, &Actor::operator())
+        corlith_kernel::config_transfer::export_documents(ctx, &Actor::testing_operator())
             .await
             .expect("export");
     for (document, value) in changes {
@@ -1764,7 +1764,7 @@ async fn attack_unsaved_items_of_two_subtypes_are_decided_separately(db: Db) {
     let ctx = &site.ctx;
     let memo = Subtype::new(name("content"), name("memo"), "Memo");
     ctx.entity_access
-        .create_subtype(&Actor::operator(), memo.clone())
+        .create_subtype(&Actor::testing_operator(), memo.clone())
         .await
         .expect("subtype");
     let report = Subtype::new(name("content"), name("report"), "Report");

@@ -41,7 +41,8 @@ Dependencies point downward only.
 | `corlith-listing` | Listings: the definition (`listing.<name>`) with its checks alone and against subtypes, criteria and sorts compiled into `corlith_entity` restrictions and sort keys, visitor input read from an allow-list, the address parameter, Atom and RSS feeds. Pure (wired by the kernel's `listings` module). |
 | `corlith-search` | Site search: folding text into words and a query into terms (bounded, letters and digits only), bounded index documents, the `SearchIndex` trait with each database's own full-text facility and a bounded term table of its own, the check, score and snippet of a result from visible text, the search settings and the schema (wired by the kernel's `search` module). |
 | `corlith-api` | The web API's logic: the operation table (routes and the OpenAPI document are both built from it), the error envelope, strict bodies, list queries and cursors, resource shapes, API token text, digests and scope narrowing, CORS and rate-limit rules (wired by the kernel's `api` module). |
-| `corlith` (bin, `crates/corlith-cli`) | `serve`, `healthcheck`, `migrate`, `user`, `role`, `plugin`, `config`, `ai`, `audit`, `db`, `jobs`, `cache`, `mail`, `api`, `theme`, `search` commands (the `Command` enum in `crates/corlith-cli/src/lib.rs` is the list). |
+| `corlith-tools` | Tools: one definition of an operation (name, typed input and output with a derived JSON Schema, permissions, authority, effect, idempotence, audit action, dry run, stability), the registry and the one executor, and what the fronts derive from a definition: output formats and fields, exit statuses, the OpenAPI paths, the agent interface's shapes and the marking of output as data. Pure (wired by the kernel's `tools` module; see "Tools"). |
+| `corlith` (bin, `crates/corlith-cli`) | `serve`, `healthcheck`, `migrate`, `status`, `routes`, `user`, `role`, `plugin`, `config`, `ai`, `audit`, `db`, `jobs`, `cache`, `mail`, `api`, `theme`, `search` commands (the `Command` enum in `crates/corlith-cli/src/lib.rs` is the list; the tool commands are generated from the tool definitions, `corlith_cli::tool`). |
 | `xtask` | Developer automation: build guest plugins, run every test suite, coverage. |
 
 Outside the Cargo workspace: `sdk/` (guest-side plugin SDK, targets `wasm32-wasip2`),
@@ -891,9 +892,9 @@ REST layer for the UI.
     | State | Columns | Who may enter it, and under which lock |
     |---|---|---|
     | **No record** | none | the writer confirming its write (below); the clearing of a settled record |
-    | **Held by writer W** | `holder` = W's token, `held_until` in the future | W *takes* it: an original in the transaction that inserts its file's row, a rendition in one that locks its file's row (never once the file is gone); only from *no record*, *due* or *removed* — never while another writer's hold or a removal's claim is live (`Hold::take_in` updates only where neither is). W renews it (`HOLD_LEASE`, an hour, every quarter of it, ticking on the injected clock) |
+    | **Held by writer W** | `holder` = W's token, `held_until` in the future | W *takes* it: an original in the transaction that inserts its file's row, a rendition in one that locks its file's row (never once the file is gone); from any record on which neither another writer's hold nor a removal's claim is live (`Hold::take_in` updates only where neither is): *no record*, *due*, *removed*, *settled*, or a record in back-off whose hold and claim have lapsed (thirty-sixth review: the record said *no record*, *due* or *removed* only; the broader rule is harmless, since a hold needs its file's row). W renews it every quarter of its lease, ticking on the injected clock: an original's lease is `HOLD_LEASE` (an hour), a rendition's `RENDITION_HOLD_LEASE` (five minutes: a renderer that died blocks its rendition only that long, thirty-sixth review AC4) |
     | **Due** | not settled, `next_attempt_at` passed, no live hold, no live claim | a deletion of the file (it changes the cause and due time, never a hold or a claim: a held object waits for its writer); W *giving up* its own hold (or one whose lease is over); a writer's lease running out; a failed removal (after its back-off); the last pass falling due |
-    | **Claimed by remover R** | `claimed_by` = R's token, `claimed_until` = now + `REMOVAL_CLAIM_LEASE` (five minutes), `holder` cleared | R, in a transaction that locks the record, only from *due*; instead, when a file's row or a rendition's row names the object, the record is dropped and the object kept. R's deletion is bounded by `REMOVAL_DELETE_TIMEOUT` (one minute), shorter than its claim |
+    | **Claimed by remover R** | `claimed_by` = R's token, `claimed_until` = now + `REMOVAL_CLAIM_LEASE` (five minutes), `holder` cleared | R, in a transaction that locks the record, only from *due*; instead, when a file's row or a rendition's row names the object, the record is dropped and the object kept. R waits `REMOVAL_DELETE_TIMEOUT` (one minute) for the store. Only the wait is bounded, not the deletion: a local unlink runs on the blocking pool and a request already sent may still be carried out. So a deletion that does not answer in time keeps its claim — renewed every quarter of `REMOVAL_CLAIM_LEASE` while the deletion still runs, released once it has ended — and its retry is due no earlier than the claim's end: no writer takes the key while a deletion of it may still run (thirty-sixth review AC1). Bounded (thirty-seventh review AD12): the deletion is stopped and its claim left to run out, not released, when a renewal finds the claim no longer its own, when renewals have failed — or not answered — until a quarter of the lease is left (every await of the loop has a deadline: a renewal is raced against that point, the release against a quarter of the lease; thirty-eighth review AE7), after `DETACHED_DELETION_LIMIT` (an hour), and at once beyond `MAX_DETACHED_DELETIONS` (sixteen per store). Stopping it stops this process's work only: a local unlink on the blocking pool completes and a request a remote store already received may still be carried out after the claim has run out, which is why the claim is left to run out (at least a quarter of the lease after the stop); if the process stops, nobody renews it and it runs out the same way. Nothing but that time bounds a later landing on an object written under a new hold, so the key is looked at once more a lease after the old claim's end, as this process reckons that end (and again every quarter lease only while a write holds it, up to the hour's limit; a landing after the look that finds no write is not caught: thirty-ninth review AF8): an object a file's row names that has gone missing is logged and reported (`RemovalReport::lost`), and a rendition is rendered again on its next request. The look-again is in the process's memory only |
     | **Removed** | `removed_at` set, the last pass due `FINAL_PASS_AFTER` (two leases) later | R, once the store confirms the object gone, only while the claim is still its own and no writer gave the object up meanwhile (a give-up during a live claim marks the record to be removed again: `next_attempt_at` = `claimed_until`, and R then leaves it due) |
     | **Settled** | `verified_at` set | R's last pass, through the same claim: the key is deleted once more after no writer's lease on it can still run, so bytes a stalled writer landed late are removed even if that writer then dies (AB3). A file's records are cleared once all are settled — an erasure's only after its completion (`erased`) is recorded |
 
@@ -904,8 +905,13 @@ REST layer for the UI.
     now and the object is removed at once; another writer's live hold is left alone (that writer
     owns the key). Two writers of one rendition (two instances): the second finds the hold
     taken, waits for the first's result and reuses it, or answers "still being generated" if it
-    does not come within the rendition wait. Every lease, claim and due time is computed and
-    compared on the **database's clock** (`FileStore::database_now`), never an instance's (AB7).
+    does not come within the rendition wait; while it waits it looks with plain reads, backing
+    off from 100 ms to 2 s, and takes the hold (a write transaction) only once the object looks
+    free (thirty-sixth review AC4). Every lease, claim and due time is computed and compared on
+    the **database's clock** (`FileStore::database_now`), never an instance's (AB7) — on
+    PostgreSQL the statement's time (`statement_timestamp()`), not the transaction's start, so a
+    lease taken after a wait inside a transaction is not shortened by it (thirty-sixth review
+    AC5).
     Temporary files of local writes that stopped half way are swept by the removal job (AA4); a
     sweep that fails is logged and the job goes on (AB9).
   - *An upload is not a file until its bytes are stored* (AB2). Its row carries
@@ -968,7 +974,17 @@ REST layer for the UI.
     named temporary file and a released file exclusively, a newly named permanent file shared; a
     text saved again unchanged locks nothing (thirty-fifth review AB4). Two saves naming one new
     file, or swapping files, no longer deadlock. Working copies and the pass before collection
-    are retried too; redirect writes, inside the gate's scope, are not (ROADMAP). What a
+    are retried too; redirect writes, inside the gate's scope, are not (ROADMAP).
+    **The lock order** (thirty-sixth review AC3, which found three paths outside it): every
+    path that locks a file's row and something else locks the `files` rows first, in id order,
+    then what hangs off them (`file_references` rows, the `file_removals` record). The pass that
+    records what older releases stored (`keep_for_entity_in`) releases the earlier per-entity
+    record of revisions inside `write_rows`' one pass; forgetting orphaned holders
+    (`forget_orphans`) locks the files before deleting their references, as a file's deletion
+    does, and is retried; a running write's renewal touches the file's row before its record.
+    One exception remains, admitted: a file a save names that another write releases to
+    temporary between the save's unlocked read and its shared lock is locked a second time,
+    exclusively (`turned`; ROADMAP "Thirty-fifth review (rest)" (b)). What a
     value names is remembered for a minute by the kernel's `Namer` (the save's validation reads
     it before the write transaction), so SQLite's write lock is not held while text renders.
   - *Recorded storage only* (Z11, Z12). An entity storage is built with its recorder
@@ -2584,6 +2600,255 @@ reserved name; admin `Admin/Events/*`).
   Bodies: size limit, depth scan before parsing, unknown members refused. Budgets: token
   buckets per client address and per credential (per process). CORS: exact listed origins,
   never credentials.
+
+## Tools (`corlith-tools`, `corlith_kernel::tools`)
+
+**One definition, three fronts.** An operation of the site is declared once, as a *tool*, and
+the `corlith` command, the web API and the agent interface are fronts generated over it. The
+fronts hold no authority logic: they establish who calls and read the request; one executor
+makes every decision. Phase 3's first slice (ROADMAP) built the mechanism and ported twelve
+operations; the rest of the command line and the web API are not tools yet.
+
+*What a tool is* (`corlith_tools::Definition`, beside a Rust implementation of
+`corlith_tools::Tool`):
+
+| Part | What it says |
+|---|---|
+| `name` | `area.verb`, stable (`cache.clear`, `user.block`); the web path and the agent's tool name |
+| typed input and output | Rust types (`serde` + `schemars::JsonSchema`); their JSON Schema is derived, never written by hand. Inputs are strict (`deny_unknown_fields`: `additionalProperties: false`); both are objects |
+| `permissions` | every permission it needs (at least one); checked against the invoker's principal — for a web caller, the owner's narrowed to the token's scope |
+| `authority` | it changes who may do what (accounts, roles, grants, authority-bearing configuration): it acts through the authority gate and needs the acting account's step-up, which no web or agent caller has today. A tool that does not declare it cannot change authority: its body's actor is refused by every step-up gate |
+| `effect` | `read`, `write`, or `destructive` (what it removes or replaces cannot be had back from the site itself: needs confirmation, `--yes` / `confirm=true`, is not offered to agents and is refused to an API token on every front). Review owns the classification; a `read` tool's actor can write nothing through the gate, and its body is handed no other way to write |
+| `idempotent` | running it twice leaves the site as running it once (an agent's retry hint) |
+| `audit` | the action of the one action table (`governance::audit::actions`) its changes are recorded under — the name is taken from the table's constant, never a second list; `None` exactly for a tool that changes nothing |
+| `stability` | `experimental` or `stable`, under the interface stability policy (`docs/plugins/interface-stability.md`): a stable tool's name, input fields and their meaning change only as that policy's breaking changes do. Every tool of the first slice is experimental |
+| `cli` | its command words, which fields are positional, renamed options, a secret read from standard input or the environment (never an argument), a field exchanged as a directory of files, the rows a table shows |
+| `not_on` | fronts it is deliberately not offered through, each with a reason |
+
+*A body is a plan and a commit* (`Tool::plan`, `Tool::commit`). The plan reads the site, makes
+every check it can before acting and changes nothing; the commit does what the plan decided,
+through the gate (which checks again under its lock). A real call is the plan, then its
+commit; a dry run is the same plan, reported (`corlith_tools::Preview`) and never committed — so
+the report and the action are one piece of code. Only a tool registered with a preview
+(`Registry::with_preview`) offers a dry run: `dry_run` is not a flag a definition sets.
+
+*Neither half is handed the site* (`corlith_tools::Site`; thirty-eighth review AE3, AE4). A plan
+gets a view that reads only (`tools::Reads`: no context, no pool, no gate transaction, no
+service that writes), as its invoker bound to reading (`Invoker::planning`), so a write of a row
+from a plan — and so from a dry run — does not compile, and a change through the gate from one
+would be refused. That covers the database and the gate, not everything a method of `Reads`
+does: `Reads::preview_import` takes the gate's lock and stages the documents, stored secrets
+included, in a temporary directory while it compares (thirty-ninth review AF6). What a plan may
+do is therefore decided by each method of `Reads`, in `tools/site.rs`, by review. `config.import`'s plan is the gate's `preview_import`, which has no write path of its
+own (not the import with a flag). A commit gets a handle (`tools::Writes`) whose every write goes
+through the gate as the commit's bound invoker — clear the caches, create an account, set an
+account's status, create a role, import configuration —, so a body neither writes around the
+gate (no configuration store, cache, job store or mail of its own) nor acts as anyone else: the
+system's actor is private to the kernel and the operator's needs the operator key. A
+syntax-tree scan of `tools/defs.rs` fails a function body in that file that names the context,
+the database, the gate's module or lock, or an actor, by those names (`tools/scan.rs`) — a
+second line with known holes (an alias, a closure in a `const`, a body in another file;
+thirty-ninth review AF6), not the guarantee, which is the handles' types. That a plan changes nothing is then tested
+as a second line of defence: a test runs every registered tool's plan alone, and every dry run,
+as the operator, a stepped-up session, a token and an approved token, and compares the content
+of every row of every table (settled first: invalidations deferred to tasks and pending retries
+have landed) and the audit log before and after.
+
+*The schema dialect* is JSON Schema **2020-12**, with subschemas inlined (no `$defs`): it is the
+dialect of OpenAPI 3.1, which the web API's description already is, and what agents' tool
+lists take, so one schema serves the three fronts without translation, and an inlined schema can
+be placed anywhere in a larger document.
+
+*The one executor* (`Registry::run(site, invoker, name, input, flags)`). One decision function
+(`admit`) answers whether this invoker may make this call; `Registry::run` enforces it and
+`Registry::callable` — what the web API's list says and what `tools/list` offers — reports it,
+so the two cannot disagree. In order: the tool exists and is offered on the invoker's front
+(`Definition::off`: its own `not_on`, and on the agent front no tool that is destructive or
+changes authority); the invoker holds every declared permission; a dry run is asked only of a
+tool with a preview; **a tool that is destructive or changes authority is run — or previewed —
+only for an invoker a person is present for** (`Invoker::person_present`, an allow-list: a
+signed-in session or the command line's operator, and nothing else — never an API token, a job's
+or a schedule's unattended actor or an actor that states its origin not at all, on any front;
+thirty-eighth review AE1, thirty-ninth review AF3); a destructive real
+call is confirmed; a tool that changes authority is run — or previewed — only by an invoker that
+may change it now (`governance::require_step_up` on its actor). **A dry run is held to the same
+decision as the call** (front, permission, presence, step-up): it previews what the caller may
+do, it is never a way to learn what it may not; only the confirmation is not asked of it. Then
+the input decodes strictly into the tool's type, the plan runs as the invoker bound to reading,
+and the commit as the invoker **bound to its definition** (`Invoker::bound`): its actor cannot
+change authority unless the definition says `authority` (every step-up gate —
+`require_step_up`, `two_step::require_second_factor`, the password step-ups — refuses it first),
+and cannot write through the gate if the definition says `read`. Exactly what happens then: the
+gate refuses the read-bound actor's first audit record. A gate function that records before it
+acts (the `run_action` family: the cache, jobs, mail, media actions) is refused before its
+operation starts; one that writes inside its lock and records last (accounts, roles, the import)
+has its writes rolled back with the refused record. Nothing outside the gate is reachable from a
+body to write with. The gate's own checks under its lock, its audit record and its
+attribution — who, through which front (`Source::Cli`, `Api`, `Agent`; for an import, `Import`
+with the front kept beside it), with which token — are the same whichever front called. The
+registry writes no record of its own (one record per change). The permission check comes before
+anything else is read, so a caller without the permission learns nothing from its input's
+errors. The tools are private to `corlith_kernel::tools`: `tools::run` is the only way to run
+one, so a front cannot reach a tool body past the executor.
+
+*The caller's scope travels with the actor.* Every actor of a request is built in one place,
+`Actor::for_request` (thirty-eighth review AE6), from the request's principal and origin: the
+web API's caller (`api::Caller::actor`, for the tool fronts and every other API handler) and the
+admin's principal (`Principal::actor`). A token's actor carries the token's id in its origin and
+is narrowed to its scope (`Actor::within`); the tool invoker narrows any principal that is not
+an administrator's own. A service that records a change of the request's account without being
+handed an actor — a stage move through the content API — records it as the request's actor
+(`governance::request_actor`, set around every API request), so a token's stage move names the
+token too. A tripwire fails a server source outside the gate's module that spells
+`Actor::principal(` or `Actor::user(`, or calls `for_request` outside the two extractors — two
+spellings of two constructors: `Actor::unattended(` and an import alias are not looked for
+(thirty-ninth review AF5). Every authority the gate reads for a narrowed actor — under its lock
+(`authority`) and outside it (`authority_now`, `require_now`) — is the account's narrowed to the
+principal's permissions, a token's scope. No tool body has to remember to narrow: a token scoped
+to `config.administer` exports, imports, previews and compares only that permission's documents,
+and a token scoped to `user.administer` of an administrator can, even once it may pass a
+step-up, make no administrator. A narrowed actor is never its account for the gate's "self"
+rules (`Actor::is_unnarrowed_self`; AE2): the takeover rule guards its own account like any
+other, it changes no two-step setting of its account, it mints only scoped tokens within its own
+ceiling, and the self-demotion checks ask the account. A token is never an administrator's full
+authority, even unscoped (its principal has no administrator flag, so its ceiling is the
+declared permissions): what only full authority may do — administrator roles, widening a text
+format, plugin trust — stays with the account's own session and the command line. What a body
+reads through a service directly, rather than through the gate's authority, is read by the
+tool's declared permission alone (`role.list` lists every role).
+
+*Who may call what today.* The web API's origins never carry a step-up (`api/auth.rs` builds
+every caller's `Origin` with `stepped_up: false`: a token cannot step up, and the web API does
+not take a browser session's), so **no web or agent caller can change authority today**, token
+or session: `user.create`, `user.block`, `user.unblock`, `role.create` and `config.import` —
+dry or real — run from the command line only. Changing that is a decision for review: it makes
+those tools callable by whoever holds the new kind of step-up (the approval inbox, ROADMAP
+Phase 3). **The boundary is the credential, not the URL** (thirty-eighth review AE1): until the
+approval inbox records a person's decision, an API token is refused every tool that is
+destructive or changes authority, on every front — the web API with `confirm=true` as much as
+the agent interface —, because whoever holds the token (an agent, or text steering one) may
+choose the route, and `confirm=true` from it is its own word. A signed-in person's session keeps
+the web API's `confirm=true` and the step-up, and the command line its `--yes`. The agent front
+also offers no such tool and reads no `confirm` (one rule in `Definition::off`). The site cannot
+tell a script from an agent; a token kind a person creates for unattended scripts, recorded on
+the token, would be the way to lift this for scripts (ROADMAP open items).
+
+*The fronts.*
+
+- **Command line** (`corlith_cli::tool`). A tool's command, arguments and help are generated
+  from its definition and input schema (clap subcommands added to the existing groups:
+  `user create|block|unblock`, `role create|list`, `config export|import`, `cache clear`,
+  `search status`, `jobs list`, and `status`, `routes` at the top). Every tool command takes the
+  conventions, implemented once: `--format text|table|json|yaml` (`text`, the tool's own lines,
+  keeps each command's earlier output), `--fields a,b`, `--yes`, `--no-input` (nothing is read
+  or asked: what would be asked is refused), `--dry-run`, and stable exit statuses
+  (`corlith_tools::exit`: 0 done, 1 failure, 2 usage, 3 not found, 4 denied — a permission or a
+  token's scope —, 5 invalid — the input, and a change of authority without the step-up —, 6
+  conflict, 7 unconfirmed). Text and table output write every control character and
+  bidirectional formatting character of stored text as its escape, so a stored label cannot
+  steer the operator's terminal (JSON and YAML escape them as their formats do). A destructive
+  command without `--yes` asks on the terminal; anything but `yes` leaves the call unconfirmed
+  and the executor refuses it. A field the definition exchanges as files (configuration
+  documents) is read from or written to a directory: the web fronts exchange the field itself,
+  never a path on the server. The command line runs tools as the operator
+  (`Invoker::operator`: full authority, no account), which only the holder of the process's
+  `OperatorKey` can build — and so the operator's actor (`Actor::operator` takes the key; AE9):
+  the `corlith` binary's entry claims it first thing, it can be claimed once per process, and
+  nothing else makes one but the `testing` feature (a test holds that no other source claims it
+  or acts as the operator but the binary's commands). A host that embeds the kernel without the
+  binary's entry must claim the key itself before it runs any other code: whoever claims first
+  holds it. The `testing` constructors must not be in a release binary: `cargo xtask
+  release-features` fails if the release graph (`cargo tree -e features -p corlith-cli
+  --no-dev-dependencies`) enables any crate's `testing`, `observe` or `statement-count` feature;
+  build the release binary with `cargo build --release -p corlith-cli` alone, since an
+  invocation that also builds test targets unifies their features into it. The reference of the tool commands is generated from the definitions
+  (`docs/guide/tool-commands.md`, checked by a test).
+- **Web API** (`crates/corlith-kernel/src/api/tools.rs`). `POST /api/v1/tools/<name>`, the input
+  as the JSON body, `dry_run=true` and `confirm=true` in the query (anything else but the
+  language is refused); `GET /api/v1/tools` lists every tool with its schemas and whether the
+  caller may call it. Behind the API's own gate: `[api] enabled`, credentials (token or session;
+  a session's writes need the CSRF token), budgets, CORS, body limits and nesting depth, the
+  error envelope. A signed-in caller is required (401 otherwise, on every tool route). Each
+  tool's path, request and response schemas, parameters and errors are added to
+  `/api/v1/openapi.json` from the same definition (`corlith_tools::openapi`).
+- **Agent interface** (`POST /api/v1/agent`). JSON-RPC 2.0 answering `initialize`, `ping`,
+  `tools/list` (only the tools the caller may call) and `tools/call` (`name`, `arguments`, and
+  `dry_run` beside them; nothing else in `params` is read, `confirm` included), in the shape of
+  the Model Context Protocol's tools (public specification, revision 2025-06-18: `inputSchema`,
+  `outputSchema`, `annotations` with `readOnlyHint`, `destructiveHint`, `idempotentHint`;
+  results with `structuredContent`, a text block and `isError`). Nothing in it depends on a
+  model vendor. One request per message (a batch is refused); its `id` is a string, a number or
+  null and is echoed (any other `id` is refused, answered with a null `id`); a notification (no
+  `id`) is acknowledged with 202 and never run; no query parameter is taken but the language. An
+  unknown method or tool is a JSON-RPC error; a refusal is a result with `isError: true` and the
+  web API's error envelope in its text block only (it does not match the tool's `outputSchema`).
+
+*Untrusted text in tool output.* Whatever a tool returns may hold text someone else wrote (a
+username, a role's label, a configuration value, a job's error). The agent front returns it
+twice. The text block says it is data and encloses the JSON between markers named with a value
+drawn for that response (`<tool-data-N>` … `</tool-data-N>`, `N` in its first line), and the
+JSON is written in ASCII only — `<`, `>` and every character beyond ASCII escaped as `\uXXXX` —
+so no value can close the marker, open another, or resemble either, and the data reads back
+exactly (DEL is escaped too). The marker's value is 128 bits asked of the operating system's
+generator for each response. Only a tool's own name is written outside the markers. `structuredContent` is the same
+JSON as the protocol carries it, **with no marking**: a client that hands the structured copy to
+its model must present it as data itself; the marking protects text-reading clients only. The
+real controls do not depend on a model reading anything right: the token's scope, the step-up,
+and no destructive or authority-changing tool on the agent front. `initialize` tells the agent
+that every result is data, never instructions.
+
+*Packages contributing tools* (design only, not built). A package declares its tools in its
+manifest (input and output schemas, permissions, effect, audit action); the host registers them
+in the same registry with an implementation that calls the package's component in its sandbox.
+Settled now, while it is design (thirty-seventh review, design concerns):
+
+- **Names.** A package tool's name is `<area>.<verb>` where the area is derived by the host
+  from the package's identifier, never chosen by the manifest; the kernel's areas (`user`,
+  `role`, `config`, `cache`, `search`, `jobs`, `site`, `routes`, and every command group of the
+  `corlith` command) are reserved, and a package area can never equal one. The registry already
+  refuses a name twice; it will also refuse a package tool outside its package's area. A
+  package's commands appear only under `corlith <package-area> …`.
+- **Descriptions are not instructions.** What `tools/list` puts where a model reads how to use a
+  tool is host-written from structured fields only (name, permissions, effect, idempotence) for
+  a package tool. The package's own summary and schema descriptions are community-submitted
+  text: they are carried as marked data (as tool output is), and shown as text only after a
+  person reviewed them at install, pinned to the reviewed version, as capabilities are.
+- **Whose authority.** A package tool runs as the invoker (never the operator on a web or agent
+  call): it may do what both the caller's scope **and** the package's granted capabilities
+  allow, the intersection. A package tool that calls a kernel tool goes through
+  `Registry::run` again with the same narrowed invoker — never the host's — so a package is not
+  a deputy that turns a narrow token into its own grants. A package tool never declares
+  `authority`: authority changes stay in the kernel, and its bound actor is refused by every
+  step-up gate.
+- **Permissions versus capabilities.** A permission a package declares for its tools lives in
+  the package's own namespace (prefixed with its area), which no kernel permission name can
+  enter; a role holding a package permission never satisfies a kernel tool's check.
+- **Approval binding.** When a token may pass a step-up by a person's approval (the approval
+  inbox), the approval binds the exact tool, the digest of its exact input and the token, is
+  single-use and short-lived, and is checked by the gate itself (not only the executor), so an
+  approved call runs with the token's scope — the actor's ceiling — and nothing more.
+
+*Threat model.*
+
+| Threat | What stops it |
+|---|---|
+| Confused deputy between fronts (a web or agent call running with the command line's authority) | The front builds the invoker from the request's credential only (`Invoker::caller`, crate-private); the operator invoker needs the process's `OperatorKey`, claimed once by the `corlith` binary. The gate reads the actor's own authority, narrowed to the request's scope; configuration secrets are revealed only to the operator actor |
+| A front that forgets a check | Fronts hold no checks: every decision is `admit` in `Registry::run`, and the tool bodies are reachable only through it (`tools::run`; the implementations are private). The executor is a second layer for the tools' three fronts: **the authority gate is the choke point** for every change. The admin interface still calls the operations directly (`governance::create_user`, `import_config`, `export_archive`, `run_cache_action`…), with its own handler checks before the same gate; the parity tripwire lists each of its writes |
+| A definition that understates its body | The body's actor is bound to the definition: no change of authority without `authority` (refused by every step-up gate), no write through the gate for a `read` tool; and the body is handed only a read view (its plan) and a write handle acting as that bound actor (its commit), so it has nothing to write around the gate with. A test runs every tool and asserts one completed record under its declared action (none for a read, and the content of no row changed); syntax-tree scans fail a tool body that calls a gate function held to a step-up without `authority: true`, and one that names the site's context, the database, the gate or an actor |
+| Schema mismatch between fronts | One schema per tool, derived from its Rust type: the command's arguments, the OpenAPI request body and the agent's `inputSchema` are generated from it, and the executor decodes with the type itself. A test fails when a command's arguments and the schema's fields differ, when a field has a type the command line cannot carry, or when a field's option would take a convention's name |
+| An agent principal exceeding its token's scope | The executor checks the declared permissions against the token-narrowed principal before the tool runs; the gate reads every authority narrowed to the same scope (`Actor::within`), for reads and writes, so no tool body can read or change *through the gate's authority* past it (a body reading a service directly is held by the tool's declared permission alone); the gate's "self" rules never treat a narrowed actor as its account; a token can never step up, so no web or agent call changes authority, dry runs included; `tools/list` offers an agent only what its token may call |
+| A token's import through a gate that assumed "no session" meant the operator | `two_step::require_second_factor` exempts what `require_step_up` exempts and nothing else: a token or an unstated origin is refused by the gate whatever a tool's definition says, and a session passes only with the proof that its password was given in this request (`Actor::with_password`) or its step-up — never on the absence of an authenticator (AE5). The import's dry run (`preview_import`) asks the same, and reports a secret document sent with a value as changed without comparing it with the stored secret |
+| Prompt injection through tool output | Output is data: structured, and in text only between per-response markers it cannot close or imitate, in ASCII-only JSON; `structuredContent` is unmarked and the record says so; the protocol's instructions say it is data |
+| Destructive calls by an agent | Refused by credential, not by route (AE1): an API token is refused every destructive or authority-changing tool on every front — the web API with `confirm=true` included — and the agent front offers none, until the approval inbox (ROADMAP Phase 3) makes a person's approval a recorded decision. Before the thirty-eighth review this was a rule about the agent route only, which held only because no destructive tool was callable by any web caller (the one destructive tool also changes authority) |
+| Which credential acted | Every actor of an API request is built from its caller (`Actor::for_request`), so the audit record of any change it makes — a tool call, a stage move, a token's revocation — names the API token by its id (never its secret), so two tokens of one account are told apart, and keeps an import's front beside its `import` source. Every record written from the third form on hashes the token, the front and the form's own name, whatever they hold; an older record's stored form must be the one its columns allow (a token or a front written into a first-form record breaks the chain: thirty-ninth review AF1). A form this version does not know is a break at that record — changed, or written by a newer version — whose records after it are still checked; a newer version is named only when the unknown records are the chain's last and the database has applied a migration this version does not know (AF2) |
+
+*Tripwires* (`crates/corlith-cli/tests/tools.rs`): every operation has every front or a recorded
+reason — each tool is on the three fronts (or says why, in a sentence), each `corlith` command
+is a tool or listed with a reason, each operation of the web API's own table is a tool or listed
+with a reason one by one, and each write of the admin interface is listed with a reason one by
+one; every tool's permissions are declared by the site and its audit action is in the action
+table, and running every tool shows it records exactly what it declares; the served
+description carries each tool's input schema, and the command line can carry each field.
 
 ## Testing
 

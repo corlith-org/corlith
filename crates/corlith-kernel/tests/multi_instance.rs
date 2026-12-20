@@ -51,7 +51,7 @@ async fn instances_follow_each_others_plugin_changes(db: Db) {
 
     corlith_kernel::governance::plugins::install(
         a,
-        &corlith_kernel::governance::Actor::operator(),
+        &corlith_kernel::governance::Actor::testing_operator(),
         &hello(),
     )
     .await
@@ -83,7 +83,7 @@ async fn instances_follow_each_others_plugin_changes(db: Db) {
     let stale = b.plugins.manager();
     corlith_kernel::governance::plugins::disable(
         a,
-        &corlith_kernel::governance::Actor::operator(),
+        &corlith_kernel::governance::Actor::testing_operator(),
         None,
         &id,
         None,
@@ -104,7 +104,7 @@ async fn instances_follow_each_others_plugin_changes(db: Db) {
     enable(a, &id).await.expect("enabled");
     corlith_kernel::governance::plugins::disable(
         b,
-        &corlith_kernel::governance::Actor::operator(),
+        &corlith_kernel::governance::Actor::testing_operator(),
         None,
         &id,
         None,
@@ -118,7 +118,7 @@ async fn instances_follow_each_others_plugin_changes(db: Db) {
     );
 
     // Uninstalled elsewhere: gone here after the next check.
-    corlith_kernel::governance::plugins::uninstall(a, &Actor::operator(), None, &id, None)
+    corlith_kernel::governance::plugins::uninstall(a, &Actor::testing_operator(), None, &id, None)
         .await
         .expect("uninstalled");
     assert!(b.plugins.list().await.expect("list").is_empty());
@@ -132,7 +132,7 @@ async fn the_watcher_picks_up_changes_on_its_own(db: Db) {
     let cli = instance(db, dir.path(), None).await;
     corlith_kernel::governance::plugins::install(
         cli.context(),
-        &corlith_kernel::governance::Actor::operator(),
+        &corlith_kernel::governance::Actor::testing_operator(),
         &hello(),
     )
     .await
@@ -168,7 +168,7 @@ async fn enable(
     let digest = ctx.plugins.review(id).await?.consent_sha256;
     corlith_kernel::governance::plugins::enable(
         ctx,
-        &corlith_kernel::governance::Actor::operator(),
+        &corlith_kernel::governance::Actor::testing_operator(),
         None,
         id,
         requested(),

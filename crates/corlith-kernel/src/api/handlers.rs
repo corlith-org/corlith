@@ -53,7 +53,7 @@ use crate::access::{
 };
 use crate::context::AppContext;
 use crate::governance::api_tokens::{self, IDEMPOTENCY_TABLE};
-use crate::governance::{Actor, STRUCTURE_ADMINISTER, Source};
+use crate::governance::{STRUCTURE_ADMINISTER, Source};
 
 type Outcome = std::result::Result<Response, ApiError>;
 
@@ -207,6 +207,28 @@ async fn prepare(
         .map(|language| language.code.clone())
         .ok_or_else(|| ApiError::new(Code::Internal))?;
     super::language::normalise(&mut query, &language);
+    let bytes = read_body(&state, &parts, body, op.request.is_some()).await?;
+    let client = crate::client::request_client_ip(&state.ctx, &parts.extensions, &parts.headers);
+    Ok(Call {
+        state,
+        caller,
+        op,
+        params,
+        query,
+        headers: parts.headers,
+        body: bytes,
+        client,
+    })
+}
+
+/// The request's body: at most `max_body_bytes` (413), and, when the operation takes one
+/// (`takes_body`), `application/json` (415); an operation that takes none refuses one.
+pub(super) async fn read_body(
+    state: &ApiState,
+    parts: &Parts,
+    body: Body,
+    takes_body: bool,
+) -> std::result::Result<Bytes, ApiError> {
     let max = state.settings().max_body_bytes;
     let declared = parts
         .headers
@@ -219,7 +241,7 @@ async fn prepare(
     let bytes = axum::body::to_bytes(body, max)
         .await
         .map_err(|_| ApiError::new(Code::PayloadTooLarge))?;
-    if op.request.is_some() {
+    if takes_body {
         let is_json = parts
             .headers
             .get(CONTENT_TYPE)
@@ -235,17 +257,7 @@ async fn prepare(
             msg!("kernel-api-no-body"),
         ));
     }
-    let client = crate::client::request_client_ip(&state.ctx, &parts.extensions, &parts.headers);
-    Ok(Call {
-        state,
-        caller,
-        op,
-        params,
-        query,
-        headers: parts.headers,
-        body: bytes,
-        client,
-    })
+    Ok(bytes)
 }
 
 async fn run(call: Call) -> Outcome {
@@ -300,7 +312,13 @@ fn index(call: &Call) -> Outcome {
 
 fn openapi(call: &Call) -> Outcome {
     call.no_query()?;
-    let mut response = json(StatusCode::OK, &corlith_api::openapi::document());
+    let mut document = corlith_api::openapi::document();
+    // The tools, described from the same definitions and schemas their executor runs.
+    let tools = crate::tools::registry().map_err(framework_error)?;
+    if let Some(paths) = document["paths"].as_object_mut() {
+        paths.extend(corlith_tools::openapi::paths(&tools.described()));
+    }
+    let mut response = json(StatusCode::OK, &document);
     // The same for everyone: shared caches may keep it a while.
     response.headers_mut().insert(
         axum::http::header::CACHE_CONTROL,
@@ -377,10 +395,8 @@ async fn revoke_current_token(call: &Call) -> Outcome {
             msg!("kernel-api-revoke-needs-token"),
         ));
     };
-    let owner = call.principal().user_id().ok_or(Code::Unauthenticated)?;
-    let actor = Actor::user(owner)
-        .via(Source::Api)
-        .from_origin(call.caller.origin.clone());
+    call.principal().user_id().ok_or(Code::Unauthenticated)?;
+    let actor = call.caller.actor(Source::Api);
     api_tokens::revoke(call.ctx(), &actor, *id)
         .await
         .map_err(framework_error)?;

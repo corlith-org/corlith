@@ -19,7 +19,7 @@ async fn f8_claiming_the_mint_first_cannot_lock_the_gate_out(db: Db) {
     let ctx = app.context();
     governance::create_role(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         corlith_auth::NewRole {
             name: "editor".into(),
             label: "Editor".into(),

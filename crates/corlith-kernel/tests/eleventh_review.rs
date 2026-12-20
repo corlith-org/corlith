@@ -98,7 +98,7 @@ async fn app(db: Db) -> App {
 async fn role(ctx: &AppContext, name: &str, permissions: &[&str]) {
     governance::create_role(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         NewRole {
             name: name.to_owned(),
             label: name.to_owned(),
@@ -167,7 +167,7 @@ async fn upload(ctx: &AppContext, who: &Principal, visibility: Visibility) -> Fi
 
 async fn create_subtype(ctx: &AppContext, subtype: Subtype) {
     ctx.entity_access
-        .create_subtype(&Actor::operator(), subtype)
+        .create_subtype(&Actor::testing_operator(), subtype)
         .await
         .expect("subtype");
 }
@@ -424,7 +424,7 @@ async fn b1_a_before_save_or_normalize_alter_cannot_author_formatted_text(db: Db
 async fn token(ctx: &AppContext, owner: Uuid, scopes: Option<&[&str]>) -> String {
     api_tokens::create(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         NewToken {
             owner,
             name: "test".to_owned(),
@@ -863,9 +863,15 @@ async fn b14_a_token_scoped_without_media_does_not_see_its_owners_private_files(
 // -- B7, B8: tree saves ---------------------------------------------------------------------
 
 async fn topics(ctx: &AppContext) {
-    terms::create_set(ctx, &Actor::operator(), name("topics"), "Topics", "")
-        .await
-        .expect("term set");
+    terms::create_set(
+        ctx,
+        &Actor::testing_operator(),
+        name("topics"),
+        "Topics",
+        "",
+    )
+    .await
+    .expect("term set");
 }
 
 async fn term_as(
@@ -1064,9 +1070,10 @@ async fn b17_an_import_holds_the_documents_per_content_type_limit(db: Db) {
     let app = app(db).await;
     let ctx = app.context();
     albums_and_notes(ctx).await;
-    let exported = corlith_kernel::config_transfer::export_documents(ctx, &Actor::operator())
-        .await
-        .expect("export");
+    let exported =
+        corlith_kernel::config_transfer::export_documents(ctx, &Actor::testing_operator())
+            .await
+            .expect("export");
     let import = |cards: usize| {
         let mut all = exported.clone();
         for n in 0..cards {
@@ -1086,7 +1093,7 @@ async fn b17_an_import_holds_the_documents_per_content_type_limit(db: Db) {
         }
         let documents =
             corlith_kernel::config_transfer::Documents::from_dir(dir.path()).expect("documents");
-        async move { governance::import_config(ctx, &Actor::operator(), documents, false).await }
+        async move { governance::import_config(ctx, &Actor::testing_operator(), documents, false).await }
     };
     // `full` and `summary` always exist: room for the rest.
     let most = corlith_kernel::display::MAX_DOCUMENTS_PER_SUBTYPE - 2;

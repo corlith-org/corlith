@@ -59,7 +59,7 @@ async fn install_enabled(app: &App, package: &[u8], name: &str, granted: &[&str]
     let ctx = app.context();
     corlith_kernel::governance::plugins::install(
         ctx,
-        &corlith_kernel::governance::Actor::operator(),
+        &corlith_kernel::governance::Actor::testing_operator(),
         package,
     )
     .await
@@ -67,7 +67,7 @@ async fn install_enabled(app: &App, package: &[u8], name: &str, granted: &[&str]
     let review = ctx.plugins.review(&id(name)).await.expect("review");
     corlith_kernel::governance::plugins::enable(
         ctx,
-        &corlith_kernel::governance::Actor::operator(),
+        &corlith_kernel::governance::Actor::testing_operator(),
         None,
         &id(name),
         grant(granted),
@@ -114,14 +114,14 @@ async fn upgrade_both(db: Db, gate: Option<InstallGateSetting>) -> (App, bool, b
     let ctx = app.context();
     let ordinary = corlith_kernel::governance::plugins::install(
         ctx,
-        &corlith_kernel::governance::Actor::operator(),
+        &corlith_kernel::governance::Actor::testing_operator(),
         &hello("2.0.0", &key),
     )
     .await
     .expect("hello upgrade");
     let critical = corlith_kernel::governance::plugins::install(
         ctx,
-        &corlith_kernel::governance::Actor::operator(),
+        &corlith_kernel::governance::Actor::testing_operator(),
         &guard("2.0.0", &key),
     )
     .await
@@ -162,7 +162,7 @@ async fn by_default_security_critical_upgrades_wait_for_approval(db: Db) {
         .expect("staged");
     corlith_kernel::governance::plugins::approve(
         ctx,
-        &corlith_kernel::governance::Actor::operator(),
+        &corlith_kernel::governance::Actor::testing_operator(),
         None,
         &id("guard"),
         &candidate.version,

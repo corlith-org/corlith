@@ -8,8 +8,14 @@ use corlith_mail::{Email, Mailbox, SuppressionReason};
 use serde_json::json;
 
 use crate::{Environment, Io, MailCommand};
+use corlith_kernel::tools::OperatorKey;
 
-pub async fn run(command: MailCommand, env: &Environment, io: &mut Io<'_>) -> Result<()> {
+pub async fn run(
+    command: MailCommand,
+    env: &Environment,
+    io: &mut Io<'_>,
+    operator: &OperatorKey,
+) -> Result<()> {
     let setup = env.setup().await?;
     let ctx = setup.context();
     let mail = &ctx.mail;
@@ -28,7 +34,7 @@ pub async fn run(command: MailCommand, env: &Environment, io: &mut Io<'_>) -> Re
             // reported here and now.
             governance::run_mail_action(
                 ctx,
-                &Actor::operator(),
+                &Actor::operator(operator),
                 MAIL_TEST,
                 &address,
                 json!({ "transport": mail.transport_kind() }),
@@ -57,7 +63,7 @@ pub async fn run(command: MailCommand, env: &Environment, io: &mut Io<'_>) -> Re
             Mailbox::parse(&address)?;
             governance::run_mail_action(
                 ctx,
-                &Actor::operator(),
+                &Actor::operator(operator),
                 MAIL_SUPPRESS,
                 &address,
                 json!({ "reason": SuppressionReason::Manual.as_str() }),
@@ -71,7 +77,7 @@ pub async fn run(command: MailCommand, env: &Environment, io: &mut Io<'_>) -> Re
             Mailbox::parse(&address)?;
             let removed = governance::run_mail_action(
                 ctx,
-                &Actor::operator(),
+                &Actor::operator(operator),
                 MAIL_UNSUPPRESS,
                 &address,
                 json!({}),

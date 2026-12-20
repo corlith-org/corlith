@@ -75,7 +75,7 @@ async fn z5_two_notes_naming_one_new_file_saved_at_once_both_succeed(db: Db) {
     let ctx = app.context();
     ctx.entity_access
         .create_subtype(
-            &Actor::operator(),
+            &Actor::testing_operator(),
             Subtype::new(name("content"), name("note"), "Note").with_field(FieldDefinition::new(
                 name("cover"),
                 "Cover",
@@ -86,7 +86,7 @@ async fn z5_two_notes_naming_one_new_file_saved_at_once_both_succeed(db: Db) {
         .expect("subtype");
     governance::create_role(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         NewRole {
             name: "writer".to_owned(),
             label: "Writer".to_owned(),

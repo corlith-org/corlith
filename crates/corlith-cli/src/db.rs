@@ -14,16 +14,22 @@ use corlith_kernel::governance::{self, Actor, SiteKeyName};
 
 use crate::user::read_password;
 use crate::{DbCommand, Environment, Io, SiteKeyArg};
+use corlith_kernel::tools::OperatorKey;
 
-pub async fn run(command: DbCommand, env: &Environment, io: &mut Io<'_>) -> Result<()> {
+pub async fn run(
+    command: DbCommand,
+    env: &Environment,
+    io: &mut Io<'_>,
+    operator: &OperatorKey,
+) -> Result<()> {
     match command {
         DbCommand::CheckPaths => check_paths(env, io).await,
         DbCommand::RecordFileUses {
             as_this_version,
             yes,
-        } => record_file_uses(env, as_this_version, yes, io).await,
+        } => record_file_uses(env, as_this_version, yes, io, operator).await,
         DbCommand::CheckFileUses => check_file_uses(env, io).await,
-        DbCommand::SiteKeyReset { key, yes } => site_key_reset(env, key, yes, io).await,
+        DbCommand::SiteKeyReset { key, yes } => site_key_reset(env, key, yes, io, operator).await,
         DbCommand::Harden { role, password } => {
             // The schema first, as its owner (the role is granted what exists).
             drop(env.setup().await?);
@@ -67,6 +73,7 @@ async fn site_key_reset(
     key: SiteKeyArg,
     yes: bool,
     io: &mut Io<'_>,
+    operator: &OperatorKey,
 ) -> Result<()> {
     let which = match key {
         SiteKeyArg::TwoStep => SiteKeyName::TwoStep,
@@ -88,7 +95,8 @@ async fn site_key_reset(
         ));
     }
     let setup = env.setup().await?;
-    let affected = governance::reset_site_key(setup.context(), &Actor::operator(), which).await?;
+    let affected =
+        governance::reset_site_key(setup.context(), &Actor::operator(operator), which).await?;
     io.line(format!(
         "The {} key was replaced; {removed} was removed ({affected} affected).",
         which.as_str()
@@ -201,6 +209,7 @@ async fn record_file_uses(
     as_this_version: bool,
     yes: bool,
     io: &mut Io<'_>,
+    operator: &OperatorKey,
 ) -> Result<()> {
     if as_this_version && !yes {
         return Err(Error::invalid(
@@ -232,7 +241,8 @@ async fn record_file_uses(
     }
     if as_this_version {
         let lowered =
-            corlith_kernel::file_uses::mark_recorded_for_this_code(ctx, &Actor::operator()).await?;
+            corlith_kernel::file_uses::mark_recorded_for_this_code(ctx, &Actor::operator(operator))
+                .await?;
         if let Some(previous) = lowered {
             io.line(format!(
                 "The record was marked by newer code (version {previous}); it is now marked for \

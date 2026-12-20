@@ -1,0 +1,1171 @@
+//! The tools of this slice (ARCHITECTURE "Tools"): each a [`Definition`], typed input and
+//! output, a plan that reads and decides on a view that reads only ([`Reads`]), and a commit
+//! that acts through the authority gate as the invoker's actor (narrowed to the caller's scope
+//! and bound to the definition: [`Writes`]). No body here names the site's context, its
+//! database, the gate or any actor (a syntax-tree scan holds them to it: `scan.rs`). Their
+//! command-line spelling is in the definition; the command line keeps the words and output the
+//! commands had before they became tools.
+
+use std::collections::BTreeMap;
+
+use async_trait::async_trait;
+use corlith_auth::{NewRole, UserStatus};
+use corlith_core::{Error, Result};
+use corlith_tools::{CliShape, Definition, Effect, Files, Preview, Registry, Stability, Tool};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use uuid::Uuid;
+
+use super::{Invoker, Reads, Tools, Writes};
+use crate::config_transfer::Documents;
+use crate::context::AppContext;
+use crate::governance::actions;
+use crate::governance::{
+    CACHE_ADMINISTER, CACHE_CLEAR, JOBS_ADMINISTER, ROLE_ADMINISTER, USER_ADMINISTER, UserChange,
+};
+
+/// What every cache clear clears.
+const CACHE_SCOPE: &str = "every cache, on every instance";
+use crate::jobs::{JobFilter, JobState};
+
+/// Who administers configuration (declared by the administration module).
+const CONFIG_ADMINISTER: &str = "config.administer";
+/// The environment variable `user.create` reads a password from on the command line.
+pub const PASSWORD_ENV: &str = "CORLITH_PASSWORD";
+
+/// Every tool of the site.
+pub(super) fn registry() -> Result<Tools> {
+    Registry::new()
+        .with_preview(CacheClear)?
+        .with(UserCreate)?
+        .with(UserStatusTool(UserStatus::Blocked))?
+        .with(UserStatusTool(UserStatus::Active))?
+        .with(RoleList)?
+        .with(RoleCreate)?
+        .with(ConfigExport)?
+        .with_preview(ConfigImport)?
+        .with(SearchStatus)?
+        .with(JobsList)?
+        .with(SiteStatus)?
+        .with(RoutesList)
+}
+
+/// No input.
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Nothing {}
+
+// ---------------------------------------------------------------------------------------
+// cache.clear
+// ---------------------------------------------------------------------------------------
+
+const CACHE_CLEAR_TOOL: Definition = Definition {
+    name: "cache.clear",
+    summary: "Clear every cache, on every instance (the site is slower until it warms up again).",
+    permissions: &[CACHE_ADMINISTER],
+    authority: false,
+    effect: Effect::Write,
+    idempotent: true,
+    audit: Some(CACHE_CLEAR.name()),
+    stability: Stability::Experimental,
+    cli: CliShape::words(&["cache", "clear"]),
+    not_on: &[],
+};
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub(super) struct Cleared {
+    /// Whether the caches were cleared (false in a dry run).
+    cleared: bool,
+    /// What is (or would be) cleared.
+    scope: String,
+}
+
+struct CacheClear;
+
+#[async_trait]
+impl Tool<AppContext, Invoker> for CacheClear {
+    type Input = Nothing;
+    type Output = Cleared;
+    type Plan = ();
+
+    fn definition(&self) -> &'static Definition {
+        &CACHE_CLEAR_TOOL
+    }
+
+    /// What `run_cache_action` checks under the gate's lock, read now: the same refusal.
+    async fn plan(&self, site: &Reads<'_>, _: Nothing) -> Result<()> {
+        site.require(CACHE_ADMINISTER).await
+    }
+
+    async fn commit(&self, site: &Writes<'_>, (): ()) -> Result<Cleared> {
+        site.clear_caches(json!({ "scope": CACHE_SCOPE })).await?;
+        Ok(Cleared {
+            cleared: true,
+            scope: CACHE_SCOPE.to_owned(),
+        })
+    }
+
+    fn text(&self, output: &Cleared) -> Vec<String> {
+        if output.cleared {
+            vec!["Every cache was cleared.".to_owned()]
+        } else {
+            vec![format!(
+                "Dry run: {} would be cleared; nothing was changed.",
+                output.scope
+            )]
+        }
+    }
+}
+
+impl Preview<AppContext, Invoker> for CacheClear {
+    fn preview(&self, (): &()) -> Cleared {
+        Cleared {
+            cleared: false,
+            scope: CACHE_SCOPE.to_owned(),
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// user.create, user.block, user.unblock
+// ---------------------------------------------------------------------------------------
+
+const USER_CREATE_TOOL: Definition = Definition {
+    name: "user.create",
+    summary: "Create an active user account, with roles.",
+    permissions: &[USER_ADMINISTER],
+    authority: true,
+    effect: Effect::Write,
+    idempotent: false,
+    audit: Some(actions::USER_CREATE.name()),
+    stability: Stability::Experimental,
+    cli: CliShape {
+        positional: &["username", "email"],
+        renamed: &[("roles", "role")],
+        secret: Some(("password", PASSWORD_ENV)),
+        ..CliShape::words(&["user", "create"])
+    },
+    not_on: &[],
+};
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(super) struct NewAccount {
+    username: String,
+    email: String,
+    /// Roles to assign (each must exist), e.g. `administrator`.
+    #[serde(default)]
+    roles: Vec<String>,
+    /// The password (checked against the policy). Never an argument on the command line.
+    password: String,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub(super) struct Account {
+    id: String,
+    username: String,
+    email: String,
+    status: String,
+    roles: Vec<String>,
+}
+
+struct UserCreate;
+
+#[async_trait]
+impl Tool<AppContext, Invoker> for UserCreate {
+    type Input = NewAccount;
+    type Output = Account;
+    type Plan = UserChange;
+
+    fn definition(&self) -> &'static Definition {
+        &USER_CREATE_TOOL
+    }
+
+    async fn plan(&self, site: &Reads<'_>, input: NewAccount) -> Result<UserChange> {
+        for role in &input.roles {
+            site.role(role).await?;
+        }
+        Ok(UserChange {
+            username: input.username,
+            email: input.email,
+            status: UserStatus::Active,
+            roles: input.roles,
+            password: Some(input.password),
+        })
+    }
+
+    async fn commit(&self, site: &Writes<'_>, change: UserChange) -> Result<Account> {
+        let roles = change.roles.clone();
+        let user = site.create_user(change).await?;
+        Ok(Account {
+            id: user.id.to_string(),
+            username: user.username,
+            email: user.email,
+            status: user.status.as_str().to_owned(),
+            roles,
+        })
+    }
+
+    fn text(&self, output: &Account) -> Vec<String> {
+        let roles = if output.roles.is_empty() {
+            String::new()
+        } else {
+            format!(" with roles {}", output.roles.join(", "))
+        };
+        vec![format!(
+            "Created user {} ({}){roles}",
+            output.username, output.id
+        )]
+    }
+}
+
+const USER_BLOCK_TOOL: Definition = Definition {
+    name: "user.block",
+    summary: "Block a user: they can no longer sign in (the last active administrator cannot be blocked).",
+    permissions: &[USER_ADMINISTER],
+    authority: true,
+    effect: Effect::Write,
+    idempotent: true,
+    audit: Some(actions::USER_STATUS.name()),
+    stability: Stability::Experimental,
+    cli: CliShape {
+        positional: &["username"],
+        ..CliShape::words(&["user", "block"])
+    },
+    not_on: &[],
+};
+
+const USER_UNBLOCK_TOOL: Definition = Definition {
+    name: "user.unblock",
+    summary: "Unblock a user.",
+    cli: CliShape {
+        positional: &["username"],
+        ..CliShape::words(&["user", "unblock"])
+    },
+    ..USER_BLOCK_TOOL
+};
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Username {
+    username: String,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub(super) struct AccountStatus {
+    username: String,
+    status: String,
+}
+
+/// `user.block` (to [`UserStatus::Blocked`]) or `user.unblock` (to [`UserStatus::Active`]).
+struct UserStatusTool(UserStatus);
+
+#[async_trait]
+impl Tool<AppContext, Invoker> for UserStatusTool {
+    type Input = Username;
+    type Output = AccountStatus;
+    /// The account.
+    type Plan = Uuid;
+
+    fn definition(&self) -> &'static Definition {
+        if self.0 == UserStatus::Blocked {
+            &USER_BLOCK_TOOL
+        } else {
+            &USER_UNBLOCK_TOOL
+        }
+    }
+
+    async fn plan(&self, site: &Reads<'_>, input: Username) -> Result<Uuid> {
+        site.user_named(&input.username)
+            .await?
+            .map(|user| user.id)
+            .ok_or_else(|| Error::not_found(format!("user `{}`", input.username)))
+    }
+
+    async fn commit(&self, site: &Writes<'_>, id: Uuid) -> Result<AccountStatus> {
+        // Under the site-wide lock: the last active administrator cannot be blocked.
+        let user = site.set_user_status(id, self.0).await?;
+        Ok(AccountStatus {
+            username: user.username,
+            status: user.status.as_str().to_owned(),
+        })
+    }
+
+    fn text(&self, output: &AccountStatus) -> Vec<String> {
+        vec![format!("{} is now {}", output.username, output.status)]
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// role.list, role.create
+// ---------------------------------------------------------------------------------------
+
+const ROLE_LIST_TOOL: Definition = Definition {
+    name: "role.list",
+    summary: "List roles and their permissions.",
+    permissions: &[ROLE_ADMINISTER],
+    authority: false,
+    effect: Effect::Read,
+    idempotent: true,
+    audit: None,
+    stability: Stability::Experimental,
+    cli: CliShape {
+        rows: Some("roles"),
+        ..CliShape::words(&["role", "list"])
+    },
+    not_on: &[],
+};
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub(super) struct RoleRow {
+    name: String,
+    label: String,
+    /// An administrator role holds every permission.
+    is_admin: bool,
+    /// What it is granted (empty for an administrator role, which holds everything).
+    permissions: Vec<String>,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub(super) struct Roles {
+    roles: Vec<RoleRow>,
+}
+
+struct RoleList;
+
+#[async_trait]
+impl Tool<AppContext, Invoker> for RoleList {
+    type Input = Nothing;
+    type Output = Roles;
+    type Plan = Roles;
+
+    fn definition(&self) -> &'static Definition {
+        &ROLE_LIST_TOOL
+    }
+
+    async fn commit(&self, _: &Writes<'_>, roles: Roles) -> Result<Roles> {
+        Ok(roles)
+    }
+
+    async fn plan(&self, site: &Reads<'_>, _: Nothing) -> Result<Roles> {
+        let mut roles = Vec::new();
+        for role in site.roles().await? {
+            let permissions = if role.is_admin {
+                Vec::new()
+            } else {
+                site.role_permissions(&role.name).await?
+            };
+            roles.push(RoleRow {
+                name: role.name,
+                label: role.label,
+                is_admin: role.is_admin,
+                permissions,
+            });
+        }
+        Ok(Roles { roles })
+    }
+
+    fn text(&self, output: &Roles) -> Vec<String> {
+        output
+            .roles
+            .iter()
+            .map(|role| {
+                let permissions = if role.is_admin {
+                    "every permission".to_owned()
+                } else if role.permissions.is_empty() {
+                    "no permissions".to_owned()
+                } else {
+                    role.permissions.join(", ")
+                };
+                format!("{} ({}): {permissions}", role.name, role.label)
+            })
+            .collect()
+    }
+}
+
+const ROLE_CREATE_TOOL: Definition = Definition {
+    name: "role.create",
+    summary: "Create a role (not an administrator role) with the given permissions.",
+    permissions: &[ROLE_ADMINISTER],
+    authority: true,
+    effect: Effect::Write,
+    idempotent: false,
+    audit: Some(actions::ROLE_CREATE.name()),
+    stability: Stability::Experimental,
+    cli: CliShape {
+        positional: &["name", "label"],
+        renamed: &[("grants", "grant")],
+        ..CliShape::words(&["role", "create"])
+    },
+    not_on: &[],
+};
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(super) struct NewRoleInput {
+    /// The key, e.g. `editor`.
+    name: String,
+    /// The label people see, e.g. `Editor`.
+    label: String,
+    /// Permissions to grant, e.g. `admin.access`.
+    #[serde(default)]
+    grants: Vec<String>,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub(super) struct CreatedRole {
+    name: String,
+    label: String,
+    grants: Vec<String>,
+}
+
+struct RoleCreate;
+
+#[async_trait]
+impl Tool<AppContext, Invoker> for RoleCreate {
+    type Input = NewRoleInput;
+    type Output = CreatedRole;
+    type Plan = NewRoleInput;
+
+    fn definition(&self) -> &'static Definition {
+        &ROLE_CREATE_TOOL
+    }
+
+    async fn plan(&self, site: &Reads<'_>, input: NewRoleInput) -> Result<NewRoleInput> {
+        let unknown: Vec<&str> = input
+            .grants
+            .iter()
+            .map(String::as_str)
+            .filter(|permission| !site.declares(permission))
+            .collect();
+        if !unknown.is_empty() {
+            return Err(Error::invalid(
+                "grant",
+                format!("unknown permissions: {}", unknown.join(", ")),
+            ));
+        }
+        Ok(input)
+    }
+
+    async fn commit(&self, site: &Writes<'_>, input: NewRoleInput) -> Result<CreatedRole> {
+        // Atomic: refused permissions leave no role behind.
+        let role = site
+            .create_role(
+                NewRole {
+                    name: input.name,
+                    label: input.label,
+                    ..NewRole::default()
+                },
+                input.grants.clone(),
+            )
+            .await?;
+        Ok(CreatedRole {
+            name: role.name,
+            label: role.label,
+            grants: input.grants,
+        })
+    }
+
+    fn text(&self, output: &CreatedRole) -> Vec<String> {
+        let granted = if output.grants.is_empty() {
+            "no permissions".to_owned()
+        } else {
+            output.grants.join(", ")
+        };
+        vec![format!(
+            "Created role {} ({}) with {granted}",
+            output.name, output.label
+        )]
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// config.export, config.import
+// ---------------------------------------------------------------------------------------
+
+const CONFIG_EXPORT_TOOL: Definition = Definition {
+    name: "config.export",
+    summary: "Every configuration document the caller administers (secrets redacted but for the command line).",
+    permissions: &[CONFIG_ADMINISTER],
+    authority: false,
+    effect: Effect::Read,
+    idempotent: true,
+    audit: None,
+    stability: Stability::Experimental,
+    cli: CliShape {
+        files: Files::DirectoryOut("documents"),
+        ..CliShape::words(&["config", "export"])
+    },
+    not_on: &[],
+};
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub(super) struct Exported {
+    /// The documents, by name.
+    documents: BTreeMap<String, Value>,
+}
+
+struct ConfigExport;
+
+#[async_trait]
+impl Tool<AppContext, Invoker> for ConfigExport {
+    type Input = Nothing;
+    type Output = Exported;
+    type Plan = Exported;
+
+    fn definition(&self) -> &'static Definition {
+        &CONFIG_EXPORT_TOOL
+    }
+
+    async fn plan(&self, site: &Reads<'_>, _: Nothing) -> Result<Exported> {
+        // What the caller administers: the actor's authority, which the gate narrows to its
+        // scope for every read (never past a token's scope).
+        Ok(Exported {
+            documents: site.exported_configuration().await?,
+        })
+    }
+
+    async fn commit(&self, _: &Writes<'_>, exported: Exported) -> Result<Exported> {
+        Ok(exported)
+    }
+
+    fn text(&self, output: &Exported) -> Vec<String> {
+        vec![format!(
+            "Exported {} configuration documents",
+            output.documents.len()
+        )]
+    }
+}
+
+const CONFIG_IMPORT_TOOL: Definition = Definition {
+    name: "config.import",
+    summary: "Make the stored configuration match the documents given exactly: documents not given are deleted (site-local ones are kept).",
+    permissions: &[CONFIG_ADMINISTER],
+    authority: true,
+    effect: Effect::Destructive,
+    idempotent: true,
+    audit: Some(actions::CONFIG_IMPORT.name()),
+    stability: Stability::Experimental,
+    cli: CliShape {
+        files: Files::DirectoryIn("documents"),
+        ..CliShape::words(&["config", "import"])
+    },
+    not_on: &[],
+};
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ToImport {
+    /// The documents, by name.
+    documents: BTreeMap<String, Value>,
+}
+
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub(super) struct Imported {
+    created: Vec<String>,
+    updated: Vec<String>,
+    deleted: Vec<String>,
+    /// Worth knowing, not stopping the import (in the structured formats; the text keeps the
+    /// command's earlier output).
+    warnings: Vec<String>,
+    /// Nothing was changed: this is what would be.
+    dry_run: bool,
+}
+
+struct ConfigImport;
+
+/// What an import was planned to do: the documents, and what the dry run said.
+pub(super) struct ImportPlan {
+    documents: Documents,
+    would: Imported,
+}
+
+fn imported(summary: corlith_entity::ImportSummary, dry_run: bool) -> Imported {
+    Imported {
+        created: summary.created,
+        updated: summary.updated,
+        deleted: summary.deleted,
+        warnings: summary.warnings,
+        dry_run,
+    }
+}
+
+#[async_trait]
+impl Tool<AppContext, Invoker> for ConfigImport {
+    type Input = ToImport;
+    type Output = Imported;
+    type Plan = ImportPlan;
+
+    fn definition(&self) -> &'static Definition {
+        &CONFIG_IMPORT_TOOL
+    }
+
+    /// The gate's preview of the import: the same step-up and every check, under the lock,
+    /// nothing written (and no code path of the import's own).
+    async fn plan(&self, site: &Reads<'_>, input: ToImport) -> Result<ImportPlan> {
+        let documents = Documents::from_values(input.documents)?;
+        let summary = site.preview_import(documents.clone()).await?;
+        Ok(ImportPlan {
+            documents,
+            would: imported(summary, true),
+        })
+    }
+
+    /// The same documents, imported: the gate checks again under its lock and records it.
+    async fn commit(&self, site: &Writes<'_>, plan: ImportPlan) -> Result<Imported> {
+        let summary = site.import_configuration(plan.documents).await?;
+        Ok(imported(summary, false))
+    }
+
+    fn text(&self, output: &Imported) -> Vec<String> {
+        if output.created.is_empty() && output.updated.is_empty() && output.deleted.is_empty() {
+            return vec!["No changes: the configuration already matches.".to_owned()];
+        }
+        let prefix = if output.dry_run { "would be " } else { "" };
+        let mut lines = Vec::new();
+        for (names, verb) in [
+            (&output.created, "created"),
+            (&output.updated, "updated"),
+            (&output.deleted, "deleted"),
+        ] {
+            lines.extend(names.iter().map(|name| format!("{name}: {prefix}{verb}")));
+        }
+        if output.dry_run {
+            lines.push("Dry run: nothing was changed.".to_owned());
+        }
+        lines
+    }
+}
+
+impl Preview<AppContext, Invoker> for ConfigImport {
+    fn preview(&self, plan: &ImportPlan) -> Imported {
+        plan.would.clone()
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// search.status, jobs.list
+// ---------------------------------------------------------------------------------------
+
+const SEARCH_STATUS_TOOL: Definition = Definition {
+    name: "search.status",
+    summary: "The search index in use, how many documents it holds and the last rebuild.",
+    permissions: &[crate::search::SEARCH_ADMINISTER],
+    authority: false,
+    effect: Effect::Read,
+    idempotent: true,
+    audit: None,
+    stability: Stability::Experimental,
+    cli: CliShape::words(&["search", "status"]),
+    not_on: &[],
+};
+
+#[derive(Debug, Default, Serialize, Deserialize, JsonSchema)]
+pub(super) struct Rebuild {
+    #[serde(default)]
+    state: String,
+    #[serde(default)]
+    done: u64,
+    #[serde(default)]
+    total: u64,
+    #[serde(default)]
+    finished_at: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub(super) struct IndexStatus {
+    index: String,
+    documents: u64,
+    /// The last rebuild, if there was one.
+    rebuild: Option<Rebuild>,
+}
+
+/// The search index's status, typed.
+async fn index_status(site: &Reads<'_>) -> Result<IndexStatus> {
+    serde_json::from_value(site.search_status().await?).map_err(Error::internal)
+}
+
+struct SearchStatus;
+
+#[async_trait]
+impl Tool<AppContext, Invoker> for SearchStatus {
+    type Input = Nothing;
+    type Output = IndexStatus;
+    type Plan = IndexStatus;
+
+    fn definition(&self) -> &'static Definition {
+        &SEARCH_STATUS_TOOL
+    }
+
+    async fn plan(&self, site: &Reads<'_>, _: Nothing) -> Result<IndexStatus> {
+        index_status(site).await
+    }
+
+    async fn commit(&self, _: &Writes<'_>, status: IndexStatus) -> Result<IndexStatus> {
+        Ok(status)
+    }
+
+    fn text(&self, output: &IndexStatus) -> Vec<String> {
+        vec![
+            format!("Index: {}", output.index),
+            format!("Documents: {}", output.documents),
+            match &output.rebuild {
+                None => "Last rebuild: none".to_owned(),
+                Some(rebuild) => format!(
+                    "Last rebuild: {} ({} of {} rows){}",
+                    if rebuild.state.is_empty() {
+                        "unknown"
+                    } else {
+                        &rebuild.state
+                    },
+                    rebuild.done,
+                    rebuild.total,
+                    rebuild
+                        .finished_at
+                        .as_deref()
+                        .map(|at| format!(", finished {at}"))
+                        .unwrap_or_default(),
+                ),
+            },
+        ]
+    }
+}
+
+const JOBS_LIST_TOOL: Definition = Definition {
+    name: "jobs.list",
+    summary: "List background jobs, newest first (never their payloads).",
+    permissions: &[JOBS_ADMINISTER],
+    authority: false,
+    effect: Effect::Read,
+    idempotent: true,
+    audit: None,
+    stability: Stability::Experimental,
+    cli: CliShape {
+        renamed: &[("job_type", "type")],
+        rows: Some("jobs"),
+        ..CliShape::words(&["jobs", "list"])
+    },
+    not_on: &[],
+};
+
+fn default_limit() -> u32 {
+    50
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(super) struct JobsQuery {
+    /// Only jobs in this state: pending, running, succeeded, dead or cancelled.
+    #[serde(default)]
+    state: Option<String>,
+    /// Only this queue.
+    #[serde(default)]
+    queue: Option<String>,
+    /// Only this job type.
+    #[serde(default)]
+    job_type: Option<String>,
+    /// At most this many (default 50, at most 500).
+    #[serde(default = "default_limit")]
+    limit: u32,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub(super) struct JobRow {
+    id: String,
+    state: String,
+    queue: String,
+    job_type: String,
+    attempts: u32,
+    max_attempts: u32,
+    /// The last error (redacted and bounded).
+    last_error: Option<String>,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub(super) struct Jobs {
+    jobs: Vec<JobRow>,
+}
+
+struct JobsList;
+
+#[async_trait]
+impl Tool<AppContext, Invoker> for JobsList {
+    type Input = JobsQuery;
+    type Output = Jobs;
+    type Plan = Jobs;
+
+    fn definition(&self) -> &'static Definition {
+        &JOBS_LIST_TOOL
+    }
+
+    async fn commit(&self, _: &Writes<'_>, jobs: Jobs) -> Result<Jobs> {
+        Ok(jobs)
+    }
+
+    async fn plan(&self, site: &Reads<'_>, input: JobsQuery) -> Result<Jobs> {
+        let state = input
+            .state
+            .as_deref()
+            .map(|text| {
+                JobState::parse(text).ok_or_else(|| {
+                    Error::invalid(
+                        "state",
+                        format!(
+                            "`{text}` is not a job state (pending, running, succeeded, dead, cancelled)"
+                        ),
+                    )
+                })
+            })
+            .transpose()?;
+        let filter = JobFilter {
+            state,
+            queue: input.queue,
+            job_type: input.job_type,
+            producer: None,
+            limit: input.limit,
+            offset: 0,
+        };
+        let jobs = site
+            .jobs(&filter)
+            .await?
+            .into_iter()
+            .map(|job| JobRow {
+                id: job.id.to_string(),
+                state: job.state.as_str().to_owned(),
+                queue: job.queue,
+                job_type: job.job_type,
+                attempts: job.attempts,
+                max_attempts: job.max_attempts,
+                last_error: job.last_error,
+            })
+            .collect();
+        Ok(Jobs { jobs })
+    }
+
+    fn text(&self, output: &Jobs) -> Vec<String> {
+        if output.jobs.is_empty() {
+            return vec!["No jobs.".to_owned()];
+        }
+        output
+            .jobs
+            .iter()
+            .map(|job| {
+                format!(
+                    "{}  {}  {:8}  {}  attempt {}/{}  {}",
+                    job.id,
+                    job.state,
+                    job.queue,
+                    job.job_type,
+                    job.attempts,
+                    job.max_attempts,
+                    job.last_error.as_deref().unwrap_or("")
+                )
+            })
+            .collect()
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// site.status, routes.list
+// ---------------------------------------------------------------------------------------
+
+/// Who may read the site's status and routes (declared by the system module).
+pub const SITE_STATUS: &str = "site.status";
+
+const SITE_STATUS_TOOL: Definition = Definition {
+    name: "site.status",
+    summary: "The site's version, database and its migrations, storage, mail, jobs, search and cache backend.",
+    permissions: &[SITE_STATUS],
+    authority: false,
+    effect: Effect::Read,
+    idempotent: true,
+    audit: None,
+    stability: Stability::Experimental,
+    cli: CliShape::words(&["status"]),
+    not_on: &[],
+};
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub(super) struct DatabaseStatus {
+    /// `postgres`, `mysql` or `sqlite`.
+    backend: String,
+    /// Migrations this code knows that are completely applied.
+    migrations_applied: usize,
+    /// Migrations this code knows that are not (`provider/name`).
+    migrations_pending: Vec<String>,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub(super) struct StorageStatus {
+    /// Where public files are stored.
+    public: String,
+    /// Where private files are stored.
+    private: String,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub(super) struct MailStatus {
+    transport: String,
+    configured: bool,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub(super) struct JobCountRow {
+    queue: String,
+    state: String,
+    count: u64,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub(super) struct Status {
+    version: String,
+    database: DatabaseStatus,
+    storage: StorageStatus,
+    mail: MailStatus,
+    jobs: Vec<JobCountRow>,
+    search: IndexStatus,
+    /// The cache backend: `none`, `memory`, `database` or `chain`.
+    cache: String,
+}
+
+struct SiteStatus;
+
+#[async_trait]
+impl Tool<AppContext, Invoker> for SiteStatus {
+    type Input = Nothing;
+    type Output = Status;
+    type Plan = Status;
+
+    fn definition(&self) -> &'static Definition {
+        &SITE_STATUS_TOOL
+    }
+
+    async fn commit(&self, _: &Writes<'_>, status: Status) -> Result<Status> {
+        Ok(status)
+    }
+
+    async fn plan(&self, site: &Reads<'_>, _: Nothing) -> Result<Status> {
+        let recorded = site.applied_steps().await?;
+        let (mut applied, mut pending) = (0, Vec::new());
+        for migration in &site.facts().migrations {
+            let done = recorded
+                .iter()
+                .filter(|(provider, name, _)| {
+                    provider == migration.provider && name == migration.name
+                })
+                .count();
+            if done < migration.steps.len() {
+                pending.push(format!("{}/{}", migration.provider, migration.name));
+            } else {
+                applied += 1;
+            }
+        }
+        let (public, private) = site.storage();
+        let (transport, configured) = site.mail();
+        Ok(Status {
+            version: env!("CARGO_PKG_VERSION").to_owned(),
+            database: DatabaseStatus {
+                backend: site.database_backend().to_owned(),
+                migrations_applied: applied,
+                migrations_pending: pending,
+            },
+            storage: StorageStatus { public, private },
+            mail: MailStatus {
+                transport: transport.to_owned(),
+                configured,
+            },
+            jobs: site
+                .job_counts()
+                .await?
+                .into_iter()
+                .map(|count| JobCountRow {
+                    queue: count.queue,
+                    state: count.state.as_str().to_owned(),
+                    count: count.count,
+                })
+                .collect(),
+            search: index_status(site).await?,
+            cache: site
+                .cache_backend()?
+                .as_str()
+                .unwrap_or_default()
+                .to_owned(),
+        })
+    }
+
+    fn text(&self, output: &Status) -> Vec<String> {
+        let pending = if output.database.migrations_pending.is_empty() {
+            "none pending".to_owned()
+        } else {
+            format!("pending: {}", output.database.migrations_pending.join(", "))
+        };
+        let mut jobs: BTreeMap<&str, u64> = BTreeMap::new();
+        for row in &output.jobs {
+            *jobs.entry(row.state.as_str()).or_default() += row.count;
+        }
+        let jobs = if jobs.is_empty() {
+            "none".to_owned()
+        } else {
+            jobs.iter()
+                .map(|(state, count)| format!("{count} {state}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        vec![
+            format!("Version: {}", output.version),
+            format!(
+                "Database: {}, {} migrations applied, {pending}",
+                output.database.backend, output.database.migrations_applied
+            ),
+            format!(
+                "Storage: public files in `{}`, private files in `{}`",
+                output.storage.public, output.storage.private
+            ),
+            format!(
+                "Mail: {}{}",
+                output.mail.transport,
+                if output.mail.configured {
+                    ""
+                } else {
+                    " (not configured)"
+                }
+            ),
+            format!("Jobs: {jobs}"),
+            format!(
+                "Search: {} ({} documents)",
+                output.search.index, output.search.documents
+            ),
+            format!("Cache: {}", output.cache),
+        ]
+    }
+}
+
+const ROUTES_LIST_TOOL: Definition = Definition {
+    name: "routes.list",
+    summary: "Every route of the site with what it needs: the modules' pages, the web API's operations and the tools.",
+    permissions: &[SITE_STATUS],
+    authority: false,
+    effect: Effect::Read,
+    idempotent: true,
+    audit: None,
+    stability: Stability::Experimental,
+    cli: CliShape {
+        rows: Some("routes"),
+        ..CliShape::words(&["routes"])
+    },
+    not_on: &[],
+};
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub(super) struct RouteRow {
+    method: String,
+    path: String,
+    /// The module (or `api`, `tools`) that answers it.
+    provider: String,
+    /// What it needs, where it is declared: permissions, `account` (a signed-in caller), or
+    /// `public`. Empty: the module's handler decides (not declared).
+    needs: Vec<String>,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub(super) struct RouteList {
+    routes: Vec<RouteRow>,
+}
+
+struct RoutesList;
+
+/// A route that needs a signed-in caller (and no particular permission).
+const ACCOUNT: &str = "account";
+
+/// What a tool's web route needs: a signed-in caller holding its permissions, confirmation for
+/// a destructive one, and the step-up for one that changes authority — which no web API caller
+/// has, so such a route is the command line's only (thirty-seventh review AD14).
+fn tool_needs(definition: &Definition) -> Vec<String> {
+    let mut needs = vec![ACCOUNT.to_owned()];
+    needs.extend(definition.permissions.iter().map(|p| (*p).to_owned()));
+    if definition.effect == Effect::Destructive {
+        needs.push("confirm".to_owned());
+    }
+    if definition.authority {
+        needs.push("step-up (command line only)".to_owned());
+    }
+    needs
+}
+
+#[async_trait]
+impl Tool<AppContext, Invoker> for RoutesList {
+    type Input = Nothing;
+    type Output = RouteList;
+    type Plan = RouteList;
+
+    fn definition(&self) -> &'static Definition {
+        &ROUTES_LIST_TOOL
+    }
+
+    async fn commit(&self, _: &Writes<'_>, routes: RouteList) -> Result<RouteList> {
+        Ok(routes)
+    }
+
+    async fn plan(&self, site: &Reads<'_>, _: Nothing) -> Result<RouteList> {
+        let mut routes: Vec<RouteRow> = site
+            .facts()
+            .routes
+            .iter()
+            .map(|route| RouteRow {
+                method: route.method.clone(),
+                path: route.path.clone(),
+                provider: route.module.to_owned(),
+                needs: Vec::new(),
+            })
+            .collect();
+        routes.extend(corlith_api::OPERATIONS.iter().map(|op| RouteRow {
+            method: op.method.as_str().to_owned(),
+            path: op.path.to_owned(),
+            provider: crate::api::API_MODULE.to_owned(),
+            needs: vec![if op.needs_account { ACCOUNT } else { "public" }.to_owned()],
+        }));
+        routes.push(RouteRow {
+            method: "GET".to_owned(),
+            path: corlith_tools::openapi::TOOLS_PATH.to_owned(),
+            provider: "tools".to_owned(),
+            needs: vec![ACCOUNT.to_owned()],
+        });
+        routes.push(RouteRow {
+            method: "POST".to_owned(),
+            path: corlith_tools::openapi::AGENT_PATH.to_owned(),
+            provider: "tools".to_owned(),
+            needs: vec![ACCOUNT.to_owned()],
+        });
+        for described in super::registry()?.described() {
+            let definition = described.definition;
+            if definition.on(corlith_tools::Front::Api) {
+                routes.push(RouteRow {
+                    method: "POST".to_owned(),
+                    path: corlith_tools::openapi::tool_path(definition.name),
+                    provider: "tools".to_owned(),
+                    needs: tool_needs(definition),
+                });
+            }
+        }
+        Ok(RouteList { routes })
+    }
+
+    fn text(&self, output: &RouteList) -> Vec<String> {
+        output
+            .routes
+            .iter()
+            .map(|route| {
+                let needs = if route.needs.is_empty() {
+                    "decided by its handler".to_owned()
+                } else {
+                    route.needs.join(", ")
+                };
+                format!(
+                    "{:6} {}  ({}; {needs})",
+                    route.method, route.path, route.provider
+                )
+            })
+            .collect()
+    }
+}

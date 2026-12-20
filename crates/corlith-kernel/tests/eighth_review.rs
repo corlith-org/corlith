@@ -214,7 +214,7 @@ async fn x13_a_revocation_while_an_adoption_waits_is_in_force_after_it(db: Db) {
     let unkeyed = start(&db, dir.path(), &trusted, false).await;
     governance::plugins::install(
         unkeyed.context(),
-        &Actor::operator(),
+        &Actor::testing_operator(),
         &package(&key, "t", "1.0.0"),
     )
     .await
@@ -242,7 +242,7 @@ async fn x13_a_revocation_while_an_adoption_waits_is_in_force_after_it(db: Db) {
     let revoked = other_public.to_ascii_lowercase();
     governance::plugins::revoke_publisher_key(
         app.context(),
-        &Actor::operator(),
+        &Actor::testing_operator(),
         None,
         &revoked,
         "incident",
@@ -255,7 +255,7 @@ async fn x13_a_revocation_while_an_adoption_waits_is_in_force_after_it(db: Db) {
     assert!(ctx.plugins.manager().ledger_adoption_pending());
     governance::plugins::adopt_ledger(
         &ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         &corlith_plugin::AdoptionDecision {
             accept: vec![],
             reject: vec![forged_hash],
@@ -286,9 +286,12 @@ async fn x13_a_revocation_while_an_adoption_waits_is_in_force_after_it(db: Db) {
             ),
             "round {round}: X13: the revocation is not an authenticated ledger entry"
         );
-        let refused =
-            governance::plugins::install(ctx, &Actor::operator(), &package(&other, "n", "1.0.0"))
-                .await;
+        let refused = governance::plugins::install(
+            ctx,
+            &Actor::testing_operator(),
+            &package(&other, "n", "1.0.0"),
+        )
+        .await;
         assert!(
             matches!(refused, Err(Error::AccessDenied(_))),
             "round {round}: X13: a release signed by the key revoked while the adoption waited \

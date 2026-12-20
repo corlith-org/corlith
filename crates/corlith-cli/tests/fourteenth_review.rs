@@ -31,6 +31,7 @@ async fn exec(env: &Environment, args: &[&str]) -> (Result<()>, String) {
             out: &mut out,
             input: &mut input,
         },
+        &corlith_kernel::tools::OperatorKey::testing(),
     )
     .await;
     (result, String::from_utf8(out).expect("utf-8 output"))
@@ -126,7 +127,7 @@ async fn aliases_a_listings_page_shadows_are_reported_from_the_command_line(db: 
     let ctx = setup.context();
     ctx.entity_access
         .create_subtype(
-            &corlith_kernel::governance::Actor::operator(),
+            &corlith_kernel::governance::Actor::testing_operator(),
             corlith_entity::Subtype::new(
                 corlith_core::Identifier::new("content").expect("name"),
                 corlith_core::Identifier::new("story").expect("name"),
@@ -145,7 +146,7 @@ async fn aliases_a_listings_page_shadows_are_reported_from_the_command_line(db: 
     .expect("a listing");
     corlith_kernel::listings::save(
         ctx,
-        &corlith_kernel::governance::Actor::operator(),
+        &corlith_kernel::governance::Actor::testing_operator(),
         listing,
         true,
     )

@@ -25,9 +25,14 @@ pub struct Principal(pub corlith_auth::Principal, Origin);
 
 impl Principal {
     /// The principal as the authority gate's actor ([`crate::governance::Actor`]), with
-    /// where the request came from (the audit log records it).
+    /// where the request came from (the audit log records it): the one constructor of a
+    /// request's actor ([`crate::governance::Actor::for_request`]), as the admin interface.
     pub fn actor(&self) -> crate::governance::Actor {
-        crate::governance::Actor::principal(&self.0).from_origin(self.1.clone())
+        crate::governance::Actor::for_request(
+            &self.0,
+            self.1.clone(),
+            crate::governance::Source::Admin,
+        )
     }
 }
 
@@ -66,6 +71,7 @@ where
             } else {
                 Bearer::Unstated
             },
+            token: None,
         };
         Ok(Self(principal, origin))
     }

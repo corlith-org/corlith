@@ -118,7 +118,7 @@ fn languages() -> LanguageSettings {
 }
 
 async fn configure(ctx: &AppContext) {
-    language::save_settings(ctx, &Actor::operator(), languages())
+    language::save_settings(ctx, &Actor::testing_operator(), languages())
         .await
         .expect("languages saved");
 }
@@ -126,7 +126,7 @@ async fn configure(ctx: &AppContext) {
 async fn role(ctx: &AppContext, name: &str, permissions: &[&str]) {
     governance::create_role(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         NewRole {
             name: name.to_owned(),
             label: name.to_owned(),
@@ -181,7 +181,7 @@ async fn anonymous(ctx: &AppContext) -> Principal {
 async fn stories(ctx: &AppContext) -> Subtype {
     ctx.entity_access
         .create_subtype(
-            &Actor::operator(),
+            &Actor::testing_operator(),
             Subtype::new(name("content"), name("story"), "Story")
                 .with_field(
                     FieldDefinition::new(name("summary"), "Summary", name("text"))
@@ -1241,7 +1241,7 @@ async fn d19_removing_a_language_by_import_retires_its_translate_grants(db: Db) 
     stories(ctx).await;
     translator(ctx, "tom").await;
     let dir = tempfile::tempdir().expect("dir");
-    corlith_kernel::config_transfer::export_to_dir(ctx, &Actor::operator(), dir.path())
+    corlith_kernel::config_transfer::export_to_dir(ctx, &Actor::testing_operator(), dir.path())
         .await
         .expect("exported");
     let mut without_french = languages();
@@ -1257,7 +1257,7 @@ async fn d19_removing_a_language_by_import_retires_its_translate_grants(db: Db) 
     // The export holds the role's grant too; the import must still retire it.
     governance::import_config(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         corlith_kernel::config_transfer::Documents::from_dir(dir.path()).expect("documents"),
         false,
     )

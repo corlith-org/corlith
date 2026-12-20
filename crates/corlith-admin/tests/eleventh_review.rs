@@ -48,12 +48,12 @@ async fn create(ctx: &AppContext, entity_type: &str, subtype: &str, data: Entity
 async fn b3_listings_do_not_select_or_count_on_hidden_fields(db: Db) {
     let app = app(db).await;
     let ctx = app.context();
-    corlith_kernel::terms::create_set(ctx, &Actor::operator(), name("flags"), "Flags", "")
+    corlith_kernel::terms::create_set(ctx, &Actor::testing_operator(), name("flags"), "Flags", "")
         .await
         .expect("set");
     ctx.entity_access
         .create_subtype(
-            &Actor::operator(),
+            &Actor::testing_operator(),
             Subtype::new(name("content"), name("story"), "Story").with_field(
                 FieldDefinition::new(name("internal_tags"), "Flags", name("entity_reference"))
                     .cardinality(corlith_entity::Cardinality::Unlimited)
@@ -124,7 +124,7 @@ async fn b5_the_edit_form_neither_shows_nor_overwrites_a_hidden_field(db: Db) {
     let ctx = app.context();
     ctx.entity_access
         .create_subtype(
-            &Actor::operator(),
+            &Actor::testing_operator(),
             Subtype::new(name("content"), name("dossier"), "Dossier")
                 .with_field(FieldDefinition::new(
                     name("summary"),
@@ -215,7 +215,7 @@ async fn b6_a_field_hidden_in_a_presentation_is_in_no_page_prop(db: Db) {
     let ctx = app.context();
     ctx.entity_access
         .create_subtype(
-            &Actor::operator(),
+            &Actor::testing_operator(),
             Subtype::new(name("content"), name("report"), "Report")
                 .with_field(FieldDefinition::new(
                     name("summary"),

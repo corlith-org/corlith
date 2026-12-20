@@ -514,7 +514,7 @@
     "admin-config-import": "Import configuration",
     "admin-config-import-description": "An import makes this site's configuration match the archive exactly: documents missing from it are deleted. Preview the changes first; nothing changes until you apply them.",
     "admin-config-no-changes": "Nothing would change: the configuration already matches this archive.",
-    "admin-config-password-description": "Importing replaces site configuration; confirm it is you.",
+    "admin-config-password-description": "Importing replaces site configuration, and a preview compares it with what is stored; confirm it is you.",
     "admin-config-preview": "Preview import",
     "admin-config-save": "Save configuration",
     "admin-config-site-name": "Site name",

@@ -24,7 +24,7 @@ async fn app(db: Db) -> App {
 async fn user(ctx: &AppContext, username: &str, permissions: &[&str]) -> User {
     governance::create_role(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         NewRole {
             name: username.to_owned(),
             label: username.to_owned(),
@@ -91,15 +91,15 @@ fn with(codes: &[&str]) -> LanguageSettings {
 
 /// French and German configured, and a menu's label translated into French.
 async fn translated_site(ctx: &AppContext) {
-    language::save_settings(ctx, &Actor::operator(), with(&["fr", "de"]))
+    language::save_settings(ctx, &Actor::testing_operator(), with(&["fr", "de"]))
         .await
         .expect("languages");
-    corlith_kernel::paths::create_menu(ctx, &Actor::operator(), "nav", "Navigation")
+    corlith_kernel::paths::create_menu(ctx, &Actor::testing_operator(), "nav", "Navigation")
         .await
         .expect("menu");
     language::configuration::save(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         "fr",
         "menu.nav",
         BTreeMap::from([("label".to_owned(), "Navigation (fr)".to_owned())]),
@@ -168,7 +168,7 @@ async fn a_language_removed_by_an_import_takes_its_translations_with_it(db: Db) 
         .await
         .expect("imported");
     assert_eq!(french_site_overlay(ctx).await, None);
-    language::save_settings(ctx, &Actor::operator(), with(&["fr", "de"]))
+    language::save_settings(ctx, &Actor::testing_operator(), with(&["fr", "de"]))
         .await
         .expect("French again");
     assert_eq!(french_site_overlay(ctx).await, None);

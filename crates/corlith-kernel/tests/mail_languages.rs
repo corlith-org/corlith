@@ -39,7 +39,7 @@ async fn languages(ctx: &AppContext, french: bool) {
             domain: None,
         });
     }
-    language::save_settings(ctx, &Actor::operator(), settings)
+    language::save_settings(ctx, &Actor::testing_operator(), settings)
         .await
         .expect("languages");
 }
@@ -234,7 +234,7 @@ async fn notices_follow_the_accounts_own_language(db: Db) {
         .expect("alice chose French");
     corlith_kernel::governance::set_password(
         ctx,
-        &Actor::system(),
+        &Actor::testing_system(),
         alice.id,
         "another good passphrase 1",
     )

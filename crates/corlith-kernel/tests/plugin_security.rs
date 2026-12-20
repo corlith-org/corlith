@@ -39,7 +39,7 @@ async fn enable_hello(app: &App) {
     let ctx = app.context();
     corlith_kernel::governance::plugins::install(
         ctx,
-        &corlith_kernel::governance::Actor::operator(),
+        &corlith_kernel::governance::Actor::testing_operator(),
         &hello(),
     )
     .await
@@ -51,7 +51,7 @@ async fn enable_hello(app: &App) {
         .collect();
     corlith_kernel::governance::plugins::enable(
         ctx,
-        &corlith_kernel::governance::Actor::operator(),
+        &corlith_kernel::governance::Actor::testing_operator(),
         None,
         &id("hello"),
         granted,
@@ -220,7 +220,7 @@ async fn plugin_hooks_are_never_absent_during_a_reload(db: Db) {
     let elsewhere = app_with(db, |builder| builder.plugin_watch(None)).await;
     corlith_kernel::governance::plugins::disable(
         elsewhere.context(),
-        &corlith_kernel::governance::Actor::operator(),
+        &corlith_kernel::governance::Actor::testing_operator(),
         None,
         &id("hello"),
         None,

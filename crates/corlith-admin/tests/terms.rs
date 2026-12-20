@@ -47,7 +47,7 @@ async fn stories(ctx: &AppContext) {
             .settings(json!({ "target_type": "term", "target_subtypes": ["topics"] })),
     );
     ctx.entity_access
-        .create_subtype(&Actor::operator(), subtype)
+        .create_subtype(&Actor::testing_operator(), subtype)
         .await
         .expect("subtype");
 }
@@ -155,9 +155,15 @@ async fn term_sets_are_created_and_their_trees_rearranged(db: Db) {
 async fn term_pages_count_only_visible_items_and_are_cached_for_visitors(db: Db) {
     let app = app(db).await;
     let ctx = app.context();
-    corlith_kernel::terms::create_set(ctx, &Actor::operator(), name("topics"), "Topics", "")
-        .await
-        .expect("set");
+    corlith_kernel::terms::create_set(
+        ctx,
+        &Actor::testing_operator(),
+        name("topics"),
+        "Topics",
+        "",
+    )
+    .await
+    .expect("set");
     stories(ctx).await;
     let rust = term(ctx, "Rust", true).await;
     let hidden = term(ctx, "Unannounced", false).await;
@@ -214,9 +220,15 @@ async fn typed_new_terms_in_the_content_form_need_the_sets_create_permission(db:
     let app = app(db).await;
     let ctx = app.context();
     admin(ctx).await;
-    corlith_kernel::terms::create_set(ctx, &Actor::operator(), name("topics"), "Topics", "")
-        .await
-        .expect("set");
+    corlith_kernel::terms::create_set(
+        ctx,
+        &Actor::testing_operator(),
+        name("topics"),
+        "Topics",
+        "",
+    )
+    .await
+    .expect("set");
     stories(ctx).await;
     // The default form edits `topic` by typed names, adding new ones.
     let mut root = login(&app, "root").await;

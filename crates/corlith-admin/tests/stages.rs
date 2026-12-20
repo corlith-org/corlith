@@ -38,14 +38,14 @@ fn editorial() -> Value {
 async fn site(ctx: &AppContext) {
     ctx.entity_access
         .create_subtype(
-            &Actor::operator(),
+            &Actor::testing_operator(),
             Subtype::new(name("content"), name("report"), "Report")
                 .with_field(FieldDefinition::new(name("body"), "Body", name("text"))),
         )
         .await
         .expect("subtype");
     let set: StageSet = serde_json::from_value(editorial()).expect("set");
-    stages::config::save(ctx, &Actor::operator(), set, true)
+    stages::config::save(ctx, &Actor::testing_operator(), set, true)
         .await
         .expect("stage set");
     let base = [

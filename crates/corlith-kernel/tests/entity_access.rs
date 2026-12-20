@@ -502,7 +502,7 @@ async fn cascaded_deletes_are_authorized_as_the_deleter(db: Db) {
     ] {
         ctx.entity_access
             .create_subtype(
-                &corlith_kernel::governance::Actor::system(),
+                &corlith_kernel::governance::Actor::testing_system(),
                 Subtype::new(name("content"), name(subtype), subtype)
                     .with_field(reference_field(policy)),
             )
@@ -603,7 +603,7 @@ async fn subtype_rename_moves_permissions_and_grants(db: Db) {
 
     let renamed = subtype_rename::rename_subtype(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         &name("content"),
         &name("article"),
         name("story"),
@@ -638,7 +638,7 @@ async fn subtype_rename_moves_permissions_and_grants(db: Db) {
         assert!(
             subtype_rename::rename_subtype(
                 ctx,
-                &Actor::operator(),
+                &Actor::testing_operator(),
                 &name("content"),
                 &name(from),
                 name(to)
@@ -745,7 +745,7 @@ async fn subtype_rename_has_no_window_under_concurrency(db: Db) {
         .collect();
     subtype_rename::rename_subtype(
         &ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         &name("content"),
         &name("article"),
         name("story"),
@@ -818,7 +818,7 @@ async fn a_rename_that_fails_half_way_changes_nothing(db: Db) {
     let before = grants_of(ctx, "writer").await;
     subtype_rename::rename_subtype(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         &name("content"),
         &name("article"),
         name("tripwire"),
@@ -847,7 +847,7 @@ async fn a_rename_that_fails_half_way_changes_nothing(db: Db) {
     // The same rename to a good name still works afterwards.
     subtype_rename::rename_subtype(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         &name("content"),
         &name("article"),
         name("story"),

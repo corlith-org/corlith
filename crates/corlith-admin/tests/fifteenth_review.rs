@@ -164,7 +164,7 @@ fn mailed_code(mail: &corlith_mail::Email) -> Option<String> {
 async fn mark(ctx: &AppContext, role: &str) {
     governance::update_role_with(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         role,
         corlith_auth::RoleUpdate::default(),
         Some(true),
@@ -272,10 +272,15 @@ async fn without_mail_an_issued_enrolment_code_is_the_proof(db: Db) {
     let shown = page(&mut client, SETUP_PAGE, "Auth/TwoStepSetup").await;
     assert_eq!(shown.props["mailed"], json!(false));
     assert_eq!(shown.props["enrolment"], Value::Null);
-    let (_, issued) =
-        governance::two_step::issue_enrolment_code(ctx, &Actor::operator(), root.id, None, None)
-            .await
-            .expect("issued");
+    let (_, issued) = governance::two_step::issue_enrolment_code(
+        ctx,
+        &Actor::testing_operator(),
+        root.id,
+        None,
+        None,
+    )
+    .await
+    .expect("issued");
     let proved = post(&mut client, SETUP_PAGE, json!({ "otp": issued.shown() })).await;
     assert_eq!(proved.status, StatusCode::OK, "{}", proved.text());
     assert!(proved.page().props["enrolment"]["secret"].is_string());
@@ -619,12 +624,18 @@ async fn attack_a_limited_actor_cannot_change_the_mark_administrators_follow(db:
 
 /// The `story` content type with a `topic` reference to the `topics` terms.
 async fn stories(ctx: &AppContext) {
-    corlith_kernel::terms::create_set(ctx, &Actor::operator(), name("topics"), "Topics", "")
-        .await
-        .expect("set");
+    corlith_kernel::terms::create_set(
+        ctx,
+        &Actor::testing_operator(),
+        name("topics"),
+        "Topics",
+        "",
+    )
+    .await
+    .expect("set");
     ctx.entity_access
         .create_subtype(
-            &Actor::operator(),
+            &Actor::testing_operator(),
             corlith_entity::Subtype::new(name("content"), name("story"), "Story").with_field(
                 corlith_entity::FieldDefinition::new(
                     name("topic"),
@@ -663,7 +674,7 @@ async fn define(
     listing: Value,
 ) -> corlith_core::Result<corlith_listing::Listing> {
     let listing: corlith_listing::Listing = serde_json::from_value(listing).expect("a listing");
-    corlith_kernel::listings::save(ctx, &Actor::operator(), listing, true).await
+    corlith_kernel::listings::save(ctx, &Actor::testing_operator(), listing, true).await
 }
 
 fn titles(page: &corlith_http::inertia::Page) -> Vec<String> {
@@ -805,7 +816,7 @@ async fn attack_a_listing_cannot_take_over_the_paths_below_it(db: Db) {
     stories(ctx).await;
     corlith_kernel::paths::save_pattern(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         "content",
         "story",
         "blog/{title}",
@@ -845,9 +856,16 @@ async fn attack_a_listing_cannot_take_over_the_paths_below_it(db: Db) {
         "F7: a parameter took over /blog/post: {message}"
     );
     // A feed at `/blog/feed` over a redirect there: refused.
-    corlith_kernel::paths::save_redirect(ctx, &Actor::operator(), None, "/news/feed", "/", 301)
-        .await
-        .expect("redirect");
+    corlith_kernel::paths::save_redirect(
+        ctx,
+        &Actor::testing_operator(),
+        None,
+        "/news/feed",
+        "/",
+        301,
+    )
+    .await
+    .expect("redirect");
     let mut news = listing(
         "/news",
         json!({ "page": { "path": "/news", "title": "News", "feed": "atom" } }),
@@ -866,7 +884,7 @@ async fn attack_a_listing_cannot_take_over_the_paths_below_it(db: Db) {
         .await
         .expect("read")
         .expect("redirect");
-    corlith_kernel::paths::delete_redirect(ctx, &Actor::operator(), redirect.id)
+    corlith_kernel::paths::delete_redirect(ctx, &Actor::testing_operator(), redirect.id)
         .await
         .expect("deleted");
     let mut topics = listing("/topics", json!({ "parameter": { "kind": "author" } }));
@@ -874,15 +892,21 @@ async fn attack_a_listing_cannot_take_over_the_paths_below_it(db: Db) {
     define(ctx, news).await.expect("news saved");
     define(ctx, topics).await.expect("topics saved");
     for source in ["/news", "/news/feed", "/topics/anything"] {
-        let saved =
-            corlith_kernel::paths::save_redirect(ctx, &Actor::operator(), None, source, "/", 301)
-                .await;
+        let saved = corlith_kernel::paths::save_redirect(
+            ctx,
+            &Actor::testing_operator(),
+            None,
+            source,
+            "/",
+            301,
+        )
+        .await;
         assert!(saved.is_err(), "F7: a redirect at {source} was stored");
     }
     // A generated alias steps aside: `/topics/x` is a listing's.
     corlith_kernel::paths::save_pattern(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         "content",
         "story",
         "topics/{title}",
@@ -912,12 +936,12 @@ async fn attack_a_listing_cannot_take_over_the_paths_below_it(db: Db) {
         "F7: {nested:?}"
     );
     // Deleting a listing frees its paths.
-    corlith_kernel::listings::delete(ctx, &Actor::operator(), "topics")
+    corlith_kernel::listings::delete(ctx, &Actor::testing_operator(), "topics")
         .await
         .expect("deleted");
     corlith_kernel::paths::save_redirect(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         None,
         "/topics/anything",
         "/",
@@ -1130,13 +1154,13 @@ async fn attack_a_slot_redirect_cannot_confirm_a_hidden_translations_slug(db: Db
         prefix: None,
         domain: None,
     });
-    language::save_settings(ctx, &Actor::operator(), settings)
+    language::save_settings(ctx, &Actor::testing_operator(), settings)
         .await
         .expect("languages");
     stories(ctx).await;
     corlith_kernel::paths::save_pattern(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         "content",
         "story",
         "{title}",

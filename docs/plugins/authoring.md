@@ -464,6 +464,19 @@ plugins until it is classified (see `docs/ROADMAP.md`).
 Hook payloads and results are at most 1 MiB each, and results must be valid JSON. Because
 `before_save` failures abort saves, keep those handlers small and fast.
 
+## Tools (not yet for packages)
+
+The site's own operations are being made **tools**: each declared once (a name `area.verb`, a
+typed input and output with a JSON Schema, its permissions, whether it changes authority, whether
+it can be undone, its audit action, its stability) and offered through the `corlith` command,
+the web API (`POST /api/v1/tools/<name>`) and the agent interface (`POST /api/v1/agent`), with
+the same checks through each. A package **cannot contribute tools yet**. The design (in
+`docs/ARCHITECTURE.md`, "Tools") is that a package will declare its tools in its manifest and
+that they will run in its sandbox, under its granted capabilities, as the caller — never with
+the command line's authority — and never change authority. Until then, a package's commands and
+routes are its own (`[[routes]]`), and the tools that exist are the site's, listed in
+[docs/guide/tool-commands.md](../guide/tool-commands.md).
+
 ## The SDK
 
 Add the guest SDK (`sdk/corlith-plugin-sdk` in the Corlith repository; it is not

@@ -169,7 +169,7 @@ async fn albums(ctx: &AppContext) {
     let subtype = Subtype::new(name("content"), name("album"), "Album")
         .with_field(FieldDefinition::new(name("cover"), "Cover", name("image")));
     ctx.entity_access
-        .create_subtype(&Actor::operator(), subtype)
+        .create_subtype(&Actor::testing_operator(), subtype)
         .await
         .expect("subtype");
 }

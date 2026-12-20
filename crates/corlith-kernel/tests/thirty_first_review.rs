@@ -296,7 +296,13 @@ async fn x4_details_are_marked_skipped_for_refusals_and_bounded_per_actor(db: Db
     use corlith_core::Error;
     use corlith_kernel::governance::{self, Actor, AuditQuery};
     use serde_json::{Value, json};
-    let app = AppBuilder::testing(db).build().await.expect("builds");
+    // The details' budget is a token bucket timed by the kernel's clock, which stands still
+    // here: a slow run regains nothing while it fails.
+    let app = AppBuilder::testing(db)
+        .clock(corlith_cache::ManualClock::new(chrono::Utc::now()))
+        .build()
+        .await
+        .expect("builds");
     let ctx = app.context();
     let administrator = corlith_auth::Principal {
         is_admin: true,
@@ -305,7 +311,7 @@ async fn x4_details_are_marked_skipped_for_refusals_and_bounded_per_actor(db: Db
     let fail = |target: String, error: Error| async move {
         governance::run_media_action(
             ctx,
-            &Actor::operator(),
+            &Actor::testing_operator(),
             corlith_kernel::media::MEDIA_ADMINISTER,
             governance::actions::MEDIA_DELETE,
             &target,
@@ -438,7 +444,7 @@ async fn x8_a_failed_account_action_is_recorded(db: Db) {
     ] {
         let refused = governance::run_account_action(
             ctx,
-            &Actor::operator(),
+            &Actor::testing_operator(),
             governance::actions::USER_CARD,
             account.id,
             json!({ "probe": "x8" }),
@@ -504,7 +510,7 @@ async fn x8_within_overrides_and_the_catalogue_route_sync_the_packages(db: Db) {
     stale();
     interface::save_overrides(
         ctx,
-        &corlith_kernel::governance::Actor::operator(),
+        &corlith_kernel::governance::Actor::testing_operator(),
         "en",
         Overrides::default(),
     )

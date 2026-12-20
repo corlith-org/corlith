@@ -13,11 +13,29 @@
 //!   or a record added outside the chain. Someone able to rewrite the table *and*
 //!   recompute every later hash is caught only by comparing the chain's head with one
 //!   noted outside the database: verification reports it for that purpose.
-//! * **Where from.** A request-path record names the client address and a digest of the
-//!   session ([`super::Origin`]).
+//! * **Where from.** A request-path record names the client address, a digest of the session
+//!   or the API token's id (never its secret: [`super::Origin`]), and — for a change whose
+//!   source names its kind, an import — the front it came through. Every record is written in
+//!   the third form (`corlith-audit-v3`), which hashes the token, the front and its own name
+//!   whatever they hold. Older records carrying neither a token nor a front were hashed in the
+//!   first form, which covers neither; one carrying either, in the second (`corlith-audit-v2`).
+//! * **Which form.** Each record names the form its hash was computed in (`form`; records
+//!   written before it was stored derive it from their columns, as they were hashed). The
+//!   columns decide which forms a record may be in, not the stored name: a record named in the
+//!   first or second form must be the one its token and front allow, so a token or a front
+//!   written into a first-form record breaks the chain (thirty-ninth review AF1). A form this
+//!   version does not know is the row's own word: verification fails at that record — changed,
+//!   or written by a newer version — goes on checking the records after it against its stored
+//!   hash, and names a newer version as the likely writer only when the unknown records are the
+//!   chain's last and the database has applied a kernel migration this version does not know
+//!   (thirty-ninth review AF2). A version from before the form was stored reads a newer chain's
+//!   later forms as changed records: verify a chain with the version that wrote it, or a newer
+//!   one.
 //!
 //! Records written before the chain existed (`seq` empty) are reported as such; one with
 //! a later time than the first chained record is reported as added outside the chain.
+
+use std::collections::BTreeSet;
 
 use corlith_core::{Error, Result};
 use corlith_db::sea_query::{Expr, ExprTrait, Func, Order, Query};
@@ -64,8 +82,8 @@ impl std::fmt::Display for AuditAction {
 }
 
 /// Who may read the target and summary of an audit action's records (see [`actions`]). Every
-/// reader of the log holds `audit.view`; who, when, where from and which action are shown to
-/// all of them.
+/// reader of the log holds `audit.view`; who, when, where from (address, session digest, token
+/// id, front) and which action are shown to all of them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Readers {
     /// Every holder of `audit.view`.
@@ -119,6 +137,12 @@ pub struct AuditEntry {
     pub ip: Option<String>,
     /// A digest of the session of a request-path change (never the session id).
     pub session: Option<String>,
+    /// The id of the API token a request-path change was made with (never its secret): two
+    /// tokens of one account are told apart (thirty-seventh review AD6).
+    pub token: Option<String>,
+    /// The front a change came through when its source names the kind of change
+    /// (`import`): `cli`, `admin`, `api` or `agent`.
+    pub front: Option<String>,
 }
 
 /// Filter and page of [`audit_log`].
@@ -140,26 +164,54 @@ pub struct AuditPage {
     pub total: u64,
 }
 
-/// Every column of a record, in [`COLUMNS`] order.
-type AuditRow = (
-    Uuid,
-    Option<i64>,
-    Timestamp,
-    String,
-    String,
-    Option<String>,
-    String,
-    String,
-    String,
-    String,
-    Json<Value>,
-    Option<String>,
-    Option<String>,
-    Option<String>,
-    Option<String>,
-);
+/// Every column of a record.
+#[derive(sqlx::FromRow)]
+struct AuditRow {
+    id: Uuid,
+    seq: Option<i64>,
+    at: Timestamp,
+    source: String,
+    actor_kind: String,
+    actor_id: Option<String>,
+    actor_name: String,
+    action: String,
+    target_kind: String,
+    target: String,
+    summary: Json<Value>,
+    ip: Option<String>,
+    session: Option<String>,
+    token: Option<String>,
+    front: Option<String>,
+    prev_hash: Option<String>,
+    hash: Option<String>,
+    form: Option<String>,
+}
 
-const COLUMNS: [&str; 15] = [
+impl AuditRow {
+    /// What the hash covers of this record, at position `seq` after `prev_hash`.
+    fn content<'a>(&'a self, seq: i64, prev_hash: &'a str) -> Content<'a> {
+        Content {
+            seq,
+            id: self.id,
+            at: &self.at,
+            source: &self.source,
+            actor_kind: &self.actor_kind,
+            actor_id: self.actor_id.as_deref(),
+            actor_name: &self.actor_name,
+            action: &self.action,
+            target_kind: &self.target_kind,
+            target: &self.target,
+            summary: &self.summary.0,
+            ip: self.ip.as_deref(),
+            session: self.session.as_deref(),
+            token: self.token.as_deref(),
+            front: self.front.as_deref(),
+            prev_hash,
+        }
+    }
+}
+
+const COLUMNS: [&str; 18] = [
     "id",
     "seq",
     "at",
@@ -173,9 +225,24 @@ const COLUMNS: [&str; 15] = [
     "summary",
     "ip",
     "session",
+    "token",
+    "front",
     "prev_hash",
     "hash",
+    "form",
 ];
+
+/// The first form of a record's hash: fifteen fields.
+const FORM_V1: &str = "corlith-audit-v1";
+/// The second: the first's, then the token and the front (thirty-seventh review AD6), for a
+/// record naming either.
+const FORM_V2: &str = "corlith-audit-v2";
+/// The third, which every record is written in from this version on: the second's fields
+/// whatever the token and the front hold, under its own name, so no column's coverage depends on
+/// another column or on the stored form (thirty-ninth review AF1).
+const FORM_V3: &str = "corlith-audit-v3";
+/// Every form this version verifies.
+const FORMS: [&str; 3] = [FORM_V1, FORM_V2, FORM_V3];
 
 /// What the hash covers of one record.
 struct Content<'a> {
@@ -192,15 +259,43 @@ struct Content<'a> {
     summary: &'a Value,
     ip: Option<&'a str>,
     session: Option<&'a str>,
+    token: Option<&'a str>,
+    front: Option<&'a str>,
     prev_hash: &'a str,
 }
 
 impl Content<'_> {
-    /// SHA-256 (hex) of the record's canonical JSON: every field in a fixed order, object
-    /// keys sorted (so a database that reorders JSON keys reads back the same hash).
+    /// The one of the first two forms this record's columns allow: the second for a record
+    /// naming a token or a front, the first otherwise (as every record before them). A record
+    /// that names no form is hashed in it, and one that names either of the two must name this
+    /// one (thirty-ninth review AF1: the first form hashes neither column, so a record stored in
+    /// it could otherwise take a token and a front without its hash changing).
+    fn derived_form(&self) -> &'static str {
+        if self.token.is_some() || self.front.is_some() {
+            FORM_V2
+        } else {
+            FORM_V1
+        }
+    }
+
+    /// SHA-256 (hex) of the record's canonical JSON in its [derived form](Self::derived_form).
+    #[cfg(test)]
     fn hash(&self) -> String {
-        let canonical = json!([
-            "corlith-audit-v1",
+        self.hash_as(self.derived_form())
+    }
+
+    /// Whether this record may be hashed in `form` (one of [`FORMS`]): the third covers every
+    /// column whatever it holds; the first two only as its columns derive.
+    fn fits(&self, form: &str) -> bool {
+        form == FORM_V3 || form == self.derived_form()
+    }
+
+    /// SHA-256 (hex) of the record's canonical JSON in `form` (one of [`FORMS`]): every field
+    /// in a fixed order, object keys sorted (so a database that reorders JSON keys reads back
+    /// the same hash).
+    fn hash_as(&self, form: &str) -> String {
+        let mut canonical = json!([
+            FORM_V1,
             self.seq,
             self.id.to_string(),
             self.at.to_text(),
@@ -216,6 +311,15 @@ impl Content<'_> {
             self.session,
             self.prev_hash,
         ]);
+        // The second and third forms (thirty-seventh review AD6, thirty-ninth review AF1) hash
+        // the token and the front too, under their own names; the first hashes as every record
+        // written before them did.
+        if (form == FORM_V2 || form == FORM_V3)
+            && let Value::Array(fields) = &mut canonical
+        {
+            fields[0] = json!(form);
+            fields.extend([json!(self.token), json!(self.front)]);
+        }
         hex::encode(Sha256::digest(canonical.to_string().as_bytes()))
     }
 }
@@ -246,6 +350,9 @@ impl GovernanceLock {
         target: Target,
         summary: Value,
     ) -> Result<()> {
+        // A tool that only reads writes nothing through the gate (thirty-seventh review AD8):
+        // every gate change records, so refusing the record rolls the change back.
+        actor.refuse_read_only()?;
         let action = action.name();
         let (actor_id, actor_name) = match &actor.kind {
             ActorKind::User(id) => (
@@ -296,7 +403,9 @@ impl GovernanceLock {
         let target_name = truncate(&target.name, 255);
         let ip = actor.origin.ip.as_deref().map(|ip| truncate(ip, 64));
         let session = actor.origin.session.as_deref().map(|s| truncate(s, 32));
-        let hash = Content {
+        let token = actor.origin.token.map(|id| id.to_string());
+        let front = actor.front.map(Source::as_str);
+        let content = Content {
             seq,
             id,
             at: &at,
@@ -310,9 +419,12 @@ impl GovernanceLock {
             summary: &summary,
             ip: ip.as_deref(),
             session: session.as_deref(),
+            token: token.as_deref(),
+            front,
             prev_hash: &prev_hash,
-        }
-        .hash();
+        };
+        let form = FORM_V3;
+        let hash = content.hash_as(form);
         db.execute(
             &Query::insert()
                 .into_table(AUDIT_TABLE)
@@ -331,8 +443,11 @@ impl GovernanceLock {
                     summary.into(),
                     ip.into(),
                     session.into(),
+                    token.into(),
+                    front.into(),
                     prev_hash.into(),
                     hash.into(),
+                    form.into(),
                 ])
                 .map_err(Error::internal)?
                 .to_owned(),
@@ -362,38 +477,23 @@ fn sql_contains(db: &Db, column: &'static str, needle: &str) -> Result<Expr> {
 }
 
 fn entry(row: AuditRow) -> AuditEntry {
-    let (
-        id,
-        seq,
-        at,
-        source,
-        actor_kind,
-        actor_id,
-        actor_name,
-        action,
-        target_kind,
-        target,
-        summary,
-        ip,
-        session,
-        _,
-        _,
-    ) = row;
     AuditEntry {
-        id,
-        seq,
-        at: at.as_datetime(),
-        source,
-        actor_kind,
-        actor_id,
-        actor_name,
-        action,
-        target_kind,
-        target,
-        summary: summary.0,
+        id: row.id,
+        seq: row.seq,
+        at: row.at.as_datetime(),
+        source: row.source,
+        actor_kind: row.actor_kind,
+        actor_id: row.actor_id,
+        actor_name: row.actor_name,
+        action: row.action,
+        target_kind: row.target_kind,
+        target: row.target,
+        summary: row.summary.0,
         redacted: false,
-        ip,
-        session,
+        ip: row.ip,
+        session: row.session,
+        token: row.token,
+        front: row.front,
     }
 }
 
@@ -591,6 +691,46 @@ pub struct ChainReport {
 /// Records read per query while verifying.
 const VERIFY_BATCH: u64 = 500;
 
+/// "Record `seq` was changed", as the report says it.
+fn changed(seq: i64, action: &str, at: &Timestamp) -> String {
+    format!(
+        "record {seq} ({action} at {}) was changed after it was written",
+        at.to_text()
+    )
+}
+
+/// The first record of the chain naming a form this version does not know.
+struct Unknown {
+    seq: i64,
+    action: String,
+    at: Timestamp,
+    form: String,
+    /// A record in a form this version knows comes after it.
+    followed: bool,
+}
+
+impl Unknown {
+    /// What the report says of it, `unvouched` records in all not being verified.
+    fn sentence(&self, unvouched: u64) -> String {
+        let mut sentence = format!(
+            "record {} ({} at {}) names a form this version does not know (`{}`), so {unvouched} \
+             record(s) could not be verified: it was changed after it was written, or a newer \
+             version of Corlith wrote it",
+            self.seq,
+            self.action,
+            self.at.to_text(),
+            self.form
+        );
+        if self.followed {
+            sentence.push_str(
+                "; records in a form this version knows follow it, so these are not the last \
+                 records a newer version would leave",
+            );
+        }
+        sentence
+    }
+}
+
 /// Recompute the audit log's hash chain (see the module documentation).
 pub async fn verify_audit_chain(ctx: &AppContext) -> Result<ChainReport> {
     verify_on(&ctx.db).await
@@ -612,6 +752,9 @@ async fn verify_on(db: &Db) -> Result<ChainReport> {
     let mut expected_seq = 1_i64;
     let mut prev = GENESIS.to_owned();
     let mut first_at: Option<Timestamp> = None;
+    // The first record of a form this version does not know, and how many there are.
+    let mut unknown: Option<Unknown> = None;
+    let mut unvouched = 0_u64;
     loop {
         let rows: Vec<AuditRow> = db
             .fetch_all(
@@ -626,54 +769,73 @@ async fn verify_on(db: &Db) -> Result<ChainReport> {
             .await?;
         let read = rows.len();
         for row in rows {
-            let (id, seq, at, source, kind, actor_id, name, action, target_kind, target) = (
-                row.0, row.1, &row.2, &row.3, &row.4, &row.5, &row.6, &row.7, &row.8, &row.9,
-            );
-            let (summary, ip, session, prev_hash, hash) =
-                (&row.10, &row.11, &row.12, &row.13, &row.14);
-            let Some(seq) = seq else { continue };
-            if seq != expected_seq {
-                fail(
-                    &mut report,
-                    format!("record {expected_seq} of the chain is missing (deleted)"),
-                );
+            let Some(seq) = row.seq else { continue };
+            let (at, action) = (&row.at, &row.action);
+            let broken = if seq != expected_seq {
+                Some(format!(
+                    "record {expected_seq} of the chain is missing (deleted)"
+                ))
+            } else if row.prev_hash.as_deref() != Some(prev.as_str()) {
+                Some(format!(
+                    "record {seq} does not follow record {} (the chain was broken)",
+                    seq - 1
+                ))
+            } else {
+                None
+            };
+            if let Some(problem) = broken {
+                let problem = match &unknown {
+                    Some(unknown) => {
+                        format!("{problem}; before it, {}", unknown.sentence(unvouched))
+                    }
+                    None => problem,
+                };
+                fail(&mut report, problem);
                 return Ok(report);
             }
-            if prev_hash.as_deref() != Some(prev.as_str()) {
-                fail(
-                    &mut report,
-                    format!(
-                        "record {seq} does not follow record {} (the chain was broken)",
-                        seq - 1
-                    ),
-                );
-                return Ok(report);
+            let content = row.content(seq, &prev);
+            // The form named, held to what the record's columns allow (thirty-ninth review AF1);
+            // none named: the one they derive.
+            let form = match row.form.as_deref() {
+                None => Some(content.derived_form()),
+                Some(form) => FORMS.iter().copied().find(|known| *known == form),
+            };
+            let Some(form) = form else {
+                // A form this version does not know: the row's own word, which whoever can write
+                // the row chooses. The record is not vouched for, the records after it are still
+                // checked against its stored hash, and the report says what the evidence allows
+                // (thirty-ninth review AF2).
+                let Some(stored) = row.hash.clone() else {
+                    fail(&mut report, changed(seq, action, at));
+                    return Ok(report);
+                };
+                if unknown.is_none() {
+                    unknown = Some(Unknown {
+                        seq,
+                        action: action.clone(),
+                        at: *at,
+                        form: row.form.clone().unwrap_or_default(),
+                        followed: false,
+                    });
+                }
+                unvouched += 1;
+                prev = stored;
+                expected_seq += 1;
+                continue;
+            };
+            if let Some(unknown) = &mut unknown {
+                unknown.followed = true;
             }
-            let computed = Content {
-                seq,
-                id,
-                at,
-                source,
-                actor_kind: kind,
-                actor_id: actor_id.as_deref(),
-                actor_name: name,
-                action,
-                target_kind,
-                target,
-                summary: &summary.0,
-                ip: ip.as_deref(),
-                session: session.as_deref(),
-                prev_hash: &prev,
-            }
-            .hash();
-            if hash.as_deref() != Some(computed.as_str()) {
-                fail(
-                    &mut report,
-                    format!(
-                        "record {seq} ({action} at {}) was changed after it was written",
-                        at.to_text()
-                    ),
-                );
+            let computed = content.hash_as(form);
+            if !content.fits(form) || row.hash.as_deref() != Some(computed.as_str()) {
+                let problem = changed(seq, action, at);
+                let problem = match &unknown {
+                    Some(unknown) => {
+                        format!("{problem}; before it, {}", unknown.sentence(unvouched))
+                    }
+                    None => problem,
+                };
+                fail(&mut report, problem);
                 return Ok(report);
             }
             if first_at.is_none() {
@@ -688,6 +850,38 @@ async fn verify_on(db: &Db) -> Result<ChainReport> {
         if read < usize::try_from(VERIFY_BATCH).unwrap_or(usize::MAX) {
             break;
         }
+    }
+    if let Some(unknown) = &unknown {
+        let mut problem = unknown.sentence(unvouched);
+        if !unknown.followed {
+            let known: BTreeSet<&str> = crate::system::SCHEMA
+                .iter()
+                .map(|migration| migration.name)
+                .collect();
+            let newer: Vec<String> = db
+                .applied()
+                .await?
+                .into_iter()
+                .filter(|(provider, name)| {
+                    provider == crate::system::SYSTEM && !known.contains(name.as_str())
+                })
+                .map(|(_, name)| name)
+                .collect();
+            problem.push_str(&if newer.is_empty() {
+                "; no migration this version does not know was applied to this database, so no \
+                 newer version is known to have written to it"
+                    .to_owned()
+            } else {
+                format!(
+                    "; this database has applied migrations this version does not know ({}) and \
+                     the records are the chain's last, as a newer version leaves them: verify the \
+                     chain with that version",
+                    newer.join(", ")
+                )
+            });
+        }
+        fail(&mut report, problem);
+        return Ok(report);
     }
     let (unchained,): (i64,) = db
         .fetch_one(
@@ -720,6 +914,53 @@ async fn verify_on(db: &Db) -> Result<ChainReport> {
     Ok(report)
 }
 
+/// Test hooks (`testing` feature only).
+#[cfg(feature = "testing")]
+pub mod testing {
+    use super::*;
+
+    /// Store the newest record of the chain as a version that wrote it in `form` would have:
+    /// its hash computed in that form, which must be one this version verifies, and `form`
+    /// stored as given — `None` as a version from before the form was stored wrote it, its
+    /// hash then in the form its columns derive. Only the newest record, which no link follows.
+    /// The append-only guards must have been dropped.
+    pub async fn restate_newest(db: &Db, form: Option<&str>) -> Result<()> {
+        let row: AuditRow = db
+            .fetch_one(
+                &Query::select()
+                    .columns(COLUMNS)
+                    .from(AUDIT_TABLE)
+                    .and_where(Expr::col("seq").is_not_null())
+                    .order_by("seq", Order::Desc)
+                    .limit(1)
+                    .to_owned(),
+            )
+            .await?;
+        let seq = row
+            .seq
+            .ok_or_else(|| Error::internal("the newest record is chained"))?;
+        let prev = row.prev_hash.clone().unwrap_or_default();
+        let content = row.content(seq, &prev);
+        let hashed_as = match form {
+            None => content.derived_form(),
+            Some(form) => FORMS.iter().find(|known| **known == form).ok_or_else(|| {
+                Error::internal(format!("`{form}` is not a form this version writes"))
+            })?,
+        };
+        let hash = content.hash_as(hashed_as);
+        db.execute(
+            &Query::update()
+                .table(AUDIT_TABLE)
+                .value("hash", hash)
+                .value("form", form.map(str::to_owned))
+                .and_where(Expr::col("id").eq(row.id))
+                .to_owned(),
+        )
+        .await
+        .map(drop)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -746,6 +987,8 @@ mod tests {
                 summary,
                 ip: Some("203.0.113.9"),
                 session: Some("abcd"),
+                token: None,
+                front: None,
                 prev_hash: GENESIS,
             }
             .hash()
@@ -755,6 +998,55 @@ mod tests {
         assert_eq!(base, content(&reordered, "root", 1));
         assert_ne!(base, content(&summary, "toor", 1));
         assert_ne!(base, content(&summary, "root", 2));
+        // A record without a token or a front hashes as before they existed (the v1 form);
+        // each of them, once given, is covered.
+        let v1 = hex::encode(Sha256::digest(
+            json!([
+                "corlith-audit-v1",
+                1,
+                id.to_string(),
+                at.to_text(),
+                "admin",
+                "user",
+                "x",
+                "root",
+                "role.create",
+                "role",
+                "editor",
+                sorted(&summary),
+                "203.0.113.9",
+                "abcd",
+                GENESIS,
+            ])
+            .to_string()
+            .as_bytes(),
+        ));
+        assert_eq!(base, v1);
+        let with = |token: Option<&str>, front: Option<&str>| {
+            Content {
+                seq: 1,
+                id,
+                at: &at,
+                source: "import",
+                actor_kind: "user",
+                actor_id: Some("x"),
+                actor_name: "root",
+                action: "role.create",
+                target_kind: "role",
+                target: "editor",
+                summary: &summary,
+                ip: None,
+                session: None,
+                token,
+                front,
+                prev_hash: GENESIS,
+            }
+            .hash()
+        };
+        let one = with(Some("token-one"), Some("api"));
+        assert_ne!(one, with(Some("token-two"), Some("api")));
+        assert_ne!(one, with(Some("token-one"), Some("agent")));
+        assert_ne!(one, with(None, Some("api")));
         assert_eq!(
             sorted(&json!([{"z": 1, "y": 2}])),
             json!([{"y": 2, "z": 1}])

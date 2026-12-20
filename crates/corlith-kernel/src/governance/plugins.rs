@@ -165,16 +165,21 @@ pub fn capability_permissions(
 
 /// Check the re-entered password of a signed-in user (the operator and the installer need
 /// none; anyone else is refused by the authority check that follows).
-pub(super) async fn step_up(ctx: &AppContext, actor: &Actor, password: Option<&str>) -> Result<()> {
+pub(super) async fn step_up(
+    ctx: &AppContext,
+    actor: &Actor,
+    password: Option<&str>,
+) -> Result<Actor> {
+    actor.refuse_unbound_authority()?;
     let Some(user) = actor.user_id() else {
-        return Ok(());
+        return Ok(actor.clone());
     };
     let password = password.filter(|password| !password.is_empty());
     let Some(password) = password else {
         return Err(Error::invalid(PASSWORD_FIELD, password_required()));
     };
     match step_up::confirm_password(ctx, user, password).await? {
-        StepUp::Confirmed => Ok(()),
+        StepUp::Confirmed(proof) => Ok(actor.clone().with_password(proof)),
         StepUp::WrongPassword => Err(Error::invalid(PASSWORD_FIELD, wrong_password())),
         StepUp::Throttled(retry_after) => Err(Error::invalid(
             PASSWORD_FIELD,
@@ -474,7 +479,8 @@ pub async fn enable(
     consent_sha256: &str,
     acknowledged: &[String],
 ) -> Result<()> {
-    step_up(ctx, actor, password).await?;
+    let actor = step_up(ctx, actor, password).await?;
+    let actor = &actor;
     super::two_step::require_second_factor(ctx, actor).await?;
     let lock = lock_with_current_plugins(ctx).await?;
     let removed = ctx.plugins.manager().review(id).await?.removed_restrictions;
@@ -521,7 +527,8 @@ pub async fn approve(
     consent_sha256: &str,
     acknowledged: &[String],
 ) -> Result<InstalledPlugin> {
-    step_up(ctx, actor, password).await?;
+    let actor = step_up(ctx, actor, password).await?;
+    let actor = &actor;
     super::two_step::require_second_factor(ctx, actor).await?;
     let lock = lock_with_current_plugins(ctx).await?;
     // What the review of exactly this candidate lists (a candidate of another version is
@@ -617,7 +624,8 @@ async fn removal_authority(
     if !matches!(super::authority_now(ctx, actor).await?, Authority::Full) {
         return Err(Error::access_denied(said(removal_admin_only())));
     }
-    step_up(ctx, actor, password).await?;
+    let actor = step_up(ctx, actor, password).await?;
+    let actor = &actor;
     super::two_step::require_second_factor(ctx, actor).await?;
     Ok(true)
 }
@@ -791,7 +799,8 @@ pub async fn recover_version(
             msg!("kernel-plugins-recover-reason-required"),
         ));
     }
-    step_up(ctx, actor, password).await?;
+    let actor = step_up(ctx, actor, password).await?;
+    let actor = &actor;
     super::two_step::require_second_factor(ctx, actor).await?;
     let lock = lock_with_current_plugins(ctx).await?;
     let plan = Plan::current(&lock).await?;
@@ -1111,7 +1120,8 @@ pub async fn revoke_publisher_key(
     if !crate::plugins::is_key(&key) {
         return Err(Error::invalid("key", msg!("kernel-plugins-key-format")));
     }
-    step_up(ctx, actor, password).await?;
+    let actor = step_up(ctx, actor, password).await?;
+    let actor = &actor;
     super::two_step::require_second_factor(ctx, actor).await?;
     let lock = lock_with_current_plugins(ctx).await?;
     let plan = Plan::current(&lock).await?;

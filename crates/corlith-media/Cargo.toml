@@ -42,14 +42,9 @@ uuid.workspace = true
 
 [dev-dependencies]
 cap.workspace = true
+# The test hooks for this crate's own tests, so `cargo test -p corlith-media` runs every test
+# file (`deadlock` and `removals` use them) instead of leaving some out without a word.
+corlith-media = { workspace = true, features = ["testing"] }
 proptest.workspace = true
 reqwest.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
-
-[[test]]
-name = "deadlock"
-required-features = ["testing"]
-
-[[test]]
-name = "removals"
-required-features = ["testing"]

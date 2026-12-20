@@ -35,6 +35,7 @@ async fn exec(env: &Environment, args: &[&str]) -> (Result<()>, String) {
             out: &mut out,
             input: &mut input,
         },
+        &corlith_kernel::tools::OperatorKey::testing(),
     )
     .await;
     (result, String::from_utf8(out).expect("utf-8 output"))

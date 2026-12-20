@@ -1106,7 +1106,7 @@ pub async fn save(
     }
     if principal.user_id() == Some(account) {
         principal.require(CARDS_EDIT_OWN)?;
-        if !ctx.cards.saves.admit(account, std::time::Instant::now()) {
+        if !ctx.cards.saves.admit(account, ctx.clock.monotonic()) {
             return Err(Error::invalid("title", msg!("kernel-cards-throttled")));
         }
         return write(ctx, principal, &user, revision, edit, Writer::Own(agreed)).await;
@@ -1296,7 +1296,7 @@ pub async fn save_translation(
     };
     if principal.user_id() == Some(account) {
         principal.require(CARDS_EDIT_OWN)?;
-        if !ctx.cards.saves.admit(account, std::time::Instant::now()) {
+        if !ctx.cards.saves.admit(account, ctx.clock.monotonic()) {
             return Err(Error::invalid("title", msg!("kernel-cards-throttled")));
         }
         return write_translation(ctx, principal, &user, &target, revision, edit, true).await;

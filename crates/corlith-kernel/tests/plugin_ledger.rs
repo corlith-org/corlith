@@ -63,7 +63,7 @@ async fn install_enabled(app: &App, package: &[u8]) {
     let ctx = app.context();
     corlith_kernel::governance::plugins::install(
         ctx,
-        &corlith_kernel::governance::Actor::operator(),
+        &corlith_kernel::governance::Actor::testing_operator(),
         package,
     )
     .await
@@ -75,7 +75,7 @@ async fn install_enabled(app: &App, package: &[u8]) {
         .collect();
     corlith_kernel::governance::plugins::enable(
         ctx,
-        &corlith_kernel::governance::Actor::operator(),
+        &corlith_kernel::governance::Actor::testing_operator(),
         None,
         &hello_id(),
         granted,
@@ -133,7 +133,7 @@ async fn t2_deleting_or_resetting_the_plugin_state_never_resets_a_pin(db: Db) {
         let ctx = app.context();
         let squat = corlith_kernel::governance::plugins::install(
             ctx,
-            &corlith_kernel::governance::Actor::operator(),
+            &corlith_kernel::governance::Actor::testing_operator(),
             &hello("9.0.0", &keys.b),
         )
         .await

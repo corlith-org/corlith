@@ -30,7 +30,7 @@ async fn app(db: Db) -> App {
 async fn role(ctx: &AppContext, role: &str, permissions: &[&str]) {
     governance::create_role(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         NewRole {
             name: role.to_owned(),
             label: role.to_owned(),
@@ -80,7 +80,7 @@ async fn principal(ctx: &AppContext, user: Option<&User>) -> Principal {
 async fn topics(ctx: &AppContext) -> Subtype {
     terms::create_set(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         name("topics"),
         "Topics",
         "What it is about",
@@ -169,9 +169,15 @@ async fn hierarchy_cycles_and_excess_depth_are_refused_on_every_save(db: Db) {
             .is_none()
     );
     // A parent of another term set is refused by the reference's own settings.
-    terms::create_set(ctx, &Actor::operator(), name("regions"), "Regions", "")
-        .await
-        .expect("second set");
+    terms::create_set(
+        ctx,
+        &Actor::testing_operator(),
+        name("regions"),
+        "Regions",
+        "",
+    )
+    .await
+    .expect("second set");
     let mut data = EntityData::new("Elsewhere").published(true);
     data.fields
         .insert(PARENT_FIELD.to_owned(), json!(a.id.to_string()));
@@ -316,7 +322,7 @@ async fn deleting_a_parent_moves_its_children_up_and_referenced_terms_follow_the
             .settings(json!({ "target_type": "term", "target_subtypes": ["topics"] })),
     );
     ctx.entity_access
-        .create_subtype(&Actor::operator(), articles)
+        .create_subtype(&Actor::testing_operator(), articles)
         .await
         .expect("subtype");
     let mut data = EntityData::new("Story").published(true);
@@ -371,7 +377,7 @@ async fn typed_new_terms_need_the_sets_create_permission(db: Db) {
     );
     let stories = ctx
         .entity_access
-        .create_subtype(&Actor::operator(), stories)
+        .create_subtype(&Actor::testing_operator(), stories)
         .await
         .expect("subtype");
     role(
@@ -503,7 +509,7 @@ async fn term_pages_list_and_count_only_what_the_visitor_may_view(db: Db) {
             .settings(json!({ "target_type": "term", "target_subtypes": ["topics"] })),
     );
     ctx.entity_access
-        .create_subtype(&Actor::operator(), stories)
+        .create_subtype(&Actor::testing_operator(), stories)
         .await
         .expect("subtype");
     for (title, published) in [("One", true), ("Two", true), ("Secret draft", false)] {

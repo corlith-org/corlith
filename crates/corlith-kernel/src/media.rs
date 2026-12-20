@@ -615,18 +615,7 @@ impl MediaService {
         // What the account that introduced an undecided name may do now (thirty-fifth review
         // AB5): an account that is gone or blocked resolves to no account, and its names stay
         // undecided.
-        let access = corlith_auth::AccessService::new(self.files().db().clone());
-        let rights: corlith_media::hooks::RightsOf = Arc::new(move |account| {
-            let access = access.clone();
-            Box::pin(async move {
-                let principal = access.principal_for(Some(account)).await?;
-                Ok(principal.user_id().map(|id| Writer::Account {
-                    id: Some(id),
-                    upload: principal.can(MEDIA_UPLOAD),
-                    administer: principal.can(MEDIA_ADMINISTER),
-                }))
-            })
-        });
+        let rights: corlith_media::hooks::RightsOf = Arc::new(IntroducersRights);
         corlith_media::hooks::register_with(
             hooks,
             self.files(),
@@ -1672,4 +1661,27 @@ async fn serve_rendition(
         .media
         .serve_rendition(&rendition, id, &method, &headers, query.as_deref())
         .await?)
+}
+
+/// What the account that introduced an undecided name may do now (thirty-fifth review AB5),
+/// read through the save's own transaction (thirty-sixth review AC2): an account that is gone or
+/// blocked resolves to no account, and its names stay undecided.
+struct IntroducersRights;
+
+#[async_trait::async_trait]
+impl corlith_media::hooks::Rights for IntroducersRights {
+    async fn now_in(
+        &self,
+        tx: &mut corlith_db::Tx,
+        account: Uuid,
+    ) -> Result<Option<corlith_media::hooks::Writer>> {
+        let principal = corlith_auth::AccessService::principal_in(tx, Some(account)).await?;
+        Ok(principal
+            .user_id()
+            .map(|id| corlith_media::hooks::Writer::Account {
+                id: Some(id),
+                upload: principal.can(MEDIA_UPLOAD),
+                administer: principal.can(MEDIA_ADMINISTER),
+            }))
+    }
 }

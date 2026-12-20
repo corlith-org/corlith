@@ -54,12 +54,12 @@ async fn d1_a_takedown_takes_every_language_down(db: Db) {
         prefix: None,
         domain: None,
     });
-    language::save_settings(ctx, &Actor::operator(), settings)
+    language::save_settings(ctx, &Actor::testing_operator(), settings)
         .await
         .expect("languages");
     ctx.entity_access
         .create_subtype(
-            &Actor::operator(),
+            &Actor::testing_operator(),
             Subtype::new(name("content"), name("story"), "Story")
                 .with_field(
                     FieldDefinition::new(name("summary"), "Summary", name("text"))
@@ -134,7 +134,7 @@ async fn d20_pages_vary_by_the_header_whenever_it_may_choose(db: Db) {
         domain: None,
     });
     settings.resolution.accept_language = true;
-    language::save_settings(ctx, &Actor::operator(), settings)
+    language::save_settings(ctx, &Actor::testing_operator(), settings)
         .await
         .expect("languages");
     let mut visitor = visitor(&app).await;
@@ -164,7 +164,7 @@ async fn d11_the_schedule_form_refuses_a_revision_its_author_did_not_see(db: Db)
     let ctx = app.context();
     ctx.entity_access
         .create_subtype(
-            &Actor::operator(),
+            &Actor::testing_operator(),
             Subtype::new(name("content"), name("story"), "Story"),
         )
         .await
@@ -386,7 +386,7 @@ async fn d15_a_request_never_compiles_a_theme_that_is_not_the_sites(db: Db) {
         "D15: a request compiled a theme that is not the site's"
     );
     // The site's own theme is compiled on demand.
-    corlith_kernel::themes::changes::use_theme(ctx, &Actor::operator(), Some(&theme))
+    corlith_kernel::themes::changes::use_theme(ctx, &Actor::testing_operator(), Some(&theme))
         .await
         .expect("used");
     ctx.themes.forget();
@@ -412,7 +412,7 @@ async fn d16_d17_a_removed_theme_is_neither_served_nor_chosen(db: Db) {
     assert_eq!(visitor.get(&sheet).await.status, StatusCode::OK);
     corlith_kernel::governance::plugins::disable(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         None,
         &theme,
         Some(&(&ctx.plugins.removal(&theme).await.expect("items")).into()),
@@ -426,7 +426,7 @@ async fn d16_d17_a_removed_theme_is_neither_served_nor_chosen(db: Db) {
     );
     corlith_kernel::governance::plugins::uninstall(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         None,
         &theme,
         Some(&(&ctx.plugins.removal(&theme).await.expect("items")).into()),
@@ -440,7 +440,7 @@ async fn d16_d17_a_removed_theme_is_neither_served_nor_chosen(db: Db) {
     );
     // Importing the choice of a theme that is not running is refused.
     let dir = tempfile::tempdir().expect("dir");
-    corlith_kernel::config_transfer::export_to_dir(ctx, &Actor::operator(), dir.path())
+    corlith_kernel::config_transfer::export_to_dir(ctx, &Actor::testing_operator(), dir.path())
         .await
         .expect("exported");
     std::fs::write(
@@ -451,7 +451,7 @@ async fn d16_d17_a_removed_theme_is_neither_served_nor_chosen(db: Db) {
     .expect("written");
     let imported = corlith_kernel::governance::import_config(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         corlith_kernel::config_transfer::Documents::from_dir(dir.path()).expect("documents"),
         false,
     )

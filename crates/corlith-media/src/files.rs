@@ -15,7 +15,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use corlith_cache::Clock;
@@ -26,7 +26,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::key::StorageKey;
-use crate::storage::StorageRegistry;
+use crate::storage::{Storage, StorageRegistry};
 
 /// Who may fetch a file without a signature.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -298,6 +298,12 @@ pub struct RemovalReport {
     /// [`FileStore::clear_erased`], so that the completion can be recorded first; a run that
     /// stops in between reports them again.
     pub erased: Vec<Uuid>,
+    /// Stored objects (`backend:key`) a file's row names that were found missing when looked at
+    /// again after the claim of a deletion stopped while it ran had ended (thirty-eighth review
+    /// AE7): the late deletion may have landed on an object written there afterwards. A
+    /// rendition is rendered again on its next request; an original is lost and reported here
+    /// (and logged as an error) once.
+    pub lost: Vec<String>,
 }
 
 /// What is outstanding of the hold protocol ([`FileStore::outstanding`]).
@@ -326,13 +332,24 @@ pub const REMOVAL_RETRY_MOST: Duration = Duration::from_secs(6 * 3600);
 /// every quarter of this while it writes; a writer that stopped leaves bytes the removal job
 /// deletes after this (unless a file's row names them by then).
 pub const HOLD_LEASE: Duration = Duration::from_secs(3600);
+/// How long a hold on a rendition lasts unless renewed (thirty-sixth review AC4): renditions are
+/// rendered again on demand, so a renderer that died blocks its rendition, on every instance,
+/// only this long. Shorter than [`HOLD_LEASE`], which [`FINAL_PASS_AFTER`] is measured on.
+pub const RENDITION_HOLD_LEASE: Duration = Duration::from_secs(300);
 /// How long a removal's claim on an object lasts (thirty-fifth review AB1): no writer may hold
-/// the object meanwhile. Longer than [`REMOVAL_DELETE_TIMEOUT`], so a deletion still running is
-/// never overtaken by a write.
+/// the object meanwhile. A deletion the job stops waiting for keeps its claim, renewed, until it
+/// has ended (thirty-sixth review AC1), so a deletion still running is never overtaken by a
+/// write.
 pub const REMOVAL_CLAIM_LEASE: Duration = Duration::from_secs(300);
-/// The longest one store deletion of the removal job may take; one that takes longer counts as
-/// failed and is retried.
+/// How long the removal job waits for one store deletion; one that takes longer counts as
+/// failed and is retried — but keeps its claim until it has ended (thirty-sixth review AC1).
 pub const REMOVAL_DELETE_TIMEOUT: Duration = Duration::from_secs(60);
+/// How long a deletion the removal job stopped waiting for may run on (thirty-seventh review
+/// AD12): then it is stopped, and its claim is left to run out rather than released.
+pub const DETACHED_DELETION_LIMIT: Duration = Duration::from_secs(3600);
+/// How many deletions the removal job stopped waiting for may run on at once, per store: one
+/// more is stopped at once, its claim left to run out (thirty-seventh review AD12).
+pub const MAX_DETACHED_DELETIONS: usize = 16;
 /// How long after an object's removal its key is deleted once more, before its record is
 /// settled (thirty-fifth review AB3): two leases, so no writer's lease on the key can still run
 /// and bytes a stalled writer landed late are gone even if that writer then stopped. An erasure
@@ -359,7 +376,9 @@ fn before(at: Timestamp, by: Duration) -> Timestamp {
 /// The database's current time (thirty-fifth review AB7), as one value the statement reads.
 fn database_clock(dialect: Dialect) -> Result<SelectStatement> {
     let now = match dialect {
-        Dialect::Postgres => frag(dialect, "CURRENT_TIMESTAMP", Vec::<Timestamp>::new())?,
+        // The statement's time, not the transaction's start (`CURRENT_TIMESTAMP`): a lease taken
+        // after a wait inside the transaction is not shortened by it (thirty-sixth review AC5).
+        Dialect::Postgres => frag(dialect, "statement_timestamp()", Vec::<Timestamp>::new())?,
         Dialect::MySql => frag(dialect, "UTC_TIMESTAMP(6)", Vec::<Timestamp>::new())?,
         // The fixed-width text form of `Timestamp` (microseconds; SQLite gives milliseconds).
         Dialect::Sqlite => frag(
@@ -561,6 +580,8 @@ pub(crate) struct Hold {
     pub backend: String,
     pub storage_key: String,
     token: Uuid,
+    /// How long the hold lasts unless renewed: [`HOLD_LEASE`], or [`RENDITION_HOLD_LEASE`].
+    lease: Duration,
 }
 
 /// How a held write ended ([`FileStore::confirm_write`]).
@@ -583,12 +604,22 @@ pub(crate) enum Take {
 }
 
 impl Hold {
+    /// A hold on an upload's original ([`HOLD_LEASE`]).
     pub(crate) fn new(file_id: Uuid, backend: &str, storage_key: &StorageKey) -> Self {
         Self {
             file_id,
             backend: backend.to_owned(),
             storage_key: storage_key.as_str().to_owned(),
             token: Uuid::now_v7(),
+            lease: HOLD_LEASE,
+        }
+    }
+
+    /// A hold on a rendition ([`RENDITION_HOLD_LEASE`]).
+    pub(crate) fn rendition(file_id: Uuid, backend: &str, storage_key: &StorageKey) -> Self {
+        Self {
+            lease: RENDITION_HOLD_LEASE,
+            ..Self::new(file_id, backend, storage_key)
         }
     }
 
@@ -767,8 +798,9 @@ pub struct Decision<'a> {
     pub introducer: Uuid,
     /// Whether an account may attach a file owned by the given owner: `None` asks for the save's
     /// writer, `Some(account)` for that account as it is now (the introducer of an undecided
-    /// name, whose rights the kernel read before the save recorded). `None` when that account
-    /// cannot be judged (it does not exist any more).
+    /// name, whose rights were read through the save's own transaction before anything was
+    /// recorded: thirty-sixth review AC2). `None` when that account cannot be judged (it does not
+    /// exist any more, or is blocked: its names then stay undecided).
     pub may_attach: &'a (dyn Fn(Option<Uuid>, Option<Uuid>) -> Option<bool> + Send + Sync),
 }
 
@@ -1099,20 +1131,6 @@ async fn temporary_among(tx: &mut Tx, files: &[Uuid]) -> Result<BTreeSet<Uuid>> 
     Ok(temporary)
 }
 
-/// Make `released` files that nothing names any more temporary (their grace period starts
-/// now), in `tx`. Their rows are locked first, in id order, and only then updated: on
-/// PostgreSQL the update's "nothing names it" is read as of the statement's start, so an update
-/// that waited for a save naming the file would otherwise still see it unnamed and make a
-/// named file temporary.
-async fn release_in(tx: &mut Tx, released: Vec<Uuid>, now: Timestamp) -> Result<()> {
-    let locks: BTreeMap<Uuid, Lock> = released
-        .into_iter()
-        .map(|file| (file, Lock::Exclusive))
-        .collect();
-    let existing: Vec<Uuid> = lock_files_in(tx, &locks).await?.into_keys().collect();
-    make_temporary_in(tx, &existing, now).await
-}
-
 /// Make `files` (locked) that nothing names temporary, in `tx`.
 async fn make_temporary_in(tx: &mut Tx, files: &[Uuid], now: Timestamp) -> Result<()> {
     for chunk in in_chunks(files) {
@@ -1308,6 +1326,78 @@ pub struct FileStore {
     /// Whether running writes renew their holds: always but in tests
     /// ([`stall_writers`](Self::stall_writers)).
     renewing: Arc<std::sync::atomic::AtomicBool>,
+    /// How long the removal job waits for one store deletion, in milliseconds:
+    /// [`REMOVAL_DELETE_TIMEOUT`] but in tests ([`wait_for_deletions`](Self::wait_for_deletions)).
+    delete_timeout_ms: Arc<std::sync::atomic::AtomicU64>,
+    /// The deletions the removal job stopped waiting for, which run on under a renewed claim.
+    detached: Arc<Detached>,
+}
+
+/// The deletions the removal job stopped waiting for (thirty-seventh review AD12), and their
+/// bounds: the real ones but in tests.
+#[derive(Debug)]
+struct Detached {
+    running: AtomicUsize,
+    /// The claim's lease, in milliseconds: [`REMOVAL_CLAIM_LEASE`].
+    lease_ms: AtomicU64,
+    /// How long one may run on, in milliseconds: [`DETACHED_DELETION_LIMIT`].
+    limit_ms: AtomicU64,
+    /// How many may run at once: [`MAX_DETACHED_DELETIONS`].
+    cap: AtomicUsize,
+    /// Renewals of their claims fail, as if the database did not answer (tests only).
+    failing: AtomicBool,
+    /// Renewals of their claims never return, as if the database took the statement and never
+    /// answered (tests only).
+    hanging: AtomicBool,
+    /// Objects found missing after a stopped deletion's claim ended, for the next report.
+    lost: std::sync::Mutex<Vec<String>>,
+}
+
+fn millis(duration: Duration) -> u64 {
+    u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
+}
+
+impl Default for Detached {
+    fn default() -> Self {
+        Self {
+            running: AtomicUsize::new(0),
+            lease_ms: AtomicU64::new(millis(REMOVAL_CLAIM_LEASE)),
+            limit_ms: AtomicU64::new(millis(DETACHED_DELETION_LIMIT)),
+            cap: AtomicUsize::new(MAX_DETACHED_DELETIONS),
+            failing: AtomicBool::new(false),
+            hanging: AtomicBool::new(false),
+            lost: std::sync::Mutex::new(Vec::new()),
+        }
+    }
+}
+
+impl Detached {
+    fn lease(&self) -> Duration {
+        Duration::from_millis(self.lease_ms.load(Ordering::SeqCst))
+    }
+
+    fn limit(&self) -> Duration {
+        Duration::from_millis(self.limit_ms.load(Ordering::SeqCst))
+    }
+
+    /// Count one more running, unless as many as allowed already run.
+    fn admit(&self) -> bool {
+        let cap = self.cap.load(Ordering::SeqCst);
+        self.running
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |running| {
+                (running < cap).then_some(running + 1)
+            })
+            .is_ok()
+    }
+}
+
+/// One detached deletion, counted while it runs.
+struct Running(Arc<Detached>);
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.0.running.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 impl FileStore {
@@ -1318,6 +1408,10 @@ impl FileStore {
             clock,
             skew: Arc::new(AtomicI64::new(0)),
             renewing: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+            delete_timeout_ms: Arc::new(std::sync::atomic::AtomicU64::new(
+                u64::try_from(REMOVAL_DELETE_TIMEOUT.as_millis()).unwrap_or(u64::MAX),
+            )),
+            detached: Arc::new(Detached::default()),
         }
     }
 
@@ -1539,7 +1633,7 @@ impl FileStore {
         let mut tx = self.db.begin_write().await?;
         let now = self.database_now_in(&mut tx).await?;
         // A fresh id names a fresh key: nothing else can hold it.
-        if hold.take_in(&mut tx, now, after(now, HOLD_LEASE)).await? == Take::Busy {
+        if hold.take_in(&mut tx, now, after(now, hold.lease)).await? == Take::Busy {
             return Err(Error::conflict("the new file's storage key is held"));
         }
         let locked = Self::lock_quota(&mut tx, record.owner_id).await?;
@@ -1859,6 +1953,13 @@ impl FileStore {
             }
         }
         report.erased = self.settle(None).await?;
+        report.lost = std::mem::take(
+            &mut *self
+                .detached
+                .lost
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
         Ok(report)
     }
 
@@ -1878,7 +1979,10 @@ impl FileStore {
             backend: row.backend.clone(),
             storage_key: row.storage_key.clone(),
             token: Uuid::now_v7(),
+            lease: HOLD_LEASE,
         };
+        // Before the claim is taken: its lease is counted from here, never from later.
+        let claimed_at = tokio::time::Instant::now();
         let (attempts, last_pass, until) = match self
             .db
             .retry_transient(|| self.claim_removal(&hold))
@@ -1892,16 +1996,28 @@ impl FileStore {
                 until,
             } => (attempts, last_pass, until),
         };
+        // A deletion that does not answer in time is not stopped by no longer waiting for it: a
+        // local unlink runs on the blocking pool and a request already sent may still be carried
+        // out (thirty-sixth review AC1). It runs as a task of its own, and its claim stays —
+        // renewed while it runs, within bounds — so no writer takes the key until it has ended.
+        let mut timed_out = false;
         let removed = match (
             storages.get(&row.backend),
             StorageKey::parse(&row.storage_key),
         ) {
             (Ok(storage), Ok(key)) => {
-                match tokio::time::timeout(REMOVAL_DELETE_TIMEOUT, storage.delete(&key)).await {
-                    Ok(deleted) => deleted,
-                    Err(_) => Err(Error::storage(
-                        "the store did not confirm the deletion in time",
-                    )),
+                let storage = Arc::clone(storage);
+                let deleting = (Arc::clone(&storage), key.clone());
+                let mut deletion = tokio::spawn(async move { storage.delete(&key).await });
+                match tokio::time::timeout(self.delete_timeout(), &mut deletion).await {
+                    Ok(joined) => joined.unwrap_or_else(|error| Err(Error::internal(error))),
+                    Err(_) => {
+                        timed_out = true;
+                        self.claim_while(&hold, claimed_at, deletion, deleting);
+                        Err(Error::storage(
+                            "the store did not confirm the deletion in time",
+                        ))
+                    }
                 }
             }
             (Err(error), _) | (_, Err(error)) => Err(error),
@@ -1954,15 +2070,313 @@ impl FileStore {
                     %error,
                     "a stored object of a deleted file could not be removed yet"
                 );
-                self.db
-                    .execute(release().values([
-                        ("attempts", Expr::val(attempts)),
-                        ("next_attempt_at", Expr::val(after(now, wait))),
-                    ]))
-                    .await?;
+                let retry = after(now, wait);
+                let (mut failed, retry) = if timed_out {
+                    // The claim is kept, and the retry waits for it: the deletion may still be
+                    // running.
+                    let mut kept = Query::update();
+                    kept.table("file_removals")
+                        .cond_where(hold.of_object())
+                        .and_where(Expr::col("claimed_by").eq(hold.token));
+                    (kept, Ord::max(retry, until))
+                } else {
+                    (release(), retry)
+                };
+                failed.values([
+                    ("attempts", Expr::val(attempts)),
+                    ("next_attempt_at", Expr::val(retry)),
+                ]);
+                self.db.execute(&failed).await?;
                 Ok(Some(false))
             }
         }
+    }
+
+    /// Keep `hold`'s claim while `deletion` — one the removal job stopped waiting for — still
+    /// runs (thirty-sixth review AC1): renewed every quarter of the lease, and released once the
+    /// deletion has ended, so no writer takes the key while it may still delete it. Bounded
+    /// (thirty-seventh review AD12; thirty-eighth review AE7): the deletion is stopped — and its
+    /// claim left to run out, not released — when a renewal finds the claim no longer its own,
+    /// when no renewal has succeeded by the time a quarter of the lease is left (a renewal that
+    /// has not answered by then counts as failed: every await here has a deadline), after
+    /// [`DETACHED_DELETION_LIMIT`], and at once when [`MAX_DETACHED_DELETIONS`] already run.
+    ///
+    /// Stopping the task stops what this process does with it; it does not recall what already
+    /// left it: a request a remote store has received may still be carried out, and a local
+    /// unlink on the blocking pool completes. That is why a stopped deletion's claim is left to
+    /// run out (a lease after its last renewal: at least a quarter of the lease after the stop)
+    /// rather than released. A deletion that lands later still could remove an object written
+    /// under a new hold on the same key after the claim ended; nothing but time bounds that, so
+    /// the key is looked at once more after the claim's end, unless a write holds it then
+    /// ([`verify_after_stop`](Self::verify_after_stop)); a landing after that look is not caught.
+    /// If the process itself stops, nobody renews the claim, and it runs out the same way (and
+    /// that later look is not taken).
+    fn claim_while(
+        &self,
+        hold: &Hold,
+        claimed_at: tokio::time::Instant,
+        mut deletion: tokio::task::JoinHandle<Result<()>>,
+        deleting: (Arc<dyn Storage>, StorageKey),
+    ) {
+        let lease = self.detached.lease();
+        if !self.detached.admit() {
+            deletion.abort();
+            tracing::error!(
+                file = %hold.file_id,
+                "too many deletions run on after their wait: this one was stopped, and its claim runs out"
+            );
+            self.verify_after_stop(hold, deleting, claimed_at + lease);
+            return;
+        }
+        let running = Running(Arc::clone(&self.detached));
+        let (files, hold) = (self.clone(), hold.clone());
+        tokio::spawn(async move {
+            let _running = running;
+            let ends_at = tokio::time::Instant::now() + files.detached.limit();
+            let mut renewed_at = claimed_at;
+            let mine = || {
+                let mut mine = Query::update();
+                mine.table("file_removals")
+                    .cond_where(hold.of_object())
+                    .and_where(Expr::col("claimed_by").eq(hold.token));
+                mine
+            };
+            loop {
+                // Stop with a quarter of the lease to spare after the last renewal.
+                let lapses_at = renewed_at + (lease - lease / 4);
+                let next = (tokio::time::Instant::now() + lease / 4)
+                    .min(lapses_at)
+                    .min(ends_at);
+                tokio::select! {
+                    ended = &mut deletion => {
+                        if let Ok(Err(error)) | Err(error) = ended.map_err(Error::internal) {
+                            tracing::warn!(file = %hold.file_id, %error, "a deletion that timed out failed");
+                        }
+                        let released = mine()
+                            .values([
+                                ("claimed_by", Expr::val(Option::<Uuid>::None)),
+                                ("claimed_until", Expr::val(Option::<Timestamp>::None)),
+                            ])
+                            .to_owned();
+                        // The deletion has ended: a release that fails or does not answer only
+                        // leaves the claim to run out.
+                        let release = files.db.execute(&released);
+                        match tokio::time::timeout(lease / 4, release).await {
+                            Ok(Ok(_)) => {}
+                            Ok(Err(error)) => {
+                                tracing::warn!(file = %hold.file_id, %error, "a removal's claim could not be released; it runs out");
+                            }
+                            Err(_) => {
+                                tracing::warn!(file = %hold.file_id, "a removal's claim release did not answer; the claim runs out");
+                            }
+                        }
+                        return;
+                    }
+                    () = tokio::time::sleep_until(next) => {
+                        let at = tokio::time::Instant::now();
+                        let stop = if at >= ends_at {
+                            Some("it ran past its limit")
+                        } else if at >= lapses_at {
+                            Some("its claim could not be renewed")
+                        } else {
+                            // A renewal that has not answered when the claim would have only a
+                            // quarter of its lease left is a renewal that failed.
+                            let renewal = files.renew_claim(mine(), lease);
+                            match tokio::time::timeout_at(lapses_at, renewal).await {
+                                Ok(Ok(true)) => {
+                                    renewed_at = at;
+                                    None
+                                }
+                                Ok(Ok(false)) => Some("its claim is no longer its own"),
+                                Ok(Err(error)) => {
+                                    tracing::warn!(file = %hold.file_id, %error, "a running deletion's claim could not be renewed");
+                                    None
+                                }
+                                Err(_) => Some("its claim could not be renewed (the renewal did not answer)"),
+                            }
+                        };
+                        if let Some(why) = stop {
+                            deletion.abort();
+                            tracing::error!(
+                                file = %hold.file_id,
+                                why,
+                                "a deletion running on after its wait was stopped; its claim runs out"
+                            );
+                            files.verify_after_stop(&hold, deleting, renewed_at + lease);
+                            return;
+                        }
+                    }
+                }
+            }
+        });
+    }
+
+    /// After a deletion was stopped while it ran (its claim ending at `claim_ends`, on this
+    /// instance's clock), look at its key again once a further lease has passed (thirty-eighth
+    /// review AE7): a late deletion may have landed on an object written there under a new hold.
+    /// While a write holds the key it is looked at again a quarter lease later, up to
+    /// [`DETACHED_DELETION_LIMIT`] after the claim's end. An object a file's row names and the
+    /// store no longer has is logged as an error and reported in the next
+    /// [`RemovalReport::lost`]; a rendition is rendered again on its next request (a recorded
+    /// rendition without bytes always is).
+    fn verify_after_stop(
+        &self,
+        hold: &Hold,
+        (storage, key): (Arc<dyn Storage>, StorageKey),
+        claim_ends: tokio::time::Instant,
+    ) {
+        let (files, hold) = (self.clone(), hold.clone());
+        tokio::spawn(async move {
+            let lease = files.detached.lease();
+            let gives_up = claim_ends + files.detached.limit();
+            let mut at = claim_ends + lease;
+            loop {
+                tokio::time::sleep_until(at).await;
+                let looked =
+                    tokio::time::timeout(lease, files.missing_after_stop(&hold, &storage, &key))
+                        .await;
+                match looked {
+                    Ok(Ok(Some(false))) => return,
+                    Ok(Ok(Some(true))) => {
+                        tracing::error!(
+                            file = %hold.file_id,
+                            key = %hold.storage_key,
+                            "a stored object was missing after a deletion stopped while it ran: the late deletion may have removed it"
+                        );
+                        files
+                            .detached
+                            .lost
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .push(format!("{}:{}", hold.backend, hold.storage_key));
+                        return;
+                    }
+                    // A write holds the key, or the look did not succeed: look again later.
+                    Ok(Ok(None) | Err(_)) | Err(_) => {}
+                }
+                at += lease / 4;
+                if at > gives_up {
+                    tracing::warn!(
+                        file = %hold.file_id,
+                        key = %hold.storage_key,
+                        "a stored object could not be looked at again after a deletion stopped while it ran"
+                    );
+                    return;
+                }
+            }
+        });
+    }
+
+    /// Whether `hold`'s object is named by a file's row (an original, a recorded rendition) and
+    /// missing from `storage`; `None` while a writer's live hold is on its record.
+    async fn missing_after_stop(
+        &self,
+        hold: &Hold,
+        storage: &Arc<dyn Storage>,
+        key: &StorageKey,
+    ) -> Result<Option<bool>> {
+        let now = self.database_now().await?;
+        let held: Option<(Option<Uuid>, Option<Timestamp>)> = self
+            .db
+            .fetch_optional(
+                &Query::select()
+                    .columns(["holder", "held_until"])
+                    .from("file_removals")
+                    .cond_where(hold.of_object())
+                    .to_owned(),
+            )
+            .await?;
+        if matches!(held, Some((Some(_), Some(until))) if until > now) {
+            return Ok(None);
+        }
+        let named = |table: &'static str, column: &'static str| {
+            Query::select()
+                .column(column)
+                .from(table)
+                .cond_where(hold.of_object())
+                .limit(1)
+                .to_owned()
+        };
+        let original: Option<(Uuid,)> = self.db.fetch_optional(&named("files", "id")).await?;
+        let rendition: Option<(Uuid,)> = self
+            .db
+            .fetch_optional(&named("file_derivatives", "file_id"))
+            .await?;
+        if original.is_none() && rendition.is_none() {
+            return Ok(Some(false));
+        }
+        Ok(Some(!storage.exists(key).await?))
+    }
+
+    /// Renew a detached deletion's claim (`mine`: the update of the claim while it is its own)
+    /// for `lease`: whether it was still its own.
+    async fn renew_claim(
+        &self,
+        mut mine: corlith_db::sea_query::UpdateStatement,
+        lease: Duration,
+    ) -> Result<bool> {
+        if self.detached.failing.load(Ordering::SeqCst) {
+            return Err(Error::storage("the database did not answer (a test)"));
+        }
+        if self.detached.hanging.load(Ordering::SeqCst) {
+            std::future::pending::<()>().await;
+        }
+        let now = self.database_now().await?;
+        let renewed = self
+            .db
+            .execute(mine.value("claimed_until", Expr::val(after(now, lease))))
+            .await?;
+        Ok(renewed > 0)
+    }
+
+    /// Bound the deletions the removal job stops waiting for, for this store and its clones:
+    /// their claim's `lease`, how long one may run on (`limit`) and how many at once (`cap`)
+    /// (`testing` feature only).
+    #[cfg(feature = "testing")]
+    pub fn bound_detached_deletions(&self, lease: Duration, limit: Duration, cap: usize) {
+        self.detached
+            .lease_ms
+            .store(millis(lease), Ordering::SeqCst);
+        self.detached
+            .limit_ms
+            .store(millis(limit), Ordering::SeqCst);
+        self.detached.cap.store(cap, Ordering::SeqCst);
+    }
+
+    /// Make the renewals of detached deletions' claims fail, as if the database did not answer
+    /// (`testing` feature only).
+    #[cfg(feature = "testing")]
+    pub fn fail_claim_renewals(&self, failing: bool) {
+        self.detached.failing.store(failing, Ordering::SeqCst);
+    }
+
+    /// Make the renewals of detached deletions' claims never return, as if the database took the
+    /// statement and never answered (`testing` feature only).
+    #[cfg(feature = "testing")]
+    pub fn hang_claim_renewals(&self, hanging: bool) {
+        self.detached.hanging.store(hanging, Ordering::SeqCst);
+    }
+
+    /// How many deletions run on after the removal job stopped waiting for them (`testing`
+    /// feature only).
+    #[cfg(feature = "testing")]
+    pub fn detached_deletions(&self) -> usize {
+        self.detached.running.load(Ordering::SeqCst)
+    }
+
+    /// How long the removal job waits for one store deletion.
+    fn delete_timeout(&self) -> Duration {
+        Duration::from_millis(self.delete_timeout_ms.load(Ordering::SeqCst))
+    }
+
+    /// Wait only `by` for each store deletion of the removal job, for this store and its clones
+    /// (`testing` feature only): a test of a deletion that outlives its wait.
+    #[cfg(feature = "testing")]
+    pub fn wait_for_deletions(&self, by: Duration) {
+        self.delete_timeout_ms.store(
+            u64::try_from(by.as_millis()).unwrap_or(u64::MAX),
+            Ordering::SeqCst,
+        );
     }
 
     /// **Due → claimed** (the state machine in ARCHITECTURE "Holds"): claim `hold`'s object for
@@ -2401,10 +2815,14 @@ impl FileStore {
                 )
             })
             .collect();
-        let recorded: BTreeSet<Uuid> = tx
-            .fetch_all::<(Uuid,)>(
+        // What the entity is recorded to name now, but the earlier record of its revisions
+        // (`REVISION` rows on the entity, kept for all its revisions at once): each revision holds
+        // its own files now, so those rows go — released in the same one pass that locks
+        // everything this recording changes (thirty-sixth review AC3), never in a second.
+        let mut rows: Rows = tx
+            .fetch_all::<(Uuid, String, Option<Uuid>)>(
                 &Query::select()
-                    .column("file_id")
+                    .columns(["file_id", "field_name", "introduced_by"])
                     .from("file_references")
                     .cond_where(of_holder(entity_type, entity_id))
                     .and_where(Expr::col("field_name").ne(REVISION))
@@ -2412,47 +2830,22 @@ impl FileStore {
             )
             .await?
             .into_iter()
-            .map(|(file,)| file)
+            .map(|(file, marker, by)| ((file, marker), by))
             .collect();
-        let wanted = plain_rows(
+        let recorded: BTreeSet<Uuid> = rows.keys().map(|(file, _)| *file).collect();
+        rows.extend(
             named
                 .iter()
                 .copied()
                 .filter(|file| !recorded.contains(file))
-                .map(|file| (file, UNDECIDED.to_owned())),
+                .map(|file| ((file, UNDECIDED.to_owned()), None)),
         );
-        // Every holder's rows locked in one pass (thirty-fifth review AB4).
         let mut writes: Vec<HolderWrite<'_>> = revision_rows
             .iter()
             .map(|(revision, rows)| HolderWrite::add(REVISION_HOLDER, *revision, rows))
             .collect();
-        writes.push(HolderWrite::add(entity_type, entity_id, &wanted));
-        write_rows(tx, &writes, now).await?;
-        // The earlier record kept what left an entity for all its revisions at once; each
-        // revision holds its own files now (recorded above, in this transaction).
-        let legacy = Cond::all()
-            .add(of_holder(entity_type, entity_id))
-            .add(Expr::col("field_name").eq(REVISION));
-        let previous: Vec<(Uuid,)> = tx
-            .fetch_all(
-                &Query::select()
-                    .column("file_id")
-                    .from("file_references")
-                    .cond_where(legacy.clone())
-                    .to_owned(),
-            )
-            .await?;
-        if !previous.is_empty() {
-            tx.execute(
-                &Query::delete()
-                    .from_table("file_references")
-                    .cond_where(legacy)
-                    .to_owned(),
-            )
-            .await?;
-            release_in(tx, previous.into_iter().map(|(id,)| id).collect(), now).await?;
-        }
-        Ok(())
+        writes.push(HolderWrite::replace(entity_type, entity_id, &rows));
+        write_rows(tx, &writes, now).await
     }
 
     /// Remove, in `tx`, every reference of the entities `(entity_type, id)` and of their
@@ -2534,33 +2927,40 @@ impl FileStore {
                 .add(Expr::col("entity_type").eq(holder_type.as_str()))
                 .add(Expr::col("entity_id").not_in_subquery(live.clone()))
         };
-        let mut tx = self.db.begin_write().await?;
-        let previous: Vec<(Uuid,)> = tx
-            .fetch_all(
-                &Query::select()
-                    .distinct()
-                    .column("file_id")
-                    .from("file_references")
-                    .cond_where(orphaned())
-                    .to_owned(),
-            )
-            .await?;
-        let removed = tx
-            .execute(
-                &Query::delete()
-                    .from_table("file_references")
-                    .cond_where(orphaned())
-                    .to_owned(),
-            )
-            .await?;
-        release_in(
-            &mut tx,
-            previous.into_iter().map(|(id,)| id).collect(),
-            self.now(),
-        )
-        .await?;
-        tx.commit().await?;
-        Ok(removed)
+        // The files first (in id order, as every path locks them), then their references: a
+        // file's deletion locks its row before its references (thirty-sixth review AC3). A
+        // deadlock with a write that locks otherwise is retried.
+        self.db
+            .retry_transient(|| async {
+                let mut tx = self.db.begin_write().await?;
+                let previous: Vec<(Uuid,)> = tx
+                    .fetch_all(
+                        &Query::select()
+                            .distinct()
+                            .column("file_id")
+                            .from("file_references")
+                            .cond_where(orphaned())
+                            .to_owned(),
+                    )
+                    .await?;
+                let locks: BTreeMap<Uuid, Lock> = previous
+                    .into_iter()
+                    .map(|(file,)| (file, Lock::Exclusive))
+                    .collect();
+                let locked: Vec<Uuid> = lock_files_in(&mut tx, &locks).await?.into_keys().collect();
+                let removed = tx
+                    .execute(
+                        &Query::delete()
+                            .from_table("file_references")
+                            .cond_where(orphaned())
+                            .to_owned(),
+                    )
+                    .await?;
+                make_temporary_in(&mut tx, &locked, self.now()).await?;
+                tx.commit().await?;
+                Ok(removed)
+            })
+            .await
     }
 
     /// Claim the temporary files among `ids` for a save that is about to reference them:
@@ -2684,11 +3084,34 @@ impl FileStore {
                     return Err(Error::not_found("file"));
                 }
                 let now = self.database_now_in(&mut tx).await?;
-                let taken = hold.take_in(&mut tx, now, after(now, HOLD_LEASE)).await?;
+                let taken = hold.take_in(&mut tx, now, after(now, hold.lease)).await?;
                 tx.commit().await?;
                 Ok(taken)
             })
             .await
+    }
+
+    /// Whether `hold`'s object looks free to take — no record, or neither a live hold nor a live
+    /// claim on it — read without a lock or a write transaction (thirty-sixth review AC4): a
+    /// waiting renderer polls this, and tries [`hold_write`](Self::hold_write) only then.
+    pub(crate) async fn looks_free(&self, hold: &Hold) -> Result<bool> {
+        let now = self.database_now().await?;
+        let busy: Option<(Uuid,)> = self
+            .db
+            .fetch_optional(
+                &Query::select()
+                    .column("file_id")
+                    .from("file_removals")
+                    .cond_where(hold.of_object())
+                    .cond_where(
+                        Cond::any()
+                            .add(no_live_hold(now).not())
+                            .add(no_live_claim(now).not()),
+                    )
+                    .to_owned(),
+            )
+            .await?;
+        Ok(busy.is_none())
     }
 
     /// Lock file `id`'s row in `tx` (its owner, if it exists).
@@ -2704,15 +3127,15 @@ impl FileStore {
         .await
     }
 
-    /// Run `write` (the writing of `hold`'s object), renewing the hold every quarter of
-    /// [`HOLD_LEASE`] while it runs, so a slow write keeps it. The quarters are counted on the
+    /// Run `write` (the writing of `hold`'s object), renewing the hold every quarter of its
+    /// lease while it runs, so a slow write keeps it. The quarters are counted on the
     /// injected clock (thirty-fifth review: a test moves it), the lease on the database's.
     pub(crate) async fn held<T>(
         &self,
         hold: &Hold,
         write: impl std::future::Future<Output = Result<T>>,
     ) -> Result<T> {
-        let every = HOLD_LEASE / 4;
+        let every = hold.lease / 4;
         let mut renewed = self.clock.monotonic();
         tokio::pin!(write);
         loop {
@@ -2735,23 +3158,25 @@ impl FileStore {
     /// Renew `hold`'s lease (only while it is still the writer's), and keep an upload's row —
     /// not usable until its write is confirmed — from looking abandoned to garbage collection.
     async fn renew(&self, hold: &Hold) -> Result<()> {
+        // The file's row, then the record: the order every path that locks both takes
+        // (thirty-sixth review AC3).
         let mut tx = self.db.begin_write().await?;
-        let now = self.database_now_in(&mut tx).await?;
-        tx.execute(
-            &Query::update()
-                .table("file_removals")
-                .value("held_until", Expr::val(after(now, HOLD_LEASE)))
-                .cond_where(hold.of_object())
-                .and_where(Expr::col("holder").eq(hold.token))
-                .to_owned(),
-        )
-        .await?;
         tx.execute(
             &Query::update()
                 .table("files")
                 .value("updated_at", Expr::val(self.now()))
                 .and_where(Expr::col("id").eq(hold.file_id))
                 .and_where(Expr::col("storing_since").is_not_null())
+                .to_owned(),
+        )
+        .await?;
+        let now = self.database_now_in(&mut tx).await?;
+        tx.execute(
+            &Query::update()
+                .table("file_removals")
+                .value("held_until", Expr::val(after(now, hold.lease)))
+                .cond_where(hold.of_object())
+                .and_where(Expr::col("holder").eq(hold.token))
                 .to_owned(),
         )
         .await?;

@@ -104,11 +104,13 @@ function ImportForm({ maxBytes }: { maxBytes: number }) {
   const changes = preview ? preview.created.length + preview.updated.length + preview.deleted.length : 0;
   const onPreview = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (tooLarge !== null || form.data.archive === null) {
+    if (tooLarge !== null || form.data.archive === null || form.data.password === "") {
       return;
     }
     const file = form.data.archive;
-    form.transform((data) => ({ archive: data.archive }));
+    // A preview compares the archive with what is stored, so it asks for the password as the
+    // import does.
+    form.transform((data) => ({ archive: data.archive, password: data.password }));
     form.submit("post", CONFIG_IMPORT_PREVIEW_URL, {
       forceFormData: true,
       preserveState: true,
@@ -161,8 +163,30 @@ function ImportForm({ maxBytes }: { maxBytes: number }) {
             />
           )}
         </Field>
+        <Field
+          id="password"
+          label={t("admin-account-your-password")}
+          description={t("admin-config-password-description")}
+          errors={form.error("password")}
+          required
+        >
+          {(control) => (
+            <TextInput
+              {...control}
+              type="password"
+              autoComplete="current-password"
+              value={form.data.password}
+              onValueChange={(password) => {
+                form.set("password", password);
+              }}
+            />
+          )}
+        </Field>
         <div className="form__actions">
-          <Button type="submit" disabled={form.processing || form.data.archive === null || tooLarge !== null}>
+          <Button
+            type="submit"
+            disabled={form.processing || form.data.archive === null || tooLarge !== null || form.data.password === ""}
+          >
             {t("admin-config-preview")}
           </Button>
         </div>
@@ -177,25 +201,6 @@ function ImportForm({ maxBytes }: { maxBytes: number }) {
               <ChangeList title={t("admin-config-created")} names={preview.created} />
               <ChangeList title={t("admin-config-updated")} names={preview.updated} />
               <ChangeList title={t("admin-config-deleted")} names={preview.deleted} />
-              <Field
-                id="password"
-                label={t("admin-account-your-password")}
-                description={t("admin-config-password-description")}
-                errors={form.error("password")}
-                required
-              >
-                {(control) => (
-                  <TextInput
-                    {...control}
-                    type="password"
-                    autoComplete="current-password"
-                    value={form.data.password}
-                    onValueChange={(password) => {
-                      form.set("password", password);
-                    }}
-                  />
-                )}
-              </Field>
               <div className="form__actions">
                 <Button
                   variant="danger"

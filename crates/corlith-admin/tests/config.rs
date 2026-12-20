@@ -144,7 +144,21 @@ async fn export_preview_and_apply(db: Db) {
         .collect();
     let upload = archive(&borrowed);
 
-    let response = post(&mut client, "/admin/config/import/preview", &upload, &[]).await;
+    // Thirty-eighth review AE5: a preview compares the archive with what is stored, so the gate
+    // asks it for the password given in the request as it asks the import; without it, or with
+    // a wrong one, nothing is reported.
+    for fields in [&[][..], &[("password", "not the password")][..]] {
+        let response = post(&mut client, "/admin/config/import/preview", &upload, fields).await;
+        let errors = errors_after(&mut client, &response, CONFIG).await;
+        assert!(errors["password"].is_string(), "{fields:?}: {errors}");
+    }
+    let response = post(
+        &mut client,
+        "/admin/config/import/preview",
+        &upload,
+        &[("password", PASSWORD)],
+    )
+    .await;
     assert_eq!(response.status, StatusCode::OK, "{}", response.text());
     let preview =
         assert_inertia_component(&response, "Admin/Config/Index").props["import_preview"].clone();
@@ -278,7 +292,13 @@ async fn unsafe_or_invalid_archives_change_nothing(db: Db) {
         (b"plain bytes".to_vec(), "archive"),
         (Vec::new(), "choose"),
     ] {
-        let response = post(&mut client, "/admin/config/import/preview", &upload, &[]).await;
+        let response = post(
+            &mut client,
+            "/admin/config/import/preview",
+            &upload,
+            &[("password", PASSWORD)],
+        )
+        .await;
         let errors = errors_after(&mut client, &response, CONFIG).await;
         assert!(
             errors["archive"]
@@ -413,7 +433,13 @@ async fn step_up_has_its_own_budget_separate_from_the_login_throttle(db: Db) {
 /// Apply `upload` as the signed-in user: preview, then apply with the previewed digest
 /// and the password. Returns the apply response (or the refused preview's).
 async fn import_archive(client: &mut TestClient, upload: &[u8]) -> TestResponse {
-    let preview = post(client, "/admin/config/import/preview", upload, &[]).await;
+    let preview = post(
+        client,
+        "/admin/config/import/preview",
+        upload,
+        &[("password", PASSWORD)],
+    )
+    .await;
     if preview.status != StatusCode::OK {
         return preview;
     }
@@ -548,7 +574,13 @@ async fn l7_imported_documents_must_match_a_registered_schema(db: Db) {
         archive(&[("something.else.yml", "a: 1\n")]),
         archive(&[("plugin.missing.key.yml", "1\n")]),
     ] {
-        let response = post(&mut client, "/admin/config/import/preview", &upload, &[]).await;
+        let response = post(
+            &mut client,
+            "/admin/config/import/preview",
+            &upload,
+            &[("password", PASSWORD)],
+        )
+        .await;
         let errors = errors_after(&mut client, &response, CONFIG).await;
         assert!(errors["archive"].is_string(), "{errors}");
     }

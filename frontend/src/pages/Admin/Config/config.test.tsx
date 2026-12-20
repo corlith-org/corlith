@@ -41,7 +41,7 @@ describe("Admin/Config/Index", () => {
     expect(screen.getByText(/not available/)).toBeInTheDocument();
   });
 
-  it("previews an uploaded archive, keeping the page address", async () => {
+  it("previews an uploaded archive with the current password, keeping the page address", async () => {
     const visits = spyVisits();
     renderPage(ConfigIndex, base, { errors: { archive: "not a .tar.gz archive" } });
     const input = screen.getByLabelText(/Configuration archive/);
@@ -50,9 +50,19 @@ describe("Admin/Config/Index", () => {
     expect(preview).toBeDisabled();
     const file = archive();
     await userEvent.upload(input, file);
+    // A preview compares the archive with what is stored: it needs the password too.
+    expect(preview).toBeDisabled();
+    fireEvent.submit(preview.closest("form")!);
+    expect(visits).not.toHaveBeenCalled();
+    await userEvent.type(screen.getByLabelText(/Your current password/), "secret");
+    expect(preview).toBeEnabled();
     fireEvent.submit(preview.closest("form")!);
     const sent = visit(visits);
-    expect(sent).toMatchObject({ url: "/admin/config/import/preview", method: "post", data: { archive: file } });
+    expect(sent).toMatchObject({
+      url: "/admin/config/import/preview",
+      method: "post",
+      data: { archive: file, password: "secret" },
+    });
     expect(sent.options).toMatchObject({ forceFormData: true, preserveState: true, preserveUrl: true });
   });
 
@@ -61,6 +71,7 @@ describe("Admin/Config/Index", () => {
     renderPage(ConfigIndex, { ...base, max_archive_bytes: 1 });
     const input = screen.getByLabelText(/Configuration archive/);
     await userEvent.upload(input, archive());
+    await userEvent.type(screen.getByLabelText(/Your current password/), "secret");
     expect(input).toHaveAccessibleDescription(/This file is 2 bytes; the site accepts files up to 1 bytes\./);
     fireEvent.submit(screen.getByRole("button", { name: "Preview import" }).closest("form")!);
     expect(visits).not.toHaveBeenCalled();
@@ -71,6 +82,7 @@ describe("Admin/Config/Index", () => {
     renderPage(ConfigIndex, base);
     const file = archive();
     await userEvent.upload(screen.getByLabelText(/Configuration archive/), file);
+    await userEvent.type(screen.getByLabelText(/Your current password/), "secret");
     fireEvent.submit(screen.getByRole("button", { name: "Preview import" }).closest("form")!);
     const preview = { digest: "abc123", created: ["subtype.content.news"], updated: ["system.site"], deleted: [] };
     act(() => {
@@ -81,6 +93,8 @@ describe("Admin/Config/Index", () => {
     expect(within(changes).getByRole("region", { name: "Updated" })).toHaveTextContent("system.site");
     expect(within(changes).queryByRole("region", { name: "Deleted" })).not.toBeInTheDocument();
     const apply = screen.getByRole("button", { name: "Apply import" });
+    // The password given for the preview applies it; without one, nothing is applied.
+    await userEvent.clear(screen.getByLabelText(/Your current password/));
     expect(apply).toBeDisabled();
     await userEvent.type(screen.getByLabelText(/Your current password/), "secret");
     await userEvent.click(apply);
@@ -104,6 +118,7 @@ describe("Admin/Config/Index", () => {
     expect(screen.queryByRole("heading", { name: "Changes" })).not.toBeInTheDocument();
     const input = screen.getByLabelText(/Configuration archive/);
     await userEvent.upload(input, archive());
+    await userEvent.type(screen.getByLabelText(/Your current password/), "secret");
     fireEvent.submit(screen.getByRole("button", { name: "Preview import" }).closest("form")!);
     act(() => {
       visit(visits).options.onSuccess?.({ props: { import_preview: { digest: "d", created: [], updated: [], deleted: [] } } } as never);

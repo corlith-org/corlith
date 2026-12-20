@@ -114,7 +114,7 @@ async fn app(db: Db) -> App {
 async fn role(ctx: &AppContext, name: &str, permissions: &[&str]) {
     governance::create_role(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         NewRole {
             name: name.to_owned(),
             label: name.to_owned(),
@@ -218,7 +218,7 @@ async fn albums(ctx: &AppContext) {
             name("file"),
         ));
     ctx.entity_access
-        .create_subtype(&Actor::operator(), subtype)
+        .create_subtype(&Actor::testing_operator(), subtype)
         .await
         .expect("subtype");
 }
@@ -247,7 +247,7 @@ async fn uploading_is_for_trusted_roles_only(db: Db) {
         assert!(declared.restricted, "{id} is restricted");
         // Never to the broad built-in roles, whoever asks and whatever is confirmed.
         for role in [ANONYMOUS_ROLE, AUTHENTICATED_ROLE] {
-            let refused = governance::grant(ctx, &Actor::operator(), role, id, true)
+            let refused = governance::grant(ctx, &Actor::testing_operator(), role, id, true)
                 .await
                 .expect_err("refused");
             let message = field_errors(&refused, "permissions");
@@ -260,7 +260,7 @@ async fn uploading_is_for_trusted_roles_only(db: Db) {
         }
         let refused = governance::save_grants(
             ctx,
-            &Actor::operator(),
+            &Actor::testing_operator(),
             [(AUTHENTICATED_ROLE.to_owned(), vec![id.to_owned()])].into(),
             true,
             &[],
@@ -312,7 +312,7 @@ async fn uploading_is_for_trusted_roles_only(db: Db) {
     // A role an administrator assigns may hold it.
     governance::create_role(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         NewRole {
             name: "editor".to_owned(),
             label: "Editor".to_owned(),
@@ -322,9 +322,15 @@ async fn uploading_is_for_trusted_roles_only(db: Db) {
     )
     .await
     .expect("role");
-    governance::grant(ctx, &Actor::operator(), "editor", MEDIA_UPLOAD, false)
-        .await
-        .expect("granted to a trusted role");
+    governance::grant(
+        ctx,
+        &Actor::testing_operator(),
+        "editor",
+        MEDIA_UPLOAD,
+        false,
+    )
+    .await
+    .expect("granted to a trusted role");
     let editor = user(ctx, "editor", &["editor"]).await;
     let editor = principal(ctx, Some(&editor)).await;
     upload_as(ctx, &editor, "a.png", None, Visibility::Public, &png(2, 2))
@@ -340,7 +346,7 @@ async fn uploading_is_for_trusted_roles_only(db: Db) {
         )
         .await
         .expect("raw grant");
-    let revoked = governance::revoke_forbidden_grants(ctx, &Actor::system())
+    let revoked = governance::revoke_forbidden_grants(ctx, &Actor::testing_system())
         .await
         .expect("revoked");
     assert_eq!(revoked, [MEDIA_UPLOAD]);

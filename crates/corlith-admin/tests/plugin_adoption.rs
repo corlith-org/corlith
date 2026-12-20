@@ -65,7 +65,7 @@ fn grant(list: &[&str]) -> BTreeSet<Capability> {
 }
 
 async fn install(ctx: &AppContext, bytes: &[u8]) -> corlith_plugin::InstalledPlugin {
-    gate::install(ctx, &Actor::operator(), bytes)
+    gate::install(ctx, &Actor::testing_operator(), bytes)
         .await
         .expect("installed")
 }
@@ -74,7 +74,7 @@ async fn enable(ctx: &AppContext, id: &Identifier, granted: &[&str]) {
     let review = ctx.plugins.review(id).await.expect("review");
     gate::enable(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         None,
         id,
         grant(granted),
@@ -473,7 +473,7 @@ async fn the_incident_revoke_the_key_then_recover_an_earlier_version(db: Db) {
     );
     let again = gate::activate(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         &guard(),
         &"1.1.0".parse().expect("v"),
     )

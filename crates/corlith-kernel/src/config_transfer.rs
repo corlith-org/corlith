@@ -334,14 +334,24 @@ pub fn read_archive(bytes: &[u8]) -> Result<ConfigArchive> {
 /// redacted for everyone but the command-line operator.
 pub async fn export_documents(ctx: &AppContext, actor: &Actor) -> Result<BTreeMap<String, Value>> {
     let authority = crate::governance::authority_now(ctx, actor).await?;
-    let reveal = actor.is_operator();
+    export_documents_within(ctx, &authority, actor.is_operator()).await
+}
+
+/// [`export_documents`] for `authority` — an actor's, or narrower (a tool's caller narrowed to
+/// its token's scope: ARCHITECTURE "Tools") —, secrets revealed only with `reveal` (the
+/// command-line operator).
+pub async fn export_documents_within(
+    ctx: &AppContext,
+    authority: &Authority,
+    reveal: bool,
+) -> Result<BTreeMap<String, Value>> {
     let stored = ctx.config.list("").await?;
     // Overlays are held to their originals as stored (every original, also one the actor
     // does not export), so what an export holds imports again.
     let mut overlays: BTreeMap<String, Value> = stored
         .iter()
         .filter(|(name, _)| {
-            !name.starts_with(corlith_entity::OVERLAY_PREFIX) || administers(&authority, name)
+            !name.starts_with(corlith_entity::OVERLAY_PREFIX) || administers(authority, name)
         })
         .map(|(name, value)| (name.clone(), value.clone()))
         .collect();
@@ -349,7 +359,7 @@ pub async fn export_documents(ctx: &AppContext, actor: &Actor) -> Result<BTreeMa
     crate::language::configuration::prune_export(&ctx.config, &languages, &mut overlays);
     Ok(stored
         .into_iter()
-        .filter(|(name, _)| administers(&authority, name))
+        .filter(|(name, _)| administers(authority, name))
         .filter_map(|(name, value)| {
             let value = if name.starts_with(corlith_entity::OVERLAY_PREFIX) {
                 overlays.get(&name)?.clone()
@@ -397,7 +407,21 @@ pub async fn export_archive(ctx: &AppContext, actor: &Actor) -> Result<Vec<u8>> 
 /// needed and removing other `.yml` files, so the directory mirrors the export. Returns the
 /// number of files written.
 pub async fn export_to_dir(ctx: &AppContext, actor: &Actor, dir: &Path) -> Result<usize> {
-    let files = export_files(ctx, actor).await?;
+    write_dir(dir, &export_documents(ctx, actor).await?)
+}
+
+/// Write `documents` (name → value) to `dir` as `<name>.yml`, creating `dir` if needed and
+/// removing other `.yml` files, so the directory mirrors them. Returns the number of files
+/// written. Every name must be a config name.
+pub fn write_dir(dir: &Path, documents: &BTreeMap<String, Value>) -> Result<usize> {
+    let files: BTreeMap<String, Vec<u8>> = documents
+        .iter()
+        .map(|(name, value)| {
+            validate_config_name(name)?;
+            let yaml = serde_yaml_ng::to_string(value).map_err(Error::internal)?;
+            Ok((format!("{name}{EXTENSION}"), yaml.into_bytes()))
+        })
+        .collect::<Result<_>>()?;
     std::fs::create_dir_all(dir).map_err(Error::storage)?;
     for entry in std::fs::read_dir(dir).map_err(Error::storage)? {
         let path = entry.map_err(Error::storage)?.path();
@@ -481,6 +505,19 @@ impl Documents {
         }
     }
 
+    /// Documents given as values (a tool's input): every name must be a config name.
+    pub fn from_values(documents: BTreeMap<String, Value>) -> Result<Self> {
+        for name in documents.keys() {
+            validate_config_name(name)?;
+        }
+        Ok(Self(documents))
+    }
+
+    /// The documents, by name.
+    pub fn into_values(self) -> BTreeMap<String, Value> {
+        self.0
+    }
+
     /// The config names, sorted.
     pub fn names(&self) -> impl Iterator<Item = &str> {
         self.0.keys().map(String::as_str)
@@ -517,6 +554,18 @@ pub(crate) fn check_namespaces(authority: &Authority, documents: &Documents) -> 
     } else {
         Err(invalid(invalid_names.join("; ")))
     }
+}
+
+/// The secret documents of `documents` sent with a value of their own (not [`REDACTED`]): what
+/// a dry run reports as changed without comparing it with the stored secret (thirty-eighth
+/// review AE5).
+pub(crate) fn secrets_given(ctx: &AppContext, documents: &Documents) -> Vec<String> {
+    documents
+        .0
+        .iter()
+        .filter(|(name, value)| ctx.config.is_secret(name) && value.as_str() != Some(REDACTED))
+        .map(|(name, _)| name.clone())
+        .collect()
 }
 
 /// Replace [`REDACTED`] values of secret documents with the stored secret; a redacted

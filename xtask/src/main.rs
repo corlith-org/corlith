@@ -54,6 +54,13 @@ enum Task {
     },
     /// Run everything CI runs, in CI order.
     Ci,
+    /// Check that the release binary's dependency graph enables no test-only feature of any
+    /// workspace crate (`testing`, `observe`, `statement-count`): the operator's testing key and
+    /// the other test constructors cannot be in a binary built as the release builds it
+    /// (`cargo build --release -p corlith-cli`; thirty-eighth review AE9). Build release
+    /// artifacts with that invocation alone: one that also builds test targets unifies their
+    /// features into the binary.
+    ReleaseFeatures,
     /// Rust coverage report (requires `cargo install cargo-llvm-cov`).
     Coverage,
     /// Dependency audits: `cargo deny check` on every Rust workspace (requires
@@ -387,6 +394,9 @@ const RELEASE_BUILD: Step = step(
         "corlith",
     ],
 );
+/// `cargo xtask release-features` as a step of `ci` (and so of the workflow that runs it):
+/// the release binary's graph is checked on every run, beside its build.
+const RELEASE_FEATURES: Step = step(".", "cargo", &["xtask", "release-features"]);
 /// The mail crate's SMTP tests against the compose `mail` service (`#[ignore]`d in a plain
 /// `cargo test`, which has no relay); no database, so they run once, not per backend.
 const TEST_SMTP: Step = step(
@@ -604,8 +614,8 @@ impl Task {
                 .chain(FUZZ_CRATES.iter().map(|krate| krate.deny.clone()))
                 .chain([NPM_AUDIT])
                 .collect(),
-            // Not a fixed list of steps: see `fuzz`.
-            Self::Fuzz { .. } => Vec::new(),
+            // Not a fixed list of steps: see `fuzz` and `release_features`.
+            Self::Fuzz { .. } | Self::ReleaseFeatures => Vec::new(),
             Self::Up => vec![UP],
             Self::Down => vec![DOWN],
             Self::Plugins => vec![PLUGINS],
@@ -669,6 +679,7 @@ impl Task {
                 FMT,
                 CLIPPY,
                 RELEASE_BUILD,
+                RELEASE_FEATURES,
                 FRONTEND_LINT,
                 FRONTEND_TYPES,
                 PLUGINS,
@@ -869,6 +880,63 @@ fn perf_problems(report: &serde_json::Value, budgets: &[PerfBudget]) -> Vec<Stri
     problems
 }
 
+/// The features only tests may enable: each gives a test a way in (the operator's testing key,
+/// the whole app on a test pool, a statement counter, cache observation).
+const TEST_ONLY_FEATURES: [&str; 3] = ["testing", "observe", "statement-count"];
+
+/// The workspace crates of `tree` (`cargo tree -e features` output) with a test-only feature
+/// enabled, as `crate/feature`.
+fn test_only_features(tree: &str) -> Vec<String> {
+    let mut found: Vec<String> = tree
+        .lines()
+        .filter_map(|line| {
+            let line = line.trim_start_matches(|c: char| !c.is_ascii_alphanumeric());
+            let (krate, rest) = line.split_once(" feature \"")?;
+            let feature = rest.split('"').next()?;
+            (krate.starts_with("corlith") && TEST_ONLY_FEATURES.contains(&feature))
+                .then(|| format!("{krate}/{feature}"))
+        })
+        .collect();
+    found.sort();
+    found.dedup();
+    found
+}
+
+/// `cargo xtask release-features`: the release binary's graph, without dev-dependencies,
+/// enables no test-only feature.
+fn release_features(root: &Path) -> Result<(), String> {
+    let output = Command::new("cargo")
+        .args([
+            "tree",
+            "-e",
+            "features",
+            "-p",
+            "corlith-cli",
+            "--no-dev-dependencies",
+            "--prefix",
+            "none",
+        ])
+        .current_dir(root)
+        .output()
+        .map_err(|error| format!("could not run cargo tree: {error}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "cargo tree failed:\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        ));
+    }
+    let found = test_only_features(&String::from_utf8_lossy(&output.stdout));
+    if found.is_empty() {
+        println!("The release binary's graph enables no test-only feature.");
+        Ok(())
+    } else {
+        Err(format!(
+            "the release binary's graph enables test-only features: {}",
+            found.join(", ")
+        ))
+    }
+}
+
 /// `cargo xtask perf`: build, measure, compare with the budget.
 fn perf(root: &Path) -> Result<(), String> {
     for step in Task::Perf.steps() {
@@ -902,6 +970,15 @@ fn main() -> ExitCode {
     let root = repo_root();
     if let Task::Perf = &cli.task {
         return match perf(&root) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(message) => {
+                eprintln!("xtask: {message}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    if let Task::ReleaseFeatures = &cli.task {
+        return match release_features(&root) {
             Ok(()) => ExitCode::SUCCESS,
             Err(message) => {
                 eprintln!("xtask: {message}");
@@ -944,6 +1021,30 @@ mod tests {
     #[test]
     fn cli_definition_is_valid() {
         Cli::command().debug_assert();
+    }
+
+    /// Thirty-eighth review AE9: the release check finds a workspace crate's test-only feature
+    /// in `cargo tree -e features` output, and nothing else.
+    #[test]
+    fn the_release_check_finds_test_only_features() {
+        let tree = "corlith-cli v0.1.0 (C:\\corlith\\crates\\corlith-cli)\n\
+                    corlith-kernel feature \"default\"\n\
+                    corlith-kernel feature \"testing\"\n\
+                    corlith-tools feature \"testing\"\n\
+                    corlith-db feature \"statement-count\"\n\
+                    corlith-cache feature \"observe\"\n\
+                    tokio feature \"testing\"\n\
+                    sqlx feature \"sqlite\"\n";
+        assert_eq!(
+            test_only_features(tree),
+            [
+                "corlith-cache/observe",
+                "corlith-db/statement-count",
+                "corlith-kernel/testing",
+                "corlith-tools/testing",
+            ]
+        );
+        assert!(test_only_features("corlith-kernel feature \"default\"\n").is_empty());
     }
 
     #[test]
@@ -1392,6 +1493,21 @@ mod tests {
             dockerfile.contains(&command),
             "the Dockerfile runs `{command}`"
         );
+    }
+
+    /// `ci` checks the release binary's graph for test-only features, beside the release build,
+    /// through the subcommand that does it.
+    #[test]
+    fn ci_checks_the_release_graph_for_test_only_features() {
+        let steps = Task::Ci.steps();
+        let check = position(&steps, &RELEASE_FEATURES);
+        assert_eq!(check, position(&steps, &RELEASE_BUILD) + 1);
+        assert_eq!(RELEASE_FEATURES.args[0], "xtask");
+        let parsed = Cli::try_parse_from(
+            std::iter::once("xtask").chain(RELEASE_FEATURES.args[1..].iter().copied()),
+        )
+        .expect("a subcommand of this tool");
+        assert!(matches!(parsed.task, Task::ReleaseFeatures));
     }
 
     fn position(steps: &[Step], wanted: &Step) -> usize {

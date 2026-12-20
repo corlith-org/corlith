@@ -254,7 +254,7 @@ async fn a_theme_is_installed_reviewed_enabled_and_used(db: Db) {
         });
     corlith_kernel::language::save_settings(
         ctx,
-        &corlith_kernel::governance::Actor::operator(),
+        &corlith_kernel::governance::Actor::testing_operator(),
         languages,
     )
     .await

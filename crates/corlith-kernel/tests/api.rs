@@ -35,7 +35,21 @@ fn api_on(settings: &mut Settings) {
 }
 
 async fn app_with(db: Db, change: impl FnOnce(&mut Settings)) -> App {
-    AppBuilder::testing(db)
+    build(AppBuilder::testing(db), change).await
+}
+
+/// [`app_with`] with the kernel's clock standing still at the present: the request budgets
+/// (token buckets timed by that clock) regain nothing however slowly the test runs.
+async fn still_app_with(db: Db, change: impl FnOnce(&mut Settings)) -> App {
+    build(
+        AppBuilder::testing(db).clock(corlith_cache::ManualClock::new(chrono::Utc::now())),
+        change,
+    )
+    .await
+}
+
+async fn build(builder: AppBuilder, change: impl FnOnce(&mut Settings)) -> App {
+    builder
         .settings(|settings| {
             api_on(settings);
             change(settings);
@@ -96,7 +110,7 @@ async fn user(ctx: &AppContext, username: &str, roles: &[&str]) -> User {
 async fn token(ctx: &AppContext, owner: Uuid, scopes: Option<&[&str]>) -> String {
     api_tokens::create(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         NewToken {
             owner,
             name: "test".to_owned(),
@@ -116,7 +130,7 @@ async fn story_type(ctx: &AppContext) {
     let content = name("content");
     ctx.entity_access
         .create_subtype(
-            &Actor::operator(),
+            &Actor::testing_operator(),
             Subtype::new(content, name("story"), "Story")
                 .with_field(FieldDefinition::new(
                     name("body"),
@@ -357,7 +371,7 @@ async fn a_token_never_exceeds_its_owner_and_role_changes_apply_at_once(db: Db) 
     // A scope naming what the owner does not hold is refused when the token is made.
     let refused = api_tokens::create(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         NewToken {
             owner: wanda.id,
             name: "too much".into(),
@@ -533,7 +547,7 @@ async fn revoked_expired_and_blocked_tokens_stop_at_once(db: Db) {
 
     // Blocked owner; unblocking does not bring the token back (its credentials changed).
     let blocked = token(ctx, bob.id, None).await;
-    governance::set_user_status(ctx, &Actor::operator(), bob.id, UserStatus::Blocked)
+    governance::set_user_status(ctx, &Actor::testing_operator(), bob.id, UserStatus::Blocked)
         .await
         .expect("block");
     assert_code(
@@ -541,7 +555,7 @@ async fn revoked_expired_and_blocked_tokens_stop_at_once(db: Db) {
         401,
         "unauthenticated",
     );
-    governance::set_user_status(ctx, &Actor::operator(), bob.id, UserStatus::Active)
+    governance::set_user_status(ctx, &Actor::testing_operator(), bob.id, UserStatus::Active)
         .await
         .expect("unblock");
     assert_code(
@@ -558,7 +572,7 @@ async fn revoked_expired_and_blocked_tokens_stop_at_once(db: Db) {
     );
     governance::set_password(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         carol.id,
         "another long passphrase 42",
     )
@@ -620,7 +634,7 @@ async fn making_and_revoking_tokens_follows_the_gate_and_is_audited(db: Db) {
     // Lifetimes are bounded.
     let forever = api_tokens::create(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         NewToken {
             expires_in_days: Some(10_000),
             ..new(bob.id)
@@ -1459,7 +1473,7 @@ async fn cors_is_off_by_default_and_never_with_credentials(db: Db) {
 
 #[corlith_db::test]
 async fn responses_are_never_stored_and_rate_limits_apply(db: Db) {
-    let app = app_with(db, |settings| settings.api.requests_per_minute = 3).await;
+    let app = still_app_with(db, |settings| settings.api.requests_per_minute = 3).await;
     let ctx = app.context();
     roles(ctx).await;
     let reader = user(ctx, "reader1", &["reader"]).await;
@@ -1482,7 +1496,7 @@ async fn responses_are_never_stored_and_rate_limits_apply(db: Db) {
 
 #[corlith_db::test]
 async fn client_budget_applies_before_credentials(db: Db) {
-    let app = app_with(db, |settings| settings.api.client_requests_per_minute = 2).await;
+    let app = still_app_with(db, |settings| settings.api.client_requests_per_minute = 2).await;
     for _ in 0..2 {
         assert_eq!(
             get(&app, "/api/v1", Some("garbage")).await.status,
@@ -1517,11 +1531,34 @@ async fn every_route_is_documented_and_every_documented_route_answers(db: Db) {
             documented.insert((method.to_uppercase(), path.clone()));
         }
     }
-    let table: BTreeSet<(String, String)> = OPERATIONS
+    let mut table: BTreeSet<(String, String)> = OPERATIONS
         .iter()
         .map(|op| (op.method.as_str().to_owned(), op.path.to_owned()))
         .collect();
+    // The tools' routes, described from their own definitions (ARCHITECTURE "Tools").
+    let tools: Vec<String> = corlith_kernel::tools::registry()
+        .expect("the tools")
+        .described()
+        .iter()
+        .filter(|d| d.definition.on(corlith_kernel::tools::Front::Api))
+        .map(|d| corlith_tools::openapi::tool_path(d.definition.name))
+        .collect();
+    table.insert((
+        "GET".to_owned(),
+        corlith_tools::openapi::TOOLS_PATH.to_owned(),
+    ));
+    table.insert((
+        "POST".to_owned(),
+        corlith_tools::openapi::AGENT_PATH.to_owned(),
+    ));
+    table.extend(tools.iter().map(|path| ("POST".to_owned(), path.clone())));
     assert_eq!(documented, table);
+    for path in &tools {
+        let response = call(&app, Method::POST, path, Some(&text), Some(&json!({})), &[]).await;
+        assert_ne!(code(&response), "route_not_found", "POST {path}");
+        let response = call(&app, Method::GET, path, Some(&text), None, &[]).await;
+        assert_code(&response, 404, "route_not_found");
+    }
     // Each documented route is routed (whatever it answers, it is not "no such route")…
     for op in OPERATIONS {
         let method = Method::from_bytes(op.method.as_str().as_bytes()).expect("method");
@@ -1606,7 +1643,7 @@ async fn menus_paths_files_and_types_read_as_the_site_shows_them(db: Db) {
     // Paths: the alias of a hidden item answers like an unknown path.
     corlith_kernel::paths::save_pattern(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         "content",
         "story",
         "stories/{title}",
@@ -1661,7 +1698,7 @@ async fn menus_paths_files_and_types_read_as_the_site_shows_them(db: Db) {
     // A redirect answers with where it goes.
     corlith_kernel::paths::save_redirect(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         None,
         "/old-shown",
         "/stories/shown",

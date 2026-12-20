@@ -573,7 +573,7 @@ impl Env {
         site_name(ctx, "Harness".to_owned()).await;
         governance::grant(
             ctx,
-            &Actor::operator(),
+            &Actor::testing_operator(),
             corlith_auth::AUTHENTICATED_ROLE,
             cards::CARDS_PUBLISH_OWN,
             false,
@@ -589,12 +589,12 @@ impl Env {
             prefix: None,
             domain: None,
         });
-        corlith_kernel::language::save_settings(ctx, &Actor::operator(), languages)
+        corlith_kernel::language::save_settings(ctx, &Actor::testing_operator(), languages)
             .await
             .expect("languages");
         paths::save_pattern(
             ctx,
-            &Actor::operator(),
+            &Actor::testing_operator(),
             "content",
             "article",
             "{title}",
@@ -603,12 +603,18 @@ impl Env {
         )
         .await
         .expect("pattern");
-        corlith_kernel::terms::create_set(ctx, &Actor::operator(), name("topics"), "Topics", "")
-            .await
-            .expect("set");
+        corlith_kernel::terms::create_set(
+            ctx,
+            &Actor::testing_operator(),
+            name("topics"),
+            "Topics",
+            "",
+        )
+        .await
+        .expect("set");
         paths::save_pattern(
             ctx,
-            &Actor::operator(),
+            &Actor::testing_operator(),
             "term",
             "topics",
             "topics/{parents}/{title}",
@@ -632,10 +638,17 @@ impl Env {
         main_menu(ctx, item, "Notes".to_owned()).await;
         card_settings(ctx, true, Audience::Public).await;
         let card = card(ctx, &ada, true, "Ada Lovelace".to_owned()).await;
-        let redirect = paths::save_redirect(ctx, &Actor::operator(), None, "/old-notes", "/", 301)
-            .await
-            .expect("redirect")
-            .id;
+        let redirect = paths::save_redirect(
+            ctx,
+            &Actor::testing_operator(),
+            None,
+            "/old-notes",
+            "/",
+            301,
+        )
+        .await
+        .expect("redirect")
+        .id;
         placements(ctx, "Hello".to_owned(), &[]).await;
         let visitor = Mutex::new(visitor(&one).await);
         let env = Self {
@@ -900,9 +913,14 @@ impl Env {
         let harbour = name("harbour");
         let mut settings = ctx.themes.settings(&harbour).await.expect("settings");
         settings.logo = Some(file.id.to_string());
-        corlith_kernel::themes::changes::save_settings(ctx, &Actor::operator(), &harbour, settings)
-            .await
-            .expect("saved");
+        corlith_kernel::themes::changes::save_settings(
+            ctx,
+            &Actor::testing_operator(),
+            &harbour,
+            settings,
+        )
+        .await
+        .expect("saved");
     }
 
     /// Erase the theme's logo's file on the second instance, as an administrator who has just
@@ -926,6 +944,7 @@ impl Env {
                     session: Some("0123456789abcdef".to_owned()),
                     stepped_up: true,
                     bearer: governance::Bearer::Session,
+                    token: None,
                 }),
                 Uuid::parse_str(&logo).expect("an id"),
             )
@@ -941,7 +960,7 @@ impl Env {
                 let ctx = self.one();
                 ctx.entity_access
                     .create_subtype(
-                        &Actor::operator(),
+                        &Actor::testing_operator(),
                         corlith_entity::Subtype::new(name("content"), name("brief"), "Brief")
                             .with_field(
                                 corlith_entity::FieldDefinition::new(
@@ -1147,7 +1166,7 @@ async fn save_news(ctx: &AppContext, label: String, page_size: u32) {
         .await
         .expect("read")
         .is_none();
-    listings::save(ctx, &Actor::operator(), listing, create)
+    listings::save(ctx, &Actor::testing_operator(), listing, create)
         .await
         .expect("listing");
 }
@@ -1155,7 +1174,7 @@ async fn save_news(ctx: &AppContext, label: String, page_size: u32) {
 async fn main_menu(ctx: &AppContext, item: Uuid, title: String) {
     paths::save_menu(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         "main",
         "Main",
         vec![MenuLink {
@@ -1186,7 +1205,7 @@ async fn menu_label_in(ctx: &AppContext, code: &str, label: String) {
     }
     corlith_kernel::language::configuration::save(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         code,
         "menu.main",
         texts,
@@ -1201,7 +1220,7 @@ async fn link_title_in_french(ctx: &AppContext, title: String) {
     texts.insert("links.notes.title".to_owned(), title);
     corlith_kernel::language::configuration::save(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         "fr",
         "menu.main",
         texts,
@@ -1214,7 +1233,7 @@ async fn link_title_in_french(ctx: &AppContext, title: String) {
 async fn override_in_french(ctx: &AppContext, round: usize) {
     corlith_kernel::language::interface::change_override(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         "fr",
         "admin-audit-hidden",
         Some(format!("Caché {round}")),
@@ -1227,7 +1246,7 @@ async fn override_in_french(ctx: &AppContext, round: usize) {
 async fn card_settings(ctx: &AppContext, bylines: bool, audience: Audience) {
     cards::save_settings(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         CardSettings {
             pages: Pages::Chosen,
             bylines,
@@ -1335,7 +1354,7 @@ async fn stage_set(ctx: &AppContext, label: String, create: bool) {
         "subtypes": [],
     }))
     .expect("a stage set");
-    corlith_kernel::stages::config::save(ctx, &Actor::operator(), set, create)
+    corlith_kernel::stages::config::save(ctx, &Actor::testing_operator(), set, create)
         .await
         .expect("stage set");
 }
@@ -1345,7 +1364,7 @@ async fn search_page_size(ctx: &AppContext, size: u32) {
         .await
         .expect("settings");
     settings.page_size = size;
-    corlith_kernel::search::save_settings(ctx, &Actor::operator(), settings)
+    corlith_kernel::search::save_settings(ctx, &Actor::testing_operator(), settings)
         .await
         .expect("saved");
 }
@@ -1356,7 +1375,7 @@ async fn narrow_basic(ctx: &AppContext, elements: &[&str]) {
     for element in elements {
         format.policy.elements.remove(*element);
     }
-    corlith_kernel::text::save_format(ctx, &Actor::operator(), format)
+    corlith_kernel::text::save_format(ctx, &Actor::testing_operator(), format)
         .await
         .expect("narrowed");
 }
@@ -1368,14 +1387,19 @@ async fn banded_header(ctx: &AppContext, banded: bool) {
     settings
         .options
         .insert(name("banded_header"), json!(banded));
-    corlith_kernel::themes::changes::save_settings(ctx, &Actor::operator(), &harbour, settings)
-        .await
-        .expect("saved");
+    corlith_kernel::themes::changes::save_settings(
+        ctx,
+        &Actor::testing_operator(),
+        &harbour,
+        settings,
+    )
+    .await
+    .expect("saved");
 }
 
 /// The built-in look instead of a theme.
 async fn built_in_look(ctx: &AppContext) {
-    corlith_kernel::themes::changes::use_theme(ctx, &Actor::operator(), None)
+    corlith_kernel::themes::changes::use_theme(ctx, &Actor::testing_operator(), None)
         .await
         .expect("built-in look");
 }
@@ -1390,7 +1414,7 @@ async fn placements(ctx: &AppContext, text: String, roles: &[&str]) {
           "piece": { "kind": "listing", "listing": "news", "limit": 5 } },
     ]}))
     .expect("placements");
-    corlith_kernel::themes::placements::save(ctx, &Actor::operator(), placements)
+    corlith_kernel::themes::placements::save(ctx, &Actor::testing_operator(), placements)
         .await
         .expect("placements");
 }
@@ -1398,9 +1422,10 @@ async fn placements(ctx: &AppContext, text: String, roles: &[&str]) {
 /// Import `documents` (each replacing what is stored) with the rest of the configuration as
 /// it is, through the gate, as the operator.
 async fn import(ctx: &AppContext, documents: &[(&str, Value)]) {
-    let mut all = corlith_kernel::config_transfer::export_documents(ctx, &Actor::operator())
-        .await
-        .expect("export");
+    let mut all =
+        corlith_kernel::config_transfer::export_documents(ctx, &Actor::testing_operator())
+            .await
+            .expect("export");
     for (name, value) in documents {
         all.insert((*name).to_owned(), value.clone());
     }
@@ -1415,7 +1440,7 @@ async fn import(ctx: &AppContext, documents: &[(&str, Value)]) {
     }
     let documents =
         corlith_kernel::config_transfer::Documents::from_dir(dir.path()).expect("documents");
-    governance::import_config(ctx, &Actor::operator(), documents, false)
+    governance::import_config(ctx, &Actor::testing_operator(), documents, false)
         .await
         .expect("imported");
 }
@@ -1463,7 +1488,7 @@ fn revoke_anonymous_views(env: &Env, _: usize) -> Fut<'_, ()> {
     Box::pin(async move {
         governance::save_grants(
             env.two(),
-            &Actor::operator(),
+            &Actor::testing_operator(),
             [("anonymous".to_owned(), Vec::new())].into(),
             false,
             &[],
@@ -1491,7 +1516,7 @@ async fn hidden_in_presentation(ctx: &AppContext, subtype: &str, presentation: &
         .components
         .retain(|component| component.field.as_str() != field);
     shown.hidden.push(name(field));
-    corlith_kernel::display::save_presentation(ctx, &Actor::operator(), shown)
+    corlith_kernel::display::save_presentation(ctx, &Actor::testing_operator(), shown)
         .await
         .expect("saved");
 }
@@ -1515,7 +1540,7 @@ async fn with_tagged(env: &Env) {
     let ctx = env.one();
     ctx.entity_access
         .create_subtype(
-            &Actor::operator(),
+            &Actor::testing_operator(),
             corlith_entity::Subtype::new(name("content"), name("tagged"), "Tagged")
                 .with_field(corlith_entity::FieldDefinition::new(
                     name("body"),
@@ -1695,7 +1720,7 @@ async fn a_listing_relative_to_now_drops_an_item_as_it_ages(db: Db) {
         "page": { "path": "/recent", "title": "Recent", "feed": "atom" },
     }))
     .expect("a listing");
-    listings::save(ctx, &Actor::operator(), listing, true)
+    listings::save(ctx, &Actor::testing_operator(), listing, true)
         .await
         .expect("listing");
     let placements = serde_json::from_value(json!({ "placements": [
@@ -1703,7 +1728,7 @@ async fn a_listing_relative_to_now_drops_an_item_as_it_ages(db: Db) {
           "piece": { "kind": "listing", "listing": "recent", "limit": 5 } },
     ]}))
     .expect("placements");
-    corlith_kernel::themes::placements::save(ctx, &Actor::operator(), placements)
+    corlith_kernel::themes::placements::save(ctx, &Actor::testing_operator(), placements)
         .await
         .expect("placements");
     let created = ctx

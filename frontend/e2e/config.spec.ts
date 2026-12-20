@@ -32,6 +32,9 @@ test.describe("configuration", () => {
     await download.saveAs(file);
 
     await page.getByLabel("Configuration archive").setInputFiles(file);
+    // A preview compares the archive with what is stored: it takes the password too.
+    await expect(page.getByRole("button", { name: "Preview import" })).toBeDisabled();
+    await page.getByLabel("Your current password").fill(ADMIN_PASSWORD);
     await submit(page, () => page.getByRole("button", { name: "Preview import" }).click());
     await expect(page.getByRole("heading", { name: "Changes" })).toBeVisible();
     await expect(page.getByText("Nothing would change")).toBeVisible();
@@ -52,18 +55,19 @@ test.describe("configuration", () => {
 
     await page.goto("/admin/config");
     await page.getByLabel("Configuration archive").setInputFiles(file);
+    // A wrong password previews nothing.
+    await page.getByLabel("Your current password").fill("not-the-password");
+    await submit(page, () => page.getByRole("button", { name: "Preview import" }).click());
+    await expect(page.getByText("This is not your current password.")).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Changes" })).toHaveCount(0);
+
+    await page.getByLabel("Configuration archive").setInputFiles(file);
+    await page.getByLabel("Your current password").fill(ADMIN_PASSWORD);
     await submit(page, () => page.getByRole("button", { name: "Preview import" }).click());
     await expect(page.getByRole("region", { name: "Updated" })).toContainText("system.site");
     const apply = page.getByRole("button", { name: "Apply import" });
-    await expect(apply).toBeDisabled();
-    await page.getByLabel("Your current password").fill("not-the-password");
+    await expect(apply).toBeEnabled();
     await submit(page, () => apply.click());
-    await expect(page.getByText("This is not your current password.")).toBeVisible();
-
-    await page.getByLabel("Configuration archive").setInputFiles(file);
-    await submit(page, () => page.getByRole("button", { name: "Preview import" }).click());
-    await page.getByLabel("Your current password").fill(ADMIN_PASSWORD);
-    await submit(page, () => page.getByRole("button", { name: "Apply import" }).click());
     await expect(page.getByText(/Configuration imported: 0 created, 1 updated, 0 deleted\./)).toBeVisible();
     await page.goto("/admin/config");
     await expect(page.getByLabel("Site name")).toHaveValue(original);

@@ -78,7 +78,7 @@ async fn site_settings_are_cached_until_the_document_changes(db: Db) {
     assert_eq!(ctx.site().await.expect("site").name, "Saved");
     governance::grant(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         "authenticated",
         "admin.access",
         false,
@@ -165,9 +165,14 @@ async fn an_authority_change_invalidates_in_its_transaction_and_a_refused_one_do
 
     // A change the gate refuses is rolled back whole: nothing is invalidated.
     let before = authority_version(one.context()).await;
-    governance::delete_role(one.context(), &Actor::operator(), "authenticated", &[])
-        .await
-        .expect_err("a built-in role cannot be deleted");
+    governance::delete_role(
+        one.context(),
+        &Actor::testing_operator(),
+        "authenticated",
+        &[],
+    )
+    .await
+    .expect_err("a built-in role cannot be deleted");
     assert_eq!(authority_version(one.context()).await, before);
     assert_eq!(
         read(one.context(), &calls, &tags).await,
@@ -183,7 +188,7 @@ async fn an_authority_change_invalidates_in_its_transaction_and_a_refused_one_do
     // A change that commits carries its invalidation: both instances recompute.
     governance::grant(
         one.context(),
-        &Actor::operator(),
+        &Actor::testing_operator(),
         "authenticated",
         "admin.access",
         false,
@@ -237,7 +242,7 @@ async fn entity_and_subtype_changes_invalidate_by_their_tags(db: Db) {
     let before = read(ctx, &calls, &subtype_tag).await;
     ctx.entity_access
         .create_subtype(
-            &Actor::operator(),
+            &Actor::testing_operator(),
             Subtype::new(name("content"), name("news"), "News"),
         )
         .await
@@ -376,7 +381,7 @@ async fn pages_skip_the_cache_when_anything_beyond_the_data_decides_what_is_seen
     assert_eq!(ctx.pages.bypass_reason(&anonymous), None);
 
     // An installed plugin.
-    governance::plugins::install(ctx, &Actor::operator(), &hello())
+    governance::plugins::install(ctx, &Actor::testing_operator(), &hello())
         .await
         .expect("installed");
     assert!(
@@ -419,7 +424,7 @@ async fn the_instance_that_changes_something_forgets_it_at_once(db: Db) {
         .expect("a direct write");
     governance::grant(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         "authenticated",
         "admin.access",
         false,

@@ -20,7 +20,7 @@ async fn notes(ctx: &AppContext) {
         .cardinality(Cardinality::Unlimited);
     ctx.entity_access
         .create_subtype(
-            &Actor::operator(),
+            &Actor::testing_operator(),
             Subtype::new(name("content"), name("note"), "Note")
                 .with_field(FieldDefinition::new(
                     name("body"),
@@ -170,7 +170,7 @@ async fn z11_a_format_change_invalidates_cached_public_pages(db: Db) {
     assert_eq!(ctx.pages.stats().hits, hits + 1, "served from the cache");
     let mut narrower = corlith_text::TextFormat::basic().expect("built in");
     narrower.policy.elements.remove("strong");
-    corlith_kernel::text::save_format(ctx, &Actor::operator(), narrower)
+    corlith_kernel::text::save_format(ctx, &Actor::testing_operator(), narrower)
         .await
         .expect("narrowed");
     let before = ctx.pages.stats();

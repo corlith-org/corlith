@@ -48,7 +48,7 @@ async fn app(db: Db) -> App {
 async fn role(ctx: &AppContext, role: &str, permissions: &[&str]) {
     governance::create_role(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         NewRole {
             name: role.to_owned(),
             label: role.to_owned(),
@@ -132,14 +132,14 @@ impl Site {
     async fn new(ctx: AppContext, subtype: &str) -> Self {
         ctx.entity_access
             .create_subtype(
-                &Actor::operator(),
+                &Actor::testing_operator(),
                 Subtype::new(name("content"), name(subtype), "Report")
                     .with_field(FieldDefinition::new(name("body"), "Body", name("text")))
                     .with_field(FieldDefinition::new(name("cover"), "Cover", name("image"))),
             )
             .await
             .expect("subtype");
-        stages::config::save(&ctx, &Actor::operator(), editorial(subtype), true)
+        stages::config::save(&ctx, &Actor::testing_operator(), editorial(subtype), true)
             .await
             .expect("stage set");
         let base = [
@@ -294,7 +294,7 @@ async fn g1_renaming_a_staged_type_keeps_its_stages(db: Db) {
     site.published("Before").await;
     subtype_rename::rename_subtype(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         &name("content"),
         &name("report"),
         name("dispatch"),
@@ -443,7 +443,7 @@ async fn g1_a_rename_leaves_no_configuration_naming_the_old_subtype(db: Db) {
     }
     subtype_rename::rename_subtype(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         &name("content"),
         &name("dispatch_old"),
         name("dispatch_new"),
@@ -649,7 +649,7 @@ async fn g14_changing_a_moves_target_to_live_retires_its_grants(db: Db) {
             mv.to = name("published");
         }
     }
-    stages::config::save(ctx, &Actor::operator(), set, false)
+    stages::config::save(ctx, &Actor::testing_operator(), set, false)
         .await
         .expect("saved");
     let grants = ctx.roles.permissions_of("writer").await.expect("grants");
@@ -665,7 +665,7 @@ async fn g14_changing_a_moves_target_to_live_retires_its_grants(db: Db) {
     for mv in &mut set.moves {
         mv.not_by_author = false;
     }
-    stages::config::save(ctx, &Actor::operator(), set, false)
+    stages::config::save(ctx, &Actor::testing_operator(), set, false)
         .await
         .expect("saved");
     let grants = ctx.roles.permissions_of("publisher").await.expect("grants");
@@ -723,7 +723,7 @@ async fn marked_role_an_administrator_holds(ctx: &AppContext) -> User {
     role(ctx, "reviewers", &["content.view_unpublished"]).await;
     governance::update_role_with(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         "reviewers",
         corlith_auth::RoleUpdate::default(),
         Some(true),
@@ -774,7 +774,7 @@ async fn g10_attack_a_user_administrator_cannot_mail_itself_an_enrolment_code(db
     role(ctx, "staff", &["content.view_published"]).await;
     governance::update_role_with(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         "staff",
         corlith_auth::RoleUpdate::default(),
         Some(true),
@@ -810,12 +810,18 @@ async fn g10_attack_a_user_administrator_cannot_mail_itself_an_enrolment_code(db
         "tina@example.com"
     );
     // A change of address voids the enrolment codes issued for the old one.
-    governance::two_step::issue_enrolment_code(ctx, &Actor::operator(), target.id, None, None)
-        .await
-        .expect("issued");
+    governance::two_step::issue_enrolment_code(
+        ctx,
+        &Actor::testing_operator(),
+        target.id,
+        None,
+        None,
+    )
+    .await
+    .expect("issued");
     governance::update_user(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         target.id,
         change("tina.new@example.com"),
         &[],

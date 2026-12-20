@@ -29,7 +29,7 @@ async fn api_app(db: corlith_db::Db) -> App {
 async fn settings(ctx: &AppContext, pages: Pages, bylines: bool, public: &[&str]) {
     cards::save_settings(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         CardSettings {
             pages,
             bylines,
@@ -47,7 +47,7 @@ async fn settings(ctx: &AppContext, pages: Pages, bylines: bool, public: &[&str]
 async fn publishing(ctx: &AppContext) {
     governance::grant(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         corlith_auth::AUTHENTICATED_ROLE,
         cards::CARDS_PUBLISH_OWN,
         false,
@@ -198,7 +198,7 @@ async fn attack_card_pages_do_not_tell_accounts_apart(db: corlith_db::Db) {
     assert_eq!(api.json()["name"], "Ada Lovelace");
     assert!(api.json()["fields"].get("links").is_none());
     // Blocked: gone at once, the cached page with it; deleted: gone for good.
-    governance::set_user_status(ctx, &Actor::operator(), ada.id, UserStatus::Blocked)
+    governance::set_user_status(ctx, &Actor::testing_operator(), ada.id, UserStatus::Blocked)
         .await
         .expect("blocked");
     assert_eq!(get(&mut visitor, &probes[0]).await.0, StatusCode::NOT_FOUND);
@@ -211,7 +211,7 @@ async fn attack_card_pages_do_not_tell_accounts_apart(db: corlith_db::Db) {
         .await
         .page();
     assert_eq!(page.props["entity"]["owner"], Value::Null, "no byline");
-    governance::delete_user(ctx, &Actor::operator(), ada.id)
+    governance::delete_user(ctx, &Actor::testing_operator(), ada.id)
         .await
         .expect("deleted");
     assert_eq!(get(&mut visitor, &probes[0]).await.0, StatusCode::NOT_FOUND);
@@ -300,14 +300,14 @@ async fn an_account_cannot_choose_a_card_entry_form_to_set_extra_fields(db: corl
     };
     corlith_kernel::display::save_entry_form(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         form("default", Vec::new(), vec!["links"]),
     )
     .await
     .expect("default form");
     corlith_kernel::display::save_entry_form(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         form("staff", vec![links], Vec::new()),
     )
     .await
@@ -408,7 +408,7 @@ async fn an_account_translates_its_own_card_from_its_form(db: corlith_db::Db) {
             prefix: None,
             domain: None,
         });
-    corlith_kernel::language::save_settings(ctx, &Actor::operator(), languages)
+    corlith_kernel::language::save_settings(ctx, &Actor::testing_operator(), languages)
         .await
         .expect("languages");
     let mut subtype = cards::subtype(ctx).await.expect("subtype");
@@ -418,7 +418,7 @@ async fn an_account_translates_its_own_card_from_its_form(db: corlith_db::Db) {
         }
     }
     ctx.entity_access
-        .update_subtype(&Actor::operator(), subtype)
+        .update_subtype(&Actor::testing_operator(), subtype)
         .await
         .expect("a per-language biography");
     let plain = user(ctx, "plain", &[]).await;

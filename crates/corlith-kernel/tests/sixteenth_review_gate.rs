@@ -31,7 +31,7 @@ async fn instance(db: &Db) -> App {
 async fn role(ctx: &AppContext, role: &str, permissions: &[&str]) {
     governance::create_role(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         NewRole {
             name: role.to_owned(),
             label: role.to_owned(),
@@ -104,19 +104,19 @@ async fn moves_made_on_a(db: &Db) -> (App, App, User) {
     let ctx = a.context();
     ctx.entity_access
         .create_subtype(
-            &Actor::operator(),
+            &Actor::testing_operator(),
             Subtype::new(name("content"), name("report"), "Report")
                 .with_field(FieldDefinition::new(name("body"), "Body", name("text"))),
         )
         .await
         .expect("subtype");
-    stages::config::save(ctx, &Actor::operator(), news(), true)
+    stages::config::save(ctx, &Actor::testing_operator(), news(), true)
         .await
         .expect("set");
     role(ctx, "reviewer", &[]).await;
     governance::grant(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         "reviewer",
         "stage_move.news.publish",
         false,
@@ -172,7 +172,7 @@ async fn a_move_created_elsewhere_is_refused_here_until_declared(db: Db) {
     role(a.context(), "editors", &[]).await;
     let refused = governance::grant(
         b.context(),
-        &Actor::operator(),
+        &Actor::testing_operator(),
         "editors",
         "stage_move.news.publish",
         false,
@@ -192,7 +192,7 @@ async fn a_move_created_elsewhere_is_refused_here_until_declared(db: Db) {
     b.context().stages.sets().await.expect("sets");
     governance::grant(
         b.context(),
-        &Actor::operator(),
+        &Actor::testing_operator(),
         "editors",
         "stage_move.news.publish",
         false,
@@ -216,15 +216,21 @@ async fn attack_a_limited_actor_cannot_revoke_a_translate_permission_declared_el
         prefix: Some("fr".to_owned()),
         domain: None,
     });
-    corlith_kernel::language::save_settings(ctx, &Actor::operator(), settings)
+    corlith_kernel::language::save_settings(ctx, &Actor::testing_operator(), settings)
         .await
         .expect("languages");
     ctx.languages.settings().await.expect("declared on A");
     let permission = corlith_kernel::access::translate_permission("fr");
     role(ctx, "translators", &[]).await;
-    governance::grant(ctx, &Actor::operator(), "translators", &permission, false)
-        .await
-        .expect("granted on A");
+    governance::grant(
+        ctx,
+        &Actor::testing_operator(),
+        "translators",
+        &permission,
+        false,
+    )
+    .await
+    .expect("granted on A");
     role(ctx, "role_admins", &["admin.access", "role.administer"]).await;
     let rolf = user(ctx, "rolf", &["role_admins"]).await;
     assert!(b.context().permissions.get(&permission).is_none());

@@ -49,7 +49,7 @@ async fn site(db: Db) -> (App, SigningKey, String) {
     let ctx = app.context();
     corlith_kernel::governance::plugins::install(
         ctx,
-        &corlith_kernel::governance::Actor::operator(),
+        &corlith_kernel::governance::Actor::testing_operator(),
         &guard_package(&key),
     )
     .await
@@ -61,7 +61,7 @@ async fn site(db: Db) -> (App, SigningKey, String) {
         .collect();
     corlith_kernel::governance::plugins::enable(
         ctx,
-        &corlith_kernel::governance::Actor::operator(),
+        &corlith_kernel::governance::Actor::testing_operator(),
         None,
         &guard(),
         granted,
@@ -203,7 +203,7 @@ async fn an_ordinary_plugin_needs_no_restriction_confirmation(db: Db) {
     package.sign(&key);
     corlith_kernel::governance::plugins::install(
         ctx,
-        &corlith_kernel::governance::Actor::operator(),
+        &corlith_kernel::governance::Actor::testing_operator(),
         &package.to_archive().expect("archive"),
     )
     .await
@@ -340,7 +340,7 @@ async fn administrators_revoke_a_publisher_key_and_its_plugins_keep_denying(db: 
     // Nothing it signs installs again.
     let again = corlith_kernel::governance::plugins::install(
         ctx,
-        &corlith_kernel::governance::Actor::operator(),
+        &corlith_kernel::governance::Actor::testing_operator(),
         &guard_package(&key),
     )
     .await;

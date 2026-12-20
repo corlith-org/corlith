@@ -35,7 +35,7 @@ async fn site(db: Db) -> App {
     settings
         .languages
         .push(language("ar", "العربية", Direction::Rtl));
-    language::save_settings(app.context(), &Actor::operator(), settings)
+    language::save_settings(app.context(), &Actor::testing_operator(), settings)
         .await
         .expect("languages saved");
     app
@@ -78,7 +78,7 @@ async fn overrides(
 ) -> Result<(), corlith_core::Error> {
     interface::save_overrides(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         code,
         Overrides {
             messages: messages
@@ -400,7 +400,7 @@ async fn package_catalogues_follow_installs_upgrades_removals_and_overrides(db: 
     }
     let ctx = two.context();
     let hello = corlith_core::Identifier::new("hello").expect("id");
-    let operator = Actor::operator();
+    let operator = Actor::testing_operator();
     assert!(!read(&one, &mut root).await.contains("pkg-hello-greeting"));
     // Installed and enabled.
     corlith_kernel::governance::plugins::install(

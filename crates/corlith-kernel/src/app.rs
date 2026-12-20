@@ -865,6 +865,10 @@ impl AppBuilder {
         let roles = RoleService::new(db.clone(), Arc::clone(&permissions)).bound_to(&mint)?;
         let access = AccessService::new(db.clone());
         users.refold_identifiers().await?;
+        let clock: Arc<dyn corlith_cache::Clock> = self
+            .clock
+            .clone()
+            .unwrap_or_else(|| Arc::new(corlith_cache::SystemClock));
         let governance = Governance::new(
             db.clone(),
             users.clone(),
@@ -872,6 +876,7 @@ impl AppBuilder {
             access.clone(),
             Arc::clone(&permissions),
             mint,
+            Arc::clone(&clock),
         );
         // What follows a change through the gate for the site's addresses is recorded with it
         // from the gate's first use on — the permissions synchronised below included — and
@@ -890,10 +895,6 @@ impl AppBuilder {
         // The cache, invalidated by entity and subtype changes (hooks, after commit) and by
         // every authority change (inside its transaction).
         let guarded = db.guarded(governance::AUTHORITY_TABLES);
-        let clock: Arc<dyn corlith_cache::Clock> = self
-            .clock
-            .clone()
-            .unwrap_or_else(|| Arc::new(corlith_cache::SystemClock));
         let (cache, settling) = pages::build(&settings.cache, &guarded, &hooks, &clock)?;
         governance.attach_cache(cache.clone());
 
@@ -991,6 +992,7 @@ impl AppBuilder {
             permissions: Arc::clone(&permissions),
             documents: pages.kernel_bin().clone(),
             cache: cache.clone(),
+            clock: Arc::clone(&clock),
         })?;
         text.register_hooks(&hooks);
         {
@@ -1224,6 +1226,7 @@ impl AppBuilder {
                 cache,
                 clock,
                 pages,
+                facts: crate::tools::SiteFacts::of(&modules, &migrations),
             },
             hook_owner,
         );

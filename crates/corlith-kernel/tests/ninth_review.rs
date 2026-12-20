@@ -31,7 +31,7 @@ async fn app(db: Db) -> App {
 async fn role(ctx: &AppContext, name: &str, permissions: &[&str]) {
     governance::create_role(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         NewRole {
             name: name.to_owned(),
             label: name.to_owned(),
@@ -135,7 +135,7 @@ async fn z5_moving_escape_text_before_markdown_needs_full_authority(db: Db) {
     quoted.filters = vec![markdown.clone(), FilterConfig::EscapeText];
     governance::import_config(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         formats_with(ctx, "text.format.quoted", Some(doc(&quoted))).await,
         false,
     )
@@ -208,7 +208,7 @@ async fn z5_delete_then_recreate_does_not_launder_a_widening_and_grants_are_reti
     // An administrator may recreate it; it starts with no grants.
     governance::import_config(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         formats_with(ctx, "text.format.basic", Some(doc(&recreated))).await,
         false,
     )
@@ -241,13 +241,13 @@ async fn z6_another_instance_refuses_grants_a_format_change_made_restricted(db: 
     );
     let mut wider = TextFormat::basic().expect("built in");
     wider.policy = corlith_text::Policy::rich();
-    corlith_kernel::text::save_format(one.context(), &Actor::operator(), wider)
+    corlith_kernel::text::save_format(one.context(), &Actor::testing_operator(), wider)
         .await
         .expect("an administrator widens it");
     for role in ["anonymous"] {
         let refused = governance::grant(
             two.context(),
-            &Actor::operator(),
+            &Actor::testing_operator(),
             role,
             "text.format.basic.use",
             true,

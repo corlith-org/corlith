@@ -42,7 +42,7 @@ async fn app(db: Db) -> App {
 async fn role(ctx: &AppContext, name: &str, permissions: &[&str]) {
     governance::create_role(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         NewRole {
             name: name.to_owned(),
             label: name.to_owned(),
@@ -102,7 +102,7 @@ async fn notes(ctx: &AppContext) {
                 .cardinality(Cardinality::Unlimited),
         );
     ctx.entity_access
-        .create_subtype(&Actor::operator(), subtype)
+        .create_subtype(&Actor::testing_operator(), subtype)
         .await
         .expect("subtype");
 }
@@ -443,7 +443,7 @@ async fn limits_are_the_authors_errors_and_never_quote_the_text(db: Db) {
     let writer = principal(ctx, &user(ctx, "wendy", &["writer"]).await).await;
     let mut basic = TextFormat::basic().expect("built in");
     basic.limits.max_input_bytes = 64;
-    text::save_format(ctx, &Actor::operator(), basic)
+    text::save_format(ctx, &Actor::testing_operator(), basic)
         .await
         .expect("narrowing");
     let secret = "SECRET-MARKER ".repeat(10);
@@ -704,7 +704,7 @@ async fn rendered_text_is_cached_by_cache_key_and_read_back_only_through_restore
     // Changing the format changes its key and drops what was rendered from it.
     let mut narrower = TextFormat::basic().expect("built in");
     narrower.policy.elements.remove("strong");
-    text::save_format(ctx, &Actor::operator(), narrower)
+    text::save_format(ctx, &Actor::testing_operator(), narrower)
         .await
         .expect("saved");
     assert!(bin.get(&fresh_key).await.expect("reads").is_none());
@@ -761,7 +761,7 @@ async fn format_changes_go_through_the_gate_and_widening_needs_full_authority(db
             .version,
         2
     );
-    let widened = text::save_format(ctx, &Actor::operator(), wider)
+    let widened = text::save_format(ctx, &Actor::testing_operator(), wider)
         .await
         .expect("an operator may");
     assert!(widened.widening.iter().any(|w| w.contains("`img`")));
@@ -779,7 +779,7 @@ async fn format_changes_go_through_the_gate_and_widening_needs_full_authority(db
         .elements
         .insert("script".into(), BTreeSet::new());
     assert!(matches!(
-        text::save_format(ctx, &Actor::operator(), script).await,
+        text::save_format(ctx, &Actor::testing_operator(), script).await,
         Err(Error::Validation(_))
     ));
     // Every change is audited with what it widened.
@@ -857,7 +857,7 @@ async fn configuration_import_of_formats_is_checked_and_widening_needs_full_auth
         evil["policy"]["elements"][element] = attributes;
         let error = governance::import_config(
             ctx,
-            &Actor::operator(),
+            &Actor::testing_operator(),
             documents(&with("text.format.basic", evil)),
             false,
         )
@@ -880,7 +880,7 @@ async fn configuration_import_of_formats_is_checked_and_widening_needs_full_auth
     assert!(matches!(refused, Error::AccessDenied(_)), "{refused:?}");
     let summary = governance::import_config(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         documents(&with("text.format.basic", wider)),
         false,
     )
@@ -924,7 +924,7 @@ async fn another_instance_sees_a_format_change(db: Db) {
     let two = app(db).await;
     let mut narrower = TextFormat::basic().expect("built in");
     narrower.label = "Basic (narrow)".into();
-    text::save_format(one.context(), &Actor::operator(), narrower)
+    text::save_format(one.context(), &Actor::testing_operator(), narrower)
         .await
         .expect("saved");
     let seen = two.context().text.format("basic").await.expect("format");

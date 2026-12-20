@@ -122,9 +122,10 @@ async fn f6_the_operator_replaces_an_unreadable_key_explicitly(db: Db) {
         governance::reset_site_key(ctx, &Actor::unattended(alice), SiteKeyName::TwoStep).await,
         Err(Error::AccessDenied(_))
     ));
-    let affected = governance::reset_site_key(ctx, &Actor::operator(), SiteKeyName::TwoStep)
-        .await
-        .expect("replaced");
+    let affected =
+        governance::reset_site_key(ctx, &Actor::testing_operator(), SiteKeyName::TwoStep)
+            .await
+            .expect("replaced");
     assert_eq!(affected, 1);
     governance::two_step::two_step_key(ctx)
         .await
@@ -137,7 +138,7 @@ async fn f6_the_operator_replaces_an_unreadable_key_explicitly(db: Db) {
         epoch + 1,
         "the account's sessions end"
     );
-    governance::reset_site_key(ctx, &Actor::operator(), SiteKeyName::ApiToken)
+    governance::reset_site_key(ctx, &Actor::testing_operator(), SiteKeyName::ApiToken)
         .await
         .expect("replaced");
     let audit = audit_log(

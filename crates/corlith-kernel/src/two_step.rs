@@ -135,6 +135,7 @@ fn origin_of(session: &Session, ip: Option<IpAddr>) -> Origin {
             .map(|id| Origin::session_digest(&id.to_string())),
         stepped_up: false,
         bearer: crate::governance::Bearer::Session,
+        token: None,
     }
 }
 

@@ -13,7 +13,7 @@ workspace = true
 [features]
 # `AppBuilder::testing`: the whole app on a caller-provided pool with in-memory sessions,
 # cheap password hashing and a temporary plugin directory. Never enable in production.
-testing = []
+testing = ["corlith-tools/testing"]
 
 [dependencies]
 chrono.workspace = true
@@ -32,6 +32,8 @@ corlith-text.workspace = true
 corlith-media.workspace = true
 corlith-paths.workspace = true
 corlith-api.workspace = true
+corlith-tools.workspace = true
+schemars.workspace = true
 corlith-display.workspace = true
 corlith-composition.workspace = true
 corlith-theme.workspace = true
@@ -50,6 +52,7 @@ serde_json.workspace = true
 serde_yaml_ng.workspace = true
 semver.workspace = true
 sha2.workspace = true
+sqlx.workspace = true
 tar.workspace = true
 tower.workspace = true
 tower-sessions.workspace = true

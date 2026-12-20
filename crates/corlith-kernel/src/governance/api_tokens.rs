@@ -280,6 +280,8 @@ pub async fn create(ctx: &AppContext, actor: &Actor, new: NewToken) -> Result<Cr
     let lock = ctx.governance.lock().await?;
     let plan = Plan::current(&lock).await?;
     let authority = authority(&lock, &plan, actor).await?;
+    // A narrowed actor minting for its own account holds `api.tokens.own` within its ceiling
+    // (its authority is narrowed), and what it mints is held to that ceiling below.
     let for_self = actor.user_id() == Some(new.owner);
     match (&authority, for_self) {
         (Authority::Nothing, _) => return Err(Error::access_denied(said(no_authority()))),
@@ -305,14 +307,22 @@ pub async fn create(ctx: &AppContext, actor: &Actor, new: NewToken) -> Result<Cr
         }
         Err(error) => return Err(error),
     };
+    // A credential is never wider than the actor that asks for it (thirty-eighth review AE2):
+    // an actor a ceiling narrows mints only scoped tokens, each scope within both what the
+    // owner holds and what the actor itself may do now.
     let scopes = match &new.scopes {
+        None if actor.is_narrowed() => {
+            return Err(Error::access_denied(said(msg!(
+                "kernel-api-tokens-narrowed-needs-scopes"
+            ))));
+        }
         None => None,
         Some(requested) => {
             let (is_admin, held) = plan.actor(&lock, owner.id).await?.unwrap_or_default();
             Some(token::check_scopes(
                 requested,
                 |permission| lock.permissions.contains(permission),
-                |permission| is_admin || held.contains(permission),
+                |permission| (is_admin || held.contains(permission)) && authority.holds(permission),
             )?)
         }
     };
@@ -435,7 +445,12 @@ pub async fn revoke(ctx: &AppContext, actor: &Actor, id: Uuid) -> Result<TokenRe
         return Err(Error::not_found("API token"));
     };
     let owner_id = row.2;
-    if actor.user_id() != Some(owner_id) {
+    // Its own account's token, by an actor that stands for the whole account, or the very token
+    // a narrowed actor acts with (giving it up narrows nothing it should keep); anyone else needs
+    // the authority to administer tokens (thirty-eighth review AE2).
+    let own = actor.is_unnarrowed_self(owner_id)
+        || (actor.user_id() == Some(owner_id) && actor.origin().token == Some(id));
+    if !own {
         let plan = Plan::current(&lock).await?;
         match authority(&lock, &plan, actor).await? {
             Authority::Full => {}

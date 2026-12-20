@@ -36,7 +36,7 @@ async fn site(db: Db) -> App {
     settings
         .languages
         .push(language("ar", "العربية", Direction::Rtl));
-    language::save_settings(app.context(), &Actor::operator(), settings)
+    language::save_settings(app.context(), &Actor::testing_operator(), settings)
         .await
         .expect("languages saved");
     app.context()

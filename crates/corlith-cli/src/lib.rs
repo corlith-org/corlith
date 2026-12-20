@@ -10,16 +10,16 @@
 pub mod ai;
 pub mod api;
 pub mod audit;
-pub mod config;
 pub mod db;
 pub mod jobs;
 mod logging;
 pub mod mail;
 pub mod plugin;
-pub mod role;
+pub mod reference;
 pub mod search;
 pub mod serve;
 pub mod theme;
+pub mod tool;
 pub mod user;
 
 use std::io::{BufRead, Write};
@@ -37,7 +37,7 @@ use corlith_kernel::{App, AppBuilder, Setup};
 pub use crate::logging::LogFormat;
 
 /// Environment variable holding a password for `user create` / `user password`.
-pub const PASSWORD_ENV: &str = "CORLITH_PASSWORD";
+pub const PASSWORD_ENV: &str = corlith_kernel::tools::PASSWORD_ENV;
 
 #[derive(Debug, Parser)]
 #[command(name = brand::SLUG, version, about = "Corlith content management framework")]
@@ -65,13 +65,13 @@ pub enum Command {
     User(UserCommand),
     /// Create and list roles.
     #[command(subcommand)]
-    Role(RoleCommand),
+    Role(tool::RoleTools),
     /// Sign, verify, install and manage sandboxed plugins.
     #[command(subcommand)]
     Plugin(PluginCommand),
     /// Export and import configuration as YAML files.
     #[command(subcommand)]
-    Config(ConfigCommand),
+    Config(tool::ConfigTools),
     /// The AI plugin-authoring assistant.
     #[command(subcommand)]
     Ai(AiCommands),
@@ -86,7 +86,7 @@ pub enum Command {
     Jobs(JobsCommand),
     /// The cache.
     #[command(subcommand)]
-    Cache(CacheCommand),
+    Cache(tool::CacheTools),
     /// Outbound mail: send a test message, manage the suppression list.
     #[command(subcommand)]
     Mail(MailCommand),
@@ -100,6 +100,26 @@ pub enum Command {
     /// Theme packages are installed, reviewed, enabled and rolled back with `plugin …`.
     #[command(subcommand)]
     Theme(ThemeCommand),
+    /// Tools at the top level: `status`, `routes`.
+    #[command(flatten)]
+    Tool(tool::TopTools),
+}
+
+impl Command {
+    /// The tool this command runs, if it is a tool command (it then exits with the statuses of
+    /// [`corlith_tools::exit`]).
+    pub fn tool(&self) -> Option<&tool::ToolCommand> {
+        match self {
+            Self::Tool(tool::TopTools(command))
+            | Self::Role(tool::RoleTools(command))
+            | Self::Config(tool::ConfigTools(command))
+            | Self::Cache(tool::CacheTools(command))
+            | Self::User(UserCommand::Tool(tool::UserTools(command)))
+            | Self::Search(SearchCommand::Tool(tool::SearchTools(command)))
+            | Self::Jobs(JobsCommand::Tool(tool::JobsTools(command))) => Some(command),
+            _ => None,
+        }
+    }
 }
 
 /// `theme …`.
@@ -175,21 +195,9 @@ pub enum JobsCommand {
     /// `jobs.workers = false` there). Running jobs finish within the grace period, the rest
     /// are handed back.
     Work,
-    /// List jobs, newest first (never their payloads).
-    List {
-        /// Only jobs in this state: pending, running, succeeded, dead or cancelled.
-        #[arg(long)]
-        state: Option<String>,
-        /// Only this queue.
-        #[arg(long)]
-        queue: Option<String>,
-        /// Only this job type.
-        #[arg(long = "type", value_name = "TYPE")]
-        job_type: Option<String>,
-        /// At most this many (default 50, at most 500).
-        #[arg(long, default_value_t = 50)]
-        limit: u32,
-    },
+    /// `jobs list` (a tool).
+    #[command(flatten)]
+    Tool(tool::JobsTools),
     /// Run a dead or cancelled job again, from its first attempt.
     Retry { id: String },
     /// Cancel a pending job at once, or ask the worker of a running one to stop it.
@@ -227,18 +235,13 @@ pub enum MailCommand {
 }
 
 #[derive(Debug, Subcommand)]
-pub enum CacheCommand {
-    /// Clear every cache, on every instance (the site is slower until it warms up again).
-    Clear,
-}
-
-#[derive(Debug, Subcommand)]
 pub enum SearchCommand {
     /// Index every searched item again, in this process, and forget what is no longer
     /// searched (audited). Searching keeps working meanwhile.
     Rebuild,
-    /// The index in use, how many documents it holds and the last rebuild.
-    Status,
+    /// `search status` (a tool).
+    #[command(flatten)]
+    Tool(tool::SearchTools),
 }
 
 #[derive(Debug, Subcommand)]
@@ -357,26 +360,15 @@ pub struct PasswordArgs {
 
 #[derive(Debug, Subcommand)]
 pub enum UserCommand {
-    /// Create an active user account.
-    Create {
-        username: String,
-        email: String,
-        /// Role to assign (repeatable), e.g. `administrator`.
-        #[arg(long = "role", value_name = "ROLE")]
-        roles: Vec<String>,
-        #[command(flatten)]
-        password: PasswordArgs,
-    },
+    /// `user create`, `user block`, `user unblock` (tools).
+    #[command(flatten)]
+    Tool(tool::UserTools),
     /// Set a user's password.
     Password {
         username: String,
         #[command(flatten)]
         password: PasswordArgs,
     },
-    /// Block a user: they can no longer log in.
-    Block { username: String },
-    /// Unblock a user.
-    Unblock { username: String },
     /// Remove a user's authenticator and recovery codes (lock-out recovery): they sign in
     /// with their password alone, or set up a new authenticator if a role requires one.
     /// Audited; ends the account's sessions.
@@ -385,22 +377,6 @@ pub enum UserCommand {
     /// the authenticator a role requires (for an account without a confirmed address, or a
     /// site that sends no mail). Printed once, valid for a day, used once. Audited.
     TwoStepEnrolmentCode { username: String },
-}
-
-#[derive(Debug, Subcommand)]
-pub enum RoleCommand {
-    /// Create a role (not an administrator role) with the given permissions.
-    Create {
-        /// Key, e.g. `editor`.
-        name: String,
-        /// Human-readable label, e.g. `Editor`.
-        label: String,
-        /// Permission to grant (repeatable), e.g. `admin.access`.
-        #[arg(long = "grant", value_name = "PERMISSION")]
-        grants: Vec<String>,
-    },
-    /// List roles and their permissions.
-    List,
 }
 
 /// `corlith plugin ledger-key …`.
@@ -604,19 +580,6 @@ pub enum PluginCommand {
 }
 
 #[derive(Debug, Subcommand)]
-pub enum ConfigCommand {
-    /// Write every configuration document to `<dir>/<name>.yml`.
-    Export { dir: PathBuf },
-    /// Make the stored configuration match `<dir>` exactly.
-    Import {
-        dir: PathBuf,
-        /// Only show what would change.
-        #[arg(long)]
-        dry_run: bool,
-    },
-}
-
-#[derive(Debug, Subcommand)]
 pub enum AiCommand {
     /// Draft a plugin from instructions and write its source files.
     Draft {
@@ -721,6 +684,16 @@ impl Environment {
         }
     }
 
+    /// The value of environment variable `name` (a tool's secret): [`PASSWORD_ENV`] as this
+    /// environment was given it.
+    pub fn secret(&self, name: &str) -> Option<String> {
+        if name == PASSWORD_ENV {
+            self.password_env.clone()
+        } else {
+            std::env::var(name).ok()
+        }
+    }
+
     /// The model provider: the injected one, else the one `ai` settings configure.
     pub fn model_provider(&self) -> Result<Option<Arc<dyn ModelProvider>>> {
         if let Some(provider) = &self.provider {
@@ -752,26 +725,38 @@ impl Io<'_> {
     }
 }
 
-/// Run a parsed command (`serve` stops on Ctrl-C or SIGTERM).
-pub async fn run(command: Command, env: &Environment, io: &mut Io<'_>) -> Result<()> {
+/// Run a parsed command (`serve` stops on Ctrl-C or SIGTERM), as the operator whose key the
+/// caller holds (the binary's entry claims it: [`main`]).
+pub async fn run(
+    command: Command,
+    env: &Environment,
+    io: &mut Io<'_>,
+    operator: &corlith_kernel::tools::OperatorKey,
+) -> Result<()> {
     match command {
         Command::Serve => Box::pin(serve::run(env, serve::shutdown_signal())).await,
         Command::Healthcheck => Box::pin(serve::healthcheck(env, io)).await,
         Command::Migrate => Box::pin(migrate(env, io)).await,
         // Boxed: each command's future is large (debug builds especially), and an enum
         // of all of them would be as large as the largest on the caller's stack.
-        Command::User(command) => Box::pin(user::run(command, env, io)).await,
-        Command::Role(command) => Box::pin(role::run(command, env, io)).await,
-        Command::Plugin(command) => Box::pin(plugin::run(command, env, io)).await,
-        Command::Config(command) => Box::pin(config::run(command, env, io)).await,
+        Command::Tool(tool::TopTools(command))
+        | Command::Role(tool::RoleTools(command))
+        | Command::Config(tool::ConfigTools(command))
+        | Command::Cache(tool::CacheTools(command))
+        | Command::User(UserCommand::Tool(tool::UserTools(command)))
+        | Command::Search(SearchCommand::Tool(tool::SearchTools(command)))
+        | Command::Jobs(JobsCommand::Tool(tool::JobsTools(command))) => {
+            Box::pin(tool::run(&command, env, io, operator)).await
+        }
+        Command::User(command) => Box::pin(user::run(command, env, io, operator)).await,
+        Command::Plugin(command) => Box::pin(plugin::run(command, env, io, operator)).await,
         Command::Audit(command) => Box::pin(audit::run(command, env, io)).await,
-        Command::Db(command) => Box::pin(db::run(command, env, io)).await,
-        Command::Jobs(command) => Box::pin(jobs::run(command, env, io)).await,
-        Command::Cache(command) => Box::pin(jobs::cache(command, env, io)).await,
-        Command::Mail(command) => Box::pin(mail::run(command, env, io)).await,
-        Command::Api(command) => Box::pin(api::run(command, env, io)).await,
-        Command::Theme(command) => Box::pin(theme::run(command, env, io)).await,
-        Command::Search(command) => Box::pin(search::run(command, env, io)).await,
+        Command::Db(command) => Box::pin(db::run(command, env, io, operator)).await,
+        Command::Jobs(command) => Box::pin(jobs::run(command, env, io, operator)).await,
+        Command::Mail(command) => Box::pin(mail::run(command, env, io, operator)).await,
+        Command::Api(command) => Box::pin(api::run(command, env, io, operator)).await,
+        Command::Theme(command) => Box::pin(theme::run(command, env, io, operator)).await,
+        Command::Search(command) => Box::pin(search::run(command, env, io, operator)).await,
         Command::Ai(AiCommands::Assistant(command)) => Box::pin(ai::run(command, env, io)).await,
         Command::Ai(AiCommands::Build {
             dir,
@@ -838,12 +823,19 @@ pub fn main() -> ExitCode {
 }
 
 fn run_main() -> ExitCode {
+    // The operator's key, claimed before anything else runs: nothing else in this process can
+    // claim it (thirty-seventh review AD9).
+    let Some(operator) = corlith_kernel::tools::OperatorKey::claim() else {
+        eprintln!("Error: the operator's key was already claimed in this process");
+        return ExitCode::FAILURE;
+    };
     let cli = Cli::parse();
     let default_level = match cli.command {
         Command::Serve | Command::Jobs(JobsCommand::Work) => "info",
         _ => "warn",
     };
     logging::init(cli.log_format, default_level);
+    let is_tool = cli.command.tool().is_some();
     let runtime = match tokio::runtime::Runtime::new() {
         Ok(runtime) => runtime,
         Err(error) => {
@@ -861,13 +853,17 @@ fn run_main() -> ExitCode {
             out: &mut stdout,
             input: &mut stdin,
         };
-        run(cli.command, &env, &mut io).await
+        run(cli.command, &env, &mut io, &operator).await
     }));
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("Error: {error}");
-            ExitCode::FAILURE
+            if is_tool {
+                ExitCode::from(tool::exit_status(&error))
+            } else {
+                ExitCode::FAILURE
+            }
         }
     }
 }
@@ -937,13 +933,13 @@ mod tests {
         command.build();
         let mut seen = 0;
         walk(&mut command, &mut Vec::new(), &mut seen);
-        // corlith, serve, healthcheck, migrate, user(6), role(2), plugin(19, with `ledger-key` and its `generate`), config(2),
+        // corlith, serve, healthcheck, migrate, status, routes, user(6), role(2), plugin(19, with `ledger-key` and its `generate`), config(2),
         // ai(3: draft, qualify, build), audit(1: verify), db(5: harden, check-paths, record-file-uses, check-file-uses, site-key-reset), jobs(5: work, list,
         // retry, cancel, prune), cache(1: clear), mail(4: test, suppress, unsuppress, suppressions), api(token: create, list, revoke),
         // theme(4: check, list, use, settings), search(2: rebuild, status) and their groups.
         assert_eq!(
             seen,
-            1 + 3
+            1 + 5
                 + (1 + 6)
                 + (1 + 2)
                 + (1 + 19 + 1)

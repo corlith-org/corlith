@@ -158,7 +158,7 @@ async fn t4_anonymous_load_never_denies_administrators_or_editors_through_http(d
     let guard = Identifier::new("guard").expect("id");
     corlith_kernel::governance::plugins::install(
         ctx,
-        &corlith_kernel::governance::Actor::operator(),
+        &corlith_kernel::governance::Actor::testing_operator(),
         &guard_package(),
     )
     .await
@@ -170,7 +170,7 @@ async fn t4_anonymous_load_never_denies_administrators_or_editors_through_http(d
         .collect();
     corlith_kernel::governance::plugins::enable(
         ctx,
-        &corlith_kernel::governance::Actor::operator(),
+        &corlith_kernel::governance::Actor::testing_operator(),
         None,
         &guard,
         granted,

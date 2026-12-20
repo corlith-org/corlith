@@ -52,7 +52,7 @@ async fn viewer(ctx: &AppContext) {
 async fn revoke_anonymous_views(ctx: &AppContext) {
     governance::save_grants(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         [("anonymous".to_owned(), Vec::new())].into(),
         false,
         &[],
@@ -498,7 +498,7 @@ async fn public_documents_follow_the_pages_http_policy(db: Db) {
             "page": { "path": format!("/news{max_age}"), "title": "News", "feed": "atom" },
         }))
         .expect("a listing");
-        corlith_kernel::listings::save(ctx, &Actor::operator(), listing, true)
+        corlith_kernel::listings::save(ctx, &Actor::testing_operator(), listing, true)
             .await
             .expect("listing");
         article(ctx, &format!("Mapped {max_age}"), true, None).await;
@@ -568,7 +568,7 @@ async fn public_documents_vary_by_the_language_header_when_it_chooses(db: Db) {
         "page": { "path": "/news", "title": "News", "feed": "atom" },
     }))
     .expect("a listing");
-    corlith_kernel::listings::save(ctx, &Actor::operator(), listing, true)
+    corlith_kernel::listings::save(ctx, &Actor::testing_operator(), listing, true)
         .await
         .expect("listing");
     article(ctx, "Mapped", true, None).await;
@@ -578,7 +578,7 @@ async fn public_documents_vary_by_the_language_header_when_it_chooses(db: Db) {
     };
     for accept_language in [false, true] {
         settings.resolution.accept_language = accept_language;
-        corlith_kernel::language::save_settings(ctx, &Actor::operator(), settings.clone())
+        corlith_kernel::language::save_settings(ctx, &Actor::testing_operator(), settings.clone())
             .await
             .expect("languages");
         for path in ["/sitemap/1.xml", "/news/feed"] {

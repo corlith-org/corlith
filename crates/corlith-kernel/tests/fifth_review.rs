@@ -274,7 +274,7 @@ async fn v5_a_plugin_is_compiled_before_the_gate_is_taken(db: Db) {
     let before = compiled();
     let installing = tokio::spawn({
         let ctx = ctx.clone();
-        async move { governance::plugins::install(&ctx, &Actor::operator(), &package).await }
+        async move { governance::plugins::install(&ctx, &Actor::testing_operator(), &package).await }
     });
     let mut done = false;
     for _ in 0..100 {
@@ -303,7 +303,7 @@ async fn v5_a_subtype_rename_beside_entity_saves_never_deadlocks(db: Db) {
     let content = name("content");
     ctx.entity_access
         .create_subtype(
-            &Actor::system(),
+            &Actor::testing_system(),
             Subtype::new(content.clone(), name("alpha"), "Alpha"),
         )
         .await
@@ -334,7 +334,7 @@ async fn v5_a_subtype_rename_beside_entity_saves_never_deadlocks(db: Db) {
                 let next = name(if round % 2 == 0 { "beta" } else { "alpha" });
                 match corlith_kernel::subtype_rename::rename_subtype(
                     &ctx,
-                    &Actor::operator(),
+                    &Actor::testing_operator(),
                     &content,
                     &current,
                     next.clone(),
@@ -646,7 +646,7 @@ async fn install_tenancy(app: &App, key: &ed25519_dalek::SigningKey) {
     package.sign(key);
     governance::plugins::install(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         &package.to_archive().expect("archive"),
     )
     .await
@@ -658,7 +658,7 @@ async fn install_tenancy(app: &App, key: &ed25519_dalek::SigningKey) {
         .collect();
     governance::plugins::enable(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         None,
         &name("tenancy"),
         granted,

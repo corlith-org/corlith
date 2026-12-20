@@ -192,7 +192,7 @@ async fn a_password_change_through_the_gate_sends_the_notice_only_where_mail_is_
     let user = alice(quiet.context()).await;
     governance::set_password(
         quiet.context(),
-        &Actor::system(),
+        &Actor::testing_system(),
         user.id,
         "another good passphrase 1",
     )
@@ -219,7 +219,7 @@ async fn a_password_change_through_the_gate_sends_the_notice_only_where_mail_is_
     let ctx = app.context();
     governance::set_password(
         ctx,
-        &Actor::system(),
+        &Actor::testing_system(),
         user.id,
         "yet another good passphrase 2",
     )
@@ -235,12 +235,17 @@ async fn a_password_change_through_the_gate_sends_the_notice_only_where_mail_is_
     assert!(mails[0].subject.contains("password was changed"));
 
     // A blocked account is not written to.
-    governance::set_user_status(ctx, &Actor::system(), user.id, UserStatus::Blocked)
+    governance::set_user_status(ctx, &Actor::testing_system(), user.id, UserStatus::Blocked)
         .await
         .expect("blocked");
-    governance::set_password(ctx, &Actor::system(), user.id, "a third good passphrase 3")
-        .await
-        .expect("changed");
+    governance::set_password(
+        ctx,
+        &Actor::testing_system(),
+        user.id,
+        "a third good passphrase 3",
+    )
+    .await
+    .expect("changed");
     InlineRunner::new(ctx.jobs.jobs().clone())
         .run_due()
         .await
@@ -269,7 +274,7 @@ async fn account_mail_follows_the_language_of_the_request_that_caused_it(db: Db)
             prefix: None,
             domain: None,
         });
-    corlith_kernel::language::save_settings(ctx, &Actor::operator(), languages)
+    corlith_kernel::language::save_settings(ctx, &Actor::testing_operator(), languages)
         .await
         .expect("languages");
     let user = alice(ctx).await;
@@ -277,7 +282,7 @@ async fn account_mail_follows_the_language_of_the_request_that_caused_it(db: Db)
     corlith_i18n::within(french.messages.clone(), async {
         governance::set_password(
             ctx,
-            &Actor::system(),
+            &Actor::testing_system(),
             user.id,
             "yet another good passphrase 2",
         )

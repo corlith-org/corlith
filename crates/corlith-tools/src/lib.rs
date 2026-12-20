@@ -1,0 +1,1294 @@
+//! **Tools: one definition, three fronts** (ARCHITECTURE "Tools").
+//!
+//! A tool is one operation of the site, declared once ([`Definition`]): a stable name
+//! (`area.verb`), a typed input and output (Rust types whose JSON Schema is derived, dialect
+//! 2020-12), the permissions it needs, whether it changes authority (and so needs the acting
+//! account's step-up), its [`Effect`] (a destructive tool needs confirmation), whether it is
+//! idempotent, the audit action its changes are recorded under, and its [`Stability`].
+//!
+//! A tool's body is split in two ([`Tool`]): [`Tool::plan`] decides what to do and changes
+//! nothing; [`Tool::commit`] does what the plan says. A real call is the plan, then its commit;
+//! a dry run is the same plan, reported ([`Preview`]) — so what a dry run says and what the
+//! real call does are not two pieces of code. A tool offers a dry run only by implementing
+//! [`Preview`] (registered with [`Registry::with_preview`]); nothing else can declare one.
+//!
+//! Neither half is handed the site itself ([`Site`]): a plan gets a view that reads only
+//! ([`Site::Reads`]), so a write from a plan — and so from a dry run — does not compile; a
+//! commit gets a handle whose writes act as the invoker bound to the tool's definition
+//! ([`Site::Writes`]), so a body cannot write around the site's authority gate or act as anyone
+//! else (thirty-eighth review AE3, AE4).
+//!
+//! The [`Registry`] holds the tools and is **the one executor**: [`Registry::run`] makes the
+//! same decision, in the same order, whichever front calls it — the command line, the web API
+//! or the agent interface — and the fronts hold no authority logic of their own. The decision
+//! is one function, which [`Registry::run`] enforces and [`Registry::callable`] reports, and a
+//! dry run is held to it exactly as the real call is (a dry run previews what the caller may
+//! do; it is never a way to learn what it may not):
+//!
+//! 1. the tool exists and is offered on the invoker's front ([`Definition::off`]: its own
+//!    `not_on`, and — until a person's approval can be recorded — no tool that destroys
+//!    something or changes authority on the agent front) ([`Error::NotFound`]);
+//! 2. the invoker holds every permission the tool declares ([`Error::AccessDenied`]; a web or
+//!    agent caller's permissions are already narrowed to its token's scope);
+//! 3. a dry run is asked only of a tool that can report honestly ([`DRY_RUN_FIELD`]);
+//! 4. a tool that destroys something or changes authority is run, or previewed, only for an
+//!    invoker a person is present for ([`Invoker::person_present`]): never for an API token,
+//!    on any front, until a person's approval can be recorded ([`Error::AccessDenied`],
+//!    [`TOKEN_NEEDS_APPROVAL`]; thirty-eighth review AE1: the credential decides, not the
+//!    route it took);
+//! 5. a destructive tool is confirmed ([`CONFIRM_FIELD`]) — a dry run, which changes nothing,
+//!    needs no confirmation;
+//! 6. a tool that changes authority is run, or previewed, only by an invoker that may change
+//!    it now ([`Invoker::may_change_authority`]: the step-up);
+//! 7. the input is decoded strictly into the tool's input type ([`INPUT_FIELD`]);
+//! 8. the plan runs on a view that reads only, as the invoker bound to the definition and to
+//!    reading ([`Invoker::planning`]); the commit runs as the invoker bound to its definition
+//!    ([`Invoker::bound`]): it can change authority only if it declares `authority`, write
+//!    only if it is not a read; its own operation writes the audit record and attribution
+//!    through the site's authority gate (the registry writes no second record).
+//!
+//! The fronts derive everything else from the definition: arguments and output formats
+//! ([`render`]), routes and the OpenAPI description ([`openapi`]), the agent tool list and
+//! the marking of tool output as data ([`agent`]), exit codes ([`exit_code`]).
+
+pub mod agent;
+pub mod openapi;
+pub mod render;
+
+use std::collections::BTreeMap;
+use std::marker::PhantomData;
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use corlith_core::{Error, Result, msg};
+use schemars::JsonSchema;
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use serde_json::Value;
+
+/// The error key of a destructive tool called without confirmation.
+pub const CONFIRM_FIELD: &str = "confirm";
+/// The error key of a dry run asked of a tool that cannot report what it would do.
+pub const DRY_RUN_FIELD: &str = "dry_run";
+/// The error key of an input that does not decode into the tool's input type.
+pub const INPUT_FIELD: &str = "input";
+
+/// Why no tool that destroys something or changes authority is offered on the agent front
+/// (thirty-seventh review AD4): there an agent's own word would be the only approval. Lifted
+/// only by the approval inbox (ROADMAP Phase 3), which records a person's decision.
+pub const AGENT_NEEDS_APPROVAL: &str = "it destroys something or changes authority, which needs \
+     a person's approval; the agent interface cannot take one until the approval inbox exists";
+
+/// Why an API token is refused every tool that destroys something or changes authority, on
+/// every front (thirty-eighth review AE1): an agent may hold the token, and whatever it sends —
+/// `confirm=true` included — is its own word, not a person's. Lifted only by the approval
+/// inbox (ROADMAP Phase 3).
+pub const TOKEN_NEEDS_APPROVAL: &str = "it destroys something or changes authority, which needs \
+     a person's approval: an API token cannot give one until the approval inbox exists; sign in \
+     or use the command line";
+
+/// What a tool does to the site.
+///
+/// A tool is `Destructive` when what it removes or replaces cannot be had back from the site
+/// itself (a deletion, an import that replaces stored documents, an erasure); `Write` when the
+/// site can be put back as it was by another call; `Read` when it changes nothing. Review owns
+/// this classification; the code holds what it can: a tool declared `Read` writes nothing
+/// through the gate (its bound actor is refused), and a test runs every tool and checks what it
+/// changed and recorded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Effect {
+    /// Reads only.
+    Read,
+    /// Changes something that can be changed back.
+    Write,
+    /// Removes or replaces something that cannot be had back from the site itself: it needs
+    /// confirmation (`--yes`, `confirm=true`), is not offered to agents and is refused to an
+    /// API token on every front.
+    Destructive,
+}
+
+impl Effect {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Read => "read",
+            Self::Write => "write",
+            Self::Destructive => "destructive",
+        }
+    }
+}
+
+/// A tool's place under the interface stability policy (`docs/plugins/interface-stability.md`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Stability {
+    /// May change or go in any release.
+    Experimental,
+    /// Its name, its input fields and their meaning change only as the policy's breaking
+    /// changes do: announced, deprecated first.
+    Stable,
+}
+
+impl Stability {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Experimental => "experimental",
+            Self::Stable => "stable",
+        }
+    }
+}
+
+/// The fronts a tool is offered through.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Front {
+    /// The `corlith` command.
+    Cli,
+    /// The web API (`/api/v1/tools/<name>`).
+    Api,
+    /// The agent interface (`/api/v1/agent`).
+    Agent,
+}
+
+impl Front {
+    pub const ALL: [Self; 3] = [Self::Cli, Self::Api, Self::Agent];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Cli => "cli",
+            Self::Api => "api",
+            Self::Agent => "agent",
+        }
+    }
+}
+
+/// Files the command line exchanges for one field (the web fronts exchange the field itself:
+/// never a path on the server).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Files {
+    None,
+    /// The input field (a map of name → document) is read from a directory of `<name>.yml`
+    /// files named by the positional argument `DIR`.
+    DirectoryIn(&'static str),
+    /// The output field (a map of name → document) is written to a directory of `<name>.yml`
+    /// files named by the positional argument `DIR`; the command prints the rest.
+    DirectoryOut(&'static str),
+}
+
+/// How the command line spells a tool.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CliShape {
+    /// The command's words (`["user", "block"]`).
+    pub command: &'static [&'static str],
+    /// Input fields taken as positional arguments, in order.
+    pub positional: &'static [&'static str],
+    /// Input fields whose option is spelled otherwise (`("roles", "role")`: `--role`).
+    pub renamed: &'static [(&'static str, &'static str)],
+    /// An input field read from standard input (`--password-stdin`) or an environment
+    /// variable, never from an argument.
+    pub secret: Option<(&'static str, &'static str)>,
+    pub files: Files,
+    /// The output field holding the rows a table shows (`None`: the output's own members).
+    pub rows: Option<&'static str>,
+}
+
+impl CliShape {
+    /// A command with no positional arguments and nothing renamed.
+    pub const fn words(command: &'static [&'static str]) -> Self {
+        Self {
+            command,
+            positional: &[],
+            renamed: &[],
+            secret: None,
+            files: Files::None,
+            rows: None,
+        }
+    }
+}
+
+/// One tool, declared once.
+#[derive(Debug, Clone, Copy)]
+pub struct Definition {
+    /// `area.verb`: lower-case letters and `_`, two words.
+    pub name: &'static str,
+    /// One line: what it does.
+    pub summary: &'static str,
+    /// Every permission it needs (at least one).
+    pub permissions: &'static [&'static str],
+    /// It changes who may do what (accounts, roles, grants, configuration): it goes through
+    /// the authority gate and needs the acting account's step-up. A tool that does not say so
+    /// cannot change authority: its bound invoker is refused by the gate's step-up.
+    pub authority: bool,
+    pub effect: Effect,
+    /// Running it twice with the same input leaves the site as running it once.
+    pub idempotent: bool,
+    /// The audit action its changes are recorded under (a name in the kernel's action table);
+    /// `None` exactly for a tool that changes nothing.
+    pub audit: Option<&'static str>,
+    pub stability: Stability,
+    pub cli: CliShape,
+    /// Fronts it is deliberately not offered through, each with the reason (the parity
+    /// tripwire fails for a missing front without one).
+    pub not_on: &'static [(Front, &'static str)],
+}
+
+impl Definition {
+    /// Why it is not offered through `front`, if it is not: its own `not_on` reason, or — on
+    /// the agent front — [`AGENT_NEEDS_APPROVAL`] when it destroys something or changes
+    /// authority (one rule, not an entry each such tool must remember).
+    pub fn off(&self, front: Front) -> Option<&'static str> {
+        if let Some((_, reason)) = self.not_on.iter().find(|(not, _)| *not == front) {
+            return Some(reason);
+        }
+        (front == Front::Agent && needs_approval(self)).then_some(AGENT_NEEDS_APPROVAL)
+    }
+
+    /// Whether it is offered through `front`.
+    pub fn on(&self, front: Front) -> bool {
+        self.off(front).is_none()
+    }
+}
+
+/// Who calls a tool, as the front that took the call established it.
+pub trait Invoker: Send + Sync + Sized + 'static {
+    /// The front the call came through.
+    fn front(&self) -> Front;
+    /// Whether the invoker holds `permission` now (a token's caller: within its scope).
+    fn holds(&self, permission: &str) -> bool;
+    /// Whether a person is present for this call, who can approve what destroys something or
+    /// changes authority: a signed-in session or the command line, and nothing else — never an
+    /// API token, a job or a schedule, or a caller that does not say what it is, on whatever
+    /// front (thirty-eighth review AE1; an allow-list, thirty-ninth review AF3).
+    fn person_present(&self) -> bool;
+    /// Whether the invoker may change authority now (the acting account's step-up).
+    fn may_change_authority(&self) -> Result<()>;
+    /// The invoker a tool's commit acts as: this one, held to `definition` — unable to change
+    /// authority unless it declares `authority`, unable to write unless it changes the site —
+    /// so a definition that understates what its body does is refused by the gate, not
+    /// believed.
+    #[must_use]
+    fn bound(&self, definition: &'static Definition) -> Self;
+    /// The invoker a tool's plan acts as: [`bound`](Self::bound), and unable to write whatever
+    /// the definition says (thirty-eighth review AE3), so no change through the gate can
+    /// commit from a plan or a dry run.
+    #[must_use]
+    fn planning(&self, definition: &'static Definition) -> Self;
+}
+
+/// What the executor hands a tool's two halves in place of the site itself (thirty-eighth
+/// review AE3, AE4): a view that reads only, for the plan, and a handle whose writes act as
+/// the commit's bound invoker. Neither gives a body the site's raw context.
+pub trait Site<I: Invoker>: Sync + 'static {
+    /// What a plan is given: reads only. It has no write, so a plan — and a dry run — cannot
+    /// change anything by construction.
+    type Reads<'a>: Send + Sync
+    where
+        Self: 'a;
+    /// What a commit is given: every write it offers acts as `invoker` through the site's
+    /// authority gate (or an audited path), so a body neither writes around the gate nor acts
+    /// as anyone but its bound invoker.
+    type Writes<'a>: Send + Sync
+    where
+        Self: 'a;
+
+    /// The read view, as `invoker` (the plan's: [`Invoker::planning`]).
+    fn reads<'a>(&'a self, invoker: &'a I) -> Self::Reads<'a>;
+
+    /// The write handle, as `invoker` (the commit's: [`Invoker::bound`]).
+    fn writes<'a>(&'a self, invoker: &'a I) -> Self::Writes<'a>;
+}
+
+/// One tool's behaviour over the site `C`, called by invokers `I`: a plan, then its commit.
+#[async_trait]
+pub trait Tool<C: Site<I>, I: Invoker>: Send + Sync + 'static {
+    type Input: DeserializeOwned + JsonSchema + Send;
+    type Output: Serialize + JsonSchema + Send;
+    /// What [`plan`](Self::plan) decided, for [`commit`](Self::commit) to carry out.
+    type Plan: Send + Sync;
+
+    fn definition(&self) -> &'static Definition;
+
+    /// Decide what to do: read the site, make every check that can be made before acting, and
+    /// change nothing. It is given a view that reads only, as an invoker that cannot write
+    /// through the gate (a test runs every registered tool's plan alone, as each kind of
+    /// caller, and compares the site's content). A dry run is this plan, reported.
+    async fn plan(&self, site: &C::Reads<'_>, input: Self::Input) -> Result<Self::Plan>;
+
+    /// Do what `plan` decided (through the gate, which checks again under its lock).
+    async fn commit(&self, site: &C::Writes<'_>, plan: Self::Plan) -> Result<Self::Output>;
+
+    /// The output as lines for a person (the command line's default format).
+    fn text(&self, output: &Self::Output) -> Vec<String>;
+}
+
+/// A tool that can report what it would do: its dry run is its [`Tool::plan`], reported here
+/// and never committed. Only a tool registered with [`Registry::with_preview`] offers one.
+pub trait Preview<C: Site<I>, I: Invoker>: Tool<C, I> {
+    /// What the call would do, from its plan.
+    fn preview(&self, plan: &Self::Plan) -> Self::Output;
+}
+
+/// Asked of the registry: whether to confirm and whether to only report.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Flags {
+    /// The caller confirmed a destructive tool.
+    pub confirmed: bool,
+    pub dry_run: bool,
+}
+
+/// What a call returned.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Ran {
+    /// The output, as JSON of the tool's output type.
+    pub output: Value,
+    /// The output as lines for a person.
+    pub text: Vec<String>,
+}
+
+/// A tool as the fronts describe it.
+#[derive(Debug, Clone)]
+pub struct Described {
+    pub definition: &'static Definition,
+    /// It can report what it would do, through the same checks, without doing it: it was
+    /// registered with a [`Preview`] of its plan.
+    pub dry_run: bool,
+    /// The JSON Schema (2020-12, subschemas inlined) of its input.
+    pub input: Value,
+    /// The JSON Schema of its output.
+    pub output: Value,
+}
+
+#[async_trait]
+trait Erased<C: Site<I>, I: Invoker>: Send + Sync {
+    fn described(&self) -> Described;
+    /// Decode `input`, plan as `planner`, and then commit as `committer` — or, in a dry run,
+    /// preview.
+    async fn run_value(
+        &self,
+        site: &C,
+        planner: &I,
+        committer: &I,
+        input: Value,
+        dry_run: bool,
+    ) -> Result<Ran>;
+    /// Decode `input` and plan as `planner`, nothing else (the purity test).
+    #[cfg(any(test, feature = "testing"))]
+    async fn plan_value(&self, site: &C, planner: &I, input: Value) -> Result<()>;
+}
+
+/// The JSON Schema of `T` (2020-12, subschemas inlined, so it can be placed anywhere in a
+/// larger document).
+pub fn schema_of<T: JsonSchema>() -> Value {
+    let generator = schemars::generate::SchemaSettings::draft2020_12()
+        .with(|settings| settings.inline_subschemas = true)
+        .into_generator();
+    generator.into_root_schema_for::<T>().to_value()
+}
+
+fn decode<T: DeserializeOwned>(input: Value) -> Result<T> {
+    serde_json::from_value(input).map_err(|error| {
+        Error::invalid(
+            INPUT_FIELD,
+            msg!("tools-bad-input", detail = error.to_string()),
+        )
+    })
+}
+
+/// The output of tool `T` previewed from its plan.
+type PreviewFn<C, I, T> = fn(&T, &<T as Tool<C, I>>::Plan) -> <T as Tool<C, I>>::Output;
+
+/// A registered tool and, if it offers a dry run, its preview.
+struct Holder<C: Site<I>, I: Invoker, T: Tool<C, I>> {
+    tool: T,
+    preview: Option<PreviewFn<C, I, T>>,
+    types: PhantomData<fn(&C, &I)>,
+}
+
+#[async_trait]
+impl<C, I, T> Erased<C, I> for Holder<C, I, T>
+where
+    C: Site<I>,
+    I: Invoker,
+    T: Tool<C, I>,
+{
+    fn described(&self) -> Described {
+        Described {
+            definition: self.tool.definition(),
+            dry_run: self.preview.is_some(),
+            input: schema_of::<T::Input>(),
+            output: schema_of::<T::Output>(),
+        }
+    }
+
+    async fn run_value(
+        &self,
+        site: &C,
+        planner: &I,
+        committer: &I,
+        input: Value,
+        dry_run: bool,
+    ) -> Result<Ran> {
+        let input: T::Input = decode(input)?;
+        // A dry run of a tool without a preview never reaches its plan (the executor refused
+        // it); should one, it is refused here rather than committed.
+        let preview = match (dry_run, self.preview) {
+            (true, None) => {
+                return Err(Error::invalid(
+                    DRY_RUN_FIELD,
+                    msg!("tools-no-dry-run", tool = self.tool.definition().name),
+                ));
+            }
+            (true, Some(preview)) => Some(preview),
+            (false, _) => None,
+        };
+        let plan = self.tool.plan(&site.reads(planner), input).await?;
+        let output = match preview {
+            Some(preview) => preview(&self.tool, &plan),
+            None => self.tool.commit(&site.writes(committer), plan).await?,
+        };
+        let text = self.tool.text(&output);
+        let output = serde_json::to_value(&output).map_err(Error::internal)?;
+        Ok(Ran { output, text })
+    }
+
+    #[cfg(any(test, feature = "testing"))]
+    async fn plan_value(&self, site: &C, planner: &I, input: Value) -> Result<()> {
+        let input: T::Input = decode(input)?;
+        self.tool.plan(&site.reads(planner), input).await.map(drop)
+    }
+}
+
+/// Every tool, and the one executor ([`run`](Self::run)).
+pub struct Registry<C: Site<I>, I: Invoker> {
+    tools: BTreeMap<&'static str, Arc<dyn Erased<C, I>>>,
+}
+
+impl<C: Site<I>, I: Invoker> std::fmt::Debug for Registry<C, I> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Registry")
+            .field("tools", &self.tools.keys().collect::<Vec<_>>())
+            .finish()
+    }
+}
+
+impl<C: Site<I>, I: Invoker> Default for Registry<C, I> {
+    fn default() -> Self {
+        Self {
+            tools: BTreeMap::new(),
+        }
+    }
+}
+
+/// Whether `name` is `area.verb` (lower-case letters and `_`).
+pub fn valid_name(name: &str) -> bool {
+    let word = |word: &str| {
+        !word.is_empty()
+            && word.starts_with(|c: char| c.is_ascii_lowercase())
+            && word.chars().all(|c| c.is_ascii_lowercase() || c == '_')
+    };
+    matches!(name.split_once('.'), Some((area, verb)) if word(area) && word(verb))
+}
+
+/// What is wrong with `described`, if anything: the checks [`Registry::with`] makes.
+fn problems(described: &Described) -> Vec<String> {
+    let definition = described.definition;
+    let mut problems = Vec::new();
+    if !valid_name(definition.name) {
+        problems.push("its name is not `area.verb`".to_owned());
+    }
+    if definition.permissions.is_empty() {
+        problems.push("it declares no permission".to_owned());
+    }
+    match (definition.effect, definition.audit) {
+        (Effect::Read, Some(_)) => {
+            problems.push("it reads only but declares an audit action".to_owned());
+        }
+        (Effect::Write | Effect::Destructive, None) => {
+            problems.push("it changes the site but declares no audit action".to_owned());
+        }
+        _ => {}
+    }
+    if definition.effect == Effect::Read && definition.authority {
+        problems.push("it reads only but declares that it changes authority".to_owned());
+    }
+    if definition.cli.command.is_empty() {
+        problems.push("it has no command words".to_owned());
+    }
+    for (schema, what) in [(&described.input, "input"), (&described.output, "output")] {
+        if schema["type"] != "object" {
+            problems.push(format!("its {what} is not an object"));
+        }
+    }
+    for (front, reason) in definition.not_on {
+        if reason.trim().is_empty() {
+            problems.push(format!(
+                "it is not on the {} front, with no reason",
+                front.as_str()
+            ));
+        }
+    }
+    problems
+}
+
+/// **The one decision** whether `invoker` may make this call of `described` with `flags`
+/// (checks 1–6 of the crate documentation): what [`Registry::run`] enforces and what
+/// [`Registry::callable`] reports, so the two cannot disagree. A dry run is held to the same
+/// front, permission, presence and step-up as the real call; only the confirmation is not
+/// asked of it.
+fn admit<I: Invoker>(described: &Described, invoker: &I, flags: Flags) -> Result<()> {
+    let definition = described.definition;
+    let name = definition.name;
+    if !definition.on(invoker.front()) {
+        return Err(Error::not_found(format!("tool `{name}`")));
+    }
+    if let Some(missing) = definition
+        .permissions
+        .iter()
+        .find(|permission| !invoker.holds(permission))
+    {
+        return Err(Error::access_denied(format!(
+            "the tool `{name}` needs the permission `{missing}`"
+        )));
+    }
+    if flags.dry_run && !described.dry_run {
+        return Err(Error::invalid(
+            DRY_RUN_FIELD,
+            msg!("tools-no-dry-run", tool = name),
+        ));
+    }
+    if needs_approval(definition) && !invoker.person_present() {
+        return Err(Error::access_denied(format!(
+            "the tool `{name}`: {TOKEN_NEEDS_APPROVAL}"
+        )));
+    }
+    if definition.effect == Effect::Destructive && !flags.dry_run && !flags.confirmed {
+        return Err(Error::invalid(
+            CONFIRM_FIELD,
+            msg!("tools-confirm", tool = name),
+        ));
+    }
+    if definition.authority {
+        invoker.may_change_authority()?;
+    }
+    Ok(())
+}
+
+/// Whether `definition` destroys something or changes authority: what only a person may
+/// approve (the agent front's rule and the token's, [`Definition::off`] and [`admit`]).
+fn needs_approval(definition: &Definition) -> bool {
+    definition.authority || definition.effect == Effect::Destructive
+}
+
+/// What [`Registry::callable`] asks: a confirmed real call.
+const CONFIRMED: Flags = Flags {
+    confirmed: true,
+    dry_run: false,
+};
+
+impl<C: Site<I>, I: Invoker> Registry<C, I> {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Add `tool`, which offers no dry run: refused if its name is taken or its definition is
+    /// incomplete.
+    pub fn with<T: Tool<C, I>>(self, tool: T) -> Result<Self> {
+        self.add(Holder {
+            tool,
+            preview: None,
+            types: PhantomData,
+        })
+    }
+
+    /// Add `tool`, whose dry run is its plan, previewed.
+    pub fn with_preview<T: Preview<C, I>>(self, tool: T) -> Result<Self> {
+        self.add(Holder {
+            tool,
+            preview: Some(<T as Preview<C, I>>::preview),
+            types: PhantomData,
+        })
+    }
+
+    fn add<T: Tool<C, I>>(mut self, holder: Holder<C, I, T>) -> Result<Self> {
+        let described = Erased::<C, I>::described(&holder);
+        let name = described.definition.name;
+        let problems = problems(&described);
+        if !problems.is_empty() {
+            return Err(Error::config(format!(
+                "tool `{name}`: {}",
+                problems.join("; ")
+            )));
+        }
+        if self.tools.contains_key(name) {
+            return Err(Error::config(format!("tool `{name}` is declared twice")));
+        }
+        self.tools.insert(name, Arc::new(holder));
+        Ok(self)
+    }
+
+    /// Every tool, by name.
+    pub fn described(&self) -> Vec<Described> {
+        self.tools.values().map(|tool| tool.described()).collect()
+    }
+
+    /// One tool.
+    pub fn get(&self, name: &str) -> Option<Described> {
+        self.tools.get(name).map(|tool| tool.described())
+    }
+
+    /// Whether `invoker` could call `described` now, once confirmed: the executor's own
+    /// decision ([`admit`]), so what the web API's list says and what the agent interface
+    /// offers is exactly what [`run`](Self::run) allows.
+    pub fn callable(described: &Described, invoker: &I) -> bool {
+        admit(described, invoker, CONFIRMED).is_ok()
+    }
+
+    /// **The one executor**: run tool `name` for `invoker` with `input` (see the crate
+    /// documentation for the checks, in order).
+    pub async fn run(
+        &self,
+        site: &C,
+        invoker: &I,
+        name: &str,
+        input: Value,
+        flags: Flags,
+    ) -> Result<Ran> {
+        let tool = self
+            .tools
+            .get(name)
+            .ok_or_else(|| Error::not_found(format!("tool `{name}`")))?;
+        let described = tool.described();
+        admit(&described, invoker, flags)?;
+        let planner = invoker.planning(described.definition);
+        let committer = invoker.bound(described.definition);
+        tool.run_value(site, &planner, &committer, input, flags.dry_run)
+            .await
+    }
+
+    /// Tool `name`'s plan alone, as `invoker` bound to it for planning, after the executor's
+    /// decision for a confirmed call (`testing` feature only): the test that every tool's plan
+    /// changes nothing.
+    #[cfg(any(test, feature = "testing"))]
+    pub async fn plan_only(&self, site: &C, invoker: &I, name: &str, input: Value) -> Result<()> {
+        let tool = self
+            .tools
+            .get(name)
+            .ok_or_else(|| Error::not_found(format!("tool `{name}`")))?;
+        let described = tool.described();
+        admit(&described, invoker, CONFIRMED)?;
+        let planner = invoker.planning(described.definition);
+        tool.plan_value(site, &planner, input).await
+    }
+}
+
+/// The command line's exit status for each outcome (stable: scripts may rely on them).
+pub mod exit {
+    pub const SUCCESS: u8 = 0;
+    /// Anything else that failed (storage, the server, a plugin).
+    pub const FAILURE: u8 = 1;
+    /// The arguments did not parse.
+    pub const USAGE: u8 = 2;
+    pub const NOT_FOUND: u8 = 3;
+    /// Not allowed: a permission, a token's scope.
+    pub const DENIED: u8 = 4;
+    /// The input was refused; so is a change of authority without the step-up (a refusal
+    /// keyed `step_up`, which the command-line operator never meets).
+    pub const INVALID: u8 = 5;
+    /// It conflicts with the site's state.
+    pub const CONFLICT: u8 = 6;
+    /// A destructive tool was not confirmed.
+    pub const UNCONFIRMED: u8 = 7;
+}
+
+/// The exit status of a tool command that failed with `error`.
+pub fn exit_code(error: &Error) -> u8 {
+    match error {
+        Error::NotFound(_) => exit::NOT_FOUND,
+        Error::Unauthenticated | Error::AccessDenied(_) => exit::DENIED,
+        Error::Validation(errors) if !errors.get(CONFIRM_FIELD).is_empty() => exit::UNCONFIRMED,
+        Error::Validation(_) => exit::INVALID,
+        Error::Conflict(_) => exit::CONFLICT,
+        Error::Config(_) | Error::Plugin(_) | Error::Storage(_) | Error::Internal(_) => {
+            exit::FAILURE
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+
+    use schemars::JsonSchema;
+    use serde::{Deserialize, Serialize};
+
+    use super::*;
+
+    #[derive(Clone)]
+    struct Who {
+        front: Front,
+        permissions: Vec<&'static str>,
+        stepped_up: bool,
+        /// It holds an API token (no person is present).
+        token: bool,
+        /// The definition the executor bound this invoker to, if it did.
+        bound_to: Option<&'static str>,
+        /// The executor bound it to reading only (a plan).
+        reading: bool,
+    }
+
+    impl Invoker for Who {
+        fn front(&self) -> Front {
+            self.front
+        }
+        fn holds(&self, permission: &str) -> bool {
+            self.permissions.contains(&permission)
+        }
+        fn person_present(&self) -> bool {
+            !self.token
+        }
+        fn may_change_authority(&self) -> Result<()> {
+            if self.stepped_up {
+                Ok(())
+            } else {
+                Err(Error::invalid("step_up", "confirm it is you"))
+            }
+        }
+        fn bound(&self, definition: &'static Definition) -> Self {
+            Self {
+                bound_to: Some(definition.name),
+                ..self.clone()
+            }
+        }
+        fn planning(&self, definition: &'static Definition) -> Self {
+            Self {
+                reading: true,
+                ..self.bound(definition)
+            }
+        }
+    }
+
+    #[derive(Default)]
+    struct Log {
+        /// What was planned and committed, and as which bound invoker.
+        log: Mutex<Vec<String>>,
+    }
+
+    /// What a body is handed: the log, and the invoker it acts as.
+    struct Seen<'a> {
+        log: &'a Log,
+        who: &'a Who,
+    }
+
+    impl Seen<'_> {
+        fn note(&self, half: &str, what: &str) {
+            let reading = if self.who.reading { ", reading" } else { "" };
+            self.log
+                .log
+                .lock()
+                .expect("lock")
+                .push(format!("{half} {what} as {:?}{reading}", self.who.bound_to));
+        }
+    }
+
+    impl Site<Who> for Log {
+        type Reads<'a> = Seen<'a>;
+        type Writes<'a> = Seen<'a>;
+
+        fn reads<'a>(&'a self, who: &'a Who) -> Seen<'a> {
+            Seen { log: self, who }
+        }
+
+        fn writes<'a>(&'a self, who: &'a Who) -> Seen<'a> {
+            Seen { log: self, who }
+        }
+    }
+
+    #[derive(Debug, Deserialize, JsonSchema)]
+    #[serde(deny_unknown_fields)]
+    struct Named {
+        name: String,
+    }
+
+    #[derive(Debug, Serialize, JsonSchema)]
+    struct Done {
+        done: bool,
+    }
+
+    /// A tool of `definition` that notes its plan and commit; a preview says it is not done.
+    struct Fake(&'static Definition);
+
+    #[async_trait]
+    impl Tool<Log, Who> for Fake {
+        type Input = Named;
+        type Output = Done;
+        type Plan = String;
+
+        fn definition(&self) -> &'static Definition {
+            self.0
+        }
+
+        async fn plan(&self, site: &Seen<'_>, input: Named) -> Result<String> {
+            site.note("plan", &input.name);
+            Ok(input.name)
+        }
+
+        async fn commit(&self, site: &Seen<'_>, plan: String) -> Result<Done> {
+            site.note("commit", &plan);
+            Ok(Done { done: true })
+        }
+
+        fn text(&self, output: &Done) -> Vec<String> {
+            vec![format!("done: {}", output.done)]
+        }
+    }
+
+    impl Preview<Log, Who> for Fake {
+        fn preview(&self, _: &String) -> Done {
+            Done { done: false }
+        }
+    }
+
+    const WIPE: Definition = Definition {
+        name: "thing.wipe",
+        summary: "Wipe a thing.",
+        permissions: &["thing.administer"],
+        authority: true,
+        effect: Effect::Destructive,
+        idempotent: true,
+        audit: Some("thing.wipe"),
+        stability: Stability::Experimental,
+        cli: CliShape::words(&["thing", "wipe"]),
+        not_on: &[],
+    };
+
+    /// Destructive, but not a change of authority (AD4's case).
+    const PRUNE: Definition = Definition {
+        name: "thing.prune",
+        summary: "Prune things.",
+        authority: false,
+        cli: CliShape::words(&["thing", "prune"]),
+        ..WIPE
+    };
+
+    /// A write that the command line does not offer.
+    const NOTE: Definition = Definition {
+        name: "thing.note",
+        summary: "Note a thing.",
+        authority: false,
+        effect: Effect::Write,
+        cli: CliShape::words(&["thing", "note"]),
+        not_on: &[(Front::Cli, "only for scripts")],
+        ..WIPE
+    };
+
+    fn registry() -> Registry<Log, Who> {
+        Registry::new()
+            .with_preview(Fake(&WIPE))
+            .and_then(|r| r.with(Fake(&PRUNE)))
+            .and_then(|r| r.with_preview(Fake(&NOTE)))
+            .expect("valid")
+    }
+
+    fn who(front: Front, permissions: &[&'static str], stepped_up: bool) -> Who {
+        Who {
+            front,
+            permissions: permissions.to_vec(),
+            stepped_up,
+            token: false,
+            bound_to: None,
+            reading: false,
+        }
+    }
+
+    /// An API token's holder on `front`: no person is present.
+    fn token(front: Front, permissions: &[&'static str]) -> Who {
+        Who {
+            token: true,
+            ..who(front, permissions, false)
+        }
+    }
+
+    fn api(permissions: &[&'static str], stepped_up: bool) -> Who {
+        who(Front::Api, permissions, stepped_up)
+    }
+
+    async fn call(who: &Who, name: &str, input: Value, flags: Flags) -> (Result<Ran>, Vec<String>) {
+        let site = Log::default();
+        let ran = registry().run(&site, who, name, input, flags).await;
+        let log = site.log.lock().expect("lock").clone();
+        (ran, log)
+    }
+
+    fn field(error: &Error) -> Vec<String> {
+        match error {
+            Error::Validation(errors) => errors.iter().map(|(field, _)| field.to_owned()).collect(),
+            other => panic!("not a validation error: {other}"),
+        }
+    }
+
+    const CONFIRM: Flags = Flags {
+        confirmed: true,
+        dry_run: false,
+    };
+    const DRY: Flags = Flags {
+        confirmed: false,
+        dry_run: true,
+    };
+
+    fn input() -> Value {
+        serde_json::json!({ "name": "a" })
+    }
+
+    #[tokio::test]
+    async fn the_executor_checks_in_order_and_runs_only_when_every_check_passes() {
+        // No permission: refused before anything else, whatever the input.
+        let (ran, log) = call(
+            &api(&[], true),
+            "thing.wipe",
+            serde_json::json!(42),
+            CONFIRM,
+        )
+        .await;
+        assert!(matches!(ran, Err(Error::AccessDenied(_))));
+        assert!(log.is_empty());
+        // Not confirmed.
+        let held = ["thing.administer"];
+        let (ran, log) = call(&api(&held, true), "thing.wipe", input(), Flags::default()).await;
+        assert_eq!(field(&ran.expect_err("unconfirmed")), [CONFIRM_FIELD]);
+        assert!(log.is_empty());
+        // No step-up.
+        let (ran, log) = call(&api(&held, false), "thing.wipe", input(), CONFIRM).await;
+        assert_eq!(field(&ran.expect_err("no step-up")), ["step_up"]);
+        assert!(log.is_empty());
+        // A bad input.
+        let (ran, log) = call(
+            &api(&held, true),
+            "thing.wipe",
+            serde_json::json!({ "name": "a", "more": 1 }),
+            CONFIRM,
+        )
+        .await;
+        assert_eq!(field(&ran.expect_err("bad input")), [INPUT_FIELD]);
+        assert!(log.is_empty());
+        // Everything passes: the plan as the invoker bound to the tool and to reading, then its
+        // commit as the invoker bound to the tool.
+        let (ran, log) = call(&api(&held, true), "thing.wipe", input(), CONFIRM).await;
+        let ran = ran.expect("ran");
+        assert_eq!(ran.output["done"], true);
+        assert_eq!(ran.text, ["done: true"]);
+        assert_eq!(
+            log,
+            [
+                "plan a as Some(\"thing.wipe\"), reading",
+                "commit a as Some(\"thing.wipe\")"
+            ]
+        );
+    }
+
+    /// Thirty-seventh review AD1/AD3: a dry run is held to the same decision as the real call
+    /// (the permission and the step-up), needs no confirmation, and is the plan previewed —
+    /// never committed.
+    #[tokio::test]
+    async fn a_dry_run_is_held_to_the_same_decision_and_never_commits() {
+        let held = ["thing.administer"];
+        let (ran, log) = call(&api(&[], true), "thing.wipe", input(), DRY).await;
+        assert!(matches!(ran, Err(Error::AccessDenied(_))));
+        assert!(log.is_empty());
+        let (ran, log) = call(&api(&held, false), "thing.wipe", input(), DRY).await;
+        assert_eq!(
+            field(&ran.expect_err("a dry run of an authority tool needs the step-up")),
+            ["step_up"]
+        );
+        assert!(log.is_empty());
+        let (ran, log) = call(&api(&held, true), "thing.wipe", input(), DRY).await;
+        assert_eq!(ran.expect("reported").output["done"], false);
+        assert_eq!(
+            log,
+            ["plan a as Some(\"thing.wipe\"), reading"],
+            "planned, not committed"
+        );
+        // A tool registered without a preview offers no dry run.
+        let (ran, log) = call(&api(&held, true), "thing.prune", input(), DRY).await;
+        assert_eq!(field(&ran.expect_err("no dry run")), [DRY_RUN_FIELD]);
+        assert!(log.is_empty());
+        let described = registry().described();
+        let dry: Vec<(&str, bool)> = described
+            .iter()
+            .map(|d| (d.definition.name, d.dry_run))
+            .collect();
+        assert_eq!(
+            dry,
+            [
+                ("thing.note", true),
+                ("thing.prune", false),
+                ("thing.wipe", true)
+            ]
+        );
+    }
+
+    /// Thirty-seventh review AD4: no tool that destroys something — authority or not — nor any
+    /// that changes authority is offered on the agent front, confirmed or not, as a dry run or
+    /// not.
+    #[tokio::test]
+    async fn the_agent_front_is_offered_nothing_destructive_or_authority_changing() {
+        let held = ["thing.administer"];
+        let agent = who(Front::Agent, &held, true);
+        for name in ["thing.prune", "thing.wipe"] {
+            for flags in [CONFIRM, DRY, Flags::default()] {
+                let (ran, log) = call(&agent, name, input(), flags).await;
+                assert!(matches!(ran, Err(Error::NotFound(_))), "{name} {flags:?}");
+                assert!(log.is_empty());
+            }
+            let described = registry().get(name).expect("described");
+            assert!(!Registry::<Log, Who>::callable(&described, &agent));
+            assert_eq!(
+                described.definition.off(Front::Agent),
+                Some(AGENT_NEEDS_APPROVAL)
+            );
+        }
+        // A write that changes no authority is offered to agents.
+        let (ran, _) = call(&agent, "thing.note", input(), Flags::default()).await;
+        assert_eq!(ran.expect("ran").output["done"], true);
+    }
+
+    /// Thirty-eighth review AE1: the credential decides, not the route. A token is refused every
+    /// tool that destroys something or changes authority on every front — confirmed, as a dry
+    /// run, stepped up or not — and is not offered one; a person (a session, the command line)
+    /// runs a destructive one once confirmed. A write that destroys nothing runs for a token.
+    #[tokio::test]
+    async fn a_token_is_refused_what_destroys_or_changes_authority_on_every_front() {
+        let held = ["thing.administer"];
+        for front in Front::ALL {
+            let token = token(front, &held);
+            for name in ["thing.prune", "thing.wipe"] {
+                for flags in [CONFIRM, DRY, Flags::default()] {
+                    let (ran, log) = call(&token, name, input(), flags).await;
+                    match ran {
+                        Err(Error::AccessDenied(_) | Error::NotFound(_)) => {}
+                        // A dry run of a tool that offers none is refused for that first.
+                        Err(error @ Error::Validation(_))
+                            if flags == DRY && name == "thing.prune" =>
+                        {
+                            assert_eq!(field(&error), [DRY_RUN_FIELD]);
+                        }
+                        other => panic!("{front:?} {name} {flags:?}: {other:?}"),
+                    }
+                    assert!(log.is_empty());
+                }
+                let described = registry().get(name).expect("described");
+                assert!(!Registry::<Log, Who>::callable(&described, &token));
+            }
+        }
+        let (ran, _) = call(&token(Front::Api, &held), "thing.prune", input(), CONFIRM).await;
+        match ran {
+            Err(Error::AccessDenied(why)) => assert!(why.contains(TOKEN_NEEDS_APPROVAL), "{why}"),
+            other => panic!("{other:?}"),
+        }
+        for person in [who(Front::Api, &held, false), who(Front::Cli, &held, false)] {
+            let (ran, log) = call(&person, "thing.prune", input(), CONFIRM).await;
+            assert_eq!(ran.expect("a person confirmed").output["done"], true);
+            assert_eq!(log.len(), 2);
+        }
+        let (ran, _) = call(
+            &token(Front::Api, &held),
+            "thing.note",
+            input(),
+            Flags::default(),
+        )
+        .await;
+        assert_eq!(ran.expect("a write").output["done"], true);
+    }
+
+    /// Front availability (`not_on`): a tool is refused, and not offered, on a front it is not
+    /// on — by the executor and the list alike.
+    #[tokio::test]
+    async fn a_tool_is_refused_and_not_offered_on_a_front_it_is_not_on() {
+        let held = ["thing.administer"];
+        let cli = who(Front::Cli, &held, true);
+        let (ran, log) = call(&cli, "thing.note", input(), Flags::default()).await;
+        assert!(matches!(ran, Err(Error::NotFound(_))));
+        assert!(log.is_empty());
+        let described = registry().get("thing.note").expect("described");
+        assert!(!Registry::<Log, Who>::callable(&described, &cli));
+        assert!(Registry::<Log, Who>::callable(
+            &described,
+            &api(&held, false)
+        ));
+        assert_eq!(
+            described.definition.off(Front::Cli),
+            Some("only for scripts")
+        );
+    }
+
+    /// Thirty-seventh review AD7: what the list offers is exactly what the executor runs, for
+    /// every invoker and tool here.
+    #[tokio::test]
+    async fn the_list_and_the_executor_make_one_decision() {
+        let held: &[&'static str] = &["thing.administer"];
+        for front in Front::ALL {
+            for permissions in [&[][..], held] {
+                for (stepped_up, holds_token) in [(false, false), (true, false), (false, true)] {
+                    let invoker = Who {
+                        token: holds_token,
+                        ..who(front, permissions, stepped_up)
+                    };
+                    for described in registry().described() {
+                        let name = described.definition.name;
+                        let callable = Registry::<Log, Who>::callable(&described, &invoker);
+                        let (ran, _) = call(&invoker, name, input(), CONFIRM).await;
+                        assert_eq!(callable, ran.is_ok(), "{name} {front:?} {permissions:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// The one decision, check by check, on its own (the executor's later layers — the
+    /// registered tool's own refusal of a dry run it cannot preview — cannot hide a missing one).
+    #[test]
+    fn the_decision_makes_each_check() {
+        let get = |name: &str| registry().get(name).expect("described");
+        let held = ["thing.administer"];
+        let refused =
+            |name: &str, who: &Who, flags: Flags| admit(&get(name), who, flags).expect_err(name);
+        assert!(matches!(
+            refused("thing.note", &who(Front::Cli, &held, true), CONFIRM),
+            Error::NotFound(_)
+        ));
+        assert!(matches!(
+            refused("thing.prune", &who(Front::Agent, &held, true), CONFIRM),
+            Error::NotFound(_)
+        ));
+        assert!(matches!(
+            refused("thing.prune", &token(Front::Api, &held), CONFIRM),
+            Error::AccessDenied(_)
+        ));
+        assert!(matches!(
+            refused("thing.wipe", &api(&[], true), CONFIRM),
+            Error::AccessDenied(_)
+        ));
+        assert_eq!(
+            field(&refused("thing.prune", &api(&held, true), DRY)),
+            [DRY_RUN_FIELD]
+        );
+        assert_eq!(
+            field(&refused("thing.prune", &api(&held, true), Flags::default())),
+            [CONFIRM_FIELD]
+        );
+        assert_eq!(
+            field(&refused("thing.wipe", &api(&held, false), DRY)),
+            ["step_up"]
+        );
+        admit(&get("thing.wipe"), &api(&held, true), DRY).expect("a dry run needs no confirmation");
+        admit(&get("thing.note"), &api(&held, false), Flags::default()).expect("a write");
+    }
+
+    #[tokio::test]
+    async fn an_unknown_tool_is_not_found() {
+        let site = Log::default();
+        let ran = registry()
+            .run(
+                &site,
+                &api(&["thing.administer"], true),
+                "thing.other",
+                Value::Null,
+                Flags::default(),
+            )
+            .await;
+        assert!(matches!(ran, Err(Error::NotFound(_))));
+    }
+
+    #[test]
+    fn incomplete_definitions_and_duplicates_are_refused() {
+        assert!(registry().with(Fake(&WIPE)).is_err(), "declared twice");
+        let described = registry().get("thing.wipe").expect("described");
+        assert!(problems(&described).is_empty());
+        assert_eq!(described.input["type"], "object");
+        assert_eq!(described.input["additionalProperties"], false);
+        for (bad, why) in [
+            (
+                Definition {
+                    name: "Thing.Wipe",
+                    ..WIPE
+                },
+                "name",
+            ),
+            (
+                Definition {
+                    permissions: &[],
+                    ..WIPE
+                },
+                "permission",
+            ),
+            (
+                Definition {
+                    audit: None,
+                    ..WIPE
+                },
+                "audit",
+            ),
+            (
+                Definition {
+                    effect: Effect::Read,
+                    authority: false,
+                    ..WIPE
+                },
+                "reads only but declares an audit",
+            ),
+            (
+                Definition {
+                    effect: Effect::Read,
+                    audit: None,
+                    ..WIPE
+                },
+                "changes authority",
+            ),
+            (
+                Definition {
+                    not_on: &[(Front::Agent, " ")],
+                    ..WIPE
+                },
+                "reason",
+            ),
+        ] {
+            let leaked: &'static Definition = Box::leak(Box::new(bad));
+            let found = problems(&Described {
+                definition: leaked,
+                ..described.clone()
+            });
+            assert!(found.iter().any(|p| p.contains(why)), "{why}: {found:?}");
+        }
+    }
+
+    #[test]
+    fn names_are_two_lower_case_words() {
+        for good in ["cache.clear", "user.create", "site.status", "a_b.c_d"] {
+            assert!(valid_name(good), "{good}");
+        }
+        for bad in [
+            "cache",
+            "cache.",
+            ".clear",
+            "Cache.clear",
+            "a.b.c",
+            "a-b.c",
+            "1a.b",
+        ] {
+            assert!(!valid_name(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn every_outcome_has_its_exit_status() {
+        let mut confirm = corlith_core::ValidationErrors::new();
+        confirm.add(CONFIRM_FIELD, "confirm it");
+        assert_eq!(exit_code(&Error::Validation(confirm)), exit::UNCONFIRMED);
+        assert_eq!(exit_code(&Error::invalid("x", "y")), exit::INVALID);
+        assert_eq!(exit_code(&Error::invalid("step_up", "y")), exit::INVALID);
+        assert_eq!(exit_code(&Error::not_found("x")), exit::NOT_FOUND);
+        assert_eq!(exit_code(&Error::access_denied("x")), exit::DENIED);
+        assert_eq!(exit_code(&Error::Unauthenticated), exit::DENIED);
+        assert_eq!(exit_code(&Error::conflict("x")), exit::CONFLICT);
+        assert_eq!(exit_code(&Error::internal("x")), exit::FAILURE);
+    }
+}

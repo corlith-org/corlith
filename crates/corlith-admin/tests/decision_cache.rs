@@ -59,7 +59,7 @@ async fn enable_guard(app: &App) {
     let ctx = app.context();
     corlith_kernel::governance::plugins::install(
         ctx,
-        &corlith_kernel::governance::Actor::operator(),
+        &corlith_kernel::governance::Actor::testing_operator(),
         &guard_package(),
     )
     .await
@@ -71,7 +71,7 @@ async fn enable_guard(app: &App) {
         .collect();
     corlith_kernel::governance::plugins::enable(
         ctx,
-        &corlith_kernel::governance::Actor::operator(),
+        &corlith_kernel::governance::Actor::testing_operator(),
         None,
         &guard(),
         granted,
@@ -114,7 +114,7 @@ async fn a_cached_allow_never_outlives_a_revocation(db: Db) {
     assert_eq!(view_twice(&app, &path).await, 200, "allowed and cached");
     corlith_kernel::governance::plugins::save_settings(
         ctx,
-        &corlith_kernel::governance::Actor::operator(),
+        &corlith_kernel::governance::Actor::testing_operator(),
         None,
         &guard(),
         &deny_setting(),
@@ -128,7 +128,7 @@ async fn a_cached_allow_never_outlives_a_revocation(db: Db) {
     );
     corlith_kernel::governance::plugins::save_settings(
         ctx,
-        &corlith_kernel::governance::Actor::operator(),
+        &corlith_kernel::governance::Actor::testing_operator(),
         None,
         &guard(),
         &BTreeMap::from([("deny_access".to_owned(), Value::Null)]),
@@ -143,9 +143,13 @@ async fn a_cached_allow_never_outlives_a_revocation(db: Db) {
 
     // The plugin's settings change by a configuration import.
     let exported = tempfile::tempdir().expect("dir");
-    corlith_kernel::config_transfer::export_to_dir(ctx, &Actor::operator(), exported.path())
-        .await
-        .expect("exported");
+    corlith_kernel::config_transfer::export_to_dir(
+        ctx,
+        &Actor::testing_operator(),
+        exported.path(),
+    )
+    .await
+    .expect("exported");
     std::fs::write(
         exported.path().join("plugin.guard.deny_access.yml"),
         "true\n",
@@ -153,7 +157,7 @@ async fn a_cached_allow_never_outlives_a_revocation(db: Db) {
     .expect("written");
     let documents =
         corlith_kernel::config_transfer::Documents::from_dir(exported.path()).expect("documents");
-    governance::import_config(ctx, &Actor::operator(), documents, false)
+    governance::import_config(ctx, &Actor::testing_operator(), documents, false)
         .await
         .expect("imported");
     assert_eq!(
@@ -163,7 +167,7 @@ async fn a_cached_allow_never_outlives_a_revocation(db: Db) {
     );
     corlith_kernel::governance::plugins::save_settings(
         ctx,
-        &corlith_kernel::governance::Actor::operator(),
+        &corlith_kernel::governance::Actor::testing_operator(),
         None,
         &guard(),
         &BTreeMap::from([("deny_access".to_owned(), Value::Null)]),
@@ -222,7 +226,7 @@ async fn a_cached_allow_never_outlives_a_revocation(db: Db) {
     assert_eq!(view_twice(&app, &other_path).await, 200);
     corlith_kernel::governance::plugins::save_settings(
         ctx,
-        &corlith_kernel::governance::Actor::operator(),
+        &corlith_kernel::governance::Actor::testing_operator(),
         None,
         &guard(),
         &deny_setting(),
@@ -236,7 +240,7 @@ async fn a_cached_allow_never_outlives_a_revocation(db: Db) {
     );
     corlith_kernel::governance::plugins::disable(
         ctx,
-        &corlith_kernel::governance::Actor::operator(),
+        &corlith_kernel::governance::Actor::testing_operator(),
         None,
         &guard(),
         Some(&(&ctx.plugins.removal(&guard()).await.expect("items")).into()),
@@ -275,7 +279,7 @@ async fn a_cached_allow_never_outlives_a_change_on_another_instance(db: Db) {
     // The setting changes on instance one; instance two's very next request is denied.
     corlith_kernel::governance::plugins::save_settings(
         one.context(),
-        &corlith_kernel::governance::Actor::operator(),
+        &corlith_kernel::governance::Actor::testing_operator(),
         None,
         &guard(),
         &deny_setting(),

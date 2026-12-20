@@ -744,6 +744,15 @@ anything in it. The audit chain and the append-only checks still help you detect
 removed from the middle, or added outside the chain, and it prints the head. Note the head
 somewhere outside the database, so you can later detect a rewrite of the whole log.
 
+Verify the chain with the release that wrote it, or a newer one. Each record names the form its
+hash was computed in. A release that meets a form it does not know fails at that record: the
+record was changed, or a newer release wrote it, and it cannot vouch for it. It still checks the
+records after it, and it names a newer release as the likely writer only when those records are
+the last of the chain and the database has applied a migration it does not know. A release from
+before the form was recorded reports such a record as changed. After rolling back, a failure at
+the first record a newer release wrote is that, not tampering — but whoever can write the table
+can also set a record's form, so do not take the form's word for it.
+
 ## Two-step sign-in
 
 Accounts can add an authenticator app as a second sign-in step, and roles can require it (see

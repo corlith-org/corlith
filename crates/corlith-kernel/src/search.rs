@@ -33,7 +33,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::net::IpAddr;
 use std::sync::{Arc, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
@@ -285,7 +285,7 @@ impl SearchService {
         principal: &Principal,
         client: Option<IpAddr>,
     ) -> std::result::Result<(), Duration> {
-        let now = Instant::now();
+        let now = ctx.clock.monotonic();
         match principal.user_id() {
             Some(account) => self.inner.accounts.admit(&account, now),
             None => {

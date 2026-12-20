@@ -105,7 +105,7 @@ fn title_of(response: &TestResponse) -> String {
 async fn save_settings(ctx: &AppContext, change: impl FnOnce(&mut PathSettings)) {
     let mut settings = ctx.paths.settings().await.expect("settings");
     change(&mut settings);
-    paths::save_settings(ctx, &Actor::operator(), settings)
+    paths::save_settings(ctx, &Actor::testing_operator(), settings)
         .await
         .expect("saved");
 }
@@ -521,7 +521,7 @@ async fn a_changed_alias_leaves_no_stale_cached_page_and_links_use_base_url(db: 
         .expect("read")
         .expect("alias")
         .id;
-    paths::set_alias(ctx, &Actor::operator(), alias_id, "/newer")
+    paths::set_alias(ctx, &Actor::testing_operator(), alias_id, "/newer")
         .await
         .expect("set");
     assert_redirect(&visitor.get("/new").await, 301, "/newer");
@@ -762,7 +762,7 @@ async fn menus_hide_what_a_role_may_not_see_even_through_the_cache(db: Db) {
     };
     paths::save_menu(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         "main",
         "Main navigation",
         vec![
@@ -1111,9 +1111,10 @@ async fn admin_pages_need_their_permissions_and_changes_are_audited(db: Db) {
         assert!(actions.iter().any(|a| a == action), "{action}: {actions:?}");
     }
     // Configuration export holds settings, patterns and menus, never aliases or redirects.
-    let exported = corlith_kernel::config_transfer::export_documents(ctx, &Actor::operator())
-        .await
-        .expect("export");
+    let exported =
+        corlith_kernel::config_transfer::export_documents(ctx, &Actor::testing_operator())
+            .await
+            .expect("export");
     assert!(exported.contains_key("menu.main") && exported.contains_key("menu.footer"));
     assert!(
         !exported
@@ -1145,7 +1146,7 @@ async fn bulk_regeneration_runs_as_a_job_with_progress(db: Db) {
     );
     paths::save_pattern(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         "content",
         "article",
         "posts/{title}",
@@ -1259,7 +1260,7 @@ async fn hooks_alter_what_they_may_and_observe_the_rest(db: Db) {
     let mut root = setup(&app).await;
     paths::save_pattern(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         "content",
         "article",
         "{title}",
@@ -1293,7 +1294,7 @@ async fn hooks_alter_what_they_may_and_observe_the_rest(db: Db) {
     for menu in ["main", "footer"] {
         paths::save_menu(
             ctx,
-            &Actor::operator(),
+            &Actor::testing_operator(),
             menu,
             menu,
             vec![MenuLink {

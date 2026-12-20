@@ -142,7 +142,7 @@ async fn h6_a_retitled_permission_shows_the_title_it_was_declared_with(db: Db) {
     admin(ctx).await;
     corlith_kernel::language::interface::change_override(
         ctx,
-        &corlith_kernel::governance::Actor::operator(),
+        &corlith_kernel::governance::Actor::testing_operator(),
         "en",
         "admin-permission-structure-administer",
         Some("View public pages".to_owned()),
@@ -226,7 +226,7 @@ async fn h9_site(
     use corlith_kernel::stages::{self, StageSet};
     ctx.entity_access
         .create_subtype(
-            &Actor::operator(),
+            &Actor::testing_operator(),
             Subtype::new(name("content"), name("report"), "Report")
                 .with_field(
                     FieldDefinition::new(name("about"), "About", name("entity_reference"))
@@ -255,7 +255,7 @@ async fn h9_site(
         "subtypes": ["report"]
     }))
     .expect("set");
-    stages::config::save(ctx, &Actor::operator(), set, true)
+    stages::config::save(ctx, &Actor::testing_operator(), set, true)
         .await
         .expect("stage set");
     let base = [

@@ -30,7 +30,7 @@ admin-login-throttled-minutes = Too many attempts. Try again in { $count ->
 }.
 admin-wrong-password = This is not your current password.
 admin-config-saved = Configuration saved.
-admin-config-import-password-needed = Enter your current password to apply the import.
+admin-config-import-password-needed = Enter your current password to preview or apply the import.
 admin-config-import-preview-needed = Preview the import before applying it.
 admin-config-import-not-previewed = This is not the archive that was previewed. Preview it again.
 admin-config-import-nothing = Nothing to import: the configuration already matches.

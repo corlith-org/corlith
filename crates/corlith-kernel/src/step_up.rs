@@ -29,10 +29,19 @@ pub const MAX_FAILURES: usize = 5;
 /// How long a failure counts.
 pub const WINDOW: Duration = Duration::from_secs(15 * 60);
 
+/// Proof that a password was confirmed (made by nothing but [`confirm_password`]); it names
+/// neither the account nor the moment (thirty-ninth review AF4), so each caller confirms the
+/// acting account's own password just before it uses the proof: what [`crate::governance::Actor::with_password`] takes, so the
+/// gate can tell a page that took the password just now from a session that gave none
+/// (thirty-eighth review AE5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PasswordConfirmed(());
+
 /// The outcome of [`confirm_password`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StepUp {
-    Confirmed,
+    /// The password is right: the proof of it.
+    Confirmed(PasswordConfirmed),
     WrongPassword,
     /// Too many failures; try again after this long (at least a second).
     Throttled(Duration),
@@ -57,7 +66,7 @@ pub async fn confirm_password(ctx: &AppContext, user: Uuid, password: &str) -> R
             .confirm_password(user, password, max, WINDOW)
             .await?
         {
-            Confirmation::Confirmed => StepUp::Confirmed,
+            Confirmation::Confirmed => StepUp::Confirmed(PasswordConfirmed(())),
             Confirmation::WrongPassword => StepUp::WrongPassword,
             Confirmation::Throttled(retry_after) => StepUp::Throttled(retry_after),
         },

@@ -30,7 +30,7 @@ async fn app(db: Db) -> App {
 async fn role(ctx: &AppContext, role: &str, permissions: &[&str]) {
     governance::create_role(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         NewRole {
             name: role.to_owned(),
             label: role.to_owned(),
@@ -97,7 +97,7 @@ async fn reports(ctx: &AppContext) -> Subtype {
                 .settings(json!({ "target_type": "content", "on_delete": "set_null" })),
         );
     ctx.entity_access
-        .create_subtype(&Actor::operator(), subtype)
+        .create_subtype(&Actor::testing_operator(), subtype)
         .await
         .expect("subtype")
 }
@@ -406,7 +406,7 @@ async fn a_form_that_hides_a_required_field_lets_no_invalid_data_through(db: Db)
     };
     // Refused when saved…
     let Err(Error::Validation(errors)) =
-        display::save_entry_form(ctx, &Actor::operator(), hiding.clone()).await
+        display::save_entry_form(ctx, &Actor::testing_operator(), hiding.clone()).await
     else {
         panic!("a required field cannot be hidden")
     };
@@ -469,7 +469,7 @@ async fn a_form_that_hides_a_required_field_lets_no_invalid_data_through(db: Db)
 /// Every exported document, with `changes` applied (`None` deletes), as import documents.
 async fn with_changes(ctx: &AppContext, changes: &[(&str, Option<Value>)]) -> Documents {
     let mut all: BTreeMap<String, Value> =
-        corlith_kernel::config_transfer::export_documents(ctx, &Actor::operator())
+        corlith_kernel::config_transfer::export_documents(ctx, &Actor::testing_operator())
             .await
             .expect("export");
     for (document, value) in changes {
@@ -538,7 +538,7 @@ async fn display_imports_with_unknown_presenters_settings_or_fields_are_refused(
     ] {
         let error = governance::import_config(
             ctx,
-            &Actor::operator(),
+            &Actor::testing_operator(),
             with_changes(ctx, &[(document, Some(data))]).await,
             false,
         )
@@ -552,7 +552,7 @@ async fn display_imports_with_unknown_presenters_settings_or_fields_are_refused(
     assert!(
         governance::import_config(
             ctx,
-            &Actor::operator(),
+            &Actor::testing_operator(),
             with_changes(ctx, &[("entry_form.content.report.quick", Some(form))]).await,
             false,
         )
@@ -564,7 +564,7 @@ async fn display_imports_with_unknown_presenters_settings_or_fields_are_refused(
     assert!(
         governance::import_config(
             ctx,
-            &Actor::operator(),
+            &Actor::testing_operator(),
             with_changes(ctx, &[("presentation.content.ghost.full", Some(orphan))]).await,
             false,
         )
@@ -577,15 +577,16 @@ async fn display_imports_with_unknown_presenters_settings_or_fields_are_refused(
     );
     governance::import_config(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         with_changes(ctx, &[(document, Some(valid.clone()))]).await,
         false,
     )
     .await
     .expect("imported");
-    let exported = corlith_kernel::config_transfer::export_documents(ctx, &Actor::operator())
-        .await
-        .expect("export");
+    let exported =
+        corlith_kernel::config_transfer::export_documents(ctx, &Actor::testing_operator())
+            .await
+            .expect("export");
     assert_eq!(exported.get(document), Some(&valid));
 }
 
@@ -669,7 +670,7 @@ async fn display_changes_go_through_the_gate_and_are_audited(db: Db) {
     // full authority and a writer none of it.
     role(ctx, "writer", &["content.report.create"]).await;
     let writer = Actor::unattended(user(ctx, "wendy", &["writer"]).await.id);
-    let builder = Actor::operator();
+    let builder = Actor::testing_operator();
     let mut card = Presentation::default_for(&subtype, &name("full"), ctx.display.registry());
     card.components = vec![Component {
         field: name("summary"),
@@ -723,7 +724,7 @@ async fn display_changes_go_through_the_gate_and_are_audited(db: Db) {
     // A rename moves the documents; a delete removes them.
     corlith_kernel::subtype_rename::rename_subtype(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         &name("content"),
         &name("report"),
         name("dossier"),
@@ -746,7 +747,11 @@ async fn display_changes_go_through_the_gate_and_are_audited(db: Db) {
     assert_eq!(moved["subtype"], "dossier");
     ctx.entities.delete(item.id).await.expect("emptied");
     ctx.entity_access
-        .delete_subtype(&Actor::operator(), &name("content"), &name("dossier"))
+        .delete_subtype(
+            &Actor::testing_operator(),
+            &name("content"),
+            &name("dossier"),
+        )
         .await
         .expect("deleted");
     assert!(

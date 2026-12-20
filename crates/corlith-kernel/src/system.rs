@@ -157,7 +157,45 @@ const LEDGER_DELETE_SQLITE: &str = "CREATE TRIGGER plugin_ledger_no_delete BEFOR
      ON plugin_ledger BEGIN SELECT RAISE(ABORT, 'plugin_ledger is append-only'); END";
 
 /// Schema owned by the kernel itself.
-pub const SCHEMA: &[Migration] = &[CREATE, AUDIT, LEDGER, AUDIT_CHAIN, EPOCH];
+pub const SCHEMA: &[Migration] = &[
+    CREATE,
+    AUDIT,
+    LEDGER,
+    AUDIT_CHAIN,
+    EPOCH,
+    AUDIT_CREDENTIAL,
+    AUDIT_FORM,
+];
+
+/// The form each audit record's hash was computed in (thirty-eighth review AE8), so a version
+/// that does not know a form says the record was written by a newer version instead of calling
+/// it changed. Records written before keep it empty and derive it from their columns.
+const AUDIT_FORM: Migration = Migration::new(
+    SYSTEM,
+    "0007_audit_form",
+    &[Step::AddColumn {
+        table: crate::governance::AUDIT_TABLE,
+        column: Column::new("form", Type::Text { max: Some(32) }).nullable(),
+    }],
+);
+
+/// The API token a change was made with (its id, never its secret) and, for an import, the front
+/// it came through (thirty-seventh review AD6). Records written before keep both empty, and
+/// hash as they did.
+const AUDIT_CREDENTIAL: Migration = Migration::new(
+    SYSTEM,
+    "0006_audit_credential",
+    &[
+        Step::AddColumn {
+            table: crate::governance::AUDIT_TABLE,
+            column: Column::new("token", Type::Text { max: Some(64) }).nullable(),
+        },
+        Step::AddColumn {
+            table: crate::governance::AUDIT_TABLE,
+            column: Column::new("front", Type::Text { max: Some(16) }).nullable(),
+        },
+    ],
+);
 
 /// The decision epoch in a counter of its own (fifth review V5).
 const EPOCH: Migration = Migration::new(
@@ -333,6 +371,21 @@ impl Module for SystemModule {
 
     fn migrations(&self) -> &'static [Migration] {
         SCHEMA
+    }
+
+    /// Reading the site's status and routes (the tools `site.status` and `routes.list`).
+    fn permissions(&self) -> Vec<corlith_core::Permission> {
+        vec![
+            corlith_core::Permission::new(
+                SYSTEM,
+                crate::tools::SITE_STATUS,
+                corlith_core::msg!("kernel-system-permission-status"),
+            )
+            .description(corlith_core::msg!(
+                "kernel-system-permission-status-description"
+            ))
+            .restricted(),
+        ]
     }
 
     /// Content items have public pages at `/content/<id>`.

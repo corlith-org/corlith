@@ -128,7 +128,11 @@ const ENTRY_POINTS: &[(&str, &str, Rule)] = &[
         "GovernanceLock::require",
         Exempt(CHECK),
     ),
-    ("kernel/governance/mod.rs", "admit_detail", Exempt(AUDIT)),
+    (
+        "kernel/governance/mod.rs",
+        "FailureDetails::admit",
+        Exempt(AUDIT),
+    ),
     (
         "kernel/governance/mod.rs",
         "Governance::admit_failure_detail",
@@ -136,6 +140,20 @@ const ENTRY_POINTS: &[(&str, &str, Rule)] = &[
     ),
     ("kernel/governance/mod.rs", "authority", Exempt(CHECK)),
     ("kernel/governance/mod.rs", "authority_now", Exempt(READ)),
+    // A tool's dry run: what `run_action` checks under the lock, read now (ARCHITECTURE "Tools").
+    ("kernel/governance/mod.rs", "require_now", Exempt(CHECK)),
+    // The actor of the API request in progress, set for the request's handling (thirty-eighth
+    // review AE6): it changes nothing.
+    (
+        "kernel/governance/mod.rs",
+        "acting_for_request",
+        Exempt("sets which actor the request in progress is; changes nothing"),
+    ),
+    (
+        "kernel/governance/mod.rs",
+        "account_is_admin",
+        Exempt(CHECK),
+    ),
     ("kernel/governance/mod.rs", "guard_account", Exempt(CHECK)),
     (
         "kernel/governance/mod.rs",
@@ -232,14 +250,19 @@ const ENTRY_POINTS: &[(&str, &str, Rule)] = &[
     ("kernel/governance/mod.rs", "update_role", Held),
     ("kernel/governance/mod.rs", "update_role_with", Held),
     ("kernel/governance/mod.rs", "delete_role", Held),
+    // The import and its dry run ask the same second factor (thirty-eighth review AE5): a token
+    // or an unstated origin is refused, and a session needs the password given in the request
+    // (the admin's import page and its preview take it) or its step-up; the command line is no
+    // account and needs neither.
+    ("kernel/governance/mod.rs", "import_config", Held),
+    ("kernel/governance/mod.rs", "preview_import", Held),
     (
         "kernel/governance/mod.rs",
-        "import_config",
-        HeldWhen(
-            "!dry_run",
-            "a dry run writes nothing. The second factor is held here; the password is taken \
-             by the admin's import page before it calls this (the command line needs neither)",
-        ),
+        "check_import",
+        After(&[
+            "kernel/governance/mod.rs::import_config",
+            "kernel/governance/mod.rs::preview_import",
+        ]),
     ),
     // Plugins.
     (
@@ -291,7 +314,10 @@ const ENTRY_POINTS: &[(&str, &str, Rule)] = &[
     (
         "kernel/governance/two_step.rs",
         "require_second_factor",
-        Gate("the session's step-up took a code while the account has an authenticator"),
+        Gate(
+            "the session's step-up took a code while the account has an authenticator; a token \
+             or an unstated origin is refused",
+        ),
     ),
     (
         "kernel/governance/two_step.rs",
@@ -456,6 +482,13 @@ const ENTRY_POINTS: &[(&str, &str, Rule)] = &[
     ("kernel/themes/changes.rs", "use_theme", Exempt(CONTENT)),
     ("kernel/themes/changes.rs", "save_settings", Exempt(CONTENT)),
     ("kernel/themes/placements.rs", "save", Exempt(CONTENT)),
+    // Tools: an invoker's actor, narrowed to the request's permissions (thirty-seventh review
+    // AD1); the tools' bodies act through the gate functions this table holds.
+    (
+        "kernel/tools/mod.rs",
+        "Invoker::made",
+        Exempt("narrows an actor to its request's permissions; changes nothing"),
+    ),
     // The signed-in account's own two-step sign-in: held by the password and code that the
     // governance functions they call take (nineteenth review K1).
     ("kernel/two_step.rs", "begin", Held),
@@ -1228,4 +1261,162 @@ fn the_accounts_own_two_step_changes_are_held_by_the_governance_password_and_cod
             "{name}"
         );
     }
+}
+
+/// Whether a call names a gate function held to a step-up (a `Held`, `HeldWhen` or `Gate`
+/// entry of the governance modules): a free call through a path, never a method that happens
+/// to share its name.
+fn calls_a_step_up_gate(call: &Call) -> bool {
+    !call.method
+        && call.path.len() > 1
+        && ENTRY_POINTS.iter().any(|(file, name, rule)| {
+            file.starts_with("kernel/governance/")
+                && *name == call.name()
+                && matches!(rule, Held | HeldWhen(..) | Gate(_))
+        })
+}
+
+/// The problems of the tool definitions in `source` (`kernel/tools/defs.rs`): a tool whose body
+/// calls a gate function held to a step-up must belong to a definition that declares
+/// `authority: true` (thirty-seventh review AD8). The definitions are read from the syntax tree,
+/// `..OTHER` included; a tool's definitions are those its `definition` method names.
+fn tool_problems(source: &str) -> Vec<String> {
+    #[derive(Default)]
+    struct Named(Vec<String>);
+    impl<'ast> Visit<'ast> for Named {
+        fn visit_expr_path(&mut self, path: &'ast syn::ExprPath) {
+            if let Some(ident) = path.path.get_ident() {
+                self.0.push(ident.to_string());
+            }
+        }
+    }
+    let parsed = syn::parse_file(source).expect("the tools parse");
+    let mut declared: std::collections::BTreeMap<String, (Option<bool>, Option<String>)> =
+        std::collections::BTreeMap::new();
+    for item in &parsed.items {
+        let syn::Item::Const(item) = item else {
+            continue;
+        };
+        let syn::Expr::Struct(definition) = &*item.expr else {
+            continue;
+        };
+        if !definition.path.is_ident("Definition") {
+            continue;
+        }
+        let authority =
+            definition
+                .fields
+                .iter()
+                .find_map(|field| match (&field.member, &field.expr) {
+                    (
+                        syn::Member::Named(name),
+                        syn::Expr::Lit(syn::ExprLit {
+                            lit: syn::Lit::Bool(value),
+                            ..
+                        }),
+                    ) if name == "authority" => Some(value.value),
+                    _ => None,
+                });
+        let rest = definition.rest.as_deref().and_then(|rest| match rest {
+            syn::Expr::Path(path) => path.path.get_ident().map(ToString::to_string),
+            _ => None,
+        });
+        declared.insert(item.ident.to_string(), (authority, rest));
+    }
+    let authority_of = |name: &str| -> Option<bool> {
+        let mut at = name.to_owned();
+        for _ in 0..declared.len() {
+            let (authority, rest) = declared.get(&at)?;
+            if let Some(authority) = authority {
+                return Some(*authority);
+            }
+            at = rest.clone()?;
+        }
+        None
+    };
+    let mut problems = Vec::new();
+    for item in &parsed.items {
+        let syn::Item::Impl(implemented) = item else {
+            continue;
+        };
+        let is_tool = implemented
+            .trait_
+            .as_ref()
+            .and_then(|(_, path, _)| path.segments.last())
+            .is_some_and(|segment| segment.ident == "Tool");
+        if !is_tool {
+            continue;
+        }
+        let tool = match &*implemented.self_ty {
+            syn::Type::Path(path) => path
+                .path
+                .segments
+                .last()
+                .map(|s| s.ident.to_string())
+                .unwrap_or_default(),
+            _ => String::new(),
+        };
+        let mut definitions = Named::default();
+        let mut calls = Calls::default();
+        for item in &implemented.items {
+            let syn::ImplItem::Fn(function) = item else {
+                continue;
+            };
+            if function.sig.ident == "definition" {
+                definitions.visit_block(&function.block);
+            } else {
+                calls.visit_block(&function.block);
+            }
+        }
+        let definitions: Vec<String> = definitions
+            .0
+            .into_iter()
+            .filter(|name| declared.contains_key(name))
+            .collect();
+        if definitions.is_empty() {
+            problems.push(format!("{tool}: no definition found"));
+        }
+        if let Some(gate) = calls.0.iter().find(|call| calls_a_step_up_gate(call)) {
+            for definition in &definitions {
+                if authority_of(definition) != Some(true) {
+                    problems.push(format!(
+                        "{tool} calls `{}`, a change of authority, but {definition} does not declare `authority: true`",
+                        gate.path.join("::")
+                    ));
+                }
+            }
+        }
+    }
+    problems
+}
+
+/// Thirty-seventh review AD8: every tool whose body changes authority through the gate says so
+/// in its definition — the executor then asks for the step-up, and the gate refuses a body bound
+/// to a definition that does not.
+#[test]
+fn a_tool_that_changes_authority_declares_it() {
+    let path = workspace().join("crates/corlith-kernel/src/tools/defs.rs");
+    let source = std::fs::read_to_string(&path).expect("the tools' source");
+    assert_eq!(tool_problems(&source), Vec::<String>::new());
+    // The check finds a mislabelled tool, directly or through `..OTHER`.
+    let mislabelled = |authority: &str| {
+        format!(
+            "const BLOCK: Definition = Definition {{ name: \"user.block\", authority: {authority}, effect: Effect::Write }};\n\
+             const UNBLOCK: Definition = Definition {{ name: \"user.unblock\", ..BLOCK }};\n\
+             struct Status(bool);\n\
+             impl Tool<AppContext, Invoker> for Status {{\n\
+                 fn definition(&self) -> &'static Definition {{ if self.0 {{ &BLOCK }} else {{ &UNBLOCK }} }}\n\
+                 async fn commit(&self, ctx: &AppContext, invoker: &Invoker, id: Uuid) -> Result<()> {{\n\
+                     governance::set_user_status(ctx, invoker.actor(), id, UserStatus::Blocked).await.map(drop)\n\
+                 }}\n\
+             }}\n"
+        )
+    };
+    assert!(tool_problems(&mislabelled("true")).is_empty());
+    let problems = tool_problems(&mislabelled("false"));
+    assert_eq!(problems.len(), 2, "{problems:?}");
+    assert!(
+        problems.iter().any(|p| p.contains("UNBLOCK")),
+        "{problems:?}"
+    );
 }

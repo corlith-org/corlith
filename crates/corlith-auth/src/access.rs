@@ -3,8 +3,8 @@
 use std::collections::BTreeSet;
 
 use corlith_core::{Error, Result};
-use corlith_db::Db;
 use corlith_db::sea_query::{Expr, ExprTrait, Query};
+use corlith_db::{Db, FromAnyRow, Statement, Tx};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -124,78 +124,113 @@ impl AccessService {
         self.resolve(user_id, Some(credential_epoch)).await
     }
 
+    /// [`principal_for`](Self::principal_for), read through `tx`'s own connection: a caller
+    /// inside a write transaction never waits for a second connection of the pool (thirty-sixth
+    /// review AC2), and sees what `tx` has written.
+    pub async fn principal_in(tx: &mut Tx, user_id: Option<Uuid>) -> Result<Principal> {
+        resolve(On::Tx(tx), user_id, None).await
+    }
+
     async fn resolve(&self, user_id: Option<Uuid>, epoch: Option<i64>) -> Result<Principal> {
-        let user: Option<UserSummary> = match user_id {
-            Some(id) => self
-                .db
-                .fetch_optional::<(Uuid, String, String, i64)>(
-                    &Query::select()
-                        .columns(["id", "username", "email", "credential_epoch"])
-                        .from("users")
-                        .and_where(Expr::col("id").eq(id))
-                        .and_where(Expr::col("status").eq("active"))
-                        .to_owned(),
-                )
-                .await?
-                .filter(|(.., current)| epoch.is_none_or(|epoch| epoch == *current))
-                .map(|(id, username, email, _)| UserSummary {
-                    id,
-                    username,
-                    email,
-                }),
-            None => None,
-        };
-        let base_role = if user.is_some() {
-            AUTHENTICATED_ROLE
-        } else {
-            ANONYMOUS_ROLE
-        };
-        let mut held = Expr::col("name").eq(base_role);
-        if let Some(user) = &user {
-            held = held.or(Expr::col("name").in_subquery(
-                Query::select()
-                    .column("role")
-                    .from("user_roles")
-                    .and_where(Expr::col("user_id").eq(user.id))
-                    .to_owned(),
-            ));
+        resolve(On::Db(&self.db), user_id, epoch).await
+    }
+}
+
+/// Where a principal is read: the pool, or one open transaction.
+enum On<'a> {
+    Db(&'a Db),
+    Tx(&'a mut Tx),
+}
+
+impl On<'_> {
+    async fn fetch_optional<T: FromAnyRow>(
+        &mut self,
+        statement: &impl Statement,
+    ) -> Result<Option<T>> {
+        match self {
+            Self::Db(db) => db.fetch_optional(statement).await,
+            Self::Tx(tx) => tx.fetch_optional(statement).await,
         }
-        let roles: Vec<(String, bool)> = self
-            .db
-            .fetch_all(
+    }
+
+    async fn fetch_all<T: FromAnyRow>(&mut self, statement: &impl Statement) -> Result<Vec<T>> {
+        match self {
+            Self::Db(db) => db.fetch_all(statement).await,
+            Self::Tx(tx) => tx.fetch_all(statement).await,
+        }
+    }
+}
+
+/// The principal of `user_id` (anonymous unless the account is active and, given `epoch`, its
+/// credential epoch is still that), read on `on`.
+async fn resolve(mut on: On<'_>, user_id: Option<Uuid>, epoch: Option<i64>) -> Result<Principal> {
+    let user: Option<UserSummary> = match user_id {
+        Some(id) => on
+            .fetch_optional::<(Uuid, String, String, i64)>(
                 &Query::select()
-                    .columns(["name", "is_admin"])
-                    .from("roles")
-                    .and_where(held)
+                    .columns(["id", "username", "email", "credential_epoch"])
+                    .from("users")
+                    .and_where(Expr::col("id").eq(id))
+                    .and_where(Expr::col("status").eq("active"))
                     .to_owned(),
             )
-            .await?;
-        let is_admin = roles.iter().any(|(_, is_admin)| *is_admin);
-        let roles: Vec<String> = roles.into_iter().map(|(name, _)| name).collect();
-        let permissions: Vec<(String,)> = if roles.is_empty() {
-            Vec::new()
-        } else {
-            self.db
-                .fetch_all(
-                    &Query::select()
-                        .distinct()
-                        .column("permission")
-                        .from("role_permissions")
-                        .and_where(Expr::col("role").is_in(roles.iter().map(String::as_str)))
-                        .to_owned(),
-                )
-                .await?
-        };
-        Ok(Principal {
-            user,
-            roles: roles.into_iter().collect(),
-            permissions: permissions
-                .into_iter()
-                .map(|(permission,)| permission)
-                .collect(),
-            is_admin,
-        })
+            .await?
+            .filter(|(.., current)| epoch.is_none_or(|epoch| epoch == *current))
+            .map(|(id, username, email, _)| UserSummary {
+                id,
+                username,
+                email,
+            }),
+        None => None,
+    };
+    let base_role = if user.is_some() {
+        AUTHENTICATED_ROLE
+    } else {
+        ANONYMOUS_ROLE
+    };
+    let mut held = Expr::col("name").eq(base_role);
+    if let Some(user) = &user {
+        held = held.or(Expr::col("name").in_subquery(
+            Query::select()
+                .column("role")
+                .from("user_roles")
+                .and_where(Expr::col("user_id").eq(user.id))
+                .to_owned(),
+        ));
     }
+    let roles: Vec<(String, bool)> = on
+        .fetch_all(
+            &Query::select()
+                .columns(["name", "is_admin"])
+                .from("roles")
+                .and_where(held)
+                .to_owned(),
+        )
+        .await?;
+    let is_admin = roles.iter().any(|(_, is_admin)| *is_admin);
+    let roles: Vec<String> = roles.into_iter().map(|(name, _)| name).collect();
+    let permissions: Vec<(String,)> = if roles.is_empty() {
+        Vec::new()
+    } else {
+        on.fetch_all(
+            &Query::select()
+                .distinct()
+                .column("permission")
+                .from("role_permissions")
+                .and_where(Expr::col("role").is_in(roles.iter().map(String::as_str)))
+                .to_owned(),
+        )
+        .await?
+    };
+    Ok(Principal {
+        user,
+        roles: roles.into_iter().collect(),
+        permissions: permissions
+            .into_iter()
+            .map(|(permission,)| permission)
+            .collect(),
+        is_admin,
+    })
 }
 
 #[cfg(test)]

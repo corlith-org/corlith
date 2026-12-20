@@ -199,7 +199,7 @@ async fn t1_a_user_manager_cannot_take_over_a_privileged_account(db: Db) {
         ACCOUNT_BEYOND_ACTOR,
     );
     // Administrators and the command line are not limited.
-    governance::set_password(ctx, &Actor::operator(), ops.id, NEW_PASSWORD)
+    governance::set_password(ctx, &Actor::testing_operator(), ops.id, NEW_PASSWORD)
         .await
         .expect("the operator");
 }
@@ -399,7 +399,7 @@ async fn changes_are_audited_atomically(db: Db) {
     let before = audited(ctx, "role.").await;
     governance::create_role_with_grants(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         NewRole {
             name: "visitors".into(),
             label: "Visitors".into(),
@@ -415,7 +415,7 @@ async fn changes_are_audited_atomically(db: Db) {
 
     governance::create_role_with_grants(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         NewRole {
             name: "visitors".into(),
             label: "Visitors".into(),

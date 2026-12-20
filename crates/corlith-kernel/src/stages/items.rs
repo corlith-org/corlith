@@ -1025,7 +1025,7 @@ async fn record(
 ) -> Result<()> {
     let lock = governance.lock().await?;
     lock.record(
-        &crate::governance::Actor::principal(principal),
+        &crate::governance::request_actor(principal),
         ITEM_MOVE,
         AuditTarget::of("content", item.hyphenated().to_string()),
         summary,

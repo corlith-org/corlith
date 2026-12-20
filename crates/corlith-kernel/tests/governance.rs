@@ -29,7 +29,7 @@ async fn role(ctx: &AppContext, name: &str, permissions: &[&str]) {
         position: 0,
         is_admin: false,
     };
-    governance::create_role(ctx, &Actor::operator(), new)
+    governance::create_role(ctx, &Actor::testing_operator(), new)
         .await
         .expect("role");
     ctx.roles
@@ -121,16 +121,22 @@ async fn a_pool_of_one_connection_never_deadlocks() {
         )
         .await
         .expect("grants");
-        governance::grant(ctx, &Actor::operator(), "editor", "admin.access", false)
-            .await
-            .expect("grant");
+        governance::grant(
+            ctx,
+            &Actor::testing_operator(),
+            "editor",
+            "admin.access",
+            false,
+        )
+        .await
+        .expect("grant");
         governance::delete_user(ctx, &Actor::unattended(root.id), created.id)
             .await
             .expect("deleted");
         governance::delete_role(ctx, &Actor::unattended(root.id), "editor", &[])
             .await
             .expect("role deleted");
-        governance::revoke_forbidden_grants(ctx, &Actor::system())
+        governance::revoke_forbidden_grants(ctx, &Actor::testing_system())
             .await
             .expect("revoke");
         drop(app);
@@ -227,9 +233,14 @@ async fn instances_serialize_changes_and_keep_an_administrator(db: Db) {
         // Earlier rounds' survivors are blocked first, so exactly these two are active.
         for admin in a.users.active_admin_ids().await.expect("admins") {
             if admin != one.id && admin != two.id {
-                governance::set_user_status(a, &Actor::operator(), admin, UserStatus::Blocked)
-                    .await
-                    .expect("blocked");
+                governance::set_user_status(
+                    a,
+                    &Actor::testing_operator(),
+                    admin,
+                    UserStatus::Blocked,
+                )
+                .await
+                .expect("blocked");
             }
         }
         let (by_one, by_two) = (Actor::unattended(one.id), Actor::unattended(two.id));
@@ -360,7 +371,7 @@ async fn role_assignment_is_limited_to_what_the_actor_holds(db: Db) {
     // Administrators and the command line are not limited.
     governance::update_user(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         other.id,
         change(&other, UserStatus::Active, &["configurer"]),
         &[],

@@ -41,9 +41,15 @@ async fn site(db: Db) -> corlith_kernel::App {
 /// carried out: carried out after a test gives the set a pattern naming the parents, it would
 /// queue the set's follow job then, which the test does not expect.
 async fn topics(ctx: &AppContext) {
-    corlith_kernel::terms::create_set(ctx, &Actor::operator(), name("topics"), "Topics", "")
-        .await
-        .expect("set");
+    corlith_kernel::terms::create_set(
+        ctx,
+        &Actor::testing_operator(),
+        name("topics"),
+        "Topics",
+        "",
+    )
+    .await
+    .expect("set");
     until("the set's follow-up was carried out", || async {
         waiting_follow_ups(ctx).await == 0
     })
@@ -68,7 +74,7 @@ async fn term(ctx: &AppContext, title: &str, published: bool, parent: Option<&En
 async fn pattern(ctx: &AppContext, entity_type: &str, subtype: &str, alias: &str, title: &str) {
     paths::save_pattern(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         entity_type,
         subtype,
         alias,
@@ -290,7 +296,7 @@ async fn attack_a_hidden_term_is_not_found_through_any_door(db: Db) {
     assert!(!sitemap(&mut visitor).await.contains("plan"));
     paths::save_menu(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         "main",
         "Main",
         vec![link("s", "", LinkTarget::Term { id: secret.id })],
@@ -381,7 +387,7 @@ async fn attack_terms_and_items_share_one_namespace(db: Db) {
     assert!(
         paths::save_pattern(
             ctx,
-            &Actor::operator(),
+            &Actor::testing_operator(),
             "term",
             "topics",
             "admin/{title}",
@@ -472,9 +478,15 @@ async fn attack_a_limited_editor_changes_no_other_address(db: Db) {
     let app = app(db).await;
     let ctx = app.context();
     topics(ctx).await;
-    corlith_kernel::terms::create_set(ctx, &Actor::operator(), name("places"), "Places", "")
-        .await
-        .expect("set");
+    corlith_kernel::terms::create_set(
+        ctx,
+        &Actor::testing_operator(),
+        name("places"),
+        "Places",
+        "",
+    )
+    .await
+    .expect("set");
     pattern(ctx, "content", "article", "{title}", "").await;
     let about = article(ctx, "About", true, None).await;
     let mine = term(ctx, "Mine", true, None).await;
@@ -642,7 +654,7 @@ async fn attack_a_menu_links_only_terms_its_editor_may_view(db: Db) {
     // save the menu again.
     paths::save_menu(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         "main",
         "Main",
         vec![link("kept", "", LinkTarget::Term { id: hidden.id })],
@@ -685,7 +697,7 @@ async fn term_links_have_trails_breadcrumbs_and_their_own_hook(db: Db) {
     let item = article(ctx, "Forecast", true, None).await;
     paths::save_menu(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         "main",
         "Main",
         vec![
@@ -849,7 +861,7 @@ async fn french(ctx: &AppContext) {
         prefix: None,
         domain: None,
     });
-    language::save_settings(ctx, &Actor::operator(), settings)
+    language::save_settings(ctx, &Actor::testing_operator(), settings)
         .await
         .expect("languages");
 }
@@ -1207,7 +1219,7 @@ async fn attack_a_new_alias_never_takes_another_items_redirect(db: Db) {
     // An administrator who manages redirects may take it: audited with what it displaced.
     let taken = paths::set_alias(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         stored_alias_id(ctx, "term", tag.id).await,
         "/old-offer",
     )
@@ -1294,7 +1306,7 @@ async fn attack_an_address_never_starts_with_a_language_prefix(db: Db) {
     let stored = stored_alias_id(ctx, "content", apple.id).await;
     for wanted in ["/fr/pomme", "/fr"] {
         assert!(
-            paths::set_alias(ctx, &Actor::operator(), stored, wanted)
+            paths::set_alias(ctx, &Actor::testing_operator(), stored, wanted)
                 .await
                 .is_err(),
             "{wanted}"
@@ -1317,15 +1329,22 @@ async fn attack_an_address_never_starts_with_a_language_prefix(db: Db) {
     );
     // A redirect from under it: refused.
     assert!(
-        paths::save_redirect(ctx, &Actor::operator(), None, "/fr/old", "/pomme", 301)
-            .await
-            .is_err()
+        paths::save_redirect(
+            ctx,
+            &Actor::testing_operator(),
+            None,
+            "/fr/old",
+            "/pomme",
+            301
+        )
+        .await
+        .is_err()
     );
     // A language whose prefix an address already holds is refused.
     let held = article(ctx, "Held", true, None).await;
     paths::set_alias(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         stored_alias_id(ctx, "content", held.id).await,
         "/de/held",
     )
@@ -1341,7 +1360,7 @@ async fn attack_an_address_never_starts_with_a_language_prefix(db: Db) {
         domain: None,
     });
     assert!(
-        corlith_kernel::language::save_settings(ctx, &Actor::operator(), settings.clone())
+        corlith_kernel::language::save_settings(ctx, &Actor::testing_operator(), settings.clone())
             .await
             .is_err()
     );
@@ -1458,7 +1477,7 @@ async fn attack_a_parent_title_never_takes_a_claimed_or_reserved_path(db: Db) {
     topics(ctx).await;
     ctx.entity_access
         .create_subtype(
-            &Actor::operator(),
+            &Actor::testing_operator(),
             Subtype::new(name("content"), name("story"), "Story").with_field(
                 FieldDefinition::new(name("topic"), "Topic", name("entity_reference"))
                     .cardinality(corlith_entity::Cardinality::Unlimited)
@@ -1478,7 +1497,7 @@ async fn attack_a_parent_title_never_takes_a_claimed_or_reserved_path(db: Db) {
         "parameter": { "kind": "term", "field": "topic", "required": true },
     }))
     .expect("a listing");
-    corlith_kernel::listings::save(ctx, &Actor::operator(), listing, true)
+    corlith_kernel::listings::save(ctx, &Actor::testing_operator(), listing, true)
         .await
         .expect("listing");
     pattern(ctx, "term", "topics", "{parents}/{title}", "").await;
@@ -1526,7 +1545,7 @@ async fn a_pending_title_never_reaches_an_alias_writer(db: Db) {
     let ctx = app.context();
     ctx.entity_access
         .create_subtype(
-            &Actor::operator(),
+            &Actor::testing_operator(),
             Subtype::new(name("content"), name("report"), "Report")
                 .with_field(FieldDefinition::new(name("body"), "Body", name("text"))),
         )
@@ -1546,7 +1565,7 @@ async fn a_pending_title_never_reaches_an_alias_writer(db: Db) {
         "subtypes": ["report"]
     }))
     .expect("set");
-    stages::config::save(ctx, &Actor::operator(), set, true)
+    stages::config::save(ctx, &Actor::testing_operator(), set, true)
         .await
         .expect("stage set");
     pattern(ctx, "content", "report", "{title}", "").await;
@@ -1621,7 +1640,7 @@ async fn a_pending_title_never_reaches_an_alias_writer(db: Db) {
         Some("/live-report")
     );
     // A regeneration reads the row too.
-    paths::enqueue_regenerate(ctx, &Actor::operator(), "content", "report")
+    paths::enqueue_regenerate(ctx, &Actor::testing_operator(), "content", "report")
         .await
         .expect("queued");
     let mut status = None;
@@ -1731,7 +1750,7 @@ async fn attack_a_manual_alias_keeps_the_titles_it_names(db: Db) {
     // The alias editor, where the alias is.
     let given = paths::set_alias(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         stored_alias_id(ctx, "term", specs.id).await,
         "/project-falcon/specs",
     )
@@ -1752,7 +1771,7 @@ async fn attack_a_manual_alias_keeps_the_titles_it_names(db: Db) {
     // The alias editor, changing only the item's own segment.
     let given = paths::set_alias(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         stored_alias_id(ctx, "term", plans.id).await,
         "/project-falcon/blueprints",
     )
@@ -1973,7 +1992,7 @@ async fn a_permission_change_hides_a_stale_address_at_once_and_queues_its_regene
     kept.retain(|permission| permission != "term.view_published");
     corlith_kernel::governance::save_grants(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         std::collections::BTreeMap::from([("anonymous".to_owned(), kept)]),
         false,
         &[],
@@ -2091,7 +2110,7 @@ async fn a_language_prefix_lost_at_startup_still_refuses_redirects(db: Db) {
         "page": { "path": "/fr", "title": "News" },
     }))
     .expect("a listing");
-    corlith_kernel::listings::save(ctx, &Actor::operator(), listing, true)
+    corlith_kernel::listings::save(ctx, &Actor::testing_operator(), listing, true)
         .await
         .expect("listing");
     // French added behind the gate's back (as before languages claimed their prefixes).
@@ -2114,7 +2133,8 @@ async fn a_language_prefix_lost_at_startup_still_refuses_redirects(db: Db) {
     // Another instance starts: it adopts the stored listings' and languages' claims.
     let second = app(db).await;
     let ctx = second.context();
-    let refused = paths::save_redirect(ctx, &Actor::operator(), None, "/fr/old", "/x", 301).await;
+    let refused =
+        paths::save_redirect(ctx, &Actor::testing_operator(), None, "/fr/old", "/x", 301).await;
     assert!(
         refused.is_err(),
         "N9: a redirect under a language's prefix was stored"
@@ -2173,7 +2193,7 @@ async fn an_address_with_unknown_sources_is_hidden_until_regenerated(db: Db) {
 async fn a_second_regeneration_request_keeps_the_progress(db: Db) {
     let app = app(db).await;
     let ctx = app.context();
-    paths::enqueue_regenerate(ctx, &Actor::operator(), "", "")
+    paths::enqueue_regenerate(ctx, &Actor::testing_operator(), "", "")
         .await
         .expect("queued");
     let status = paths::regenerate_status(ctx).await.expect("status");
@@ -2191,7 +2211,7 @@ async fn a_second_regeneration_request_keeps_the_progress(db: Db) {
         .set("regenerate", &running)
         .await
         .expect("progress");
-    paths::enqueue_regenerate(ctx, &Actor::operator(), "", "")
+    paths::enqueue_regenerate(ctx, &Actor::testing_operator(), "", "")
         .await
         .expect("deduplicated");
     assert_eq!(
@@ -2434,7 +2454,7 @@ async fn attack_every_address_the_cap_pushes_out_is_audited(db: Db) {
     for index in 1..=kept + 1 {
         paths::set_alias(
             ctx,
-            &Actor::operator(),
+            &Actor::testing_operator(),
             stored_alias_id(ctx, "term", edited.id).await,
             &format!("/edited-{index}"),
         )
@@ -2453,7 +2473,7 @@ async fn attack_every_address_the_cap_pushes_out_is_audited(db: Db) {
     }
     rename_article(ctx, moved.id, "Moved").await;
     pattern(ctx, "content", "article", "library/{title}", "").await;
-    paths::enqueue_regenerate(ctx, &Actor::operator(), "content", "article")
+    paths::enqueue_regenerate(ctx, &Actor::testing_operator(), "content", "article")
         .await
         .expect("queued");
     until("the regeneration moved the item", || async {
@@ -2509,7 +2529,7 @@ async fn address_records(ctx: &AppContext) {
     // A manual redirect from an embargoed item's old address.
     paths::save_redirect(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         None,
         "/acquisition-of-falcon-corp",
         "/",
@@ -2535,7 +2555,7 @@ async fn address_records(ctx: &AppContext) {
     // A menu link to a path.
     paths::save_menu(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         "main",
         "Main",
         vec![link(
@@ -2795,7 +2815,7 @@ async fn attack_an_auditor_reads_no_translated_menu_title_and_no_private_file_na
     }
     paths::save_menu(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         "main",
         "Main",
         vec![link(
@@ -2815,7 +2835,7 @@ async fn attack_an_auditor_reads_no_translated_menu_title_and_no_private_file_na
     );
     corlith_kernel::language::configuration::save(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         "fr",
         "menu.main",
         texts,
@@ -3266,7 +3286,7 @@ async fn redirects_that_answer_nobody_are_pruned(db: Db) {
         )
         .await
         .expect("aged");
-    let pruned = paths::prune_redirects(ctx, &Actor::operator(), 1)
+    let pruned = paths::prune_redirects(ctx, &Actor::testing_operator(), 1)
         .await
         .expect("pruned");
     assert!(pruned >= 2, "{pruned}");
@@ -3385,7 +3405,7 @@ async fn attack_a_manual_alias_keeps_every_source_it_may_still_name(db: Db) {
     let set = |id: Uuid, path: &'static str| async move {
         paths::set_alias(
             ctx,
-            &Actor::operator(),
+            &Actor::testing_operator(),
             stored_alias_id(ctx, "term", id).await,
             path,
         )
@@ -3441,7 +3461,7 @@ async fn revoke_from_anonymous(ctx: &AppContext, permission: &str) -> corlith_co
     kept.retain(|held| held != permission);
     corlith_kernel::governance::save_grants(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         std::collections::BTreeMap::from([("anonymous".to_owned(), kept)]),
         false,
         &[],
@@ -3476,7 +3496,7 @@ async fn attack_a_revocation_is_made_whatever_the_job_queue_says(db: Db) {
         Some("/falcon/specs")
     );
     // The paths module's producer at its quota: a job of its own waits (no worker runs here).
-    paths::enqueue_regenerate(ctx, &Actor::operator(), "term", "topics")
+    paths::enqueue_regenerate(ctx, &Actor::testing_operator(), "term", "topics")
         .await
         .expect("queued");
     let before = follow_jobs(ctx).await;
@@ -3486,7 +3506,7 @@ async fn attack_a_revocation_is_made_whatever_the_job_queue_says(db: Db) {
     let (_, key) = corlith_plugin::generate_keypair();
     corlith_kernel::governance::plugins::revoke_publisher_key(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         None,
         &key,
         "incident",
@@ -3700,7 +3720,7 @@ async fn attack_a_manual_alias_keeps_a_source_named_in_another_form(db: Db) {
     let set = |id: Uuid, path: String| async move {
         paths::set_alias(
             ctx,
-            &Actor::operator(),
+            &Actor::testing_operator(),
             stored_alias_id(ctx, "term", id).await,
             &path,
         )
@@ -3718,7 +3738,7 @@ async fn attack_a_manual_alias_keeps_a_source_named_in_another_form(db: Db) {
     // Cleaned without transliteration, then the setting turned on and the source renamed.
     let mut settings = ctx.paths.settings().await.expect("settings");
     settings.transliterate = false;
-    paths::save_settings(ctx, &Actor::operator(), settings.clone())
+    paths::save_settings(ctx, &Actor::testing_operator(), settings.clone())
         .await
         .expect("saved");
     let accented = term(ctx, "Fálcon", true, None).await;
@@ -3727,7 +3747,7 @@ async fn attack_a_manual_alias_keeps_a_source_named_in_another_form(db: Db) {
     let made = alias(ctx, "term", plans.id).await.expect("an alias");
     set(plans.id, made).await;
     settings.transliterate = true;
-    paths::save_settings(ctx, &Actor::operator(), settings)
+    paths::save_settings(ctx, &Actor::testing_operator(), settings)
         .await
         .expect("saved");
     resave(ctx, accented.id, "Osprey", true).await;
@@ -3762,7 +3782,7 @@ async fn attack_an_auditor_reads_no_stage_no_embargo_time_and_no_token_name(db: 
     user(ctx, "token_auditor", &["token_auditor"]).await;
     ctx.entity_access
         .create_subtype(
-            &Actor::operator(),
+            &Actor::testing_operator(),
             corlith_entity::Subtype::new(name("content"), name("report"), "Report"),
         )
         .await
@@ -3780,7 +3800,7 @@ async fn attack_an_auditor_reads_no_stage_no_embargo_time_and_no_token_name(db: 
         "subtypes": ["report"],
     }))
     .expect("set");
-    corlith_kernel::stages::config::save(ctx, &Actor::operator(), set, true)
+    corlith_kernel::stages::config::save(ctx, &Actor::testing_operator(), set, true)
         .await
         .expect("stage set");
     // An item, moved by root into the stage.
@@ -3837,7 +3857,7 @@ async fn attack_an_auditor_reads_no_stage_no_embargo_time_and_no_token_name(db: 
     // A token whose name its creator chose.
     corlith_kernel::governance::api_tokens::create(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         corlith_kernel::governance::api_tokens::NewToken {
             owner: root_user.id,
             name: "Falcon acquisition bot".to_owned(),

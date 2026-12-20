@@ -29,7 +29,7 @@ async fn app(db: Db) -> App {
 async fn role(ctx: &AppContext, role: &str, permissions: &[&str]) {
     governance::create_role(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         NewRole {
             name: role.to_owned(),
             label: role.to_owned(),
@@ -101,7 +101,7 @@ async fn h1_an_override_cannot_inject_template_code_into_mail(db: Db) {
     refused_on(
         change_override(
             ctx,
-            &Actor::operator(),
+            &Actor::testing_operator(),
             "en",
             "mail-reset-outro",
             Some(hostile.to_owned()),
@@ -156,8 +156,14 @@ async fn h2_an_override_cannot_hide_nesting_from_the_depth_check(db: Db) {
                 .is_empty()
         });
         assert!(refused, "an import of nested text is refused");
-        let saved =
-            change_override(&ctx, &Actor::operator(), "en", "common-save", Some(text)).await;
+        let saved = change_override(
+            &ctx,
+            &Actor::testing_operator(),
+            "en",
+            "common-save",
+            Some(text),
+        )
+        .await;
         refused_on(saved, "messages.common-save");
     }
 }
@@ -168,7 +174,7 @@ async fn h2_an_override_cannot_hide_nesting_from_the_depth_check(db: Db) {
 async fn a_removed_override_is_not_restored_by_a_stale_save(db: Db) {
     let app = app(db).await;
     let ctx = app.context();
-    let operator = Actor::operator();
+    let operator = Actor::testing_operator();
     change_override(ctx, &operator, "en", "common-save", Some("Send it".into()))
         .await
         .expect("saved");
@@ -266,7 +272,12 @@ async fn g7_a_restrict_query_module_is_counted_in_the_anonymous_share(db: Db) {
 /// visitor's search answered 429.
 #[corlith_db::test]
 async fn g7_one_client_cannot_spend_every_visitors_search_share(db: Db) {
-    let app = app(db).await;
+    // The shares are token buckets timed by the kernel's clock, which stands still here.
+    let app = AppBuilder::testing(db)
+        .clock(corlith_cache::ManualClock::new(chrono::Utc::now()))
+        .build()
+        .await
+        .expect("builds");
     let ctx = app.context();
     register_restrict_query(ctx);
     let visitor = Principal::default();
@@ -309,16 +320,16 @@ fn french() -> LanguageSettings {
 
 /// A menu `nav` whose link `home` is titled `title` (a path link) and translated into French.
 async fn translated_menu(ctx: &AppContext) {
-    language::save_settings(ctx, &Actor::operator(), french())
+    language::save_settings(ctx, &Actor::testing_operator(), french())
         .await
         .expect("languages");
-    corlith_kernel::paths::create_menu(ctx, &Actor::operator(), "nav", "Navigation")
+    corlith_kernel::paths::create_menu(ctx, &Actor::testing_operator(), "nav", "Navigation")
         .await
         .expect("menu");
     save_link(ctx, "Sign in", json!({ "kind": "path", "path": "/login" })).await;
     language::configuration::save(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         "fr",
         "menu.nav",
         BTreeMap::from([("links.home.title".to_owned(), "Se connecter".to_owned())]),
@@ -330,7 +341,7 @@ async fn translated_menu(ctx: &AppContext) {
 async fn save_link(ctx: &AppContext, title: &str, target: Value) {
     corlith_kernel::paths::save_menu(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         "nav",
         "Navigation",
         serde_json::from_value(json!([{ "id": "home", "title": title, "target": target }]))
@@ -385,7 +396,7 @@ async fn attack_a_recreated_document_inherits_no_overlay(db: Db) {
     let app = app(db).await;
     let ctx = app.context();
     translated_menu(ctx).await;
-    corlith_kernel::paths::delete_menu(ctx, &Actor::operator(), "nav")
+    corlith_kernel::paths::delete_menu(ctx, &Actor::testing_operator(), "nav")
         .await
         .expect("deleted");
     assert_eq!(
@@ -396,7 +407,7 @@ async fn attack_a_recreated_document_inherits_no_overlay(db: Db) {
         None,
         "the overlay went with its original"
     );
-    corlith_kernel::paths::create_menu(ctx, &Actor::operator(), "nav", "Navigation")
+    corlith_kernel::paths::create_menu(ctx, &Actor::testing_operator(), "nav", "Navigation")
         .await
         .expect("menu");
     save_link(ctx, "Sign in", json!({ "kind": "path", "path": "/login" })).await;
@@ -412,7 +423,7 @@ async fn attack_an_overlay_of_the_language_made_default_is_not_shown(db: Db) {
     translated_menu(ctx).await;
     let mut settings = french();
     settings.default = "fr".into();
-    language::save_settings(ctx, &Actor::operator(), settings)
+    language::save_settings(ctx, &Actor::testing_operator(), settings)
         .await
         .expect("French is the site language");
     assert_eq!(home_title(&shown_in_french(ctx).await), "Sign in");
@@ -423,7 +434,7 @@ async fn overlays_of_a_removed_language_do_not_return_with_it(db: Db) {
     let app = app(db).await;
     let ctx = app.context();
     translated_menu(ctx).await;
-    language::save_settings(ctx, &Actor::operator(), LanguageSettings::default())
+    language::save_settings(ctx, &Actor::testing_operator(), LanguageSettings::default())
         .await
         .expect("French removed");
     assert_eq!(
@@ -433,7 +444,7 @@ async fn overlays_of_a_removed_language_do_not_return_with_it(db: Db) {
             .expect("reads"),
         None
     );
-    language::save_settings(ctx, &Actor::operator(), french())
+    language::save_settings(ctx, &Actor::testing_operator(), french())
         .await
         .expect("French again");
     assert_eq!(home_title(&shown_in_french(ctx).await), "Sign in");
@@ -494,15 +505,20 @@ async fn g1_a_revision_never_published_is_not_reverted_into_the_row_after_unstag
     let ctx = app.context();
     ctx.entity_access
         .create_subtype(
-            &Actor::operator(),
+            &Actor::testing_operator(),
             Subtype::new(name("content"), name("report"), "Report")
                 .with_field(FieldDefinition::new(name("body"), "Body", name("text"))),
         )
         .await
         .expect("subtype");
-    stages::config::save(ctx, &Actor::operator(), editorial(&["report"]), true)
-        .await
-        .expect("stage set");
+    stages::config::save(
+        ctx,
+        &Actor::testing_operator(),
+        editorial(&["report"]),
+        true,
+    )
+    .await
+    .expect("stage set");
     role(
         ctx,
         "editor",
@@ -556,7 +572,7 @@ async fn g1_a_revision_never_published_is_not_reverted_into_the_row_after_unstag
         .find(|revision| revision.title == "Embargoed")
         .expect("the replaced pending version");
     // The type leaves its set (no item has a pending version).
-    stages::config::save(ctx, &Actor::operator(), editorial(&[]), false)
+    stages::config::save(ctx, &Actor::testing_operator(), editorial(&[]), false)
         .await
         .expect("unstaged");
     let refused = ctx.entity_access.revert(&who, live.id, embargoed.id).await;

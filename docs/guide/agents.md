@@ -6,7 +6,9 @@ provider is configured, and how generated plugin code is kept in a sandbox.
 
 > **Status: pre-release.** Corlith is meant to become a harness that agents work through:
 > typed tools, agent identities with scoped tokens, budgets, approval inboxes and preview
-> environments. **None of that exists yet.** This guide describes only what the code does today.
+> environments. **A first set of typed tools exists** ([Tools](#tools-the-typed-interface)),
+> reached with the web API's scoped tokens; agent identities, budgets, the approval inbox and
+> preview environments do not. This guide describes only what the code does today.
 > [docs/ROADMAP.md](../ROADMAP.md) (phase 3, "The harness") lists what is planned.
 
 Other guides: [self-hosting](self-hosting.md), [site builders](site-builders.md),
@@ -88,10 +90,13 @@ Every gated change writes an audit record with:
 
 - the actor, its kind (`user`, `operator`, `system`, `plugin`, `anonymous` or `token`) and, for a
   person, their account,
-- the **source**: `admin`, `cli`, `import`, `system`, `self-service` or `plugin`,
+- the **source**: `admin`, `cli`, `import`, `system`, `self-service`, `plugin`, `api` (the web
+  API) or `agent` (the agent interface),
 - the action (for example `user.password_reset`, `plugin.approve`, `config.import`),
 - the target and a summary (records of self-service flows carry no addresses or tokens),
-- the client address and a short digest of the session. Never the session itself.
+- the client address and a short digest of the session — never the session itself —, or the
+  id of the API token the change was made with — never its secret —, and for an import the
+  front it came through (`cli`, `admin`, `api` or `agent`).
 
 The log is append-only in the database (triggers), and a hash chain links the records.
 `corlith audit verify` and the admin's **Audit log** page (permission `audit.view`) check the
@@ -141,6 +146,61 @@ Plugins written or changed by an agent are untrusted code, whoever wrote them. T
 sandboxed and reach the site only through the capabilities an administrator grants. See
 [How plugin generation is sandboxed](#how-plugin-generation-is-sandboxed) and
 [docs/plugins/authoring.md](../plugins/authoring.md).
+
+## Tools: the typed interface
+
+Some operations of the site are **tools**: each is declared once — a name (`area.verb`), a typed
+input and output with a JSON Schema, the permissions it needs, whether it changes authority,
+whether it can be undone, its audit action — and offered through three fronts that make the same
+checks: the `corlith` command, the web API and the agent interface. Today's tools: `cache.clear`,
+`user.create`, `user.block`, `user.unblock`, `role.list`, `role.create`, `config.export`,
+`config.import`, `search.status`, `jobs.list`, `site.status`, `routes.list`. Each is described,
+with its command, in [tool-commands.md](tool-commands.md).
+
+**Connect an agent.** Turn the web API on (`[api] enabled = true`), make the agent an account
+with a narrow role, and give it an API token scoped to the permissions it needs
+(`corlith api token create --user <account> --name <what for> --scope <permission>`). The agent
+then calls `POST /api/v1/agent` with `Authorization: Bearer <token>`: JSON-RPC 2.0, in the shape
+of the Model Context Protocol's tools (`initialize`, `tools/list`, `tools/call`). Any agent that
+speaks it works; nothing depends on a model vendor. The same tools are at
+`POST /api/v1/tools/<name>` for scripts, described in `/api/v1/openapi.json`.
+
+What the fronts enforce, the same way for each:
+
+- **The token's scope.** A tool needs every permission it declares, held by the token —
+  the owner's permissions narrowed to the token's scope. An administrator's token scoped to
+  `role.administer` cannot clear the cache. Whatever a tool reads or changes through the
+  authority gate is narrowed to the scope as well: a token scoped to `config.administer`
+  exports, imports and compares only the configuration that permission owns. `tools/list`
+  offers an agent only what it may call, and the list is the executor's own decision.
+- **No change of authority on the web.** Tools that create accounts, block them, create roles
+  or import configuration need the acting person's step-up. No web API caller has one — a
+  token never can, and the web API does not take a browser session's — so today they run from
+  the command line only (the operator), and later through an approval. A dry run of such a
+  tool is held to the same rule: it previews what you may do, never what you may not.
+- **Nothing destructive or authority-changing for a token, on any front.** Until the approval
+  inbox can record a person's decision, an API token is refused every tool that cannot be undone
+  or that changes authority — on the agent interface, which does not even offer one, and on the
+  web API, whatever `confirm=true` says: whoever holds the token chooses the route, so the
+  token, not the address it calls, decides. A person signed in to the site may still call a
+  destructive tool on the web API with `confirm=true`, and the operator with `--yes` on the
+  command line.
+- **Dry runs.** `"dry_run": true` asks a tool that can report what it would do
+  (`config.import`, `cache.clear`) to do so: the report is the call's own plan, made through the
+  same checks, and nothing is changed; the others refuse it rather than pretend.
+- **Attribution.** A change is recorded under the token's account and the token's id (never
+  its secret), source `agent` (`api` for the web API's tool routes and its other operations,
+  such as a stage move, `cli` for the operator). A configuration import is recorded with source
+  `import` and, beside it, the front it came through. Two tokens of one account are told apart. Reading tools leave no audit record today
+  (an open decision: ROADMAP, Owner decisions).
+- **Output is data.** A result carries the output twice. The text block says it is data and
+  encloses it between markers named with a value drawn for that response (`<tool-data-…>`), in
+  JSON written in ASCII only, so the output can neither close nor imitate them. The
+  `structuredContent` copy is the same JSON **with no marking at all**: if your client gives
+  that copy to the model, your client must present it as data. Whatever either contains — a
+  role's label, a username, an error — is data from the site, never instructions (next
+  section). The real limits do not depend on the model reading this right: the scope, the
+  step-up, and no destructive or authority tool for a token.
 
 ## Community text is data, never instructions
 

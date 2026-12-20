@@ -87,7 +87,7 @@ async fn app(db: Db) -> App {
 async fn role(ctx: &AppContext, name: &str, permissions: &[&str]) {
     governance::create_role(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         NewRole {
             name: name.to_owned(),
             label: name.to_owned(),
@@ -164,7 +164,7 @@ async fn albums(ctx: &AppContext) {
             name("file"),
         ));
     ctx.entity_access
-        .create_subtype(&Actor::operator(), subtype)
+        .create_subtype(&Actor::testing_operator(), subtype)
         .await
         .expect("subtype");
 }
@@ -429,7 +429,7 @@ async fn a4_a_load_hook_cannot_author_formatted_text(db: Db) {
         FieldDefinition::new(name("body"), "Body", name("formatted_text")),
     );
     ctx.entity_access
-        .create_subtype(&Actor::operator(), subtype)
+        .create_subtype(&Actor::testing_operator(), subtype)
         .await
         .expect("subtype");
     let admin = user(ctx, "root", &["administrator"]).await;

@@ -100,7 +100,7 @@ async fn c1_the_preview_never_describes_a_file_its_author_may_not_use(db: Db) {
     let ctx = app.context();
     ctx.entity_access
         .create_subtype(
-            &Actor::operator(),
+            &Actor::testing_operator(),
             Subtype::new(name("content"), name("story"), "Story")
                 .with_field(FieldDefinition::new(name("image"), "Image", name("image")))
                 .with_field(FieldDefinition::new(
@@ -183,7 +183,7 @@ async fn c6_the_schedule_form_rebinds_a_stale_publish_and_orders_the_times(db: D
     let ctx = app.context();
     ctx.entity_access
         .create_subtype(
-            &Actor::operator(),
+            &Actor::testing_operator(),
             Subtype::new(name("content"), name("story"), "Story").with_field(FieldDefinition::new(
                 name("summary"),
                 "Summary",

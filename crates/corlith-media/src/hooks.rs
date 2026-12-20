@@ -69,14 +69,30 @@ pub type WriterOf = Arc<dyn Fn() -> Writer + Send + Sync>;
 
 /// What an account may do now, as a writer, asked by the [`Recorder`] when a save decides an
 /// undecided name that account introduced (thirty-fifth review AB5): `None` when the account
-/// does not exist any more (or may not act at all).
-pub type RightsOf =
-    Arc<dyn Fn(Uuid) -> futures::future::BoxFuture<'static, Result<Option<Writer>>> + Send + Sync>;
+/// does not exist any more, is blocked, or may not act at all. Read **through the save's own
+/// transaction** (thirty-sixth review AC2): the recorder runs inside the save's write
+/// transaction, and must never wait there for a second connection of the pool.
+#[async_trait]
+pub trait Rights: Send + Sync {
+    async fn now_in(&self, tx: &mut Tx, account: Uuid) -> Result<Option<Writer>>;
+}
 
-/// [`RightsOf`] for an embedding without principals: an introducer is the entity's owner
+/// The [`Rights`] a [`Recorder`] asks.
+pub type RightsOf = Arc<dyn Rights>;
+
+/// [`Rights`] for an embedding without principals: an introducer is the entity's owner
 /// ([`Writer::EntityOwner`]).
+struct OwnersRights;
+
+#[async_trait]
+impl Rights for OwnersRights {
+    async fn now_in(&self, _: &mut Tx, _: Uuid) -> Result<Option<Writer>> {
+        Ok(Some(Writer::EntityOwner))
+    }
+}
+
 fn owners_rights() -> RightsOf {
-    Arc::new(|_| Box::pin(async { Ok(Some(Writer::EntityOwner)) }))
+    Arc::new(OwnersRights)
 }
 
 /// The files an entity's values (its `fields` object) name by id or address
@@ -374,7 +390,8 @@ impl Recorder {
             );
         }
         // An undecided name is decided with the rights of the account that introduced it, as
-        // they are now (thirty-fifth review AB5), read before anything is decided.
+        // they are now (thirty-fifth review AB5), read in this transaction before anything is
+        // decided (thirty-sixth review AC2: never on a second connection while this one is held).
         let mut introducers: BTreeMap<Uuid, Option<Writer>> = BTreeMap::new();
         if pins {
             for account in self
@@ -382,7 +399,7 @@ impl Recorder {
                 .introducers_in(tx, entity.entity_type.as_str(), entity.id)
                 .await?
             {
-                introducers.insert(account, (self.rights)(account).await?);
+                introducers.insert(account, self.rights.now_in(tx, account).await?);
             }
         }
         let introducer = match writer {

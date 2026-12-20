@@ -61,7 +61,7 @@ async fn site(db: Db, hook: &str) -> App {
     })
     .await;
     let ctx = app.context();
-    governance::plugins::install(ctx, &Actor::operator(), &guard_package(&key, hook))
+    governance::plugins::install(ctx, &Actor::testing_operator(), &guard_package(&key, hook))
         .await
         .expect("installed");
     let review = ctx.plugins.review(&guard()).await.expect("review");
@@ -71,7 +71,7 @@ async fn site(db: Db, hook: &str) -> App {
         .collect();
     governance::plugins::enable(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         None,
         &guard(),
         granted,
@@ -242,7 +242,7 @@ async fn v2_a_subtype_a_plugin_restricts_cannot_be_renamed_or_deleted(db: Db) {
     let path = format!("/content/{}", story.id);
     governance::plugins::save_settings(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         None,
         &guard(),
         &BTreeMap::from([("deny_access".to_owned(), json!(true))]),
@@ -453,7 +453,7 @@ async fn v11_a_job_action_is_audited_before_it_runs(db: Db) {
             async move {
                 governance::save_grants(
                     &ctx,
-                    &Actor::operator(),
+                    &Actor::testing_operator(),
                     BTreeMap::from([("ops".to_owned(), vec!["admin.access".to_owned()])]),
                     false,
                     &[],

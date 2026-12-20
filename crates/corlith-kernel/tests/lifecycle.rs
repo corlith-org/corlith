@@ -93,7 +93,7 @@ async fn dropped_applications_free_their_context_pool_and_hook_bus() {
             // A running plugin: its hook handlers reach the bus again through the host.
             corlith_kernel::governance::plugins::install(
                 &ctx,
-                &corlith_kernel::governance::Actor::operator(),
+                &corlith_kernel::governance::Actor::testing_operator(),
                 &hello(),
             )
             .await
@@ -105,7 +105,7 @@ async fn dropped_applications_free_their_context_pool_and_hook_bus() {
                 .collect();
             corlith_kernel::governance::plugins::enable(
                 &ctx,
-                &corlith_kernel::governance::Actor::operator(),
+                &corlith_kernel::governance::Actor::testing_operator(),
                 None,
                 &name("hello"),
                 granted,

@@ -65,7 +65,7 @@ fn languages() -> LanguageSettings {
 }
 
 async fn configure(ctx: &AppContext) {
-    language::save_settings(ctx, &Actor::operator(), languages())
+    language::save_settings(ctx, &Actor::testing_operator(), languages())
         .await
         .expect("languages saved");
 }
@@ -73,7 +73,7 @@ async fn configure(ctx: &AppContext) {
 async fn role(ctx: &AppContext, name: &str, permissions: &[&str]) {
     governance::create_role(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         NewRole {
             name: name.to_owned(),
             label: name.to_owned(),
@@ -129,7 +129,7 @@ async fn anonymous(ctx: &AppContext) -> Principal {
 async fn stories(ctx: &AppContext) -> Subtype {
     ctx.entity_access
         .create_subtype(
-            &Actor::operator(),
+            &Actor::testing_operator(),
             Subtype::new(name("content"), name("story"), "Story")
                 .with_field(
                     FieldDefinition::new(name("body"), "Body", name("formatted_text"))
@@ -550,11 +550,12 @@ async fn deleting_a_language_with_content_is_refused(db: Db) {
     without_german
         .languages
         .retain(|language| language.code != "de");
-    let refused = language::save_settings(ctx, &Actor::operator(), without_german.clone()).await;
+    let refused =
+        language::save_settings(ctx, &Actor::testing_operator(), without_german.clone()).await;
     assert!(refused_on(&refused, "languages"), "{refused:?}");
     // The import path refuses it too: the site's own export, without German.
     let dir = tempfile::tempdir().expect("dir");
-    corlith_kernel::config_transfer::export_to_dir(ctx, &Actor::operator(), dir.path())
+    corlith_kernel::config_transfer::export_to_dir(ctx, &Actor::testing_operator(), dir.path())
         .await
         .expect("exported");
     std::fs::write(
@@ -565,7 +566,7 @@ async fn deleting_a_language_with_content_is_refused(db: Db) {
     .expect("written");
     let imported = governance::import_config(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         corlith_kernel::config_transfer::Documents::from_dir(dir.path()).expect("documents"),
         false,
     )
@@ -587,7 +588,7 @@ async fn deleting_a_language_with_content_is_refused(db: Db) {
         }
     }
     disabled.languages.retain(|language| language.code != "ar");
-    language::save_settings(ctx, &Actor::operator(), disabled)
+    language::save_settings(ctx, &Actor::testing_operator(), disabled)
         .await
         .expect("disabled and removed");
     // An account without `languages.administer` is refused, and changes are audited.
@@ -618,13 +619,13 @@ async fn language_settings_are_checked(db: Db) {
     let ctx = app.context();
     let mut admin_prefix = languages();
     admin_prefix.languages[1].prefix = Some("build".into());
-    let refused = language::save_settings(ctx, &Actor::operator(), admin_prefix).await;
+    let refused = language::save_settings(ctx, &Actor::testing_operator(), admin_prefix).await;
     assert!(refused_on(&refused, "languages.1.prefix"), "{refused:?}");
     // Nor the theme files' mounts: no language prefix can shadow them.
     for mount in ["theme-assets", "theme-tokens"] {
         let mut theme_prefix = languages();
         theme_prefix.languages[1].prefix = Some(mount.into());
-        let refused = language::save_settings(ctx, &Actor::operator(), theme_prefix).await;
+        let refused = language::save_settings(ctx, &Actor::testing_operator(), theme_prefix).await;
         assert!(
             refused_on(&refused, "languages.1.prefix"),
             "{mount}: {refused:?}"
@@ -632,11 +633,11 @@ async fn language_settings_are_checked(db: Db) {
     }
     let mut bad_code = languages();
     bad_code.languages[1].code = "fr_FR".into();
-    let refused = language::save_settings(ctx, &Actor::operator(), bad_code).await;
+    let refused = language::save_settings(ctx, &Actor::testing_operator(), bad_code).await;
     assert!(refused_on(&refused, "languages.1.code"), "{refused:?}");
     let mut unknown_default = languages();
     unknown_default.default = "xx".into();
-    let refused = language::save_settings(ctx, &Actor::operator(), unknown_default).await;
+    let refused = language::save_settings(ctx, &Actor::testing_operator(), unknown_default).await;
     assert!(refused_on(&refused, "default"), "{refused:?}");
     // The translate permissions follow the languages.
     configure(ctx).await;
@@ -652,7 +653,7 @@ async fn translations_go_with_their_original_and_keep_reference_integrity(db: Db
     configure(ctx).await;
     ctx.entity_access
         .create_subtype(
-            &Actor::operator(),
+            &Actor::testing_operator(),
             Subtype::new(name("content"), name("note"), "Note").with_field(
                 FieldDefinition::new(name("see"), "See", name("entity_reference"))
                     .per_language(true)
@@ -836,7 +837,7 @@ async fn visitors_see_only_versions_they_may_view(db: Db) {
     assert_eq!(shown.title, "Bonjour");
     let mut fallback = languages();
     fallback.fallback.insert("de".into(), vec!["fr".into()]);
-    language::save_settings(ctx, &Actor::operator(), fallback)
+    language::save_settings(ctx, &Actor::testing_operator(), fallback)
         .await
         .expect("fallback");
     let shown = translation::shown(ctx, &visitor, &original, Some("de"))

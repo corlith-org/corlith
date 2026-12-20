@@ -77,7 +77,7 @@ async fn user(ctx: &AppContext, username: &str, roles: &[&str]) -> User {
 async fn token(ctx: &AppContext, owner: Uuid) -> String {
     api_tokens::create(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         NewToken {
             owner,
             name: "test".to_owned(),
@@ -130,7 +130,7 @@ fn uuid(value: &Value) -> Uuid {
 async fn site(ctx: &AppContext) -> (String, String, String) {
     ctx.entity_access
         .create_subtype(
-            &Actor::operator(),
+            &Actor::testing_operator(),
             Subtype::new(name("content"), name("report"), "Report")
                 .with_field(FieldDefinition::new(name("body"), "Body", name("text"))),
         )
@@ -153,7 +153,7 @@ async fn site(ctx: &AppContext) -> (String, String, String) {
         "subtypes": ["report"]
     }))
     .expect("set");
-    stages::config::save(ctx, &Actor::operator(), set, true)
+    stages::config::save(ctx, &Actor::testing_operator(), set, true)
         .await
         .expect("stage set");
     let base = [
@@ -333,4 +333,76 @@ async fn the_web_api_cannot_publish_without_a_move_and_hides_pending_versions(db
     )
     .await;
     assert_eq!(stale.status.as_u16(), 412, "{}", stale.text());
+}
+
+/// Thirty-eighth review AE6 (exploit): a stage move made through the content API with a token
+/// was recorded as the account alone — no token, no address — although the token's tool calls
+/// named it. Every actor of an API request is now built in one place, from the caller: the
+/// move's record names the token it was made with and the web API it came through.
+#[corlith_db::test]
+async fn ae6_a_tokens_stage_move_names_the_token(db: Db) {
+    let app = app(db).await;
+    let ctx = app.context();
+    site(ctx).await;
+    let wanda = ctx
+        .users
+        .find_by_username("wanda")
+        .await
+        .expect("read")
+        .expect("wanda");
+    let created = api_tokens::create(
+        ctx,
+        &Actor::testing_operator(),
+        NewToken {
+            owner: wanda.id,
+            name: "mover".to_owned(),
+            scopes: None,
+            expires_in_days: None,
+        },
+    )
+    .await
+    .expect("token");
+    let secret = created.token.expose().to_owned();
+    let items = "/api/v1/types/report/items";
+    let made = call(
+        &app,
+        Method::POST,
+        items,
+        Some(&secret),
+        Some(&json!({ "title": "Report", "fields": { "body": "one" } })),
+        None,
+    )
+    .await;
+    assert_eq!(made.status, StatusCode::CREATED, "{}", made.text());
+    let item = made.json()["item"].clone();
+    let moved = call(
+        &app,
+        Method::POST,
+        &format!("{items}/{}/moves", uuid(&item["id"])),
+        Some(&secret),
+        Some(&json!({ "move": "submit" })),
+        Some(uuid(&item["revision"])),
+    )
+    .await;
+    assert_eq!(moved.status, StatusCode::OK, "{}", moved.text());
+    let records = corlith_kernel::governance::audit_log(
+        ctx,
+        &corlith_kernel::governance::AuditQuery {
+            action: Some("content.stage.move".to_owned()),
+            limit: 10,
+            ..corlith_kernel::governance::AuditQuery::default()
+        },
+    )
+    .await
+    .expect("log")
+    .entries;
+    assert_eq!(records.len(), 1, "{records:?}");
+    let record = &records[0];
+    assert_eq!(record.actor_id, Some(wanda.id.to_string()));
+    assert_eq!(
+        record.token,
+        Some(created.record.id.to_string()),
+        "{record:?}"
+    );
+    assert_eq!(record.source, "api", "{record:?}");
 }

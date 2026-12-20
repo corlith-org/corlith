@@ -11,12 +11,27 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use common::*;
-use corlith_db::Db;
+use corlith_db::{Backend, Db};
 use corlith_media::FileStatus;
 use uuid::Uuid;
 
 /// The holds are process-wide: one test at a time.
 static ONE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// A barrier for `parties` that meet inside their write transactions. SQLite has one writer:
+/// a save's `BEGIN IMMEDIATE` waits until the save holding the write lock commits, so no two
+/// of them are ever inside at once and the parties cannot meet. Each would instead wait out
+/// its hold with the write lock taken, while the others wait for it within SQLite's busy
+/// timeout — a hold of the test's making that a later writer could outlast and then fail with
+/// "database is locked". There the barrier has one party: nobody waits, and the saves run one
+/// after another, as SQLite runs them anyway.
+fn meeting(db: &Db, parties: usize) -> Arc<tokio::sync::Barrier> {
+    let parties = match db.backend() {
+        Backend::Sqlite => 1,
+        _ => parties,
+    };
+    Arc::new(tokio::sync::Barrier::new(parties))
+}
 
 #[corlith_db::test]
 async fn z5_two_saves_naming_one_new_file_at_once_both_succeed(db: Db) {
@@ -36,7 +51,7 @@ async fn z5_two_saves_naming_one_new_file_at_once_both_succeed(db: Db) {
     // Both recordings wait, after adding their reference, until the other has added its own
     // (or two seconds have passed).
     corlith_media::files::testing::hold_after_references(Some((
-        Arc::new(tokio::sync::Barrier::new(2)),
+        meeting(&env.db, 2),
         Duration::from_secs(2),
     )));
     let save = |holder: &'static str| {
@@ -93,10 +108,7 @@ async fn aa5_a_file_released_between_the_read_and_the_lock_does_not_deadlock(db:
         env.files.get(file.id).await.expect("read").status,
         FileStatus::Permanent
     );
-    let (arrive, release) = (
-        Arc::new(tokio::sync::Barrier::new(3)),
-        Arc::new(tokio::sync::Barrier::new(3)),
-    );
+    let (arrive, release) = (meeting(&env.db, 3), meeting(&env.db, 3));
     let wait = Duration::from_secs(2);
     corlith_media::files::testing::hold_after_files_locked(Some((
         Arc::clone(&arrive),
@@ -176,8 +188,8 @@ async fn ab4_two_holders_swapping_files_do_not_deadlock(db: Db) {
     // seconds).
     let wait = Duration::from_secs(2);
     corlith_media::files::testing::hold_after_files_locked(Some((
-        Arc::new(tokio::sync::Barrier::new(2)),
-        Arc::new(tokio::sync::Barrier::new(2)),
+        meeting(&env.db, 2),
+        meeting(&env.db, 2),
         wait,
     )));
     let save = |holder: &'static str, file: Uuid| {

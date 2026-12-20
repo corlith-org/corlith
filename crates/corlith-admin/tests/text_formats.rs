@@ -37,7 +37,7 @@ const WRITER: [&str; 3] = [
 async fn notes(ctx: &AppContext) {
     ctx.entity_access
         .create_subtype(
-            &Actor::operator(),
+            &Actor::testing_operator(),
             Subtype::new(name("content"), name("note"), "Note").with_field(FieldDefinition::new(
                 name("body"),
                 "Body",

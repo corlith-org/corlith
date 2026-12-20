@@ -43,10 +43,10 @@
 mod auth;
 mod handlers;
 mod language;
+mod tools;
 mod translations;
 
 use std::sync::Arc;
-use std::time::Instant;
 
 use axum::Router;
 use axum::body::Body;
@@ -59,7 +59,7 @@ use axum::http::header::{
 use axum::http::{HeaderValue, Method, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
-use axum::routing::{MethodFilter, MethodRouter, any, on};
+use axum::routing::{MethodFilter, MethodRouter, any, get, on, post};
 use corlith_api::cors::{self, CorsPolicy};
 use corlith_api::limits::Buckets;
 use corlith_api::operations::{self, Operation};
@@ -238,7 +238,18 @@ pub(crate) fn routes() -> Router<ApiState> {
     for (path, methods) in paths {
         router = router.route(path, methods.fallback(route_not_found));
     }
+    // The tools' fronts ([`tools`]), behind the same gate.
+    let tool = format!("{}/{{name}}", corlith_tools::openapi::TOOLS_PATH);
     router
+        .route(
+            corlith_tools::openapi::TOOLS_PATH,
+            get(tools::list).fallback(route_not_found),
+        )
+        .route(&tool, post(tools::call).fallback(route_not_found))
+        .route(
+            corlith_tools::openapi::AGENT_PATH,
+            post(tools::agent).fallback(route_not_found),
+        )
         .route(API_PREFIX, any(route_not_found))
         .route(&format!("{API_PREFIX}/{{*rest}}"), any(route_not_found))
 }
@@ -345,7 +356,7 @@ async fn admit(
     request: Request,
     next: Next,
 ) -> std::result::Result<Response, ApiError> {
-    let now = Instant::now();
+    let now = state.ctx.clock.monotonic();
     state
         .inner
         .clients
@@ -360,8 +371,12 @@ async fn admit(
             .map_err(|wait| ApiError::rate_limited(wait.as_secs().saturating_add(1)))?;
     }
     let mut request = request;
+    // Every change the request makes through the gate for its own account is attributed to its
+    // actor — its token and address included —, also where a service records it without being
+    // handed one (a stage move: thirty-eighth review AE6).
+    let actor = caller.actor(crate::governance::Source::Api);
     request.extensions_mut().insert(caller);
-    Ok(next.run(request).await)
+    Ok(crate::governance::acting_for_request(actor, next.run(request)).await)
 }
 
 /// The answer to a CORS preflight: allowed only for a listed origin.

@@ -176,7 +176,7 @@ async fn attack_a_pending_sign_in_reads_listings_as_an_anonymous_visitor(db: Db)
     let (secret, _) = enrol(ctx, root.id).await;
     ctx.entity_access
         .create_subtype(
-            &governance::Actor::operator(),
+            &governance::Actor::testing_operator(),
             corlith_entity::Subtype::new(name("content"), name("story"), "Story"),
         )
         .await
@@ -204,7 +204,7 @@ async fn attack_a_pending_sign_in_reads_listings_as_an_anonymous_visitor(db: Db)
         "page": { "path": "/news", "title": "News", "feed": "atom" },
     }))
     .expect("a listing");
-    corlith_kernel::listings::save(ctx, &governance::Actor::operator(), listing, true)
+    corlith_kernel::listings::save(ctx, &governance::Actor::testing_operator(), listing, true)
         .await
         .expect("saved");
 
@@ -826,7 +826,7 @@ async fn attack_confirming_a_setup_from_another_browser(db: Db) {
 async fn require_for(ctx: &AppContext, role: &str) {
     governance::update_role_with(
         ctx,
-        &governance::Actor::operator(),
+        &governance::Actor::testing_operator(),
         role,
         corlith_auth::RoleUpdate::default(),
         Some(true),
@@ -874,7 +874,7 @@ async fn attack_skipping_the_setup_a_role_requires(db: Db) {
     assert_eq!(setup.props["stage"], json!("proof"));
     let (_, issued) = governance::two_step::issue_enrolment_code(
         ctx,
-        &governance::Actor::operator(),
+        &governance::Actor::testing_operator(),
         ed.id,
         None,
         None,
@@ -1060,7 +1060,7 @@ async fn resets_need_the_restricted_permission_the_takeover_rule_and_the_passwor
     // With it (granted by an administrator): bob, yes; the administrator, no (takeover).
     governance::grant(
         ctx,
-        &governance::Actor::operator(),
+        &governance::Actor::testing_operator(),
         "support",
         corlith_auth::TWO_STEP_RESET,
         false,

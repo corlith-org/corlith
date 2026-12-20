@@ -52,8 +52,8 @@ use serde_json::json;
 use uuid::Uuid;
 
 use super::{
-    Actor, Authority, GovernanceLock, Plan, Source, Target, authority, guard_account, no_authority,
-    refuse_nothing, said,
+    Actor, Authority, Bearer, GovernanceLock, Plan, Source, Target, authority, guard_account,
+    no_authority, refuse_nothing, said,
 };
 use crate::context::AppContext;
 
@@ -140,9 +140,11 @@ fn client_ip(actor: &Actor) -> Option<IpAddr> {
     actor.origin().ip.as_deref().and_then(|ip| ip.parse().ok())
 }
 
-/// The account `actor` acts on when it changes its own two-step sign-in: itself, active.
+/// The account `actor` acts on when it changes its own two-step sign-in: itself, active — and
+/// only for an actor that stands for its whole account (thirty-eighth review AE2): no scope
+/// grants changing an account's two-step sign-in, so an actor narrowed to one never does.
 async fn own_account(g: &GovernanceLock, actor: &Actor) -> Result<User> {
-    let Some(id) = actor.user_id() else {
+    let Some(id) = actor.user_id().filter(|id| actor.is_unnarrowed_self(*id)) else {
         return Err(Error::access_denied(said(no_authority())));
     };
     let plan = Plan::current(g).await?;
@@ -155,18 +157,29 @@ async fn own_account(g: &GovernanceLock, actor: &Actor) -> Result<User> {
 #[derive(Debug, Clone, Copy)]
 pub struct SteppedUp(());
 
-/// For a change that asks for the password itself: while the acting account has an
-/// authenticator in force, the session's recent step-up must also have taken a code of it
-/// (sixteenth review G4: no privileged change on the password alone). Errors keyed
-/// [`super::STEP_UP_FIELD`].
+/// For a change that asks for the password itself (the admin's import page, the plugin
+/// changes): the gate's own proof that the acting account is present. It exempts what
+/// [`super::require_step_up`] exempts and nothing else — no account, a stepped-up origin, an
+/// account's authority used with no one present. A browser session passes otherwise only with
+/// proof that its password was given in this request ([`Actor::with_password`]: never the
+/// absence of a session, or of an authenticator; thirty-eighth review AE5), and while its
+/// account has an authenticator in force, not even then: its recent step-up must also have
+/// taken a code (sixteenth review G4: no privileged change on the password alone). An API
+/// token, or an actor whose origin says nothing, is refused whatever a tool's definition says
+/// (thirty-seventh review AD2). Errors keyed [`super::STEP_UP_FIELD`].
 pub async fn require_second_factor(ctx: &AppContext, actor: &Actor) -> Result<()> {
+    actor.refuse_unbound_authority()?;
     let Some(user) = actor.user_id() else {
         return Ok(());
     };
-    if actor.origin().session.is_none() || actor.origin().stepped_up {
+    let origin = actor.origin();
+    if origin.stepped_up || origin.bearer == Bearer::Unattended {
         return Ok(());
     }
-    if ctx.users.two_step_status(user).await?.enrolled() {
+    if origin.bearer != Bearer::Session
+        || !actor.gave_password()
+        || ctx.users.two_step_status(user).await?.enrolled()
+    {
         return Err(Error::invalid(
             super::STEP_UP_FIELD,
             super::step_up_needed(),
@@ -185,6 +198,7 @@ pub async fn step_up(
     password: Option<&str>,
     otp: Option<&str>,
 ) -> Result<SteppedUp> {
+    actor.refuse_unbound_authority()?;
     super::plugins::step_up(ctx, actor, password).await?;
     let Some(user) = actor.user_id() else {
         return Ok(SteppedUp(()));

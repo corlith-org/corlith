@@ -18,6 +18,12 @@
 //!   (path conditions, pieces shown to some roles only) and their translations, files (a private
 //!   file's name, owner and hash) and plugin settings.
 //!
+//! What every reader of the log is shown, whatever the action: who acted, when, which action,
+//! and where from — the client address, the session's digest, the API token's id (never its
+//! secret) and, for an import, the front it came through (thirty-seventh review AD6). A token's
+//! id says which credential acted and nothing a visitor or another account is kept from: the
+//! token's name and scope are on the token pages, for its owner and the token administrators.
+//!
 //! A change of a configuration document's translation is recorded under the action whose
 //! readers are those of the document's own records ([`translation_update`]): the overlay
 //! carries the original's texts.

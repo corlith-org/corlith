@@ -748,7 +748,7 @@ async fn a_blocked_or_unconfirmed_account_gets_no_reset_link(db: Db) {
     let bob = user(ctx, "bob", &[]).await;
     corlith_kernel::governance::set_user_status(
         ctx,
-        &corlith_kernel::governance::Actor::system(),
+        &corlith_kernel::governance::Actor::testing_system(),
         bob.id,
         corlith_auth::UserStatus::Blocked,
     )

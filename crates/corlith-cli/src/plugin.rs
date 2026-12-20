@@ -18,6 +18,7 @@ use corlith_plugin::{
 };
 
 use crate::{Environment, Io, LedgerKeyCommand, PluginCommand};
+use corlith_kernel::tools::OperatorKey;
 
 /// Secret key file written by `keygen` (hex; keep it private).
 pub const SECRET_KEY_FILE: &str = "signing.key";
@@ -31,11 +32,16 @@ pub const TRUST_ENV_FILE: &str = "trusted-keys.env";
 /// plugin operation and request, and every few seconds otherwise.
 pub const SERVER_NOTE: &str = "Running servers pick this up within a few seconds.";
 
-pub async fn run(command: PluginCommand, env: &Environment, io: &mut Io<'_>) -> Result<()> {
+pub async fn run(
+    command: PluginCommand,
+    env: &Environment,
+    io: &mut Io<'_>,
+    operator: &OperatorKey,
+) -> Result<()> {
     match command {
         PluginCommand::Keygen { out, keep_existing } => keygen(&out, keep_existing, io),
         PluginCommand::LedgerAdopt { accept, reject } => {
-            ledger_adopt(env.setup().await?.context(), accept, reject, io).await
+            ledger_adopt(env.setup().await?.context(), accept, reject, io, operator).await
         }
         PluginCommand::LedgerKey(LedgerKeyCommand::Generate) => ledger_key_generate(io),
         PluginCommand::Pack {
@@ -62,7 +68,9 @@ pub async fn run(command: PluginCommand, env: &Environment, io: &mut Io<'_>) -> 
             io,
         ),
         PluginCommand::Verify { file, trusted_keys } => verify(env, &file, &trusted_keys, io),
-        PluginCommand::Install { file } => install(env.setup().await?.context(), &file, io).await,
+        PluginCommand::Install { file } => {
+            install(env.setup().await?.context(), &file, io, operator).await
+        }
         PluginCommand::Enable {
             id,
             grants,
@@ -83,6 +91,7 @@ pub async fn run(command: PluginCommand, env: &Environment, io: &mut Io<'_>) -> 
                 &reviewed,
                 &accept_removed,
                 io,
+                operator,
             )
             .await
         }
@@ -111,10 +120,13 @@ pub async fn run(command: PluginCommand, env: &Environment, io: &mut Io<'_>) -> 
                 &reviewed,
                 &accept_removed,
                 io,
+                operator,
             )
             .await
         }
-        PluginCommand::Reject { id } => reject(env.setup().await?.context(), &id, io).await,
+        PluginCommand::Reject { id } => {
+            reject(env.setup().await?.context(), &id, io, operator).await
+        }
         PluginCommand::Disable {
             id,
             confirm,
@@ -122,7 +134,14 @@ pub async fn run(command: PluginCommand, env: &Environment, io: &mut Io<'_>) -> 
             confirm_digest,
         } => {
             let confirmation = confirmation(confirm, confirm_version, confirm_digest)?;
-            disable(env.setup().await?.context(), &id, confirmation.as_ref(), io).await
+            disable(
+                env.setup().await?.context(),
+                &id,
+                confirmation.as_ref(),
+                io,
+                operator,
+            )
+            .await
         }
         PluginCommand::Uninstall {
             id,
@@ -131,7 +150,14 @@ pub async fn run(command: PluginCommand, env: &Environment, io: &mut Io<'_>) -> 
             confirm_digest,
         } => {
             let confirmation = confirmation(confirm, confirm_version, confirm_digest)?;
-            uninstall(env.setup().await?.context(), &id, confirmation.as_ref(), io).await
+            uninstall(
+                env.setup().await?.context(),
+                &id,
+                confirmation.as_ref(),
+                io,
+                operator,
+            )
+            .await
         }
         PluginCommand::Recover {
             id,
@@ -149,20 +175,28 @@ pub async fn run(command: PluginCommand, env: &Environment, io: &mut Io<'_>) -> 
                 accept_removed,
                 &reason,
                 io,
+                operator,
             )
             .await
         }
         PluginCommand::Keys => keys(env.setup().await?.context(), io).await,
         PluginCommand::RevokeKey { key, reason } => {
-            revoke_key(env.setup().await?.context(), &key, &reason, io).await
+            revoke_key(env.setup().await?.context(), &key, &reason, io, operator).await
         }
         PluginCommand::List => list(env.setup().await?.context(), io).await,
         PluginCommand::Versions { id } => versions(env.setup().await?.context(), &id, io).await,
         PluginCommand::Activate { id, version } => {
-            activate(env.setup().await?.context(), &id, Some(&version), io).await
+            activate(
+                env.setup().await?.context(),
+                &id,
+                Some(&version),
+                io,
+                operator,
+            )
+            .await
         }
         PluginCommand::Rollback { id } => {
-            activate(env.setup().await?.context(), &id, None, io).await
+            activate(env.setup().await?.context(), &id, None, io, operator).await
         }
     }
 }
@@ -474,9 +508,14 @@ fn join(capabilities: &BTreeSet<Capability>) -> String {
         .join(", ")
 }
 
-pub async fn install(ctx: &AppContext, file: &Path, io: &mut Io<'_>) -> Result<()> {
+pub async fn install(
+    ctx: &AppContext,
+    file: &Path,
+    io: &mut Io<'_>,
+    operator: &OperatorKey,
+) -> Result<()> {
     let bytes = fs::read(file).map_err(io_error(file))?;
-    let installed = plugins::install(ctx, &Actor::operator(), &bytes).await?;
+    let installed = plugins::install(ctx, &Actor::operator(operator), &bytes).await?;
     let requested = installed.manifest.requested();
     if installed.staged {
         io.line(format!(
@@ -640,6 +679,7 @@ async fn print_review(
 
 /// Approve the staged `version` of `id` with exactly `grants`, or (`None`) with everything
 /// it requests, bound to the consent digest `reviewed`.
+#[allow(clippy::too_many_arguments)]
 pub async fn approve(
     ctx: &AppContext,
     id: &str,
@@ -648,6 +688,7 @@ pub async fn approve(
     reviewed: &str,
     accept_removed: &[String],
     io: &mut Io<'_>,
+    operator: &OperatorKey,
 ) -> Result<()> {
     let id = plugin_id(id)?;
     let version = parse_version(version)?;
@@ -667,7 +708,7 @@ pub async fn approve(
     };
     let plugin = plugins::approve(
         ctx,
-        &Actor::operator(),
+        &Actor::operator(operator),
         None,
         &id,
         &version,
@@ -686,9 +727,14 @@ pub async fn approve(
 }
 
 /// Discard the update staged beside `id`'s running version.
-pub async fn reject(ctx: &AppContext, id: &str, io: &mut Io<'_>) -> Result<()> {
+pub async fn reject(
+    ctx: &AppContext,
+    id: &str,
+    io: &mut Io<'_>,
+    operator: &OperatorKey,
+) -> Result<()> {
     let id = plugin_id(id)?;
-    plugins::reject(ctx, &Actor::operator(), &id).await?;
+    plugins::reject(ctx, &Actor::operator(operator), &id).await?;
     io.line(format!(
         "Discarded the update staged for {id}; the running version is unchanged"
     ))?;
@@ -712,6 +758,7 @@ pub async fn enable(
     reviewed: &str,
     accept_removed: &[String],
     io: &mut Io<'_>,
+    operator: &OperatorKey,
 ) -> Result<()> {
     let id = plugin_id(id)?;
     let granted: BTreeSet<Capability> = match grants {
@@ -723,7 +770,7 @@ pub async fn enable(
     };
     plugins::enable(
         ctx,
-        &Actor::operator(),
+        &Actor::operator(operator),
         None,
         &id,
         granted.clone(),
@@ -762,9 +809,10 @@ pub async fn disable(
     id: &str,
     confirmed: Option<&RemovalConfirmation>,
     io: &mut Io<'_>,
+    operator: &OperatorKey,
 ) -> Result<()> {
     let id = plugin_id(id)?;
-    plugins::disable(ctx, &Actor::operator(), None, &id, confirmed).await?;
+    plugins::disable(ctx, &Actor::operator(operator), None, &id, confirmed).await?;
     io.line(format!("Disabled {id}"))?;
     io.line(SERVER_NOTE)
 }
@@ -774,12 +822,13 @@ pub async fn uninstall(
     id: &str,
     confirmed: Option<&RemovalConfirmation>,
     io: &mut Io<'_>,
+    operator: &OperatorKey,
 ) -> Result<()> {
     let id = plugin_id(id)?;
     // The same as the admin: also the plugin's key/value data, config and grants.
     Box::pin(plugins::uninstall(
         ctx,
-        &Actor::operator(),
+        &Actor::operator(operator),
         None,
         &id,
         confirmed,
@@ -791,6 +840,7 @@ pub async fn uninstall(
 
 /// `plugin recover`: run an earlier installed version of a held plugin despite its revoked
 /// signer, through the authority gate (audited with the returned record).
+#[allow(clippy::too_many_arguments)]
 pub async fn recover(
     ctx: &AppContext,
     id: &str,
@@ -799,11 +849,12 @@ pub async fn recover(
     accept_removed: Vec<String>,
     reason: &str,
     io: &mut Io<'_>,
+    operator: &OperatorKey,
 ) -> Result<()> {
     let id = plugin_id(id)?;
     let record = plugins::recover_version(
         ctx,
-        &Actor::operator(),
+        &Actor::operator(operator),
         None,
         &id,
         &RecoveryDecision {
@@ -859,8 +910,15 @@ pub async fn keys(ctx: &AppContext, io: &mut Io<'_>) -> Result<()> {
 }
 
 /// `plugin revoke-key`: revoke a publisher key through the authority gate (audited).
-pub async fn revoke_key(ctx: &AppContext, key: &str, reason: &str, io: &mut Io<'_>) -> Result<()> {
-    let stopped = plugins::revoke_publisher_key(ctx, &Actor::operator(), None, key, reason).await?;
+pub async fn revoke_key(
+    ctx: &AppContext,
+    key: &str,
+    reason: &str,
+    io: &mut Io<'_>,
+    operator: &OperatorKey,
+) -> Result<()> {
+    let stopped =
+        plugins::revoke_publisher_key(ctx, &Actor::operator(operator), None, key, reason).await?;
     io.line(format!(
         "Revoked {}: nothing it signed installs or runs again",
         corlith_kernel::plugins::key_fingerprint(key.trim())
@@ -878,6 +936,7 @@ pub async fn ledger_adopt(
     accept: Vec<String>,
     reject: Vec<String>,
     io: &mut Io<'_>,
+    operator: &OperatorKey,
 ) -> Result<()> {
     let surplus = plugins::ledger_adoption_surplus(ctx).await?;
     if accept.is_empty() && reject.is_empty() && !surplus.is_empty() {
@@ -900,7 +959,7 @@ pub async fn ledger_adopt(
         );
     }
     let decision = corlith_plugin::AdoptionDecision { accept, reject };
-    let adoption = plugins::adopt_ledger(ctx, &Actor::operator(), &decision).await?;
+    let adoption = plugins::adopt_ledger(ctx, &Actor::operator(operator), &decision).await?;
     io.line(format!(
         "Adopted the publisher ledger ({} entries vouched for; {} accepted, {} rejected). Plugins \
          held while it waited run again as they were; one whose publisher facts only a rejected \
@@ -1077,13 +1136,20 @@ pub async fn activate(
     id: &str,
     version: Option<&str>,
     io: &mut Io<'_>,
+    operator: &OperatorKey,
 ) -> Result<()> {
     let id = plugin_id(id)?;
     let plugin = match version {
         Some(version) => {
-            plugins::activate(ctx, &Actor::operator(), &id, &parse_version(version)?).await?
+            plugins::activate(
+                ctx,
+                &Actor::operator(operator),
+                &id,
+                &parse_version(version)?,
+            )
+            .await?
         }
-        None => plugins::rollback(ctx, &Actor::operator(), &id).await?,
+        None => plugins::rollback(ctx, &Actor::operator(operator), &id).await?,
     };
     if plugin.staged {
         io.line(format!(

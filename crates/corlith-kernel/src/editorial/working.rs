@@ -3,7 +3,6 @@
 //! only that account's copies: there is no way to read or write another account's.
 
 use std::collections::BTreeSet;
-use std::time::Instant;
 
 use chrono::{DateTime, TimeDelta, Utc};
 use corlith_auth::Principal;
@@ -220,7 +219,7 @@ pub async fn save(
 ) -> Result<Saved> {
     let account = account(principal)?;
     let (subtype, stored) = authorize(ctx, principal, subject).await?;
-    if !ctx.editorial.autosave.admit(account, Instant::now()) {
+    if !ctx.editorial.autosave.admit(account, ctx.clock.monotonic()) {
         return Err(Error::invalid("working_copy", throttled()));
     }
     let form = Identifier::new(form)
@@ -488,7 +487,7 @@ pub async fn preview_item(
     subject: &Subject,
 ) -> Result<(Entity, Subtype)> {
     let account = account(principal)?;
-    if !ctx.editorial.preview.admit(account, Instant::now()) {
+    if !ctx.editorial.preview.admit(account, ctx.clock.monotonic()) {
         return Err(Error::invalid("preview", throttled()));
     }
     let (copy, subtype, stored) = copy_of(ctx, principal, subject)

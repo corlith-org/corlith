@@ -55,7 +55,7 @@ pub(crate) const SURFACES: &[Surface] = &[
                     presentation.label = format!("Full {round}");
                     corlith_kernel::display::save_presentation(
                         ctx,
-                        &Actor::operator(),
+                        &Actor::testing_operator(),
                         presentation,
                     )
                     .await
@@ -138,9 +138,13 @@ pub(crate) const SURFACES: &[Surface] = &[
                         let ctx = env.two();
                         let mut settings = ctx.languages.settings().await.expect("languages");
                         settings.languages.retain(|language| language.code != "de");
-                        corlith_kernel::language::save_settings(ctx, &Actor::operator(), settings)
-                            .await
-                            .expect("languages");
+                        corlith_kernel::language::save_settings(
+                            ctx,
+                            &Actor::testing_operator(),
+                            settings,
+                        )
+                        .await
+                        .expect("languages");
                     })
                 },
                 expect: Expect::Hidden {
@@ -163,7 +167,7 @@ pub(crate) const SURFACES: &[Surface] = &[
                     prefix: None,
                     domain: None,
                 });
-                corlith_kernel::language::save_settings(ctx, &Actor::operator(), languages)
+                corlith_kernel::language::save_settings(ctx, &Actor::testing_operator(), languages)
                     .await
                     .expect("languages");
                 menu_label_in(ctx, "de", "Principal".to_owned()).await;
@@ -217,9 +221,13 @@ pub(crate) const SURFACES: &[Surface] = &[
                             language.name = format!("Français {round}");
                         }
                     }
-                    corlith_kernel::language::save_settings(ctx, &Actor::operator(), settings)
-                        .await
-                        .expect("languages");
+                    corlith_kernel::language::save_settings(
+                        ctx,
+                        &Actor::testing_operator(),
+                        settings,
+                    )
+                    .await
+                    .expect("languages");
                 })
             },
             expect: Expect::Changed {
@@ -268,7 +276,7 @@ pub(crate) const SURFACES: &[Surface] = &[
                 name: "a listing deleted",
                 change: |env, _| {
                     Box::pin(async move {
-                        listings::delete(env.two(), &Actor::operator(), "news")
+                        listings::delete(env.two(), &Actor::testing_operator(), "news")
                             .await
                             .expect("deleted");
                     })
@@ -391,7 +399,7 @@ pub(crate) const SURFACES: &[Surface] = &[
                     Box::pin(async move {
                         corlith_kernel::stages::config::delete(
                             env.two(),
-                            &Actor::operator(),
+                            &Actor::testing_operator(),
                             "editorial",
                         )
                         .await
@@ -422,9 +430,13 @@ pub(crate) const SURFACES: &[Surface] = &[
                 Box::pin(async move {
                     let mut format = corlith_text::TextFormat::basic().expect("built in");
                     format.label = format!("Basic {round}");
-                    corlith_kernel::text::save_format(env.two(), &Actor::operator(), format)
-                        .await
-                        .expect("saved");
+                    corlith_kernel::text::save_format(
+                        env.two(),
+                        &Actor::testing_operator(),
+                        format,
+                    )
+                    .await
+                    .expect("saved");
                 })
             },
             expect: Expect::Changed {
@@ -583,7 +595,7 @@ pub(crate) const SURFACES: &[Surface] = &[
                         let ctx = env.two();
                         let mut settings = ctx.paths.settings().await.expect("settings");
                         settings.robots = format!("User-agent: *\nDisallow: /private-{round}\n");
-                        paths::save_settings(ctx, &Actor::operator(), settings)
+                        paths::save_settings(ctx, &Actor::testing_operator(), settings)
                             .await
                             .expect("saved");
                     })
@@ -598,7 +610,7 @@ pub(crate) const SURFACES: &[Surface] = &[
                     Box::pin(async move {
                         paths::save_pattern(
                             env.two(),
-                            &Actor::operator(),
+                            &Actor::testing_operator(),
                             "content",
                             "article",
                             &format!("articles-{round}/{{title}}"),
@@ -694,7 +706,7 @@ pub(crate) const SURFACES: &[Surface] = &[
                     Box::pin(async move {
                         paths::save_redirect(
                             env.two(),
-                            &Actor::operator(),
+                            &Actor::testing_operator(),
                             Some(env.redirect),
                             "/old-notes",
                             &format!("/elsewhere-{round}"),
@@ -712,7 +724,7 @@ pub(crate) const SURFACES: &[Surface] = &[
                 name: "a redirect deleted",
                 change: |env, _| {
                     Box::pin(async move {
-                        paths::delete_redirect(env.two(), &Actor::operator(), env.redirect)
+                        paths::delete_redirect(env.two(), &Actor::testing_operator(), env.redirect)
                             .await
                             .expect("deleted");
                     })
@@ -728,7 +740,7 @@ pub(crate) const SURFACES: &[Surface] = &[
                     Box::pin(async move {
                         paths::set_alias(
                             env.two(),
-                            &Actor::operator(),
+                            &Actor::testing_operator(),
                             env.alias().await,
                             &format!("/notes-{round}"),
                         )
@@ -755,7 +767,7 @@ pub(crate) const SURFACES: &[Surface] = &[
                 Box::pin(async move {
                     paths::set_alias(
                         env.two(),
-                        &Actor::operator(),
+                        &Actor::testing_operator(),
                         env.alias().await,
                         "/notes-again",
                     )
@@ -775,12 +787,17 @@ pub(crate) const SURFACES: &[Surface] = &[
                 let ctx = env.one();
                 let mut settings = ctx.paths.settings().await.expect("settings");
                 settings.redirects_per_item = 1;
-                paths::save_settings(ctx, &Actor::operator(), settings)
+                paths::save_settings(ctx, &Actor::testing_operator(), settings)
                     .await
                     .expect("saved");
-                paths::set_alias(ctx, &Actor::operator(), env.alias().await, "/notes-moved")
-                    .await
-                    .expect("alias");
+                paths::set_alias(
+                    ctx,
+                    &Actor::testing_operator(),
+                    env.alias().await,
+                    "/notes-moved",
+                )
+                .await
+                .expect("alias");
             })
         }),
     },
@@ -812,7 +829,7 @@ pub(crate) const SURFACES: &[Surface] = &[
                     Box::pin(async move {
                         paths::set_alias(
                             env.two(),
-                            &Actor::operator(),
+                            &Actor::testing_operator(),
                             env.alias().await,
                             &format!("/notes-set-{round}"),
                         )
@@ -829,9 +846,13 @@ pub(crate) const SURFACES: &[Surface] = &[
                 name: "an alias deleted",
                 change: |env, _| {
                     Box::pin(async move {
-                        paths::delete_alias(env.two(), &Actor::operator(), env.alias().await)
-                            .await
-                            .expect("deleted");
+                        paths::delete_alias(
+                            env.two(),
+                            &Actor::testing_operator(),
+                            env.alias().await,
+                        )
+                        .await
+                        .expect("deleted");
                     })
                 },
                 expect: Expect::Hidden {
@@ -1575,7 +1596,7 @@ pub(crate) const SURFACES: &[Surface] = &[
                     Box::pin(async move {
                         governance::set_user_status(
                             env.two(),
-                            &Actor::operator(),
+                            &Actor::testing_operator(),
                             env.ada.id,
                             UserStatus::Blocked,
                         )
@@ -1606,7 +1627,7 @@ pub(crate) const SURFACES: &[Surface] = &[
             change: |env, _| {
                 Box::pin(async move {
                     let grace = env.grace().await;
-                    governance::delete_user(env.two(), &Actor::operator(), grace.0)
+                    governance::delete_user(env.two(), &Actor::testing_operator(), grace.0)
                         .await
                         .expect("deleted");
                 })
@@ -1850,7 +1871,7 @@ pub(crate) const SURFACES: &[Surface] = &[
                     Box::pin(async move {
                         paths::set_alias(
                             env.two(),
-                            &Actor::operator(),
+                            &Actor::testing_operator(),
                             env.alias().await,
                             &format!("/notes-moved-{round}"),
                         )

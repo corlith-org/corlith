@@ -9,8 +9,14 @@ use corlith_kernel::governance::api_tokens::{self, NewToken};
 use uuid::Uuid;
 
 use crate::{ApiCommand, Environment, Io, TokenCommand};
+use corlith_kernel::tools::OperatorKey;
 
-pub async fn run(command: ApiCommand, env: &Environment, io: &mut Io<'_>) -> Result<()> {
+pub async fn run(
+    command: ApiCommand,
+    env: &Environment,
+    io: &mut Io<'_>,
+    operator: &OperatorKey,
+) -> Result<()> {
     let setup = env.setup().await?;
     let ctx = setup.context();
     let ApiCommand::Token(command) = command;
@@ -24,7 +30,7 @@ pub async fn run(command: ApiCommand, env: &Environment, io: &mut Io<'_>) -> Res
             let owner = find_user(ctx, &user).await?;
             let created = api_tokens::create(
                 ctx,
-                &Actor::operator(),
+                &Actor::operator(operator),
                 NewToken {
                     owner,
                     name,
@@ -72,7 +78,7 @@ pub async fn run(command: ApiCommand, env: &Environment, io: &mut Io<'_>) -> Res
                     .await?
                     .ok_or_else(|| Error::not_found(format!("API token `{token}`")))?,
             };
-            let revoked = api_tokens::revoke(ctx, &Actor::operator(), id).await?;
+            let revoked = api_tokens::revoke(ctx, &Actor::operator(operator), id).await?;
             io.line(format!(
                 "Revoked token {} ({}).",
                 revoked.prefix, revoked.name

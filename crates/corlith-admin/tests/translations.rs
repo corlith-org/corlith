@@ -38,7 +38,7 @@ fn languages() -> LanguageSettings {
 }
 
 async fn configure(ctx: &AppContext, settings: LanguageSettings) {
-    language::save_settings(ctx, &Actor::operator(), settings)
+    language::save_settings(ctx, &Actor::testing_operator(), settings)
         .await
         .expect("languages saved");
 }
@@ -46,7 +46,7 @@ async fn configure(ctx: &AppContext, settings: LanguageSettings) {
 async fn stories(ctx: &AppContext) {
     ctx.entity_access
         .create_subtype(
-            &Actor::operator(),
+            &Actor::testing_operator(),
             Subtype::new(name("content"), name("story"), "Story")
                 .with_field(
                     FieldDefinition::new(name("summary"), "Summary", name("text"))
@@ -715,9 +715,15 @@ async fn terms_are_translated_like_items(db: Db) {
     let ctx = app.context();
     configure(ctx, languages()).await;
     let root = root(ctx).await;
-    corlith_kernel::terms::create_set(ctx, &Actor::operator(), name("topics"), "Topics", "")
-        .await
-        .expect("set");
+    corlith_kernel::terms::create_set(
+        ctx,
+        &Actor::testing_operator(),
+        name("topics"),
+        "Topics",
+        "",
+    )
+    .await
+    .expect("set");
     let term = ctx
         .entity_access
         .create(

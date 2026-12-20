@@ -107,7 +107,7 @@ fn language_of(code: &str, name: &str) -> Language {
 async fn configure(ctx: &AppContext) {
     let mut settings = LanguageSettings::default();
     settings.languages.push(language_of("fr", "Français"));
-    language::save_settings(ctx, &Actor::operator(), settings)
+    language::save_settings(ctx, &Actor::testing_operator(), settings)
         .await
         .expect("languages saved");
 }
@@ -115,7 +115,7 @@ async fn configure(ctx: &AppContext) {
 async fn role(ctx: &AppContext, name: &str, permissions: &[&str]) {
     governance::create_role(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         NewRole {
             name: name.to_owned(),
             label: name.to_owned(),
@@ -166,7 +166,7 @@ async fn principal(ctx: &AppContext, user: Option<&User>) -> Principal {
 async fn stories(ctx: &AppContext) -> Subtype {
     ctx.entity_access
         .create_subtype(
-            &Actor::operator(),
+            &Actor::testing_operator(),
             Subtype::new(name("content"), name("story"), "Story")
                 .with_field(
                     FieldDefinition::new(name("summary"), "Summary", name("text"))
@@ -538,11 +538,31 @@ async fn e6_a_partial_import_neither_revokes_translate_grants_nor_is_refused(db:
         .await
         .expect("content in French");
 
-    // A menus-only archive.
+    // A menus-only archive, imported from the admin's import page (a session, whose password
+    // the page took and shows the gate the proof of: an actor with no stated origin is refused
+    // the import, thirty-seventh review AD2, and a session without the proof too, thirty-eighth
+    // review AE5).
     let dir = tempfile::tempdir().expect("dir");
+    let corlith_kernel::step_up::StepUp::Confirmed(proof) =
+        corlith_kernel::step_up::confirm_password(
+            ctx,
+            keeper.user_id().expect("an account"),
+            PASSWORD,
+        )
+        .await
+        .expect("checked")
+    else {
+        panic!("the password is right");
+    };
     let imported = governance::import_config(
         ctx,
-        &Actor::principal(&keeper),
+        &Actor::principal(&keeper)
+            .from_origin(governance::Origin {
+                session: Some("0123456789abcdef".to_owned()),
+                bearer: governance::Bearer::Session,
+                ..governance::Origin::default()
+            })
+            .with_password(proof),
         corlith_kernel::config_transfer::Documents::from_dir(dir.path()).expect("documents"),
         false,
     )

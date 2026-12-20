@@ -28,6 +28,12 @@ Other guides: [self-hosting](self-hosting.md), [site builders](site-builders.md)
   standard input, or set `CORLITH_PASSWORD`.
 - A command that fails prints `Error: <message>` to standard error and exits with a non-zero
   status.
+- Some commands are **tools** (`user create|block|unblock`, `role create|list`,
+  `config export|import`, `cache clear`, `search status`, `jobs list`, `status`, `routes`):
+  the same operation is on the web API and the agent interface. They take `--format
+  text|table|json|yaml`, `--fields`, `--yes`, `--no-input` and `--dry-run`, and exit with stable
+  statuses (3 not found, 4 denied, 5 invalid, 6 conflict, 7 not confirmed). Their reference,
+  generated from their definitions, is [tool-commands.md](tool-commands.md).
 
 ### Global options
 
@@ -50,6 +56,8 @@ The `RUST_LOG` environment variable sets the log level. `serve` and `jobs work` 
 | `corlith serve` | Run the web server on `http.bind` until Ctrl-C or SIGTERM. Applies migrations first and, unless `jobs.workers = false`, runs the job workers. In-flight requests finish before it stops. |
 | `corlith healthcheck` | Exit successfully only if the server on `http.bind` answers `GET /healthz` with 200. A wildcard bind address is tried on this machine. Gives up after 5 seconds. |
 | `corlith migrate` | Apply pending database migrations and install new modules, then say what changed, or that nothing was to do. |
+| `corlith status` | The site's version, database and its migrations (applied, pending), storage, mail, jobs by state, search and cache backend. |
+| `corlith routes` | Every route with what it needs: the modules' pages (their handlers decide), the web API's operations and the tools (their permissions). |
 
 ```sh
 corlith serve
@@ -99,12 +107,12 @@ The built-in roles are `anonymous`, `authenticated` and `administrator`.
 | Command | Purpose |
 |---|---|
 | `config export <DIR>` | Write every configuration document to `<DIR>/<name>.yml`. Site-local documents are never exported. |
-| `config import <DIR> [--dry-run]` | Make the stored configuration match the documents in `<DIR>`. Within the namespaces it covers, it creates, updates and deletes. `--dry-run` only shows what would change. |
+| `config import <DIR> [--dry-run] [--yes]` | Make the stored configuration match the documents in `<DIR>`. Within the namespaces it covers, it creates, updates and deletes. `--dry-run` only shows what would change. It cannot be undone: it asks for confirmation unless `--yes` is given (with `--no-input`, it is refused instead). |
 
 ```sh
 corlith config export ./config
 corlith config import ./config --dry-run
-corlith config import ./config
+corlith config import ./config --yes
 ```
 
 Imports run as the operator through the same planner and checks as the admin's import, and are
@@ -199,7 +207,7 @@ See [Harden the database role](self-hosting.md#harden-the-database-role).
 
 | Command | Purpose |
 |---|---|
-| `audit verify` | Recompute the audit log's hash chain. Fails if a record was changed, removed from the middle or added outside the chain. Prints the number of records and the head. Note the head outside the database. |
+| `audit verify` | Recompute the audit log's hash chain. Fails if a record was changed, removed from the middle or added outside the chain, and fails at a record whose form this version does not know (changed, or written by a newer version: it says which the evidence points to, and still checks the records after it). Prints the number of records and the head. Note the head outside the database. |
 
 ```sh
 corlith audit verify
@@ -283,5 +291,6 @@ corlith ai build drafts/save_logger --out save_logger.wasm
 ## Exit status
 
 Every command exits with 0 on success and a non-zero status on failure, so you can use them in
-scripts. `corlith healthcheck` is built for container health checks. `corlith ai qualify` exits
+scripts. Tool commands exit with stable statuses that say why (see
+[tool-commands.md](tool-commands.md#exit-statuses)); the others exit with 1. `corlith healthcheck` is built for container health checks. `corlith ai qualify` exits
 non-zero when the model does not qualify.

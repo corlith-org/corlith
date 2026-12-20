@@ -265,7 +265,7 @@ async fn administrators_cannot_demote_or_delete_their_own_last_admin_role(db: Db
         .expect("admin again");
     corlith_kernel::governance::set_user_status(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         other.id,
         UserStatus::Blocked,
     )
@@ -362,14 +362,15 @@ async fn restricted_permissions_never_reach_anonymous_and_need_confirmation_for_
     )
     .await
     .expect("legacy grant");
-    let revoked = corlith_kernel::governance::revoke_forbidden_grants(ctx, &Actor::system())
-        .await
-        .expect("revoked");
+    let revoked =
+        corlith_kernel::governance::revoke_forbidden_grants(ctx, &Actor::testing_system())
+            .await
+            .expect("revoked");
     assert_eq!(revoked, ["plugin.administer"]);
     // The single-grant path follows the same rules.
     let refused = corlith_kernel::governance::grant(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         "anonymous",
         "config.administer",
         true,
@@ -383,7 +384,7 @@ async fn restricted_permissions_never_reach_anonymous_and_need_confirmation_for_
     assert!(
         corlith_kernel::governance::grant(
             ctx,
-            &Actor::operator(),
+            &Actor::testing_operator(),
             "authenticated",
             "plugin.administer",
             false
@@ -394,7 +395,7 @@ async fn restricted_permissions_never_reach_anonymous_and_need_confirmation_for_
     assert!(
         corlith_kernel::governance::grant(
             ctx,
-            &Actor::operator(),
+            &Actor::testing_operator(),
             "anonymous",
             "ghost.permission",
             false
@@ -404,7 +405,7 @@ async fn restricted_permissions_never_reach_anonymous_and_need_confirmation_for_
     );
     corlith_kernel::governance::grant(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         "authenticated",
         "plugin.administer",
         true,
@@ -427,7 +428,7 @@ async fn concurrent_demotions_never_leave_zero_administrators(db: Db) {
             if id != a.id && id != b.id {
                 corlith_kernel::governance::set_user_status(
                     ctx,
-                    &Actor::operator(),
+                    &Actor::testing_operator(),
                     id,
                     UserStatus::Blocked,
                 )

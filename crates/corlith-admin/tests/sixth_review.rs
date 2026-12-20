@@ -49,9 +49,13 @@ fn kv() -> BTreeSet<Capability> {
 }
 
 async fn install(ctx: &AppContext, key: &SigningKey, version: &str, hooks: &[&str]) {
-    governance::plugins::install(ctx, &Actor::operator(), &guard_package(key, version, hooks))
-        .await
-        .expect("installed");
+    governance::plugins::install(
+        ctx,
+        &Actor::testing_operator(),
+        &guard_package(key, version, hooks),
+    )
+    .await
+    .expect("installed");
 }
 
 async fn site(db: Db) -> (App, SigningKey) {
@@ -70,7 +74,7 @@ async fn enable_as_operator(ctx: &AppContext, acknowledged: &[String]) {
     let review = ctx.plugins.review(&name("guard")).await.expect("review");
     governance::plugins::enable(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         None,
         &name("guard"),
         kv(),
@@ -152,7 +156,7 @@ async fn w1_a_limited_actor_cannot_approve_or_enable_a_version_that_removes_rest
         .expect("1.2.0 stages (it widens the hooks)");
     governance::plugins::approve(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         None,
         &name("guard"),
         &"1.2.0".parse().expect("version"),
@@ -165,7 +169,7 @@ async fn w1_a_limited_actor_cannot_approve_or_enable_a_version_that_removes_rest
     let removal = ctx.plugins.removal(&name("guard")).await.expect("removal");
     governance::plugins::disable(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         None,
         &name("guard"),
         Some(&RemovalConfirmation::from(&removal)),
@@ -236,13 +240,13 @@ async fn import_without(
     dry_run: bool,
 ) -> corlith_core::Result<corlith_entity::ImportSummary> {
     let dir = tempfile::tempdir().expect("dir");
-    corlith_kernel::config_transfer::export_to_dir(ctx, &Actor::operator(), dir.path())
+    corlith_kernel::config_transfer::export_to_dir(ctx, &Actor::testing_operator(), dir.path())
         .await
         .expect("exports");
     std::fs::remove_file(dir.path().join(format!("{drop}.yml"))).expect("the document exists");
     let documents =
         corlith_kernel::config_transfer::Documents::from_dir(dir.path()).expect("documents");
-    governance::import_config(ctx, &Actor::operator(), documents, dry_run).await
+    governance::import_config(ctx, &Actor::testing_operator(), documents, dry_run).await
 }
 
 #[corlith_db::test]
@@ -306,7 +310,7 @@ async fn w7_disabled_plugins_bound_to_a_subtype_are_a_warning(db: Db) {
     );
     let renamed = corlith_kernel::subtype_rename::rename_subtype(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         &name("content"),
         &name("page"),
         name("sheet"),

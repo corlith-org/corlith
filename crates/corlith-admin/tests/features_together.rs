@@ -60,12 +60,12 @@ async fn site(ctx: &AppContext) {
         prefix: None,
         domain: None,
     });
-    language::save_settings(ctx, &Actor::operator(), languages)
+    language::save_settings(ctx, &Actor::testing_operator(), languages)
         .await
         .expect("languages");
     ctx.entity_access
         .create_subtype(
-            &Actor::operator(),
+            &Actor::testing_operator(),
             Subtype::new(name("content"), name("report"), "Report").with_field(
                 FieldDefinition::new(name("body"), "Body", name("text")).per_language(true),
             ),
@@ -73,12 +73,12 @@ async fn site(ctx: &AppContext) {
         .await
         .expect("subtype");
     let set: StageSet = serde_json::from_value(editorial()).expect("set");
-    stages::config::save(ctx, &Actor::operator(), set, true)
+    stages::config::save(ctx, &Actor::testing_operator(), set, true)
         .await
         .expect("stage set");
     corlith_kernel::paths::save_pattern(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         "content",
         "report",
         "{title}",
@@ -90,7 +90,7 @@ async fn site(ctx: &AppContext) {
     let settings: SearchSettings =
         serde_json::from_value(json!({ "fields": { "content.report": ["body"] } }))
             .expect("search settings");
-    corlith_kernel::search::save_settings(ctx, &Actor::operator(), settings)
+    corlith_kernel::search::save_settings(ctx, &Actor::testing_operator(), settings)
         .await
         .expect("searched");
     let base = [
@@ -489,7 +489,7 @@ async fn a_pending_sign_in_is_anonymous_on_the_new_pages(db: Db) {
     user(ctx, "morgan", &["marked"]).await;
     governance::update_role_with(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         "marked",
         corlith_auth::RoleUpdate::default(),
         Some(true),
@@ -563,15 +563,22 @@ async fn the_search_page_keeps_its_address(db: Db) {
         }))
         .expect("a listing");
         assert!(
-            corlith_kernel::listings::save(ctx, &Actor::operator(), listing, true)
+            corlith_kernel::listings::save(ctx, &Actor::testing_operator(), listing, true)
                 .await
                 .is_err(),
             "a listing took {path}"
         );
         assert!(
-            corlith_kernel::paths::save_redirect(ctx, &Actor::operator(), None, path, "/", 301)
-                .await
-                .is_err(),
+            corlith_kernel::paths::save_redirect(
+                ctx,
+                &Actor::testing_operator(),
+                None,
+                path,
+                "/",
+                301
+            )
+            .await
+            .is_err(),
             "a redirect took {path}"
         );
     }
@@ -579,7 +586,7 @@ async fn the_search_page_keeps_its_address(db: Db) {
     let generated = ctx.paths.alias_of("content", item.id).await.expect("alias");
     assert_ne!(generated.as_deref(), Some("/search"));
     assert!(
-        corlith_kernel::paths::set_alias(ctx, &Actor::operator(), item.id, "/search")
+        corlith_kernel::paths::set_alias(ctx, &Actor::testing_operator(), item.id, "/search")
             .await
             .is_err(),
         "an alias took /search"
@@ -620,7 +627,7 @@ async fn stored_events_hold_no_second_step_codes_or_continuations(db: Db) {
     user(ctx, "morgan", &["marked"]).await;
     governance::update_role_with(
         ctx,
-        &Actor::operator(),
+        &Actor::testing_operator(),
         "marked",
         corlith_auth::RoleUpdate::default(),
         Some(true),
@@ -713,7 +720,7 @@ async fn stored_events_hold_no_second_step_codes_or_continuations(db: Db) {
         "page": { "path": "/items", "title": "Items" },
     }))
     .expect("a listing");
-    corlith_kernel::listings::save(ctx, &Actor::operator(), listing, true)
+    corlith_kernel::listings::save(ctx, &Actor::testing_operator(), listing, true)
         .await
         .expect("listing");
     let mut anonymous = visitor(&app).await;

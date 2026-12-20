@@ -47,6 +47,7 @@ async fn exec(env: &Environment, args: &[&str], stdin: &str) -> (Result<()>, Str
             out: &mut out,
             input: &mut input,
         },
+        &corlith_kernel::tools::OperatorKey::testing(),
     )
     .await;
     (result, String::from_utf8(out).expect("utf-8 output"))
@@ -1056,7 +1057,7 @@ async fn config_export_dry_run_and_import(db: Db) {
     );
 
     assert_eq!(
-        ok(&env, &["config", "import", path(&exported)], "")
+        ok(&env, &["config", "import", path(&exported), "--yes"], "")
             .await
             .trim(),
         "No changes: the configuration already matches."
@@ -1078,13 +1079,13 @@ async fn config_export_dry_run_and_import(db: Db) {
     let setup = env.setup().await.expect("setup");
     assert_ne!(setup.context().site().await.expect("site").name, "Imported");
 
-    let applied = ok(&env, &["config", "import", path(&exported)], "").await;
+    let applied = ok(&env, &["config", "import", path(&exported), "--yes"], "").await;
     assert_eq!(applied.trim(), "system.site: created");
     assert_eq!(setup.context().site().await.expect("site").name, "Imported");
 
     std::fs::write(exported.join("broken.yml"), "{ not: [yaml").expect("write");
     assert!(
-        exec(&env, &["config", "import", path(&exported)], "")
+        exec(&env, &["config", "import", path(&exported), "--yes"], "")
             .await
             .0
             .is_err()
@@ -1092,7 +1093,12 @@ async fn config_export_dry_run_and_import(db: Db) {
     assert!(
         exec(
             &env,
-            &["config", "import", path(&dir.path().join("missing"))],
+            &[
+                "config",
+                "import",
+                path(&dir.path().join("missing")),
+                "--yes"
+            ],
             ""
         )
         .await
@@ -1655,7 +1661,7 @@ async fn n7_a_cli_import_never_reinstalls_modules(db: Db) {
     let web = dir.path().join("web-export");
     std::fs::create_dir_all(&web).expect("dir");
     std::fs::write(web.join("system.site.yml"), "name: Private\n").expect("write");
-    ok(&env, &["config", "import", path(&web)], "").await;
+    ok(&env, &["config", "import", path(&web), "--yes"], "").await;
     let setup = env.setup().await.expect("restart");
     let ctx = setup.context();
     assert!(
@@ -1688,7 +1694,7 @@ async fn n7_a_cli_import_never_reinstalls_modules(db: Db) {
     assert_eq!(log.entries[0].source, "import");
 
     std::fs::write(web.join("system.module.system.yml"), "version: '0'\n").expect("write");
-    let error = fails(&env, &["config", "import", path(&web)], "").await;
+    let error = fails(&env, &["config", "import", path(&web), "--yes"], "").await;
     assert!(error.to_string().contains("cannot be imported"), "{error}");
 }
 
@@ -2125,6 +2131,7 @@ async fn exec_failing_after(env: &Environment, args: &[&str], lines: usize) -> E
             out: &mut out,
             input: &mut input,
         },
+        &corlith_kernel::tools::OperatorKey::testing(),
     )
     .await
     .expect_err("an output failure is an error")
