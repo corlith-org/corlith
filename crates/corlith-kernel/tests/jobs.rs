@@ -442,13 +442,13 @@ async fn the_kernels_own_jobs_run(db: Db) {
         .expect("the store");
     for days in [-1_i64, 1] {
         use tower_sessions::SessionStore;
-        let record = tower_sessions::session::Record {
+        let mut record = tower_sessions::session::Record {
             id: tower_sessions::session::Id::default(),
             data: Default::default(),
             expiry_date: tower_sessions::cookie::time::OffsetDateTime::now_utc()
                 + tower_sessions::cookie::time::Duration::days(days),
         };
-        store.save(&record).await.expect("saved");
+        store.create(&mut record).await.expect("saved");
     }
     let count = || async {
         let (count,): (i64,) = ctx

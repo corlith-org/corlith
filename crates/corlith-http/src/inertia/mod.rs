@@ -442,6 +442,23 @@ pub(crate) async fn render(
     let resolved = props.resolve(&selection(parts, component)).await?;
     let mut props = resolved.props;
 
+    let catalogue = parts.extensions.get::<PageCatalogue>();
+    let version = page_version(config.version(), catalogue);
+    // An Inertia visit from a page shown with another catalogue (another language, the admin
+    // and the public site, a changed override) loads the page in full, like new assets. (A
+    // client that names no catalogue — one that predates them — is only held to the assets.)
+    // Decided before anything is taken from the session: the page loaded in full shows the
+    // messages and carries the order to clear the history (forty-eighth review AO3).
+    if is_inertia(&parts.headers) && parts.method == axum::http::Method::GET {
+        let sent = header(&parts.headers, &crate::headers::X_INERTIA_VERSION).unwrap_or("");
+        if let (Some(catalogue), Some((_, sent_hash))) =
+            (catalogue, sent.split_once(CATALOGUE_VERSION_SEPARATOR))
+            && sent_hash != catalogue.hash
+        {
+            return Ok(middleware::version_conflict(config, parts, &version));
+        }
+    }
+
     let session = parts.extensions.get::<Session>();
     if !props.contains_key("errors") {
         props.insert("errors".to_owned(), errors_prop(parts, session).await?);
@@ -467,21 +484,6 @@ pub(crate) async fn render(
     }
     shared_props.retain(|key| props.contains_key(key));
     shared_props.sort();
-    let catalogue = parts.extensions.get::<PageCatalogue>();
-    let version = page_version(config.version(), catalogue);
-    // An Inertia visit from a page shown with another catalogue (another language, the admin
-    // and the public site, a changed override) loads the page in full, like new assets. (A
-    // client that names no catalogue — one that predates them — is only held to the assets.)
-    if is_inertia(&parts.headers) && parts.method == axum::http::Method::GET {
-        let sent = header(&parts.headers, &crate::headers::X_INERTIA_VERSION).unwrap_or("");
-        if let (Some(catalogue), Some((_, sent_hash))) =
-            (catalogue, sent.split_once(CATALOGUE_VERSION_SEPARATOR))
-            && sent_hash != catalogue.hash
-        {
-            return Ok(middleware::version_conflict(config, parts, &version));
-        }
-    }
-
     let page = Page {
         component: component.to_owned(),
         props,

@@ -508,11 +508,14 @@ and sign-in, none for statistics or advertising:
 
 | Cookie | What it holds | How long |
 |---|---|---|
-| `corlith_session` | The id of a session stored in the site's database. Scripts cannot read it. | Two hours, renewed by each page viewed. |
+| `corlith_session` | The id of a session stored in the site's database. Scripts cannot read it. | Two hours, renewed by each page viewed. Closing the browser does not end it. |
 | `XSRF-TOKEN` | A random value of that session, sent back with every form so that no other site can submit one in the visitor's name. Scripts can read it. | The same: it is set, renewed and removed with the session. |
 
-The browser sends both to your site only, over https only when the site uses https, and not with
-what another site's page loads from or posts to yours (`SameSite=Lax`).
+The browser sends both to your site's host name only (on any port, so also to another service on
+the same name), and over https only when `app.base_url` is an https address. They are
+`SameSite=Lax`: sent when a visitor follows a link to your site from another one, and not with
+what a page of another site loads from yours or posts to it. Pages on other host names of the
+same domain (`shop.example.org` beside `www.example.org`) do not count as another site for this.
 
 **Who gets none.** Someone who reads the site without signing in gets neither, and no session is
 stored for them: not from the home page, an item, a term, a listing, a card, the search page, a
@@ -526,32 +529,46 @@ plugin's page without a form that is sent, a feed, a file, an error page or the 
 - a page that needs an account sends the visitor to the sign-in page (the session remembers the
   page to return to);
 - a request that would change something arrives without a valid `XSRF-TOKEN` value and is
-  refused, whoever sent it (a form left open too long, a script, a crawler). Not when it comes
-  from another site's page: that is refused without a cookie, so it cannot sign the visitor out;
-- the site keeps a message for the visitor's next page.
+  refused, whoever sent it (a form left open too long, a script, a crawler). Not when the browser
+  says it comes from another site's page: that is refused without a cookie, so it cannot sign the
+  visitor out. Current browsers say so; a request that says nothing about where it comes from
+  counts as the site's own;
+- the site keeps something for the visitor's next page: a message, form errors, what was typed.
 
-**While they exist.** Every page viewed renews both for two hours, signed in or not. Files, feeds
-and other answers that are not pages do not, unless they change what the session holds or the
-browser has lost its `XSRF-TOKEN`. Signing in and signing out replace both with new values, and a
-sign-in that waits for its second step has a new session id too. When an account is blocked or its
-password changes, the next request of every other browser signed in to it signs that browser out
-in the same way. After signing out a browser still holds both, for a new session with nobody in
-it, until two hours after the last page.
+**While they exist.** Every page viewed renews both for two hours, signed in or not, unless it is
+answered with a server error. Files, feeds and other answers that are not pages do not, unless
+they change what the session holds or the browser has lost its `XSRF-TOKEN`. Signing in and
+signing out replace both with new values, and a sign-in that waits for its second step has a new
+session id too. The old session is deleted on the server at that moment and cannot come back. If
+the server cannot delete it, signing out shows an error and the visitor is still signed in.
 
-**When they are removed.** By the browser, two hours after the last page viewed. Earlier, by the
+When an account is blocked, every browser signed in to it is signed out in the same way by its
+next request that looks up the account (any page does). When its password changes, so is every
+browser signed in with the old one. When someone changes the two-step sign-in of their own
+account, their other browsers are signed out, and the one they used gets a new session id. After
+signing out a browser still holds both cookies, for a new session with nobody in it, until two
+hours after they were last renewed.
+
+**When they are removed.** By the browser, two hours after they were last renewed. Earlier, by the
 site's next answer that reads the session, when that no longer exists on the server (the web API
-does not read it for a request made with an API token).
+does not read it for a request made with an API token), or, for an `XSRF-TOKEN` that is left
+alone, by the site's next answer.
 
 **What the server stores beside them.** One row for each session: a digest of its id (not the id
-itself), when it ends, the random value, and as needed the account signed in, where a sign-in
-stands, the page to return to, and messages, form errors and typed input until the next page
-shows them (never passwords or other fields named like a secret). It holds no IP address. A row
-ends with its cookie and is deleted within the hour after, as long as
-[background workers](#background-workers) run. Apart from sessions, the site stores IP addresses
-in two places: with recent sign-in, sign-up and password-reset attempts, to limit them (they are
-deleted once they no longer count), and in the audit log, with a digest of the session id, for
-each change made through a session. The audit log is kept. The Events page names only the network
-(not the address) a throttled sign-in came from.
+itself), when it ends, and the random value. As needed also: the account signed in and a number
+that tells whether that account's sessions have been ended since, where a sign-in stands, when
+the person last confirmed their password, an authenticator being set up, a theme being previewed,
+the page to return to, a note to clear the browser's history, and, until the next page shows
+them, messages, form errors and typed input. Typed input can be personal, such as an e-mail
+address. Fields named like a password or another secret are left out; a secret typed into any
+other field is not recognised. The row holds no IP address. It ends two hours after it was last
+renewed, as its cookie does, or when the person signs out; if the browser forgets the cookie
+earlier, the row stays until then. Rows past their end are not used, and are deleted within the
+hour after, as long as [background workers](#background-workers) run. Apart from sessions, the
+site stores IP addresses in two places: with recent sign-in, sign-up and password-reset attempts,
+to limit them (they are deleted once they no longer count), and in the audit log, with a digest
+of the session id, for each change made through a session. The audit log is kept. The Events page
+names only the network (not the address) a throttled sign-in came from.
 
 Only the site's own code is described here: look at what a reverse proxy and its logs, plugins,
 or content embedded from elsewhere add.

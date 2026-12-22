@@ -1116,8 +1116,8 @@ export interface SiteEntityProps {
 export interface ErrorProps {
   status: number;
   message: string;
-  /** Why, as the JSON errors say it (`not_found`, `csrf`, …); absent on the pages the client makes itself. */
-  code?: string;
+  /** Only on the refusal of a request for its token, which the client sends once more. */
+  code?: "csrf";
 }
 
 // ---------------------------------------------------------------------------------------

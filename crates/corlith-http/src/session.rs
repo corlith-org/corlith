@@ -2,20 +2,25 @@
 //! the session keys this crate owns (signed-in user, flash messages, flashed validation
 //! errors and old input, the intended URL and the CSRF token).
 
-use std::collections::BTreeMap;
+use std::cell::Cell;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
 use corlith_core::{Error, Result, Text, ValidationErrors};
-use corlith_db::{Db, SqlxPool};
+use corlith_db::sea_query::{self, Expr, ExprTrait, Query, TableRef};
+use corlith_db::sqlx::types::chrono;
+use corlith_db::{Backend, Db, SqlxPool};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+use tokio::sync::Mutex;
 use tokio::task::JoinHandle;
+pub use tower_sessions::Session;
 use tower_sessions::cookie::time;
 use tower_sessions::session::{Id, Record};
 use tower_sessions::session_store::{self, ExpiredDeletion};
 use tower_sessions::{Expiry, SessionManagerLayer, SessionStore};
-pub use tower_sessions::{MemoryStore, Session};
 pub use tower_sessions_sqlx_store::{MySqlStore, PostgresStore, SqliteStore};
 use uuid::Uuid;
 
@@ -49,8 +54,72 @@ impl SessionConfig {
     }
 }
 
+tokio::task_local! {
+    /// Whether the last write of the running request found no session to write to.
+    static GONE: Cell<bool>;
+}
+
+/// Said by a store after each write: whether the session's row is there (`create`, `save`) or was
+/// (`delete`). `SessionStore` has no way to answer that, and an error would turn a page that was
+/// made correctly into a failure.
+fn note(there: bool) {
+    // Outside `watch` (a command, a test of a store) nobody asks.
+    let _ = GONE.try_with(|gone| gone.set(!there));
+}
+
+/// Run `work`; whether its last write to the session store found the session gone: ended by
+/// another request since this one read it.
+pub(crate) async fn watch<T>(work: impl Future<Output = T>) -> (T, bool) {
+    GONE.scope(Cell::new(false), async {
+        let done = work.await;
+        (done, GONE.with(Cell::get))
+    })
+    .await
+}
+
+/// Sessions in this process's memory, for tests and the testing builder: gone when it stops.
+/// Like [`DbSessionStore`], `save` never brings back a session that was deleted.
+#[derive(Debug, Clone, Default)]
+pub struct MemoryStore(Arc<Mutex<HashMap<Id, Record>>>);
+
+#[async_trait]
+impl SessionStore for MemoryStore {
+    async fn create(&self, record: &mut Record) -> session_store::Result<()> {
+        let mut records = self.0.lock().await;
+        while records.contains_key(&record.id) {
+            record.id = Id::default();
+        }
+        records.insert(record.id, record.clone());
+        note(true);
+        Ok(())
+    }
+
+    async fn save(&self, record: &Record) -> session_store::Result<()> {
+        let mut records = self.0.lock().await;
+        let stored = records.get_mut(&record.id);
+        note(stored.is_some());
+        if let Some(stored) = stored {
+            *stored = record.clone();
+        }
+        Ok(())
+    }
+
+    async fn load(&self, id: &Id) -> session_store::Result<Option<Record>> {
+        let records = self.0.lock().await;
+        let live = |record: &&Record| record.expiry_date > time::OffsetDateTime::now_utc();
+        Ok(records.get(id).filter(live).cloned())
+    }
+
+    async fn delete(&self, id: &Id) -> session_store::Result<()> {
+        note(self.0.lock().await.remove(id).is_some());
+        Ok(())
+    }
+}
+
 /// The session layer: cookie `corlith_session`, `HttpOnly`, `SameSite=Lax`, `Secure` on
-/// https, expiring after [`SessionConfig::inactivity`].
+/// https, expiring after [`SessionConfig::inactivity`]. Use a store of this module
+/// ([`DbSessionStore`], [`MemoryStore`]): one whose `save` writes a deleted session anew undoes a
+/// sign-out.
 pub fn layer<Store: SessionStore + Clone>(
     store: Store,
     config: &SessionConfig,
@@ -73,11 +142,11 @@ pub const SESSION_TABLE: &str = "tower_sessions";
 #[derive(Debug, Clone)]
 pub enum DbSessionStore {
     /// `tower_sessions.session` (a schema of its own).
-    Postgres(PostgresStore),
+    Postgres(PostgresStore, Db),
     /// `<current database>.tower_sessions`.
-    MySql(MySqlStore),
+    MySql(MySqlStore, Db),
     /// `tower_sessions`.
-    Sqlite(SqliteStore),
+    Sqlite(SqliteStore, Db),
 }
 
 /// The session store for `db`, with its table created if missing (idempotent).
@@ -109,7 +178,7 @@ pub async fn store_for_role(db: &Db, owner: Option<&Db>) -> Result<DbSessionStor
             if migrate {
                 store.migrate().await.map_err(migrated)?;
             }
-            DbSessionStore::Postgres(store)
+            DbSessionStore::Postgres(store, db.clone())
         }
         SqlxPool::MySql(pool) => {
             let database = pool
@@ -127,7 +196,7 @@ pub async fn store_for_role(db: &Db, owner: Option<&Db>) -> Result<DbSessionStor
             if migrate {
                 store.migrate().await.map_err(migrated)?;
             }
-            DbSessionStore::MySql(store)
+            DbSessionStore::MySql(store, db.clone())
         }
         SqlxPool::Sqlite(pool) => {
             let store = SqliteStore::new(pool.clone())
@@ -136,7 +205,7 @@ pub async fn store_for_role(db: &Db, owner: Option<&Db>) -> Result<DbSessionStor
             if migrate {
                 store.migrate().await.map_err(migrated)?;
             }
-            DbSessionStore::Sqlite(store)
+            DbSessionStore::Sqlite(store, db.clone())
         }
     })
 }
@@ -166,16 +235,55 @@ fn at_rest(record: &Record) -> Record {
     }
 }
 
-impl DbSessionStore {
-    async fn create_stored(&self, record: &mut Record) -> session_store::Result<()> {
-        match self {
-            Self::Postgres(store) => store.create(record).await,
-            Self::MySql(store) => store.create(record).await,
-            Self::Sqlite(store) => store.create(record).await,
-        }
+/// Where the store of `db` keeps its rows.
+fn table(db: &Db) -> TableRef {
+    match db.backend() {
+        Backend::Postgres => ("tower_sessions", "session").into(),
+        Backend::MySql | Backend::MariaDb | Backend::Sqlite => SESSION_TABLE.into(),
     }
 }
 
+/// `at` as a bind value (on SQLite it becomes text in the order of time, as the store's own is).
+fn expiry_value(at: time::OffsetDateTime) -> session_store::Result<sea_query::Value> {
+    chrono::DateTime::from_timestamp(at.unix_timestamp(), at.nanosecond())
+        .map(sea_query::Value::from)
+        .ok_or_else(|| session_store::Error::Encode("the session's end is out of range".to_owned()))
+}
+
+fn backend_error(error: Error) -> session_store::Error {
+    session_store::Error::Backend(error.to_string())
+}
+
+impl DbSessionStore {
+    fn db(&self) -> &Db {
+        match self {
+            Self::Postgres(_, db) | Self::MySql(_, db) | Self::Sqlite(_, db) => db,
+        }
+    }
+
+    async fn create_stored(&self, record: &mut Record) -> session_store::Result<()> {
+        match self {
+            Self::Postgres(store, _) => store.create(record).await,
+            Self::MySql(store, _) => store.create(record).await,
+            Self::Sqlite(store, _) => store.create(record).await,
+        }
+    }
+
+    /// Delete the row under `key`; whether there was one.
+    async fn delete_stored(&self, key: &Id) -> session_store::Result<bool> {
+        let db = self.db();
+        let statement = Query::delete()
+            .from_table(table(db))
+            .and_where(Expr::col("id").eq(key.to_string()))
+            .to_owned();
+        let deleted = db.execute(&statement).await.map_err(backend_error)?;
+        Ok(deleted > 0)
+    }
+}
+
+/// `save` only ever changes a row that exists: a session ended while a request that had read it
+/// was still running stays ended (forty-eighth review AO1). The libraries' own stores would write
+/// the row anew.
 #[async_trait]
 impl SessionStore for DbSessionStore {
     async fn create(&self, record: &mut Record) -> session_store::Result<()> {
@@ -184,6 +292,7 @@ impl SessionStore for DbSessionStore {
             let key = stored.id;
             self.create_stored(&mut stored).await?;
             if stored.id == key {
+                note(true);
                 return Ok(());
             }
             // The digest collided and the store chose another key, which no id maps to:
@@ -195,35 +304,36 @@ impl SessionStore for DbSessionStore {
 
     async fn save(&self, record: &Record) -> session_store::Result<()> {
         let stored = at_rest(record);
-        match self {
-            Self::Postgres(store) => store.save(&stored).await,
-            Self::MySql(store) => store.save(&stored).await,
-            Self::Sqlite(store) => store.save(&stored).await,
-        }
+        let db = self.db();
+        let data = rmp_serde::to_vec(&stored)
+            .map_err(|error| session_store::Error::Encode(error.to_string()))?;
+        let statement = Query::update()
+            .table(table(db))
+            .value("data", data)
+            .value("expiry_date", expiry_value(stored.expiry_date)?)
+            .and_where(Expr::col("id").eq(stored.id.to_string()))
+            .to_owned();
+        // The rows found, also on MySQL and MariaDB when nothing in them changes: sqlx connects
+        // with `CLIENT_FOUND_ROWS`.
+        let found = db.execute(&statement).await.map_err(backend_error)?;
+        note(found > 0);
+        Ok(())
     }
 
     async fn load(&self, id: &Id) -> session_store::Result<Option<Record>> {
         let key = stored_id(id);
         let loaded = match self {
-            Self::Postgres(store) => store.load(&key).await,
-            Self::MySql(store) => store.load(&key).await,
-            Self::Sqlite(store) => store.load(&key).await,
+            Self::Postgres(store, _) => store.load(&key).await,
+            Self::MySql(store, _) => store.load(&key).await,
+            Self::Sqlite(store, _) => store.load(&key).await,
         }?;
         Ok(loaded.map(|record| Record { id: *id, ..record }))
     }
 
     async fn delete(&self, id: &Id) -> session_store::Result<()> {
-        self.delete_stored(&stored_id(id)).await
-    }
-}
-
-impl DbSessionStore {
-    async fn delete_stored(&self, key: &Id) -> session_store::Result<()> {
-        match self {
-            Self::Postgres(store) => store.delete(key).await,
-            Self::MySql(store) => store.delete(key).await,
-            Self::Sqlite(store) => store.delete(key).await,
-        }
+        let was_there = self.delete_stored(&stored_id(id)).await?;
+        note(was_there);
+        Ok(())
     }
 }
 
@@ -231,9 +341,9 @@ impl DbSessionStore {
 impl ExpiredDeletion for DbSessionStore {
     async fn delete_expired(&self) -> session_store::Result<()> {
         match self {
-            Self::Postgres(store) => store.delete_expired().await,
-            Self::MySql(store) => store.delete_expired().await,
-            Self::Sqlite(store) => store.delete_expired().await,
+            Self::Postgres(store, _) => store.delete_expired().await,
+            Self::MySql(store, _) => store.delete_expired().await,
+            Self::Sqlite(store, _) => store.delete_expired().await,
         }
     }
 }
@@ -269,24 +379,58 @@ async fn take<T: serde::de::DeserializeOwned>(session: &Session, key: &str) -> R
     session.remove(key).await.map_err(session_error)
 }
 
-/// Sign `user` in. The session id is cycled (preventing session fixation) and the CSRF
+/// Delete the stored session, leaving what this request holds of it as it is: the first step of
+/// every change of the id. `false` when another request had ended it since this one read it. When
+/// the store fails nothing has changed: the session, its id and its cookie are still good, and the
+/// request can be made again (forty-eighth review AO2).
+pub async fn end(session: &Session) -> Result<bool> {
+    // Read first: an id that names nothing is then known to be none, and what a sign-in carries
+    // over is in hand.
+    current_user_id(session).await?;
+    if session.id().is_none() {
+        return Ok(true);
+    }
+    let (deleted, gone) = watch(session.delete()).await;
+    deleted.map_err(session_error)?;
+    Ok(!gone)
+}
+
+/// Give the session a new id, under which the answer stores what it holds; the old one names
+/// nothing afterwards.
+pub async fn change_id(session: &Session) -> Result<()> {
+    end(session).await?;
+    new_id(session).await
+}
+
+/// The second step, once [`end`] has deleted the stored session.
+async fn new_id(session: &Session) -> Result<()> {
+    // Deletes once more, now nothing; storing the session under the new id follows.
+    session.cycle_id().await.map_err(session_error)
+}
+
+/// Sign `user` in. The session id is changed (preventing session fixation) and the CSRF
 /// token rotated; the new token reaches the client on this response.
 pub async fn login(session: &Session, user: Uuid) -> Result<()> {
-    session.cycle_id().await.map_err(session_error)?;
+    change_id(session).await?;
     insert(session, USER_ID, user).await?;
     clear_history(session).await?;
     crate::csrf::rotate(session).await.map(drop)
 }
 
 /// Sign out: everything the session held is destroyed, and its id with it. What is left is one
-/// with nobody in it, under a new id (whoever knew the old one knows nothing of it), given a new
-/// CSRF token on the same response; its first page clears the browser's history state
-/// ([`clear_history`]).
+/// with nobody in it, under a new id (the old one names nothing, whatever requests that read it
+/// before still do), given a new CSRF token on the same response; its first page clears the
+/// browser's history state ([`clear_history`]).
+///
+/// When another request ended the session first, there is nothing left to do: this one goes on
+/// with nobody signed in and sets no cookie, since the browser may hold a newer session by now.
 pub async fn logout(session: &Session) -> Result<()> {
+    if !end(session).await? {
+        session.clear().await;
+        return Ok(());
+    }
     session.clear().await;
-    // Not `flush`: it deletes the stored session too, but what is written afterwards would be
-    // stored under the same id again.
-    session.cycle_id().await.map_err(session_error)?;
+    new_id(session).await?;
     clear_history(session).await
 }
 
@@ -497,8 +641,6 @@ pub async fn take_intended(session: &Session) -> Result<Option<String>> {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-
     use super::*;
 
     fn session() -> Session {
@@ -526,12 +668,12 @@ mod tests {
     #[tokio::test]
     async fn logout_ends_the_id() {
         let store = Arc::new(MemoryStore::default());
-        let first = Session::new(None, store.clone(), None);
-        login(&first, Uuid::now_v7()).await.expect("login");
-        first.save().await.expect("save");
-        let old = first.id().expect("an id");
         // The request that signs out: once with the session read before, once without.
         for read in [true, false] {
+            let first = Session::new(None, store.clone(), None);
+            login(&first, Uuid::now_v7()).await.expect("login");
+            first.save().await.expect("save");
+            let old = first.id().expect("an id");
             let session = Session::new(Some(old), store.clone(), None);
             if read {
                 current_user_id(&session).await.expect("read");
@@ -543,8 +685,93 @@ mod tests {
             session.save().await.expect("save");
             assert_ne!(session.id(), Some(old), "read before: {read}");
             assert!(store.load(&old).await.expect("load").is_none());
-            first.save().await.expect("back for the next round");
         }
+    }
+
+    /// What every store of this module owes the rest: a session deleted stays deleted, whatever
+    /// is saved afterwards, and each write says whether the session was there (forty-eighth
+    /// review AO1, AO6).
+    async fn a_deleted_session_stays_deleted<S: SessionStore + Clone>(store: S) {
+        let hour = time::Duration::HOUR;
+        let mut record = Record {
+            id: Id::default(),
+            data: HashMap::from([("n".to_owned(), Value::from(1))]),
+            expiry_date: time::OffsetDateTime::now_utc() + hour,
+        };
+        let (created, gone) = watch(store.create(&mut record)).await;
+        created.expect("creates");
+        assert!(!gone, "created");
+        // Saving what is stored already changes nothing, and the session is still there.
+        for _ in 0..2 {
+            let (saved, gone) = watch(store.save(&record)).await;
+            saved.expect("saves");
+            assert!(!gone, "saved unchanged");
+        }
+        // A save changes what is held and when it ends.
+        record.data.insert("n".to_owned(), Value::from(2));
+        let load = || async { store.load(&record.id).await.expect("loads") };
+        store.save(&record).await.expect("saves");
+        assert_eq!(load().await.map(|r| r.data), Some(record.data.clone()));
+        let mut past = record.clone();
+        past.expiry_date -= hour * 2;
+        store.save(&past).await.expect("saves");
+        assert!(load().await.is_none(), "past its end");
+        store.save(&record).await.expect("saves");
+        assert!(load().await.is_some(), "renewed");
+
+        let (deleted, gone) = watch(store.delete(&record.id)).await;
+        deleted.expect("deletes");
+        assert!(!gone, "it was there");
+        assert!(load().await.is_none());
+        let (saved, gone) = watch(store.save(&record)).await;
+        saved.expect("a late save is no failure");
+        assert!(gone, "nothing to save to");
+        assert!(load().await.is_none(), "a late save brought it back");
+        assert!(watch(store.delete(&record.id)).await.1, "already deleted");
+
+        // Signing out, with the session read before and without.
+        for read in [true, false] {
+            let first = Session::new(None, Arc::new(store.clone()), None);
+            login(&first, Uuid::now_v7()).await.expect("login");
+            first.save().await.expect("save");
+            let old = first.id().expect("an id");
+            let session = Session::new(Some(old), Arc::new(store.clone()), None);
+            if read {
+                current_user_id(&session).await.expect("read");
+            }
+            logout(&session).await.expect("logout");
+            session.save().await.expect("save");
+            assert_ne!(session.id(), Some(old), "read before: {read}");
+            assert!(store.load(&old).await.expect("load").is_none());
+            first.save().await.expect("late");
+            assert!(store.load(&old).await.expect("load").is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn a_session_deleted_from_memory_stays_deleted() {
+        a_deleted_session_stays_deleted(MemoryStore::default()).await;
+    }
+
+    #[corlith_db::test]
+    async fn a_session_deleted_from_the_database_stays_deleted(db: Db) {
+        let store = store_for(&db).await.expect("store");
+        a_deleted_session_stays_deleted(store.clone()).await;
+        // The sweep reads the end a save wrote.
+        let mut record = Record {
+            id: Id::default(),
+            data: HashMap::new(),
+            expiry_date: time::OffsetDateTime::now_utc() - time::Duration::HOUR,
+        };
+        store.create(&mut record).await.expect("creates");
+        record.expiry_date += time::Duration::HOUR * 2;
+        store.save(&record).await.expect("saves");
+        store.delete_expired().await.expect("sweeps");
+        assert!(store.load(&record.id).await.expect("loads").is_some());
+        record.expiry_date -= time::Duration::HOUR * 2;
+        store.save(&record).await.expect("saves");
+        store.delete_expired().await.expect("sweeps");
+        assert!(watch(store.save(&record)).await.1, "swept");
     }
 
     #[tokio::test]

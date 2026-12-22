@@ -2,19 +2,25 @@
 
 mod support;
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use async_trait::async_trait;
+use axum::http::StatusCode;
 use corlith_db::sea_query::{Expr, Func, Query, TableRef};
 use corlith_db::{Backend, Db};
-use corlith_http::headers::SESSION_COOKIE;
+use corlith_http::headers::{SESSION_COOKIE, XSRF_COOKIE};
 use corlith_http::session::{self, SESSION_TABLE};
-use corlith_http::testing::TestClient;
-use serde_json::json;
+use corlith_http::testing::{TestClient, TestResponse};
+use serde_json::{Value, json};
 use support::{Options, app_with_store};
+use tokio::sync::Notify;
+use tokio::task::JoinHandle;
 use tower_sessions::SessionStore;
 use tower_sessions::cookie::time::{Duration as TimeDuration, OffsetDateTime};
 use tower_sessions::session::{Id, Record};
-use tower_sessions::session_store::ExpiredDeletion;
+use tower_sessions::session_store::{self, ExpiredDeletion};
 
 /// Where each backend's store keeps its rows.
 fn table(db: &Db) -> TableRef {
@@ -134,4 +140,231 @@ async fn session_ids_are_not_stored_in_plain_text(db: Db) {
             .map(|record| record.id),
         Some(id)
     );
+}
+
+/// A store that stops one request at its next save or delete until it is let go, and whose
+/// deletes fail on demand.
+#[derive(Debug, Clone)]
+struct Held<S> {
+    store: S,
+    at: Arc<Gate>,
+}
+
+#[derive(Debug, Default)]
+struct Gate {
+    save: AtomicBool,
+    delete: AtomicBool,
+    arrived: Notify,
+    go: Notify,
+    deletes_fail: AtomicBool,
+}
+
+impl<S> Held<S> {
+    fn new(store: S) -> Self {
+        Self {
+            store,
+            at: Arc::default(),
+        }
+    }
+
+    async fn stop(&self, at: &AtomicBool) {
+        if at.swap(false, Ordering::SeqCst) {
+            self.at.arrived.notify_one();
+            self.at.go.notified().await;
+        }
+    }
+}
+
+#[async_trait]
+impl<S: SessionStore> SessionStore for Held<S> {
+    async fn create(&self, record: &mut Record) -> session_store::Result<()> {
+        self.store.create(record).await
+    }
+
+    async fn save(&self, record: &Record) -> session_store::Result<()> {
+        self.stop(&self.at.save).await;
+        self.store.save(record).await
+    }
+
+    async fn load(&self, id: &Id) -> session_store::Result<Option<Record>> {
+        self.store.load(id).await
+    }
+
+    async fn delete(&self, id: &Id) -> session_store::Result<()> {
+        self.stop(&self.at.delete).await;
+        if self.at.deletes_fail.load(Ordering::SeqCst) {
+            return Err(session_store::Error::Backend("the store is down".into()));
+        }
+        self.store.delete(id).await
+    }
+}
+
+/// Make `request` with a copy of `client` and return once it waits at `at`.
+async fn stopped<F>(gate: &Gate, at: &AtomicBool, request: F) -> JoinHandle<TestResponse>
+where
+    F: Future<Output = TestResponse> + Send + 'static,
+{
+    at.store(true, Ordering::SeqCst);
+    let running = tokio::spawn(request);
+    tokio::time::timeout(Duration::from_secs(30), gate.arrived.notified())
+        .await
+        .expect("the request reaches the store");
+    running
+}
+
+async fn released(gate: &Gate, running: JoinHandle<TestResponse>) -> TestResponse {
+    gate.go.notify_one();
+    running.await.expect("answers")
+}
+
+async fn user(client: &mut TestClient) -> Value {
+    client.get("/me").await.json()["user"].clone()
+}
+
+fn id_of(client: &TestClient) -> Id {
+    let cookie = client.cookie(SESSION_COOKIE).expect("a session");
+    cookie.parse().expect("a session id")
+}
+
+/// Forty-eighth review AO1, on `store`: requests that read a session and answer after it ended.
+async fn an_ended_session_stays_ended<S: SessionStore + Clone>(store: S) {
+    let store = Held::new(store);
+    let gate = Arc::clone(&store.at);
+    let (router, _) = app_with_store(Options::default(), store.clone());
+    let mut client = TestClient::new(router);
+
+    // A page, and an answer that repeats a lost token cookie.
+    for (late_path, lost_token) in [("/items/new", false), ("/me", true)] {
+        for ending in ["/logout", "/login"] {
+            let what = format!("{late_path} after {ending}");
+            client.get("/items/new").await;
+            client.post_form("/login", &[]).await;
+            client.get("/items/new").await;
+            let ended = id_of(&client);
+            assert!(user(&mut client).await.is_string(), "{what}");
+
+            let mut beside = client.clone();
+            if lost_token {
+                beside.remove_cookie(XSRF_COOKIE);
+            }
+            let late = stopped(
+                &gate,
+                &gate.save,
+                async move { beside.get(late_path).await },
+            )
+            .await;
+            client.post_form(ending, &[]).await;
+            let now = id_of(&client);
+            assert_ne!(now, ended, "{what}");
+
+            let answer = released(&gate, late).await;
+            assert_eq!(answer.status, StatusCode::OK, "{what}: the page is right");
+            assert!(!answer.body.is_empty(), "{what}");
+            assert_eq!(
+                answer.header_all("set-cookie"),
+                Vec::<&str>::new(),
+                "{what}"
+            );
+            assert!(
+                store.load(&ended).await.expect("loads").is_none(),
+                "{what}: the session is back"
+            );
+            // The session the browser has now is untouched, and its forms work.
+            assert!(store.load(&now).await.expect("loads").is_some(), "{what}");
+            assert_eq!(user(&mut client).await.is_string(), ending == "/login");
+            let sent = client.post_form("/echo", &[]).await;
+            assert_eq!(sent.status, StatusCode::OK, "{what}");
+        }
+    }
+
+    // A second sign-out that began before the first, once someone has signed in again.
+    client.post_form("/login", &[]).await;
+    let mut beside = client.clone();
+    let late = stopped(&gate, &gate.delete, async move {
+        beside.post_form("/logout", &[]).await
+    })
+    .await;
+    client.post_form("/logout", &[]).await;
+    client.get("/items/new").await;
+    client.post_form("/login", &[]).await;
+    let answer = released(&gate, late).await;
+    assert_eq!(answer.status, StatusCode::FOUND);
+    assert_eq!(answer.header_all("set-cookie"), Vec::<&str>::new());
+    assert!(user(&mut client).await.is_string(), "signed in again");
+}
+
+#[tokio::test]
+async fn an_ended_session_stays_ended_in_memory() {
+    an_ended_session_stays_ended(session::MemoryStore::default()).await;
+}
+
+#[corlith_db::test]
+async fn an_ended_session_stays_ended_in_the_database(db: Db) {
+    an_ended_session_stays_ended(session::store_for(&db).await.expect("store")).await;
+}
+
+/// Without a sign-out in between, a request that answers late renews the session as ever.
+#[corlith_db::test]
+async fn a_late_answer_of_a_living_session_renews_it(db: Db) {
+    let store = Held::new(session::store_for(&db).await.expect("store"));
+    let gate = Arc::clone(&store.at);
+    let (router, _) = app_with_store(Options::default(), store);
+    let mut client = TestClient::new(router);
+    client.get("/items/new").await;
+    client.post_form("/login", &[]).await;
+    let mut beside = client.clone();
+    let late = stopped(
+        &gate,
+        &gate.save,
+        async move { beside.get("/items/new").await },
+    )
+    .await;
+    client.get("/items/new").await;
+    let answer = released(&gate, late).await;
+    assert_eq!(answer.header_all("set-cookie").len(), 2);
+    assert!(user(&mut client).await.is_string());
+}
+
+/// Forty-eighth review AO2, on `store`: when the store cannot delete the session, signing out
+/// fails and says so, the browser stays signed in, and trying again works.
+async fn a_sign_out_that_fails_can_be_repeated<S: SessionStore + Clone>(store: S) {
+    let store = Held::new(store);
+    let gate = Arc::clone(&store.at);
+    let (router, _) = app_with_store(Options::default(), store.clone());
+    let mut client = TestClient::new(router);
+    client.get("/items/new").await;
+    let anonymous = id_of(&client);
+
+    // A sign-in that fails leaves the session it began with.
+    gate.deletes_fail.store(true, Ordering::SeqCst);
+    let failed = client.post_form("/login", &[]).await;
+    assert_eq!(failed.status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(failed.header_all("set-cookie"), Vec::<&str>::new());
+    assert!(store.load(&anonymous).await.expect("loads").is_some());
+    gate.deletes_fail.store(false, Ordering::SeqCst);
+    client.post_form("/login", &[]).await;
+    let signed_in = id_of(&client);
+
+    gate.deletes_fail.store(true, Ordering::SeqCst);
+    let failed = client.post_form("/logout", &[]).await;
+    assert_eq!(failed.status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(failed.header_all("set-cookie"), Vec::<&str>::new());
+    assert_eq!(id_of(&client), signed_in);
+    assert!(user(&mut client).await.is_string(), "still signed in");
+
+    gate.deletes_fail.store(false, Ordering::SeqCst);
+    let again = client.post_form("/logout", &[]).await;
+    assert_eq!(again.status, StatusCode::FOUND);
+    assert!(user(&mut client).await.is_null());
+    assert!(store.load(&signed_in).await.expect("loads").is_none());
+}
+
+#[tokio::test]
+async fn a_sign_out_that_fails_in_memory_can_be_repeated() {
+    a_sign_out_that_fails_can_be_repeated(session::MemoryStore::default()).await;
+}
+
+#[corlith_db::test]
+async fn a_sign_out_that_fails_in_the_database_can_be_repeated(db: Db) {
+    a_sign_out_that_fails_can_be_repeated(session::store_for(&db).await.expect("store")).await;
 }

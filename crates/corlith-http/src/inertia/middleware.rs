@@ -15,7 +15,7 @@ use serde_json::{Map, Value};
 
 use super::extract::{InertiaState, back_target};
 use super::{InertiaConfig, PageOptions, Props, is_inertia, render, request_path, snapshot};
-use crate::error::ErrorReport;
+use crate::error::{ErrorReport, HttpError};
 use crate::headers::{
     PURPOSE, X_INERTIA_ERROR_BAG, X_INERTIA_LOCATION, X_INERTIA_REDIRECT, X_INERTIA_VERSION,
 };
@@ -311,10 +311,14 @@ async fn render_error(
         return redirect(StatusCode::FOUND, &config.login_path);
     }
 
-    let props = Props::new()
+    let mut props = Props::new()
         .value("status", report.status.as_u16())
-        .value("code", report.code)
         .value("message", &report.message);
+    // The one failure the client acts on (it sends the request again). Which part of the site
+    // failed otherwise is for the log (forty-eighth review AO8).
+    if report.code == HttpError::CSRF_CODE {
+        props = props.value("code", report.code);
+    }
     match render(
         config,
         head,

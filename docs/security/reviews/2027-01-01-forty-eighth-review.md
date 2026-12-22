@@ -265,3 +265,29 @@ answer), AO6 (tests on the database stores), AO8 (`code` only for 4xx), the rest
 - A complete search for public `GET` handlers that answer with validation errors (AO10.2), and for stored client
   addresses beyond a column search.
 - The MySQL/MariaDB and SQLite stores beyond their `save` statements; reverse proxies.
+
+## Status of AO1–AO13 (added by the author of the fixes)
+
+"Fixed" means written and tested by the author, awaiting independent verification. Tests:
+`corlith-http` `src/session.rs`, `tests/sessions.rs`, `tests/security.rs`; `corlith-admin`
+`tests/forty_eighth_review.rs`.
+
+| Finding | Status |
+|---|---|
+| AO1 | Confirmed, fixed on Postgres, MySQL, MariaDB, SQLite and in memory: `save` updates a row that exists and never makes one. The answer of a late request is what it would have been, and says nothing about either cookie. The same for a sign-in (a changed id), a second sign-out that began before the first, a page that finds its account's sessions ended, and a change that keeps its browser signed in (it no longer signs in again somebody who signed out meanwhile). Residue in ROADMAP: a request that reaches the server after the id changed |
+| AO2 | Confirmed, fixed: the stored session is deleted first; when that fails nothing has changed, the answer is a 500 and trying again works. The same for a sign-in |
+| AO3 | Confirmed, fixed for the site's own sign-out, which clears the history in the browser when the sign-out is answered. Beside it, found while testing: the order was also lost whenever the page after the sign-out had another catalogue than the page before (from the administration to the public site), because it was taken from the session by the 409 that has the page loaded in full; that answer now takes nothing. The sign-out sets no message of its own ("the goodbye"), so there is none to lose; the documents no longer mention one. A late removal of the pair itself stays possible (ROADMAP) |
+| AO4 | **Awaits the owner's agreement:** "a request with neither `Origin` nor `Sec-Fetch-Site` is not treated as foreign". Not changed (ROADMAP) |
+| AO5 | Confirmed; no change in code. Stated in ARCHITECTURE and the guide, and tested, the edge included |
+| AO6 | Tests added: the old row is gone after a sign-out on every store, with the session read before and not; a failing delete; the save after a sign-out; `Cache-Control` of a public file answered with cookies |
+| AO7 | Nothing to fix (streamed, upload and `fetch` requests stay in ROADMAP under AM5) |
+| AO8 | Fixed: `code` is sent only on the refusal for the token |
+| AO9 | Not changed (ROADMAP). The part that revived sessions is closed with AO1 |
+| AO10 | All ten items corrected in ARCHITECTURE |
+| AO11 | All ten items corrected in the guide; item 9 states the exception of AO4 |
+| AO12 | Nothing to fix |
+| AO13 | Nothing to fix |
+
+Two existing tests put a session into a store with `save`, which no longer creates one. They now
+create it; what they assert is unchanged: `logout_ends_the_id` (`corlith-http`) and
+`the_kernels_own_jobs_run` (`corlith-kernel` `tests/jobs.rs`).

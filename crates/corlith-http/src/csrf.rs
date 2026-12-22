@@ -26,7 +26,7 @@ use std::sync::{Arc, OnceLock};
 use axum::Router;
 use axum::extract::{Request, State};
 use axum::http::header::{ORIGIN, SET_COOKIE};
-use axum::http::{HeaderMap, Method};
+use axum::http::{HeaderMap, HeaderValue, Method};
 use axum::middleware::{Next, from_fn, from_fn_with_state};
 use axum::response::{IntoResponse, Response};
 use base64::Engine;
@@ -98,6 +98,8 @@ struct Held(Arc<OnceLock<Session>>);
 /// cookie with the session cookie: every answer that sets the session cookie sets the token's
 /// for the same time, whoever wrote to the session and however late (an error page, a redirect
 /// to sign in, the web API); one that keeps no session removes a token cookie the browser sent.
+/// An answer whose session another request ended meanwhile says nothing about either cookie
+/// (forty-eighth review AO1). One with a server error saves nothing and renews neither.
 pub fn with_sessions<S, Store>(
     router: Router<S>,
     sessions: SessionManagerLayer<Store>,
@@ -144,7 +146,13 @@ async fn pair_cookies(
     let sent = cookie::get(request.headers(), XSRF_COOKIE).is_some();
     let held = Held::default();
     request.extensions_mut().insert(held.clone());
-    let mut response = next.run(request).await;
+    let (mut response, gone) = session::watch(next.run(request)).await;
+    if gone {
+        // Another request ended the session while this one ran, and its answer gave the browser
+        // what it holds now: neither set the ended session's cookies again nor remove any.
+        forget_cookies(response.headers_mut());
+        return response;
+    }
     let Some(session) = held.0.get() else {
         return response;
     };
@@ -174,6 +182,27 @@ async fn pair_cookies(
         cookie::set(response.headers_mut(), &cookie);
     }
     response
+}
+
+/// Take what `headers` say about the session's two cookies out of them.
+fn forget_cookies(headers: &mut HeaderMap) {
+    let ours = |value: &HeaderValue| {
+        let cookie = value
+            .to_str()
+            .ok()
+            .and_then(|text| Cookie::parse(text).ok());
+        cookie.is_some_and(|cookie| [SESSION_COOKIE, XSRF_COOKIE].contains(&cookie.name()))
+    };
+    let kept: Vec<HeaderValue> = headers
+        .get_all(SET_COOKIE)
+        .iter()
+        .filter(|value| !ours(value))
+        .cloned()
+        .collect();
+    headers.remove(SET_COOKIE);
+    for value in kept {
+        headers.append(SET_COOKIE, value);
+    }
 }
 
 /// How long the session cookie `headers` sets lasts (`Some(None)`: until the browser closes);

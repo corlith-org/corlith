@@ -792,3 +792,59 @@ async fn x9_dynamic_responses_default_to_no_store_and_cookies_are_never_shared()
     assert_eq!(asset.status, StatusCode::OK);
     assert_ne!(asset.header("cache-control"), Some("no-store"));
 }
+
+/// Forty-eighth review AO5: an answer with a server error saves nothing and renews neither
+/// cookie; a message waiting for the next page still waits.
+#[tokio::test]
+async fn a_server_error_neither_saves_nor_renews() {
+    let mut client = client();
+    client.get("/items/new").await;
+    let sent = client.post_form("/items", &[("title", "Hi")]).await;
+    assert_eq!(sent.status, StatusCode::FOUND);
+    for path in ["/boom", "/careless-boom"] {
+        let mut lost = client.clone();
+        lost.remove_cookie(XSRF_COOKIE);
+        for failed in [client.get(path).await, lost.get(path).await] {
+            assert_eq!(failed.status, StatusCode::INTERNAL_SERVER_ERROR);
+            assert!(failed.header_all("set-cookie").is_empty(), "{path}");
+        }
+    }
+    let shown = client.get("/").await.text();
+    assert!(shown.contains("Item created"), "the message was lost");
+
+    // The edge: a session that is gone, written to by a request that fails. Its token is
+    // removed; its cookie stays until the next answer.
+    client.set_cookie(SESSION_COOKIE, "AAAAAAAAAAAAAAAAAAAAAA");
+    let failed = client.get("/careless-boom").await;
+    assert_eq!(failed.status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(client.cookie(SESSION_COOKIE).is_some() && client.cookie(XSRF_COOKIE).is_none());
+    client.get("/plain").await;
+    assert_eq!(client.cookie(SESSION_COOKIE), None);
+}
+
+/// Forty-eighth review AO6: a public file answered with cookies, because the browser had lost
+/// its token, is not stored by a shared cache.
+#[tokio::test]
+async fn a_public_file_that_sets_cookies_is_not_cached() {
+    let mut client = client();
+    client.get("/items/new").await;
+    let plain = client.get("/build/robots.txt").await;
+    assert!(plain.header_all("set-cookie").is_empty());
+    assert_ne!(plain.header("cache-control"), Some("no-store"));
+    client.remove_cookie(XSRF_COOKIE);
+    let repeated = client.get("/build/robots.txt").await;
+    assert_eq!(repeated.status, StatusCode::OK);
+    assert_eq!(repeated.header_all("set-cookie").len(), 2);
+    assert_eq!(repeated.header("cache-control"), Some("no-store"));
+}
+
+/// Forty-eighth review AO8: the error page says why only when the client acts on it.
+#[tokio::test]
+async fn an_error_page_does_not_name_the_part_that_failed() {
+    let mut client = client();
+    for path in ["/boom", "/missing"] {
+        let page = client.get(path).await.page();
+        assert_eq!(page.component, "Error");
+        assert_eq!(page.props.get("code"), None, "{path}");
+    }
+}

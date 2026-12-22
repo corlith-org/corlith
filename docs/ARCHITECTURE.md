@@ -572,8 +572,9 @@ REST layer for the UI.
   the token the refusal set (`frontend/src/lib/csrf.ts`), so what was typed is not lost.
 - **Cookies** (*written, awaiting independent verification*). The site sets two:
   `corlith_session` (the session's id; `HttpOnly`) and `XSRF-TOKEN` (that session's CSRF token;
-  readable by scripts). Both are `Path=/; SameSite=Lax`, `Secure` on https, with a `Max-Age` of
-  two hours. They are a pair, made one in `corlith_http::csrf::with_sessions` around the session
+  readable by scripts). Both are `Path=/; SameSite=Lax`, for the host name alone (no `Domain`),
+  `Secure` when the configured base URL is https, with a `Max-Age` of two hours: closing the
+  browser does not end them. They are a pair, made one in `corlith_http::csrf::with_sessions` around the session
   layer of the pages and of the web API: an answer that sets one sets the other, for the same
   time.
 
@@ -592,7 +593,9 @@ REST layer for the UI.
     visitor's cookies, and a new session would replace the one they are signed in with. A
     request with neither header is not taken for another site's: browsers send `Origin` with
     every post across sites, and a program without it has no session to lose;
-  - an answer whose handler keeps something for the next page (a message).
+  - an answer that keeps something for the next page: a message, form errors, typed input.
+
+  An answer with a server error (5xx) sets neither, whatever its handler wrote.
 
   Nothing else sets one: the home page, items, terms, listings, search (its form is a `GET`),
   account cards, a plugin's page without a form that posts, error pages, plain redirects,
@@ -600,31 +603,53 @@ REST layer for the UI.
   session (`crates/corlith-admin/tests/anonymous_cookies.rs`, over every `CachedPage`).
 
   **Changed.** Signing in, reaching the second step of a sign-in, and signing out each give the
-  session a new id, and the old id names nothing afterwards; signing in and signing out also
-  give it a new token. A session whose account was blocked, or whose password changed, is signed
-  out by the next request that brings it. After signing out the browser holds a new session with
-  nobody in it (it clears the browser's history and carries the goodbye).
+  session a new id; signing in and signing out also give it a new token. So does a change on the
+  account's security page that ends the account's other sessions. The old id names nothing
+  afterwards, whatever requests that read the session before still do: a store's `save` changes a
+  row that exists and never makes one (`corlith_http::session`, on every database and in memory).
+  Such a late request is answered as it would have been, and its answer neither sets nor removes
+  a cookie, since the browser may hold a newer session by then (`csrf::with_sessions`). The
+  stored session is deleted before anything else changes: when the store fails, the answer is an
+  error, the visitor is still signed in and can try again.
+
+  A session whose account was blocked, or whose password changed, is signed out by the next
+  request that brings it and looks the account up: every page, and the web API without a token of
+  its own. After signing out the browser holds a new session with nobody in it, which carries the
+  order to clear the browser's history to the next page. The site's own sign-out buttons clear it
+  themselves as well (`frontend/src/lib/session.ts`), because a request that reaches the server
+  after the sign-out with the old cookie finds no session, and its answer, if it arrives last,
+  removes the new pair and that order with it.
 
   **Renewed**, both for two hours from then: by every page shown while a session exists, whoever
   the visitor is, by any answer that changes what the session holds, and by any page-side answer
-  to a browser whose `XSRF-TOKEN` is missing or another. Files, feeds, JSON and plain redirects
-  otherwise renew nothing, so a session ends two hours after the last page.
+  to a browser whose `XSRF-TOKEN` is missing or another. Not by an answer with a server error,
+  which also saves nothing (a waiting message goes on waiting), by the refusal of another site's
+  request, by one given before the session is read (below), or by one whose session has ended
+  meanwhile. Files, feeds, JSON and plain redirects otherwise renew nothing. A session ends two
+  hours after its last renewal.
 
-  **Removed.** Both, when the session cookie names no live session (it is never adopted) and the
-  answer starts none; `XSRF-TOKEN` alone, by the next answer of any kind, the web API's included,
-  when it comes without a session cookie. One exception: an answer given before the session is
-  read leaves a session cookie, and the token beside it, as they are. Those are the web API's to a
+  **Removed.** By an answer that reads the session, when the session cookie names no live session
+  (it is never adopted) and the answer starts none: the session cookie, and `XSRF-TOKEN` if the
+  browser sent it. `XSRF-TOKEN` alone, by the next answer of any kind, the web API's included,
+  when it comes without a session cookie. Two exceptions. An answer given before the session is
+  read leaves a session cookie, and the token beside it, as they are: those are the web API's to a
   request with an `Authorization` header or refused before its credentials are read, and the
-  pages' 409 for an outdated frontend and refusals of a body too large. Built assets, theme
-  files, message catalogues and the health check are outside the session layer: they never set
-  or remove a cookie.
+  pages' 409 for an outdated frontend and refusals of a body too large. And when a request with a
+  dead session cookie writes to a session and then fails with a server error, only the token is
+  removed; the session cookie goes with the next answer. Built assets, theme files, message
+  catalogues and the health check are outside the session layer: they never set or remove a
+  cookie.
 
   **Stored.** The session's row: a digest of its id, its end (two hours after its last renewal)
   and what it holds, which is the token and, when there is any, the account signed in with its
   credential epoch, a pending sign-in, the last step-up, a setup of an authenticator, a theme
-  preview, the address to return to, and messages, form errors and typed input (never a field
-  named like a secret) until a page shows them. It holds no address of the visitor. Rows past
-  their end are not read and are deleted hourly (`kernel.sessions_cleanup`). The audit log
+  preview, the address to return to, the order to clear the browser's history, and messages, form
+  errors and typed input until a page shows them. Typed input can be personal (the e-mail address
+  of a refused sign-in); fields are left out by name (those named like a password, token or other
+  secret), so a secret typed into a field with an ordinary name is kept until then. It holds no
+  IP address. Rows past their end are not read and are deleted hourly
+  (`kernel.sessions_cleanup`), while a worker runs. (An application built for tests keeps its
+  sessions in memory, unless it asks for the database.) The audit log
   keeps, for each change made through a session, the client's address and another digest of the
   session id; it is not deleted with the session.
 - Shared props (`auth`, `flash`, `errors`, `site`, `menu`) pass through the `page.props`

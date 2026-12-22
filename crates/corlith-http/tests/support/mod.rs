@@ -261,6 +261,14 @@ pub fn app_with_store<Store: SessionStore + Clone>(
                 )
             }),
         )
+        // Writes to the session, then fails.
+        .route(
+            "/careless-boom",
+            get(|session: Session| async move {
+                let _ = session.insert("visited", true).await;
+                Err::<Response, _>(HttpError::from(Error::storage("secret detail")))
+            }),
+        )
         .route("/feed", {
             let once_calls = Arc::clone(&probes.once_calls);
             get(move |inertia: Inertia| feed(inertia, once_calls))
